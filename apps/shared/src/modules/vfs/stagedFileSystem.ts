@@ -62,6 +62,7 @@
 
 import type { IWorkspaceBaseView, IWorkspaceFileSystem, VfsEntry, VfsOverlay } from './vfsTypes';
 import { sha256Hex } from './hash';
+import { provenAbsent } from './staging';
 // The wire-shaped change-management types are OWNED by the shell's
 // WorkspaceFs leaf (both hosts and the op layer type against them);
 // re-exported here so existing importers keep their path.
@@ -129,14 +130,24 @@ export interface Layer {
 export class StaleVersionError extends StaleWriteError {
 	readonly expected: number;
 	readonly actual: number;
-	readonly lastWriter?: string;
 
 	constructor(path: string, versions: { expected: number; actual: number; lastWriter?: string }) {
 		super(path);
 		this.message = `Refusing to save '${path}': it changed after it was read (version ${versions.expected}, now ${versions.actual}${versions.lastWriter ? `; last writer: ${versions.lastWriter}` : ''}). Read it again, then redo the change.`;
 		this.expected = versions.expected;
 		this.actual = versions.actual;
-		this.lastWriter = versions.lastWriter;
+	}
+}
+
+/**
+ * A save that wrote nothing because the user dropped or replaced the editor's
+ * text while it waited (Reload, Discard mine, Overwrite, Don't Save). Whatever
+ * waits on it stops, and no editor shows it as a failure: the user did it.
+ */
+export class SaveDroppedError extends Error {
+	constructor(path: string) {
+		super(`${path} was not saved: its changes were dropped or replaced while the save waited its turn.`);
+		this.name = 'SaveDroppedError';
 	}
 }
 
@@ -165,11 +176,6 @@ export interface StagedFileSystemOptions {
 	 */
 	writeThrough?: boolean;
 	/**
-	 * Max ms a read or staging operation waits for the calls before it (default
-	 * WAIT_MS), so a backend write that never answers fails instead of hanging.
-	 */
-	waitMs?: number;
-	/**
 	 * Fired after a STAGED mutation persists (write/rename/delete/mkdir on
 	 * the staged branch only — write-through delegates to the base, whose
 	 * backend already announces). The composition root uses this to announce
@@ -184,7 +190,21 @@ export interface StagedFileSystemOptions {
 	assertWritable?: (path: string) => void;
 }
 
-export const WAIT_MS = 60_000;
+/** Max ms a read or staging operation waits for the calls before it, so a backend write that never answers fails instead of hanging. */
+const WAIT_MS = 60_000;
+
+/** Waits for `wait`, or fails with `limitError()` once WAIT_MS passes. */
+async function withinLimit(wait: Promise<unknown>, limitError: () => Error): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const limit = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(limitError()), WAIT_MS);
+	});
+	try {
+		await Promise.race([wait, limit]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 /** The key of a mutation that holds every path (a discard or a rollback). */
 const ROOT = '';
@@ -280,7 +300,6 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 	private shape = 0;
 	/** Settles once the last commit, undo, discard, rollback or path discard has. */
 	private turns: Promise<void> = Promise.resolve();
-	private readonly waitMs: number;
 	/** Staged-mutation announcement hook (see StagedFileSystemOptions). */
 	private readonly onMutate: ((path: string, origin?: string) => void) | null;
 	/** The read-only rule (see StagedFileSystemOptions). */
@@ -297,7 +316,6 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 		this.base = base;
 		this.staging = staging;
 		this.writeThrough = options.writeThrough === true;
-		this.waitMs = options.waitMs !== undefined && options.waitMs > 0 ? options.waitMs : WAIT_MS;
 		this.onMutate = options.onMutate ?? null;
 		this.writableRule = options.assertWritable ?? null;
 		// step: base ticks flow through our single subscription stream
@@ -555,10 +573,7 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 		return out;
 	}
 
-	/**
-	 * Runs one mutation in its turn. Its paths count now, in the caller's synchronous block,
-	 * so earlier readers are stale at once; a mutation that fails counts again (its effect is unknown).
-	 */
+	/** Runs one mutation in its turn. Its paths count now (see version()); a mutation that fails counts again (its effect is unknown). */
 	private mutate<T>(paths: string[], origin: string | undefined, work: (seq: number) => Promise<T>, opts: MutateOptions = {}): Promise<T> {
 		const own = [...new Set(paths)];
 		const removed = new Set(opts.removed);
@@ -597,19 +612,11 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 	private async waitInTurn(what: string, waits: Array<[string | null, Promise<unknown>]>): Promise<void> {
 		const open = new Set(waits);
 		for (const wait of waits) void wait[1].then(() => open.delete(wait));
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const limit = new Promise<never>((_, reject) => {
-			timer = setTimeout(() => {
-				const [path] = [...open][0] ?? [null];
-				const blocking = path === null ? 'a commit, undo or discard called before it is still running' : `a change to ${path} is still on its way to the server`;
-				reject(new Error(`Could not ${what}: ${blocking} after ${this.waitMs / 1000} s. Try again later; if this keeps happening, the server is not answering.`));
-			}, this.waitMs);
+		await withinLimit(Promise.all(waits.map(([, wait]) => wait)), () => {
+			const [path] = [...open][0] ?? [null];
+			const blocking = path === null ? 'a commit, undo or discard called before it is still running' : `a change to ${path} is still on its way to the server`;
+			return new Error(`Could not ${what}: ${blocking} after ${WAIT_MS / 1000} s. Try again later; if this keeps happening, the server is not answering.`);
 		});
-		try {
-			await Promise.race([Promise.all(waits.map(([, wait]) => wait)), limit]);
-		} finally {
-			clearTimeout(timer);
-		}
 	}
 
 	/** Runs a commit or an undo after the staging operation and every mutation called before it. */
@@ -699,15 +706,7 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 		const drops = [...this.dropWaits].filter((drop) => drop.paths.some((held) => waiting.some((p) => holds(held, p))));
 		if (drops.length > 0) await Promise.all(drops.map((drop) => drop.waited));
 		const name = waiting.length === 1 ? waiting[0] : `${waiting[0]} (and ${waiting.length - 1} more)`;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const limit = new Promise<never>((_, reject) => {
-			timer = setTimeout(() => reject(new Error(`Could not read ${name}: a change to it is still on its way to the server after ${this.waitMs / 1000} s. Try again later; if this keeps happening, the server is not answering.`)), this.waitMs);
-		});
-		try {
-			await Promise.race([Promise.all(pending), limit]);
-		} finally {
-			clearTimeout(timer);
-		}
+		await withinLimit(Promise.all(pending), () => new Error(`Could not read ${name}: a change to it is still on its way to the server after ${WAIT_MS / 1000} s. Try again later; if this keeps happening, the server is not answering.`));
 	}
 
 	// ── IVirtualFileSystem — reads ───────────────────────────────────────
@@ -1089,7 +1088,13 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 		if (this.writeThrough) {
 			// step: the delete reaches the server now, so it checks the server's copy. On a refusal the cached
 			// copy is older than the server's, so it goes, and the agent's next read gets the server's
-			const server = anchor === undefined ? undefined : await this.base.peekBase(p).catch(() => undefined);
+			const server =
+				anchor === undefined
+					? undefined
+					: await this.base.peekBase(p).catch((err) => {
+							if (provenAbsent(err)) return undefined;
+							throw err;
+						});
 			if (anchor !== undefined && (server === undefined || (await sha256Hex(String(server))) !== anchor)) {
 				this.invalidate(p);
 				throw new StaleWriteError(p);
@@ -1435,14 +1440,7 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 				const dropped = this.layerStack.slice(at + 1);
 				this.layerStack = this.layerStack.slice(0, at + 1);
 				this.evictDroppedFromBaseCache(dropped);
-				return {
-					dropped: this.entriesOf(dropped),
-					settle: async () => {
-						await this.persistAndNotify();
-						this.announceDropped(dropped);
-						await this.gcBestEffort();
-					},
-				};
+				return { dropped: this.entriesOf(dropped), settle: () => this.settleDropped(dropped) };
 			},
 			'roll back'
 		);
@@ -1519,19 +1517,15 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 							this.announceDropped(dropped);
 							return;
 						}
-						await this.persistAndNotify();
-						this.announceDropped(dropped);
-						await this.gcBestEffort();
+						await this.settleDropped(dropped);
 					},
 				};
 			},
 			'discard the changes'
 		);
 		// step: a discard that never started (its wait ran out) takes nothing
-		void run.then(
-			() => this.waiting(sweep, false),
-			() => this.waiting(sweep, false)
-		);
+		const off = () => this.waiting(sweep, false);
+		void run.then(off, off);
 		return run;
 	}
 
@@ -1548,6 +1542,13 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 		const paths = new Set<string>();
 		for (const layer of dropped) for (const p of layer.entries.keys()) paths.add(p);
 		for (const p of paths) this.onMutate(p);
+	}
+
+	/** Persists the stack without some dropped layers, announces their paths, then collects unreferenced blobs. */
+	private async settleDropped(dropped: readonly Layer[]): Promise<void> {
+		await this.persistAndNotify();
+		this.announceDropped(dropped);
+		await this.gcBestEffort();
 	}
 
 	/**
@@ -1686,10 +1687,8 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 		this.waiting(sweep, true);
 		const run = this.inTurn('commit', () => this.commitNow(options, sweep));
 		// step: a commit that never started (its wait ran out) carries nothing
-		void run.then(
-			() => this.waiting(sweep, false),
-			() => this.waiting(sweep, false)
-		);
+		const off = () => this.waiting(sweep, false);
+		void run.then(off, off);
 		return run;
 	}
 

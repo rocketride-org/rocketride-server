@@ -30,7 +30,7 @@ function scripted(o: { stopGraceMs?: number } = {}): { chat: TurnController; cal
 		new Promise<TextResult[]>((resolve, reject) => {
 			calls.push({ text, onStatus, turn, answer: (t) => resolve([{ text: t, key: '' }]), fail: (m) => reject(new Error(m)) });
 		});
-	return { chat: new TurnController({ ...o, request: () => request, now: () => '12:00' }), calls };
+	return { chat: new TurnController({ ...o, request: () => request }), calls };
 }
 
 /** Lets settled promises run their handlers. */

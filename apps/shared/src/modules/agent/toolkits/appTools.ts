@@ -35,6 +35,7 @@
 
 import type { RocketRideClient } from 'rocketride';
 
+import { buildStateOf } from '../../../tools/appdev/servingStatus';
 import type { AgentHost } from '../host';
 import { AgentTool, AgentToolkit, type ToolStep } from '../tools';
 import { messageOf, numberArg, redactText, requireClient, sleep, textArg, type ClientGetter } from './common';
@@ -47,8 +48,6 @@ import { findApp, readApps, type AppEntry } from './inventory';
 /** One version on an app's rail, as the client returns it. */
 type Version = Awaited<ReturnType<RocketRideClient['listDeployments']>>[number];
 
-type BuildState = 'ok' | 'failed' | 'running';
-
 /** An app that has the id deploy and publish need. */
 type IdentifiedApp = AppEntry & { id: string };
 
@@ -59,7 +58,7 @@ type Target = 'me' | 'team' | 'public';
 // CONSTANTS
 // =============================================================================
 
-/** Same rule as `APP_NAME_RE` in `apps/shared/src/tools/appdev/NewAppForm.tsx`. */
+/** Same rule as `APP_NAME_RE` in `apps/shared/src/tools/appdev/views/new-app/NewAppForm.tsx`. */
 const APP_NAME_RE = /^[a-z][a-zA-Z0-9_-]*$/;
 
 /** The templates the scaffold offers. */
@@ -78,9 +77,6 @@ const DEFAULT_BUILD_WAIT_MS = 540_000;
 
 /** How often `deploy_app` asks for the build's progress, unless the host says otherwise. */
 const DEFAULT_POLL_MS = 3_000;
-
-/** The reply when the organization has no developer name, so it can deploy nothing (`packages/ai/src/ai/account/app_deploy.py:283-286`). */
-const NO_DEVELOPER_MESSAGE = "Deploy refused: this organization hasn't claimed a developer name yet. An org admin must claim it before apps can be deployed; tell the user, because you can't do this.";
 
 /** The group's instructions, joined into the system prompt when the group is mounted. */
 const INSTRUCTIONS = `## Apps
@@ -149,16 +145,6 @@ function audienceWords(target: Target, team: string): string {
 // =============================================================================
 // BUILDS AND VERSIONS
 // =============================================================================
-
-/**
- * How a build stands, read as the dashboard reads it: an empty status (older versions carry none)
- * or `ok` is OK, `failed` failed, and any other word is a step still going.
- */
-function buildStateOf(version: Version): BuildState {
-	const word = version.buildStatus ?? '';
-	if (word === '' || word === 'ok') return 'ok';
-	return word === 'failed' ? 'failed' : 'running';
-}
 
 /** A sorted copy, newest first (the server sends it that way; this does not rely on it). */
 function newestFirst(rail: Version[]): Version[] {
@@ -277,17 +263,12 @@ export class AppToolkit extends AgentToolkit {
 	 * deploy_app's run, once its act is let through: uploads the app as its next version and waits for the server build.
 	 *
 	 * @returns Whether the server build is OK, failed (with its log) or still running.
-	 * @throws When the app cannot be packed or uploaded; packing errors pass through unchanged.
+	 * @throws When the app cannot be packed or uploaded; the error passes through unchanged.
 	 */
 	private async deploy(client: RocketRideClient, app: IdentifiedApp, message: string): Promise<string> {
 		const data = await this.host.packApp(app.folder);
 		const before = newestFirst(await client.listDeployments(app.id))[0]?.registryVersion ?? 0;
-		let reply: unknown;
-		try {
-			reply = await client.deploy.add({ kind: 'app', data, comment: message });
-		} catch (err) {
-			throw messageOf(err).includes('registered developer id') ? new Error(NO_DEVELOPER_MESSAGE) : err;
-		}
+		const reply = await client.deploy.add({ kind: 'app', data, comment: message });
 
 		// The version is registered now; a failure from here on must not read as a failed upload.
 		try {
@@ -398,7 +379,7 @@ export class AppToolkit extends AgentToolkit {
 		});
 
 		if (target === 'me') return bind('@me');
-		if (target === 'team') return bind(`@team/${team}`);
+		if (target === 'team') return bind(`@${team}`);
 
 		switch (version.state) {
 			case 'private':

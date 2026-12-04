@@ -33,7 +33,8 @@
  * an ask on a sync method (it can't wait for a card). An ask shows a "Needs your
  * OK" card unless Auto or the entry's grant is on. Either runs terminate/restart
  * without a card only on a run this conversation started, rechecked right before
- * the call; on any other run Auto refuses and a grant still shows the card. The
+ * the call; on any other run Auto refuses and a grant still shows the card.
+ * send, chat and tool are free on such a run only after the same recheck. The
  * checked client (`Approvals.client`) refuses an ask method the running call did
  * not announce, so a tool that forgets stays fail closed. This checks the agent's
  * own calls, not a security boundary: the app preview holds the user's token.
@@ -48,7 +49,7 @@ import { RefusedError, type ToolAct } from '../tools';
 import type { RunRecord } from '../turn';
 import { brief, isJsonObject, requireClient, type ClientGetter } from './common';
 import { readApps } from './inventory';
-import type { RunOwnership, RunTarget } from './rocketrideClient';
+import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
 
 // =============================================================================
 // TYPES
@@ -219,7 +220,7 @@ function notOwned(name: string, run: string): string {
 	return `Not done: this conversation did not start the pipeline run ${run}, and in Don't ask mode the agent only acts on its own runs. Call ask_user to ask the user whether to ${verbOf(name)} it: they can do it themselves, or switch to Ask first and approve it.`;
 }
 
-/** The recheck before an unasked terminate or restart found the run is no longer the one this conversation started. */
+/** The recheck before an unasked call on a run found the run is no longer the one this conversation started. */
 function noLongerOwned(name: string, run: string, why: string): string {
 	return `Not done: the pipeline run ${run} is no longer the one this conversation started (${why}), so the agent does not ${verbOf(name)} it without asking. Call ask_user to ask the user whether to ${verbOf(name)} it.`;
 }
@@ -310,7 +311,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	getTaskPipeline: FREE,
 	addMonitor: never(MONITORS),
 	setEvents: FREE,
-	terminate: ask(async ([token], n) => ({ title: `Stop the pipeline run ${await n.run({ token: text(token) })}` }), { grant: 'runStops', target: ([token]) => ({ token: typeof token === 'string' ? token : undefined }) }),
+	terminate: ask(async ([token], n) => ({ title: `Stop the pipeline run ${await n.run({ token: text(token) })}` }), { grant: 'runStops', target: ([token]) => byToken(token) }),
 	restart: ask(async ([o], n) => ({ title: `Restart the pipeline run ${await n.run(restartTarget(o))}`, detail: 'It stops and starts again with the pipeline sent.' }), { grant: 'runRestarts', target: ([o]) => restartTarget(o) }),
 	removeMonitor: never(MONITORS),
 	clearAllMonitors: never(MONITORS),
@@ -484,22 +485,16 @@ const CLIENT_POLICY: ClientPolicy = {
 /** The list by plain name, for lookups at run time. */
 const CLIENT_RULES: Readonly<Record<string, Rule>> = CLIENT_POLICY;
 
-/** use_app's card text: the title names the app, the detail says what using it can do. */
-const USE_APP_TEXT = {
-	title: (app: string): string => `Use ${app}`,
-	detail: 'Rocket will click and type in its own copy of the app. Buttons run your real pipelines and can change your data.',
-} as const;
-
-/** use_app's card. Its params are `[appId, ...action kinds]`; a read has no kinds (appUse.ts actOf). */
-const USE_APP_CARD: CardBuilder = async ([appId], n) => ({ title: USE_APP_TEXT.title(await n.app(appId)), detail: USE_APP_TEXT.detail });
-
 /** The tool acts: tools rated by their own name, not by a client method (delete_file skips the client; deploy_app's deploy.add is free). Their params are their target. */
 const TOOL_LIST: Readonly<Record<string, Rule>> = {
 	// the turn's Undo puts a deleted file back, but a turn that deletes a folder can't be undone (undo.ts)
 	delete_file: ask(async ([path, type]) => (type === 'dir' ? { title: `Delete the folder ${text(path)} and everything in it`, detail: 'There is no undo.' } : { title: `Delete ${text(path)}`, detail: "The turn's Undo can put it back." }), { grant: 'fileDeletes' }),
 	deploy_app: ask(async ([appId], n) => ({ title: `Deploy ${await n.app(appId)} as a new version`, detail: 'The server builds it.' }), { grant: 'appDeploys' }),
-	// a read, or only waiting for text, changes nothing on the page, so it is free; a click, type, select or press asks
-	use_app: ask(USE_APP_CARD, { grant: 'appUse', freeWhen: ([, ...kinds]) => kinds.every((kind) => kind === 'wait_for') }),
+	// params are [appId, ...action kinds] (appUse.ts actOf): a read (no kinds), or only waiting for text, changes nothing on the page, so it is free; a click, type, select or press asks
+	use_app: ask(async ([appId], n) => ({ title: `Use ${await n.app(appId)}`, detail: 'Rocket will click and type in its own copy of the app. Buttons run your real pipelines and can change your data.' }), {
+		grant: 'appUse',
+		freeWhen: ([, ...kinds]) => kinds.every((kind) => kind === 'wait_for'),
+	}),
 };
 
 /** What a name the list lacks gets: ask, with a plain card. */
@@ -515,8 +510,13 @@ function unlisted(name: string): AskRule {
  * @returns Its rule for these arguments; an ask whose arguments make it free is free.
  */
 function rate(name: string, params: readonly unknown[], acts: boolean, runs: RunOwnership | undefined): Rule {
-	const rule = (acts && Object.hasOwn(TOOL_LIST, name) ? TOOL_LIST[name] : undefined) ?? (Object.hasOwn(CLIENT_RULES, name) ? CLIENT_RULES[name] : unlisted(name));
+	const rule = listedRule(name, acts);
 	return rule !== FREE && rule.tier === 'ask' && rule.freeWhen?.(params, runs) ? FREE : rule;
+}
+
+/** A call's rule as listed, before its arguments can make an ask free. */
+function listedRule(name: string, acts: boolean): Rule {
+	return (acts && Object.hasOwn(TOOL_LIST, name) ? TOOL_LIST[name] : undefined) ?? (Object.hasOwn(CLIENT_RULES, name) ? CLIENT_RULES[name] : unlisted(name));
 }
 
 /** Whether the settings let an ask run without a card: Auto, or its grant on. */
@@ -555,7 +555,9 @@ async function scheduleCard([projectId, sourceId, schedule, teamId]: readonly un
 async function audience(target: unknown, names: Names): Promise<{ words: string; effect?: string }> {
 	if (target === '@me' || target === '@user') return { words: 'you', effect: 'Only you can open it.' };
 	if (target === '@public') return { words: 'everyone', effect: 'It is approved, so it goes live to everyone straight away.' };
-	if (typeof target === 'string' && target.startsWith('@team/')) return { words: `team ${await names.team(target.slice('@team/'.length))}`, effect: 'Everyone on that team can open it.' };
+	// a team by name (@<name>) or by id (=team/<tid>); @org and @spec are roots, not teams
+	const team = typeof target === 'string' && target !== '@org' && target !== '@spec' ? /^(?:@|=team\/)(.+)$/.exec(target)?.[1] : undefined;
+	if (team) return { words: `team ${await names.team(team)}`, effect: 'Everyone on that team can open it.' };
 	return { words: text(target) };
 }
 
@@ -567,18 +569,6 @@ function text(value: unknown): string {
 /** One field of an options argument, as card text. */
 function field(options: unknown, name: string): string {
 	return text(isJsonObject(options) ? options[name] : undefined);
-}
-
-/** The run restart({ token, projectId, source, teamId }) names. */
-function restartTarget(o: unknown): RunTarget {
-	if (!isJsonObject(o)) return {};
-	const pick = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
-	return { token: pick(o.token), projectId: pick(o.projectId), source: pick(o.source), teamId: pick(o.teamId) };
-}
-
-/** The run send(token, ...) names. */
-function byToken(token: unknown): RunTarget {
-	return { token: typeof token === 'string' && token ? token : undefined };
 }
 
 /** The run chat({ token, ... }) names. */
@@ -714,7 +704,7 @@ export class Approvals {
 	async approve(act: ToolAct, run: () => Promise<string>): Promise<() => Promise<string>> {
 		const send = await this.foreignSend(act);
 		if (send) return this.approve(send, run);
-		const rule = rate(act.name, act.params, true, this.o.runs);
+		const rule = await this.rated(act);
 		if (rule === FREE) return run;
 		if (rule.tier === 'never') throw new Error(blocked(act.name, rule.why));
 		// step: Auto, or a grant, lets an ask through; on a pipeline run only when this conversation started it. Auto refuses any other run; a grant asks
@@ -771,9 +761,35 @@ export class Approvals {
 	}
 
 	/**
-	 * Wraps a terminate or restart that Auto or its grant let through so it
-	 * reads the run's status again right before it calls the client, and refuses
-	 * when the run is no longer the one this conversation started.
+	 * rate() for the approve step. A call that a matching run record made free
+	 * gets its listed ask back when the run's status no longer matches the
+	 * record (a canvas Restart, or a crashed run woken, gives the token a later
+	 * start), so Ask shows the card and Auto refuses. A live run the canvas
+	 * reuses keeps its start time, so no status read can tell it apart.
+	 */
+	private async rated(act: ToolAct): Promise<Rule> {
+		const rule = rate(act.name, act.params, true, this.o.runs);
+		const listed = listedRule(act.name, true);
+		if (rule !== FREE || listed === FREE || listed.tier !== 'ask' || !listed.target) return rule;
+		return (await this.moved(listed.target(act.params))) === null ? rule : listed;
+	}
+
+	/**
+	 * Reads the status of the run a call names again, when a record matches it.
+	 *
+	 * @returns Why it is no longer the run recorded; null when no record matches, or it still is.
+	 */
+	private async moved(target: RunTarget): Promise<string | null> {
+		const { runs } = this.o;
+		const record = runs?.owned(target);
+		if (!runs || !record) return null;
+		return (await capped(async () => ({ why: await runs.recheck(record) }), { why: 'its status took too long to read' }, this.o.signal)).why;
+	}
+
+	/**
+	 * Wraps a call that Auto or its grant let through on this conversation's
+	 * run so it reads the run's status again right before it calls the client,
+	 * and refuses when the run is no longer the one this conversation started.
 	 */
 	private rechecked(name: string, target: RunTarget, record: RunRecord, run: () => Promise<string>): () => Promise<string> {
 		return async () => {
@@ -786,7 +802,8 @@ export class Approvals {
 	/**
 	 * A submit with a pipeline sends its data to a live run of the pipeline's
 	 * project and source, and starts a run only when none is up. On a run this
-	 * conversation did not start, it is rated as that send. The engine also
+	 * conversation did not start, or one whose status no longer matches its
+	 * record, it is rated as that send. The engine also
 	 * matches the configuration, which the task list doesn't show, so a live
 	 * run of another configuration counts too.
 	 *
@@ -800,8 +817,11 @@ export class Approvals {
 		const source = o.source ?? pipeline.source;
 		const tasks = await capped(() => requireClient(this.o.client).getTasks(), null, this.o.signal);
 		if (!tasks) throw new Error("Not done: the live pipeline runs couldn't be read, so it is unknown whether submit would send to a run this conversation did not start. Try again.");
-		const foreign = tasks.find((t) => isJsonObject(t.pipeline) && t.pipeline.project_id === pipeline.project_id && (source === undefined || t.source === source) && !this.o.runs?.owned(byToken(t.token)));
-		return foreign && { name: 'send', params: [foreign.token, o.data] };
+		const live = tasks.filter((t) => isJsonObject(t.pipeline) && t.pipeline.project_id === pipeline.project_id && (source === undefined || t.source === source));
+		for (const t of live) {
+			if (!this.o.runs?.owned(byToken(t.token)) || (await this.moved(byToken(t.token))) !== null) return { name: 'send', params: [t.token, o.data] };
+		}
+		return undefined;
 	}
 
 	/**
@@ -809,16 +829,10 @@ export class Approvals {
 	 * step makes: the engine gives a later run on the same project and source
 	 * the same token.
 	 */
-	private startedBy(target: RunTarget): Promise<string> {
-		const { runs } = this.o;
-		const record = runs?.owned(target);
-		if (!runs || !record) return Promise.resolve('This conversation did not start it.');
-		const unconfirmed = (why: string): string => `Not confirmed as this conversation's run: ${why}.`;
-		const check = async (): Promise<string> => {
-			const why = await runs.recheck(record);
-			return why === null ? 'This conversation started it.' : unconfirmed(why);
-		};
-		return capped(check, unconfirmed('its status took too long to read'), this.o.signal);
+	private async startedBy(target: RunTarget): Promise<string> {
+		if (!this.o.runs?.owned(target)) return 'This conversation did not start it.';
+		const why = await this.moved(target);
+		return why === null ? 'This conversation started it.' : `Not confirmed as this conversation's run: ${why}.`;
 	}
 
 	private prefs(): ApprovalPrefs {

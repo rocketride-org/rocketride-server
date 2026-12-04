@@ -45,7 +45,7 @@ import { ConfirmDialog } from 'shell';
 import { Card } from 'shell';
 import { formatTime, formatDayTime } from 'shell';
 import { buttonize } from 'shared/utils/buttonize';
-import { SaveDroppedError } from 'shared/modules/agent/host';
+import { SaveDroppedError } from 'shared/modules/vfs/stagedFileSystem';
 import { createLatestGate } from 'shared/utils/latestGate';
 import { DeleteVersionMark, PublishToDialog, ServingStateWord, VersionCardActions, VersionStateBadge, newestSubmittableOf, versionCardActionsOf } from 'shared/components/deploy';
 import { pinStatusOf, versionBadgeOf } from '../../../appdev/servingStatus';

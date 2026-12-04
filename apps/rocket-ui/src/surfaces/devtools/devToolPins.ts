@@ -57,8 +57,12 @@ import type { AppManifestEntry, PrefsStore } from 'shell';
 import { builtinServesHost, getBuiltinTools } from 'shared/tools/core';
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
 import type { ToolTab } from 'shared/tools/core/chrome/types';
-import { applyPinsEdit, pinEdit, unpinEdit } from 'shared/tools/core/chrome/pinEdits';
+import { applyPinsEdit, pinEdit, restorePinOnce, unpinEdit } from 'shared/tools/core/chrome/pinEdits';
 import type { PinsBag } from 'shared/tools/core/chrome/pinEdits';
+import { AGENT_PIN_ID } from 'shared/tools/builtinIds';
+
+/** The bag key that records the Agent's one-time restore (see restorePinOnce). */
+const AGENT_PIN_RESTORED = 'agentPinRestored';
 
 
 /** A manifest entry's dev-tool membership (`categories` contains 'devTool'). */
@@ -192,6 +196,13 @@ export function useDevToolPins(): DevToolPins {
 			current = false;
 		};
 	}, [store]);
+
+	// step: once the stored list has loaded, and while this build ships the Agent, a list stored without it gets it back once
+	useEffect(() => {
+		if (readyStore !== store || !builtinPins().includes(AGENT_PIN_ID)) return;
+		const writes = restorePinOnce(store.snapshot(), AGENT_PIN_ID, AGENT_PIN_RESTORED);
+		for (const [key, value] of Object.entries(writes ?? {})) store.set(key, value);
+	}, [readyStore, store]);
 
 	// ONE list: the toolbar order AND the tool set (workspace/devToolPins),
 	// today's default with the Playground while the workspace has none.

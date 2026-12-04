@@ -153,9 +153,10 @@ const styles = {
 	} as CSSProperties,
 
 	// ── Status dot row (thinking / SSE) ───────────────────────────────────────────
+	// The dot sits level with the first line: its 4px top margin centres it on the text's 13px line.
 	statusRow: {
 		display: 'flex',
-		alignItems: 'center',
+		alignItems: 'flex-start',
 		gap: 6,
 		padding: '2px 0',
 		marginBottom: 4,
@@ -164,6 +165,7 @@ const styles = {
 	statusDot: {
 		width: 5,
 		height: 5,
+		marginTop: 4,
 		borderRadius: '50%',
 		backgroundColor: 'var(--rr-brand)',
 		opacity: 0.5,
@@ -172,20 +174,9 @@ const styles = {
 
 	statusText: {
 		fontSize: 11,
+		lineHeight: '13px',
 		color: 'var(--rr-text-caption)',
 		fontStyle: 'italic',
-	} as CSSProperties,
-
-	// A multi-line status row keeps its line breaks, with the dot level with the first line, not the middle.
-	statusRowMulti: {
-		alignItems: 'flex-start',
-	} as CSSProperties,
-
-	statusDotMulti: {
-		marginTop: 4,
-	} as CSSProperties,
-
-	statusTextMulti: {
 		whiteSpace: 'pre-wrap',
 	} as CSSProperties,
 
@@ -232,11 +223,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({ message, turn, ren
 	// Status / thinking messages render as a compact dotted row. A row whose
 	// text has line breaks keeps them (pre-wrap).
 	if (message.sender === 'status') {
-		const multi = message.text.includes('\n');
 		return (
-			<div style={multi ? { ...styles.statusRow, ...styles.statusRowMulti } : styles.statusRow}>
-				<span style={multi ? { ...styles.statusDot, ...styles.statusDotMulti } : styles.statusDot} />
-				<span style={multi ? { ...styles.statusText, ...styles.statusTextMulti } : styles.statusText}>{message.text}</span>
+			<div style={styles.statusRow}>
+				<span style={styles.statusDot} />
+				<span style={styles.statusText}>{message.text}</span>
 			</div>
 		);
 	}

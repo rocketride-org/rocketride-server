@@ -198,16 +198,10 @@ export const CORE_PROMPT: CorePrompt = {
 
 /**
  * The builder app's router: one line per job, in a fixed order, each naming the
- * guides to read first. Every path is a `.rocketride/docs/` file
+ * guides to read for it, in reading order. Every path is a `.rocketride/docs/` file
  * (`docs/agents/context/<file>`). Each line stays within 200 characters and the
  * router within 3,000, so the prompt's start stays small and cacheable.
  */
-
-// =============================================================================
-// ENTRIES
-// =============================================================================
-
-/** One router line: the job, and the guides to read for it, in reading order. */
 const ROUTER_ENTRIES: Array<{ when: string; paths: string[] }> = [
 	{ when: 'any RocketRide work, first', paths: ['.rocketride/docs/ROCKETRIDE_CONCEPTS.md'] },
 	{ when: 'building or changing a pipeline', paths: ['.rocketride/docs/ROCKETRIDE_PIPELINES.md', '.rocketride/docs/ROCKETRIDE_COMPONENT_REFERENCE.md'] },

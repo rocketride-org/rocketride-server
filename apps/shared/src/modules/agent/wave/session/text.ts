@@ -35,6 +35,8 @@
 
 import type { ModelResponse } from '../../model';
 import { TEXT_RESPONSE_FORMAT } from '../../prompts';
+import { isJsonObject } from '../../toolkits/common';
+import { tryParse, type Parsed } from '../memory';
 import type { QuestionSpec, ToolCall, ToolSpec } from '../plan';
 import type { CallId, Conversation, Opening, Outgoing, PlannedCall, Reading, Round } from './index';
 
@@ -157,7 +159,7 @@ function sizeOf(q: QuestionSpec): { cachedChars: number; freshChars: number; cac
  */
 
 /** A text reply, read: its reasoning, its tool calls, and whether it asked to finish. */
-export interface TextReply {
+interface TextReply {
 	/** Why the model chose this reply. */
 	thought: string;
 	/** The tool calls to run, in order. */
@@ -179,22 +181,6 @@ const JSON_FENCE = /```json\b[ \t]*\r?\n?([\s\S]*?)```/i;
 
 /** The first fenced block with no language tag. */
 const PLAIN_FENCE = /```[ \t]*\r?\n([\s\S]*?)```/;
-
-/** The outcome of reading JSON: the value, or a failure (JSON can itself be null). */
-type Parsed = { ok: true; value: unknown } | { ok: false };
-
-/** Whether a value is a JSON object (not null, not an array). */
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function tryParse(source: string): Parsed {
-	try {
-		return { ok: true, value: JSON.parse(source) };
-	} catch {
-		return { ok: false };
-	}
-}
 
 /**
  * Finds the JSON in a reply. Tries the first json fence, then the first plain
@@ -273,11 +259,11 @@ function flatArgs(entry: Record<string, unknown>, plainText: boolean): Record<st
  * `input`/`parameters` with other keys beside it is an argument of that name, read flat.
  */
 function readCall(entry: unknown, index: number, problems: string[]): ToolCall | null {
-	if (!isObject(entry)) {
+	if (!isJsonObject(entry)) {
 		problems.push(`tool_calls[${index}] was not an object`);
 		return null;
 	}
-	const fn = isObject(entry.function) ? entry.function : entry;
+	const fn = isJsonObject(entry.function) ? entry.function : entry;
 	const name = entry.tool || fn.name;
 	const sources = [entry.args, fn.arguments, entry.input, fn.input, entry.parameters, fn.parameters];
 	// A null source counts as absent: "args": null beside OpenAI's arguments still means those arguments.
@@ -287,7 +273,7 @@ function readCall(entry: unknown, index: number, problems: string[]): ToolCall |
 		const text = args.trim();
 		const parsed: Parsed = text ? tryParse(text) : { ok: true, value: {} };
 		const ownText = taken === 2 || taken === 4;
-		if (ownText && !(text && parsed.ok && isObject(parsed.value)) && Object.keys(flatArgs(entry, false)).length) {
+		if (ownText && !(text && parsed.ok && isJsonObject(parsed.value)) && Object.keys(flatArgs(entry, false)).length) {
 			args = flatArgs(entry, true);
 		} else if (parsed.ok) {
 			args = parsed.value;
@@ -300,7 +286,7 @@ function readCall(entry: unknown, index: number, problems: string[]): ToolCall |
 		problems.push(`tool_calls[${index}] named no tool`);
 		return null;
 	}
-	if (!isObject(args)) {
+	if (!isJsonObject(args)) {
 		problems.push(`tool_calls[${index}] args were not an object`);
 		return null;
 	}
@@ -314,7 +300,7 @@ function readCall(entry: unknown, index: number, problems: string[]): ToolCall |
  */
 function readCalls(raw: unknown, problems: string[]): { calls: ToolCall[]; dropped: boolean } {
 	let entries: unknown = raw ?? [];
-	if (isObject(entries)) entries = [entries];
+	if (isJsonObject(entries)) entries = [entries];
 	if (!Array.isArray(entries)) {
 		problems.push('tool_calls was not a list');
 		return { calls: [], dropped: true };
@@ -341,11 +327,11 @@ function unusable(problem: string): TextReply {
  * thing in words the model can act on. `done` holds only when the reply asked to finish with a non-
  * blank answer and no call was dropped. @param text - Bare JSON, or JSON in a fence or among prose.
  */
-export function parseReply(text: string): TextReply {
+function parseReply(text: string): TextReply {
 	const parsed = extractJson(text);
 	if (!parsed.ok) return unusable('the reply was not valid JSON');
 	const reply = parsed.value;
-	if (!isObject(reply)) return unusable(`the reply was a JSON ${jsonType(reply)}, not an object`);
+	if (!isJsonObject(reply)) return unusable(`the reply was a JSON ${jsonType(reply)}, not an object`);
 
 	const problems: string[] = [];
 	const { calls, dropped } = readCalls(reply.tool_calls, problems);

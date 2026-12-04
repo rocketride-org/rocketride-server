@@ -36,7 +36,7 @@ import { messageOf } from 'shared/modules/agent/toolkits/common';
 import type { AgentReport } from 'shared/modules/agent/turn';
 import type { AppBuilderStage, FrameOptions } from 'shared/tools/appdev';
 import { STAGE_PREF_KEY } from 'shared/tools/appdev/views/builder/AppBuilderScreen';
-import { APPROVAL_SETTING_KEYS } from 'shared/tools/toolSettings';
+import { AGENT_LIMIT_KEYS, AGENT_MODEL_KEY, APPROVAL_SETTING_KEYS } from 'shared/tools/toolSettings';
 import { getDocs } from '../docs';
 import { appPrefsStore } from '../surfaces/devtools/devToolPins';
 import { scaffoldApp } from '../surfaces/preview/session/appStore';
@@ -56,12 +56,6 @@ import { watchPlace } from './watch';
 
 /** The frame the New App wizard starts with (NewAppForm's initial options): full screen. */
 const WIZARD_FRAME: FrameOptions = { sidebar: false, statusFooter: false, docTabs: false };
-
-/** Why an app page does not open once another team's workspace is current. */
-const PAGE_TEAM_CHANGED = 'the team changed while the preview was starting';
-
-/** Why a view does not open once another team's workspace is current. */
-const VIEW_TEAM_CHANGED = 'the team changed before the view opened';
 
 /**
  * The App Builder's UI prefs for one app, as AppBuilderProvider scopes them: the app's own partition,
@@ -94,11 +88,11 @@ export function agentDevSession(session: WebDevSession): AgentDevSession {
 // APPROVALS — the user's settings behind the agent's approvals
 // =============================================================================
 
-/** The settings behind the agent's approvals, from shared/tools/toolSettings.ts, where their rows are declared, so a key can't drift from its row. */
-const APPROVAL_KEYS = APPROVAL_SETTING_KEYS;
-
 /** Writes one setting: the workspace's updateSetting. */
 type SettingWriter = (key: string, value: string | boolean) => void;
+
+/** The writer RocketApp last pushed. A write comes back through RocketApp's next push, so the workspace is the one source. */
+let writeSetting: SettingWriter | null = null;
 
 /**
  * The agent's approval settings: anything but 'auto' reads as Ask, and anything but true as no
@@ -106,8 +100,8 @@ type SettingWriter = (key: string, value: string | boolean) => void;
  */
 function approvalPrefsOf(settings: Readonly<Record<string, unknown>>): ApprovalPrefs {
 	return {
-		mode: settings[APPROVAL_KEYS.mode] === 'auto' ? 'auto' : 'ask',
-		grants: grantsFrom((grant) => settings[APPROVAL_KEYS[grant]] === true),
+		mode: settings[APPROVAL_SETTING_KEYS.mode] === 'auto' ? 'auto' : 'ask',
+		grants: grantsFrom((grant) => settings[APPROVAL_SETTING_KEYS[grant]] === true),
 	};
 }
 
@@ -116,13 +110,9 @@ function samePrefs(a: ApprovalPrefs, b: ApprovalPrefs): boolean {
 	return a.mode === b.mode && GRANTS.every((grant) => a.grants[grant] === b.grants[grant]);
 }
 
-/**
- * The user's approval settings for every agent chat in the page. A write goes to the workspace's
- * settings and comes back through RocketApp's next push, so the workspace is the one source.
- */
+/** The user's approval settings for every agent chat in the page. */
 class ApprovalFeed {
 	private prefs: ApprovalPrefs = approvalPrefsOf({});
-	private write: SettingWriter | null = null;
 	private readonly listeners = new Set<() => void>();
 
 	/** What a run gets: it reads, hears changes and grants, with no way to set the mode. */
@@ -134,15 +124,14 @@ class ApprovalFeed {
 				this.listeners.delete(listener);
 			};
 		},
-		grant: (kind) => this.write?.(APPROVAL_KEYS[kind], true),
+		grant: (kind) => writeSetting?.(APPROVAL_SETTING_KEYS[kind], true),
 	};
 
 	/** What the chat's mode switch gets. */
-	readonly controls: ApprovalControls = { ...this.run, setMode: (mode) => this.write?.(APPROVAL_KEYS.mode, mode) };
+	readonly controls: ApprovalControls = { ...this.run, setMode: (mode) => writeSetting?.(APPROVAL_SETTING_KEYS.mode, mode) };
 
 	/** Takes the settings as they now stand; unchanged settings tell no one, so RocketApp may push on every change. */
-	push(settings: Readonly<Record<string, unknown>>, write: SettingWriter): void {
-		this.write = write;
+	push(settings: Readonly<Record<string, unknown>>): void {
 		const next = approvalPrefsOf(settings);
 		if (samePrefs(next, this.prefs)) return;
 		this.prefs = next;
@@ -157,15 +146,9 @@ const approvalFeed = new ApprovalFeed();
 // LIMITS — how far one agent turn goes before it pauses
 // =============================================================================
 
-/** The settings behind a turn's limits, as shared/tools/toolSettings.ts declares them. */
-const LIMIT_KEYS: Readonly<Record<keyof AgentLimits, string>> = {
-	steps: 'rocketride.pipeBuilder.agentStepLimit',
-	costUsd: 'rocketride.pipeBuilder.agentCostLimit',
-};
-
 /** One limit (0 means off); a missing, negative or garbled value reads as the default, so it fails safe. */
 function limitOf(settings: Readonly<Record<string, unknown>>, key: keyof AgentLimits): number {
-	const value = settings[LIMIT_KEYS[key]];
+	const value = settings[AGENT_LIMIT_KEYS[key]];
 	return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : DEFAULT_LIMITS[key];
 }
 
@@ -176,24 +159,18 @@ let limits: AgentLimits = DEFAULT_LIMITS;
 // THE LAST MODEL — what a new agent chat starts with
 // =============================================================================
 
-/** The setting behind it, as shared/tools/toolSettings.ts declares it. */
-const MODEL_KEY = 'rocketride.pipeBuilder.agentDefaultModel';
-
 /** The last pick as the settings now stand; a missing or garbled value reads as the default. */
 let lastModel: ModelChoice = DEFAULT_MODEL;
-
-/** Writes the last pick; it comes back through RocketApp's next push, so the workspace is the one source. */
-let writeSetting: SettingWriter | null = null;
 
 /**
  * Pushes the workspace settings into the agent's approvals, limits and last model.
  * RocketApp calls it on every settings change.
  */
 export function feedApprovalSettings(settings: Readonly<Record<string, unknown>>, write: SettingWriter): void {
-	approvalFeed.push(settings, write);
-	limits = { steps: Math.floor(limitOf(settings, 'steps')), costUsd: limitOf(settings, 'costUsd') };
-	lastModel = parseModelChoice(settings[MODEL_KEY]) ?? DEFAULT_MODEL;
 	writeSetting = write;
+	approvalFeed.push(settings);
+	limits = { steps: Math.floor(limitOf(settings, 'steps')), costUsd: limitOf(settings, 'costUsd') };
+	lastModel = parseModelChoice(settings[AGENT_MODEL_KEY]) ?? DEFAULT_MODEL;
 }
 
 // =============================================================================
@@ -207,9 +184,8 @@ export function feedApprovalSettings(settings: Readonly<Record<string, unknown>>
  *
  * @param client - The connected client; it supplies the publisher and packs deploys.
  * @param ws - The workspace the host is bound to: its view and its scope.
- * @param report - The reporter RocketApp got from useReport(). RocketApp renders inside the shell's
- *   TelemetryProvider, so this is the real one; the agent's sidebar renders outside it and would get
- *   the do-nothing one. The shell keeps one reporter per app for the page's life.
+ * @param report - The reporter RocketApp got from useReport(). The agent's session reads it on each turn,
+ *   outside React, so it comes through the host. The shell keeps one reporter per app for the page's life.
  * @returns The host to install with setAgentHost().
  */
 export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, report: AgentReport): AgentHost {
@@ -255,13 +231,13 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 			}
 		},
 		// step: always the agent's own hidden copy, in this host's team only
-		openAppPage: (app, opts) => (current() ? openAppPage(client, app, opts) : Promise.reject(new Error(PAGE_TEAM_CHANGED))),
+		openAppPage: (app, opts) => (current() ? openAppPage(client, app, opts) : Promise.reject(new Error('the team changed while the preview was starting'))),
 		// step: the chat's live view of those copies; UI only, a run never reads it
 		watchFor: (conversationId) => watchPlace({ kind: 'chat', conversationId }),
 		// step: the user's own builder or canvas beside this turn's chat, in this host's team only. A builder
 		// goes to Design first through its stage pref: one opening reads it, an open one follows it live
 		showView: async (view, { conversationId }) => {
-			if (!current()) throw new Error(VIEW_TEAM_CHANGED);
+			if (!current()) throw new Error('the team changed before the view opened');
 			const docs = getDocs();
 			if (!docs) throw new Error('the editor area is not open');
 			if (view.kind === 'app') builderPrefs(view.app.id).set(STAGE_PREF_KEY, 'design' satisfies AppBuilderStage);
@@ -290,7 +266,7 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		},
 		approvals: { run: approvalFeed.run, controls: approvalFeed.controls },
 		limits: { read: () => limits },
-		lastModel: { read: () => lastModel, write: (choice) => writeSetting?.(MODEL_KEY, modelSetting(choice)) },
+		lastModel: { read: () => lastModel, write: (choice) => writeSetting?.(AGENT_MODEL_KEY, modelSetting(choice)) },
 		// step: while another team's workspace is current an old run finds no editor, so it opens no
 		// dialog, and an answer given after a switch saves and discards nothing
 		editor: (path) => {

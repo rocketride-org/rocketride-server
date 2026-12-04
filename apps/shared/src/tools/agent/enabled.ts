@@ -32,9 +32,9 @@
  *
  * A saved devToolPins list that lacks builtin.agent (a strip arranged while
  * this was off, or a list the VS Code host wrote, which never includes it)
- * leaves the Agent out of that strip. The fix is a ONE-TIME migration that
- * adds builtin.agent back to existing lists once and records that it ran.
- * Not a permanent "missing = enabled" rule: removing the id is the only way
+ * leaves the Agent out of that strip. rocket-ui's useDevToolPins runs a
+ * ONE-TIME migration (restorePinOnce) that adds builtin.agent back to an
+ * existing list once and records that it ran. Not a permanent "missing = enabled" rule: removing the id is the only way
  * to disable a builtin, so that rule would make the Agent impossible to turn
  * off.
  */

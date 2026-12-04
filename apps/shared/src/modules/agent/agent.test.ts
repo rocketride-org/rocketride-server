@@ -192,7 +192,7 @@ function shown(vfs: StagedFileSystem, path: string): Promise<string | null> {
 // TEAMS AND KEYS
 // =============================================================================
 
-test('a conversation from another team is refused, and one saved before scopes records its team before the model or a pasted key is reached', async () => {
+test('a conversation from another team is refused, one saved before scopes records its team before the model or a pasted key is reached, and a group is never taken for a scope', async () => {
 	const key = `sk-proj-${'h'.repeat(40)}`;
 	const written = store();
 	setAgentHost(hostIn('team-b'));
@@ -205,6 +205,9 @@ test('a conversation from another team is refused, and one saved before scopes r
 	await assert.rejects(old.execute(`Use ${key}`, undefined, turn()), /looks like it contains a key/);
 	assert.equal((written.get(sessionPath(OLD_SESSION)) as AgentSessionFile).scopeKey, 'team-b');
 	assert.ok(![...written.values()].some((file) => JSON.stringify(file).includes(key)), 'a saved file holds the key');
+	// step: the playground lists a new conversation under the group its catalog row carries
+	const grouped = AgentSession.newSession('conn-x');
+	assert.deepEqual({ group: grouped.meta().group, scopeKey: grouped.scopeKey }, { group: 'conn-x', scopeKey: undefined });
 });
 
 test('a key in a stored turn, its card or a run record is redacted when the session saves again', async () => {
@@ -288,7 +291,7 @@ test("Undo on the latest turn's card outlives a refused message, puts the file b
 	setAgentHost(hostOver(vfs));
 	const session = AgentSession.newSession();
 	// step: the chat the Agent tab drives
-	const chat = new TurnController({ initialMessages: session.messages, request: () => async (text, sink, turn) => (await session.execute(text, sink, turn)).results, now: () => '12:00', stopGraceMs: 0 });
+	const chat = new TurnController({ initialMessages: session.messages, request: () => async (text, sink, turn) => (await session.execute(text, sink, turn)).results, stopGraceMs: 0 });
 	chat.send('Change a.txt.');
 	await until(() => chat.snapshot().phase === 'idle' && closingRows(session, chat).length === 1);
 	assert.equal(backend.files.get('a.txt'), 'ALPHA');
@@ -317,15 +320,14 @@ test('a running turn belongs to the conversation: a second look-up gets the same
 	setAgentHost({ ...hostOver(vfs), onChatClosed: (_id, closed) => ((close = closed), () => undefined) });
 	const saved = (): AgentSessionFile | undefined => written.get(sessionPath(OPEN_SESSION)) as AgentSessionFile | undefined;
 	const session = await AgentSession.getSession(OPEN_SESSION);
-	// step: the chat the first tab's useChatMessages makes, which the conversation adopts
-	const chat = new TurnController({ initialMessages: session.messages, request: () => session.request, now: () => '12:00', stopGraceMs: 0 });
-	session.adopt(chat);
+	// step: the conversation's chat, which every tab's useChatMessages runs
+	const chat = session.chat;
+	assert.ok(chat);
 	chat.send('Delete a.txt.');
 	await until(() => chat.snapshot().asks.length === 1);
 	// step: a tab drawn again mid-turn looks the conversation up and gets the same running chat
 	assert.equal(await AgentSession.getSession(OPEN_SESSION), session);
 	assert.equal(AgentSession.loaded(OPEN_SESSION), session);
-	session.adopt(new TurnController({ request: () => session.request }));
 	assert.equal(session.chat, chat);
 	assert.equal(chat.snapshot().phase, 'running');
 	chat.answerAsk(chat.snapshot().asks[0].id, 'approve');
@@ -414,15 +416,17 @@ test("auto: a teammate's server edit to a file the agent created refuses the Und
 // =============================================================================
 
 /**
- * An engine as connections behave on it: a control holds the key its connection had when it started,
- * and a submit of a running pipeline is answered by its control. A key that is not 'good' is refused.
- * Its models have no native tool calling, which the node decides before the key is used.
+ * An engine as connections behave on it: a control holds the key its connection had when it started
+ * or was last restarted, and a submit of a running pipeline is answered by its control. A key that is
+ * not 'good' is refused. Its models have no native tool calling, which the node decides before the key is used.
  */
-function connectedEngine(key: { now: string }, replies: string[]): Record<string, unknown> & { started: Submitted[] } {
+function connectedEngine(key: { now: string }, replies: string[]): Record<string, unknown> & { started: Submitted[]; restarted: string[] } {
 	const controls = new Map<string, string>();
 	const started: Submitted[] = [];
+	const restarted: string[] = [];
 	return {
 		started,
+		restarted,
 		submit: async (o: Submitted) => {
 			const token = `tk_${o.pipeline.project_id}`;
 			if (!controls.has(token)) {
@@ -432,7 +436,11 @@ function connectedEngine(key: { now: string }, replies: string[]): Record<string
 			if (isTurn(o)) return { token, ...TOOLS_UNSUPPORTED };
 			return { token, answers: [controls.get(token) === 'good' ? replies.shift() : "**LLM error** — AuthenticationError: Error code: 401 - {'error': {'message': 'invalid x-api-key'}}"] };
 		},
-		terminate: async (token: string) => void controls.delete(token),
+		restart: async ({ token }: { token: string }) => {
+			if (!controls.has(token)) throw new Error('Access denied: not your control, or it no longer exists');
+			controls.set(token, key.now);
+			restarted.push(token);
+		},
 	};
 }
 
@@ -449,7 +457,7 @@ test("with no connection the turn ends on the connection card: Choose connection
 	});
 	setAgentHost(hostOver(workspace({}).vfs));
 	const session = AgentSession.newSession();
-	const chat = new TurnController({ initialMessages: session.messages, request: () => async (text, sink, turn) => (await session.execute(text, sink, turn)).results, now: () => '12:00', stopGraceMs: 0 });
+	const chat = new TurnController({ initialMessages: session.messages, request: () => async (text, sink, turn) => (await session.execute(text, sink, turn)).results, stopGraceMs: 0 });
 	chat.send('Build it.');
 	await until(() => chat.snapshot().phase === 'idle' && closingRows(session, chat).length === 1);
 	const [row] = closingRows(session, chat);
@@ -472,20 +480,21 @@ test("with no connection the turn ends on the connection card: Choose connection
 	assert.deepEqual(sent, [CONTINUE_TEXT]);
 });
 
-test('a refusal a fresh control repeats ends on the refused card, and after the fix Continue starts a control that answers', async () => {
+test('a refusal a restarted control repeats ends on the refused card, and after the fix Continue restarts the control, which answers', async () => {
 	const key = { now: 'wrong' };
 	const engine = connectedEngine(key, [doneReply('Answered.')]);
 	store(engine);
 	setAgentHost(hostOver(workspace({}).vfs));
 	const session = AgentSession.newSession();
 	const { turn: refused } = await session.execute('Build it.', undefined, turn());
-	assert.equal(engine.started.length, 2, 'the refusal was tried once more on a fresh control');
+	assert.deepEqual(engine.restarted, ['tk_rocket-agent-anthropic'], 'the refusal was tried once more after the control read its connection again');
 	assert.deepEqual({ outcome: refused.outcome, kind: refused.request?.kind, section: refused.request?.section }, { outcome: 'needs_input', kind: 'connection', section: agentConnectionsSection('dev:rocket-agent-anthropic') });
 	assert.match(refused.finalText, /^Anthropic refused the key in the agent's connection\. Fix it in Agent Connections, then press Continue\.$/);
-	// step: the running control still holds the wrong key, so the fix only shows once the fresh try starts another
+	// step: the running control still holds the wrong key, so the fix only shows once the fresh try restarts it
 	key.now = 'good';
 	const { turn: fixed } = await session.execute(CONTINUE_TEXT, undefined, turn());
-	assert.equal(engine.started.length, 3);
+	assert.equal(engine.restarted.length, 2);
+	assert.equal(engine.started.length, 1, 'every send ran on the one control, which was restarted in place and never stopped');
 	assert.deepEqual({ outcome: fixed.outcome, finalText: fixed.finalText }, { outcome: 'done', finalText: 'Answered.' });
 });
 

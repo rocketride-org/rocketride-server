@@ -55,17 +55,14 @@ export interface PriceRow {
 	cachesPrefix: boolean;
 }
 
-/** Where the prices come from, and the day they were read there. */
-export const PRICES_SOURCES = [
-	{ url: 'https://platform.claude.com/docs/en/about-claude/pricing', read: '2026-11-04' },
-	{ url: 'https://developers.openai.com/api/docs/pricing', read: '2026-11-04' },
-] as const;
-
 /**
  * The prices the meter knows: every model the picker offers (modelEngine.ts). OpenAI's are its standard
  * short-context rates, and Haiku 5.5's are for prompts up to 100,000 tokens. Anthropic's model node marks
  * the cached start (nodes/src/nodes/llm_anthropic/anthropic.py, SUPPORTS_PROMPT_CACHE_PREFIX). OpenAI's
  * does not, so its cache rates are never read and repeat the input rate.
+ *
+ * Read on 2026-11-04 from https://platform.claude.com/docs/en/about-claude/pricing and
+ * https://developers.openai.com/api/docs/pricing.
  */
 export const PRICES: readonly PriceRow[] = [
 	{ model: 'claude-fable-5-1', input: 10, cacheWrite: 12.5, cacheRead: 0.25, output: 50, cachesPrefix: true },
@@ -90,7 +87,7 @@ export const ASSUMED_PRICE: Omit<PriceRow, 'model'> = { input: 5, cacheWrite: 5,
 /** Characters per token, for sizing a reservation before the request is sent. Nothing shown or reported comes from it. */
 export const CHARS_PER_TOKEN = 4;
 
-/** The output a request reserves when the model's configuration sets no maximum, in tokens. */
+/** The output each request reserves, in tokens. */
 export const OUTPUT_ALLOWANCE_TOKENS = 8192;
 
 /** How long a cached prompt start lives after the last request that wrote or read it: five minutes. */
@@ -136,23 +133,19 @@ export function dollars(usd: number): string {
 /**
  * A cost as the chat shows it.
  *
- * @param estimated - Only for a turn saved before real counts, whose cost came from characters.
- * @returns "~$0.42 est." or "<$0.01 est." when estimated, else "$0.42" or "<$0.01".
+ * @returns "$0.42" or "<$0.01".
  */
-export function costText(usd: number, estimated = false): string {
-	const text = usd < 0.005 ? '<$0.01' : estimated ? `~${dollars(usd)}` : dollars(usd);
-	return estimated ? `${text} est.` : text;
+export function costText(usd: number): string {
+	return usd < 0.005 ? '<$0.01' : dollars(usd);
 }
 
 /**
  * Tokens as the chat shows them.
  *
- * @param estimated - Only for a turn saved before real counts, whose tokens came from characters.
- * @returns "~12,345 tokens est." when estimated, else "12,345 tokens".
+ * @returns "12,345 tokens".
  */
-export function tokensText(tokens: number, estimated: boolean): string {
-	const count = `${tokens.toLocaleString('en-US')} tokens`;
-	return estimated ? `~${count} est.` : count;
+export function tokensText(tokens: number): string {
+	return `${tokens.toLocaleString('en-US')} tokens`;
 }
 
 /**
@@ -252,12 +245,6 @@ export interface MeterOptions {
 	model?: string;
 	/** The turn's cost limit in USD; 0 or unset means none. */
 	limitUsd?: number;
-	/** The model's configured output maximum in tokens; unset reserves OUTPUT_ALLOWANCE_TOKENS. */
-	outputMax?: number;
-	/** The clock, in milliseconds (default Date.now). */
-	now?: () => number;
-	/** The price table (default PRICES). */
-	prices?: readonly PriceRow[];
 }
 
 function tokensIn(chars: number): number {
@@ -280,20 +267,15 @@ export class UsageMeter implements Meter {
 	private readonly rates: Omit<PriceRow, 'model'>;
 	/** The limit in USD; 0 when there is none. */
 	readonly limitUsd: number;
-	/** The output each request reserves, in tokens. */
-	private readonly allowance: number;
-	private readonly now: () => number;
 	/** When the last request that wrote or read the cached start began; unset until one settled with counts. */
 	private cachedAt: number | undefined;
 	/** Each request sent, as it counts now. */
 	private readonly requests: Counted[] = [];
 
 	constructor(o: MeterOptions = {}) {
-		this.row = (o.prices ?? PRICES).find((row) => row.model === o.model);
+		this.row = PRICES.find((row) => row.model === o.model);
 		this.rates = this.row ?? ASSUMED_PRICE;
 		this.limitUsd = o.limitUsd && o.limitUsd > 0 ? o.limitUsd : 0;
-		this.allowance = o.outputMax && o.outputMax > 0 ? o.outputMax : OUTPUT_ALLOWANCE_TOKENS;
-		this.now = o.now ?? Date.now;
 	}
 
 	/** The cost of the requests so far for the limit: real counts where they came, reservations elsewhere; a model with no known price counts at ASSUMED_PRICE. */
@@ -309,7 +291,7 @@ export class UsageMeter implements Meter {
 	 * @throws CostLimitError when the cost so far plus this reservation passes the limit; nothing is reserved.
 	 */
 	reserve(size: RequestSize): Reservation {
-		const at = this.now();
+		const at = Date.now();
 		const { rates } = this;
 		const start = tokensIn(size.cachedChars);
 		const rest = tokensIn(size.freshChars);
@@ -318,7 +300,7 @@ export class UsageMeter implements Meter {
 		const writes = cached && (this.cachedAt === undefined || at - this.cachedAt > CACHE_LIFE_MS);
 		const startRate = !cached ? rates.input : writes ? rates.cacheWrite : rates.cacheRead;
 		const inputUsd = (start * startRate + rest * rates.input) / 1e6;
-		const request: Counted = { usd: inputUsd + (this.allowance * rates.output) / 1e6 };
+		const request: Counted = { usd: inputUsd + (OUTPUT_ALLOWANCE_TOKENS * rates.output) / 1e6 };
 		if (this.limitUsd > 0 && this.spentUsd + request.usd > this.limitUsd) {
 			const used = this.snapshot();
 			throw new CostLimitError(used.usd, this.limitUsd, used.uncounted);

@@ -32,13 +32,13 @@
  * The loop never sees a message: the session holds the conversation and talks to the model.
  */
 
-import { isJsonObject, redactText } from '../toolkits/common';
+import { isJsonObject, redactText, workspacePath } from '../toolkits/common';
 import { stripAppsPrefix } from '../toolkits/inventory';
 import { PIPELINE_METHODS } from '../toolkits/rocketrideClient';
 import type { SecretMarkers } from '../toolkits/secretMarkers';
 import { RefusedError, type AgentTool, type ToolAct, type ToolStep, type UserTime } from '../tools';
 import { ownName, type AgentEvents, type TurnReport } from '../turn';
-import { MEMORY_PEEK_TOOL, peek, resolveAnswerRefs, resolveArgRefs, resultKey, RunMemory } from './memory';
+import { MEMORY_PEEK_TOOL, peek, resolveAnswerRefs, resolveArgRefs, resultKey, type RunMemory } from './memory';
 import type { ResultEntry, StopReason, ToolCall } from './plan';
 import { NO_ROUND, type CallResult, type ModelSession, type PlannedCall, type Round } from './session';
 import { previewArgs, summarize, withCommas } from './summary';
@@ -318,19 +318,6 @@ function pauses(reason: StopReason): boolean {
 }
 
 // =============================================================================
-// WAVE SCHEDULING — which calls run together, which wait, and how long each may take
-// =============================================================================
-
-/**
- * Wave starts every call in a wave at once, which is wrong for calls that change the same file, or
- * read a file an earlier call changes. Here a call starts once every earlier call in the wave whose
- * write paths overlap the paths it reads or writes has finished or timed out; a call that reads and
- * writes no named path never waits. A call over its per-tool limit is reported as timed out and the
- * wave moves on. The tool cannot be cancelled, so its promise goes into `late` until the loop reads
- * how it ended.
- */
-
-// =============================================================================
 // OUTCOMES — what a call left behind
 // =============================================================================
 
@@ -339,13 +326,8 @@ function pauses(reason: StopReason): boolean {
  * failed, act refused, stopped first, or held back behind a timed-out call), or its tool refused it
  * with a RefusedError. The finish rule does not hear of it.
  */
-export type CallOutcome = { ok: true; result: string; ms: number } | { ok: false; error: string; ms: number; timedOut: boolean; unstarted?: true };
+type CallOutcome = { ok: true; result: string; ms: number } | { ok: false; error: string; ms: number; timedOut: boolean; unstarted?: true };
 
-/**
- * Shows each value the file tools hid as its marker, then runs redactText. Every outcome passes
- * here before anything reads it, so no credential reaches the stored result, the model, a
- * thinking line or the finish rule.
- */
 /**
  * A ran call's outcome as its event says it. `unstarted` covers a refusal at approval, a held-back
  * call, a stop before start and a RefusedError alike; the loop cannot tell them apart.
@@ -355,6 +337,11 @@ function toolOutcome(outcome: CallOutcome): AgentEvents['agent_tool:call']['outc
 	return outcome.timedOut ? 'timeout' : outcome.unstarted ? 'not_run' : 'error';
 }
 
+/**
+ * Shows each value the file tools hid as its marker, then runs redactText. Every outcome passes
+ * here before anything reads it, so no credential reaches the stored result, the model, a
+ * thinking line or the finish rule.
+ */
 function redactOutcome(outcome: CallOutcome, secrets?: SecretMarkers): CallOutcome {
 	return outcome.ok ? { ...outcome, result: hideSecrets(outcome.result, secrets) } : { ...outcome, error: hideSecrets(outcome.error, secrets) };
 }
@@ -408,7 +395,7 @@ function writePaths(call: ToolCall): string[] {
 			return typeof args.appName === 'string' ? cleanPath(`apps/${args.appName}-ui`) : [];
 		// use_app refuses anything but the app's folder, bare or as apps/<folder>, so its key always matches.
 		// check_app also takes a manifest id or a name; that key (apps/local.daybook) holds no real path, so
-		// such a call orders against nothing, as it did before
+		// such a call orders against nothing
 		case 'use_app':
 		case 'check_app':
 			return typeof args.app === 'string' ? cleanPath(`apps/${stripAppsPrefix(args.app)}`) : [];
@@ -421,9 +408,10 @@ function writePaths(call: ToolCall): string[] {
 }
 
 /**
- * The workspace paths a call reads, spelled as in `writePaths`: the file a read or stat names, and
+ * The workspace paths a call reads: the file a read or stat names, spelled as in `writePaths`, and
  * the pipe a `rocketride_client` validate, use, restart or deploy.add reads while it prepares
- * (`withPipelineFile` in `../toolkits/rocketrideClient.ts`).
+ * (`withPipelineFile` in `../toolkits/rocketrideClient.ts`), spelled as `pipelineArg` spells it.
+ * That one accepts `./pipelines/a.pipe` for `pipelines/a.pipe`, so `cleanPath` would miss the match.
  */
 function readPaths(call: ToolCall): string[] {
 	const { args } = call;
@@ -433,7 +421,13 @@ function readPaths(call: ToolCall): string[] {
 			return cleanPath(args.path);
 		case 'rocketride_client': {
 			const first: unknown = Array.isArray(args.params) ? args.params[0] : undefined;
-			return PIPELINE_METHODS.has(String(args.method)) && isJsonObject(first) ? cleanPath(first.filepath) : [];
+			if (!PIPELINE_METHODS.has(String(args.method)) || !isJsonObject(first) || typeof first.filepath !== 'string') return [];
+			try {
+				return [workspacePath(first.filepath.trim())];
+			} catch {
+				// a path the tool refuses reads nothing
+				return [];
+			}
 		}
 		default:
 			return [];
@@ -514,7 +508,6 @@ function timed<T>(work: () => Promise<T>, limitMs: number, signal: AbortSignal, 
 		const running = new Promise<T>((done) => done(work()));
 
 		// step: the clock runs only while no tool question is open; `left` is what remains of the limit
-		const limited = Number.isFinite(limitMs) && limitMs > 0;
 		let left = leftMs;
 		let since = 0;
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -539,10 +532,10 @@ function timed<T>(work: () => Promise<T>, limitMs: number, signal: AbortSignal, 
 				left = Math.max(0, left - (performance.now() - since));
 			} else if (timer === undefined) arm();
 		};
-		const stopHearing = limited && userTime ? userTime.subscribe(pauseOrResume) : () => undefined;
-		if (limited && !userTime?.asking) arm();
-		// step: the limit used so far, read before the timer is cleared; with no limit it is the elapsed time
-		const used = (): number => (limited ? Math.round(leftMs - (timer === undefined ? left : Math.max(0, left - (performance.now() - since)))) : elapsed());
+		const stopHearing = userTime ? userTime.subscribe(pauseOrResume) : () => undefined;
+		if (!userTime?.asking) arm();
+		// step: the limit used so far, read before the timer is cleared
+		const used = (): number => Math.round(leftMs - (timer === undefined ? left : Math.max(0, left - (performance.now() - since))));
 
 		const cut = (): void => {
 			if (over) return;
@@ -652,7 +645,7 @@ async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (
 /** One run's memory, results and timed-out calls. */
 class WaveRun {
 	/** Every stored tool result. */
-	readonly memory = new RunMemory();
+	readonly memory: RunMemory = new Map();
 	/** How many tool calls the model planned. */
 	toolCalls = 0;
 	/** What every call left behind, oldest first, for the partial report. */
@@ -719,7 +712,6 @@ class WaveRun {
 		const entries = prepared.map((p, i) => {
 			const tool = ownName(p.call.tool, offered);
 			if ('entry' in p) {
-				if (!('skipped' in p) && p.call.tool !== PEEK_TOOL) ran.push({ tool: p.call.tool, args: p.call.args, error: p.entry.error });
 				this.o.report?.('agent_tool:call', { tool, outcome: 'skipped' in p ? 'skipped' : p.entry.error ? 'error' : 'ok', ms: 0, wave });
 				return this.withCall(p.entry, p.call);
 			}
@@ -782,7 +774,7 @@ class WaveRun {
 	 * @param args - The arguments the call ran with, for the tool's own view of its result.
 	 */
 	private store(tool: string, key: string, result: string, args: Record<string, unknown>): Entry {
-		this.memory.put(key, result);
+		this.memory.set(key, result);
 		const entry: Entry = { tool, key, summary: this.summaryOf(tool, result, args) };
 		if (tool === this.o.finish.checkTool) return entry;
 		const prior = setDefault(this.seenResults, result, key);
@@ -848,7 +840,7 @@ class WaveRun {
 			const entry: Entry = { tool: call.tool, key, args: previewArgs(call.args) };
 			if (call.error !== undefined) entry.error = call.error;
 			else {
-				this.memory.put(key, call.result ?? '');
+				this.memory.set(key, call.result ?? '');
 				entry.summary = this.summaryOf(call.tool, call.result ?? '', call.args);
 			}
 			entry.note = LATE_NOTE;

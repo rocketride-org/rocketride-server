@@ -58,7 +58,7 @@ const OWN_DIALOG = 'data-agent-choice';
 // =============================================================================
 
 /** One question on screen, and a way to take it down unanswered. */
-export interface ShownChoice {
+interface ShownChoice {
 	answer: Promise<UnsavedChoice>;
 	close: () => void;
 }
@@ -69,7 +69,7 @@ export interface ShownChoice {
  * 'unasked', unshown; one whose signal aborts resolves 'keep' and is taken
  * down.
  */
-export function queueChoices(show: (title: string, message: string) => ShownChoice, blocked: () => boolean = () => false): ChoiceFn {
+function queueChoices(show: (title: string, message: string) => ShownChoice, blocked: () => boolean): ChoiceFn {
 	let turn: Promise<unknown> = Promise.resolve();
 	return (title, message, signal) => {
 		const ask = (): Promise<UnsavedChoice> => {
@@ -105,8 +105,8 @@ export function queueChoices(show: (title: string, message: string) => ShownChoi
  * name, checkVisibilityCSS. A browser without checkVisibility counts every
  * dialog, so a question never opens over another.
  */
-export function otherDialogOpen(root: ParentNode = document): boolean {
-	return [...root.querySelectorAll(OPEN_DIALOG)].some((dialog) => !dialog.closest(`[${OWN_DIALOG}]`) && dialog.checkVisibility?.({ visibilityProperty: true, checkVisibilityCSS: true }) !== false);
+function otherDialogOpen(): boolean {
+	return [...document.querySelectorAll(OPEN_DIALOG)].some((dialog) => !dialog.closest(`[${OWN_DIALOG}]`) && dialog.checkVisibility?.({ visibilityProperty: true, checkVisibilityCSS: true }) !== false);
 }
 
 // =============================================================================
@@ -141,4 +141,4 @@ function mountChoice(title: string, message: string): ShownChoice {
 }
 
 /** Asks the user what to do with their unsaved changes, one dialog at a time. */
-export const showChoice: ChoiceFn = queueChoices(mountChoice, () => otherDialogOpen());
+export const showChoice: ChoiceFn = queueChoices(mountChoice, otherDialogOpen);

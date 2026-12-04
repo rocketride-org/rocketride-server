@@ -25,9 +25,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ConnectionManager, type LayoutNode, type RocketRideClient } from 'shell';
-// the class itself, not the 'shell' barrel: the barrel pulls in stylesheets node cannot load
-import { Documents } from '../../../../packages/shell/src/components/docs/Documents';
+import { ConnectionManager, Documents, type LayoutNode, type RocketRideClient } from 'shell';
 import { WebDevSession } from '../surfaces/preview/session/devSession';
 import { createWorkspace } from '../surfaces/workspace/vfs/workspace';
 import { createRocketAgentHost } from './agentHost';

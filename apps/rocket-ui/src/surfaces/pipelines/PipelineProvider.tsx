@@ -73,8 +73,7 @@ import { MAX_README_IMAGE_BYTES } from 'shared/tools/appdev';
 import { ensureWorkspaceParents, getWorkspaceVfs, readWorkspaceBytes, writeWorkspaceBytes } from '../workspace/vfs/workspace';
 import { openWorkspaceFile } from '../workspace/vfs/openWorkspaceFile';
 import { RESTORED, useCanvasDocument, type CanvasDocs } from './canvasDocument';
-import { StaleVersionError, StaleWriteError } from 'shared/modules/vfs/stagedFileSystem';
-import { SaveDroppedError } from 'shared/modules/agent/host';
+import { SaveDroppedError, StaleVersionError, StaleWriteError } from 'shared/modules/vfs/stagedFileSystem';
 import { downloadJson } from '../../utils/downloadFile';
 import { pickLocalFile } from '../../utils/pickLocalFile';
 
@@ -256,8 +255,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	const saveRef = useRef<() => Promise<void>>(async () => undefined);
 	const canvasSave = useCallback(() => saveRef.current(), []);
 	// Shared with every split of this document.
-	const doc = useCanvasDocument(getWorkspaceVfs(), getDocs() as CanvasDocs, viewPath, uri, canvasSave, tracked);
-	doc.projectVfs = projectVfs;
+	const doc = useCanvasDocument(getWorkspaceVfs(), getDocs() as CanvasDocs, viewPath, uri, projectVfs, canvasSave, tracked);
 
 	// --- Viewport restore on view activation ----------------------------------
 

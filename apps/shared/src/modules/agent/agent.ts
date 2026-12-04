@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // =============================================================================
-// AGENT — the workspace coding agent: transport stub + AgentSession API
+// AGENT — the workspace coding agent: the AgentSession API
 // =============================================================================
 
 /**
@@ -39,67 +39,29 @@
 
 import { getClient } from 'shell';
 import type { ChatMessage, TextResult } from 'shell';
-import type { TurnController } from 'shell/src/components/chat/turns/turnController';
+import { TurnController } from 'shell/src/components/chat/turns/turnController';
 import type { ChatCard, ChatCardAction, ChatTurn } from 'shell/src/components/chat/types';
+import { provenAbsent } from '../vfs/staging';
 import { findAgentHost, getAgentHost } from './host';
 import { DEFAULT_MODEL, parseModelChoice, type ModelChoice } from './model';
 import { offeredModel, openChatModel } from './modelEngine';
 import { BUILDER_PROMPTS } from './prompts';
 import { runAgent } from './run';
-import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, isNotFound, saveAgentGroup, saveSession, saveSessionMeta } from './sessions';
+import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, saveAgentGroup, saveSession, saveSessionMeta } from './sessions';
 import type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
-import { looksLikeCredential, redactDeep, redactText } from './toolkits/common';
+import { looksLikeCredential, messageOf, redactDeep, redactText } from './toolkits/common';
 import type { UndoOutcome, UndoRecord } from './toolkits/undo';
 import { choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, OPEN_CONNECTIONS, OPEN_VARIABLES, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
-import type { AppPrompts } from './wave/plan';
 
 export type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 export { AGENTS_DIR } from './sessions';
 
 // =============================================================================
-// TRANSPORT
+// CHUNKS — where a run's streamed chunks go
 // =============================================================================
 
 /** Streaming callback: one (type, content) pair per agent output chunk. */
 export type AgentCallback = (type: string, content: string) => void;
-
-/** What one agent request is run with. Every part but the turn has a default. */
-export interface AgentOptions {
-	/** The chat turn the request runs in: the conversation before it, the signal Stop aborts, and the messages the user sends during it. */
-	turn: ChatTurn;
-	/** The mounting app's workspace map and guide router (default: the pipe builder's). */
-	prompts?: AppPrompts;
-	/** The model that answers (default: DEFAULT_MODEL). */
-	model?: ModelChoice;
-	/** The conversation the request belongs to; it owns the runs the request starts. */
-	conversationId?: string;
-	/** The turn's id (default: a new one). */
-	turnId?: string;
-	/** The runs the conversation started; the request adds the ones it starts. */
-	runs?: RunRecord[];
-	/** Takes the request's Undo record when its run ends. */
-	undo?: (record: UndoRecord) => void;
-	/** Where the turn's model requests and tool calls are reported, bound to the turn (default: nothing). */
-	report?: TurnReport;
-}
-
-/**
- * The agent transport: one request, run to its answer. Progress and the
- * answer stream to the callback.
- *
- * @param callback - Receives each output chunk as (type, content).
- * @param options - The chat turn, the app's prompts, and the model.
- * @throws A TurnError when the model fails before the run gathered anything.
- */
-export async function agent(request: string, callback: AgentCallback, options: AgentOptions): Promise<TurnResult> {
-	const { turn, prompts = BUILDER_PROMPTS, model: choice = DEFAULT_MODEL, conversationId = crypto.randomUUID(), turnId, runs, undo, report } = options;
-	const chatModel = openChatModel(choice, getClient);
-	return runAgent(request, callback, { history: [...turn.history], prompts, chatModel, signal: turn.signal, takeQueued: () => turn.takeQueued(), ask: (card) => turn.ask(card), turnId, conversationId, runs, undo, report }, { host: getAgentHost(), client: getClient });
-}
-
-// =============================================================================
-// CHUNKS — where a run's streamed chunks go
-// =============================================================================
 
 /** Routes a run's chunks: `thinking` goes live to `onStatus` when given; the rest is collected in `results`. */
 function routeChunks(onStatus?: AgentCallback): { callback: AgentCallback; results: TextResult[] } {
@@ -114,6 +76,11 @@ function routeChunks(onStatus?: AgentCallback): { callback: AgentCallback; resul
 // =============================================================================
 // AGENT SESSION
 // =============================================================================
+
+/** A row after the last of `rows`, numbered and timed as the chat numbers and times its own. */
+function rowAfter(rows: ChatMessage[], text: string, sender: ChatMessage['sender']): ChatMessage {
+	return { id: rows.reduce((max, m) => Math.max(max, m.id), 0) + 1, text, sender, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
+}
 
 function withUndo(card: ChatCard, state: 'ready' | 'waiting' | { unavailable: string }): ChatCard {
 	const { lines = [], actions = [] } = undoParts(state);
@@ -194,9 +161,9 @@ export class AgentSession {
 	messages: ChatMessage[];
 	/** The workspace scope the conversation runs in; set by its first request, unset in sessions saved before scopes. */
 	scopeKey?: string;
-	/** Every turn that ended, linked to the row that closes it, oldest first. A version 1 file has none. */
+	/** Every turn that ended, linked to the row that closes it, oldest first. */
 	readonly turns: TurnRecord[];
-	/** The pipeline runs this conversation started, which Auto may stop or restart. A version 1 file has none. */
+	/** The pipeline runs this conversation started, which Auto may stop or restart. */
 	readonly runsStarted: RunRecord[];
 	/** Whether the conversation has a session file (loaded from one, or saved since). */
 	private stored = false;
@@ -207,7 +174,7 @@ export class AgentSession {
 	private running = 0;
 	/** Set once the conversation's chat closed for real: from then on a turn that ends writes its own closing row and saves. */
 	private closed = false;
-	/** The conversation's chat, from its first tab (adopt). */
+	/** The conversation's chat (see chat). */
 	private controller: TurnController | null = null;
 	/** How many rows the last idle save wrote, so a chat that only drew again is not saved. */
 	private savedCount = 0;
@@ -236,6 +203,9 @@ export class AgentSession {
 	 * @param date - Epoch-ms creation stamp.
 	 * @param contextRefs - Workspace-relative context paths.
 	 * @param messages - The stored conversation.
+	 * @param scopeKey - The workspace scope the conversation runs in; unset until its first request.
+	 * @param turns - The turns that ended, oldest first.
+	 * @param runsStarted - The pipeline runs the conversation started.
 	 * @param model - The stored model; anything unreadable, or none, takes the last pick, once, so another conversation's pick never moves this one. A model no longer offered takes the default.
 	 * @param group - The session's group, if any.
 	 */
@@ -371,13 +341,11 @@ export class AgentSession {
 			raw = await getContext(sessionId);
 		} catch (err) {
 			// step: nothing stored yet — a brand-new session
-			if (isNotFound(err)) return new AgentSession(sessionId, UNTITLED, Date.now(), [], []);
+			if (provenAbsent(err)) return new AgentSession(sessionId, UNTITLED, Date.now(), [], []);
 			throw err;
 		}
 		const stored = JSON.parse(raw) as AgentSessionFile;
-		// step: a version 1 file has no turns and no runs, so its runs are nobody's
-		const v2 = stored.version === 2;
-		const session = new AgentSession(sessionId, stored.title ?? UNTITLED, stored.date ?? Date.now(), stored.contextRefs ?? [], stored.messages ?? [], stored.scopeKey, v2 ? (stored.turns ?? []) : [], v2 ? (stored.runsStarted ?? []) : [], stored.model, stored.group);
+		const session = new AgentSession(sessionId, stored.title ?? UNTITLED, stored.date ?? Date.now(), stored.contextRefs ?? [], stored.messages ?? [], stored.scopeKey, stored.turns ?? [], stored.runsStarted ?? [], stored.model, stored.group);
 		session.stored = true;
 		return session;
 	}
@@ -390,7 +358,7 @@ export class AgentSession {
 	 * @returns The new in-memory session.
 	 */
 	static newSession(group?: string): AgentSession {
-		return new AgentSession(crypto.randomUUID(), UNTITLED, Date.now(), [], [], group);
+		return new AgentSession(crypto.randomUUID(), UNTITLED, Date.now(), [], [], undefined, [], [], undefined, group);
 	}
 
 	/**
@@ -408,26 +376,19 @@ export class AgentSession {
 	/** The request every tab's chat runs (useChatMessages `request`): execute, bound to this session. */
 	readonly request = (text: string, onStatus?: AgentCallback, turn?: ChatTurn): Promise<TextResult[]> => this.execute(text, onStatus, turn).then(({ results }) => results);
 
-	/** The conversation's chat, once a tab made it; every tab passes it to useChatMessages as `controller`. */
-	get chat(): TurnController | undefined {
-		return this.controller ?? undefined;
-	}
-
 	/**
-	 * Keeps the chat the conversation's first tab made, so every later tab, and a tab drawn again,
-	 * runs on it. The first one wins; later calls, and calls after the close, do nothing. From then on
-	 * the session saves the chat's rows each time it goes idle with new rows.
-	 *
-	 * @param chat - useChatMessages' returned `controller`.
+	 * The conversation's chat, made on first use; every tab passes it to useChatMessages as `controller`, so a
+	 * tab drawn again keeps the turn. The session saves its rows each time it goes idle with new rows. None
+	 * after the close.
 	 */
-	adopt(chat: TurnController): void {
-		if (this.controller || this.closed) return;
-		this.controller = chat;
-		// a restored conversation that is idle is not saved on mount
-		this.savedCount = chat.snapshot().messages.length;
-		this.unlisten = chat.subscribe(() => this.saveIdle());
-		// step: the first tab draws again and passes the chat back, so its unmount no longer stops it
-		this.changed();
+	get chat(): TurnController | undefined {
+		if (!this.controller && !this.closed) {
+			this.controller = new TurnController({ initialMessages: this.messages, request: () => this.request });
+			// a restored conversation that is idle is not saved on mount
+			this.savedCount = this.controller.snapshot().messages.length;
+			this.unlisten = this.controller.subscribe(() => this.saveIdle());
+		}
+		return this.controller ?? undefined;
 	}
 
 	/** Persists after each completed exchange. */
@@ -435,7 +396,7 @@ export class AgentSession {
 		const { phase, messages } = this.controller!.snapshot();
 		if (phase !== 'idle' || messages.length === this.savedCount) return;
 		this.savedCount = messages.length;
-		this.persist(messages).catch((err) => {
+		this.save(messages).catch((err) => {
 			console.log('[AgentSession] session save failed', err);
 		});
 	}
@@ -469,7 +430,7 @@ export class AgentSession {
 		if (this.running === 0 && this.pending.length === 0 && unchanged) return;
 		this.messages = rows;
 		this.closeDetached();
-		this.persist(this.messages).catch((err) => {
+		this.save(this.messages).catch((err) => {
 			console.log('[AgentSession] could not save the conversation on close', err);
 		});
 	}
@@ -500,7 +461,7 @@ export class AgentSession {
 		this.chosen = choice;
 		findAgentHost()?.lastModel?.write(choice);
 		if (this.stored) {
-			this.persist(this.messages).catch((err) => {
+			this.save(this.messages).catch((err) => {
 				console.log("[AgentSession] could not save the conversation's model", err);
 			});
 		}
@@ -627,7 +588,13 @@ export class AgentSession {
 		const answering = this.takeRequest(turnId);
 		starting();
 		const { callback, results } = routeChunks(onStatus);
-		const ended = await agent(answering ? `${text}\n\n${answeringNote(answering)}` : text, callback, { turn, model: choice, conversationId: this.sessionId, turnId, runs: this.runsStarted, undo, report });
+		const message = answering ? `${text}\n\n${answeringNote(answering)}` : text;
+		const ended = await runAgent(
+			message,
+			callback,
+			{ history: [...turn.history], prompts: BUILDER_PROMPTS, chatModel: openChatModel(choice, getClient), signal: turn.signal, takeQueued: () => turn.takeQueued(), ask: (card) => turn.ask(card), turnId, conversationId: this.sessionId, runs: this.runsStarted, undo, report },
+			{ host, client: getClient }
+		);
 		return { results, turn: ended };
 	}
 
@@ -657,7 +624,7 @@ export class AgentSession {
 		this.pending.push({ turn: result, opening });
 		if (this.closed) this.closeDetached();
 		if (this.closed || this.link(this.messages)) {
-			this.persist(this.messages).catch((err) => {
+			this.save(this.messages).catch((err) => {
 				console.log('[AgentSession] could not save the ended turn', err);
 			});
 		}
@@ -692,7 +659,7 @@ export class AgentSession {
 			if (rows[opening]?.sender !== 'user' || rows.slice(opening + 1).some((m) => m.sender === 'bot' && !m.resultKey && !m.queued)) continue;
 			const progress = rows.slice(opening).filter((m) => m.sender === 'status' && !m.queued);
 			const text = turn.finalText || [CLOSED_TAB, ...(progress.length ? ['Progress before the stop:', ...progress.map((m) => m.text)] : [])].join('\n\n');
-			const row: ChatMessage = { id: rows.reduce((max, m) => Math.max(max, m.id), 0) + 1, text, sender: 'bot', timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
+			const row = rowAfter(rows, text, 'bot');
 			const at = rows.findIndex((m) => m.queued);
 			this.messages = at < 0 ? [...rows, row] : [...rows.slice(0, at), row, ...rows.slice(at)];
 		}
@@ -768,13 +735,12 @@ export class AgentSession {
 		if (!latest || state?.state !== 'ready' || this.turns.find((t) => t.messageId === messageId)?.turnId !== latest.turnId) return false;
 		const running = latest.record
 			.undo()
-			.catch((error: unknown): UndoOutcome => ({ kind: 'refused', text: `Undo refused, nothing was changed: ${error instanceof Error ? error.message : String(error)}.` }))
+			.catch((error: unknown): UndoOutcome => ({ kind: 'refused', text: `Undo refused, nothing was changed: ${messageOf(error)}.` }))
 			.then(async (outcome) => {
 				if (outcome.kind !== 'refused' && this.latest === latest) this.latest = null;
 				// step: the chat closed while Undo ran and went with it, so the note goes in the session's own rows, saved for a reopened tab and the next turn
 				if (this.closed) {
-					const row: ChatMessage = { id: this.messages.reduce((max, m) => Math.max(max, m.id), 0) + 1, text: outcome.text, sender: 'system', timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
-					await this.persist([...this.messages, row]).catch((err) => {
+					await this.save([...this.messages, rowAfter(this.messages, outcome.text, 'system')]).catch((err) => {
 						console.log('[AgentSession] could not save the Undo note', err);
 					});
 				}
@@ -834,19 +800,6 @@ export class AgentSession {
 	}
 
 	/**
-	 * Persists the conversation (session file + catalog row). The session saves
-	 * its chat itself after each completed exchange.
-	 * Every row, card, record and the title pass through redactText, so a pasted key is stored
-	 * only as `[redacted]` (the history a turn sends is redacted in run.ts).
-	 *
-	 * @param messages - The full conversation as rendered by the chat hook.
-	 * @param options - `catalog: false` writes the file only (see saveSession).
-	 */
-	async save(messages: ChatMessage[], options?: { catalog?: boolean }): Promise<void> {
-		await this.persist(messages, options);
-	}
-
-	/**
 	 * This session's catalog row, as {@link save} would write it.
 	 *
 	 * @returns The row.
@@ -855,8 +808,17 @@ export class AgentSession {
 		return { sessionId: this.sessionId, date: this.date, title: redactText(this.title), ...(this.group !== undefined ? { group: this.group } : {}) };
 	}
 
-	/** Writes the session file (version 2: rows with cards, turns, runs, the model); writes land in the order asked. */
-	private async persist(messages: ChatMessage[], options?: { catalog?: boolean }): Promise<void> {
+	/**
+	 * Persists the conversation: the session file (version 2: rows with cards, turns, runs, the model)
+	 * and its catalog row. The session saves its chat itself after each completed exchange, and writes
+	 * land in the order asked.
+	 * Every row, card, record and the title pass through redactText, so a pasted key is stored
+	 * only as `[redacted]` (the history a turn sends is redacted in run.ts).
+	 *
+	 * @param messages - The full conversation as rendered by the chat hook.
+	 * @param options - `catalog: false` writes the file only (see saveSession).
+	 */
+	async save(messages: ChatMessage[], options?: { catalog?: boolean }): Promise<void> {
 		const rows = this.withCards(messages, false).map((m) => ({ ...m, text: redactText(m.text), ...(m.card ? { card: redactDeep(m.card) } : {}) }));
 		this.messages = rows;
 		const file: AgentSessionFile = {

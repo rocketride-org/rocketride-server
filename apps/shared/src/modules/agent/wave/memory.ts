@@ -31,7 +31,7 @@
  * `[a:b]`, `[*]`) with JMESPath semantics, so there is no library to load.
  */
 
-import { pyRepr, withCommas } from './summary';
+import { isJsonObject, withCommas } from './summary';
 
 // =============================================================================
 // MEMORY — the run's stored results
@@ -55,36 +55,7 @@ export function resultKey(wave: number, index: number): string {
 }
 
 /** The tool results of one run, by key. Values are the tool output text, as returned. */
-export class RunMemory {
-	/** The stored results, in the order they were put. */
-	private readonly values = new Map<string, string>();
-
-	/**
-	 * Stores a result, replacing any under the same key.
-	 */
-	put(key: string, value: string): void {
-		this.values.set(key, value);
-	}
-
-	/**
-	 * Reads a result.
-	 */
-	get(key: string): string | undefined {
-		return this.values.get(key);
-	}
-
-	/**
-	 * Whether a result is stored under a key.
-	 */
-	has(key: string): boolean {
-		return this.values.has(key);
-	}
-
-	/** The stored keys, in the order they were first put. */
-	keys(): string[] {
-		return [...this.values.keys()];
-	}
-}
+export type RunMemory = Map<string, string>;
 
 // =============================================================================
 // PATHS — the JMESPath subset a peek accepts
@@ -106,10 +77,6 @@ const FIELD = /[A-Za-z_][A-Za-z0-9_]*|"(?:[^"\\]|\\.)*"/y;
 
 /** A bracket: `[*]`, `[n]` or `[a:b]`, either bound optional, negatives allowed. */
 const BRACKET = /\[\s*(?:(\*)|(-?\d+)|(-?\d+)?\s*:\s*(-?\d+)?)\s*\]/y;
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function matchAt(pattern: RegExp, text: string, pos: number): RegExpExecArray | null {
 	pattern.lastIndex = pos;
@@ -158,7 +125,7 @@ function applySteps(value: unknown, steps: Step[], from: number): unknown {
 		if (current === null) return null;
 		const step = steps[i];
 		if (step.kind === 'field') {
-			current = isObject(current) && Object.prototype.hasOwnProperty.call(current, step.name) ? current[step.name] : null;
+			current = isJsonObject(current) && Object.prototype.hasOwnProperty.call(current, step.name) ? current[step.name] : null;
 			continue;
 		}
 		if (!Array.isArray(current)) return null;
@@ -190,7 +157,10 @@ function evalPath(value: unknown, path: string): unknown {
 // PEEK — reading a stored result
 // =============================================================================
 
-function tryParse(text: string): { ok: true; value: unknown } | { ok: false } {
+/** The outcome of reading JSON: the value, or a failure (JSON can itself be null). */
+export type Parsed = { ok: true; value: unknown } | { ok: false };
+
+export function tryParse(text: string): Parsed {
 	try {
 		return { ok: true, value: JSON.parse(text) };
 	} catch {
@@ -225,7 +195,7 @@ function wholeNumber(args: Record<string, unknown>, name: string, fallback: numb
  */
 export function peek(memory: RunMemory, args: Record<string, unknown>): string {
 	const key = args.key ?? '';
-	const named = typeof key === 'string' ? pyRepr(key) : JSON.stringify(key);
+	const named = JSON.stringify(key);
 	const stored = typeof key === 'string' ? memory.get(key) : undefined;
 	if (stored === undefined) throw new Error(`key ${named} not found`);
 
@@ -355,6 +325,8 @@ function resolveValue(value: unknown, memory: RunMemory): unknown {
 		// A call must not run on data that is not there: the model mistyped the key, or the call that stored it failed.
 		const whole = WHOLE_TAG.exec(value);
 		if (whole && !memory.has(whole[1])) throw new MissingRefError(`{{memory.ref:${whole[1]}}} names no stored key, so the call did not run`);
+		// A path outside the subset would paste the whole stored result into the call, so it is refused as peek refuses it.
+		for (const tag of value.matchAll(REF_PATTERN)) if (tag[3]) parsePath(tag[3]);
 		return substitute(value, memory);
 	}
 	if (Array.isArray(value)) return value.map((item) => resolveValue(item, memory));
@@ -365,13 +337,13 @@ function resolveValue(value: unknown, memory: RunMemory): unknown {
 /**
  * Resolves the memory tags in a tool call's arguments, at any depth. A tag
  * becomes the stored text, narrowed by its path and rendered in its format;
- * a path that cannot be read leaves the whole stored text. Only a string
+ * a path into text that is not JSON leaves the whole stored text. Only a string
  * argument that is exactly one tag must name a stored key; a tag inside
  * longer text reads `[missing data: key]` instead, so the text still goes
  * through.
  *
  * @returns The arguments with their tags resolved; the input is not changed.
- * @throws MissingRefError when an argument that is one whole tag names a key nothing is stored under.
+ * @throws MissingRefError when an argument that is one whole tag names a key nothing is stored under; PathError for a path outside the subset.
  */
 export function resolveArgRefs(args: Record<string, unknown>, memory: RunMemory): Record<string, unknown> {
 	return resolveValue(args, memory) as Record<string, unknown>;
@@ -405,26 +377,8 @@ export function resolveAnswerRefs(answer: string, memory: RunMemory): string {
  */
 
 // =============================================================================
-// VALUES — Python's text for a JSON value, which is how Wave writes a cell
+// CELLS — a table cell, written as `embedded` writes data
 // =============================================================================
-
-/** A JSON value as Python's repr() writes it: `None`, `True`, `'text'`, `[1, 'a']`, `{'k': 1}`. */
-function pyValue(value: unknown): string {
-	if (value === null) return 'None';
-	if (typeof value === 'boolean') return value ? 'True' : 'False';
-	if (typeof value === 'string') return pyRepr(value);
-	if (Array.isArray(value)) return `[${value.map(pyValue).join(', ')}]`;
-	if (isObject(value))
-		return `{${Object.entries(value)
-			.map(([k, v]) => `${pyRepr(k)}: ${pyValue(v)}`)
-			.join(', ')}}`;
-	return String(value);
-}
-
-/** A cell's text as Python's str() writes it: a string as it is, anything else as pyValue. */
-function cellText(value: unknown): string {
-	return typeof value === 'string' ? value : pyValue(value);
-}
 
 /** The cell of `row` under `header`; a row that lacks the column shows an empty cell. */
 function cell(row: Record<string, unknown>, header: string): unknown {
@@ -458,14 +412,14 @@ function toRows(data: unknown): Array<Record<string, unknown>> | null {
 			return null;
 		}
 	}
-	if (isObject(current)) {
+	if (isJsonObject(current)) {
 		if (Array.isArray(current.rows)) current = current.rows;
 		else {
-			const lists = Object.values(current).filter((v) => Array.isArray(v) && v.length > 0 && isObject(v[0]));
+			const lists = Object.values(current).filter((v) => Array.isArray(v) && v.length > 0 && isJsonObject(v[0]));
 			current = lists.length === 1 ? lists[0] : [current];
 		}
 	}
-	if (Array.isArray(current) && current.length > 0 && current.every(isObject)) return current as Array<Record<string, unknown>>;
+	if (Array.isArray(current) && current.length > 0 && current.every(isJsonObject)) return current as Array<Record<string, unknown>>;
 	return null;
 }
 
@@ -479,7 +433,7 @@ function markdownTable(data: unknown): string | null {
 	if (!rows) return null;
 	const headers = Object.keys(rows[0]);
 	const lines = [`| ${headers.join(' | ')} |`, `| ${headers.map(() => '---').join(' | ')} |`];
-	for (const row of rows) lines.push(`| ${headers.map((h) => cellText(cell(row, h))).join(' | ')} |`);
+	for (const row of rows) lines.push(`| ${headers.map((h) => embedded(cell(row, h))).join(' | ')} |`);
 	return lines.join('\n');
 }
 
@@ -489,20 +443,19 @@ function htmlTable(data: unknown): string | null {
 	if (!rows) return null;
 	const headers = Object.keys(rows[0]);
 	const parts = ['<table>', '<thead><tr>', ...headers.map((h) => `<th>${escapeHtml(h)}</th>`), '</tr></thead>', '<tbody>'];
-	for (const row of rows) parts.push('<tr>', ...headers.map((h) => `<td>${escapeHtml(cellText(cell(row, h)))}</td>`), '</tr>');
+	for (const row of rows) parts.push('<tr>', ...headers.map((h) => `<td>${escapeHtml(embedded(cell(row, h)))}</td>`), '</tr>');
 	parts.push('</tbody></table>');
 	return parts.join('');
 }
 
 /** One CSV field as Python's csv module (excel dialect, minimal quoting) writes it. */
 function csvField(value: unknown): string {
-	const text = value === null ? '' : cellText(value);
+	const text = value === null ? '' : embedded(value);
 	return /[,"\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
-/** A CSV line; Python writes a line that is one empty field as `""`, so it is not blank. */
 function csvLine(values: unknown[]): string {
-	return values.length === 1 && values[0] === '' ? '""' : values.map(csvField).join(',');
+	return values.map(csvField).join(',');
 }
 
 /** CSV with a header row, `\r\n` between lines and none at the end. */
@@ -530,7 +483,7 @@ function text(data: unknown): string {
 		return rows
 			.map((row) =>
 				Object.entries(row)
-					.map(([k, v]) => `${k}: ${cellText(v)}`)
+					.map(([k, v]) => `${k}: ${embedded(v)}`)
 					.join('\n')
 			)
 			.join('\n\n');

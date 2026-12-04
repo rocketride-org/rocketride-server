@@ -163,15 +163,6 @@ export function secretKind(name: string): SecretKind | null {
 	return TOKEN_WORD.test(joined) ? 'token' : null;
 }
 
-/**
- * Whether a field name holds secrets (see `secretKind`).
- *
- * @param name - A JSON or YAML key.
- */
-export function isSecretName(name: string): boolean {
-	return secretKind(name) !== null;
-}
-
 /** Copies a value, hiding its strings when `secret` (a secret-named key sits above it). */
 function redactValue(value: unknown, secret: boolean): unknown {
 	if (typeof value === 'string') return secret && !PLACEHOLDER.test(value) ? REDACTED : value;
@@ -180,8 +171,7 @@ function redactValue(value: unknown, secret: boolean): unknown {
 
 	const out: Record<string, unknown> = {};
 	for (const [key, child] of Object.entries(value)) {
-		const named = isSecretName(key);
-		out[key] = redactValue(child, secret || named);
+		out[key] = redactValue(child, secret || secretKind(key) !== null);
 	}
 	return out;
 }
@@ -443,9 +433,7 @@ export function brief(text: string): string {
 	return line.length > SUMMARY_DETAIL_MAX_CHARS ? `${line.slice(0, SUMMARY_DETAIL_MAX_CHARS - 1).trimEnd()}…` : line;
 }
 
-/**
- * Waits.
- */
+/** Waits `ms`, or less when the signal aborts first; it never rejects. */
 export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 	return new Promise((resolve) => {
 		if (signal?.aborted) return resolve();
@@ -503,6 +491,11 @@ function unwrap(file: JsonObject): JsonObject {
 	const inner = file.pipeline;
 	if (!isJsonObject(inner)) return file;
 	return typeof file.version === 'number' && inner.version === undefined ? { ...inner, version: file.version } : inner;
+}
+
+/** `a`, `a and b`, or `a, b and c`. */
+export function listPaths(paths: string[]): string {
+	return paths.length === 1 ? paths[0] : `${paths.slice(0, -1).join(', ')} and ${paths[paths.length - 1]}`;
 }
 
 /**
@@ -569,7 +562,7 @@ async function readPipeFile(vfs: IWorkspaceFileSystem, path: string): Promise<Js
  * @throws When both or neither argument is given, the path holds `..` or no file, or the pipeline cannot be read; the message says how to fix it.
  */
 export async function pipelineArg(args: Record<string, unknown>, vfs: IWorkspaceFileSystem): Promise<{ pipeline: JsonObject; path?: string }> {
-	const raw = typeof args.path === 'string' ? args.path.trim() : '';
+	const raw = textArg(args, 'path');
 	const given = args.pipeline !== undefined && args.pipeline !== null;
 
 	if (raw && given) throw new Error('Pass either path or pipeline, not both.');

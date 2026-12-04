@@ -34,7 +34,7 @@
 import type { AgentWatchPlace, AppErrorRow, ConsoleRow, WatchStatus } from '../../tools/appdev/types';
 import type { IWorkspaceFileSystem } from '../vfs/vfsTypes';
 import { GRANTS, type Grant } from './grants';
-import type { ModelChoice } from './model';
+import type { AgentLimits, ModelChoice } from './model';
 import type { AgentReport } from './turn';
 
 // =============================================================================
@@ -205,17 +205,7 @@ export class PageGoneError extends Error {
 	}
 }
 
-/**
- * A save that wrote nothing because the user dropped or replaced the editor's
- * text while it waited (Reload, Discard mine, Overwrite, Don't Save). Whatever
- * waits on it stops, and no editor shows it as a failure: the user did it.
- */
-export class SaveDroppedError extends Error {
-	constructor(path: string) {
-		super(`${path} was not saved: its changes were dropped or replaced while the save waited its turn.`);
-		this.name = 'SaveDroppedError';
-	}
-}
+export { SaveDroppedError } from '../vfs/stagedFileSystem';
 
 /** The open editors of a path with unsaved changes, as the agent's question about them drives them. */
 export interface EditorControl {
@@ -351,20 +341,7 @@ export interface AgentHost {
 	readonly report?: AgentReport;
 }
 
-// =============================================================================
-// LIMITS — how far one turn goes before it pauses
-// =============================================================================
-
-/** A turn's limits. 0 turns a limit off. */
-export interface AgentLimits {
-	/** The most steps (waves) a turn takes; then it pauses with Continue. */
-	readonly steps: number;
-	/** The most a turn's model cost may reach, in USD; then it pauses with Continue. The approval mode never raises it. */
-	readonly costUsd: number;
-}
-
-/** The limits of a turn whose host sets none: 60 steps and $2. */
-export const DEFAULT_LIMITS: AgentLimits = { steps: 60, costUsd: 2 };
+export { DEFAULT_LIMITS, type AgentLimits } from './model';
 
 // =============================================================================
 // APPROVAL SETTINGS — the user's mode and grants, as the agent reads them

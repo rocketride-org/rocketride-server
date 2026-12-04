@@ -42,8 +42,10 @@ import type { ChatCard } from 'shell/src/components/chat/types';
 import { CHOOSE_CONNECTIONS } from '../../tools/pipelines/authRequired';
 import type { ApprovalMode } from './host';
 import type { KeyTrouble } from './model';
+import { UUID_RE } from './sessions';
 import { redactText } from './toolkits/common';
 import { costText, PRICES, tokensText, uncountedText, type Tokens } from './usage';
+import type { StopReason as LoopStop } from './wave/plan';
 import type { Adapter } from './wave/session';
 
 // =============================================================================
@@ -59,7 +61,7 @@ export type TurnOutcome = 'done' | 'needs_input' | 'stopped' | 'failed' | 'incom
  * when the cost limit refused a model request), 'unmounted' for a turn the
  * Agent tab closed on, or 'refused' for a message the session would not run.
  */
-export type TurnReason = 'done' | 'needs_input' | 'empty_plan' | 'error' | 'stopped' | 'limited' | 'cost_limit' | 'unmounted' | 'refused';
+export type TurnReason = LoopStop | 'unmounted' | 'refused';
 
 /** One file the turn changed. */
 export interface TurnFile {
@@ -93,14 +95,10 @@ export interface TurnUsage {
 	modelRequests: number;
 	/** Tool calls the model planned. */
 	toolCalls: number;
-	/**
-	 * The provider's counts, summed over the requests that had them; unset when none had. Disjoint: `input` is
-	 * fresh input, the cache split stays apart. `estimated` is set only on turns saved before real counts, which
-	 * have no cache counts (their `input` included them); nothing writes it now.
-	 */
-	tokens?: Tokens & { readonly estimated?: boolean };
-	/** Their cost at the model's price; unset for a model with no price or when no request had counts. `estimated`: as above. */
-	cost?: { usd: number; readonly estimated?: boolean };
+	/** The provider's counts, summed over the requests that had them; unset when none had. Disjoint: `input` is fresh input, the cache split stays apart. */
+	tokens?: Tokens;
+	/** Their cost at the model's price; unset for a model with no price or when no request had counts. */
+	cost?: { usd: number };
 	/** Requests that came back with no counts; the cost limit held each at its whole reservation. Unset when none. */
 	uncounted?: number;
 	/** The adapter the turn's session ended on; unset for a turn that ended before it had one. */
@@ -300,9 +298,6 @@ export type TurnReport = <E extends AgentEvent>(event: E, props: Omit<AgentEvent
 /** What a string prop may look like: a closed kind, a model id, a tool name or one of our UUIDs. */
 const PLAIN_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 
-/** Our own ids are crypto.randomUUID()s. */
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
  * Binds the host's report to one turn. Ids pass only in UUID shape, and the model only when the
  * price table lists it. Each event also prints as one console line, `[agent] <event> <props>`, for
@@ -319,8 +314,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function turnReport(report: AgentReport | undefined, turn: { turnId: string; conversationId: string; model: string }): TurnReport {
 	if (!report) return () => undefined;
 	const keys: TurnKeys = {
-		turn_id: ownName(turn.turnId, (id) => UUID.test(id)),
-		conversation_id: ownName(turn.conversationId, (id) => UUID.test(id)),
+		turn_id: ownName(turn.turnId, (id) => UUID_RE.test(id)),
+		conversation_id: ownName(turn.conversationId, (id) => UUID_RE.test(id)),
 		model: ownName(turn.model, (model) => PRICES.some((row) => row.model === model)),
 	};
 	return (event, props) => {
@@ -378,7 +373,7 @@ export function turnEvent(turn: TurnResult, at: { ms: number; mode: ApprovalMode
  *
  * @returns done when the finish rule accepted the answer; needs_input when ask_user ended the turn or a limit paused it; stopped for Stop; failed when the model could not be reached; incomplete when its replies stayed unusable.
  */
-export function outcomeOf(reason: 'done' | 'needs_input' | 'empty_plan' | 'error' | 'stopped' | 'limited' | 'cost_limit'): TurnOutcome {
+export function outcomeOf(reason: LoopStop): TurnOutcome {
 	switch (reason) {
 		case 'done':
 			return 'done';
@@ -491,7 +486,7 @@ export function turnCard(turn: TurnResult): ChatCard {
 		case 'needs_input':
 			if (turn.reason === 'limited' || turn.reason === 'cost_limit') {
 				const { cost, uncounted } = turn.usage;
-				const spent = turn.reason === 'cost_limit' && cost ? [`${costText(cost.usd, cost.estimated)} so far${uncounted ? `, ${uncountedText(uncounted)}` : ''}.`] : [];
+				const spent = turn.reason === 'cost_limit' && cost ? [`${costText(cost.usd)} so far${uncounted ? `, ${uncountedText(uncounted)}` : ''}.`] : [];
 				return withFiles({ tone: 'info', title: turn.request?.question ?? 'Paused', lines: [...spent, FRESH_BUDGET], ...requestParts(turn.request) });
 			}
 			return withFiles({ tone: 'info', title: 'Needs you', ...requestParts(turn.request) });
@@ -503,13 +498,11 @@ export function turnCard(turn: TurnResult): ChatCard {
  *
  * @returns "claude-sonnet-5-5 · $0.42" from the provider's counts, which include thinking; "· $0.42 + 1 request not counted"
  *   when some came back without counts; "· 2 requests not counted" when none had counts; the tokens for a model with no
- *   price; a turn saved before real counts as it was, "· ~$0.42 est., not counting thinking"; '' when nothing was counted.
+ *   price; '' when nothing was counted.
  */
 export function usageMeta({ model, usage }: TurnResult): string {
 	const { cost, tokens, uncounted } = usage;
-	// a turn saved before the cache split has no cache counts
-	const counted = tokens ? tokens.input + tokens.output + (tokens.cacheRead ?? 0) + (tokens.cacheWrite ?? 0) : 0;
-	const shown = cost ? `${costText(cost.usd, cost.estimated)}${cost.estimated ? ', not counting thinking' : ''}` : tokens ? tokensText(counted, !!tokens.estimated) : '';
+	const shown = cost ? costText(cost.usd) : tokens ? tokensText(tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite) : '';
 	const used = uncounted ? [shown, uncountedText(uncounted)].filter(Boolean).join(' + ') : shown;
 	return used && model ? `${model} · ${used}` : used;
 }

@@ -50,15 +50,16 @@ import { BUILDER_PROMPTS } from '../prompts';
 import { runAgent } from '../run';
 import type { AgentTool } from '../tools';
 import type { ModelRequest } from '../model';
-import { peek, RunMemory } from '../wave/memory';
+import { peek } from '../wave/memory';
 import { done, plan, resultsIn, scriptedModel, type Reply, type ScriptedModel } from '../wave/scripted';
 import { SUMMARY_BUDGET } from '../wave/summary';
-import { AppCheckToolkit, reportVerdict, validateNote, validateSaved, type CheckReport, type MarkerInfo } from './appCheck';
+import { AppCheckToolkit, reportVerdict, typesNote, type AppCheckOptions, type CheckReport, type MarkerInfo, type MarkerSource } from './appCheck';
 import { Approvals } from './approval';
 import { AppToolkit } from './appTools';
 import { AppUseToolkit, USE_APP_TOOL } from './appUse';
 import { isJsonObject, redactText, type ChoiceFn, type JsonObject } from './common';
 import { FilesystemTools } from './filesystem';
+import { validateNote, validateSaved } from './pipelineValidate';
 import { RocketRideClientToolkit, RunLedger } from './rocketrideClient';
 import { ShowViewToolkit } from './showView';
 
@@ -81,7 +82,6 @@ class MemoryWorkspace implements IWorkspaceFileSystem {
 
 	async list(dir: string): Promise<{ name: string; type: 'file' | 'dir' }[]> {
 		const base = dir.replace(/\/+$/, '');
-		if (base && this.entryType(base) !== 'dir') throw new Error(`No such directory: ${dir}`);
 		const prefix = base ? `${base}/` : '';
 		return this.listEntries().flatMap(({ path, type }) => (path.startsWith(prefix) && !path.slice(prefix.length).includes('/') ? [{ name: path.slice(prefix.length), type }] : []));
 	}
@@ -353,7 +353,7 @@ test('a dirty file is refused when no editor can save it, and Save mine first sa
 
 	const saved = new MemoryWorkspace({ 'a.ts': 'title = 1;\n' });
 	const editor = dirtyEditor(saved, 'a.ts', 'title = 1;\nmine = 2;\n');
-	const tools = new FilesystemTools(saved, undefined, undefined, { choose: async () => 'save', editor: () => editor });
+	const tools = new FilesystemTools(saved, undefined, { choose: async () => 'save', editor: () => editor });
 	await toolOf(tools, 'read_file').execute({ path: 'a.ts' });
 	await toolOf(tools, 'edit_file').execute({ path: 'a.ts', oldString: 'title = 1', newString: 'title = 3' });
 	assert.deepEqual(editor.did, ['save']);
@@ -419,6 +419,7 @@ test('a read is shown as whole lines under its line header: a .pipe as its text,
 	const seen = pages.flatMap((page) => page.split('\n').slice(1, /\n\[Read on with offset=\d+\.\]$/.test(page) ? -1 : undefined));
 	assert.deepEqual(seen, lines, 'the pages together hold every line whole, once, in order');
 	assert.equal(ws.files.get('notes/copy.md'), lines.join('\n'), 'the copy holds the whole file, not the first page');
+	assert.equal(await run(ws, 'read_file', { path: 'pipelines/extract.pipe', offset: null, limit: null }), await run(ws, 'read_file', { path: 'pipelines/extract.pipe' }), 'a null offset and limit read the whole file');
 });
 
 test('a whole read of a long Markdown file is shown as its sections with line ranges, and each range reads from its heading', async () => {
@@ -462,6 +463,7 @@ test('publish_app and delete_file name their exact act, and only an approved one
 	const step = await toolOf(free, 'publish_app').tool.prepare(publish);
 	assert.deepEqual(step.act, { name: 'publishApp', params: ['acme.a', 4, '@public'] });
 	assert.deepEqual((await toolOf(free, 'publish_app').tool.prepare({ ...publish, app: 'apps/a-ui' })).act, step.act, 'the apps/<folder> spelling names the same app');
+	assert.deepEqual((await toolOf(free, 'publish_app').tool.prepare({ ...publish, target: 'team', team: 'Staging' })).act, { name: 'publishApp', params: ['acme.a', 4, '@Staging'] }, 'a team is @<name>, the spelling the server takes');
 
 	// through a run's approvals the publish reaches the client only by the checked view, so its act must match its call
 	const publishWith = (answer: ChatAskAnswer) => {
@@ -828,12 +830,10 @@ test('a pipeline save validates each source when the file picks none, one at a t
 	const chatOnly: Entry = { id: 'llm_1', message: 'questions lane has no answer route' };
 	const unflagged = TWO_SOURCES.map((c) => ({ ...c, config: {} }));
 	const rows: Array<[name: string, file: JsonObject, found: Record<string, Entry[]>, sources: Array<string | null>, note: string, services?: Record<string, unknown>]> = [
-		['two flagged sources, both clean', { components: TWO_SOURCES }, {}, ['webhook_1', 'chat_1'], '\n\nvalidate: OK'],
 		['an error both find, and one only the second finds, twice', { components: TWO_SOURCES }, { webhook_1: [shared], chat_1: [shared, chatOnly, chatOnly] }, ['webhook_1', 'chat_1'], `\n\nvalidate: 2 errors:\n- llm_1: config is missing 'apikey' (sources webhook_1, chat_1)\n- llm_1: questions lane has no answer route (source chat_1)`],
-		['a clean first source does not hide the second', { components: TWO_SOURCES }, { chat_1: [chatOnly] }, ['webhook_1', 'chat_1'], '\n\nvalidate: 1 error:\n- llm_1: questions lane has no answer route (source chat_1)'],
 		['a picked source validates alone', { components: TWO_SOURCES, source: 'chat_1' }, { chat_1: [shared] }, [null], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'"],
 		['a picked source that is no component is reported, not replaced', { components: TWO_SOURCES, source: 'chat_2' }, { chat_2: [{ message: "'pipeline.source' references unknown component id: chat_2" }] }, [null], "\n\nvalidate: 1 error:\n- 'pipeline.source' references unknown component id: chat_2"],
-		['sources only the catalog names', { components: unflagged }, { chat_1: [chatOnly] }, ['webhook_1', 'chat_1'], '\n\nvalidate: 1 error:\n- llm_1: questions lane has no answer route (source chat_1)'],
+		['sources only the catalog names, where a clean first does not hide the second', { components: unflagged }, { chat_1: [chatOnly] }, ['webhook_1', 'chat_1'], '\n\nvalidate: 1 error:\n- llm_1: questions lane has no answer route (source chat_1)'],
 		['one flagged and one only the catalog names, in file order', { components: [unflagged[0], TWO_SOURCES[1], TWO_SOURCES[2]] }, {}, ['webhook_1', 'chat_1'], '\n\nvalidate: OK'],
 		['with no catalog, only the flag counts', { components: [unflagged[0], TWO_SOURCES[1], TWO_SOURCES[2]] }, { chat_1: [shared] }, ['chat_1'], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'", {}],
 		['one source is named, and its errors are not labelled', { components: TWO_SOURCES.slice(1) }, { chat_1: [shared] }, ['chat_1'], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'"],
@@ -870,7 +870,6 @@ test('a pipeline save that could not validate every source says which one, and n
 			'\n\nvalidate: could not run (for source webhook_1: Pipeline validation failed: the engine went away)',
 		],
 		['the catalog cannot be read', scriptedClient({ getServices: () => Promise.reject(new Error('services unavailable')), validate: { errors: [], warnings: [] } }), [], '\n\nvalidate: could not run (services unavailable)'],
-		['an unknown provider is reported without the engine', engineClient(() => ({}), { webhook: { classType: ['source'] }, chat: { classType: ['source'] } }), [], "\n\nvalidate: 1 error:\n- llm_1: unknown provider 'llm_openai' — rocketride_client getServices lists the valid names"],
 	];
 	for (const [name, { client, calls }, sources, note] of rows) {
 		assert.equal(await saveNote({ components: TWO_SOURCES }, client, calls), note, name);
@@ -897,6 +896,12 @@ test('write_file and edit_file of a two-source pipeline return the validate of e
 // =============================================================================
 // DEPLOY, CHECK AND RUN OWNERSHIP
 // =============================================================================
+
+/** Runs check_app on daybook-ui over `host` and the marker `source`, with short timings; each report goes to `heard`. */
+function checkApp(host: AgentHost, source: MarkerSource, { heard, lease, app = 'daybook-ui' }: { heard?: CheckReport[]; lease?: AppCheckOptions['lease']; app?: string } = {}): Promise<string> {
+	const toolkit = new AppCheckToolkit(host, async () => source, (_folder, report) => void heard?.push(report), { build: { buildWaitMs: 1000, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 }, lease });
+	return toolOf(toolkit, 'check_app').execute({ app });
+}
 
 test("deploy_app waits for the version it uploaded, not a teammate's newer one", async () => {
 	// the upload reply names v5; a teammate's v6 lands beside it and is built first
@@ -934,13 +939,8 @@ test('check_app fails an app with type errors, and one whose build fails', async
 	for (const [dev, markers, steps] of cases) {
 		const heard: CheckReport[] = [];
 		const source = { modelUris: () => ['file:///daybook/src/App.tsx'], markers: () => markers, onChange: () => () => undefined };
-		const toolkit = new AppCheckToolkit(
-			hostFor(new MemoryWorkspace(DAYBOOK), { devSession: () => dev, leasePreview: async () => lent(dev) }),
-			async () => source,
-			(_folder, report) => heard.push(report),
-			{ build: { buildWaitMs: 1000, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 } }
-		);
-		assert.match(await toolOf(toolkit, 'check_app').execute({ app: 'daybook-ui' }), /^CHECK FAILED: daybook/, steps.join());
+		const host = hostFor(new MemoryWorkspace(DAYBOOK), { devSession: () => dev, leasePreview: async () => lent(dev) });
+		assert.match(await checkApp(host, source, { heard }), /^CHECK FAILED: daybook/, steps.join());
 		const evidence = heard[0].evidence.map((e) => `${e.step} ${e.status}`);
 		assert.deepEqual(evidence, steps);
 	}
@@ -957,33 +957,22 @@ test("check_app leaves the template build config's browser-only type errors out,
 	for (const [markers, headline, types] of cases) {
 		const heard: CheckReport[] = [];
 		const source = { modelUris: () => ['file:///daybook/src/App.tsx', 'file:///daybook/rsbuild.config.mts'], markers: () => markers, onChange: () => () => undefined };
-		const toolkit = new AppCheckToolkit(
-			hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lent(devSession()) }),
-			async () => source,
-			(_folder, report) => heard.push(report),
-			{ build: { buildWaitMs: 1000, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 } }
-		);
-		const result = await toolOf(toolkit, 'check_app').execute({ app: 'daybook-ui' });
-		assert.match(result, headline);
+		assert.match(await checkApp(hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lent(devSession()) }), source, { heard }), headline);
 		const step = heard[0].evidence.find((e) => e.step === 'types');
 		assert.equal(`${step?.status} ${step?.summary}`, types);
 		assert.match(step?.output ?? '', /Not type-checked in the editor: rsbuild\.config\.mts, a build config .* \(3 errors left out\)/);
 		assert.doesNotMatch(step?.output ?? '', /Cannot find module/);
 	}
+	const mixed = { modelUris: () => ['file:///daybook/src/App.tsx'], markers: () => [...config, appError], onChange: () => () => undefined };
+	assert.match(await typesNote(new MemoryWorkspace(DAYBOOK), async () => mixed, 'daybook-ui', 'src/App.tsx', (t) => t), /\(1\):\n- line 3: .*\nApp total: 1\.$/, 'the save note leaves the build config out of the app total too');
 });
 
 test('check_app cuts a long error list at 32,000 characters', async () => {
 	const markers = Array.from({ length: 600 }, (_, i): MarkerInfo => ({ uri: 'file:///daybook/src/App.tsx', line: i + 1, message: `Type 'string' is not assignable to type 'number' in field ${i}.`, severity: 8, owner: 'typescript' }));
 	const source = { modelUris: () => ['file:///daybook/src/App.tsx'], markers: () => markers, onChange: () => () => undefined };
-	const toolkit = new AppCheckToolkit(
-		hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lent(devSession()) }),
-		async () => source,
-		() => undefined,
-		{ build: { buildWaitMs: 1000, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 } }
-	);
-	const result = await toolOf(toolkit, 'check_app').execute({ app: 'daybook-ui' });
-	assert.match(result, /\n {2}\[TRUNCATED: showing first 32000 of \d+ chars — fix the first errors and check again to see the rest\]/);
-	assert.match(await toolOf(toolkit, 'check_app').execute({ app: 'apps/daybook-ui' }), /^CHECK FAILED: daybook\n/, 'the apps/<folder> spelling show_view teaches names the same app');
+	const host = hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lent(devSession()) });
+	assert.match(await checkApp(host, source), /\n {2}\[TRUNCATED: showing first 32000 of \d+ chars — fix the first errors and check again to see the rest\]/);
+	assert.match(await checkApp(host, source, { app: 'apps/daybook-ui' }), /^CHECK FAILED: daybook\n/, 'the apps/<folder> spelling show_view teaches names the same app');
 });
 
 test('a check whose types or build step did not run is not checked, and a failed step still fails it', () => {
@@ -999,13 +988,7 @@ test('check_app builds an app with no open preview in one it leases and releases
 	const source = { modelUris: () => ['file:///daybook/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
 	const check = async (lease: PreviewLease): Promise<{ text: string; evidence: CheckReport['evidence'] }> => {
 		const heard: CheckReport[] = [];
-		const toolkit = new AppCheckToolkit(
-			hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lease }),
-			async () => source,
-			(_folder, report) => heard.push(report),
-			{ build: { buildWaitMs: 1000, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 } }
-		);
-		const text = await toolOf(toolkit, 'check_app').execute({ app: 'daybook-ui' });
+		const text = await checkApp(hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lease }), source, { heard });
 		return { text, evidence: heard[0].evidence };
 	};
 
@@ -1032,14 +1015,43 @@ test('check_app builds an app with no open preview in one it leases and releases
 	assert.doesNotMatch(failed.text, /ask the user/i);
 });
 
-test("Auto stops the conversation's own run after a fresh status read, and refuses any other: one it did not start, a token now holding a later run, a gone status, another team", async () => {
-	const MINE = 'tk_mine0123456789';
-	const OTHER = 'tk_other123456789';
-	const mine = { project_id: 'p1', source: 'chat_1', startTime: 1001, name: 'chat_1' };
-	const runs = new Map([[OTHER, { project_id: 'p9', source: 'webhook_1', startTime: 7, name: 'Daily digest' }]]);
+/** A run the user started, live beside the conversation's own. */
+const OTHER = 'tk_other123456789';
+const OTHER_RUN = { project_id: 'p9', source: 'webhook_1', startTime: 7, name: 'Daily digest' };
+
+/** The conversation's run: `use` starts it with this status. */
+const MINE = 'tk_mine0123456789';
+const MINE_RUN = { project_id: 'p1', source: 'chat_1', startTime: 1001, name: 'chat_1' };
+
+type RunStatus = typeof MINE_RUN;
+
+/**
+ * rocketride_client over a scripted client and one conversation's ledger: `use` starts MINE, and
+ * getTaskStatus reads `runs` (OTHER live by default). `script` adds or replaces client methods.
+ */
+function ownRunFixture({ grants = [], script = {}, runs = new Map([[OTHER, OTHER_RUN]]), vfs = new MemoryWorkspace(CHAT_PIPE) }: { grants?: Grant[]; script?: Record<string, unknown>; runs?: Map<string, RunStatus>; vfs?: MemoryWorkspace } = {}) {
 	const { client, calls } = scriptedClient({
 		use: () => {
-			runs.set(MINE, mine);
+			runs.set(MINE, MINE_RUN);
+			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false };
+		},
+		getTaskStatus: (token: string) => ({ ...runs.get(token), completed: false, state: 2 }),
+		...script,
+	});
+	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
+	const asked = fakeAsk([]);
+	const toolIn = (mode: ApprovalPrefs['mode']) => {
+		const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode, grants), signal: new AbortController().signal, runs: ledger });
+		return toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
+	};
+	return { runs, calls, asked, toolIn };
+}
+
+test("Auto stops the conversation's own run after a fresh status read, and refuses any other: one it did not start, a token now holding a later run, a gone status, another team", async () => {
+	const runs = new Map([[OTHER, OTHER_RUN]]);
+	const { client, calls } = scriptedClient({
+		use: () => {
+			runs.set(MINE, MINE_RUN);
 			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false };
 		},
 		getTaskStatus: (token: string) => (runs.has(token) ? { ...runs.get(token), completed: false, state: 2 } : Promise.reject(new Error(`Task ${token} not found`))),
@@ -1055,11 +1067,11 @@ test("Auto stops the conversation's own run after a fresh status read, and refus
 
 	await assert.rejects(tool.execute({ method: 'terminate', params: [OTHER] }), /did not start the pipeline run Daily digest .*Call ask_user/);
 	// step: another use of the same project and source after the old run ended: same token, later start
-	runs.set(MINE, { ...mine, startTime: 99_999 });
+	runs.set(MINE, { ...MINE_RUN, startTime: 99_999 });
 	await assert.rejects(tool.execute({ method: 'terminate', params: [MINE] }), (err: Error) => err.name === 'RefusedError' && /a different run holds its token now/.test(err.message));
 	runs.delete(MINE);
 	await assert.rejects(tool.execute({ method: 'terminate', params: [MINE] }), /its status could not be read/);
-	runs.set(MINE, mine);
+	runs.set(MINE, MINE_RUN);
 	scope.now = 'team-b';
 	await assert.rejects(tool.execute({ method: 'terminate', params: [MINE] }), /the workspace switched to another team/);
 	assert.ok(!calls.some(([method]) => method === 'terminate'), 'nothing was terminated');
@@ -1076,24 +1088,8 @@ test("Auto stops the conversation's own run after a fresh status read, and refus
 });
 
 test('with runStops on in Ask mode, terminate stops its own run with no card after a fresh status read and shows a card for any other; Auto still refuses the other', async () => {
-	const MINE = 'tk_mine0123456789';
-	const OTHER = 'tk_other123456789';
-	const runs = new Map([[OTHER, { project_id: 'p9', source: 'webhook_1', startTime: 7, name: 'Daily digest' }]]);
-	const { client, calls } = scriptedClient({
-		use: () => {
-			runs.set(MINE, { project_id: 'p1', source: 'chat_1', startTime: 1001, name: 'chat_1' });
-			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false };
-		},
-		getTaskStatus: (token: string) => ({ ...runs.get(token), completed: false, state: 2 }),
-		terminate: (token: string) => runs.delete(token),
-	});
-	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
-	const vfs = new MemoryWorkspace(CHAT_PIPE);
-	const asked = fakeAsk([]);
-	const toolIn = (mode: ApprovalPrefs['mode']) => {
-		const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode, ['runStops']), signal: new AbortController().signal, runs: ledger });
-		return toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
-	};
+	const runs = new Map([[OTHER, OTHER_RUN]]);
+	const { calls, asked, toolIn } = ownRunFixture({ grants: ['runStops'], runs, script: { terminate: (token: string) => runs.delete(token) } });
 	const tool = toolIn('ask');
 	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 
@@ -1135,26 +1131,7 @@ test('use, submit and restart take a pipeline only from a workspace file: an inl
 
 test("send, chat and tool are free on the conversation's own run; on any other run Ask mode shows a card and Auto refuses", async () => {
 	(createRequire(__filename)('rocketride') as Record<string, unknown>).Question = Question;
-	const MINE = 'tk_mine0123456789';
-	const OTHER = 'tk_other123456789';
-	const runs = new Map([[OTHER, { project_id: 'p9', source: 'webhook_1', startTime: 7, name: 'Daily digest' }]]);
-	const { client, calls } = scriptedClient({
-		use: () => {
-			runs.set(MINE, { project_id: 'p1', source: 'chat_1', startTime: 1001, name: 'chat_1' });
-			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false };
-		},
-		getTaskStatus: (token: string) => ({ ...runs.get(token), completed: false, state: 2 }),
-		send: { answers: ['ok'] },
-		chat: { answers: ['ok'] },
-		tool: { ok: true },
-	});
-	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
-	const vfs = new MemoryWorkspace(CHAT_PIPE);
-	const asked = fakeAsk([]);
-	const toolIn = (mode: ApprovalPrefs['mode']) => {
-		const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode), signal: new AbortController().signal, runs: ledger });
-		return toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
-	};
+	const { runs, calls, asked, toolIn } = ownRunFixture({ script: { send: { answers: ['ok'] }, chat: { answers: ['ok'] }, tool: { ok: true } } });
 	const dataCalls = (token: string) => [
 		{ method: 'send', params: [token, 'hello'] },
 		{ method: 'chat', params: [{ token, question: 'hello' }] },
@@ -1175,27 +1152,18 @@ test("send, chat and tool are free on the conversation's own run; on any other r
 	for (const call of dataCalls(OTHER)) await assert.rejects(toolIn('auto').execute(call), /did not start the pipeline run Daily digest .*Call ask_user/, call.method);
 	assert.equal(asked.cards.length, 3, 'Auto refused with no card');
 	assert.equal(reached(), 3, 'nothing reached the run it did not start');
+
+	// step: a canvas Restart of the same pipeline: same token, later start
+	runs.set(MINE, { ...MINE_RUN, startTime: 99_999 });
+	for (const call of dataCalls(MINE)) await assert.rejects(inAsk.execute(call), /declined/, call.method);
+	assert.equal(asked.cards.length, 6, 'a token now holding a later run gets a card');
+	assert.match(asked.cards[5].detail ?? '', /Not confirmed as this conversation's run: a different run holds its token now\./);
+	await assert.rejects(toolIn('auto').execute(dataCalls(MINE)[0]), /no longer the one this conversation started/);
+	assert.equal(reached(), 3, 'nothing reached the later run');
 });
 
 test('submit runs a workspace file like use and refuses an inline pipeline; a submit by name, or a tool address beside its own token, gets a card in Ask and is refused in Auto', async () => {
-	const MINE = 'tk_mine0123456789';
-	const runs = new Map<string, { project_id: string; source: string; startTime: number; name: string }>();
-	const { client, calls } = scriptedClient({
-		use: () => {
-			runs.set(MINE, { project_id: 'p1', source: 'chat_1', startTime: 1001, name: 'chat_1' });
-			return { token: MINE, reused: false };
-		},
-		getTaskStatus: (token: string) => ({ ...runs.get(token), completed: false, state: 2 }),
-		submit: { answers: ['ok'] },
-		tool: { ok: true },
-	});
-	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
-	const vfs = new MemoryWorkspace(CHAT_PIPE);
-	const asked = fakeAsk([]);
-	const toolIn = (mode: ApprovalPrefs['mode']) => {
-		const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode), signal: new AbortController().signal, runs: ledger });
-		return toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
-	};
+	const { calls, asked, toolIn } = ownRunFixture({ script: { submit: { answers: ['ok'] }, tool: { ok: true } } });
 	const inAsk = toolIn('ask');
 	await inAsk.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 
@@ -1220,26 +1188,21 @@ test('submit runs a workspace file like use and refuses an inline pipeline; a su
 });
 
 test("a submit of a workspace file is free when it starts a run or lands on the conversation's own; on a live run of that pipeline the conversation didn't start, Ask shows the send card and Auto refuses", async () => {
-	const MINE = 'tk_mine0123456789';
 	const USERS = 'tk_user0123456789';
-	const live = new Map<string, { project_id: string; source: string; startTime: number; name: string }>();
-	const { client, calls } = scriptedClient({
-		submit: () => {
-			const [landed] = live.keys();
-			if (landed) return { token: landed, resolved: '@spec', converged: 'none', answers: ['ok'] };
-			live.set(MINE, { project_id: 'p1', source: 'chat_1', startTime: 1001, name: 'chat_1' });
-			return { token: MINE, resolved: '@spec', converged: 'started', answers: ['ok'] };
+	const live = new Map<string, RunStatus>();
+	const { calls, asked, toolIn } = ownRunFixture({
+		runs: live,
+		vfs: new MemoryWorkspace({ 'pipelines/chat.pipe': JSON.stringify({ project_id: 'p1', source: 'chat_1', components: [] }) }),
+		script: {
+			submit: () => {
+				const [landed] = live.keys();
+				if (landed) return { token: landed, resolved: '@spec', converged: 'none', answers: ['ok'] };
+				live.set(MINE, MINE_RUN);
+				return { token: MINE, resolved: '@spec', converged: 'started', answers: ['ok'] };
+			},
+			getTasks: () => [...live].map(([token, run]) => ({ token, name: run.name, source: run.source, pipeline: { project_id: run.project_id } })),
 		},
-		getTasks: () => [...live].map(([token, run]) => ({ token, name: run.name, source: run.source, pipeline: { project_id: run.project_id } })),
-		getTaskStatus: (token: string) => ({ ...live.get(token), completed: false, state: 2 }),
 	});
-	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
-	const vfs = new MemoryWorkspace({ 'pipelines/chat.pipe': JSON.stringify({ project_id: 'p1', source: 'chat_1', components: [] }) });
-	const asked = fakeAsk([]);
-	const toolIn = (mode: ApprovalPrefs['mode']) => {
-		const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode), signal: new AbortController().signal, runs: ledger });
-		return toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
-	};
 	const submit = { method: 'submit', params: [{ filepath: 'pipelines/chat.pipe', data: 'hello' }] };
 	const reached = () => calls.filter(([method]) => method === 'submit').length;
 	const inAsk = toolIn('ask');
@@ -1337,8 +1300,7 @@ test('use_app hides secrets before it cuts, and its view keeps the errors, then 
 	const texts = outline.filter((l) => l.role === 'text');
 	assert.ok(texts.some((l) => has(l.name)) && !texts.every((l) => has(l.name)), 'text lines get only the room left');
 
-	const memory = new RunMemory();
-	memory.put('wave-0.r0', result);
+	const memory = new Map([['wave-0.r0', result]]);
 	const lines = new Set(result.split('\n'));
 	const markers = shown.split('\n').filter((line) => !lines.has(line));
 	assert.ok(markers.length > 0, 'the cut is marked');
@@ -1488,8 +1450,7 @@ test("check_app borrows this turn's use_app page when the user has no preview op
 		});
 		const turn = appUseFor(host);
 		if (opts.used) await toolOf(turn.toolkit, USE_APP_TOOL).execute({ app: 'daybook-ui' });
-		const toolkit = new AppCheckToolkit(host, async () => source, () => undefined, { build: { buildWaitMs: 1000, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 }, lease: turn.toolkit.leaseForCheck });
-		return { text: await toolOf(toolkit, 'check_app').execute({ app: 'daybook-ui' }), hostLeases };
+		return { text: await checkApp(host, source, { lease: turn.toolkit.leaseForCheck }), hostLeases };
 	};
 
 	let released = 0;

@@ -31,7 +31,7 @@
  *
  * What lives here is what the agent decides:
  * - the one argument, `path`, as list_workspace gives it, parsed into a UserView: an app folder through
- *   findApp, a pipeline file through a stat. Only those two spellings pass, so the loop's same-step
+ *   folderApp, a pipeline file through a stat. Only those two spellings pass, so the loop's same-step
  *   ordering (writePaths keys on `path` as the file tools spell it) always applies
  * - the text the model reads
  *
@@ -45,7 +45,7 @@ import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { AgentTool, AgentToolkit } from '../tools';
 import { messageOf } from './common';
 import { normalizePath } from './filesystem';
-import { findApp, readApps, type AppEntry } from './inventory';
+import { folderApp } from './inventory';
 
 // =============================================================================
 // CONSTANTS
@@ -172,15 +172,9 @@ export class ShowViewToolkit extends AgentToolkit {
 async function viewAt(vfs: IWorkspaceFileSystem, path: string): Promise<UserView> {
 	const [root, folder, ...rest] = path.split('/');
 	if (root === 'apps' && folder) {
-		let entry: AppEntry;
-		try {
-			entry = findApp(await readApps(vfs, () => false), folder);
-		} catch (err) {
-			throw new Error(WORDS.noApp(messageOf(err)));
-		}
-		if (entry.folder !== folder || rest.length > 0) throw new Error(WORDS.appByFolder(entry.folder));
-		if (!entry.id) throw new Error(WORDS.appNoId(entry.folder, entry.path));
-		return { kind: 'app', app: { id: entry.id, folder: entry.folder, name: entry.name ?? entry.folder } };
+		const app = await folderApp(vfs, folder, { noApp: WORDS.noApp, byFolder: (entry) => WORDS.appByFolder(entry.folder), noId: (entry) => WORDS.appNoId(entry.folder, entry.path) });
+		if (rest.length > 0) throw new Error(WORDS.appByFolder(app.folder));
+		return { kind: 'app', app };
 	}
 	if (root === 'pipelines' && path.endsWith('.pipe')) {
 		// a stat, not list_workspace: Named Pipes bundles (pipelines/<n>/<n>.pipe) resolve with no change here

@@ -41,7 +41,7 @@ import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { SaveDroppedError, type EditorControl } from '../host';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import { SUMMARY_BUDGET } from '../wave/summary';
-import { replaceSpans, type ChoiceFn } from './common';
+import { listPaths, numberArg, replaceSpans, type ChoiceFn } from './common';
 import { HIDDEN_NOTE_LINE, SecretMarkers } from './secretMarkers';
 import { UndoRecord } from './undo';
 
@@ -105,7 +105,6 @@ const UNSAVED_TITLE = 'Unsaved changes';
  * @returns The canonical path ('' only when allowRoot).
  */
 export function normalizePath(raw: unknown, allowRoot = false): string {
-	// step: normalize separators and trim the edges
 	const cleaned = String(raw ?? '')
 		.replace(/\\/g, '/')
 		.replace(/^\/+|\/+$/g, '');
@@ -132,11 +131,6 @@ export function normalizePath(raw: unknown, allowRoot = false): string {
 export interface UnsavedOptions {
 	choose: ChoiceFn;
 	editor: (path: string) => EditorControl | null;
-}
-
-/** `a`, `a and b`, or `a, b and c`. */
-function listPaths(paths: string[]): string {
-	return paths.length === 1 ? paths[0] : `${paths.slice(0, -1).join(', ')} and ${paths[paths.length - 1]}`;
 }
 
 function kept(dirty: string[]): string {
@@ -394,10 +388,10 @@ function readPage(result: string, args: Record<string, unknown>): string {
 // FILESYSTEM TOOLKIT
 // =============================================================================
 
-/** File tools over a host-supplied workspace view, plus the host's instructions for its tree. */
+/** File tools over a host-supplied workspace view. */
 export class FilesystemTools extends AgentToolkit {
 	readonly name = 'filesystem';
-	readonly instructions: string;
+	readonly instructions = FILESYSTEM_INSTRUCTIONS;
 
 	/** The host's virtual tree — all I/O goes through it. */
 	private readonly vfs: IWorkspaceFileSystem;
@@ -418,19 +412,16 @@ export class FilesystemTools extends AgentToolkit {
 	/**
 	 * @param vfs - The host's workspace view: the SAME instance its editors register
 	 *   overlays on, so agent reads see unsaved buffers and the dirty guard protects them.
-	 * @param instructions - Host guidance on what the tree holds.
 	 * @param afterSave - Called with the canonical path after each save that worked;
 	 *   its text is appended to the tool result.
 	 * @param unsaved - How to ask about unsaved changes; without it a dirty path is refused.
 	 */
-	constructor(vfs: IWorkspaceFileSystem, instructions = '', afterSave?: (path: string) => Promise<string>, unsaved?: UnsavedOptions) {
+	constructor(vfs: IWorkspaceFileSystem, afterSave?: (path: string) => Promise<string>, unsaved?: UnsavedOptions) {
 		super();
 		this.vfs = vfs;
 		this.undo = new UndoRecord(vfs);
 		this.afterSave = afterSave;
 		this.unsaved = unsaved;
-		// step: mechanics first, then the host's map of its own tree
-		this.instructions = instructions.trim().length > 0 ? `${FILESYSTEM_INSTRUCTIONS}\n\n${instructions.trim()}` : FILESYSTEM_INSTRUCTIONS;
 	}
 
 	// ── Internals ────────────────────────────────────────────────────────
@@ -539,12 +530,6 @@ export class FilesystemTools extends AgentToolkit {
 		return null;
 	}
 
-	/** The entry kind of a path from `vfs.stat`, which forces no tree load. */
-	private async entryType(path: string): Promise<'file' | 'dir' | null> {
-		// step: stat() asks the backend when the cache can't; scoped/staged views don't promise to fill the cache
-		return this.vfs.stat(path);
-	}
-
 	/** The host's note for a save that worked; a throwing hook adds nothing, since the save already happened. */
 	private async noteAfterSave(path: string): Promise<string> {
 		if (!this.afterSave) return '';
@@ -627,7 +612,8 @@ export class FilesystemTools extends AgentToolkit {
 		const path = normalizePath(rawPath);
 		// step: a new file needs no read; replacing an existing one must start from what was read
 		let expect = this.vfs.version(path);
-		const existed = (await this.entryType(path)) === 'file';
+		// stat forces no tree load, and asks the backend when the cache can't
+		const existed = (await this.vfs.stat(path)) === 'file';
 		const seen = existed ? this.requireRead(path, 'write_file') : undefined;
 		// step: after Save mine first the file changed in this call, so a refusal still counts as a change (see refusal())
 		const saved = (await this.settleUnsaved([path], 'write_file', `change ${path}`))?.choice === 'save';
@@ -711,7 +697,7 @@ export class FilesystemTools extends AgentToolkit {
 	}
 
 	/**
-	 * list_directory: one directory's entries from the cached inventory.
+	 * list_directory: one directory's entries, from the cache or the backend.
 	 *
 	 * @param rawPath - Agent-supplied directory path ('' for the root).
 	 * @returns JSON entries [{name, type}].
@@ -722,13 +708,13 @@ export class FilesystemTools extends AgentToolkit {
 	}
 
 	/**
-	 * stat_file: existence and kind from the cached inventory.
+	 * stat_file: existence and kind, from the cache or the backend.
 	 *
 	 * @returns JSON {exists, type?}.
 	 */
 	private async statFile(rawPath: unknown): Promise<string> {
 		const path = normalizePath(rawPath);
-		const type = await this.entryType(path);
+		const type = await this.vfs.stat(path);
 		return JSON.stringify(type === null ? { exists: false } : { exists: true, type });
 	}
 
@@ -764,7 +750,7 @@ export class FilesystemTools extends AgentToolkit {
 		// step: bounded walk, then read through the cache; a file path searches that one file
 		const root = normalizePath(rawPath ?? '', true);
 		const files: string[] = [];
-		if (root && (await this.entryType(root)) === 'file') files.push(root);
+		if (root && (await this.vfs.stat(root)) === 'file') files.push(root);
 		else await this.collectSearchFiles(root, files);
 		const contents: Array<[file: string, content: string]> = [];
 		for (let i = 0; i < files.length; i += SEARCH_READ_BATCH) {
@@ -835,7 +821,7 @@ export class FilesystemTools extends AgentToolkit {
 	 * @returns Each end's content (null for no file) and the version it was read at; null when Undo cannot cover the rename.
 	 */
 	private async undoEnds(oldPath: string, newPath: string): Promise<{ old: { content: string; version: number }; new: { content: string | null; version: number } } | null> {
-		const [fromType, toType] = [await this.entryType(oldPath), await this.entryType(newPath)];
+		const [fromType, toType] = [await this.vfs.stat(oldPath), await this.vfs.stat(newPath)];
 		if (fromType === 'dir' || toType === 'dir') this.undo.unavailable('this turn moved a folder');
 		if (fromType !== 'file' || toType === 'dir') return null;
 		const source = await this.vfs.readVersioned(oldPath, { stored: true });
@@ -861,7 +847,7 @@ export class FilesystemTools extends AgentToolkit {
 	private async prepareDelete(rawPath: unknown, recursive: boolean): Promise<ToolStep> {
 		const path = normalizePath(rawPath);
 		this.vfs.assertWritable?.(path);
-		const type = await this.entryType(path);
+		const type = await this.vfs.stat(path);
 		if (type === null) throw new Error(`No such path: ${path}`);
 		if (type === 'dir' && !recursive) {
 			throw new Error(`${path} is a directory — pass recursive: true to delete it and its contents.`);
@@ -934,7 +920,7 @@ export class FilesystemTools extends AgentToolkit {
 					required: ['path'],
 					additionalProperties: false,
 				},
-				execute: (a) => this.readFile(a.path, a.offset === undefined ? undefined : Number(a.offset), a.limit === undefined ? undefined : Number(a.limit)),
+				execute: (a) => this.readFile(a.path, numberArg(a, 'offset', true), numberArg(a, 'limit', true)),
 				show: readPage,
 			}),
 			new AgentTool({
@@ -972,7 +958,7 @@ export class FilesystemTools extends AgentToolkit {
 					required: ['pattern'],
 					additionalProperties: false,
 				},
-				execute: (a) => this.searchFiles(String(a.pattern), a.path, a.isRegex === true, a.maxResults === undefined ? undefined : Number(a.maxResults)),
+				execute: (a) => this.searchFiles(String(a.pattern), a.path, a.isRegex === true, numberArg(a, 'maxResults', true)),
 			}),
 			new AgentTool({
 				name: 'edit_file',

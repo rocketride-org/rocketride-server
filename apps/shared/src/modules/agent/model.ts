@@ -53,9 +53,10 @@ export interface ModelChoice {
 	readonly model: string;
 }
 
-/** A new conversation's model when the user has picked nothing yet, as the setting holds it. */
-export const DEFAULT_MODEL_SETTING = 'anthropic/claude-sonnet-5-5';
+/** A new conversation's model when the user has picked nothing yet. */
 export const DEFAULT_MODEL: ModelChoice = { provider: 'anthropic', model: 'claude-sonnet-5-5' };
+/** DEFAULT_MODEL as the setting holds it. */
+export const DEFAULT_MODEL_SETTING = modelSetting(DEFAULT_MODEL);
 
 /**
  * Reads a stored choice, from a session file or the setting's `provider/model` text.
@@ -81,6 +82,21 @@ export function parseModelChoice(raw: unknown): ModelChoice | undefined {
 export function modelSetting(choice: ModelChoice): string {
 	return `${choice.provider}/${choice.model}`;
 }
+
+// =============================================================================
+// LIMITS — how far one turn goes before it pauses
+// =============================================================================
+
+/** A turn's limits. 0 turns a limit off. */
+export interface AgentLimits {
+	/** The most steps (waves) a turn takes; then it pauses with Continue. */
+	readonly steps: number;
+	/** The most a turn's model cost may reach, in USD; then it pauses with Continue. The approval mode never raises it. */
+	readonly costUsd: number;
+}
+
+/** The limits of a turn whose host sets none, and the Settings rows' defaults: 60 steps and $2. */
+export const DEFAULT_LIMITS: AgentLimits = { steps: 60, costUsd: 2 };
 
 // =============================================================================
 // THE SEAM

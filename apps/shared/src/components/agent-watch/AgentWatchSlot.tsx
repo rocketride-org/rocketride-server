@@ -35,7 +35,7 @@
 
 import React, { useCallback, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
-import { Button } from 'shell';
+import { Button, commonStyles } from 'shell';
 import type { AgentWatchPlace } from '../../tools/appdev/types';
 
 /** What the slot says. */
@@ -80,12 +80,7 @@ const styles: Record<string, CSSProperties> = {
 		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
 	},
-	label: {
-		minWidth: 0,
-		overflow: 'hidden',
-		textOverflow: 'ellipsis',
-		whiteSpace: 'nowrap',
-	},
+	label: { ...commonStyles.textEllipsis, minWidth: 0 },
 	stage: {
 		flex: 1,
 		minHeight: 0,

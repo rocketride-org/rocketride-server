@@ -136,9 +136,9 @@ function textOf(step: Reply): string {
 /**
  * The rules a provider enforces on a turn: messages start with the user's, roles alternate, the
  * last message is the user's, nothing is empty, and every tool call is answered exactly once in the
- * user message right after it, results before any text. The eval's fake engine checks them too.
+ * user message right after it, results before any text.
  */
-export function turnProblems(request: { readonly messages: readonly Message[]; readonly tools: readonly Tool[] }): string[] {
+function turnProblems(request: { readonly messages: readonly Message[]; readonly tools: readonly Tool[] }): string[] {
 	const problems: string[] = [];
 	const { messages } = request;
 	const names = request.tools.map((tool) => tool.name);

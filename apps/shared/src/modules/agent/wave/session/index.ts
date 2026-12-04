@@ -140,8 +140,6 @@ export interface SessionOptions {
 	meter?: Meter;
 	/** Hears a send's final failure when a key is the cause. The loop swallows failures once it has gathered something, so it cannot tell the run. */
 	onKeyTrouble?: (trouble: KeyTrouble) => void;
-	/** How long one send waits for an answer (default MODEL_CALL_LIMIT_MS). */
-	limitMs?: number;
 	/** Hears each request the session sends, as `agent_model:request`, bound to the turn (default: nothing). */
 	report?: TurnReport;
 }
@@ -154,7 +152,7 @@ export interface SessionOptions {
 export const MODEL_CALL_LIMIT_MS = 180_000;
 
 /** How many times one reply is continued after the output limit before the session takes it as it stands. */
-export const MAX_CONTINUATIONS = 2;
+const MAX_CONTINUATIONS = 2;
 
 /** Opens a turn's session. Sync, no I/O: nothing is sent until the first `next`. */
 export function openSession(o: SessionOptions): ModelSession {
@@ -365,7 +363,7 @@ class Session implements ModelSession {
 		const started = performance.now();
 		const sent = { adapter: this.conversation.adapter, purpose, fresh };
 		try {
-			const response = await answerOrStop(this.o.model.send(out.request, fresh ? { fresh } : undefined), this.o.limitMs ?? MODEL_CALL_LIMIT_MS, this.o.signal);
+			const response = await answerOrStop(this.o.model.send(out.request, fresh ? { fresh } : undefined), MODEL_CALL_LIMIT_MS, this.o.signal);
 			if (response.kind === 'unsupported') {
 				held?.release();
 				this.reported(sent, started, { outcome: 'unsupported', billed: false });
@@ -406,8 +404,8 @@ class Session implements ModelSession {
 
 /**
  * Settles as `sending` does, fails retryable once `ms` pass with no answer, or rejects with
- * RunStopped once the signal aborts. Whatever `sending` does after either is dropped: the fresh
- * retry ends the stuck task.
+ * RunStopped once the signal aborts. Whatever `sending` does after either is dropped; the request
+ * itself runs on in the engine until the provider's own timeout ends it.
  */
 function answerOrStop(sending: Promise<ModelResponse>, ms: number, signal: AbortSignal): Promise<ModelResponse> {
 	return new Promise((resolve, reject) => {

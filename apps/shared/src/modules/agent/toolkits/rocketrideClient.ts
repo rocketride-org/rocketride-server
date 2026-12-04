@@ -29,7 +29,7 @@
  * its arguments in order, and returns the result as JSON; the guide is the manual.
  * - Each call is prepared first and named as its act, so the approval list (`approval.ts`) rates it
  *   before the client is touched. Methods that need a callback, bytes or a live object are refused.
- * - `{ "filepath": ... }` for `use`, `submit`, `validate` and `deploy.add` is read from the run's workspace
+ * - `{ "filepath": ... }` for `use`, `submit`, `restart`, `validate` and `deploy.add` is read from the run's workspace
  *   view, unsaved edits included, and passed as `pipeline`.
  * - Results go through `toolText`, except `getService(s)` (static schemas, not redacted) and the run
  *   token of a `use`, `submit` or `deploy.run` result, which stays readable.
@@ -40,7 +40,7 @@ import { Question, type RocketRideClient } from 'rocketride';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { AgentTool, AgentToolkit, type ToolStep } from '../tools';
 import type { RunRecord } from '../turn';
-import { clip, isJsonObject, isWalkable, messageOf, pipelineArg, redactSecrets, requireClient, toolText, type ClientGetter, type JsonObject } from './common';
+import { clip, isJsonObject, isWalkable, messageOf, pipelineArg, redactSecrets, requireClient, textArg, toolText, type ClientGetter, type JsonObject } from './common';
 
 // =============================================================================
 // CONSTANTS
@@ -52,13 +52,9 @@ const NOT_JSON: Record<string, string> = {
 	sendFiles: 'it needs browser File objects; send text with send(token, text)',
 	addMonitor: 'it delivers events to a callback nothing reads; poll getTaskStatus(token) instead',
 	'log.openEventStream': 'it returns a live stream; read the log with log.read or log.segment',
-	'database.drizzle': 'it needs a constructor; run SQL with database.query',
 	'database.sequelize': 'it needs a constructor; run SQL with database.query',
 	'database.transaction': 'it returns a live transaction; run SQL with database.query',
 };
-
-/** The client's sub-clients: the only names that hold methods of their own. */
-const SUB_CLIENTS = new Set(['account', 'billing', 'credentials', 'database', 'deploy', 'log']);
 
 /** The methods whose first argument may name a workspace pipeline by `filepath`. */
 export const PIPELINE_METHODS = new Set(['use', 'submit', 'restart', 'validate', 'deploy.add']);
@@ -117,14 +113,13 @@ Example: rocketride_client { "method": "use", "params": [{ "filepath": "pipeline
  * @returns The method as the tool calls it: trimmed, with one leading `client.` dropped.
  * @throws When the name is empty, private, not a method's shape, or cannot work over JSON; the message says what to call instead.
  */
-function methodName(raw: unknown): string {
-	const text = typeof raw === 'string' ? raw.trim() : '';
+function methodName(text: string): string {
 	if (!text) throw new Error(`Pass method: a client method as ${GUIDE} names it, such as "validate" or "deploy.add".`);
 
 	const name = text.startsWith('client.') ? text.slice('client.'.length) : text;
 	const segments = name.split('.');
 	if (segments.some((segment) => segment.startsWith('_'))) throw new Error(`'${name}' is private to the client. Use a method from ${GUIDE}.`);
-	if (segments.length > 2 || segments.includes('') || (segments.length === 2 && !SUB_CLIENTS.has(segments[0]))) {
+	if (segments.length > 2 || segments.includes('')) {
 		throw new Error(`'${name}' is not a RocketRide client method: only account, billing, credentials, database, deploy and log hold methods of their own, as in "deploy.add".`);
 	}
 
@@ -322,7 +317,7 @@ export class RocketRideClientToolkit extends AgentToolkit {
 	 * @throws When the call can't be made; the message says how to fix it.
 	 */
 	private async prepareCall(args: Record<string, unknown>): Promise<ToolStep> {
-		const method = methodName(args.method);
+		const method = methodName(textArg(args, 'method'));
 		const given = paramsOf(args.params);
 		const { owner, fn } = resolveMethod(requireClient(this.client), method);
 		const params = await withPipelineFile(method, given, this.vfs);
@@ -355,10 +350,12 @@ export class RocketRideClientToolkit extends AgentToolkit {
  *   `converged: 'started'`, started a run; its status is read at once and recorded (token,
  *   project_id, source, startTime, scope, conversation). A `deploy.run`, and a submit by name, is
  *   never recorded: a token and a later start time don't prove who started it.
- * - Right before an unasked terminate or restart, `recheck` reads the status again; start time,
- *   project_id, source and scope must match, since the engine reuses a token for a project and source.
+ * - Before a send, chat or tool goes free, and right before an unasked terminate or restart, `recheck`
+ *   reads the status again; start time, project_id, source and scope must match, since a canvas run of
+ *   the same pipeline can take over the token.
  * Records live in the session file, so a reloaded conversation still owns its runs. The run can still
- * change between the recheck and the call; that window is a known limit.
+ * change between the recheck and the call, and a live run the canvas reuses keeps its start time;
+ * both are known limits.
  */
 
 // =============================================================================
@@ -375,6 +372,18 @@ export interface RunTarget {
 	address?: string;
 }
 
+/** The run restart({ token, projectId, source, teamId }) names. */
+export function restartTarget(o: unknown): RunTarget {
+	if (!isJsonObject(o)) return {};
+	const pick = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
+	return { token: pick(o.token), projectId: pick(o.projectId), source: pick(o.source), teamId: pick(o.teamId) };
+}
+
+/** The run send(token, ...) and terminate(token) name. */
+export function byToken(token: unknown): RunTarget {
+	return { token: typeof token === 'string' && token ? token : undefined };
+}
+
 /** What the approvals ask about runs. */
 export interface RunOwnership {
 	/**
@@ -384,7 +393,7 @@ export interface RunOwnership {
 	 */
 	owned(target: RunTarget): RunRecord | undefined;
 	/**
-	 * Reads the run's status again, right before an unasked terminate or restart.
+	 * Reads the run's status again, before a call on the run goes without a card.
 	 *
 	 * @param record - The record approve() found.
 	 * @returns null when the run is still the one recorded, else why not.
@@ -449,9 +458,8 @@ export class RunLedger implements RunOwnership {
 	 */
 	async afterCall(method: string, params: readonly unknown[], result: unknown): Promise<void> {
 		if (method === 'use' || method === 'submit') await this.recordStart(result);
-		else if (method === 'restart' && isJsonObject(params[0])) {
-			const o = params[0];
-			const record = this.owned({ token: text(o.token), projectId: text(o.projectId), source: text(o.source), teamId: text(o.teamId) });
+		else if (method === 'restart') {
+			const record = this.owned(restartTarget(params[0]));
 			if (record) await this.refresh(record);
 		}
 	}
@@ -490,8 +498,4 @@ export class RunLedger implements RunOwnership {
 		if (!client) return Promise.reject(new Error('not connected'));
 		return client.getTaskStatus(token);
 	}
-}
-
-function text(value: unknown): string | undefined {
-	return typeof value === 'string' && value ? value : undefined;
 }

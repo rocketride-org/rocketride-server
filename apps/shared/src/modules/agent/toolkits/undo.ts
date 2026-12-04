@@ -39,7 +39,9 @@
  */
 
 import { sha256Hex } from '../../vfs/hash';
+import { provenAbsent } from '../../vfs/staging';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
+import { listPaths, messageOf } from './common';
 
 // =============================================================================
 // CONSTANTS
@@ -81,28 +83,6 @@ export interface UndoOutcome {
 
 /** Whether Undo can run, and why not. */
 export type UndoState = 'none' | 'ready' | 'waiting' | { unavailable: string };
-
-// =============================================================================
-// TEXT
-// =============================================================================
-
-/** Paths for a sentence. */
-function listed(paths: string[]): string {
-	return paths.length === 1 ? paths[0] : `${paths.slice(0, -1).join(', ')} and ${paths[paths.length - 1]}`;
-}
-
-function messageOf(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
-
-/**
- * Whether a read failed because nothing is stored at the path: the store's 'File not found: …', or
- * the view's 'No such file: …' for a staged delete. Any other failure, such as a dropped connection,
- * proves nothing.
- */
-function provenAbsent(error: unknown): boolean {
-	return error instanceof Error && /file not found|no such file/i.test(error.message);
-}
 
 // =============================================================================
 // THE RECORD
@@ -276,8 +256,8 @@ export class UndoRecord {
 			return end.status === 'rejected' ? [`${inverse.path} (${messageOf(end.reason)})`] : [];
 		});
 		if (reversed.length === 0 && failed.length === 0) return { kind: 'undone', text: `${UNDO_ROW}the user undid the turn before, which left every file as it found it.` };
-		if (failed.length === 0) return { kind: 'undone', text: `${UNDO_ROW}the user reversed the file changes of the turn before, so these files are back as they were before it: ${listed(reversed)}.` };
-		return { kind: 'partial', text: `${UNDO_ROW}reversing the file changes of the turn before stopped part way. Reversed: ${reversed.length ? listed(reversed) : 'nothing'}. Not reversed: ${listed(failed)}.` };
+		if (failed.length === 0) return { kind: 'undone', text: `${UNDO_ROW}the user reversed the file changes of the turn before, so these files are back as they were before it: ${listPaths(reversed)}.` };
+		return { kind: 'partial', text: `${UNDO_ROW}reversing the file changes of the turn before stopped part way. Reversed: ${reversed.length ? listPaths(reversed) : 'nothing'}. Not reversed: ${listPaths(failed)}.` };
 	}
 
 	/** Why a path cannot be reversed now, as far as the page knows: an editor holds unsaved changes there, or it moved on since the agent's change. */

@@ -33,7 +33,7 @@
 
 import { AgentTool, AgentToolkit } from '../tools';
 import type { NeedsInputRequest } from '../turn';
-import { messageOf, requireClient, type ClientGetter } from './common';
+import { messageOf, requireClient, textArg, type ClientGetter } from './common';
 
 // =============================================================================
 // CONSTANTS
@@ -114,14 +114,14 @@ export class AskUserToolkit extends AgentToolkit {
 	 */
 	private async ask(args: Record<string, unknown>): Promise<string> {
 		if (this.request) throw new Error('You already asked the user this turn; wait for their reply.');
-		const question = typeof args.question === 'string' ? args.question.trim() : '';
+		const question = textArg(args, 'question');
 		if (!question) throw new Error('Pass question: what you need from the user.');
 		const kind = args.kind ?? 'question';
 		if (kind !== 'question' && kind !== 'variable') throw new Error('kind must be "question" or "variable".');
 		const id = crypto.randomUUID().slice(0, 8);
 
 		if (kind === 'variable') {
-			const variable = typeof args.variable === 'string' ? args.variable.trim() : '';
+			const variable = textArg(args, 'variable');
 			if (!VARIABLE_NAME.test(variable)) throw new Error('For kind "variable", pass variable: its name, such as ROCKETRIDE_OPENAI_KEY. Only ROCKETRIDE_ names are filled in.');
 			const set = await this.isSet(variable);
 			this.request = { id, kind, question, variable, ...(set === undefined ? {} : { variableSet: set }) };

@@ -46,7 +46,7 @@ import { PageGoneError, type ActionOutcome, type AgentHost, type AppPage, type E
 import { AgentTool, AgentToolkit, type ToolAct, type ToolStep } from '../tools';
 import { SUMMARY_BUDGET, SUMMARY_HARD_CAP } from '../wave/summary';
 import { brief, isJsonObject, numberArg, textArg } from './common';
-import { findApp, readApps, stripAppsPrefix } from './inventory';
+import { folderApp } from './inventory';
 
 // =============================================================================
 // CONSTANTS
@@ -240,8 +240,7 @@ export class AppUseToolkit extends AgentToolkit {
 	}
 
 	/**
-	 * The app a call names. Only its folder is taken, bare or as `apps/<folder>`: the loop orders the call
-	 * against same-wave edits by `apps/<folder>` (writePaths), which an id or a display name would silently miss.
+	 * The app a call names, by its folder only (folderApp).
 	 *
 	 * @throws When `app` is missing, names no app, names one by id or name, or the app has no manifest id.
 	 */
@@ -249,10 +248,7 @@ export class AppUseToolkit extends AgentToolkit {
 		// step: untrimmed, because writePaths keys on the argument as given
 		const ref = typeof args.app === 'string' ? args.app : '';
 		if (!ref) throw new Error(WORDS.appMissing);
-		const entry = findApp(await readApps(this.host.vfs, () => false), ref);
-		if (entry.folder !== stripAppsPrefix(ref)) throw new Error(WORDS.appByFolder(entry.folder, entry.id === ref ? 'id' : 'name'));
-		if (!entry.id) throw new Error(WORDS.appNoId(entry.folder, entry.path));
-		return { id: entry.id, folder: entry.folder, name: entry.name ?? entry.folder };
+		return folderApp(this.host.vfs, ref, { byFolder: (app) => WORDS.appByFolder(app.folder, app.id === ref ? 'id' : 'name'), noId: (app) => WORDS.appNoId(app.folder, app.path) });
 	}
 
 	/**

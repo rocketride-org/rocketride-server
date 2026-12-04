@@ -16,7 +16,7 @@
 
 import type { RocketRideClient, IVirtualFileSystem } from 'shell';
 import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
-import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
+import { perView } from 'shared/modules/vfs/viewDocuments';
 import { saveDocumentEditor } from '../../agent/editorControls';
 import { getWorkspaceVfs } from './vfs/workspace';
 
@@ -43,21 +43,12 @@ interface PipelineWrite {
 	version?: number;
 }
 
-const pipelineWritesByView = new WeakMap<IWorkspaceFileSystem, Map<string, PipelineWrite>>();
-
 /**
  * The newest pipeline write called through a project VFS on each path of a
  * view. It lands once the view keeps it (the store in auto mode, the staging
  * store in manual mode); until then a reload would lose it.
  */
-function pipelineWrites(workspace: IWorkspaceFileSystem): Map<string, PipelineWrite> {
-	let writes = pipelineWritesByView.get(workspace);
-	if (!writes) {
-		writes = new Map();
-		pipelineWritesByView.set(workspace, writes);
-	}
-	return writes;
-}
+const pipelineWrites = perView<PipelineWrite>();
 
 // =============================================================================
 // FACTORY

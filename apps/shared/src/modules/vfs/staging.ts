@@ -61,9 +61,9 @@ export const STAGING_DIR = '.staging';
 /** Characters forbidden in an app id used as a path segment (store rules). */
 const INVALID_APPID_CHARS = new Set(['/', '\\', '*', '?', '<', '>', '|', '"']);
 
-/** Whether a store error proves the file is absent: only 'File not found: …'; any other error may be transient. */
-function provenAbsent(err: unknown): boolean {
-	return err instanceof Error && /file not found/i.test(err.message);
+/** Whether a read error proves the file is absent: the store's 'File not found: …', or a staged view's 'No such file: …' for a staged delete; any other error may be transient. */
+export function provenAbsent(err: unknown): boolean {
+	return err instanceof Error && /file not found|no such file/i.test(err.message);
 }
 
 /** One serialized entry: content rides in blobs, identified by hash. */

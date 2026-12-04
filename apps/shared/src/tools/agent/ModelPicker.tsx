@@ -64,6 +64,7 @@ export interface ModelPickerProps {
 	session: AgentSession;
 	/** A turn is running: its model is held, so the next one must be picked after it. */
 	disabled: boolean;
+	/** Reads the offers. It never rejects: readModelOffers shows a failed read as an unknown connection. */
 	offers: () => Promise<ProviderOffer[]>;
 	/** Offers are read on mount, on each open, and when this changes, so a chosen connection clears the warning. */
 	refreshKey: unknown;
@@ -89,12 +90,9 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ session, disabled, off
 	const newestRead = useRef(0);
 	const read = useCallback(() => {
 		const id = ++newestRead.current;
-		readOffers.current().then(
-			(next) => {
-				if (newestRead.current === id) setOffered(next);
-			},
-			(err: unknown) => console.log('[ModelPicker] could not read the models', err)
-		);
+		void readOffers.current().then((next) => {
+			if (newestRead.current === id) setOffered(next);
+		});
 	}, [readOffers]);
 	useEffect(read, [read, refreshKey]);
 

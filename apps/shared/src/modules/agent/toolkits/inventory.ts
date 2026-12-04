@@ -30,6 +30,7 @@
  * "which app?" the same way.
  */
 
+import type { PreviewApp } from '../host';
 import { AgentTool, AgentToolkit } from '../tools';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { messageOf } from './common';
@@ -83,14 +84,6 @@ interface PipelineEntry {
 
 /** What an app shows when its package.json gives no manifest to read. */
 const NO_MANIFEST = 'package.json has no readable appManifest';
-
-/**
- * Lists a folder's entries, a missing folder as empty: a new workspace lacks the three roots, and the
- * memory workspace throws on a missing folder where the real view does not.
- */
-async function entriesOf(vfs: IWorkspaceFileSystem, dir: string): Promise<{ name: string; type: 'file' | 'dir' }[]> {
-	return (await vfs.stat(dir)) === 'dir' ? vfs.list(dir) : [];
-}
 
 /** A manifest field as text; a wrong-typed field in user-written JSON reads as absent. */
 function text(value: unknown): string | undefined {
@@ -152,7 +145,7 @@ async function readApp(vfs: IWorkspaceFileSystem, folder: string, isOpen: (appId
  * @returns One entry per folder under `apps/`, in folder order; empty when `apps/` does not exist. An app whose package.json cannot be read lists as `unreadable`, with the read error.
  */
 export async function readApps(vfs: IWorkspaceFileSystem, isOpen: (appId: string) => boolean): Promise<AppEntry[]> {
-	const entries = await entriesOf(vfs, 'apps');
+	const entries = await vfs.list('apps');
 	return Promise.all(
 		entries
 			.filter((e) => e.type === 'dir')
@@ -185,20 +178,45 @@ export function findApp(apps: AppEntry[], ref: string): AppEntry {
 	throw new Error(`No app '${ref}'. Apps: ${known || 'none'}`);
 }
 
+/** A folder-only tool's refusals: `noApp` gets findApp's own message, which lists the apps (absent: it passes as is). */
+export interface FolderAppWords {
+	noApp?: (why: string) => string;
+	byFolder: (app: AppEntry) => string;
+	noId: (app: AppEntry) => string;
+}
+
+/**
+ * The app an exact folder names, bare or as `apps/<folder>`, for use_app and show_view: the loop orders
+ * their calls against same-wave edits by `apps/<folder>` (writePaths), which an id or a name would miss.
+ *
+ * @throws When `ref` names no app, names one by id or name, or the app has no manifest id; `words` says each.
+ */
+export async function folderApp(vfs: IWorkspaceFileSystem, ref: string, words: FolderAppWords): Promise<PreviewApp> {
+	let entry: AppEntry;
+	try {
+		entry = findApp(await readApps(vfs, () => false), ref);
+	} catch (err) {
+		throw words.noApp ? new Error(words.noApp(messageOf(err))) : err;
+	}
+	if (entry.folder !== stripAppsPrefix(ref)) throw new Error(words.byFolder(entry));
+	if (!entry.id) throw new Error(words.noId(entry));
+	return { id: entry.id, folder: entry.folder, name: entry.name ?? entry.folder };
+}
+
 /**
  * Reads every node package under `nodes/`: the `services.*.json` manifests in each folder.
  *
  * @returns One entry per folder, in folder order; empty when `nodes/` does not exist.
  */
 async function readNodes(vfs: IWorkspaceFileSystem): Promise<NodeEntry[]> {
-	const entries = await entriesOf(vfs, 'nodes');
+	const entries = await vfs.list('nodes');
 	return Promise.all(
 		entries
 			.filter((e) => e.type === 'dir')
 			.map(async (e) => ({
 				folder: e.name,
 				path: `nodes/${e.name}`,
-				services: (await entriesOf(vfs, `nodes/${e.name}`)).filter((f) => f.type === 'file' && /^services\..+\.json$/.test(f.name)).map((f) => f.name),
+				services: (await vfs.list(`nodes/${e.name}`)).filter((f) => f.type === 'file' && /^services\..+\.json$/.test(f.name)).map((f) => f.name),
 			}))
 	);
 }
@@ -209,7 +227,7 @@ async function readNodes(vfs: IWorkspaceFileSystem): Promise<NodeEntry[]> {
  * @returns One entry per `.pipe` file; empty when `pipelines/` does not exist.
  */
 async function readPipelines(vfs: IWorkspaceFileSystem): Promise<PipelineEntry[]> {
-	return (await entriesOf(vfs, 'pipelines')).filter((e) => e.type === 'file' && e.name.endsWith('.pipe')).map((e) => ({ path: `pipelines/${e.name}`, name: e.name }));
+	return (await vfs.list('pipelines')).filter((e) => e.type === 'file' && e.name.endsWith('.pipe')).map((e) => ({ path: `pipelines/${e.name}`, name: e.name }));
 }
 
 // =============================================================================

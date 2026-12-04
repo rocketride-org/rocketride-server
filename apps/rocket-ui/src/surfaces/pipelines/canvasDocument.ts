@@ -34,8 +34,9 @@
  */
 
 import { useEffect, useState } from 'react';
-import { SaveDroppedError } from 'shared/modules/agent/host';
+import { SaveDroppedError } from 'shared/modules/vfs/stagedFileSystem';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
+import { adoptStoredVersion, perView } from 'shared/modules/vfs/viewDocuments';
 import { registerEditor } from '../../agent/editorControls';
 import { loadedVersion, reloadPipeline, savePipeline, type ProjectVfs } from '../workspace/projectVfs';
 
@@ -53,16 +54,7 @@ export interface CanvasDocs {
 	readonly destroyed?: boolean;
 }
 
-const documents = new WeakMap<IWorkspaceFileSystem, Map<string, CanvasDocument>>();
-
-function shelf(view: IWorkspaceFileSystem): Map<string, CanvasDocument> {
-	let shelved = documents.get(view);
-	if (!shelved) {
-		shelved = new Map();
-		documents.set(view, shelved);
-	}
-	return shelved;
-}
+const shelf = perView<CanvasDocument>();
 
 /** The save state of one open pipeline document. */
 export class CanvasDocument {
@@ -74,8 +66,6 @@ export class CanvasDocument {
 	/** The reload in flight, which a second caller waits for. */
 	reload?: Promise<boolean>;
 	canvases = 0;
-	/** The project VFS the newest canvas saves through. */
-	projectVfs: ProjectVfs | null = null;
 
 	/** The mounted canvases' saves, newest last; each shows its own failure. */
 	private readonly canvasSaves: Array<() => Promise<void>> = [];
@@ -95,7 +85,9 @@ export class CanvasDocument {
 		readonly view: IWorkspaceFileSystem,
 		readonly docs: CanvasDocs,
 		readonly path: string,
-		readonly uri: string
+		readonly uri: string,
+		/** The project VFS the newest canvas saves through. */
+		private projectVfs: ProjectVfs
 	) {
 		// step: the version the content was read at, not the view's now, which may have moved on while the read was on its way.
 		// Content this page never read (typing, or what Documents restored at boot) has none, so its first save asks Reload or Overwrite
@@ -108,7 +100,8 @@ export class CanvasDocument {
 	}
 
 	/** A canvas mounts; `save` is its save, which shows its own failure. The returned unmount leaves the document while Documents holds the pipeline. */
-	open(save: () => Promise<void>): () => void {
+	open(save: () => Promise<void>, projectVfs: ProjectVfs): () => void {
+		this.projectVfs = projectVfs;
 		const shelved = shelf(this.view);
 		if (!shelved.has(this.path)) shelved.set(this.path, this);
 		this.unregister ??= registerEditor(this.view, this.path, {
@@ -147,7 +140,6 @@ export class CanvasDocument {
 	 * @returns Rejects with StaleWriteError for a pipeline that moved on, and SaveDroppedError for one the user dropped meanwhile.
 	 */
 	async save(content: unknown, opts: { overwrite?: boolean; filename?: string } = {}): Promise<void> {
-		if (!this.projectVfs) throw new Error(`${this.path} cannot be saved: no canvas has opened it`);
 		const key = JSON.stringify([opts.filename ?? this.uri, opts.overwrite === true, content]);
 		const ahead = this.lastSave;
 		if (ahead?.key === key && ahead.generation === this.generation) return ahead.done;
@@ -181,23 +173,13 @@ export class CanvasDocument {
 	}
 
 	private async write(content: unknown, opts: { overwrite?: boolean; filename?: string }, generation: number, reloads: number): Promise<void> {
-		const projectVfs = this.projectVfs as ProjectVfs;
 		if (opts.overwrite) {
-			// step: adopt the version this read returns, which counts the server's copy it takes in, and that
-			// copy as the freshness baseline. The view reads the copy again, so a read that a change overtook
-			// is not adopted, and a change that lands during the read moves the file past it, so the save asks again
-			let version = this.view.version(this.path);
-			this.view.invalidate(this.path);
-			try {
-				({ version } = await this.view.readVersioned(this.path, { stored: true }));
-			} catch {
-				/* not on the server yet: nothing to adopt */
-			}
+			const version = await adoptStoredVersion(this.view, this.path);
 			// step: a reload or closing the pipeline's last tab during the read dropped this pipeline
 			if (this.dropped(generation)) throw new SaveDroppedError(this.path);
 			this.version = version;
 		}
-		const written = await savePipeline(projectVfs, this.docs, opts.filename ?? this.uri, this.uri, content, this.version);
+		const written = await savePipeline(this.projectVfs, this.docs, opts.filename ?? this.uri, this.uri, content, this.version);
 		// step: typing since the call builds on this write; a pipeline a reload put on screen meanwhile has its own version
 		if (this.reloads === reloads) this.version = written;
 	}
@@ -277,25 +259,25 @@ export class CanvasDocument {
 }
 
 /** The document its canvases share; `shared` false (a new or read-only pipeline, no stored file to check) gets one of its own. */
-export function canvasDocument(view: IWorkspaceFileSystem, docs: CanvasDocs, path: string, uri: string, shared = true): CanvasDocument {
-	if (!shared) return new CanvasDocument(view, docs, path, uri);
+export function canvasDocument(view: IWorkspaceFileSystem, docs: CanvasDocs, path: string, uri: string, projectVfs: ProjectVfs, shared = true): CanvasDocument {
+	if (!shared) return new CanvasDocument(view, docs, path, uri, projectVfs);
 	const shelved = shelf(view);
 	let doc = shelved.get(path);
 	if (!doc) {
-		doc = new CanvasDocument(view, docs, path, uri);
+		doc = new CanvasDocument(view, docs, path, uri, projectVfs);
 		shelved.set(path, doc);
 	}
 	return doc;
 }
 
 /** Joins the document of a pipeline while the calling canvas is mounted; `tracked` is false for a new or read-only pipeline. */
-export function useCanvasDocument(view: IWorkspaceFileSystem, docs: CanvasDocs, path: string, uri: string, save: () => Promise<void>, tracked: boolean): CanvasDocument {
+export function useCanvasDocument(view: IWorkspaceFileSystem, docs: CanvasDocs, path: string, uri: string, projectVfs: ProjectVfs, save: () => Promise<void>, tracked: boolean): CanvasDocument {
 	// step: found at render, so the canvas's callbacks see it from the first render
-	const [doc, setDoc] = useState(() => canvasDocument(view, docs, path, uri, tracked));
+	const [doc, setDoc] = useState(() => canvasDocument(view, docs, path, uri, projectVfs, tracked));
 	useEffect(() => {
-		const current = canvasDocument(view, docs, path, uri, tracked);
+		const current = canvasDocument(view, docs, path, uri, projectVfs, tracked);
 		setDoc(current);
-		return tracked ? current.open(save) : undefined;
-	}, [view, docs, path, uri, save, tracked]);
+		return tracked ? current.open(save, projectVfs) : undefined;
+	}, [view, docs, path, uri, projectVfs, save, tracked]);
 	return doc;
 }

@@ -110,6 +110,9 @@ function nodeIdOf(provider: ProviderId): string {
 	return `${PROVIDERS[provider].service}_1`;
 }
 
+/** The pipeline's source component. */
+const SOURCE = 'webhook_1';
+
 /**
  * webhook -> the provider's node -> answers, with no key in it. The model is a per-call parameter, so
  * every model of the provider runs on this one pipeline and one control, and the node's `model` is
@@ -122,11 +125,11 @@ function modelPipeline(provider: ProviderId): PipelineConfig {
 		project_id: projectIdOf(provider),
 		// step: the agent's name in Settings › Agent Connections; without it the row shows the project id
 		name: `Agent: ${row.title}`,
-		source: 'webhook_1',
+		source: SOURCE,
 		parameters: { model: `${node}.model` },
 		components: [
 			{
-				id: 'webhook_1',
+				id: SOURCE,
 				provider: 'webhook',
 				config: { hideForm: true, mode: 'Source', type: 'webhook' },
 			},
@@ -135,7 +138,7 @@ function modelPipeline(provider: ProviderId): PipelineConfig {
 				name: row.title,
 				provider: row.service,
 				config: { model: row.models[0].model },
-				input: [{ lane: 'questions', from: 'webhook_1' }],
+				input: [{ lane: 'questions', from: SOURCE }],
 			},
 			{
 				id: 'response_answers_1',
@@ -153,7 +156,7 @@ const IDLE_TTL_SECONDS = 15 * 60;
 /** What chat() sends a Question as; the webhook routes it to the questions lane. */
 const QUESTION_MIMETYPE = 'application/rocketride-question';
 
-/** The control each provider's pipeline last answered from, by project_id, so a fresh send can stop it first. Page lifetime. */
+/** The control each provider's pipeline last answered from, by project_id, so a fresh send can restart it first. Page lifetime. */
 const lastControl = new Map<string, string>();
 
 /**
@@ -195,9 +198,10 @@ const PROVIDER_BUSY = /\b429\b|\b5\d\d\b|overloaded|rate[ _-]?limit|timeout|time
  *
  * A thrown submit() counts as billed because it hides whether the start or the request failed, and
  * keeping the meter's reservation is the safe side. Retrying a refusal is what makes a fixed key
- * work: the fresh send stops the control that refused, so a refusal is not believed until a new one
- * repeats it. "Any other" is retryable for the same reason: a key error this list fails to recognise
- * costs one restart and cannot strand the user behind a stale control.
+ * work: the fresh send restarts the control that refused, which reads the connection again, so a
+ * refusal is not believed until the restarted control repeats it. "Any other" is retryable for the
+ * same reason: a key error this list fails to recognise costs one restart and cannot strand the user
+ * behind a stale connection.
  */
 function failureOf(provider: ProviderId, cause: { thrown: unknown } | { answer: string }): ModelFailure {
 	const { title } = PROVIDERS[provider];
@@ -297,12 +301,14 @@ export function openChatModel(choice: ModelChoice, client: ClientGetter): ChatMo
 			} catch (error) {
 				throw new ModelFailure(`The agent broke a turn rule: ${messageOf(error)}`, { retryable: false, billed: false });
 			}
-			// step: a connection fixed since the control started may not reach it, so a fresh send starts another
+			// step: a connection chosen or fixed since the control started may not reach it, so a fresh send
+			// restarts it in place: the server reads the connection again, and the requests already open on
+			// it, other chats' included, finish on what they started on
 			const last = o?.fresh ? lastControl.get(projectId) : undefined;
 			if (last) {
-				lastControl.delete(projectId);
 				try {
-					await c.terminate(last);
+					// a spread copy: restart() types the pipeline as a plain record, and the PipelineConfig interface does not fit one
+					await c.restart({ token: last, projectId, source: SOURCE, pipeline: { ...pipeline } });
 				} catch {
 					// step: its ttl may have ended it already; the submit below starts one either way
 				}

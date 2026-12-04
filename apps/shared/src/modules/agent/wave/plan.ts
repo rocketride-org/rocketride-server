@@ -52,7 +52,7 @@ export interface ResultEntry {
 	error?: string;
 	/** An extra note for the model, such as a hint for fixing the call. */
 	note?: string;
-	/** Whether the call repeated an earlier one and was not run again. */
+	/** Whether the result is identical to one already stored. */
 	deduplicated?: boolean;
 }
 

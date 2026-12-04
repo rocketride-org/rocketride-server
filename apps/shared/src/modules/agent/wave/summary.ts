@@ -27,8 +27,10 @@
 /**
  * Every planning wave resends every earlier result's summary, so a summary shows a result's shape
  * (field names, lengths, sample values) in bounded characters, and the model peeks the key for the
- * rest. A port of Wave's `_describe` (`nodes/src/nodes/agent_rocketride/executor.py`); constants
- * and texts match it, since the prompt teaches the model to read them, except in two places:
+ * rest. A port of Wave's `_describe` (`nodes/src/nodes/agent_rocketride/executor.py`), with its
+ * constants and texts, except in three places:
+ * - Field names are quoted as JSON, the way a path into the result writes them. Wave quotes them as
+ *   Python does, so a key with a space showed as `'my key'` but had to be written `"my key"`.
  * - A dict used as a lookup table that cannot show as a record without leaving entries out shows
  *   the way a list does: its count and shared fields, then its names, then whole entries (see
  *   renderTable). As a record it showed one notice line per entry until its room ran out, so the
@@ -104,7 +106,7 @@ const ARGS_BUDGET = 600;
 const ARGS_HARD_CAP = 2 * ARGS_BUDGET;
 
 // =============================================================================
-// VALUES — the JSON shapes and Python's text for them
+// VALUES — the JSON shapes
 // =============================================================================
 
 /** A path into a result: keys and row indexes. */
@@ -116,35 +118,13 @@ type Cost = [least: number, floor: number, want: number];
 /** One field or row of a container: its label's cost, then its value's (see allocate). */
 type Item = [fixed: number, least: number, floor: number, want: number];
 
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/** Characters Python's repr() escapes beyond the ASCII controls: those that are not printable. */
-const UNPRINTABLE = /^[\p{C}\p{Z}]$/u;
-
 /**
- * A string as Python's repr() writes it, which is how Wave quotes field names
- * and keys in its texts: single quotes unless the text has one and no double
- * quote, with the quote, backslashes and unprintable characters escaped.
- *
- * @returns The quoted string, e.g. `'id'` or `"it's"`.
+ * Whether a value is a JSON object: a copy of `isJsonObject` in `../toolkits/common.ts`. The vscode
+ * build reaches this file and memory.ts through toolSettings, model and plan, and importing
+ * common.ts from here would pull the shell into that build.
  */
-export function pyRepr(text: string): string {
-	const quote = text.includes("'") && !text.includes('"') ? '"' : "'";
-	let out = quote;
-	for (const ch of text) {
-		const code = ch.codePointAt(0) as number;
-		if (ch === quote || ch === '\\') out += `\\${ch}`;
-		else if (ch === '\t') out += '\\t';
-		else if (ch === '\n') out += '\\n';
-		else if (ch === '\r') out += '\\r';
-		else if (code < 0x20 || code === 0x7f || (code > 0x7f && UNPRINTABLE.test(ch))) {
-			const [prefix, width] = code <= 0xff ? ['\\x', 2] : code <= 0xffff ? ['\\u', 4] : ['\\U', 8];
-			out += prefix + code.toString(16).padStart(width as number, '0');
-		} else out += ch;
-	}
-	return out + quote;
+export function isJsonObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -155,11 +135,6 @@ export function pyRepr(text: string): string {
  */
 export function withCommas(n: number): string {
 	return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-}
-
-/** A list of strings as Python's str() writes it, e.g. `['id', 'name']`. */
-function pyList(items: string[]): string {
-	return `[${items.map(pyRepr).join(', ')}]`;
 }
 
 function range(n: number): number[] {
@@ -311,7 +286,7 @@ function pathText(path: Path): string {
 /** True for a value paid for before the budget is split: a scalar, a string a row would show whole, an empty container. */
 function isShort(value: unknown): boolean {
 	if (Array.isArray(value)) return value.length === 0;
-	if (isObject(value)) return Object.keys(value).length === 0;
+	if (isJsonObject(value)) return Object.keys(value).length === 0;
 	return !(typeof value === 'string' && value.length > ROW_TEXT_CHARS);
 }
 
@@ -325,7 +300,7 @@ function collectShort(value: unknown, path: Path, depth: number, omitted: Omitte
 	if (isShort(value)) {
 		// Strings as JSON, so a multi-line error stays on the one line.
 		omitted.add(path, typeof value === 'string' ? JSON.stringify(value) : render(value, 0, 0));
-	} else if (isObject(value)) {
+	} else if (isJsonObject(value)) {
 		for (const [k, v] of Object.entries(value)) {
 			if (omitted.more) break;
 			collectShort(v, [...path, k], depth + 1, omitted);
@@ -388,13 +363,13 @@ function fieldsNotice(depth: number, shown: number, total: number): number {
 
 /** True for a list renderSample shows: one that is not empty and does not start with a dict. */
 function isPlainList(value: unknown): value is unknown[] {
-	return Array.isArray(value) && value.length > 0 && !isObject(value[0]);
+	return Array.isArray(value) && value.length > 0 && !isJsonObject(value[0]);
 }
 
 /** The field names a list of dicts shows: those of up to 5 rows, so sparse early rows do not hide later fields. */
 function rowKeys(value: unknown[]): string[] {
 	const keys = new Set<string>();
-	for (const row of value.slice(0, 5)) if (isObject(row)) for (const k of Object.keys(row)) keys.add(k);
+	for (const row of value.slice(0, 5)) if (isJsonObject(row)) for (const k of Object.keys(row)) keys.add(k);
 	return [...keys];
 }
 
@@ -420,7 +395,7 @@ function cost(value: unknown, depth: number, inRow: boolean, limit: number): Cos
 		} else length += 2;
 		return [length, length, length];
 	}
-	if (isObject(value)) {
+	if (isJsonObject(value)) {
 		const entries = Object.entries(value);
 		if (!entries.length) return [2, 2, 2];
 		const pad = INDENT.length * depth;
@@ -443,8 +418,8 @@ function cost(value: unknown, depth: number, inRow: boolean, limit: number): Cos
 		let least: number;
 		let floor: number;
 		let want: number;
-		if (isObject(value[0])) {
-			const header = `${n} items, fields: ${pyList(rowKeys(value))}`.length;
+		if (isJsonObject(value[0])) {
+			const header = rowsHeader(value, depth).header.length;
 			if (inRow) {
 				const rows = value.slice(0, SUMMARY_SHORT_LIST);
 				want = header + (n > rows.length ? ` (showing ${rows.length} of ${n})`.length : 0);
@@ -575,10 +550,10 @@ function render(value: unknown, depth: number, room: number, inRow = false, omit
 	if (typeof value === 'string') return inRow ? rowText(value) : renderText(value, room);
 	if (Array.isArray(value)) {
 		if (!value.length) return '[] (0 items)';
-		if (isObject(value[0])) return renderRows(value, depth, room, inRow, omitted, path);
+		if (isJsonObject(value[0])) return renderRows(value, depth, room, inRow, omitted, path);
 		return renderSample(value, depth, room, inRow, omitted, path);
 	}
-	if (isObject(value)) {
+	if (isJsonObject(value)) {
 		if (!Object.keys(value).length) return '{}';
 		return describeDict(value, depth, room, inRow, omitted, path);
 	}
@@ -593,9 +568,7 @@ function render(value: unknown, depth: number, room: number, inRow = false, omit
  */
 function renderRows(value: unknown[], depth: number, room: number, inRow: boolean, omitted: Omitted | undefined, path: Path): string {
 	const n = value.length;
-	let header = `${n} items, fields: ${pyList(rowKeys(value))}`;
-	const pad = INDENT.repeat(depth);
-	const labelled = (i: number, body: string): string => `\n${pad}${INDENT}row[${i}]:\n${body}`;
+	const { header, labelled } = rowsHeader(value, depth);
 
 	const rows: string[] = [];
 	let last = 0; // of the rows shown, how many come from the end
@@ -643,8 +616,13 @@ function renderRows(value: unknown[], depth: number, room: number, inRow: boolea
 		for (const i of [...texts.keys()].sort((a, b) => a - b)) rows.push(texts.get(i) as string);
 	}
 	// Say the sample is partial, so a lookup peeks the key instead of re-running the search.
-	if (rows.length < n) header += rowsShown(rows.length - last, last, n);
-	return header + rows.join('');
+	return header + (rows.length < n ? rowsShown(rows.length - last, last, n) : '') + rows.join('');
+}
+
+/** A list of dicts' header (its count and field names), and the label its rows take at this depth. */
+function rowsHeader(value: unknown[], depth: number): { header: string; labelled: (i: number, body: string) => string } {
+	const pad = INDENT.repeat(depth);
+	return { header: `${value.length} items, fields: ${JSON.stringify(rowKeys(value))}`, labelled: (i, body) => `\n${pad}${INDENT}row[${i}]:\n${body}` };
 }
 
 /** A sampled list's notice: how many rows it shows from the start and from the end, e.g. ` (showing first 4 and last 2 of 51)`. */
@@ -719,11 +697,9 @@ function renderFilled(value: unknown[], depth: number, room: number, omitted: Om
  */
 function describeDict(d: Record<string, unknown>, depth: number, room: number, inRow: boolean, omitted: Omitted | undefined, path: Path): string {
 	const pad = INDENT.repeat(depth);
-	// A multi-line value goes on its own lines below the key.
-	const line = (k: string, desc: string): string => (desc.includes('\n') ? `${pad}${k}:\n${desc}` : `${pad}${k}: ${desc}`);
 	const entries = Object.entries(d);
 
-	if (inRow) return entries.map(([k, v]) => line(k, render(v, depth + 1, room, true))).join('\n');
+	if (inRow) return entries.map(([k, v]) => keyLine(pad, k, render(v, depth + 1, room, true))).join('\n');
 	const items = entries.map(([k, v]): Item => [pad.length + k.length + 3, ...cost(v, depth + 1, false, room)]);
 	let rooms: Map<number, number>;
 	let cut = false;
@@ -744,11 +720,16 @@ function describeDict(d: Record<string, unknown>, depth: number, room: number, i
 	const lines: string[] = [];
 	entries.forEach(([k, v], i) => {
 		const given = rooms.get(i);
-		if (given !== undefined) lines.push(line(k, render(v, depth + 1, given, false, omitted, [...path, k])));
+		if (given !== undefined) lines.push(keyLine(pad, k, render(v, depth + 1, given, false, omitted, [...path, k])));
 		else if (omitted && !omitted.more) collectShort(v, [...path, k], depth + 1, omitted);
 	});
 	if (cut) lines.push(`${pad}... (showing ${rooms.size} of ${entries.length} fields, peek the key for the rest)`);
 	return lines.join('\n');
+}
+
+/** One field of a dict; a multi-line value goes on its own lines below the key. */
+function keyLine(pad: string, k: string, desc: string): string {
+	return desc.includes('\n') ? `${pad}${k}:\n${desc}` : `${pad}${k}: ${desc}`;
 }
 
 /**
@@ -757,7 +738,7 @@ function describeDict(d: Record<string, unknown>, depth: number, room: number, i
  * share no field, so a record of different things stays a record.
  */
 function sharedFields(entries: Array<[string, unknown]>): string[] {
-	if (entries.length <= SUMMARY_SHORT_LIST || !entries.every(([, v]) => isObject(v) && Object.keys(v).length > 0)) return [];
+	if (entries.length <= SUMMARY_SHORT_LIST || !entries.every(([, v]) => isJsonObject(v) && Object.keys(v).length > 0)) return [];
 	let shared = Object.keys(entries[0][1] as Record<string, unknown>);
 	for (const [, v] of entries) {
 		shared = shared.filter((k) => Object.hasOwn(v as Record<string, unknown>, k));
@@ -777,7 +758,7 @@ function sharedFields(entries: Array<[string, unknown]>): string[] {
 function renderTable(entries: Array<[string, unknown]>, fields: string[], depth: number, room: number, omitted: Omitted | undefined, path: Path): string | null {
 	const n = entries.length;
 	const pad = INDENT.repeat(depth);
-	const header = `${n} items, shared fields: ${pyList(fields)}`;
+	const header = `${n} items, shared fields: ${JSON.stringify(fields)}`;
 	// The header's notice is kept room for at its longest, so the names cannot take it.
 	let used = header.length + ` (showing ${n} of ${n})`.length;
 	if (used > room) return null;
@@ -827,8 +808,8 @@ export function previewArgs(args: Record<string, unknown>): string {
 function textLengths(value: unknown, depth = 0): number[] {
 	if (depth > SUMMARY_MAX_DEPTH) return [];
 	if (typeof value === 'string') return [value.length];
-	if (isObject(value)) return Object.values(value).flatMap((v) => textLengths(v, depth + 1));
-	if (Array.isArray(value) && value.length && isObject(value[0])) return value.flatMap((row) => textLengths(row, depth + 1));
+	if (isJsonObject(value)) return Object.values(value).flatMap((v) => textLengths(v, depth + 1));
+	if (Array.isArray(value) && value.length && isJsonObject(value[0])) return value.flatMap((row) => textLengths(row, depth + 1));
 	if (Array.isArray(value)) return value.slice(0, 3).flatMap((item) => textLengths(item, depth + 1)); // the sample renderCapped shows
 	return [];
 }
@@ -859,20 +840,16 @@ function renderCapped(value: unknown, depth: number, room: number, inRow: boolea
 	if (depth > SUMMARY_MAX_DEPTH) return '...';
 	if (typeof value === 'string') return cutText(value, textCap);
 	if (Array.isArray(value) && value.length) {
-		if (isObject(value[0])) return renderCappedRows(value, depth, room, inRow, textCap);
+		if (isJsonObject(value[0])) return renderCappedRows(value, depth, room, inRow, textCap);
 		return `${value.length} items, sample: [${value
 			.slice(0, 3)
 			.map((item) => renderCapped(item, depth + 1, room, inRow, textCap))
 			.join(', ')}]`;
 	}
-	if (isObject(value) && Object.keys(value).length) {
+	if (isJsonObject(value) && Object.keys(value).length) {
 		const pad = INDENT.repeat(depth);
 		return Object.entries(value)
-			.map(([k, v]) => {
-				// A multi-line value goes on its own lines below the key.
-				const desc = renderCapped(v, depth + 1, room, inRow, textCap);
-				return desc.includes('\n') ? `${pad}${k}:\n${desc}` : `${pad}${k}: ${desc}`;
-			})
+			.map(([k, v]) => keyLine(pad, k, renderCapped(v, depth + 1, room, inRow, textCap)))
 			.join('\n');
 	}
 	return render(value, depth, room); // a scalar or an empty container, as in a summary
@@ -881,9 +858,7 @@ function renderCapped(value: unknown, depth: number, room: number, inRow: boolea
 /** A list of dicts in an argument preview: its field names, then its rows, each with its texts capped. */
 function renderCappedRows(value: unknown[], depth: number, room: number, inRow: boolean, textCap: number): string {
 	const n = value.length;
-	let header = `${n} items, fields: ${pyList(rowKeys(value))}`;
-	const pad = INDENT.repeat(depth);
-	const labelled = (i: number, body: string): string => `\n${pad}${INDENT}row[${i}]:\n${body}`;
+	const { header, labelled } = rowsHeader(value, depth);
 
 	const rows: string[] = [];
 	if (n <= SUMMARY_SHORT_LIST && !inRow) {
@@ -897,10 +872,9 @@ function renderCappedRows(value: unknown[], depth: number, room: number, inRow: 
 			used += text.length;
 		}
 		// Give up shown rows past the first few until the header's notice fits as well.
-		while (rows.length > SUMMARY_SHORT_LIST && rows.length < n && used + ` (showing ${rows.length} of ${n})`.length > room) {
+		while (rows.length > SUMMARY_SHORT_LIST && rows.length < n && used + rowsShown(rows.length, 0, n).length > room) {
 			used -= (rows.pop() as string).length;
 		}
 	}
-	if (rows.length < n) header += ` (showing ${rows.length} of ${n})`;
-	return header + rows.join('');
+	return header + (rows.length < n ? rowsShown(rows.length, 0, n) : '') + rows.join('');
 }

@@ -48,7 +48,7 @@ import type { AppConfiguration, SettingSchema } from 'shell/src/components/works
 import type { SettingsContribution } from 'shell/src/components/workspace/settingsContributions';
 import { BUILTIN_PIN_PREFIX } from 'shell/src/workspace/devToolPins';
 import type { Grant } from '../modules/agent/grants';
-import { DEFAULT_MODEL_SETTING } from '../modules/agent/model';
+import { DEFAULT_LIMITS, DEFAULT_MODEL_SETTING, type AgentLimits } from '../modules/agent/model';
 
 /** The settings-nav group every DEV TOOL's section folds under. */
 export const TOOL_SETTINGS_GROUP = { id: 'rocket-builder', label: 'Rocket Builder' } as const;
@@ -140,6 +140,21 @@ export const APPROVAL_SETTING_KEYS: Readonly<Record<'mode' | Grant, string>> = {
 	...(Object.fromEntries(Object.entries(GRANT_SETTINGS).map(([grant, row]) => [grant, row.key])) as Record<Grant, string>),
 };
 
+/** The keys of the agent's turn limits. rocket-ui's settings feed reads them by these. */
+export const AGENT_LIMIT_KEYS: Readonly<Record<keyof AgentLimits, string>> = {
+	steps: 'rocketride.pipeBuilder.agentStepLimit',
+	costUsd: 'rocketride.pipeBuilder.agentCostLimit',
+};
+
+/** The key of the model a new agent chat starts with. rocket-ui's settings feed reads it by this. */
+export const AGENT_MODEL_KEY = 'rocketride.pipeBuilder.agentDefaultModel';
+
+/** What each approval mode does, as the settings row and the chat's mode switch explain it. */
+export const APPROVAL_MODE_TEXT: Readonly<Record<'ask' | 'auto', string>> = {
+	ask: "Ask first: the agent waits for your OK before it publishes or deploys, submits for review, changes a deployment or a schedule, stops or restarts a pipeline run, sends data to a pipeline run its chat didn't start, saves or deletes a template or a run log, runs SQL, profiles the server, changes your dev team, deletes a file, or clicks or types in your app.",
+	auto: "Don't ask: the agent does those without asking, except that it won't stop, restart or send data to a pipeline run its chat didn't start. Nothing judges the risk for you in this mode; it simply doesn't ask. Account, team and billing changes stay blocked.",
+};
+
 /** The pipelines tool's settings (section "Pipelines" under Rocket Builder). */
 export const PIPELINES_TOOL_SETTINGS: AppConfiguration = {
 	title: 'Pipelines',
@@ -201,28 +216,28 @@ export const PIPELINES_TOOL_SETTINGS: AppConfiguration = {
 		[APPROVAL_SETTING_KEYS.mode]: {
 			type: 'string',
 			enum: ['ask', 'auto'],
-			enumDescriptions: ["Ask first: the agent waits for your OK before it publishes or deploys, submits for review, changes a deployment or a schedule, stops or restarts a pipeline run, sends data to a pipeline run its chat didn't start, saves or deletes a template or a run log, runs SQL, profiles the server, changes your dev team, deletes a file, or clicks or types in your app.", "Don't ask: the agent does those without asking, except that it won't stop, restart or send data to a pipeline run its chat didn't start. Nothing judges the risk for you in this mode; it simply doesn't ask. Account, team and billing changes stay blocked."],
+			enumDescriptions: [APPROVAL_MODE_TEXT.ask, APPROVAL_MODE_TEXT.auto],
 			default: 'ask',
 			order: 8,
 			shells: ['saas', 'oss'],
 			description: 'Whether the agent asks before outward actions, deletes, and clicks or types in your apps, in every agent chat. In Ask first, each Always allow switch below turns off one kind of card. Account, team, member and billing changes are refused in both modes.',
 		},
-		'rocketride.pipeBuilder.agentStepLimit': {
+		[AGENT_LIMIT_KEYS.steps]: {
 			type: 'number',
-			default: 60,
+			default: DEFAULT_LIMITS.steps,
 			order: 9,
 			shells: ['saas', 'oss'],
 			description: 'The most steps the agent takes in one turn. At the limit it pauses and asks; Continue starts a new turn with a fresh budget. 0 means no limit.',
 		},
-		'rocketride.pipeBuilder.agentCostLimit': {
+		[AGENT_LIMIT_KEYS.costUsd]: {
 			type: 'number',
-			default: 2,
+			default: DEFAULT_LIMITS.costUsd,
 			order: 10,
 			shells: ['saas', 'oss'],
 			description: "The most one agent turn's model cost may reach, in US dollars, from the provider's token counts. At the limit it pauses and asks; Continue starts a new turn with a fresh budget. A request that comes back without counts is held at its likely size, so a turn can pass the limit by at most part of one request. 0 means no limit, and a model with no known price is counted at an assumed rate. Pipeline runs the agent starts use your credits separately and don't count toward this limit.",
 		},
 		...Object.fromEntries(Object.values(GRANT_SETTINGS).map(({ key, order, description }): [string, SettingSchema] => [key, { type: 'boolean', default: false, order, shells: ['saas', 'oss'], description }])),
-		'rocketride.pipeBuilder.agentDefaultModel': {
+		[AGENT_MODEL_KEY]: {
 			type: 'string',
 			default: DEFAULT_MODEL_SETTING,
 			order: 24,

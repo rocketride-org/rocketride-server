@@ -221,8 +221,6 @@ export interface SettleState {
 	readonly watch: WatchStatus;
 	/** Whether the shell had loaded the latest link's descriptor (React commits next). */
 	readonly loaded: boolean;
-	/** True when the wait ended before the session settled: the limit ran out, the signal aborted or the session was disposed. */
-	readonly timedOut: boolean;
 }
 
 export class WebDevSession {
@@ -512,22 +510,21 @@ export class WebDevSession {
 	 * `loaded` stays false while it shows its loading screen. So does a read after the page reloads,
 	 * until the new shell re-attaches and the session links the app into it.
 	 *
-	 * @param opts - `limitMs` caps the wait; `signal` ends it early. Either way it resolves, with `timedOut`.
+	 * @param opts - `limitMs` caps the wait; `signal` ends it early. Either way it resolves.
 	 */
 	settled(opts: { signal?: AbortSignal; limitMs: number }): Promise<SettleState> {
 		return new Promise((resolve) => {
 			const check = (): void => {
-				if (this.disposed) finish(true);
-				else if (this.isSettled()) finish(false);
+				if (this.disposed || this.isSettled()) finish();
 			};
-			const giveUp = (): void => finish(true);
+			const giveUp = (): void => finish();
 			const timer = setTimeout(giveUp, opts.limitMs);
 			// a waiter leaves the set exactly once, so whichever ending comes first is the one that resolves
-			const finish = (timedOut: boolean): void => {
+			const finish = (): void => {
 				if (!this.settleWaiters.delete(check)) return;
 				clearTimeout(timer);
 				opts.signal?.removeEventListener('abort', giveUp);
-				resolve({ watch: this.watchStatus, loaded: this.showsLatestLink(), timedOut });
+				resolve({ watch: this.watchStatus, loaded: this.showsLatestLink() });
 			};
 			this.settleWaiters.add(check);
 			opts.signal?.addEventListener('abort', giveUp, { once: true });

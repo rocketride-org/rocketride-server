@@ -192,6 +192,17 @@ class MockStaging implements IStagingStore {
 	async gc(): Promise<void> { this.gcRuns++; }
 }
 
+/** A staging store whose saves wait for `open()`, so a staged write stays on its way. */
+class GatedStaging extends MockStaging {
+	open!: () => void;
+	private readonly gate = new Promise<void>((resolve) => (this.open = resolve));
+
+	override async persist(layers: readonly Layer[]): Promise<void> {
+		await this.gate;
+		return super.persist(layers);
+	}
+}
+
 /** A staged view over a seeded base. */
 function makeStaged(seed?: Record<string, string>, staging: IStagingStore | null = null): { base: MockBase; fs: StagedFileSystem } {
 	const base = new MockBase();
@@ -405,6 +416,32 @@ test('commit replays net ops onto the base and sweeps', async () => {
 	assert.equal(fs.hasPendingChanges(), false);
 	// second commit is a no-op
 	assert.equal((await fs.commit()).committed, 0);
+});
+
+test('Commit all carries a write called before it that is still on its way, and leaves one called after it staged', async () => {
+	const staging = new GatedStaging();
+	const { base, fs } = makeStaged({}, staging);
+	const before = fs.write('a.ts', 'A');
+	const committing = fs.commit();
+	const after = fs.write('b.ts', 'B');
+	staging.open();
+	await Promise.all([before, after]);
+	assert.equal((await committing).committed, 1);
+	assert.equal(base.files.get('a.ts'), 'A');
+	assert.equal(base.files.has('b.ts'), false);
+	assert.deepEqual([...fs.changedPaths()], [['b.ts', 'added']]);
+});
+
+test('Discard all drops a write called before it that is still on its way, and keeps one called after it', async () => {
+	const staging = new GatedStaging();
+	const { fs } = makeStaged({ 'a.ts': 'A0' }, staging);
+	const before = fs.write('a.ts', 'A1');
+	const discarding = fs.discard();
+	const after = fs.write('b.ts', 'B');
+	staging.open();
+	await Promise.all([before, discarding, after]);
+	assert.equal(await fs.read('a.ts'), 'A0');
+	assert.deepEqual([...fs.changedPaths()], [['b.ts', 'added']]);
 });
 
 test('commit refuses when the base changed underneath (all-or-nothing)', async () => {

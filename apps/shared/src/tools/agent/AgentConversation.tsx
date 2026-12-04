@@ -31,8 +31,8 @@
 // the conversation, and a tab a layout change draws again, shows the same
 // chat and its running turn. This provider is the thin seam:
 //
-//   send  → useChatMessages → session.request (execute, wrapping the agent()
-//           transport) → bot rows render
+//   send  → useChatMessages → session.request (execute, which runs the
+//           agent) → bot rows render
 //   idle  → the session persists the conversation and the catalog row
 //           (announced on the shell bus; the sidebar re-lists)
 //
@@ -61,6 +61,7 @@ import { findAgentHost, type ApprovalControls, type ApprovalMode } from '../../m
 import { readModelOffers } from '../../modules/agent/modelEngine';
 import { buttonize } from '../../utils/buttonize';
 import { openSettingsAt } from '../pipelines/authRequired';
+import { APPROVAL_MODE_TEXT } from '../toolSettings';
 import { AgentIcon } from './AgentIcon';
 import { ModelPicker } from './ModelPicker';
 
@@ -177,10 +178,10 @@ const CARD_HOVER_BG = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))';
 // APPROVAL MODE SWITCH
 // =============================================================================
 
-/** What the switch says in each mode, and what it explains on hover. Don't ask says plainly that nothing judges the risk instead of the user. */
-const MODES: Readonly<Record<ApprovalMode, { label: string; hint: string }>> = {
-	ask: { label: 'Ask first', hint: 'The agent waits for your OK before it publishes, changes a deployment or schedule, deletes a file, or clicks and types in your app. Click to stop asking.' },
-	auto: { label: "Don't ask (still blocks account and billing)", hint: "The agent does those without asking. Nothing checks them for you in this mode; it simply doesn't ask. Account, team and billing changes stay blocked. Click to ask first." },
+/** What the switch says in each mode, and what a click does. Its hover text is the settings row's, so the two never drift. */
+const MODES: Readonly<Record<ApprovalMode, { label: string; click: string }>> = {
+	ask: { label: 'Ask first', click: 'Click to stop asking.' },
+	auto: { label: "Don't ask (still blocks account and billing)", click: 'Click to ask first.' },
 };
 
 /**
@@ -192,9 +193,9 @@ const MODES: Readonly<Record<ApprovalMode, { label: string; hint: string }>> = {
  */
 const ApprovalModeSwitch: React.FC<{ controls: ApprovalControls }> = ({ controls }) => {
 	const { mode } = useSyncExternalStore(controls.subscribe, controls.read);
-	const { label, hint } = MODES[mode];
+	const { label, click } = MODES[mode];
 	return (
-		<Button variant="ghost" small pressed={mode === 'auto'} title={hint} onClick={() => controls.setMode(mode === 'ask' ? 'auto' : 'ask')}>
+		<Button variant="ghost" small pressed={mode === 'auto'} title={`${APPROVAL_MODE_TEXT[mode]} ${click}`} onClick={() => controls.setMode(mode === 'ask' ? 'auto' : 'ask')}>
 			{label}
 		</Button>
 	);
@@ -296,9 +297,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	const [ends, setEnds] = useState(0);
 	// step: the conversation's chat, not this tab's: every tab runs session.request on the one controller the
 	// session holds, so a layout change that draws this tab again keeps the turn and the draft
-	const { messages, isTyping, sendMessage, addSystemMessage, turn: controls, controller } = useChatMessages({ controller: session.chat, initialMessages: session.messages, request: session.request });
-	// step: the first tab's chat becomes the conversation's; adopt redraws this tab, which then passes it back
-	useEffect(() => session.adopt(controller), [session, controller]);
+	const { messages, isTyping, sendMessage, addSystemMessage, turn: controls } = useChatMessages({ controller: session.chat, initialMessages: session.messages, request: session.request });
 	// a host that serves no approval settings gets no switch
 	const approvals = findAgentHost()?.approvals?.controls;
 	// a host that opens no app pages gives no live view

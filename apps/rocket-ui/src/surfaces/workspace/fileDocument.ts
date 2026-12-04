@@ -33,21 +33,12 @@
  * earlier generation writes nothing and rejects with SaveDroppedError.
  */
 
-import { SaveDroppedError } from 'shared/modules/agent/host';
-import { StaleWriteError } from 'shared/modules/vfs/stagedFileSystem';
+import { SaveDroppedError, StaleWriteError } from 'shared/modules/vfs/stagedFileSystem';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
+import { adoptStoredVersion, perView } from 'shared/modules/vfs/viewDocuments';
 import { registerEditor } from '../../agent/editorControls';
 
-const documents = new WeakMap<IWorkspaceFileSystem, Map<string, FileDocument>>();
-
-function shelf(view: IWorkspaceFileSystem): Map<string, FileDocument> {
-	let shelved = documents.get(view);
-	if (!shelved) {
-		shelved = new Map();
-		documents.set(view, shelved);
-	}
-	return shelved;
-}
+const shelf = perView<FileDocument>();
 
 /** One workspace text file as its tabs show it. */
 export class FileDocument {
@@ -216,16 +207,7 @@ export class FileDocument {
 		const text = this.text ?? '';
 		try {
 			if (overwrite) {
-				// step: adopt the version this read returns, which counts the server's copy it takes in, and that
-				// copy as the freshness baseline. The view reads the copy again, so a read that a change overtook
-				// is not adopted, and a change that lands during the read moves the file past it, so the save asks again
-				let version = this.view.version(this.path);
-				this.view.invalidate(this.path);
-				try {
-					({ version } = await this.view.readVersioned(this.path, { stored: true }));
-				} catch {
-					/* not on the server yet: nothing to adopt */
-				}
+				const version = await adoptStoredVersion(this.view, this.path);
 				// step: Discard mine or Reload during the read dropped this text
 				if (generation !== this.generation) throw new SaveDroppedError(this.path);
 				this.version = version;

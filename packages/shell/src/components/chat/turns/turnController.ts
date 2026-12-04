@@ -12,17 +12,16 @@
  */
 
 import type { ChatAskAnswer, ChatAskCard, ChatAsking, ChatAskView, ChatMessage, ChatStatusSink, ChatTurn, ChatTurnPhase, ChatTurnView, TextResult } from '../types';
-import { makeStatusSink, statusRow } from '../hooks/statusRows';
 
 // =============================================================================
 // TYPES
 // =============================================================================
 
 /** How long a stopped request has to settle before the controller closes its turn without it. */
-export const STOP_GRACE_MS = 3_000;
+const STOP_GRACE_MS = 3_000;
 
 /** The `sseType` of the row an answered card leaves. Not 'thinking', so it shows on its own, outside the Thinking fold. */
-export const ASK_ROW_TYPE = 'approval';
+const ASK_ROW_TYPE = 'approval';
 
 /** The request one turn runs. v0's optional-argument `request` fits it as it is. */
 export type ChatRequest = (text: string, onStatus: ChatStatusSink, turn: ChatTurn) => Promise<TextResult[]>;
@@ -33,8 +32,6 @@ export interface TurnControllerOptions {
 	initialMessages?: ChatMessage[];
 	/** The request for a turn, read when the turn begins, so the host's latest one runs. */
 	request: () => ChatRequest;
-	/** The formatted time for new rows (default: the local hour and minute, as v0). */
-	now?: () => string;
 	/** Overrides STOP_GRACE_MS; tests pass 0. */
 	stopGraceMs?: number;
 }
@@ -86,7 +83,6 @@ export class TurnController {
 	/** Held, not published: it changes on every keystroke, and only a composer drawn again reads it. */
 	private draftText = '';
 	private nextId: number;
-	private readonly now: () => string;
 	private readonly listeners = new Set<() => void>();
 
 	constructor(private readonly o: TurnControllerOptions) {
@@ -95,7 +91,6 @@ export class TurnController {
 		this.rows = initial.some((row) => row.queued) ? initial.map(unqueued) : initial;
 		// ids continue past the restored ones: Edit and Remove address rows by id
 		this.nextId = this.rows.reduce((max, row) => Math.max(max, row.id), 0) + 1;
-		this.now = o.now ?? clockTime;
 		this.snap = { messages: this.rows, phase: 'idle', returned: null, asks: this.askViews };
 	}
 
@@ -166,7 +161,7 @@ export class TurnController {
 		const ask = this.asks.find((a) => a.id === id);
 		if (!ask) return;
 		this.setAsks(this.asks.filter((a) => a !== ask));
-		this.insert(statusRow(this.mint(), ASK_ROW_TYPE, answeredLine(ask.card, answer), this.now()));
+		this.insert(statusRow(this.mint(), ASK_ROW_TYPE, answeredLine(ask.card, answer)));
 		ask.resolve(answer);
 		this.publish();
 	}
@@ -207,15 +202,11 @@ export class TurnController {
 	private begin(opening: ChatMessage): void {
 		const turn: LiveTurn = { abort: new AbortController(), openingId: opening.id };
 		this.slot = { phase: 'running', turn };
-		const sink = makeStatusSink(
-			(row) => {
-				if (!this.holds(turn)) return;
-				this.insert(row);
-				this.publish();
-			},
-			() => this.mint(),
-			this.now
-		);
+		const sink: ChatStatusSink = (type, text) => {
+			if (!this.holds(turn)) return;
+			this.insert(statusRow(this.mint(), type, text));
+			this.publish();
+		};
 		const handle: ChatTurn = {
 			history: this.rows.slice(0, this.rows.indexOf(opening)),
 			signal: turn.abort.signal,
@@ -265,7 +256,7 @@ export class TurnController {
 		if (!ending.length) return;
 		this.setAsks(this.asks.filter((a) => a.turn !== turn));
 		for (const ask of ending) {
-			if (withRows) this.insert(statusRow(this.mint(), ASK_ROW_TYPE, answeredLine(ask.card, 'stopped'), this.now()));
+			if (withRows) this.insert(statusRow(this.mint(), ASK_ROW_TYPE, answeredLine(ask.card, 'stopped')));
 			ask.resolve('stopped');
 		}
 	}
@@ -278,19 +269,19 @@ export class TurnController {
 
 	/** Closes a turn with its answer, its error, or (when stopping) the stop row, then opens the next queued one. */
 	private settle(turn: LiveTurn, how: Settled): void {
-		if (this.slot.phase === 'idle' || this.slot.turn !== turn) return;
+		if (!this.holds(turn)) return;
 		// a request that ends with a card still up never hears an answer for it
 		this.closeAsks(turn, true);
 		if (this.slot.phase === 'stopping') {
 			clearTimeout(this.slot.grace);
-			this.insert(closingRow(this.progressOf(turn), this.mint(), this.now()));
+			this.insert(closingRow(this.progressOf(turn), this.mint(), clockTime()));
 		} else if (how.kind === 'answered') {
 			for (const a of how.answers) {
-				this.insert({ id: this.mint(), text: a.text, sender: 'bot', timestamp: this.now(), ...(a.key ? { resultKey: a.key } : {}) });
+				this.insert({ id: this.mint(), text: a.text, sender: 'bot', timestamp: clockTime(), ...(a.key ? { resultKey: a.key } : {}) });
 			}
 		} else if (how.kind === 'failed') {
 			const text = how.error instanceof Error ? how.error.message : 'An unexpected error occurred. Please try again.';
-			this.insert({ id: this.mint(), text, sender: 'bot', isError: true, timestamp: this.now() });
+			this.insert({ id: this.mint(), text, sender: 'bot', isError: true, timestamp: clockTime() });
 		}
 		this.slot = { phase: 'idle' };
 		const next = this.rows.find((row) => row.queued);
@@ -339,11 +330,11 @@ export class TurnController {
 	}
 
 	private userRow(text: string): ChatMessage {
-		return { id: this.mint(), text, sender: 'user', timestamp: this.now() };
+		return { id: this.mint(), text, sender: 'user', timestamp: clockTime() };
 	}
 
 	private systemRow(text: string): ChatMessage {
-		return { id: this.mint(), text, sender: 'system', timestamp: this.now() };
+		return { id: this.mint(), text, sender: 'system', timestamp: clockTime() };
 	}
 }
 
@@ -361,6 +352,11 @@ function unqueued(row: ChatMessage): ChatMessage {
 /** v0's row time: the local hour and minute. */
 function clockTime(): string {
 	return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+/** A status row; its `sseType` is what the "Thinking…" fold looks for. */
+function statusRow(id: number, type: string, text: string): ChatMessage {
+	return { id, text, sender: 'status', sseType: type, timestamp: clockTime() };
 }
 
 /**

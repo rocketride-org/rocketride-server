@@ -41,8 +41,8 @@ import type { ChatAskCard, ChatAsking } from 'shell/src/components/chat/types';
 import { DEFAULT_LIMITS, findAgentHost, type AgentHost } from './host';
 import type { ChatModel, KeyTrouble } from './model';
 import { CORE_PROMPT } from './prompts';
-import { APP_CHECK_TOOL, AppCheckToolkit, monacoMarkerSource, reportPassed, typesNote, validateNote, validateSaved } from './toolkits/appCheck';
-import type { CheckReport, MarkerSource, SaveValidation } from './toolkits/appCheck';
+import { APP_CHECK_TOOL, AppCheckToolkit, monacoMarkerSource, reportPassed, typesNote } from './toolkits/appCheck';
+import type { CheckReport, MarkerSource } from './toolkits/appCheck';
 import { Approvals } from './toolkits/approval';
 import { AppToolkit, DEPLOY_APP_TIMEOUT_MS } from './toolkits/appTools';
 import { AppUseToolkit } from './toolkits/appUse';
@@ -50,6 +50,7 @@ import { AskUserToolkit } from './toolkits/askUser';
 import { redactDeep, redactText, shellChoice, type ChoiceFn, type ClientGetter } from './toolkits/common';
 import { FilesystemTools, normalizePath, type FileTracker } from './toolkits/filesystem';
 import { findApp, InventoryToolkit, readApps } from './toolkits/inventory';
+import { validateNote, validateSaved, type SaveValidation } from './toolkits/pipelineValidate';
 import { RocketRideClientToolkit, RunLedger } from './toolkits/rocketrideClient';
 import { ShowViewToolkit } from './toolkits/showView';
 import { UNDO_ROW, type UndoRecord } from './toolkits/undo';
@@ -85,7 +86,7 @@ const APP_TYPESCRIPT_FILE = /^apps\/([^/]+)\/(.+\.tsx?)$/;
 /** The folder in create_app's result (`Created <id> in apps/<folder>.`). */
 const CREATED_APP = / in apps\/([^/\s]+)\.$/;
 
-/** The start of a line the code owns, once markdown is stripped; any the model writes are dropped. Emphasis may close before the colon (`**Checked**:`). */
+/** The start of a checks line, once markdown is stripped. Emphasis may close before the colon (`**Checked**:`). */
 const CHECKS_LINE = /^(?:Checked|Not checked)[*_]*:/;
 
 /** The list and quote markers, emphasis and spaces a line may open with (`- `, `> `, `**`, `_`). */
@@ -142,9 +143,9 @@ export interface AgentDeps {
 /**
  * Wraps a marker source loader so a save or a check is never held up by it: the
  * load runs once and is shared, a failed load resolves null and retries next call,
- * and a load still going after `limitMs` resolves null for that call only.
+ * and a load still going after MARKERS_LOAD_LIMIT_MS resolves null for that call only.
  */
-function guardedMarkerSource(load: () => Promise<MarkerSource>, limitMs = MARKERS_LOAD_LIMIT_MS): () => Promise<MarkerSource | null> {
+function guardedMarkerSource(load: () => Promise<MarkerSource>): () => Promise<MarkerSource | null> {
 	let loading: Promise<MarkerSource | null> | null = null;
 	return () => {
 		// step: started inside a chain, so even a loader that throws at once resolves null
@@ -156,7 +157,7 @@ function guardedMarkerSource(load: () => Promise<MarkerSource>, limitMs = MARKER
 			});
 		const pending = loading;
 		return new Promise((resolve) => {
-			const timer = setTimeout(() => resolve(null), limitMs);
+			const timer = setTimeout(() => resolve(null), MARKERS_LOAD_LIMIT_MS);
 			void pending.then((src) => {
 				clearTimeout(timer);
 				resolve(src);
@@ -171,6 +172,12 @@ const editorMarkers = guardedMarkerSource(monacoMarkerSource);
 // =============================================================================
 // CHECK RECORD — what the run checked, and the rule for when it may finish
 // =============================================================================
+
+/** What validate found on a pipeline's latest save, in a few words. */
+function validateSummary(v: SaveValidation): string {
+	if ('failed' in v) return 'validate not run';
+	return v.errors.length === 0 ? 'validate OK' : `validate: ${v.errors.length} ${v.errors.length === 1 ? 'error' : 'errors'}`;
+}
 
 /**
  * Every check result the run saw, and the finish rule the loop asks before it
@@ -258,12 +265,11 @@ export class CheckRecord implements FinishRule {
 	}
 
 	/**
-	 * Builds the checks line from the newest result per target; the model never
-	 * writes or edits it.
+	 * Builds the checks line from the newest result per target: an app says its
+	 * check's step summaries, a pipeline what validate found on its latest save.
 	 * @returns The line, or '' when there is nothing to report.
 	 */
 	checksLine(): string {
-		// step: an app says its check's step summaries; a pipeline says what validate found on its latest save
 		const groups: Array<{ target: string; text: string }> = [];
 		for (const { report } of this.apps.values()) {
 			if (!report) continue;
@@ -273,13 +279,9 @@ export class CheckRecord implements FinishRule {
 				.join(' · ');
 			groups.push({ target: report.target, text });
 		}
-		for (const [path, v] of this.pipelines) {
-			const text = 'failed' in v ? 'validate not run' : v.errors.length === 0 ? 'validate OK' : `validate: ${v.errors.length} ${v.errors.length === 1 ? 'error' : 'errors'}`;
-			groups.push({ target: path, text });
-		}
+		for (const [path, v] of this.pipelines) groups.push({ target: path, text: validateSummary(v) });
 		const said = groups.filter((g) => g.text.length > 0);
 		if (said.length === 0) return '';
-		// step: a lone group needs no label
 		if (said.length === 1) return `Checked: ${said[0].text}`;
 		return `Checked: ${said.map((g) => `${g.target}: ${g.text}`).join('; ')}`;
 	}
@@ -300,8 +302,7 @@ export class CheckRecord implements FinishRule {
 			for (const e of app.report.evidence) out.push({ target: app.report.target, step: e.step, status: e.status, summary: e.summary });
 		}
 		for (const [path, v] of this.pipelines) {
-			if ('failed' in v) out.push({ target: path, step: 'validate', status: 'not_run', summary: 'validate not run' });
-			else out.push({ target: path, step: 'validate', status: v.errors.length === 0 ? 'pass' : 'fail', summary: v.errors.length === 0 ? 'validate OK' : `validate: ${v.errors.length} ${v.errors.length === 1 ? 'error' : 'errors'}` });
+			out.push({ target: path, step: 'validate', status: 'failed' in v ? 'not_run' : v.errors.length === 0 ? 'pass' : 'fail', summary: validateSummary(v) });
 		}
 		return out;
 	}
@@ -534,7 +535,7 @@ export async function runAgent(request: string, callback: (type: string, content
 	options.signal.addEventListener('abort', endOnStop, { once: true });
 	if (options.signal.aborted) runEnded.abort();
 	const askUnsaved: ChoiceFn = (title, message) => userTime.during(choose(title, message, runEnded.signal));
-	const files = new FilesystemTools(vfs, undefined, afterSave, editor ? { choose: askUnsaved, editor } : undefined);
+	const files = new FilesystemTools(vfs, afterSave, editor ? { choose: askUnsaved, editor } : undefined);
 	// step: a toolkit cuts a long text before the loop sees it, and a cut value no longer matches,
 	// so each one, and the save hook above, hides the values the file tools hid before it cuts
 	const hide = (text: string): string => files.secrets.hideKnown(text);

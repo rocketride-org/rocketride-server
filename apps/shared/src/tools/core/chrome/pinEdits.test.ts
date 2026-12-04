@@ -26,7 +26,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { applyPinsEdit, pinEdit, unpinEdit } from './pinEdits';
+import { applyPinsEdit, pinEdit, restorePinOnce, unpinEdit } from './pinEdits';
 import type { PinsBag } from './pinEdits';
 
 /** This host's builtins, as pin ids. */
@@ -100,4 +100,18 @@ test('applyPinsEdit: an edit made before the snapshot lands waits for it and app
 		['builtin.explorer', 'rocketride.playground', 'globex.old', 'acme.tool'],
 		['builtin.explorer', 'rocketride.playground', 'acme.tool'],
 	]);
+});
+
+test('restorePinOnce: puts a missing builtin back once, before the first builtin, and never again', () => {
+	const MARK = 'agentPinRestored';
+	// A strip stored while the Agent was off: it goes back in, ahead of the other builtins, in one write with the marker.
+	assert.deepEqual(restorePinOnce({ devToolPins: ['acme.tool', 'builtin.explorer', 'builtin.pipelines'] }, 'builtin.agent', MARK), {
+		devToolPins: ['acme.tool', 'builtin.agent', 'builtin.explorer', 'builtin.pipelines'],
+		[MARK]: true,
+	});
+	// Nothing missing, or no stored list (the default holds every builtin): only the marker, so a later removal sticks.
+	assert.deepEqual(restorePinOnce({ devToolPins: ['builtin.agent', 'builtin.explorer'] }, 'builtin.agent', MARK), { [MARK]: true });
+	assert.deepEqual(restorePinOnce({}, 'builtin.agent', MARK), { [MARK]: true });
+	// The user removed the Agent after the run: it stays out.
+	assert.equal(restorePinOnce({ devToolPins: ['builtin.explorer'], [MARK]: true }, 'builtin.agent', MARK), null);
 });
