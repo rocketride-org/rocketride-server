@@ -52,6 +52,7 @@ from ai.egress import http_relay
 from ai.egress.core import ProxyCore
 from ai.egress.credential_types import CredentialTypes
 from ai.egress.destination import DestinationRefused
+from ai.egress.flows import FLOWS, TokenFlow, register
 from ai.egress.http_relay import _PublicBackend, create_http_app, create_upstream_client
 from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
@@ -1380,6 +1381,106 @@ def test_a_request_no_entry_matches_streams_as_before(stack):
     # nor a query by another method
     response = _send(stack, 'PUT', '/h/qdrant/collections/a/points/query', b'not json either')
     assert response.status_code == 200 and response.json()['body'] == 'not json either'
+
+
+#: The counting flow's name, and the token it mints.
+COUNTING_FLOW = 'body-targets-counting-flow'
+COUNTED_TOKEN = 'minted-REAL-token'
+
+
+class _CountingFlow(TokenFlow):
+    """A token flow that mints COUNTED_TOKEN from the connection's apikey and counts each mint."""
+
+    name = COUNTING_FLOW
+    required = frozenset({'apikey'})
+    secret = frozenset({'apikey'})
+    provides = frozenset({'accessToken'})
+
+    def __init__(self) -> None:
+        self.mints = 0
+
+    async def fields(self, grant, client):
+        self.mints += 1
+        return {'accessToken': COUNTED_TOKEN}
+
+
+@pytest.fixture
+def counting_flow():
+    """The counting flow, registered for the test and taken out after."""
+    made = _CountingFlow()
+    previous = FLOWS.get(made.name)
+    register(made)
+    try:
+        yield made
+    finally:
+        if previous is None:
+            FLOWS.pop(made.name, None)
+        else:
+            FLOWS[made.name] = previous
+
+
+@pytest.mark.parametrize(
+    'collection, status, mints, reached',
+    [
+        # a body naming a collection the grant does not hold: refused before the token is minted (R291)
+        ('payroll', 403, 0, 0),
+        # one naming a collection it holds: minted once, and sent with the minted token
+        ('a', 200, 1, 1),
+    ],
+    ids=['refused-mints-nothing', 'allowed-mints-once'],
+)
+def test_a_body_a_token_flow_type_refuses_is_refused_before_the_token_is_minted(
+    counting_flow, collection, status, mints, reached
+):
+    """A bodyTargets refusal comes before the mint, so a refused body costs no token (or, for Google, no signature)."""
+    received = []
+
+    async def upstream(request):
+        received.append(request)
+        return httpx.Response(200, stream=httpx.ByteStream(b'{"ok": true}'))
+
+    class Identity:
+        async def engine_for(self, token, peer):
+            return EngineRef('e-counting')
+
+        async def grant(self, engine, label, name):
+            return Grant(
+                label.control_id, label.account, name, 'https://api.example.com', {'apikey': OPENAI_KEY}, (), {}, ('a',)
+            )
+
+    schema = kind(
+        [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $accessToken'}],
+        'https://api.example.com',
+        ('apikey', 'accessToken'),
+        scoped=True,
+        token=COUNTING_FLOW,
+        allow=[{'url': '^/collections/($scopes)/'}],
+        bodyTargets=[
+            {'url': '^/collections/[^/]+/points/query/?$', 'method': 'POST', 'paths': ['/lookup_from/collection']}
+        ],
+    )
+    for prop in schema['properties']:
+        if prop['name'] == 'accessToken':
+            prop['secret'] = True
+
+    async def go():
+        hooks = {'x-rr-credential': LABEL, 'x-rr-engine': ENGINE_TOKEN}
+        body = json.dumps({'query': [1], 'lookup_from': {'collection': collection}}).encode()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            app = create_http_app(identity=Identity(), types=types_of(t=schema), client=client)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url='http://proxy.test'
+            ) as engine:
+                return await engine.post('/h/t/collections/a/points/query', headers=hooks, content=body)
+
+    response = asyncio.run(go())
+    assert response.status_code == status
+    assert counting_flow.mints == mints
+    assert len(received) == reached
+    if status == 403:
+        assert response.json()['error'] == 'request_not_allowed'
+    else:
+        assert received[0].headers['authorization'] == f'Bearer {COUNTED_TOKEN}'
 
 
 def test_an_allow_rule_on_the_keys_header_judges_the_key_sent_not_the_engines_value(stack):

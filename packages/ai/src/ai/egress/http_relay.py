@@ -1668,39 +1668,25 @@ def create_http_app(
             )
             return rendered, headers, url, target, listing
 
-        # A type that trades its secret for a token: its rules first, with a
-        # stand-in where the minted fields go, so a request they refuse mints
-        # nothing; then the token kept or minted for this request becomes one
-        # more secret field, which its placements write and the response
-        # filter keeps out of what the engine gets back
-        if provider.token_flow is not None:
-            stand_in = replace(
-                grant, secrets={**grant.secrets, **{name: 'minted' for name in provider.token_flow.provides}}
-            )
-            try:
-                prepare(stand_in)
-            except Refused as refused:
-                return _error(refused.status, refused.code, str(refused))
-            try:
-                minted = await provider.token_flow.fields(grant, client)
-            except FlowError as error:
-                return _error(error.status, error.code, str(error))
-            grant = replace(grant, secrets={**grant.secrets, **minted})
-
-        # Step 4: the request as it goes upstream, and what the type's rules allow
+        # Step 4: the request as it goes upstream, and what the type's rules
+        # allow. A type that trades its secret for a token is judged with a
+        # stand-in where the minted fields go, so a request its rules refuse
+        # mints nothing; the request itself is built once the token is minted
+        flow = provider.token_flow
+        judged_grant = grant
+        if flow is not None:
+            judged_grant = replace(grant, secrets={**grant.secrets, **{name: 'minted' for name in flow.provides}})
         try:
-            rendered, headers, url, target, listing = prepare(grant)
+            prepared = prepare(judged_grant)
         except Refused as refused:
             return _error(refused.status, refused.code, str(refused))
-        # The account's listing is read whole to be filtered: asked for unencoded
-        if listing is not None:
-            headers = [(k, v) for k, v in headers if k.lower() != 'accept-encoding']
-            headers.append(('accept-encoding', 'identity'))
 
         # Step 5: a body the type says may name targets (its bodyTargets
         # entries that match the request, as the rules match it) is read
         # whole and checked: every target it names is one the grant holds.
-        # Refused here, as the rules refuse, before anything is sent
+        # Refused here, as the rules refuse, before anything is sent and
+        # before a token flow mints (or, for Google, signs) anything (R291):
+        # the check needs the grant's targets only, never a minted field
         has_body = (
             request.method not in _BODYLESS
             or 'content-length' in request.headers
@@ -1730,6 +1716,27 @@ def create_http_app(
                 )
             except Refused as refused:
                 return _error(refused.status, refused.code, str(refused))
+
+        # Step 5b: the token kept or minted for this request becomes one more
+        # secret field, which its placements write and the response filter
+        # keeps out of what the engine gets back; the request is built again
+        # with it in place of the stand-in
+        if flow is not None:
+            try:
+                minted = await flow.fields(grant, client)
+            except FlowError as error:
+                return _error(error.status, error.code, str(error))
+            grant = replace(grant, secrets={**grant.secrets, **minted})
+            try:
+                prepared = prepare(grant)
+            except Refused as refused:
+                return _error(refused.status, refused.code, str(refused))
+        rendered, headers, url, target, listing = prepared
+        # The account's listing is read whole to be filtered: asked for
+        # unencoded (on the request as built last, the one that goes upstream)
+        if listing is not None:
+            headers = [(k, v) for k, v in headers if k.lower() != 'accept-encoding']
+            headers.append(('accept-encoding', 'identity'))
 
         # Step 6: the upstream request; a body streams only when the engine sends one.
         # What the meter books and the audit line names: the control and node
