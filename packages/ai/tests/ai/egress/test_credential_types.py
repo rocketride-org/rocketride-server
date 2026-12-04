@@ -58,7 +58,9 @@ from ai.egress.credential_types import (
     normalize_connection_fields,
     one_of_problem,
     parse_type,
+    placed_fields,
     scope_pattern_refusal,
+    trimmed_placed_fields,
     trimmed_secrets,
 )
 from ai.egress.http_relay import Refused, label_and_path, render_auth, secret_texts
@@ -1553,6 +1555,92 @@ def test_a_single_line_secret_loses_the_whitespace_around_it_and_no_other_does()
     assert trimmed_secrets(ctype, {'apikey': ' \n'}) == {'apikey': ''}
     # a type the proxy does not serve trims nothing
     assert trimmed_secrets(None, {'apikey': ' k '}) == {'apikey': ' k '}
+
+
+# ==== A placed plain value's surrounding whitespace (R376's rule for a plain field) ======
+
+#: Every plain (non-secret) single-line field a shipped type writes into a header or a URL,
+#: as ``type.field`` and where it goes. The list trimmed_placed_fields trims; any other
+#: plain field (a CA's PEM, a flag, a region's id, a field no placement names) keeps its value.
+PLACED_PLAIN = {
+    'hotdata.workspace': 'header',
+    'astra.url': 'origin',
+    'azure_blob.endpoint': 'origin',
+    'chroma.url': 'origin',
+    'dashscope.url': 'origin',
+    'milvus.url': 'origin',
+    'openai_compatible.url': 'origin',
+    'qdrant.url': 'origin',
+    's3.endpoint': 'origin',
+    'google_storage.customEndpoint': 'customOrigin',
+    'hotdata.customEndpoint': 'customOrigin',
+    'hydradb.customEndpoint': 'customOrigin',
+    'reducto.customEndpoint': 'customOrigin',
+    'twelvelabs.customEndpoint': 'customOrigin',
+    'gmi.deployment': 'host template',
+    'pipedrive.company': 'host template',
+    'azure_blob.account': 'sign',
+    's3.accessKeyId': 'sign',
+    's3.region': 'sign',
+}
+
+
+def test_the_shipped_types_place_exactly_these_plain_single_line_fields():
+    found = set()
+    for ctype in fixture_types():
+        secret = {p['name'] for p in fixture_schemas()[ctype.name]['properties'] if p.get('secret')}
+        found.update(f'{ctype.name}.{name}' for name in placed_fields(ctype) - secret - ctype.untrimmed)
+    assert found == set(PLACED_PLAIN)
+
+
+def test_a_placed_plain_value_loses_the_whitespace_around_it_and_no_other_field_does():
+    ctype = fixture_types().get('hotdata')
+    pem = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n'
+    fields = {'workspace': ' \tws-1\r\n', 'customEndpoint': ' https://h.example.com\n', 'caCertificate': pem}
+
+    trimmed = trimmed_placed_fields(ctype, fields)
+    assert trimmed == {'workspace': 'ws-1', 'customEndpoint': 'https://h.example.com', 'caCertificate': pem}
+    # a copy: the row's own fields are never written
+    assert fields['workspace'] == ' \tws-1\r\n'
+    # only spaces, tabs, CRs and LFs: a value's own other characters stay
+    assert trimmed_placed_fields(ctype, {'workspace': ' ws '}) == {'workspace': ' ws '}
+    # one left empty stays empty, for the placement to refuse or leave out as any empty one
+    assert trimmed_placed_fields(ctype, {'workspace': ' \n'}) == {'workspace': ''}
+
+
+def test_a_field_no_placement_names_or_one_kept_exactly_keeps_its_whitespace():
+    # an extra plain field no placement or origin names, and a placed one declaring "trim": false
+    schema = kind(
+        [
+            {'type': 'header', 'name': 'x-tenant', 'value': '$tenant'},
+            {'type': 'header', 'name': 'x-note', 'value': '$note'},
+        ],
+        names=('url', 'apikey', 'tenant', 'comment'),
+    )
+    schema['properties'].append({**field('note'), 'trim': False})
+    ctype = parse_type('acme', schema)
+    fields = {'url': ' https://a.example.com ', 'tenant': ' t1 ', 'comment': ' c ', 'note': ' n '}
+
+    assert trimmed_placed_fields(ctype, fields) == {
+        'url': 'https://a.example.com',
+        'tenant': 't1',
+        'comment': ' c ',
+        'note': ' n ',
+    }
+    # a login type places nothing in a header or a URL: its host and port are read as its origin reads them
+    assert placed_fields(parse_type('acme_db', login())) == frozenset()
+
+
+def test_a_basic_user_and_a_trimmed_workspace_are_written_without_the_whitespace():
+    ctype = fixture_types().get('hotdata')
+    fields = trimmed_placed_fields(ctype, {'workspace': 'ws-1\n'})
+    grant = Grant('=control/' + 'a' * 32, 'n_1', 'hotdata', 'https://api.hotdata.dev', {'apikey': 'k'}, (), fields)
+    assert render_auth(ctype, grant).headers == (('authorization', 'Bearer k'), ('x-workspace-id', 'ws-1'))
+
+    # a Basic user is written into the Authorization header: placed, so trimmed
+    arango = parse_type('arango', arangoish())
+    assert {'url', 'user'} <= placed_fields(arango)
+    assert trimmed_placed_fields(arango, {'url': 'https://db.example.com', 'user': ' root\n'})['user'] == 'root'
 
 
 def test_a_login_password_in_a_secret_field_inside_a_group_is_read():

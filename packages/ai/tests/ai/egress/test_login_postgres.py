@@ -1026,13 +1026,18 @@ def test_a_connection_with_no_password_logs_in_to_a_database_that_trusts_its_use
 
 
 @pytest.mark.parametrize('auth', ['cleartext', 'md5', 'scram'])
-def test_a_connection_with_no_password_is_refused_by_a_database_that_asks_for_one(auth):
-    # The empty password goes only where the database asks for one, which refuses it in its own SQLSTATE
+def test_a_connection_with_no_password_is_refused_by_the_lane_when_the_database_asks_for_one(auth):
+    # libpq's "no password supplied": refused here with nothing sent, never a 28P01 for a password never set
     async def scenario():
         async with stack(FakePostgres(auth), password='') as s:
             _, writer, messages = await node_login(s.port)
-            assert error_of(messages)['C'] == '28P01'
-            assert error_of(messages)['M'] == login_failed_text('28P01')
+            assert error_of(messages)['C'] == '28000'
+            assert error_of(messages)['M'] == postgres.NO_PASSWORD
+            assert postgres.NO_PASSWORD == 'The connection has no password and the database asked for one'
+            # Nothing answered the database's request: no cleartext password, no SCRAM first message
+            assert s.server.passwords == [] and s.server.gs2 == []
+            # A refusal of the lane's own: a host list does not go on to its next host for it
+            assert not postgres.try_next_host(LoginRefused('no_password', postgres.NO_PASSWORD))
             writer.close()
 
     run(scenario())
@@ -1219,6 +1224,23 @@ def test_prefer_falls_back_to_plain_when_the_database_says_n():
             _, writer, messages = await node_login(s.port)
             assert logged_in(messages)
             assert s.server.ssl_requests == 1 and s.server.tls_sessions == 0
+            writer.close()
+
+    run(scenario())
+
+
+def test_prefer_with_a_client_certificate_refuses_a_database_that_says_n():
+    # E10: the certificate goes on TLS only; prefer never logs in plaintext with the password and no certificate
+    async def scenario():
+        policy = TlsPolicy('prefer', unverified('prefer').context, 'localhost', client_cert=True)
+        async with stack(FakePostgres('cleartext'), tls=policy) as s:
+            _, writer, messages = await node_login(s.port)
+            assert error_of(messages)['C'] == '28000'
+            assert error_of(messages)['M'] == (
+                'The connection has a client certificate, so the server must use TLS; it answered without TLS'
+            )
+            # Nothing past the SSLRequest: no startup, no password
+            assert s.server.ssl_requests == 1 and s.server.startups == [] and s.server.passwords == []
             writer.close()
 
     run(scenario())
@@ -2434,6 +2456,116 @@ def test_prefer_standby_takes_a_standby_else_any(standby_second):
             second.close()
 
     run(scenario())
+
+
+def _black_hole_dials(monkeypatch, *ports):
+    """The lane's dials to these ports never answer (a host whose packets are dropped); every dial is recorded."""
+    from ai.egress.login import lane as lane_module
+
+    real_open = asyncio.open_connection
+    dialled: List[int] = []
+
+    async def open_connection(host, port, *args, **kwargs):
+        dialled.append(port)
+        if port in ports:
+            await asyncio.sleep(3600)
+        return await real_open(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(lane_module.asyncio, 'open_connection', open_connection)
+    return dialled
+
+
+async def _stalling_server() -> Tuple[Any, int]:
+    """A server that accepts and then never says a word: a host that stalls after its TCP connect."""
+
+    async def stall(reader, writer):
+        try:
+            await reader.read()
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(stall, '127.0.0.1', 0)
+    return server, server.sockets[0].getsockname()[1]
+
+
+def test_prefer_standby_does_not_wait_on_a_dead_host_again_in_its_second_pass(monkeypatch):
+    # E12: [dead, primary]: the first pass spends the dead host's bound, the primary is no standby; the second
+    # pass goes straight to the primary. Waiting on the dead host again would spend what is left of the budget
+    async def scenario():
+        primary = await FakePostgres(key=(2, 2), status=PRIMARY).start()
+        dead = await _dead_port()
+        dialled = _black_hole_dials(monkeypatch, dead)
+        try:
+            async with stack(alternates=(primary.port,), attrs='prefer-standby', login_timeout=1.8) as s:
+                s.server.close()
+                s.lane.port = dead
+                s.lane._connect_timeout = 1.0
+                _, writer, messages = await node_login(s.port)
+                assert logged_in(messages)
+                # The dead host dialled once, the primary once per pass
+                assert [port for port in dialled if port in (dead, primary.port)] == [dead, primary.port, primary.port]
+                writer.close()
+        finally:
+            primary.close()
+
+    run(scenario())
+
+
+def test_a_host_that_accepts_then_stalls_is_given_up_on_at_its_own_bound_and_the_next_logs_in():
+    # E12: a host that takes the TCP connection and never answers the SSLRequest holds the login for the
+    # host's own bound (libpq's per-host connect_timeout), never the whole login budget
+    async def scenario():
+        stalled, stalled_port = await _stalling_server()
+        second = await FakePostgres(key=(2, 2)).start()
+        try:
+            async with stack(alternates=(second.port,), tls=unverified('prefer'), login_timeout=30.0) as s:
+                s.server.close()
+                s.lane.port = stalled_port
+                s.lane._connect_timeout = 0.3
+                started = asyncio.get_running_loop().time()
+                _, writer, messages = await node_login(s.port)
+                assert logged_in(messages) and second.startups
+                assert asyncio.get_running_loop().time() - started < 5
+                writer.close()
+        finally:
+            stalled.close()
+            second.close()
+
+    run(scenario())
+
+
+def test_one_host_that_stalls_is_refused_at_its_own_bound_naming_the_host():
+    async def scenario():
+        stalled, stalled_port = await _stalling_server()
+        try:
+            async with stack(login_timeout=30.0) as s:
+                s.server.close()
+                s.lane.port = stalled_port
+                s.lane._connect_timeout = 0.3
+                started = asyncio.get_running_loop().time()
+                _, writer, messages = await node_login(s.port)
+                assert error_of(messages)['C'] == '28000'
+                assert (
+                    error_of(messages)['M']
+                    == f'The database at localhost:{stalled_port} did not finish the login in time'
+                )
+                assert asyncio.get_running_loop().time() - started < 5
+                writer.close()
+        finally:
+            stalled.close()
+
+    run(scenario())
+
+
+def test_a_stalled_host_is_one_a_host_list_moves_past_and_a_dead_one_in_a_later_pass_is_skipped():
+    assert postgres.try_next_host(LoginRefused('upstream_timeout', 'x'))
+    assert postgres._host_gone(LoginRefused('upstream_timeout', 'x'))
+    assert postgres._host_gone(LoginRefused('upstream_unreachable', 'x'))
+    # A TLS failure or a database's error is no proof the host is gone: a later pass tries it again
+    assert not postgres._host_gone(LoginRefused('tls_failed', 'x'))
+    assert not postgres._host_gone(OSError('reset'))
 
 
 def test_no_host_of_the_kind_asked_for_refuses_the_login():

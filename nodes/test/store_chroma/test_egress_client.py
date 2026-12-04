@@ -271,6 +271,42 @@ def test_a_failed_open_names_the_tenant_the_database_and_why_never_the_proxy(sta
     assert standin.url not in message and '127.0.0.1' not in message
 
 
+@pytest.mark.parametrize(
+    'refused',
+    [
+        # chromadb answers any failure of its tenant check with "Could not connect to tenant ..."
+        f'/api/v2/tenants/{TENANT}',
+        # and any failure of its identity call with ValueError(str(e))
+        '/api/v2/auth/identity',
+    ],
+)
+def test_a_tenant_the_connection_does_not_list_is_the_proxys_refusal_not_chromadbs_guess(standin, warnings, refused):
+    standin.refused.add(refused)
+
+    with pytest.raises(Exception) as caught:
+        chroma_client.connect(egress_credential(standin.url), TENANT, DATABASE)
+
+    message = str(caught.value)
+    assert f'tenant {TENANT}, database {DATABASE}' in message
+    assert f'the egress proxy refused the request: {REFUSAL}' in message
+    assert 'Are you sure it exists' not in message
+    assert standin.url not in message and '127.0.0.1' not in message
+
+
+def test_the_refusal_behind_chromadbs_own_error_is_found_through_its_context():
+    refusal = chroma_client.ChromaRefused('the egress proxy refused the request: no')
+    try:
+        try:
+            raise refusal
+        except Exception:
+            raise ValueError('Could not connect to tenant t. Are you sure it exists?')
+    except ValueError as e:
+        wrapped = e
+
+    assert chroma_client._refusal_behind(wrapped) is refusal
+    assert chroma_client._refusal_behind(ValueError('Could not connect to tenant t.')) is None
+
+
 def test_the_variables_that_changed_tls_or_the_credential_are_named_and_change_nothing(standin, warnings, monkeypatch):
     secret = 'token-from-the-environment'  # gitleaks:allow (a fixture: a token no request may carry)
     monkeypatch.setenv('CHROMA_SERVER_SSL_VERIFY', 'false')

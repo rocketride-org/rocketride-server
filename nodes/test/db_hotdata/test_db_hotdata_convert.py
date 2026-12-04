@@ -97,8 +97,20 @@ def test_an_endpoint_of_its_own_is_named_for_the_connections_custom_endpoint_nev
     assert 'api_url' not in json.dumps(converted)
     assert (
         'this pipe reached Hotdata at https://alt.hotdata.example/: choose a Hotdata connection whose Custom '
-        'endpoint is that address in Settings > Agent Connections'
+        'endpoint is that address in Settings > Agent Connections. An http:// address is reached exactly as '
+        'written: the node no longer follows a redirect from it to https (that would leave the connection), so '
+        'give its https:// address'
     ) in _messages(result.warnings)
+
+
+def test_an_http_endpoint_is_named_with_the_sentence_to_give_its_https_address():
+    # requests followed http -> https; the converted node follows a redirect on its own connection only
+    config = {'profile': 'default', 'default': {'apikey': _KEY, 'workspace_id': 'ws-1', 'api_url': 'http://hd.lan/'}}
+    result, _ = _convert(config)
+
+    (notice,) = [m for m in _messages(result.warnings) if 'reached Hotdata at' in m]
+    assert notice.startswith('this pipe reached Hotdata at http://hd.lan/: ')
+    assert 'no longer follows a redirect from it to https' in notice and 'give its https:// address' in notice
 
 
 def test_a_current_pipe_written_with_the_three_fields_loses_them_and_keeps_the_rest():

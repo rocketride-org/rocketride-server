@@ -195,7 +195,7 @@
 			},
 			{
 				"key": "api_url",
-				"message": "this pipe reached Hotdata at {value}: choose a Hotdata connection whose Custom endpoint is that address in Settings > Agent Connections"
+				"message": "this pipe reached Hotdata at {value}: choose a Hotdata connection whose Custom endpoint is that address in Settings > Agent Connections. An http:// address is reached exactly as written: the node no longer follows a redirect from it to https (that would leave the connection), so give its https:// address"
 			},
 			// Entry 4 (a): the variables the key came from, by name. Keyed on the
 			// workspace, which every old pipe stores, since a rule on the key itself

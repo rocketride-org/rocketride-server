@@ -123,7 +123,7 @@
 			},
 			{
 				"key": "base_url",
-				"message": "this pipe reached HydraDB at {value}, which graph_hydradb no longer holds: its HydraDB connection names the endpoint now. For a private deployment, set that address as the connection's Custom endpoint (Settings > Agent Connections); left empty, the connection reaches https://api.hydradb.com"
+				"message": "this pipe reached HydraDB at {value}, which graph_hydradb no longer holds: its HydraDB connection names the endpoint now. For a private deployment, set that address as the connection's Custom endpoint (Settings > Agent Connections); left empty, the connection reaches https://api.hydradb.com. An http:// address is reached exactly as written: the node no longer follows a redirect from it to https (that would leave the connection), so give the deployment's https:// address"
 			}
 		]
 	}

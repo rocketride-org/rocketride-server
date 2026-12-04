@@ -922,7 +922,8 @@ async def _client_login(channel: _Channel, upstream: Upstream, login: _NodeLogin
         _refuse_injected(channel.reader, upstream)
         secure = True
     elif tls.needs:
-        raise LoginRefused('tls_unavailable', 'The database does not offer TLS, which the connection requires')
+        # Its sslmode, or a client certificate (prefer included): never a plaintext login without the certificate
+        raise LoginRefused('tls_unavailable', tls.missing_tls)
 
     # Step 3: the handshake response, proven for the server's plugin (a
     # plugin the lane does not speak gets a native proof, and the server

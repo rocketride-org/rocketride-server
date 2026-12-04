@@ -114,8 +114,18 @@ connection can be given that endpoint, and drops the stored key without naming
 it. Its notice says the key, whether the pipe held its own or read it from the
 account variable `ROCKETRIDE_GRAPH_HYDRADB_APIKEY`, is now the connection's: that
 variable no longer supplies the node's key. An engine that still sets
-`HYDRA_DB_BASE_URL` to an endpoint other than the public one starts the node
-with a warning naming that endpoint; set it as the connection's Custom endpoint.
+`HYDRA_DB_BASE_URL` to an endpoint other than the public one refuses to start
+the node, naming that endpoint, as it refused before at the default API URL: the
+node cannot see which endpoint its connection names, so it never risks sending
+memories to the public API. Set that address as the connection's Custom
+endpoint, then unset the variable (or unset it to use the public API).
+
+A redirect is followed only on the connection itself (a trailing slash, another
+path under its endpoint). A Custom endpoint that starts with `http://` is
+reached exactly as written: a deployment that answers it with a redirect to
+`https://` is not followed there, as the node's requests session followed it
+before, since that would leave the connection. Give the `https://` address; a
+converted pipe's notice says so when the address it held starts with `http://`.
 
 ## Limitations
 

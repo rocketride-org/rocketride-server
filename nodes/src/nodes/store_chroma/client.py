@@ -111,6 +111,30 @@ def _raise_refusal(response: httpx.Response) -> None:
     raise ChromaRefused(f'the egress proxy refused the request: {proxy_refusal(response)}')
 
 
+def _refusal_behind(error: BaseException) -> Optional[ChromaRefused]:
+    """
+    The proxy's refusal that chromadb turned into its own error, if one did.
+
+    chromadb's constructor catches every exception from its tenant check and
+    raises ``ValueError('Could not connect to tenant ...')`` in its place (and
+    ``ValueError(str(e))`` from its identity call), so the refusal survives
+    only as the context of the error it raised.
+
+    Args:
+        error: What one of chromadb's calls raised.
+
+    Returns:
+        The refusal behind it, or None.
+    """
+    seen = set()
+    while error is not None and id(error) not in seen:
+        if isinstance(error, ChromaRefused):
+            return error
+        seen.add(id(error))
+        error = error.__cause__ or error.__context__
+    return None
+
+
 def ignored_variables(ambient: Settings) -> List[str]:
     """
     The warnings for the variables the environment (or a .env) sets that no longer change the node's client.
@@ -220,12 +244,31 @@ class EgressClient(Client):
     def get_user_identity(self) -> Any:
         """The constructor's first call on its own server: aim it at the proxy first."""
         self._adopt(self._server)
-        return super().get_user_identity()
+        try:
+            return super().get_user_identity()
+        except Exception as e:
+            # chromadb rewraps every failure; the proxy's refusal is raised in its own words
+            refusal = _refusal_behind(e)
+            if refusal is None:
+                raise
+            raise refusal from None
 
     def _validate_tenant_database(self, tenant: str, database: str) -> None:
-        """The first call on the admin client's server: aim it at the proxy first."""
+        """
+        The first call on the admin client's server: aim it at the proxy first.
+
+        chromadb answers any failure of its tenant check with "Could not
+        connect to tenant ... Are you sure it exists?": a tenant the
+        connection does not list is the proxy's refusal, raised in its own words.
+        """
         self._adopt(self._admin_client._server)
-        super()._validate_tenant_database(tenant=tenant, database=database)
+        try:
+            super()._validate_tenant_database(tenant=tenant, database=database)
+        except Exception as e:
+            refusal = _refusal_behind(e)
+            if refusal is None:
+                raise
+            raise refusal from None
 
     def close(self) -> None:
         """Release chromadb's systems, then close the node's httpx client."""

@@ -148,8 +148,13 @@ async def _derive(work):
     return await asyncio.get_running_loop().run_in_executor(None, work)
 
 
-#: The lane's two doors a probe uses, without a lane: open on this machine, derive on the pool
-_DIRECT = SimpleNamespace(open=_open, derive=_derive)
+def _no_bound(upstream):
+    """No host bound of its own: the test's own time bounds it."""
+    return None
+
+
+#: The lane's doors a probe uses, without a lane: open on this machine, derive on the pool, no per-host bound
+_DIRECT = SimpleNamespace(open=_open, derive=_derive, host_bound=_no_bound)
 
 
 async def _settled(condition, seconds=2.0):
@@ -496,7 +501,7 @@ async def test_a_tests_scram_derives_in_the_lanes_one_pool():
         return await _derive(work)
 
     upstream = _upstream('postgres', server.port, 'app', UPSTREAM_PASSWORD)
-    states = await postgres_login.probe(SimpleNamespace(open=_open, derive=derive), upstream, [])
+    states = await postgres_login.probe(SimpleNamespace(open=_open, derive=derive, host_bound=_no_bound), upstream, [])
     assert states == [] and len(derived) == 1
 
 
@@ -693,3 +698,77 @@ async def test_a_test_walks_past_a_dead_host_within_a_runs_login_budget_not_one_
     (result,) = answer['results']
     assert answer['ok'] is True, result
     assert f'on 127.0.0.1:{database.port},' in result['message'] and dialled == [dead, database.port]
+
+
+# ==== E12: prefer-standby does not wait on a dead host twice; a host that stalls has its own bound ====
+
+
+async def test_a_tests_prefer_standby_walk_skips_in_its_second_pass_a_host_dead_in_its_first(monkeypatch):
+    primary = await PgDatabase(params={'in_hot_standby': 'off', 'default_transaction_read_only': 'off'}).start()
+    dead = _dead_port()
+    dialled = _black_hole(monkeypatch, dead)
+
+    class QuickLane(TestLane):
+        __test__ = False
+
+        def __init__(self):
+            super().__init__()
+            self._connect_timeout = 0.5
+
+    answer = await run_connection_test(
+        _login_type(read_tier=False),
+        ('sales',),
+        grant_for=_hosts_grants([dead, primary.port], {'user': 'app', 'password': PASSWORD}, 'prefer-standby'),
+        client=None,
+        lane=QuickLane(),
+    )
+    (result,) = answer['results']
+    assert answer['ok'] is True, result
+    # The dead host dialled once; the primary once per pass (no standby in the first, any in the second)
+    assert dialled == [dead, primary.port, primary.port]
+
+
+async def _stalling_server():
+    """A server that accepts and then never says a word."""
+
+    async def stall(reader, writer):
+        try:
+            await reader.read()
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            writer.close()
+
+    return await asyncio.start_server(stall, '127.0.0.1', 0)
+
+
+async def test_a_host_that_accepts_then_stalls_is_given_up_on_at_its_own_bound_in_a_test():
+    import time
+
+    stalled = await _stalling_server()
+    stalled_port = stalled.sockets[0].getsockname()[1]
+    database = await PgDatabase().start()
+
+    class QuickLane(TestLane):
+        __test__ = False
+
+        def __init__(self):
+            super().__init__()
+            self._connect_timeout = 0.3
+
+    started = time.monotonic()
+    async with stalled:
+        answer = await run_connection_test(
+            _login_type(read_tier=False),
+            ('sales',),
+            grant_for=_hosts_grants([stalled_port, database.port], {'user': 'app', 'password': PASSWORD}),
+            client=None,
+            lane=QuickLane(),
+        )
+    (result,) = answer['results']
+    assert answer['ok'] is True, result
+    assert (
+        f'skipped 127.0.0.1:{stalled_port}: The database at 127.0.0.1:{stalled_port} did not finish the login in time'
+        in result['message']
+    )
+    assert time.monotonic() - started < 5

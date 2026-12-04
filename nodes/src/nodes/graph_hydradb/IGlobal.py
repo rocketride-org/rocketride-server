@@ -40,7 +40,7 @@ import os
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
-from rocketlib import IGlobalBase, warning
+from rocketlib import IGlobalBase
 
 from ai.egress.client import http_client
 
@@ -49,18 +49,17 @@ from .hydradb_client import DEFAULT_BASE_URL, HydraDBClient
 #: The variable that once chose this node's HydraDB endpoint (a private deployment).
 BASE_URL_ENV = 'HYDRA_DB_BASE_URL'
 
-#: The start's warning while that variable names another endpoint: it names the address, never a secret.
-BASE_URL_MOVED = (
-    "HYDRA_DB_BASE_URL is set in this engine's environment ({value}), but it does not choose graph_hydradb's "
-    "endpoint: the node's HydraDB connection does. For a private deployment, set that address as the "
-    "connection's Custom endpoint (Settings > Agent Connections); left empty, the connection reaches "
-    'https://api.hydradb.com'
+#: Why the node will not start while that variable names another endpoint: it names the address, never a secret.
+BASE_URL_REFUSED = (
+    'HYDRA_DB_BASE_URL is set on this engine ({value}), but the node no longer reads it: set that endpoint as '
+    "the Custom endpoint of the node's HydraDB connection (Settings > Agent Connections), then unset the "
+    'variable; or unset it to use the public HydraDB API (https://api.hydradb.com)'
 )
 
 
 def _address(value: str) -> str:
     """
-    An endpoint as a warning names it: without userinfo, query or fragment, which could hold a secret.
+    An endpoint as the refusal names it: without userinfo, query or fragment, which could hold a secret.
 
     Args:
         value: The variable's value, trimmed.
@@ -100,18 +99,22 @@ class IGlobal(IGlobalBase):
         instance passes its own.
 
         Raises:
+            ValueError: HYDRA_DB_BASE_URL names an endpoint other than the public one.
             GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         config = self.config
 
         self.database = config.database.strip()
 
-        # Step 1: the variable that chose the endpoint before is not honoured. The
-        # node cannot see which endpoint its connection names, so it neither
-        # refuses nor routes by it: it says where the variable pointed
+        # Step 1: upgrade guard. The variable chose a private deployment before;
+        # the connection's Custom endpoint does now. The node cannot see which
+        # endpoint its connection names, so while the variable names another
+        # endpoint it refuses rather than risk sending the key's memories to the
+        # public API (as the node refused before, at its default API URL). The
+        # variable is read only to refuse, never to route a call
         legacy = os.environ.get(BASE_URL_ENV, '').strip()
         if legacy and legacy.rstrip('/') != DEFAULT_BASE_URL:
-            warning(BASE_URL_MOVED.format(value=_address(legacy)))
+            raise ValueError(BASE_URL_REFUSED.format(value=_address(legacy)))
 
         # Step 2: the connection's URL and label at the proxy; no key is in either
         credential = self.server.credential()

@@ -21,8 +21,9 @@ stand-in for the proxy:
   the engine's token and no key, its body as before (the ingest a multipart
   form whose parts carry no filename, as requests sent them);
 - the errors: the proxy's refusal named in its own words, HydraDB's status
-  named without the proxy's address, a 4xx never retried, a redirect never
-  followed;
+  named without the proxy's address, a 4xx never retried, a redirect
+  followed through the proxy on the connection's own path (as requests
+  followed one) and never off it;
 - the convert: a pipe saved with a key and an API URL keeps its database,
   loses both, and is told where its endpoint went, never its key; its notice
   names the account variable ROCKETRIDE_GRAPH_HYDRADB_APIKEY the key may have
@@ -244,6 +245,11 @@ def test_the_engine_resolves_the_type_and_the_proxy_serves_it():
         ('GET', '/context/relations', 'database=acme&id=doc_1&collection=team'),
         ('GET', '/databases/collections', 'database=acme'),
         ('GET', '/databases/status', 'database=acme'),
+        # A trailing slash too: a deployment that redirects to it is followed there, as requests followed it
+        ('POST', '/context/ingest/', ''),
+        ('POST', '/query/', ''),
+        ('GET', '/context/relations/', 'database=acme&collection=team'),
+        ('GET', '/databases/status/', 'database=acme'),
     ],
 )
 def test_the_type_allows_each_call_the_node_makes(method, path, query):
@@ -260,7 +266,8 @@ def test_the_type_allows_each_call_the_node_makes(method, path, query):
         ('DELETE', '/databases', 'database=acme'),
         ('GET', '/databases/status', 'database=acme&tenant_id=other'),
         ('GET', '/context/relations', 'database=acme&sub_tenant_id=x'),
-        ('POST', '/context/ingest/', ''),
+        ('POST', '/query//', ''),
+        ('POST', '/query/x', ''),
     ],
 )
 def test_the_type_refuses_what_the_node_never_calls(method, path, query):
@@ -410,13 +417,56 @@ def test_a_5xx_then_a_success_returns_the_success(monkeypatch, sleeps):
     assert len(proxy.requests) == 2 and sleeps == [2.0]
 
 
-def test_a_redirect_is_never_followed(monkeypatch, sleeps):
+@pytest.mark.parametrize(
+    'location',
+    [
+        # Another origin: the proxy relays a redirect off the connection's origin as it came
+        'https://elsewhere.example/query',
+        # The proxy, but another connection's path
+        '/h/tavily/query',
+    ],
+)
+def test_a_redirect_off_the_connection_is_never_followed(monkeypatch, sleeps, location):
     proxy = _Proxy()
-    proxy.answers['/query'] = [(302, {'location': 'https://elsewhere.example/query'}, b'')]
+    proxy.answers['/query'] = [(302, {'location': location}, b'')]
     message = _fails(monkeypatch, proxy, lambda tools: tools.recall_memory({'query': 'q'}))
 
     assert message == 'HydraDB request to /query failed: HydraDB answered HTTP 302'
-    assert [str(request.url.host) for request in proxy.requests] == ['127.0.0.1']
+    assert [request.url.path for request in proxy.requests] == ['/h/hydradb/query']
+
+
+@pytest.mark.parametrize('status', [307, 308])
+def test_a_redirect_on_the_connection_is_followed_through_the_proxy_with_its_method_and_body(
+    monkeypatch, sleeps, status
+):
+    """A private deployment that redirects (a base path, a trailing slash) worked under requests: it still does.
+
+    The proxy rewrites a redirect on the connection's own origin onto the
+    connection's ``/h/hydradb/`` path; the node follows it there, through the
+    proxy, as requests followed it: a 307 or 308 keeps the POST and its body.
+    """
+    proxy = _Proxy()
+    proxy.answers['/query'] = [(status, {'location': '/h/hydradb/v2/query'}, b'')]
+    proxy.answers['/v2/query'] = [(200, {}, {'results': [{'id': 1}]})]
+    tools = _tools(monkeypatch, proxy)
+
+    assert tools.recall_memory({'query': 'q'})['results'] == [{'id': 1}]
+    first, hop = proxy.requests
+    _through_the_proxy(hop, 'POST', '/v2/query')
+    assert json.loads(hop.content) == json.loads(first.content)
+    assert sleeps == []
+
+
+def test_a_303_on_the_connection_is_followed_as_a_get_without_the_body(monkeypatch, sleeps):
+    proxy = _Proxy()
+    proxy.answers['/query'] = [(303, {'location': '/h/hydradb/query/result'}, b'')]
+    proxy.answers['/query/result'] = [(200, {}, {'results': [{'id': 2}]})]
+    tools = _tools(monkeypatch, proxy)
+
+    assert tools.recall_memory({'query': 'q'})['results'] == [{'id': 2}]
+    hop = proxy.requests[1]
+    _through_the_proxy(hop, 'GET', '/query/result')
+    assert hop.content == b'' and 'content-type' not in hop.headers
 
 
 def test_a_start_without_a_connection_is_refused(monkeypatch):
@@ -466,6 +516,16 @@ def test_a_current_pipe_with_a_key_and_an_api_url_keeps_its_database_and_is_told
     assert 'reached HydraDB at https://hydradb.example.internal/v2, which graph_hydradb no longer holds' in endpoint
     assert "set that address as the connection's Custom endpoint" in endpoint
     assert 'ops' not in endpoint and 'pw@' not in endpoint and 'x=1' not in endpoint
+
+
+def test_an_http_endpoint_is_told_to_give_its_https_address():
+    # requests followed http -> https; the converted node follows a redirect on its own connection only
+    _, _, messages = _convert({'api_key': KEY, 'database': 'acme', 'base_url': 'http://hydradb.lan:8080'})
+
+    (endpoint,) = [m for m in messages if 'reached HydraDB at' in m]
+    assert 'reached HydraDB at http://hydradb.lan:8080, which' in endpoint
+    assert 'no longer follows a redirect from it to https' in endpoint
+    assert "give the deployment's https:// address" in endpoint
 
 
 def test_an_old_pipe_with_its_profile_converts_the_same():

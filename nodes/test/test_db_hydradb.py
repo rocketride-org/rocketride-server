@@ -369,25 +369,31 @@ def test_iglobal_builds_the_client_on_the_connection_and_endglobal_closes_it(nod
     assert g.client is None and g._http_client is None and http.closed
 
 
-def test_iglobal_warns_and_runs_when_the_legacy_variable_names_another_endpoint(node, monkeypatch):
-    """HYDRA_DB_BASE_URL neither refuses the start nor routes a call: the warning names where it pointed.
+def test_iglobal_refuses_to_start_when_the_legacy_variable_names_another_endpoint(node, monkeypatch):
+    """HYDRA_DB_BASE_URL naming a private deployment refuses the start, as the node did before (fail closed).
 
-    The node cannot see which endpoint its connection names, so it says where the
-    variable pointed and that the connection's Custom endpoint is where it goes now.
+    The node cannot see which endpoint its connection names, so a connection at
+    the public default would send the key's memories to the public API: it
+    refuses, naming where the variable pointed and where that address goes now,
+    and builds no client.
     """
     monkeypatch.setenv('HYDRA_DB_BASE_URL', 'https://ops:hunter2@hydradb.example.internal/v2/?token=x')
     g = _iglobal(node, monkeypatch, {'database': 'acme'})
-    g.beginGlobal()
+    with pytest.raises(ValueError) as refused:
+        g.beginGlobal()
 
-    assert g.client is not None and g._http_client.credential is _CREDENTIAL
-    (warned,) = _WARNINGS
-    assert warned.startswith(
-        "HYDRA_DB_BASE_URL is set in this engine's environment (https://hydradb.example.internal/v2/), "
-        "but it does not choose graph_hydradb's endpoint"
+    message = str(refused.value)
+    assert message.startswith(
+        'HYDRA_DB_BASE_URL is set on this engine (https://hydradb.example.internal/v2/), '
+        'but the node no longer reads it'
     )
-    assert "set that address as the connection's Custom endpoint" in warned
+    assert "the Custom endpoint of the node's HydraDB connection" in message
+    assert 'unset it to use the public HydraDB API' in message
     # What could be a secret in the variable is never echoed
-    assert 'hunter2' not in warned and 'token' not in warned
+    assert 'hunter2' not in message and 'token' not in message
+    # Nothing was built: no call can reach the public default
+    assert g.client is None and g._http_client is None
+    assert _WARNINGS == []
 
 
 @pytest.mark.parametrize('value', ['https://api.hydradb.com', 'https://api.hydradb.com/', '   '])

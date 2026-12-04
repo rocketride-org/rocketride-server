@@ -1468,6 +1468,69 @@ def trimmed_secrets(ctype: Optional[CredentialType], secrets: Mapping[str, Any])
     }
 
 
+def placed_fields(ctype: CredentialType) -> FrozenSet[str]:
+    """
+    The fields a type writes into a request's header or URL, by short name.
+
+    A header, query or url placement's (a Basic user's and password's among
+    them), a signer's (each value it signs with is written into the
+    ``Authorization`` header it makes: S3's key id and region, Azure's
+    account), the field holding the whole origin, the ``customOrigin`` field
+    and a host template's field. Not a frame's (a WebSocket frame's JSON),
+    the TLS fields (a CA's PEM, a flag) or a ``connect`` host's field (matched
+    against a tunnel's host, never written); a login type places none.
+
+    Args:
+        ctype: The connection's type.
+
+    Returns:
+        The fields, secret and plain alike.
+    """
+    names: Set[str] = set()
+    for placement in ctype.auth:
+        if placement.kind in ('header', 'query', 'url'):
+            names.update(placement.reads)
+        elif placement.kind == 'sign':
+            for _, template in placement.values:
+                names.update(template.names)
+    for name in (ctype.origin_field, ctype.custom_origin_field):
+        if name:
+            names.add(name)
+    if ctype.host_template is not None:
+        names.add(ctype.host_template.field)
+    return frozenset(names)
+
+
+def trimmed_placed_fields(ctype: CredentialType, fields: Mapping[str, Any]) -> Dict[str, Any]:
+    """
+    A connection's plain fields with the whitespace around each single-line value the type places taken off.
+
+    :func:`trimmed_secrets` (R376) for the plain fields a request carries: a
+    value written into a header or a URL (:func:`placed_fields`: Hotdata's
+    workspace in ``x-workspace-id``, a connection's URL, a host template's
+    labels, a signer's key id) loses its surrounding spaces, tabs, CRs and
+    LFs, as each node stripped it before its conversion. A field the type
+    keeps exactly (its ``untrimmed``: multi-line, or ``"trim": false``) and
+    every field it does not place are left as they are, and the row itself is
+    never written: only the grant a request is placed from
+    (``task_identity.grant_for_row``) reads the trimmed value.
+
+    Args:
+        ctype: The connection's type.
+        fields: The connection's plain fields by short name.
+
+    Returns:
+        A copy of the fields, each placed single-line text value trimmed; a
+        value left empty stays empty, so an optional placement naming it is
+        left out and a required one refused, as for any empty one.
+    """
+    placed = placed_fields(ctype) - ctype.untrimmed
+    return {
+        name: value.strip(SECRET_BLANKS) if isinstance(value, str) and name in placed else value
+        for name, value in fields.items()
+    }
+
+
 def normalize_connection_fields(ctype: CredentialType, fields: Mapping[str, Any]) -> Dict[str, Any]:
     """
     A connection's fields as they are kept: its region one the type offers, its host template's field its labels.

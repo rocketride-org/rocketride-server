@@ -665,17 +665,6 @@ class HotdataClient:
     # Schemas, tables, loads
     # ------------------------------------------------------------------
 
-    def create_schema(
-        self,
-        database_id: str,
-        name: str,
-        tables: Optional[List[Dict[str, Any]]] = None,
-    ) -> Dict[str, Any]:
-        body: Dict[str, Any] = {'name': name}
-        if tables:
-            body['tables'] = tables
-        return self._request('POST', f'/v1/databases/{database_id}/schemas', json_body=body)
-
     def create_table(
         self,
         database_id: str,

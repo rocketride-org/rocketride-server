@@ -90,7 +90,10 @@ Toward the database (the proxy as the client):
    ``SCRAM-SHA-256`` (gs2 header ``n,,``, no channel binding; the server's
    signature is verified, and an ``AuthenticationOk`` before it is refused;
    once SCRAM has started, any request but its continuation and final is
-   refused ``28000`` with nothing written).
+   refused ``28000`` with nothing written). A connection with no password
+   logs in where the database asks for none (trust); asked for one, it is
+   refused ``28000`` (:data:`NO_PASSWORD`) with nothing sent, as libpq's
+   "no password supplied".
    SCRAM's PBKDF2 runs on the shared worker pool, at most
    :data:`MAX_DERIVATIONS` at once per lane (a Test's login too), each holding its slot
    until its worker is done; a database asking for more than
@@ -143,7 +146,20 @@ import stringprep
 import struct
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import (
+    Awaitable,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    TypeVar,
+    Union,
+)
 
 from ..credential_types import LOGIN_BUDGETS
 from ..identity import EngineRef
@@ -160,6 +176,9 @@ from .lane import (
 )
 
 _log = logging.getLogger(__name__)
+
+#: What one host's bounded login returns (:func:`_within_host`)
+_T = TypeVar('_T')
 
 # =============================================================================
 # CONSTANTS
@@ -191,6 +210,10 @@ LOGIN_TIMEOUT = LOGIN_BUDGETS['postgres']
 
 #: What the node is told when the database refuses the login (D6); the database's own text names the real user
 LOGIN_FAILED = "the database refused the connection's login"
+
+#: What the node is told (28000, ``no_password``) when the connection has no password and the database asks for
+#: one: refused by the lane with nothing sent, as libpq's "no password supplied", never a 28P01 for a password unset
+NO_PASSWORD = 'The connection has no password and the database asked for one'
 
 #: What the node is told for the login refusals whose SQLSTATE says why (R121 A3): each a fixed
 #: text that names the cause and nothing the database said (never the real user, the database's
@@ -636,20 +659,28 @@ class PostgresTerminator:
         # not answer, or breaks off before the login, is skipped; a login the
         # database refuses (class 28) ends the try, as libpq's does; a server
         # that is not what targetSessionAttrs asks for is closed and the next
-        # tried. prefer-standby tries for a standby first, then for any (host_order)
+        # tried. prefer-standby tries for a standby first, then for any (host_order);
+        # a host found gone in the first pass (no answer, or a login that
+        # stalled past its bound) is not waited on again in the second, so the
+        # login's budget is left for the hosts that answer
         single = not upstream.alternates
         skipped: Optional[Exception] = None
+        gone: Set[Tuple[str, int]] = set()
         # One host taking any server: the node hears AuthenticationOk as soon as
         # the database's login is done, as before host lists; otherwise only
         # once a server is chosen, so nothing reaches the node from one given up on
         announce = single and upstream.target_session_attrs == 'any'
         for wanted, candidate in host_order(upstream):
+            if (candidate.host, candidate.port) in gone:
+                continue
             try:
                 messages = await self._login_on(session, candidate, params, since, wanted, announce)
             except (LoginRefused, _Fail, OSError, asyncio.IncompleteReadError) as error:
                 if single or not try_next_host(error):
                     raise
                 skipped = error
+                if _host_gone(error):
+                    gone.add((candidate.host, candidate.port))
                 self._drop_upstream(session)
                 continue
             if messages is None:
@@ -679,6 +710,10 @@ class PostgresTerminator:
         """
         Log in on one host of the connection: open, TLS, startup, the database's login, its messages to ReadyForQuery.
 
+        Everything after the TCP connect is bounded per host
+        (:meth:`LoginLane.host_bound`): a host that accepts and then stalls is
+        refused ``upstream_timeout``, and a host list goes on to its next host.
+
         Args:
             session: The connection; its upstream becomes this host's.
             upstream: The host to log in on.
@@ -704,7 +739,34 @@ class PostgresTerminator:
         session.untrack = self._lane.track(
             upstream.engine_id, upstream.control_id, session.writer, up_writer, since=since, row_id=upstream.row_id
         )
+        after = self._login_after_connect(session, up_reader, up_writer, upstream, params, wanted, announce)
+        return await _within_host(self._lane.host_bound(upstream), upstream, after)
 
+    async def _login_after_connect(
+        self,
+        session: _Session,
+        up_reader: asyncio.StreamReader,
+        up_writer: asyncio.StreamWriter,
+        upstream: Upstream,
+        params: Dict[str, str],
+        wanted: str,
+        announce: bool,
+    ) -> Optional[List[Tuple[bytes, bytes]]]:
+        """
+        One host's login once its TCP connection is up and tracked: TLS, startup, authentication, the kind of server.
+
+        Args:
+            session: The connection; its upstream streams are this host's.
+            up_reader: The host's stream, read side.
+            up_writer: The host's stream, write side.
+            upstream: The host.
+            params: The node's startup parameters.
+            wanted: libpq's target_session_attrs for this pass.
+            announce: Tell the node AuthenticationOk as soon as the database's login is done.
+
+        Returns:
+            As :meth:`_login_on`.
+        """
         # TLS as the policy says, then the startup as the connection's user, then its login as its client
         await _negotiate_tls(up_reader, up_writer, upstream)
         up_writer.write(_startup_message(upstream, params))
@@ -986,8 +1048,9 @@ async def _negotiate_tls(reader: asyncio.StreamReader, writer: asyncio.StreamWri
 
     Raises:
         LoginRefused: ``tls_required`` when the database offers no TLS and the
-            policy needs it; ``tls_failed`` when the handshake or the
-            certificate check fails.
+            policy needs it (its sslmode, or a client certificate, which is
+            never dropped for a plaintext login); ``tls_failed`` when the
+            handshake or the certificate check fails.
         _Fail: The database answered the SSLRequest with neither ``S`` nor ``N``.
     """
     # Step 1: nothing to ask for under 'disable'
@@ -996,12 +1059,13 @@ async def _negotiate_tls(reader: asyncio.StreamReader, writer: asyncio.StreamWri
         return
 
     # Step 2: ask, and take no for an answer only when the policy allows it
+    # (prefer with a client certificate does not: the password would go in plaintext, the certificate unsent)
     writer.write(struct.pack('!II', 8, SSL_REQUEST))
     await writer.drain()
     answer = await _upstream_read(reader, 1)
     if answer == b'N':
         if tls.needs:
-            raise LoginRefused('tls_required', 'The database does not offer TLS, which the connection requires')
+            raise LoginRefused('tls_required', tls.missing_tls)
         return
     if answer != b'S':
         raise _Fail('08P01', 'the database answered the TLS request with neither S nor N')
@@ -1041,6 +1105,9 @@ async def _authenticate(
         derive: SCRAM's PBKDF2 (``(password, salt, rounds) -> salted``), bounded by the terminator.
 
     Raises:
+        LoginRefused: ``no_password`` (:data:`NO_PASSWORD`) when the
+            connection has no password and the database asks for one
+            (cleartext, MD5 or SASL), nothing sent.
         _Fail: The database's own SQLSTATE (``28P01`` when it sent none
             usable) and the fixed message when it refused the login, its text
             logged only; ``28000`` for a method the lane does not speak, a
@@ -1076,6 +1143,11 @@ async def _authenticate(
                 code,
             )
             raise _Fail('28000', 'the database changed its authentication method during SCRAM')
+        if code in (AUTH_CLEARTEXT, AUTH_MD5, AUTH_SASL) and not upstream.password:
+            # A connection with no password logs in where the database asks for none (trust); asked for
+            # one, it is refused here with nothing sent, as libpq's "no password supplied", never told
+            # the database refused a password the connection does not have
+            raise LoginRefused('no_password', NO_PASSWORD)
         if code == AUTH_CLEARTEXT:
             writer.write(_message(b'p', upstream.password.encode('utf-8') + b'\x00'))
         elif code == AUTH_MD5 and len(data) == 4:
@@ -1102,14 +1174,52 @@ async def _authenticate(
 
 
 #: The lane's refusals of one host that send a host list on to its next host
-_NEXT_HOST_REFUSALS = frozenset({'upstream_unreachable', 'tls_required', 'tls_failed'})
+_NEXT_HOST_REFUSALS = frozenset({'upstream_unreachable', 'upstream_timeout', 'tls_required', 'tls_failed'})
+
+#: The refusals that say a host is not there to log in on (no TCP answer, or a login that stalled past
+#: its bound): a host list's walk does not spend its time on that host again in a later pass
+_HOST_GONE_REFUSALS = frozenset({'upstream_unreachable', 'upstream_timeout'})
+
+
+def _host_gone(error: BaseException) -> bool:
+    """True when one host's failure says it is not there now (:data:`_HOST_GONE_REFUSALS`): a later pass skips it."""
+    return isinstance(error, LoginRefused) and error.code in _HOST_GONE_REFUSALS
+
+
+async def _within_host(bound: Optional[float], upstream: Upstream, work: Awaitable[_T]) -> _T:
+    """
+    One host's login after its TCP connect (TLS, startup, authentication ...), within the host's own bound.
+
+    libpq's connect_timeout is per host: a host that accepts and then stalls
+    is given up on, never left to hold the whole login (:meth:`LoginLane.host_bound`).
+
+    Args:
+        bound: The seconds the host has; None when the login's own budget is the nearer bound.
+        upstream: The host, named in the refusal.
+        work: The rest of the host's login.
+
+    Returns:
+        What ``work`` returns.
+
+    Raises:
+        LoginRefused: ``upstream_timeout`` when the host did not finish in time
+            (a host list goes on to its next host); else what ``work`` raises.
+    """
+    try:
+        return await asyncio.wait_for(work, bound)
+    except asyncio.TimeoutError:
+        # wait_for's own (on 3.11+ an OSError too): named here, never taken for a host that broke off
+        raise LoginRefused(
+            'upstream_timeout', f'The database at {upstream.host}:{upstream.port} did not finish the login in time'
+        ) from None
 
 
 def try_next_host(error: BaseException) -> bool:
     """
     Whether a failure on one host of a host list sends the login on to the next, as libpq's does.
 
-    A host that does not answer, closes or breaks off before the login, or
+    A host that does not answer, closes or breaks off before the login,
+    stalls past its own bound after it accepts (``upstream_timeout``), or
     fails its TLS, is skipped; so is a database error that is no refusal of
     the login (starting up, too many connections, no such database there).
     A login the database refuses (SQLSTATE class 28) ends the try, as
@@ -1795,6 +1905,7 @@ __all__: List[str] = [
     'MAX_CANCEL_FORWARDS',
     'MAX_DERIVATIONS',
     'MAX_SCRAM_ITERATIONS',
+    'NO_PASSWORD',
     'PRE_PROOF_CUT',
     'PROTOCOL',
     'PROTOCOL_3_0',
@@ -1834,11 +1945,13 @@ async def probe(
     A host list is walked as the terminator walks it: :func:`host_order`
     (prefer-standby's two passes), :func:`try_next_host` to skip a host and
     :func:`session_suits` for a server that is not the kind asked for, so a
-    Test passes exactly where a run's login would. The statements run on the
-    host that answered.
+    Test passes exactly where a run's login would: each host's login after
+    its TCP connect within :meth:`LoginLane.host_bound` (``upstream_timeout``
+    past it), and a host found gone in a first pass not tried in the second.
+    The statements run on the host that answered.
 
     Args:
-        lane: The login lane (its ``open`` and ``derive``).
+        lane: The login lane (its ``open``, ``host_bound`` and ``derive``).
         upstream: Where and as whom (``LoginLane.upstream_for``), a host
             list's other hosts in its ``alternates``.
         statements: The statements to run, each one simple query.
@@ -1852,7 +1965,8 @@ async def probe(
 
     Raises:
         LoginRefused: The lane's own codes (``upstream_unreachable``,
-            ``tls_required``, ``tls_failed``), ``login_refused`` with the
+            ``upstream_timeout``, ``tls_required``, ``tls_failed``,
+            ``no_password``), ``login_refused`` with the
             database's SQLSTATE and the lane's fixed words when it refused the
             login, ``upstream_lost`` when it broke off; for a host list,
             ``upstream_unreachable`` when no host answered and
@@ -1862,15 +1976,20 @@ async def probe(
     tried = [] if tried is None else tried
     single = not upstream.alternates
     skipped = False
+    # A host found gone in prefer-standby's first pass is not waited on again in its second (as a run's walk)
+    gone: Set[Tuple[str, int]] = set()
     for wanted, candidate in host_order(upstream):
+        if (candidate.host, candidate.port) in gone:
+            continue
         where = _host_words(candidate)
         writer: Optional[asyncio.StreamWriter] = None
         try:
             reader, writer = await lane.open(candidate)
-            messages = await _probe_login(lane, reader, writer, candidate)
-            if wanted != 'any' and not await session_suits(
-                reader, writer, messages, wanted, candidate, [candidate.password]
-            ):
+            # Everything after the TCP connect within the host's own bound, as a run's login
+            suits = await _within_host(
+                lane.host_bound(candidate), candidate, _probe_host(lane, reader, writer, candidate, wanted)
+            )
+            if not suits:
                 # It answered, but is not the server asked for
                 tried.append((where, f'is not a {wanted} server'))
                 writer.close()
@@ -1882,6 +2001,8 @@ async def probe(
                 raise _probe_refusal(error) from None
             tried.append((where, _probe_refusal(error).message))
             skipped = True
+            if _host_gone(error):
+                gone.add((candidate.host, candidate.port))
             continue
         tried.append((where, None))
         try:
@@ -1895,6 +2016,19 @@ async def probe(
     raise LoginRefused(
         'no_suitable_host', f'No host of the connection is a {upstream.target_session_attrs} server that answers'
     )
+
+
+async def _probe_host(
+    lane: LoginLane, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, upstream: Upstream, wanted: str
+) -> bool:
+    """
+    One host's login for a Test once its TCP connection is up, and whether it is the server ``wanted`` asks for.
+
+    Raises:
+        LoginRefused, _Fail, OSError, asyncio.IncompleteReadError: as a run's login on one host raises them.
+    """
+    messages = await _probe_login(lane, reader, writer, upstream)
+    return wanted == 'any' or await session_suits(reader, writer, messages, wanted, upstream, [upstream.password])
 
 
 def _host_words(upstream: Upstream) -> str:

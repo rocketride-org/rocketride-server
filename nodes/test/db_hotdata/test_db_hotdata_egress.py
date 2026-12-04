@@ -24,7 +24,9 @@ the node makes: every one of them passes, and nothing else does.
 from __future__ import annotations
 
 import importlib
+import inspect
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -244,10 +246,28 @@ def test_every_call_reaches_the_connections_url_with_the_label_and_no_key_and_th
     assert run['headers']['x-database-id'] == 'db-1'
 
 
+def test_the_client_defines_no_call_the_node_never_makes():
+    """Every public method of the client that sends to Hotdata's API is one ``_every_call`` makes, so the type is judged on it.
+
+    A call defined and never made is a request nobody checks against the type:
+    ``create_schema`` was one, and its path was not even one the type allows.
+    """
+    client_cls = importlib.import_module('nodes.db_hotdata.hotdata_client').HotdataClient
+    made = set(re.findall(r'client\.(\w+)\(', inspect.getsource(_every_call)))
+    sends = {
+        name
+        for name, member in inspect.getmembers(client_cls, inspect.isfunction)
+        if not name.startswith('_') and 'self._request(' in inspect.getsource(member)
+    }
+
+    assert sends and sends <= made, sorted(sends - made)
+    assert not hasattr(client_cls, 'create_schema')
+
+
 @pytest.mark.parametrize(
     'method, path, query',
     [
-        # Defined in the client and never called: not a capability
+        # A schema created: the node never makes one (its client no longer defines the call)
         ('POST', '/v1/databases/db-1/schemas', ''),
         # Calls the node never makes
         ('GET', '/v1/databases', ''),

@@ -69,6 +69,7 @@ from .credential_types import (
     held_fields,
     host_labels,
     one_of_problem,
+    trimmed_placed_fields,
     trimmed_secrets,
 )
 from .identity import EngineRef, Grant, Identity, IdentityError, ticket
@@ -265,6 +266,27 @@ def _plain_fields(fields: Mapping[str, Any]) -> Dict[str, str]:
         elif isinstance(value, (str, int, float)):
             plain[str(name)] = str(value)
     return plain
+
+
+def _row_fields(row: AccountRef, ctype: CredentialType) -> Dict[str, str]:
+    """
+    A row's plain fields as a request is placed from them: its type's reading, each placed single-line value trimmed.
+
+    A value the type writes into a header or a URL (Hotdata's workspace, a
+    connection's URL, a host template's labels) loses the whitespace around
+    it, as a secret does (R376) and as each node stripped it before its
+    conversion (``credential_types.trimmed_placed_fields``); the row is
+    never written. The one reading for a grant and for where its requests
+    go (:func:`grant_for_row`, :func:`routed_origin`), so the two agree.
+
+    Args:
+        row: The keyring row.
+        ctype: Its credential type.
+
+    Returns:
+        The fields by short name, as :func:`_plain_fields` gives them.
+    """
+    return trimmed_placed_fields(ctype, _plain_fields(effective_fields(row, ctype)))
 
 
 def _region_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
@@ -563,9 +585,10 @@ async def grant_for_row(
         )
     # Each single-line secret without the whitespace around it (R376), as a
     # save makes it now: a row saved before, its key pasted with a trailing
-    # newline, is placed as its node placed it, with no migration
+    # newline, is placed as its node placed it, with no migration; so is
+    # each plain value the type writes into a header or a URL (_row_fields)
     secrets = trimmed_secrets(ctype, secrets)
-    fields = _plain_fields(effective_fields(row, ctype))
+    fields = _row_fields(row, ctype)
 
     # Step 7: what was checked as the row was saved, again on the row as it is: exactly one of
     # its type's oneOf groups, and a Basic user and password that can be written (a row saved
@@ -615,7 +638,7 @@ def routed_origin(row: AccountRef, ctype: CredentialType) -> Optional[str]:
     if origin_problem(row, ctype) is not None:
         return None
     try:
-        return _origin(ctype, _plain_fields(effective_fields(row, ctype)))
+        return _origin(ctype, _row_fields(row, ctype))
     except IdentityError:
         return None
 

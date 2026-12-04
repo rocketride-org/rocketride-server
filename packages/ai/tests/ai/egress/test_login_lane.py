@@ -1092,3 +1092,180 @@ def test_host_order_walks_the_hosts_as_written_once_per_pass(attrs, expected):
     assert [(wanted, upstream.host) for wanted, upstream in host_order(first)] == expected
     # One host is one try per pass
     assert [upstream.host for _, upstream in host_order(host('db1'))] == ['db1']
+
+
+# ==== E10: a client certificate requires TLS, whatever the sslmode ======================
+
+NO_TLS_FOR_CLIENT_CERT = 'The connection has a client certificate, so the server must use TLS; it answered without TLS'
+
+
+@pytest.mark.parametrize('sslmode', ['prefer', ''], ids=['prefer', 'the default'])
+async def test_a_client_certificate_makes_tls_required_under_prefer(sslmode):
+    cert, key = _client_pair()
+    _, upstream = await _lane(_with_cert(cert, key, sslmode=sslmode)).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    assert upstream.tls.mode == 'prefer' and upstream.tls.client_cert
+    assert upstream.tls.needs and upstream.tls.missing_tls == NO_TLS_FOR_CLIENT_CERT
+
+    # Without a certificate, prefer still takes a database without TLS
+    _, plain = await _lane(_Identity(fields={'sslmode': sslmode})).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    assert not plain.tls.needs and not plain.tls.client_cert
+
+
+async def test_a_mode_that_needs_tls_keeps_its_own_words_with_a_client_certificate():
+    from ai.egress.login.lane import NO_TLS, ClientCert
+
+    cert, key = _client_pair()
+    _, upstream = await _lane(_with_cert(cert, key, sslmode='require')).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    assert upstream.tls.needs and upstream.tls.missing_tls == NO_TLS
+    # The synchronous policy marks the certificate too
+    policy = TlsPolicy.for_upstream('db.example.com', PRIVATE, 'prefer', False, None, ClientCert(cert, key))
+    assert policy.client_cert and policy.needs and policy.missing_tls == NO_TLS_FOR_CLIENT_CERT
+
+
+# ==== E11: the client certificate's files: removed one by one, written once per login, off the loop ====
+
+
+def test_a_certificate_file_that_will_not_go_never_keeps_the_key_on_disk(tmp_path, monkeypatch, caplog):
+    import logging
+
+    from ai.egress.login import lane as lane_module
+
+    directory = tmp_path / 'rr-login-cert-test'
+    directory.mkdir()
+    crt, key = directory / 'client.crt', directory / 'client.key'
+    crt.write_text('CERT TEXT')
+    key.write_text('PRIVATE KEY TEXT')
+    real_remove = lane_module.os.remove
+
+    def remove(path):
+        if str(path).endswith('client.crt'):
+            raise PermissionError('in use')
+        real_remove(path)
+
+    monkeypatch.setattr(lane_module.os, 'remove', remove)
+    caplog.set_level(logging.ERROR, logger='ai.egress.login.lane')
+    lane_module._remove_cert_directory(str(directory), [str(crt), str(key)])
+
+    # The key went although the certificate would not; the directory, not empty, stays and is logged
+    assert not key.exists() and crt.exists()
+    logged = [record.getMessage() for record in caplog.records]
+    assert any(str(crt) in line for line in logged)
+    assert any('client certificate directory' in line and str(directory) in line for line in logged)
+    assert not any('PRIVATE KEY' in line or 'CERT TEXT' in line for line in logged)
+
+
+async def test_a_host_lists_client_certificate_is_written_once_per_login_not_once_per_host(cert_dirs):
+    import os
+
+    cert, key = _client_pair()
+    identity = _with_cert(cert, key, origin='postgres://db1:5432,db2:5432,db3:5432')
+    resolver = _names(db1='10.0.0.1', db2='10.0.0.2', db3='10.0.0.3')
+    _, upstream = await _lane(identity, resolver=resolver).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    chain = (upstream, *upstream.alternates)
+    # One directory, one load (the certificate and the key once), one context for the hosts' one mode
+    assert len(cert_dirs.made) == 1 and len(cert_dirs.seen) == 2
+    assert all(u.tls.context is upstream.tls.context and u.tls.client_cert for u in chain)
+    assert [u.tls.server_hostname for u in chain] == ['db1', 'db2', 'db3']
+    assert not any(os.path.exists(directory) for directory in cert_dirs.made)
+
+
+async def test_hosts_of_one_login_in_different_modes_each_get_a_context_from_the_one_write(cert_dirs):
+    cert, key = _client_pair()
+    identity = _with_cert(cert, key, origin='postgres://pub:5432,priv:5432')
+    lane = _lane(identity, hosted=True, resolver=_names(pub='93.184.216.34', priv='10.0.0.2'))
+    _, upstream = await lane.authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
+    public, private = upstream, upstream.alternates[0]
+    # A hosted server's public host is verify-full, the private one keeps require: two contexts, one write
+    assert (public.tls.mode, private.tls.mode) == ('verify-full', 'require')
+    assert public.tls.context is not private.tls.context
+    assert public.tls.context.check_hostname and not private.tls.context.check_hostname
+    assert len(cert_dirs.made) == 1 and len(cert_dirs.seen) == 4
+
+
+async def test_the_client_certificate_is_written_and_loaded_off_the_proxys_loop(monkeypatch):
+    import threading
+
+    from ai.egress.login import lane as lane_module
+
+    threads = []
+    real_mkdtemp = lane_module.tempfile.mkdtemp
+    real_load = ssl.SSLContext.load_cert_chain
+
+    def mkdtemp(*args, **kwargs):
+        threads.append(threading.get_ident())
+        return real_mkdtemp(*args, **kwargs)
+
+    def load(context, *args, **kwargs):
+        threads.append(threading.get_ident())
+        return real_load(context, *args, **kwargs)
+
+    monkeypatch.setattr(lane_module.tempfile, 'mkdtemp', mkdtemp)
+    monkeypatch.setattr(ssl.SSLContext, 'load_cert_chain', load)
+    cert, key = _client_pair()
+    _, upstream = await _lane(_with_cert(cert, key)).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    assert upstream.tls.context is not None
+    assert threads and threading.get_ident() not in threads
+
+
+async def test_a_login_cancelled_while_its_certificate_loads_still_removes_the_files(monkeypatch):
+    import os
+    import threading
+
+    from ai.egress.login import lane as lane_module
+
+    made = []
+    loading, release = threading.Event(), threading.Event()
+    real_mkdtemp = lane_module.tempfile.mkdtemp
+    real_load = ssl.SSLContext.load_cert_chain
+
+    def load(context, *args, **kwargs):
+        loading.set()
+        release.wait(5)
+        return real_load(context, *args, **kwargs)
+
+    monkeypatch.setattr(lane_module.tempfile, 'mkdtemp', lambda *a, **k: made.append(real_mkdtemp(*a, **k)) or made[-1])
+    monkeypatch.setattr(ssl.SSLContext, 'load_cert_chain', load)
+    cert, key = _client_pair()
+    login = asyncio.ensure_future(
+        _lane(_with_cert(cert, key)).authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
+    )
+    await asyncio.get_running_loop().run_in_executor(None, loading.wait, 5)
+    login.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await login
+    # The worker finishes its load and removes what it wrote, the login long gone
+    release.set()
+    for _ in range(500):
+        if made and not os.path.exists(made[0]):
+            break
+        await asyncio.sleep(0.01)
+    (directory,) = made
+    assert not os.path.exists(directory)
+
+
+# ==== E12: one host's bound after its TCP connect (libpq's per-host connect_timeout) ======
+
+
+async def test_host_bound_is_the_hosts_connect_timeout_within_the_logins_budget():
+    from ai.egress.login.lane import login_budget
+
+    lane = LoginLane(None, None, allow_private=True, hosted=False, connect_timeout=0.3)  # type: ignore[arg-type]
+    plain = Upstream('postgres', 'db', 5432, (), 'u', 'p')
+    typed = dataclasses.replace(plain, connect_timeout=2.0)
+    # No budget: the type's connect timeout, else the lane's
+    assert lane.host_bound(plain) == 0.3 and lane.host_bound(typed) == 2.0
+    with login_budget(5.0):
+        assert lane.host_bound(plain) == 0.3
+    # What is left of the login is the nearer bound: none of the host's own, the login's cuts it as before
+    with login_budget(1.0):
+        assert lane.host_bound(typed) is None

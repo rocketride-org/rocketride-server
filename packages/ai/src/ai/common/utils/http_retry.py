@@ -27,6 +27,14 @@ from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_expo
 #: scheme, a local protocol error) is never retried.
 _HTTPX_TRANSIENT = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, httpx.ProxyError)
 
+#: The most redirects one attempt follows through a client: far past any real
+#: chain (an http-to-https hop and a trailing slash), and under requests' 30.
+MAX_REDIRECTS = 10
+
+#: The headers that describe a body: dropped with the body when a redirect turns
+#: the request into a GET, as requests drops them.
+_BODY_HEADERS = frozenset({'content-type', 'content-length', 'transfer-encoding'})
+
 
 def _retryable_status(status_code: int) -> bool:
     """A 429 or a 5xx: the responses worth another attempt."""
@@ -67,6 +75,77 @@ def _retrying(
     )
 
 
+def _redirect_target(client: httpx.Client, response: httpx.Response) -> Optional[httpx.URL]:
+    """
+    Where a redirect sends the request, when that is the client's own connection; None for anything else.
+
+    Only a target on the client's base URL is followed: the same scheme, host
+    and port, under the same path (through the egress proxy, the connection's
+    own ``/h/<type>/`` path, where the proxy rewrites a redirect on the
+    connection's origin, or a path relative to it). A target on any other
+    origin, or outside that path, or with userinfo or a dot segment, is never
+    followed: a request there would leave the proxy, or reach another
+    connection's path. A client with no base URL follows nothing.
+
+    Args:
+        client: The client the request went through.
+        response: Its answer.
+
+    Returns:
+        The absolute URL to follow, or None.
+    """
+    if not response.has_redirect_location:
+        return None
+    base = client.base_url
+    try:
+        target = response.url.join(response.headers['location'])
+    except (httpx.InvalidURL, ValueError):
+        return None
+    if not base.scheme or not base.host:
+        return None
+    if (target.scheme, target.host, target.port) != (base.scheme, base.host, base.port) or target.userinfo:
+        return None
+    # The base URL keeps a trailing slash (httpx adds one), so a prefix match is a path match
+    prefix = base.path if base.path.endswith('/') else base.path + '/'
+    if not target.path.startswith(prefix) or any(part in ('.', '..') for part in target.path.split('/')):
+        return None
+    return target
+
+
+def _redirected(
+    client: httpx.Client, method: str, status: int, target: httpx.URL, timeout: float, request: Dict[str, Any]
+) -> httpx.Request:
+    """
+    The request a redirect makes, as requests made it (``Session.rebuild_method``).
+
+    A 303, and a 302 to anything but a HEAD, becomes a GET, and a 301 to a
+    POST does too; a 307 and a 308 keep the method and the body. Any other
+    redirect drops the body and the headers that describe it. The caller's
+    other headers go with it; the client's hooks add their own at send. The
+    query is the target's: the first request's ``params`` are not added again.
+
+    Args:
+        client: The client the request goes through.
+        method: The method of the request redirected.
+        status: The redirect's status.
+        target: Where it goes (:func:`_redirect_target`).
+        timeout: Each attempt's timeout, in seconds.
+        request: The first request's headers, body and query, as the caller gave them.
+
+    Returns:
+        The request to send.
+    """
+    if (status in (302, 303) and method != 'HEAD') or (status == 301 and method == 'POST'):
+        method = 'GET'
+    headers = dict(request.get('headers') or {})
+    if status in (307, 308):
+        body = {name: value for name, value in request.items() if name not in ('headers', 'params')}
+    else:
+        body = {}
+        headers = {name: value for name, value in headers.items() if name.lower() not in _BODY_HEADERS}
+    return client.build_request(method, target, headers=headers or None, timeout=timeout, **body)
+
+
 def _send_httpx(
     client: httpx.Client,
     method: str,
@@ -81,6 +160,11 @@ def _send_httpx(
     """
     Send one request through ``client`` under the shared policy.
 
+    A redirect on the client's own connection is followed, as requests
+    followed one, up to :data:`MAX_REDIRECTS` (:func:`_redirect_target`,
+    :func:`_redirected`); a redirect anywhere else is never followed, whatever
+    the client was built with, and its 3xx raises at once.
+
     Args:
         client: The client to send through (``ai.egress.client.http_client``).
         method: ``POST`` or ``GET``.
@@ -93,11 +177,25 @@ def _send_httpx(
 
     Returns:
         The successful (2xx) response.
+
+    Raises:
+        httpx.TooManyRedirects: More than :data:`MAX_REDIRECTS` redirects on the connection.
     """
 
     def _attempt() -> httpx.Response:
-        # Never followed, whatever the client was built with: a 3xx raises at once, as documented
-        resp = client.request(method, url, timeout=timeout, follow_redirects=False, **request)
+        sent = client.build_request(method, url, timeout=timeout, **request)
+        hops = 0
+        while True:
+            # httpx never follows on its own, whatever the client was built with: the target is judged here
+            resp = client.send(sent, follow_redirects=False)
+            target = _redirect_target(client, resp)
+            if target is None:
+                break
+            resp.close()
+            if hops == MAX_REDIRECTS:
+                raise httpx.TooManyRedirects(f'more than {MAX_REDIRECTS} redirects', request=sent)
+            hops += 1
+            sent = _redirected(client, sent.method, resp.status_code, target, timeout, request)
         resp.raise_for_status()
         return resp
 
@@ -140,8 +238,14 @@ def post_with_retry(
     - a transport failure retries and finally raises its
       ``httpx.TimeoutException``, ``httpx.NetworkError`` (``ConnectError``
       among them), ``httpx.RemoteProtocolError`` or ``httpx.ProxyError``;
-    - a redirect is not followed (the client's own default) and its 3xx
-      raises ``httpx.HTTPStatusError`` at once, where requests followed it;
+    - a redirect is followed, as requests followed it, only while it stays
+      on the client's own connection (its base URL's origin, under its path:
+      through the proxy, the connection's ``/h/<type>/`` path), up to
+      :data:`MAX_REDIRECTS`, with requests' methods (a 303 or a 302 becomes a
+      GET, a 301 to a POST too, without the body; a 307 or a 308 keeps both);
+      one anywhere else is never followed and its 3xx raises
+      ``httpx.HTTPStatusError`` at once, where requests followed it off the
+      connection too; past the cap, ``httpx.TooManyRedirects``;
     - a body that is not JSON makes ``json()`` raise ``json.JSONDecodeError``
       (a ``ValueError``), where requests raised its own ``JSONDecodeError``.
     """
