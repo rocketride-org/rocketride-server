@@ -132,9 +132,11 @@ function makeRunPytestAction(options = {}) {
 			// --pytest-pattern goes last, so it wins over a -k given through --pytest
 			extraArgs.push(...pytestPatternArgs(options));
 
-			// The suite runs from dist/server, the engine's own environment. Here every
-			// prerequisite is built, so a test missing one fails instead of skipping
-			// (RR_TEST_STRICT, tests/ai/egress/prerequisite.py; R357)
+			// The suite runs from dist/server, the engine's own environment. What this task
+			// builds is there, so a test missing it fails instead of skipping (RR_TEST_STRICT,
+			// tests/ai/egress/prerequisite.py; R357). The nodetest is not built here (an
+			// engine that was downloaded cannot build it): a test needing it skips when none
+			// is staged, and fails only when the one staged predates its case
 			await runPytest({
 				engine: ENGINE,
 				testsDir: TESTS_DIR,

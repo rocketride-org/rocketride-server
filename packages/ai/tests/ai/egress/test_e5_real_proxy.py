@@ -45,7 +45,9 @@ refusal of a wrong signature is tested directly as well, so a pass means the
 proxy really signed.
 
 The cases need the nodetest beside the engine (``server:compile-tests`` and
-``server:copy-test-data``) holding them; without it the tests skip and say why.
+``server:copy-test-data``) holding them; without it the tests skip and say why,
+even where RR_TEST_STRICT=1, since ai:test does not stage it. A nodetest staged
+but older than its case is a failure there.
 """
 
 from __future__ import annotations
@@ -573,7 +575,11 @@ def _require_case(tag: str) -> Path:
     """
     nodetest = _nodetest()
     if not nodetest.is_file():
-        missing(
+        # Not staged at all is a skip even where RR_TEST_STRICT=1: ai:test runs strict but
+        # never builds or stages the nodetest (an engine that was downloaded cannot), so it
+        # is a prerequisite that run does not own. A gate that stages it runs these cases;
+        # a nodetest staged but older than its case is still a failure (below)
+        pytest.skip(
             f'no nodetest beside the engine at {nodetest}: server:compile-tests and server:copy-test-data put it there'
         )
     listed = subprocess.run(
@@ -668,6 +674,17 @@ def _rig(proxy, provider: str, node: str, expect: str, **target: str) -> Dict[st
 def _log(tmp_path: Path, name: str) -> Path:
     """Where a run's nodetest output is kept: the test's own folder (kept when pytest is given --basetemp)."""
     return tmp_path / f'{name}-{sys.platform}.log'
+
+
+# ==== A nodetest that is not staged ===================================================
+
+
+def test_no_nodetest_staged_skips_even_where_every_built_prerequisite_must_be_there(monkeypatch, tmp_path):
+    # ai:test runs with RR_TEST_STRICT=1 but never stages the nodetest, so its absence is a skip
+    monkeypatch.setenv('RR_TEST_STRICT', '1')
+    monkeypatch.setattr(sys.modules[__name__], '_nodetest', lambda: tmp_path / 'nodetest')
+    with pytest.raises(pytest.skip.Exception, match='no nodetest beside the engine'):
+        _require_case('azure-real-proxy')
 
 
 # ==== Each stand-in refuses a signature that is not the provider's =====================
