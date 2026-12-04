@@ -10,10 +10,12 @@ authentication across its components.
 
 ## Credential isolation
 
-API keys are not part of the pipeline definition. Each key is a connection,
-added in Settings > Agent Connections and stored encrypted, and a connection is
-chosen **per node**: a node gets only the connection chosen for it, and no
-connection grants access to more than one provider. The pipeline names no key:
+For the nodes that take their credentials from a connection (the LLM,
+embedding and vector store nodes, among others), API keys are not part of the
+pipeline definition. Each key is a connection, added in Settings > Agent
+Connections and stored encrypted, and a connection is chosen **per node**: a
+node gets only the connection chosen for it, and no connection grants access to
+more than one provider. The pipeline names no key:
 
 ```json
 {
@@ -26,7 +28,10 @@ connection grants access to more than one provider. The pipeline names no key:
 }
 ```
 
-`${ENV_VAR}` substitution is for non-secret configuration. Only
+A few nodes still declare their own key field (such as `tool_n8n`'s `apiKey`
+or `telegram`'s `botToken`). That field holds a `${ROCKETRIDE_...}` reference,
+never the key, and the value comes from the environment the run is started
+from. Otherwise `${ENV_VAR}` substitution is for non-secret configuration. Only
 `ROCKETRIDE_`-prefixed variables are substituted — a reference to any other
 variable is replaced with `<REDACTED>`. See [Best Practices: Credential management](/guides/best-practices#credential-management).
 

@@ -413,8 +413,13 @@ in on typed lanes, and the pipeline's first answer is automatically sent back to
 
 1. Message `@BotFather` on Telegram, run `/newbot`, and copy the bot token it issues.
 2. Put the token in `.env` as a `ROCKETRIDE_*` variable so it substitutes server-side
-   (ROCKETRIDE_PIPELINES.md §Environment variable substitution).
-3. Author the pipeline with a `telegram` source and start it.
+   (ROCKETRIDE_PIPELINES.md §Environment variable substitution). The bot token is the
+   `telegram` node's own field; it is not a connection.
+3. Author the pipeline with a `telegram` source.
+4. Create or choose an OpenAI connection in Settings > Agent Connections and choose it for the
+   LLM node (`llm_openai_1` below): the LLM node takes its key from that connection, and its
+   `openai-4o` profile sets none. Over MCP, `list_integrations` gives the setup steps. Then
+   start the pipeline.
 
 Node configuration (fields live under `config.parameters`):
 

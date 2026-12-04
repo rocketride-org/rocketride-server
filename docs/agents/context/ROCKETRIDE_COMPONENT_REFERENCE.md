@@ -446,7 +446,7 @@ Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject a non-secr
 }
 ```
 
-`ROCKETRIDE_*` values are configuration, never secrets. An API key or password is a connection (Settings > Agent Connections), not a variable, and a field a credential scope reads (such as Qdrant's `collection`) must be written in.
+A node that takes its credentials from a connection (its schema has no key field: the LLM, embedding and store nodes, among others) gets its API key or password from the connection chosen for it in Settings > Agent Connections, never from a variable; a field its credential scope reads (such as Qdrant's `collection`) must be written in. A node that still declares its own key field (`tool_masky`'s `apikey`, `tool_n8n`'s `apiKey`, `telegram`'s `botToken`) takes it as a `${ROCKETRIDE_*}` reference, never a literal.
 
 **When creating a pipeline with environment variables, you MUST also:**
 

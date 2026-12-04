@@ -420,10 +420,12 @@ server-side when the pipeline starts.
    so it may be a per-call parameter, and the proxy judges each request's collection. The
    service's server and key are the connection's, chosen in Settings > Agent Connections, never
    the pipeline's.
-6. **A provider key is never a variable.** The LLM, embedding and other provider nodes reach
-   their service through a connection (Settings > Agent Connections; over MCP,
-   `list_integrations` gives the setup steps). `${ROCKETRIDE_*}` values are non-secret
-   configuration.
+6. **A connection's key is never a variable.** A node that takes its credentials from a
+   connection (its schema has no key field: the LLM, embedding and store nodes, among others)
+   reaches its service through the connection chosen for it (Settings > Agent Connections; over
+   MCP, `list_integrations` gives the setup steps). A node that still declares its own key field
+   (`tool_masky`'s `apikey`, `tool_n8n`'s `apiKey`, `telegram`'s `botToken`) takes it as a
+   `${ROCKETRIDE_*}` reference, never a literal.
 
 ```env
 ROCKETRIDE_URI=http://localhost:54123   # auto-filled by the extension for self-hosted dev engines

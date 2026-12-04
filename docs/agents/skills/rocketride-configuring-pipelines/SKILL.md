@@ -22,8 +22,10 @@ For every node in the approved topology, in order:
 2. **State what the schema says** before filling: the **required** fields, any **conditional**
    rules in prose ("if `batch_size` set, `max_batch_wait_ms` is required"), and the profile shape
    for LLM/embedding/store nodes. (Forcing function 10.)
-3. **Fill only fields the schema defines.** Use `${ROCKETRIDE_*}` env references for secrets —
-   never literal keys. Secret **values** never travel through tools or the model: over MCP,
+3. **Fill only fields the schema defines.** A node whose schema has no key field (LLM, embedding,
+   store and the other connection-backed nodes) takes its key from the connection chosen for it in
+   Settings > Agent Connections: write no key at all. A node that still declares its own key field
+   takes a `${ROCKETRIDE_*}` env reference there — never a literal key. Secret **values** never travel through tools or the model: over MCP,
    credentials are configured out-of-band — `list_integrations` reports per-integration readiness
    and (with a `name`) returns concrete setup steps to relay to the user. LLM/embedding/store nodes use a profile block:
    ```json
@@ -37,7 +39,9 @@ For every node in the approved topology, in order:
    ```json
    "config": { "model": "gpt-5", "apikey": "sk-...", "max_tokens": 4096 }
    ```
-   Three bugs in one line: a **literal key** (must be `${ROCKETRIDE_*}`), **no `profile` wrapper**,
+   Three bugs in one line: an **`apikey` the LLM schema no longer has** (literal or
+   `${ROCKETRIDE_*}`, it is dropped with a warning and never used: remove it and choose a
+   connection for the node), **no `profile` wrapper**,
    and **`max_tokens` is not a real field** (the schema calls it `modelTotalTokens`). Fetch the
    schema, then copy the `<Good>` shape — never type config from memory.
 4. **Run the 9-point checklist as a gate** (full list in `PIPELINE_ANTIPATTERNS.md`). State each

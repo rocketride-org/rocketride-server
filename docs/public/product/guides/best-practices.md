@@ -9,12 +9,13 @@ Practical guidance for building reliable, maintainable RocketRide pipelines.
 
 ## Credential management
 
-**Keep API keys out of `.pipe` files: a node's key is a connection, not config.**
+**Keep API keys out of `.pipe` files.**
 
 A `.pipe` file is plain JSON, and anything written in it ends up in version
-control. Add each key once in Settings > Agent Connections, where it is stored
-encrypted, and choose that connection for the node. The pipeline itself names no
-key:
+control. Most nodes that call a service (the LLM, embedding and vector store
+nodes, among others) take their key from a connection: add each key once in
+Settings > Agent Connections, where it is stored encrypted, and choose that
+connection for the node. The pipeline itself names no key:
 
 ```json
 {
@@ -26,11 +27,17 @@ key:
 }
 ```
 
-A pipeline saved with an `apikey` in a node's config still opens: the key is
-dropped when the pipeline is converted, with a warning, and the node uses its
+A pipeline saved with an `apikey` in the config of a node that now takes its key
+from a connection (such as `llm_openai` or `llm_anthropic`) still opens: the key
+is dropped when the pipeline is converted, with a warning, and the node uses its
 connection.
 
-`${...}` references are for non-secret configuration. They are expanded
+A few nodes still declare their own key field (for example `tool_n8n`'s
+`apiKey`, `telegram`'s `botToken` and `llm_baidu_qianfan`'s `apikey`). Set that
+field with a `${ROCKETRIDE_...}` reference, never the key itself, and put the
+value in the environment the run is started from.
+
+`${...}` references are otherwise for non-secret configuration. They are expanded
 server-side when the run is submitted: the SDK sends `ROCKETRIDE_`-prefixed
 variables from the client environment, and only `ROCKETRIDE_`-prefixed
 references are substituted. References to any other variable (such as
