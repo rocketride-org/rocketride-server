@@ -148,7 +148,8 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         // IMDS off and a fixed region the SDK asks no instance metadata
         // service, profile or variable for a region; the system proxy is
         // never used (allowSystemProxy is off by default), so the engine's
-        // HTTPS_PROXY, the proxy's CONNECT listener, is never in the way
+        // HTTPS_PROXY (the server's own proxy today, the CONNECT listener
+        // once E8, R77, points it there) is never in the way
         Aws::Client::ClientConfigurationInitValues init;
         init.shouldDisableIMDS = true;
         Aws::Client::ClientConfiguration clientCfg{init};

@@ -24,9 +24,12 @@
 """
 Open egress: CONNECT tunnels to public hosts, with no key (egress proxy plan §6.4).
 
-An engine's ``HTTPS_PROXY`` points at this listener, so every library that
-honours it (and rocketlib's own open-egress client) reaches the web through
-here. A tunnel carries TLS end to end: the proxy never sees inside it, adds no
+rocketlib's own open-egress client reaches the web through this listener,
+naming it from the task file's ``egress`` section. Pointing an engine's
+``HTTPS_PROXY`` here too, so a library that ignores rocketlib comes through
+it, is E8's step (R77), not built: until then an engine inherits the
+server's own proxy variables (the child-env allowlist, R371). A tunnel
+carries TLS end to end: the proxy never sees inside it, adds no
 key and reads no body. What it does decide:
 
 - **Who asks.** A request with a label (``Proxy-Authorization: Bearer

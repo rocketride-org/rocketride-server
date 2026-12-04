@@ -29,7 +29,9 @@ Everything here runs inside an engine and works without a round trip:
 - :class:`ProxyEndpoints`: where this engine reaches its proxy and the
   engine's per-launch token, read from the ``egress`` section of the task file
   (written by the server at launch; nothing of the proxy is in the engine's
-  environment except ``HTTPS_PROXY``/``HTTP_PROXY`` for open egress).
+  environment: an engine inherits the server's own ``HTTPS_PROXY``/``HTTP_PROXY``
+  through the child-env allowlist, R371, and pointing them at the CONNECT
+  listener is E8's step, R77, not built).
 - :func:`credential`: a node's proxy URL and label, from its credential's
   resolved value (``{node, control, url, host, port, user, verify, scopes}``,
   computed by the server from its catalog and runtime address and found under
@@ -904,9 +906,10 @@ def http_client(credential_: Credential, **kwargs: Any) -> httpx.Client:
     """
     An httpx client aimed at the proxy for one account.
 
-    ``trust_env`` is off: the engine's ``HTTPS_PROXY`` points at the CONNECT
-    listener for open egress, and a request already addressed to the proxy
-    must not be tunnelled through it.
+    ``trust_env`` is off: a request already addressed to the proxy must not
+    be tunnelled through whatever the engine's ``HTTPS_PROXY`` names (the
+    server's own proxy, inherited, today; the CONNECT listener once E8, R77,
+    points it there).
 
     Args:
         credential_: The account's credential.
