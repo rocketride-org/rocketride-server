@@ -2184,17 +2184,26 @@ class _Tester:
     def __init__(self) -> None:
         self.calls: List[Tuple[str, str, List[str], bool]] = []
         self.release: Optional[Any] = None
+        # None: each Test's guard is released as it ends; a list: held there, as a lingering worker holds it
+        self.held: Optional[List[Any]] = None
 
     @property
     def _egress(self) -> '_Tester':
         return self
 
-    async def test_connection(self, provider, row_id, targets=(), *, listing=False, audit=None):
+    async def test_connection(self, provider, row_id, targets=(), *, listing=False, audit=None, release=None):
         self.calls.append((provider, row_id, list(targets), listing))
         audit('connection test: HEAD /alpha 200')
-        if self.release is not None:
-            await self.release.wait()
-        return {'ok': True, 'available': True, 'message': 'passed', 'results': []}
+        try:
+            if self.release is not None:
+                await self.release.wait()
+            return {'ok': True, 'available': True, 'message': 'passed', 'results': []}
+        finally:
+            # As the service does: the guard goes when the Test no longer holds the connection
+            if self.held is None:
+                release()
+            else:
+                self.held.append(release)
 
 
 @pytest.fixture
@@ -2280,6 +2289,26 @@ def test_declared_names_are_every_fixed_and_mapped_name_of_the_types_nodes(monke
     monkeypatch.setattr(task_credentials, 'service_credential', decl)
     names = task_credentials.declared_names('qdrant', [*decls, 'broken'])
     assert names == {'read', 'points_read', 'points_write'}
+
+
+@pytest.mark.asyncio
+async def test_the_guard_is_held_until_the_service_releases_it_after_a_lingering_worker(keyring, testable):
+    # R357: a gRPC Test's worker thread can outlive the answer; a second Test waits for it to end
+    server = _Tester()
+    server.held = []
+    conn, _ = _tester_conn(server)
+
+    first = await _call(conn, 'test', credentialId='own')
+    busy = await _call(conn, 'test', credentialId='own')
+    (release,) = server.held
+    release()
+    again = await _call(conn, 'test', credentialId='own')
+    # The guard is module state: the last Test's goes too, so no later test finds it held
+    server.held[-1]()
+
+    assert first['ok'] and again['ok']
+    assert busy == {'ok': False, 'available': False, 'message': 'A test of this connection is already running'}
+    assert len(server.calls) == 2
 
 
 @pytest.mark.asyncio

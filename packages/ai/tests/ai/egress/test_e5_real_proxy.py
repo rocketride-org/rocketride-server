@@ -84,6 +84,7 @@ from ai.egress.core import ProxyCore  # noqa: E402
 from ai.egress.identity import Grant  # noqa: E402
 from ai.egress.service import EgressService  # noqa: E402
 
+from .prerequisite import missing  # noqa: E402
 from .types_fixture import fixture_types  # noqa: E402
 
 #: The control the nodes run under, and the engine that holds it.
@@ -572,7 +573,7 @@ def _require_case(tag: str) -> Path:
     """
     nodetest = _nodetest()
     if not nodetest.is_file():
-        pytest.skip(
+        missing(
             f'no nodetest beside the engine at {nodetest}: server:compile-tests and server:copy-test-data put it there'
         )
     listed = subprocess.run(
@@ -583,7 +584,7 @@ def _require_case(tag: str) -> Path:
         timeout=120,
     )
     if not listed.stdout.strip():
-        pytest.skip(f'the nodetest at {nodetest} predates its [{tag}] case: rebuild it with server:compile-tests')
+        missing(f'the nodetest at {nodetest} predates its [{tag}] case: rebuild it with server:compile-tests')
     return nodetest
 
 

@@ -1636,9 +1636,12 @@ async def check_credentials(
         if decl is None:
             continue
         if node_id in entries:
-            # A second component of the same id: the engine's structural error, one entry
-            continue
-        entry = binding(node_id, provider, decl)
+            # A second component of the same id (the engine's structural error names
+            # it): its own checks still run, so the errors are what they always were,
+            # and the answer keeps one entry per id, the first's (R357)
+            entry = {'id': node_id, 'provider': provider, 'type': decl.type}
+        else:
+            entry = binding(node_id, provider, decl)
 
         # Step 2: its scopes from the .pipe: literal, non-empty, taken by the type (rule 6, V2, V3)
         stored = component.get('config')
