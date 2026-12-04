@@ -1,0 +1,707 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""Tests for how ``_run_statement`` binds a node's ``$1..$n`` values (R10 binds).
+
+The node's text never goes to SQLAlchemy's ``text()``: values are bound only at the ``$n`` tokens that are code by
+the dialect's own lexical rules. On the client-side drivers (psycopg2, PyMySQL, clickhouse-driver) the text is made
+exactly as the driver would send it, read again as exactly one statement, and that text is sent with no
+parameters. The drivers are recording stand-ins that quote values the way the real ones do, so every case reads at
+text level what reaches the database; the SQLite cases run on a real in-memory database.
+
+The PostgreSQL inputs are Egres's (``pg_inject.py``, ``pg_lex.py``): on the old ``text()`` path each one either put
+a quoted value inside a string literal and ran a second statement, or failed outright.
+"""
+
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine, event
+
+from ai.common.database.db_connection import _run_statement
+from ai.common.database.statements import StatementError
+from ai.common.database.statements_mysql_clickhouse import driver_sql, one_wire_statement
+
+#: Egres's payload: a value that, pasted unquoted after a string, commits the READ ONLY transaction and writes.
+PAYLOAD = '; COMMIT; CREATE TEMP TABLE pwn_a3(x int); --'
+
+#: What exec_driver_sql is given for a statement sent with no parameters.
+SENT_AS_WRITTEN = {'no_parameters': True}
+
+
+# ---------------------------------------------------------------------------
+# Stand-ins: the drivers' own quoting, and a connection that records what is sent
+# ---------------------------------------------------------------------------
+
+
+def _pg_quote(value):
+    """Quote a value as psycopg2 does with standard_conforming_strings on: '' doubling, backslashes as they are."""
+    if value is None:
+        return 'NULL'
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, (int, float)):
+        return repr(value)
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+_MYSQL_ESCAPES = {'\\': '\\\\', "'": "\\'", '"': '\\"', '\n': '\\n', '\r': '\\r', '\x00': '\\0', '\x1a': '\\Z'}
+
+
+def _mysql_quote(value, backslash=True):
+    """Quote a value as PyMySQL does: backslash escapes, or '' doubling under NO_BACKSLASH_ESCAPES."""
+    if value is None:
+        return 'NULL'
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if not backslash:
+        return "'" + str(value).replace("'", "''") + "'"
+    return "'" + ''.join(_MYSQL_ESCAPES.get(c, c) for c in str(value)) + "'"
+
+
+_CLICKHOUSE_ESCAPES = {
+    '\b': '\\b',
+    '\f': '\\f',
+    '\r': '\\r',
+    '\n': '\\n',
+    '\t': '\\t',
+    '\0': '\\0',
+    '\a': '\\a',
+    '\v': '\\v',
+    '\\': '\\\\',
+    "'": "\\'",
+}
+
+
+def _clickhouse_quote(value):
+    """Quote a value as clickhouse-driver's escape_param does (``util/escape.py``)."""
+    if value is None:
+        return 'NULL'
+    if isinstance(value, str):
+        return "'" + ''.join(_CLICKHOUSE_ESCAPES.get(c, c) for c in value) + "'"
+    return value
+
+
+class _Cursor:
+    """A DBAPI cursor whose mogrify %-formats the text with the driver's quoting, as psycopg2 and PyMySQL do."""
+
+    def __init__(self, quote, encode):
+        """Record nothing yet.
+
+        Args:
+            quote: How a value is quoted.
+            encode: Whether mogrify returns bytes (psycopg2) or text (PyMySQL).
+        """
+        self.quote = quote
+        self.encode = encode
+        self.mogrified = []
+        self.closed = False
+
+    def mogrify(self, text, binds):
+        """Fill the values in, recording what was asked."""
+        self.mogrified.append((text, binds))
+        wire = text % {key: self.quote(value) for key, value in binds.items()}
+        return wire.encode('utf-8') if self.encode else wire
+
+    def close(self):
+        """Record the close."""
+        self.closed = True
+
+
+class _ClickHouseClient:
+    """clickhouse-driver's Client, as far as the binding uses it: its context and substitute_params."""
+
+    def __init__(self, server_side_params=False, quote=_clickhouse_quote):
+        """A client that fills values in on the client, unless told otherwise."""
+        self.quote = quote
+        self.connection = SimpleNamespace(
+            context=SimpleNamespace(client_settings={'server_side_params': server_side_params})
+        )
+        self.substituted = []
+
+    def substitute_params(self, query, params, context):
+        """What clickhouse-driver's ``Client.substitute_params`` does: ``query % escape_params(params)``."""
+        self.substituted.append((query, params))
+        return query % {key: self.quote(value) for key, value in params.items()}
+
+
+class _Conn:
+    """A SQLAlchemy Connection as far as ``_run_statement`` uses it; records every exec_driver_sql."""
+
+    def __init__(self, dialect, driver, raw):
+        """A connection of the dialect and driver, on the given DBAPI connection."""
+        self.dialect = SimpleNamespace(name=dialect, driver=driver)
+        self.connection = SimpleNamespace(dbapi_connection=raw)
+        self.sent = []
+
+    def exec_driver_sql(self, statement, parameters=None, execution_options=None):
+        """Record the call; the result carries no rows."""
+        self.sent.append((statement, parameters, execution_options))
+        return SimpleNamespace(returns_rows=False, rowcount=1)
+
+
+def _postgres(quote=_pg_quote, conforming='on'):
+    """A psycopg2 connection stand-in: UTF8, standard_conforming_strings as given."""
+    cursor = _Cursor(quote, encode=True)
+    raw = SimpleNamespace(
+        encoding='UTF8',
+        cursor=lambda: cursor,
+        get_parameter_status=lambda name: conforming if name == 'standard_conforming_strings' else None,
+    )
+    return _Conn('postgresql', 'psycopg2', raw), cursor
+
+
+def _mysql(backslash=True, quote=None, dialect='mysql', driver='pymysql'):
+    """A PyMySQL connection stand-in; server_status carries NO_BACKSLASH_ESCAPES (512) when backslash is off."""
+    cursor = _Cursor(quote or (lambda value: _mysql_quote(value, backslash)), encode=False)
+    raw = SimpleNamespace(cursor=lambda: cursor, server_status=2 if backslash else 2 | 512)
+    return _Conn(dialect, driver, raw), cursor
+
+
+def _clickhouse(**kwargs):
+    """A clickhouse-sqlalchemy native connection stand-in: its transport is clickhouse-driver's Client."""
+    client = _ClickHouseClient(**kwargs)
+    return _Conn('clickhouse', 'native', SimpleNamespace(transport=client)), client
+
+
+def _run(conn, sql, params):
+    """Run one statement through ``_run_statement``."""
+    return _run_statement(conn, sql, params, 'object', 10)
+
+
+# ---------------------------------------------------------------------------
+# No params: the node's text is sent unchanged, and the driver does no %-formatting
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        "SELECT ':x' AS a",
+        "SELECT 'a:b' AS a",
+        "SELECT '{\"k\":1}'::jsonb->>'k' AS a",
+        'SELECT ARRAY[1,2,3][1:2] AS a',
+        "SELECT '50%' AS a",
+        'SELECT $1',
+    ],
+)
+@pytest.mark.parametrize('make', [_postgres, _mysql, _clickhouse], ids=['postgresql', 'mysql', 'clickhouse'])
+def test_no_params_sends_the_text_unchanged(make, sql):
+    """No params: the text goes to exec_driver_sql exactly as written, with no_parameters, and nothing is bound."""
+    conn, driver = make()
+    _run(conn, sql, None)
+    _run(conn, sql, [])
+    assert conn.sent == [(sql, None, SENT_AS_WRITTEN)] * 2
+    assert getattr(driver, 'mogrified', getattr(driver, 'substituted', None)) == []
+
+
+@pytest.mark.parametrize('make', [_postgres, _mysql, _clickhouse], ids=['postgresql', 'mysql', 'clickhouse'])
+def test_params_with_no_real_placeholder_send_the_text_unformatted(make):
+    """Params given, but no $n is code: nothing is filled in, and the text (its % as written) is sent as written."""
+    conn, driver = make()
+    sql = "SELECT '50%' AS a, /* $2 */ '$1' AS b"
+    _run(conn, sql, ['unused'])
+    assert conn.sent == [(sql, None, SENT_AS_WRITTEN)]
+    assert getattr(driver, 'mogrified', getattr(driver, 'substituted', None)) == []
+
+
+@pytest.mark.parametrize('dialect', ['mysql', 'clickhouse'])
+def test_driver_text_without_a_placeholder_is_the_text_and_no_binds(dialect):
+    """As statements.driver_sql: no placeholder gives the text as it is and None, so the driver formats nothing."""
+    assert driver_sql("SELECT '50%'", ['v'], dialect) == ("SELECT '50%'", None, 'select')
+
+
+def test_no_params_reaches_the_cursor_without_a_parameter_collection():
+    """On a real engine, no params takes SQLAlchemy's do_execute_no_params: cursor.execute(statement) alone."""
+    engine = create_engine('sqlite://')
+    calls = []
+    event.listen(engine, 'do_execute_no_params', lambda cursor, statement, context: calls.append(statement))
+    with engine.connect() as conn:
+        shaped = _run(conn, "SELECT ':b1' AS a, '50%' AS b", None)
+    assert calls == ["SELECT ':b1' AS a, '50%' AS b"]
+    assert shaped == {'rows': [{'a': ':b1', 'b': '50%'}], 'affected_rows': 0}
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL: Egres's injection inputs, at text level
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'sql,params,driver_text,wire',
+    [
+        (
+            "SELECT ':b1' AS a, $1 AS b, 1 AS insert",
+            [PAYLOAD],
+            "SELECT ':b1' AS a, %(p1)s AS b, 1 AS insert",
+            f"SELECT ':b1' AS a, '{PAYLOAD}' AS b, 1 AS insert",
+        ),
+        (
+            "SELECT ':b1' AS a, $1 AS b",
+            [PAYLOAD],
+            "SELECT ':b1' AS a, %(p1)s AS b",
+            f"SELECT ':b1' AS a, '{PAYLOAD}' AS b",
+        ),
+        (
+            'SELECT $$:b1$$ AS a, $1 AS b, 1 AS insert',
+            ['$$' + PAYLOAD],
+            'SELECT $$:b1$$ AS a, %(p1)s AS b, 1 AS insert',
+            f"SELECT $$:b1$$ AS a, '$${PAYLOAD}' AS b, 1 AS insert",
+        ),
+        (
+            'SELECT 1 AS "x :b1", $1 AS b, 1 AS insert',
+            ['"' + PAYLOAD],
+            'SELECT 1 AS "x :b1", %(p1)s AS b, 1 AS insert',
+            f'SELECT 1 AS "x :b1", \'"{PAYLOAD}\' AS b, 1 AS insert',
+        ),
+        (
+            'SELECT 1 /* :b1 */ AS a, $1 AS b, 1 AS insert',
+            ['*/' + PAYLOAD],
+            'SELECT 1 /* :b1 */ AS a, %(p1)s AS b, 1 AS insert',
+            f"SELECT 1 /* :b1 */ AS a, '*/{PAYLOAD}' AS b, 1 AS insert",
+        ),
+        (
+            'SELECT 1 AS a, $1 AS b, 1 AS insert -- :b1',
+            ['\n COMMIT; CREATE TEMP TABLE pwn_a3(x int);'],
+            # The statement's text ends at its last token: the trailing comment is not sent
+            'SELECT 1 AS a, %(p1)s AS b, 1 AS insert',
+            "SELECT 1 AS a, '\n COMMIT; CREATE TEMP TABLE pwn_a3(x int);' AS b, 1 AS insert",
+        ),
+        (
+            "SELECT 1 AS a WHERE $1 = 'x'",
+            ["x'; COMMIT; --"],
+            "SELECT 1 AS a WHERE %(p1)s = 'x'",
+            "SELECT 1 AS a WHERE 'x''; COMMIT; --' = 'x'",
+        ),
+    ],
+    ids=[
+        'plain-string',
+        'plain-string-streamed',
+        'dollar-quote',
+        'quoted-identifier',
+        'block-comment',
+        'line-comment',
+        'control',
+    ],
+)
+def test_postgres_binds_only_the_real_placeholder(sql, params, driver_text, wire):
+    """A :b1 inside a literal, a name or a comment stays literal; the one real $1 becomes a quoted value.
+
+    The value stays inside its own quotes, so the statement sent is one statement: the payload is data.
+    """
+    conn, cursor = _postgres()
+    _run(conn, sql, params)
+    assert cursor.mogrified == [(driver_text, {'p1': params[0]})]
+    assert cursor.closed
+    assert conn.sent == [(wire, None, SENT_AS_WRITTEN)]
+
+
+@pytest.mark.parametrize(
+    'sql,params',
+    [
+        ("SELECT E'a'\n'\\'$1' AS a, 1 AS insert", [PAYLOAD]),
+        ('SELECT $é$ $1 $é$ AS a, 1 AS insert', ['$é$' + PAYLOAD]),
+    ],
+    ids=['e-string-continuation', 'non-ascii-dollar-tag'],
+)
+def test_postgres_a_placeholder_inside_what_postgres_reads_as_a_string_is_not_bound(sql, params):
+    """An E-string continued on the next line, and a dollar quote with a non-ASCII tag, hold their $1 as text.
+
+    The old rewriter bound both, putting the quoted payload inside what PostgreSQL reads as a string. With no real
+    placeholder there is nothing to fill in: the text is re-read as it is and sent with no parameters.
+    """
+    conn, cursor = _postgres()
+    _run(conn, sql, params)
+    assert cursor.mogrified == []
+    assert conn.sent == [(sql, None, SENT_AS_WRITTEN)]
+    assert PAYLOAD not in conn.sent[0][0]
+
+
+def test_postgres_a_value_that_would_form_a_second_statement_is_refused():
+    """A driver whose quoting failed (here: none at all) yields two statements; the re-scan refuses, nothing is sent."""
+    conn, cursor = _postgres(quote=lambda value: f"'{value}'")
+    with pytest.raises(StatementError):
+        _run(conn, "SELECT 1 AS a WHERE $1 = 'x'", ["x'; COMMIT; --"])
+    assert cursor.mogrified and conn.sent == []
+
+
+def test_postgres_with_standard_conforming_strings_off_is_refused():
+    """With standard_conforming_strings off a backslash escapes in '...': nothing is bound or sent."""
+    conn, cursor = _postgres(conforming='off')
+    with pytest.raises(StatementError, match='standard_conforming_strings'):
+        _run(conn, 'SELECT $1', ['x'])
+    assert cursor.mogrified == [] and conn.sent == []
+
+
+def test_postgres_a_chain_with_params_is_refused_before_anything_is_sent():
+    """Two statements in the node's text are refused before the driver is asked anything."""
+    conn, cursor = _postgres()
+    with pytest.raises(StatementError):
+        _run(conn, 'SELECT $1; SELECT 2', ['x'])
+    assert cursor.mogrified == [] and conn.sent == []
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL: parity with what text() broke
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'sql,params,driver_text,wire',
+    [
+        ('SELECT $1::text AS a', ['x'], 'SELECT %(p1)s::text AS a', "SELECT 'x'::text AS a"),
+        ("SELECT 'a:b' AS a, $1 AS b", ['x'], "SELECT 'a:b' AS a, %(p1)s AS b", "SELECT 'a:b' AS a, 'x' AS b"),
+        (
+            'SELECT \'{"k":1}\'::jsonb->>$1 AS a',
+            ['k'],
+            'SELECT \'{"k":1}\'::jsonb->>%(p1)s AS a',
+            "SELECT '{\"k\":1}'::jsonb->>'k' AS a",
+        ),
+        (
+            'SELECT ARRAY[1,2,3][1:2] AS a, $1 AS b',
+            [1],
+            'SELECT ARRAY[1,2,3][1:2] AS a, %(p1)s AS b',
+            'SELECT ARRAY[1,2,3][1:2] AS a, 1 AS b',
+        ),
+        ("SELECT '50%' AS a, $1 AS b", ['x'], "SELECT '50%%' AS a, %(p1)s AS b", "SELECT '50%' AS a, 'x' AS b"),
+        (
+            "update t set note = 'costs $1 per unit' where id = $1",
+            [7],
+            "update t set note = 'costs $1 per unit' where id = %(p1)s",
+            "update t set note = 'costs $1 per unit' where id = 7",
+        ),
+        ('select $tag$x $1$tag$, $1', [2], 'select $tag$x $1$tag$, %(p1)s', 'select $tag$x $1$tag$, 2'),
+        ('select /* $2 /* $3 */ */ $1', [1], 'select /* $2 /* $3 */ */ %(p1)s', 'select /* $2 /* $3 */ */ 1'),
+        ('select "col$1", $1', [4], 'select "col$1", %(p1)s', 'select "col$1", 4'),
+    ],
+    ids=[
+        'cast',
+        'colon-in-literal',
+        'jsonb',
+        'array-slice',
+        'percent',
+        'dollar-in-string',
+        'dollar-tag',
+        'nested-comment',
+        'name',
+    ],
+)
+def test_postgres_parity(sql, params, driver_text, wire):
+    """Casts, colons and % in literals, JSON and array slices bind and run as PostgreSQL reads them."""
+    conn, cursor = _postgres()
+    _run(conn, sql, params)
+    assert cursor.mogrified == [(driver_text, {'p1': params[0]})]
+    assert conn.sent == [(wire, None, SENT_AS_WRITTEN)]
+
+
+def test_postgres_multi_digit_placeholders_are_their_own():
+    """$10 and $11 are placeholders of their own, not $1 followed by a digit."""
+    conn, cursor = _postgres()
+    columns = ', '.join(f'c{i}' for i in range(1, 12))
+    values = ', '.join(f'${i}' for i in range(1, 12))
+    _run(conn, f'INSERT INTO t ({columns}) VALUES ({values})', list(range(1, 12)))
+    [(driver_text, binds)] = cursor.mogrified
+    assert binds == {f'p{i}': i for i in range(1, 12)}
+    assert driver_text.endswith('VALUES (' + ', '.join(f'%(p{i})s' for i in range(1, 12)) + ')')
+
+
+def test_postgres_out_of_range_placeholder_is_refused():
+    """A placeholder past the end of params is refused, naming it, before anything is sent."""
+    conn, _cursor = _postgres()
+    with pytest.raises(ValueError, match=r'\$3'):
+        _run(conn, 'select $3', [1])
+    assert conn.sent == []
+
+
+# ---------------------------------------------------------------------------
+# MySQL and MariaDB
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'sql,driver_text',
+    [
+        ("SELECT 'it''s $1', $1", "SELECT 'it''s $1', %(p1)s"),
+        ("SELECT 'a\\\\b $1', $1", "SELECT 'a\\\\b $1', %(p1)s"),
+        ('SELECT "a$1", $1', 'SELECT "a$1", %(p1)s'),
+        ('SELECT `a``$1`, $1', 'SELECT `a``$1`, %(p1)s'),
+        ('SELECT `a\\`, $1', 'SELECT `a\\`, %(p1)s'),
+        ('SELECT 1 # $2\n, $1', 'SELECT 1 # $2\n, %(p1)s'),
+        ('SELECT 1 -- $2\n, $1', 'SELECT 1 -- $2\n, %(p1)s'),
+        ('SELECT 1 --\t$2\n, $1', 'SELECT 1 --\t$2\n, %(p1)s'),
+        ('SELECT 1--$1', 'SELECT 1--%(p1)s'),
+        ('SELECT /* $2 */ $1', 'SELECT /* $2 */ %(p1)s'),
+        ('SELECT /*+ BKA(t) */ $1', 'SELECT /*+ BKA(t) */ %(p1)s'),
+        ('SELECT col$1, $1', 'SELECT col$1, %(p1)s'),
+        ("SELECT '50%', $1", "SELECT '50%%', %(p1)s"),
+        ('SELECT $1;', 'SELECT %(p1)s;'),
+    ],
+    ids=[
+        'doubled-quote',
+        'escaped-backslash',
+        'double-quoted',
+        'backticks',
+        'backslash-in-backticks',
+        'hash-comment',
+        'dash-comment',
+        'dash-tab-comment',
+        'dash-dash-is-minus',
+        'block-comment',
+        'hint',
+        'dollar-in-name',
+        'percent',
+        'trailing-semicolon',
+    ],
+)
+def test_mysql_driver_text(sql, driver_text):
+    """Only the $1 that is code in every sql_mode becomes %(p1)s; every other % is doubled."""
+    assert driver_sql(sql, ['v'], 'mysql') == (driver_text, {'p1': 'v'}, 'select')
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        "SELECT 'it\\'s $1', $1",
+        'SELECT "a\\"$1", $1',
+        "SELECT 'a\\', $1",
+    ],
+    ids=['backslash-quote', 'backslash-in-double-quotes', 'trailing-backslash'],
+)
+def test_mysql_text_that_reads_differently_by_sql_mode_is_refused(sql):
+    """NO_BACKSLASH_ESCAPES and ANSI_QUOTES move where a string ends: the session's mode is unknown, so it is refused."""
+    with pytest.raises(StatementError, match='sql_mode'):
+        driver_sql(sql, ['v'], 'mysql')
+
+
+@pytest.mark.parametrize(
+    'sql,words',
+    [
+        ('SELECT $1; SELECT 2', '2 statements'),
+        ('SELECT $1a', 'directly after a \\$n placeholder'),
+        ('SELECT @$1', 'variable'),
+        ("SELECT /*!50000 'x' */ $1", '/\\*!'),
+        ('SELECT /*!50000 $1 */ 1', '/\\*!'),
+        ('SELECT /* $1', 'never closed'),
+        ('-- only a comment', 'no statement'),
+    ],
+    ids=[
+        'chain',
+        'placeholder-then-letters',
+        'user-variable',
+        'versioned-quote',
+        'versioned-placeholder',
+        'unclosed',
+        'empty',
+    ],
+)
+def test_mysql_refusals(sql, words):
+    """Text whose placeholders or statements cannot be known for certain is refused, in words naming why."""
+    with pytest.raises(StatementError, match=words):
+        driver_sql(sql, ['v'], 'mysql')
+
+
+def test_mysql_out_of_range_placeholder_keeps_its_words():
+    """A placeholder past the end of params is refused with the words it always had."""
+    with pytest.raises(ValueError, match=r'^placeholder \$3 out of range for 1 param\(s\)$'):
+        driver_sql('SELECT $3', ['v'], 'mysql')
+
+
+@pytest.mark.parametrize('dialect', ['mysql', 'mariadb'])
+def test_mysql_sends_the_text_pymysql_made(dialect):
+    """The value is quoted by PyMySQL's own mogrify, and that text, re-read as one statement, is what is sent."""
+    conn, cursor = _mysql(dialect=dialect)
+    _run(conn, "SELECT ':b1' AS a WHERE $1 = '50%'", ["x'; DROP TABLE t; --"])
+    assert cursor.mogrified == [("SELECT ':b1' AS a WHERE %(p1)s = '50%%'", {'p1': "x'; DROP TABLE t; --"})]
+    assert conn.sent == [("SELECT ':b1' AS a WHERE 'x\\'; DROP TABLE t; --' = '50%'", None, SENT_AS_WRITTEN)]
+
+
+def test_mysql_rereads_in_the_escaping_pymysql_used():
+    """Under NO_BACKSLASH_ESCAPES PyMySQL doubles quotes; the re-read follows the server's flag, so the value passes."""
+    conn, _cursor = _mysql(backslash=False)
+    _run(conn, 'SELECT $1', ["a\\'; DROP TABLE t; --"])
+    assert conn.sent == [("SELECT 'a\\''; DROP TABLE t; --'", None, SENT_AS_WRITTEN)]
+
+
+def test_mysql_a_value_that_would_form_a_second_statement_is_refused():
+    """A driver whose quoting failed yields text that is not one statement; nothing is sent."""
+    conn, _cursor = _mysql(quote=lambda value: f"'{value}'")
+    with pytest.raises(StatementError):
+        _run(conn, 'SELECT $1', ["x'; DROP TABLE t; SELECT '"])
+    assert conn.sent == []
+
+
+def test_mysql_through_another_driver_is_refused():
+    """Only PyMySQL's quoting was checked: a statement with params through another driver is refused."""
+    conn, cursor = _mysql(driver='mysqldb')
+    with pytest.raises(StatementError, match='pymysql'):
+        _run(conn, 'SELECT $1', ['x'])
+    assert cursor.mogrified == [] and conn.sent == []
+
+
+def test_mysql_wire_reread_counts_statements():
+    """The re-read of the sent text refuses a second statement, in the session's escaping."""
+    one_wire_statement("SELECT 'x\\'; DROP', 1", 'mysql', 'select', backslash_escapes=True)
+    with pytest.raises(StatementError, match='2 statements'):
+        one_wire_statement("SELECT 'x'; DROP TABLE t; -- '", 'mysql', 'select', backslash_escapes=True)
+
+
+# ---------------------------------------------------------------------------
+# ClickHouse
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'sql,driver_text',
+    [
+        ("SELECT 'it''s $1', $1", "SELECT 'it''s $1', %(p1)s"),
+        ("SELECT 'it\\'s $1', $1", "SELECT 'it\\'s $1', %(p1)s"),
+        ('SELECT "a\\"$1", $1', 'SELECT "a\\"$1", %(p1)s'),
+        ('SELECT `a``$1`, `b\\`$1`, $1', 'SELECT `a``$1`, `b\\`$1`, %(p1)s'),
+        ('SELECT 1 # $2\n, $1', 'SELECT 1 # $2\n, %(p1)s'),
+        ('SELECT 1 #! $2\n, $1', 'SELECT 1 #! $2\n, %(p1)s'),
+        ('SELECT 1 -- $2\n, $1', 'SELECT 1 -- $2\n, %(p1)s'),
+        ('SELECT 1--$2\n, $1', 'SELECT 1--$2\n, %(p1)s'),
+        ('SELECT /* $2 */ $1', 'SELECT /* $2 */ %(p1)s'),
+        ('SELECT $$ $2 $$, $1', 'SELECT $$ $2 $$, %(p1)s'),
+        ('SELECT $tag$ $2 $tag$, $1', 'SELECT $tag$ $2 $tag$, %(p1)s'),
+        ('SELECT col$1, $1', 'SELECT col$1, %(p1)s'),
+        ("SELECT 'é $2', $1", "SELECT 'é $2', %(p1)s"),
+        ("SELECT '50%', $1", "SELECT '50%%', %(p1)s"),
+    ],
+    ids=[
+        'doubled-quote',
+        'backslash-quote',
+        'double-quoted-name',
+        'backticks',
+        'hash-comment',
+        'shebang-comment',
+        'dash-comment',
+        'dash-dash-always-comment',
+        'block-comment',
+        'heredoc',
+        'tagged-heredoc',
+        'dollar-in-name',
+        'non-ascii-in-string',
+        'percent',
+    ],
+)
+def test_clickhouse_driver_text(sql, driver_text):
+    """Only the $1 that is code becomes %(p1)s; every other % is doubled."""
+    assert driver_sql(sql, ['v'], 'clickhouse') == (driver_text, {'p1': 'v'}, 'select')
+
+
+@pytest.mark.parametrize(
+    'sql,words',
+    [
+        ('SELECT $1; SELECT 2', '2 statements'),
+        ('SELECT $1a', 'directly after a \\$n placeholder'),
+        ('SELECT 1 #x, $1', '#'),
+        ('SELECT /* /* $2 */ $1 */ 1', 'nest'),
+        ('SELECT $a b$ x $a b$, $1', 'heredoc'),
+        ('SELECT $x, $1', 'neither'),
+        ('SELECT é, $1', 'non-ASCII'),
+        ('SELECT 1$2, $1', 'digit'),
+        ("SELECT 'a, $1", 'never closed'),
+    ],
+    ids=[
+        'chain',
+        'placeholder-then-letters',
+        'hash-without-space',
+        'nested-comment',
+        'odd-heredoc-tag',
+        'lone-dollar',
+        'non-ascii',
+        'number-dollar',
+        'unclosed',
+    ],
+)
+def test_clickhouse_refusals(sql, words):
+    """Text whose placeholders or statements cannot be known for certain is refused, in words naming why."""
+    with pytest.raises(StatementError, match=words):
+        driver_sql(sql, ['v'], 'clickhouse')
+
+
+def test_clickhouse_out_of_range_placeholder_keeps_its_words():
+    """A placeholder past the end of params is refused with the words it always had."""
+    with pytest.raises(ValueError, match=r'^placeholder \$2 out of range for 1 param\(s\)$'):
+        driver_sql('SELECT $2', ['v'], 'clickhouse')
+
+
+def test_clickhouse_sends_the_text_the_driver_made():
+    """The value is filled in by clickhouse-driver's substitute_params, and that text, re-read, is what is sent."""
+    conn, client = _clickhouse()
+    _run(conn, "SELECT ':b1' AS a WHERE $1 = '50%'", ["x'; DROP TABLE t; --"])
+    assert client.substituted == [("SELECT ':b1' AS a WHERE %(p1)s = '50%%'", {'p1': "x'; DROP TABLE t; --"})]
+    assert conn.sent == [("SELECT ':b1' AS a WHERE 'x\\'; DROP TABLE t; --' = '50%'", None, SENT_AS_WRITTEN)]
+
+
+def test_clickhouse_a_value_that_would_form_a_second_statement_is_refused():
+    """A driver whose quoting failed yields two statements; nothing is sent."""
+    conn, _client = _clickhouse(quote=lambda value: f"'{value}'")
+    with pytest.raises(StatementError, match='2 statements'):
+        _run(conn, 'SELECT $1', ["x'; DROP TABLE t; --"])
+    assert conn.sent == []
+
+
+def test_clickhouse_server_side_params_are_refused():
+    """A client that sends params to the server fills nothing in; that path is not read, so it is refused."""
+    conn, client = _clickhouse(server_side_params=True)
+    with pytest.raises(StatementError, match='server'):
+        _run(conn, 'SELECT $1', ['x'])
+    assert client.substituted == [] and conn.sent == []
+
+
+# ---------------------------------------------------------------------------
+# SQLite: real binding on a real database
+# ---------------------------------------------------------------------------
+
+
+def test_sqlite_binds_for_real():
+    """SQLite gets ? and a tuple: the value is never part of the text, and :b1 and % in literals stay literal."""
+    engine = create_engine('sqlite://')
+    sent = []
+    event.listen(
+        engine,
+        'before_cursor_execute',
+        lambda conn, cursor, statement, parameters, *rest: sent.append((statement, parameters)),
+    )
+    with engine.connect() as conn:
+        shaped = _run(conn, "SELECT ':b1' AS a, '50%' AS b, $1 AS c", [PAYLOAD])
+    assert shaped == {'rows': [{'a': ':b1', 'b': '50%', 'c': PAYLOAD}], 'affected_rows': 0}
+    [(statement, parameters)] = sent
+    assert '?' in statement and PAYLOAD not in statement and tuple(parameters) == (PAYLOAD,)
+
+
+# ---------------------------------------------------------------------------
+# Other dialects
+# ---------------------------------------------------------------------------
+
+
+def test_another_dialect_refuses_params_and_sends_without():
+    """A dialect with no checked binding refuses a statement with params; without params it is sent as written."""
+    conn = _Conn('oracle', 'oracledb', SimpleNamespace())
+    with pytest.raises(StatementError, match='oracle'):
+        _run(conn, 'SELECT :1 FROM dual WHERE x = $1', ['x'])
+    assert conn.sent == []
+    _run(conn, 'SELECT 1 FROM dual', None)
+    assert conn.sent == [('SELECT 1 FROM dual', None, SENT_AS_WRITTEN)]

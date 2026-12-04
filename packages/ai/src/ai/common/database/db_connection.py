@@ -41,18 +41,13 @@ import threading
 from contextlib import contextmanager
 from typing import Iterator, List, Optional, Tuple
 
-from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine, NestedTransaction
-from sqlalchemy.sql.elements import TextClause
 
 from rocketlib import error, warning
 
-
-# Matched at a '$' while rewriting placeholders. Compiled once and matched in
-# place (re.Pattern.match accepts a start offset) so a bulk INSERT with many
-# placeholders doesn't copy the rest of the statement at every '$'.
-_PLACEHOLDER_RE = re.compile(r'\$(\d+)')
-_DOLLAR_TAG_RE = re.compile(r'\$([A-Za-z_][\w]*)?\$')
+from . import statements
+from . import statements_mysql_clickhouse as client_side
+from .statements import StatementError
 
 _SAVEPOINT_STMT = re.compile(
     # The savepoint statements the pipe manages itself (PipeConnection._savepoint), recognised only as one bare
@@ -73,125 +68,201 @@ _SAVEPOINT_STMT = re.compile(
 _TRANSACTION_STATUS_INERROR = 3
 
 
-def _rewrite_placeholders(sql: str, params: list, binds: dict) -> str:
-    """Rewrite $n -> :bn outside strings, identifiers, and comments.
+#: ``exec_driver_sql``'s option that sends a statement with no parameters as ``cursor.execute(statement)``, the
+#: collection left out (SQLAlchemy's ``do_execute_no_params``). Without it SQLAlchemy calls
+#: ``cursor.execute(statement, {})``, and psycopg2, PyMySQL and clickhouse-driver %-format the text against that
+#: empty collection: a ``%`` in a string literal fails the statement, and text whose values are already filled in
+#: would be formatted a second time.
+_SENT_AS_WRITTEN = {'no_parameters': True}
+
+#: PyMySQL's ``SERVER_STATUS_NO_BACKSLASH_ESCAPES`` (``pymysql/constants/SERVER_STATUS.py``): set in the server's
+#: status flags while the session's sql_mode has NO_BACKSLASH_ESCAPES, and what PyMySQL's quoting follows.
+_MYSQL_NO_BACKSLASH_ESCAPES = 512
+
+
+def _postgres_codec(raw) -> str:
+    """The Python codec of a psycopg2 connection's client encoding, which ``mogrify``'s bytes are in.
 
     Args:
-        sql: The statement as the caller wrote it.
-        params: The positional values ``$1..$n`` name.
-        binds: Filled with ``{'b<n>': value}`` for every placeholder rewritten.
+        raw: The psycopg2 connection.
 
     Returns:
-        The statement with each placeholder replaced by its named bind.
+        The codec's name.
 
     Raises:
-        ValueError: A placeholder names a value past the end of ``params``.
+        StatementError: An encoding psycopg2 has no codec for.
     """
-    # The statement is walked once, copying each lexical run through whole
-    out: list[str] = []
-    i, n = 0, len(sql)
-    while i < n:
-        ch = sql[i]
-        if ch == "'":  # single-quoted string ('' doubling; E'...' backslash)
-            # An E prefix right before the quote switches on backslash escapes
-            is_escape_string = out and out[-1] and out[-1][-1] in 'eE'
-            j = i + 1
-            while j < n:
-                if is_escape_string and sql[j] == '\\':
-                    j += 2
-                    continue
-                if sql[j] == "'":
-                    if j + 1 < n and sql[j + 1] == "'":
-                        j += 2
-                        continue
-                    j += 1
-                    break
-                j += 1
-            out.append(sql[i:j])
-            i = j
-        elif ch == '"':  # quoted identifier ("" doubling)
-            # Copied through unchanged: a $n inside a name is part of the name
-            j = i + 1
-            while j < n:
-                if sql[j] == '"':
-                    if j + 1 < n and sql[j + 1] == '"':
-                        j += 2
-                        continue
-                    j += 1
-                    break
-                j += 1
-            out.append(sql[i:j])
-            i = j
-        elif ch == '-' and sql[i : i + 2] == '--':
-            # A line comment runs to the end of its line
-            j = sql.find('\n', i)
-            j = n if j == -1 else j
-            out.append(sql[i:j])
-            i = j
-        elif ch == '/' and sql[i : i + 2] == '/*':  # nested block comments
-            # Block comments nest on PostgreSQL, so their depth is counted
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if sql[j : j + 2] == '/*':
-                    depth += 1
-                    j += 2
-                elif sql[j : j + 2] == '*/':
-                    depth -= 1
-                    j += 2
-                else:
-                    j += 1
-            out.append(sql[i:j])
-            i = j
-        elif ch == '$':
-            m = _PLACEHOLDER_RE.match(sql, i)
-            if m:  # $<digits> is never a dollar-quote tag (tags cannot start with a digit)
-                # A placeholder: bound by name, its value checked against params
-                idx = int(m.group(1))
-                if idx < 1 or idx > len(params):
-                    raise ValueError(f'placeholder ${idx} out of range for {len(params)} param(s)')
-                key = f'b{idx}'
-                binds[key] = params[idx - 1]
-                out.append(f':{key}')
-                i = m.end()
-                continue
-            tag = _DOLLAR_TAG_RE.match(sql, i)
-            if tag:  # dollar-quoted body — copy through to the closing tag
-                delim = tag.group(0)
-                end = sql.find(delim, i + len(delim))
-                j = n if end == -1 else end + len(delim)
-                out.append(sql[i:j])
-                i = j
-            else:
-                out.append(ch)
-                i += 1
-        else:
-            out.append(ch)
-            i += 1
-    return ''.join(out)
+    name = getattr(raw, 'encoding', None) or 'UTF8'
+    try:
+        from psycopg2.extensions import encodings
+    except ImportError:
+        encodings = {'UTF8': 'utf_8', 'UNICODE': 'utf_8'}
+    codec = encodings.get(name)
+    if codec is None:
+        raise StatementError(f'The connection client encoding {name} is not one this check can read.')
+    return codec
 
 
-def to_sqlalchemy_text(sql: str, params: list | None) -> tuple[TextClause, dict]:
-    """Convert Postgres-style ``$1..$n`` placeholders to SQLAlchemy binds.
-
-    Server-side binding means we never inline/escape values into SQL — the
-    client forwards parameter values and the database driver binds them.
-    The rewrite is quote-aware: ``$n`` inside string literals, quoted
-    identifiers, dollar-quoted bodies, and comments is left untouched, and an
-    index past ``len(params)`` raises ``ValueError`` instead of corrupting.
+def _postgres_wire(conn: Connection, sql: str, params: list) -> str:
+    """The PostgreSQL statement as psycopg2 sends it, its values filled in, checked as one statement.
 
     Args:
-        sql: The statement as the caller wrote it.
-        params: The positional values, or None / empty for none.
+        conn: The pipe's connection, on psycopg2.
+        sql: The node's statement.
+        params: Its positional values for ``$1..$n``.
 
     Returns:
-        The SQLAlchemy clause and its binds.
+        The text to send, with no parameters.
+
+    Raises:
+        StatementError: The session does not read strings the way the check does, the text is not exactly one
+            statement, or the text with its values filled in is not.
     """
-    # No values: the statement goes to the driver exactly as written
-    if not params:
-        return text(sql), {}
-    # Otherwise every placeholder becomes a named bind the driver fills in
-    binds: dict = {}
-    return text(_rewrite_placeholders(sql, params, binds)), binds
+    raw = conn.connection.dbapi_connection
+    # Step 1: the scanner, and psycopg2's quoting of a value, read a backslash in '...' as an ordinary character,
+    # which holds only while standard_conforming_strings is on; psycopg2 quotes by the setting it saw at connect,
+    # and the server reports every change of it (ParameterStatus), so the session's current value is checked here
+    if raw.get_parameter_status('standard_conforming_strings') != 'on':
+        raise StatementError(
+            'standard_conforming_strings is off on this session, so a backslash in a string is an escape and the '
+            'statement cannot be checked: set it on, or send the statement without params.'
+        )
+    # Step 2: the one statement, and the driver's text: %(pN)s at its real $n tokens only, every other % doubled;
+    # with no real $n at all, its text as it is and no values
+    statement = statements.parse_statement(sql, 'postgresql')
+    text, values = statements.driver_sql(statement, params, 'postgresql')
+    # Step 3: the text exactly as psycopg2's execute would send it; with no values it is sent unformatted
+    wire = text
+    if values is not None:
+        cursor = raw.cursor()
+        try:
+            sent = cursor.mogrify(text, values)
+        finally:
+            cursor.close()
+        wire = sent.decode(_postgres_codec(raw)) if isinstance(sent, bytes) else sent
+    # Step 4: read again with the values in: one statement, the node's own; PostgreSQL alone runs a ;-chain
+    statements.one_wire_statement(wire, 'postgresql', statement.first_keyword)
+    return wire
+
+
+def _mysql_wire(conn: Connection, sql: str, params: list) -> str:
+    """The MySQL or MariaDB statement as PyMySQL sends it, its values filled in, checked as one statement.
+
+    Args:
+        conn: The pipe's connection, on PyMySQL.
+        sql: The node's statement.
+        params: Its positional values for ``$1..$n``.
+
+    Returns:
+        The text to send, with no parameters.
+
+    Raises:
+        StatementError: The text is not exactly one statement in every sql_mode, or with its values filled in it
+            is not.
+    """
+    # Step 1: the driver's text, read the same way in every sql_mode the session may have
+    dialect = conn.dialect.name
+    bound = client_side.driver_sql(sql, params, dialect)
+    # Step 2: the text exactly as PyMySQL's execute would send it (execute calls the same mogrify); with no values
+    # it is sent unformatted
+    raw = conn.connection.dbapi_connection
+    wire = bound.text
+    if bound.binds is not None:
+        cursor = raw.cursor()
+        try:
+            wire = cursor.mogrify(bound.text, bound.binds)
+        finally:
+            cursor.close()
+    # Step 3: read again in the escaping PyMySQL quoted the values for: one statement, the node's own
+    backslash_escapes = not raw.server_status & _MYSQL_NO_BACKSLASH_ESCAPES
+    client_side.one_wire_statement(wire, dialect, bound.first_keyword, backslash_escapes=backslash_escapes)
+    return wire
+
+
+def _clickhouse_wire(conn: Connection, sql: str, params: list) -> str:
+    """The ClickHouse statement as clickhouse-driver sends it, its values filled in, checked as one statement.
+
+    Args:
+        conn: The pipe's connection, on clickhouse-sqlalchemy's native connector.
+        sql: The node's statement.
+        params: Its positional values for ``$1..$n``.
+
+    Returns:
+        The text to send, with no parameters.
+
+    Raises:
+        StatementError: The text is not exactly one statement, the driver sends values to the server instead of
+            filling them in, or with its values filled in the text is not one statement.
+    """
+    # Step 1: the driver's text
+    bound = client_side.driver_sql(sql, params, 'clickhouse')
+    # Step 2: the connector's transport is clickhouse-driver's Client; its substitute_params is what its execute
+    # runs on a query with params, unless the client sends them to the server, which this check does not read; with
+    # no values the text is sent unformatted
+    wire = bound.text
+    if bound.binds is not None:
+        client = conn.connection.dbapi_connection.transport
+        context = client.connection.context
+        if context.client_settings.get('server_side_params'):
+            raise StatementError('This ClickHouse client sends params to the server, which this check does not read.')
+        wire = client.substitute_params(bound.text, bound.binds, context)
+    # Step 3: read again with the values in: one statement, the node's own
+    client_side.one_wire_statement(wire, 'clickhouse', bound.first_keyword)
+    return wire
+
+
+#: The client-side drivers, by ``conn.dialect.name``: the driver each was checked against, and how its text is made.
+_CLIENT_SIDE = {
+    'postgresql': ('psycopg2', _postgres_wire),
+    'mysql': ('pymysql', _mysql_wire),
+    'mariadb': ('pymysql', _mysql_wire),
+    'clickhouse': ('native', _clickhouse_wire),
+}
+
+
+def _execute_bound(conn: Connection, sql: str, params: list):
+    """Send one statement with its ``$1..$n`` values, binding only at the real ``$n`` tokens of its dialect.
+
+    The node's text never goes to SQLAlchemy's ``text()``, which reads every ``:name`` as a bind, inside string
+    literals, quoted names and comments too.
+
+    - SQLite: the driver binds (``?`` and a tuple), so no value is ever part of the text.
+    - PostgreSQL (psycopg2), MySQL and MariaDB (PyMySQL), ClickHouse (clickhouse-driver): the driver fills the
+      values into the text on the client. The text is made here exactly as the driver would send it, read again
+      as exactly one statement, and that text is sent with no parameters, so what was checked is what runs.
+    - Any other dialect: refused.
+
+    Args:
+        conn: The pipe's connection.
+        sql: The node's statement.
+        params: Its positional values for ``$1..$n``; not empty.
+
+    Returns:
+        The SQLAlchemy result.
+
+    Raises:
+        StatementError: The statement cannot be bound for certain (the helpers above say why).
+    """
+    dialect = conn.dialect.name
+    # Step 1: SQLite binds for real
+    if dialect == 'sqlite':
+        statement = statements.parse_statement(sql, 'sqlite')
+        text, values = statements.driver_sql(statement, params, 'sqlite')
+        if values is None:
+            return conn.exec_driver_sql(text, execution_options=_SENT_AS_WRITTEN)
+        return conn.exec_driver_sql(text, values)
+    # Step 2: the client-side drivers: the checked text is sent as it is
+    driver, wire_text = _CLIENT_SIDE.get(dialect, (None, None))
+    if wire_text is None:
+        raise StatementError(
+            f'Statements with params are not supported on the {dialect} dialect: send the statement without params.'
+        )
+    if conn.dialect.driver != driver:
+        raise StatementError(
+            f'Statements with params on {dialect} are supported through {driver} only, not {conn.dialect.driver}: '
+            'send the statement without params.'
+        )
+    return conn.exec_driver_sql(wire_text(conn, sql, params), execution_options=_SENT_AS_WRITTEN)
 
 
 def shape_execute_result(result, max_rows: int, row_mode: str = 'object') -> dict | None:
@@ -298,6 +369,9 @@ def _transaction_aborted(conn: Connection) -> bool:
 def _run_statement(conn: Connection, sql: str, params: list | None, row_mode: str, max_rows: int) -> dict:
     """Run one raw statement on ``conn`` and return its shaped result.
 
+    With no values the statement is sent exactly as written, and the driver does no %-formatting of it
+    (``_SENT_AS_WRITTEN``). With values it is bound only at its real ``$n`` tokens (``_execute_bound``).
+
     Args:
         conn: The pipe's connection, inside whatever transaction the caller arranged.
         sql: The statement.
@@ -309,12 +383,16 @@ def _run_statement(conn: Connection, sql: str, params: list | None, row_mode: st
         ``{'rows': [...], 'affected_rows': N}``.
 
     Raises:
+        StatementError: The statement has values and cannot be bound for certain, or a placeholder names a value
+            past the end of ``params``; nothing is sent.
         RuntimeError: The result carries more than ``max_rows`` rows. Raised inside the caller's transaction, so a
             unit of its own rolls back and a write that overflowed (``INSERT ... RETURNING``) is not committed.
     """
-    # Step 1: bind the values server-side and run the statement
-    clause, binds = to_sqlalchemy_text(sql, params)
-    result = conn.execute(clause, binds)
+    # Step 1: run the statement: as written when it has no values, bound at its real $n tokens when it has
+    if not params:
+        result = conn.exec_driver_sql(sql, execution_options=_SENT_AS_WRITTEN)
+    else:
+        result = _execute_bound(conn, sql, params)
     # Step 2: an overflowing result fails the statement rather than coming back cut short
     shaped = shape_execute_result(result, max_rows, row_mode)
     if shaped is None:

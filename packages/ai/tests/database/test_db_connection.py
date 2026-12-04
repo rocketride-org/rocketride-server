@@ -23,9 +23,10 @@
 
 """Tests for ai.common.database.db_connection: the statement helpers and one pipe's connection.
 
-The placeholder rewrite, the result shaping, the aborted-transaction check and the savepoint mapping are the
-statement layer every raw-SQL path shares. ``PipeConnection`` is tested here on recording stand-ins (what it asks of
-SQLAlchemy) and on a real SQLite file (what the database ends up holding).
+The result shaping, the aborted-transaction check and the savepoint mapping are the statement layer every raw-SQL
+path shares; the binding of ``$1..$n`` is tested in ``test_db_connection_binds.py``. ``PipeConnection`` is tested
+here on recording stand-ins (what it asks of SQLAlchemy) and on a real SQLite file (what the database ends up
+holding).
 """
 
 from unittest.mock import MagicMock
@@ -40,64 +41,7 @@ from ai.common.database.db_connection import (
     TransactionAbortedError,
     _transaction_aborted,
     shape_execute_result,
-    to_sqlalchemy_text,
 )
-
-
-# ---------------------------------------------------------------------------
-# Placeholders: $1..$n become server-side binds, quote-aware
-# ---------------------------------------------------------------------------
-
-
-def test_to_sqlalchemy_text_maps_placeholders():
-    """Each $n becomes its own named bind, multi-digit ones included."""
-    # Two placeholders, two binds
-    clause, binds = to_sqlalchemy_text('INSERT INTO t (a,b) VALUES ($1,$2)', ['p', 7])
-    assert binds == {'b1': 'p', 'b2': 7}
-    assert ':b1' in str(clause) and ':b2' in str(clause)
-
-    # $1..$11: $10 and $11 are binds of their own, not $1 followed by a digit
-    params = list(range(1, 12))
-    cols = ', '.join(f'c{i}' for i in range(1, 12))
-    vals = ', '.join(f'${i}' for i in range(1, 12))
-    clause2, binds2 = to_sqlalchemy_text(f'INSERT INTO t ({cols}) VALUES ({vals})', params)
-    assert binds2 == {f'b{i}': i for i in range(1, 12)}
-    rendered = str(clause2)
-    for i in range(1, 12):
-        assert f':b{i}' in rendered
-    assert binds2['b1'] == 1 and binds2['b10'] == 10 and binds2['b11'] == 11
-
-
-@pytest.mark.parametrize(
-    'sql,params,expected_sql,expected_binds',
-    [
-        ('select $1', [5], 'select :b1', {'b1': 5}),
-        (
-            "update t set note = 'costs $1 per unit' where id = $1",
-            [7],
-            "update t set note = 'costs $1 per unit' where id = :b1",
-            {'b1': 7},
-        ),
-        ("select 'it''s $1' , $1", [3], "select 'it''s $1' , :b1", {'b1': 3}),
-        ('select $$body $1$$, $1', [2], 'select $$body $1$$, :b1', {'b1': 2}),
-        ('select $tag$x $1$tag$, $1', [2], 'select $tag$x $1$tag$, :b1', {'b1': 2}),
-        ('select $1 -- not $2\n', [1], 'select :b1 -- not $2\n', {'b1': 1}),
-        ('select /* $2 /* $3 */ */ $1', [1], 'select /* $2 /* $3 */ */ :b1', {'b1': 1}),
-        ('select "col$1", $1', [4], 'select "col$1", :b1', {'b1': 4}),
-        ("select E'\\' $1' , $1", [9], "select E'\\' $1' , :b1", {'b1': 9}),
-    ],
-)
-def test_placeholder_rewrite_skips_quoted_regions(sql, params, expected_sql, expected_binds):
-    """A $n inside a literal, a quoted name, a dollar-quoted body or a comment is left alone."""
-    clause, binds = to_sqlalchemy_text(sql, params)
-    assert str(clause) == str(text(expected_sql)) or clause.text == expected_sql
-    assert binds == expected_binds
-
-
-def test_placeholder_out_of_range_raises():
-    """A placeholder past the end of params is refused, naming it."""
-    with pytest.raises(ValueError, match=r'\$3'):
-        to_sqlalchemy_text('select $3', [1])
 
 
 # ---------------------------------------------------------------------------

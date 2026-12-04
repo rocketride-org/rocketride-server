@@ -1114,7 +1114,8 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         try:
             # The plan is asked for on the pipe's connection, made read-only for the one statement
             with self.read_only_connection(conn) as read_only:
-                read_only.execute(text(f'EXPLAIN {query}'))
+                # Sent as written, never through text(), which reads a :name inside a literal as a bind
+                read_only.exec_driver_sql(f'EXPLAIN {query}', execution_options={'no_parameters': True})
             return True, ''
         except Exception as e:
             warning(f'EXPLAIN validation failed for the generated query: {e}')
