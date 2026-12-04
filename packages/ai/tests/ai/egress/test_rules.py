@@ -1312,6 +1312,23 @@ def test_qdrant_refuses_the_clusters_listing_which_names_every_collection_on_it(
     assert not _permits(QDRANT, method, path, targets=('docs',))
 
 
+def test_qdrant_allows_exactly_get_slash_for_the_version_check():
+    # The server's name and version: no collection, and nothing else at the root
+    assert _permits(QDRANT, GET, '/', targets=('docs',))
+    for method in (POST, PUT, DELETE, HEAD):
+        assert not _permits(QDRANT, method, '/', targets=('docs',))
+    for path in ('/cluster', '/telemetry', '/metrics', '/healthz', '/aliases', '//', '/%2F'):
+        assert not _permits(QDRANT, GET, path, targets=('docs',))
+
+
+def test_a_per_call_grant_allows_each_collection_its_connection_lists_and_no_other():
+    # perCall: the grant is the connection's whole list, and each request's collection is judged against it
+    listed = ('ROCKETRIDE', 'invoices')
+    for collection in listed:
+        assert _permits(QDRANT, POST, f'/collections/{collection}/points/query', targets=listed)
+    assert not _permits(QDRANT, POST, '/collections/payroll/points/query', targets=listed)
+
+
 @pytest.mark.parametrize('method, path', NODE_CALLS)
 def test_qdrant_refuses_every_request_on_a_collection_the_connection_does_not_list(method, path):
     assert not _permits(QDRANT, method, path.replace('/docs', '/payroll', 1), targets=('docs',))
