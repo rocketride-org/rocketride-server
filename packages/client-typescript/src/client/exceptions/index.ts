@@ -160,9 +160,17 @@ export class DAPException extends Error {
 	public readonly pipelineKey?: string;
 
 	/**
+	 * The argument a `TASK_INVALID_ARGUMENT` refusal names, by its name
+	 * (`name`, `scopes`, a node's id), never its value: the input a form
+	 * shows the refusal at, as for a connection name another connection of
+	 * the type already has.
+	 */
+	public readonly field?: string;
+
+	/**
 	 * Wraps a DAP error packet: its `message` becomes the error message, and
-	 * its `code`, `hint`, `names`, `missing`, `authUrl` and `pipelineKey` are
-	 * read into typed fields.
+	 * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey` and
+	 * `field` are read into typed fields.
 	 *
 	 * @param dapResult - The server's error packet (or one the SDK built).
 	 */
@@ -194,6 +202,10 @@ export class DAPException extends Error {
 		if (typeof authUrl === 'string' && authUrl) this.authUrl = authUrl;
 		const pipelineKey = this.dapResult.pipelineKey;
 		if (typeof pipelineKey === 'string' && pipelineKey) this.pipelineKey = pipelineKey;
+
+		// Step 5: the argument an invalid-argument refusal names (R307), only when the packet has one
+		const field = this.dapResult.field;
+		if (typeof field === 'string' && field) this.field = field;
 	}
 }
 

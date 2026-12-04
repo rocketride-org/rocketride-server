@@ -155,8 +155,18 @@ class IInstance(IInstanceBase):
         )
 
     def endInstance(self):  # pylint: disable=C0103
-        """End the instance by cleaning up resources."""
-        self._reader = None
+        """
+        End the instance: its decoder stops, and a frame it still delivers is dropped.
+
+        A stream that never got its END leaves ffmpeg running on the reader's
+        data thread. Its frames would arrive after the call's pipe was put
+        back, when the instance acts for no caller (R325), so they are dropped
+        here and ffmpeg is ended (end_decoding never waits).
+        """
+        reader, self._reader = self._reader, None
+        self._ended = True
+        if reader is not None:
+            reader.end_decoding()
 
     def open(self, obj: Entry):
         """Open the video stream for frame extraction.
@@ -284,6 +294,9 @@ class IInstance(IInstanceBase):
         Returns:
             None
         """
+        # A frame decoded after the call ended goes nowhere (endInstance)
+        if getattr(self, '_ended', False):
+            return
 
         # Format seconds into a string
         def format_seconds(seconds: float) -> str:
@@ -312,7 +325,10 @@ class IInstance(IInstanceBase):
         # ffmpeg is not capped itself). end_decoding never waits, so it is safe here
         # on the reader's data thread
         if self._max_frames and self._stream_frames >= self._max_frames:
-            self._reader.end_decoding()
+            # Read once: endInstance may drop the reader meanwhile
+            reader = self._reader
+            if reader is not None:
+                reader.end_decoding()
 
         # Burn the watermark onto the frame before it is emitted anywhere.
         if self._watermark:

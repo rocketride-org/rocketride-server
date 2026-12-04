@@ -697,10 +697,42 @@ def test_an_unfinished_header_block_held_open_ends_the_connection_before_it_is_b
     assert ended and ended[0].error_code == h2.errors.ErrorCodes.ENHANCE_YOUR_CALM
 
 
+def _message(body):
+    """A gRPC message: a 5-byte prefix (uncompressed, length), then the body."""
+    return b'\x00' + len(body).to_bytes(4, 'big') + body
+
+
+def _unknown_frame(size):
+    """A frame of a type HTTP/2 does not define, which h2 ignores: ``size`` bytes of payload on stream 0."""
+    return size.to_bytes(3, 'big') + b'\xee\x00' + b'\x00\x00\x00\x00' + b'\x00' * size
+
+
+def test_the_read_that_completes_the_first_request_is_not_charged_for_the_data_after_it(stack):
+    # R323 (CodeRabbit on #3674): most of the pre-request cap goes on frames
+    # before the request, and the request comes with its DATA; the read that
+    # completes the request may carry past the cap, and the call still runs
+    sock, conn = _raw(stack['port'])
+    body = b'x' * 9000
+    with sock:
+        conn.send_headers(1, _request_headers())
+        conn.send_data(1, _message(body), end_stream=True)
+        sock.sendall(b''.join(_unknown_frame(15000) for _ in range(4)) + conn.data_to_send())
+        seen = _events_until(
+            sock,
+            conn,
+            lambda evs: any(isinstance(e, (h2.events.StreamEnded, h2.events.ConnectionTerminated)) for e in evs),
+        )
+    assert not any(isinstance(e, h2.events.ConnectionTerminated) for e in seen)
+    data = b''.join(e.data for e in seen if isinstance(e, h2.events.DataReceived) and e.stream_id == 1)
+    assert data == _message(b'echo:' + body)
+
+
 def test_a_provider_flooding_empty_data_frames_loses_its_connection_and_the_call_ends(stack):
     """A provider that sends response headers and then only empty DATA frames: the relay drops it, queuing nothing."""
     listener = socket.create_server(('127.0.0.1', 0))
     sent = threading.Event()
+    # the relay must close the connection itself: the provider never does (R323)
+    relay_closed = threading.Event()
 
     def serve():
         raw, _ = listener.accept()
@@ -722,7 +754,13 @@ def test_a_provider_flooding_empty_data_frames_loses_its_connection_and_the_call
                             conn.send_data(event.stream_id, b'')
                         sent.set()
                 raw.sendall(conn.data_to_send())
-            time.sleep(1)
+            # read until the relay hangs up; a timeout here leaves relay_closed unset
+            try:
+                while raw.recv(65536):
+                    pass
+            except ConnectionResetError:
+                pass
+            relay_closed.set()
         except OSError:
             return
         finally:
@@ -738,6 +776,7 @@ def test_a_provider_flooding_empty_data_frames_loses_its_connection_and_the_call
                 _unary(channel, '/pkg.Echo/Unary', timeout=20)
         assert ended.value.code() in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.CANCELLED, grpc.StatusCode.INTERNAL)
         assert sent.is_set()
+        assert relay_closed.wait(10)
     finally:
         listener.close()
 

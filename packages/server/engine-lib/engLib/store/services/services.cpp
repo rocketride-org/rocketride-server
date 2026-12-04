@@ -110,12 +110,13 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 22> TypeKeys{
-    "label",      "description",  "properties",   "origin",     "auth",
-    "allow",      "deny",         "bodyTargets",  "usage",      "includeUsage",
-    "clientBase", "authorize",    "token",        "refresh",    "protocol",
-    "tiers",      "regions",      "hostLabels",   "transport",  "grpcServices",
-    "unprefixed", "grpcMetadata"};
+static constexpr std::array<const char *, 26> TypeKeys{
+    "label",      "description",  "properties",  "origin",    "auth",
+    "allow",      "deny",         "bodyTargets", "usage",     "includeUsage",
+    "clientBase", "authorize",    "token",       "refresh",   "protocol",
+    "tiers",      "regions",      "hostLabels",  "transport", "grpcServices",
+    "unprefixed", "grpcMetadata", "objectPaths", "tls",       "test",
+    "testList"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -345,6 +346,401 @@ static Text reversedRange(const std::string &pattern) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The largest repeat count a pattern may hold (RE2's)
+//-------------------------------------------------------------------------
+static constexpr size_t MaxRepeat = 1000;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is c printable ASCII (a space to "~")?
+//-------------------------------------------------------------------------
+static bool isPrintable(char c) noexcept { return c >= ' ' && c <= '~'; }
+
+//-------------------------------------------------------------------------
+/// @details
+///		The kinds of what patternGrammar reads: a character (or an escape
+///		of one), a set escape ("\d"), an assertion ("\b"), or nothing
+//-------------------------------------------------------------------------
+enum class GrammarKind { None, Value, Set, Assert };
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads one escape of the grammar both regex engines read alike
+///		(patternGrammar). The same reading as the proxy's _escape
+///		(packages/ai/src/ai/egress/rules.py), with the same refusals
+///	@param[in] pattern
+///		The pattern
+///	@param[in,out] at
+///		Where its "\" is; where it ends
+///	@param[in] inClass
+///		Whether it is inside a character class
+///	@param[out] kind
+///		What it is
+///	@returns
+///		The refusal, or nothing
+//-------------------------------------------------------------------------
+static Text grammarEscape(const std::string &pattern, size_t &at, bool inClass,
+                          GrammarKind &kind) {
+    kind = GrammarKind::None;
+    if (at + 1 >= pattern.size()) {
+        ++at;
+        return _ts("\"", pattern, "\" ends with a lone \\");
+    }
+    const char escaped = pattern[at + 1];
+    at += 2;
+    if (!isPrintable(escaped))
+        return _ts("\"", pattern, "\" holds a control or non-ASCII character");
+    if (!inClass && ((escaped >= '1' && escaped <= '9') || escaped == 'k'))
+        return _ts("\"", pattern, "\" uses a backreference");
+    switch (escaped) {
+        case 'n':
+        case 'r':
+        case 't':
+        case 'f':
+        case 'v':
+            kind = GrammarKind::Value;
+            return {};
+        case 'x': {
+            const auto hex = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            if (at + 1 >= pattern.size() || hex(pattern[at]) < 0 ||
+                hex(pattern[at + 1]) < 0 ||
+                hex(pattern[at]) * 16 + hex(pattern[at + 1]) > 0x7F)
+                return _ts("\"", pattern,
+                           "\" has a \\x escape that is not two hex digits "
+                           "of an ASCII character");
+            at += 2;
+            kind = GrammarKind::Value;
+            return {};
+        }
+        case 'd':
+        case 'D':
+        case 'w':
+        case 'W':
+            kind = GrammarKind::Set;
+            return {};
+        default:
+            break;
+    }
+    if ((escaped == 'b' || escaped == 'B') && !inClass) {
+        kind = GrammarKind::Assert;
+        return {};
+    }
+    if (escaped == '$' && at < pattern.size() && isNameStart(pattern[at]))
+        return _ts("\"", pattern,
+                   "\" escapes a $ before a name: write [$] for the character");
+    if (escaped != ' ' && !isNameChar(escaped)) {
+        kind = GrammarKind::Value;
+        return {};
+    }
+    return _ts("\"", pattern, "\" uses the escape \\", std::string(1, escaped),
+               ", which not every regex engine reads alike");
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a "$name" reference: "$scopes", as a whole group. The same
+///		reading as the proxy's _reference, with the same refusals
+///	@param[in] pattern
+///		The pattern
+///	@param[in,out] at
+///		Where its "$" is (a name starts after it); where the name ends
+///	@param[in] groupBody
+///		Where the innermost group's body starts (npos: none)
+///	@param[in] inClass
+///		Whether it is inside a character class
+///	@param[out] refs
+///		Where the reference is added
+///	@returns
+///		The refusal, or nothing
+//-------------------------------------------------------------------------
+static Text grammarReference(const std::string &pattern, size_t &at,
+                             size_t groupBody, bool inClass,
+                             std::vector<Text> &refs) {
+    const auto start = at;
+    size_t end = at + 1;
+    while (end < pattern.size() && isNameChar(pattern[end])) ++end;
+    const auto name = pattern.substr(at + 1, end - at - 1);
+    at = end;
+    if (name != "scopes")
+        return _ts("\"", pattern, "\" names $", name,
+                   ": a rule may name only $scopes");
+    if (inClass || groupBody != start || end >= pattern.size() ||
+        pattern[end] != ')')
+        return _ts("\"", pattern,
+                   "\" must hold $scopes as a whole group: ($scopes)");
+    refs.push_back(Text{name});
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads one member of a class of the grammar. The same reading as
+///		the proxy's _grammar_member, with the same refusals
+///	@param[in] pattern
+///		The pattern
+///	@param[in,out] at
+///		Where the member starts; where it ends
+///	@param[in] first
+///		Whether it is the class's first member (after an optional "^")
+///	@param[out] kind
+///		What it is: a character or a set escape
+///	@returns
+///		The refusal, or nothing
+//-------------------------------------------------------------------------
+static Text grammarMember(const std::string &pattern, size_t &at, bool first,
+                          GrammarKind &kind) {
+    kind = GrammarKind::None;
+    const char c = pattern[at];
+    if (!isPrintable(c)) {
+        ++at;
+        return _ts("\"", pattern, "\" holds a control or non-ASCII character");
+    }
+    if (c == '\\') return grammarEscape(pattern, at, true, kind);
+    if (c == '[') {
+        ++at;
+        return _ts("\"", pattern,
+                   "\" has a [ inside a class (write \\[ for the character; "
+                   "a POSIX class such as [:alpha:] is not read alike)");
+    }
+    if (c == '$' && at + 1 < pattern.size() && isNameStart(pattern[at + 1])) {
+        std::vector<Text> none;
+        return grammarReference(pattern, at, std::string::npos, true, none);
+    }
+    if (c == '-' && !first &&
+        !(at + 1 < pattern.size() && pattern[at + 1] == ']')) {
+        ++at;
+        return _ts("\"", pattern,
+                   "\" has a - in a class that is neither a range nor its "
+                   "first or last member (write \\- for the character)");
+    }
+    ++at;
+    kind = GrammarKind::Value;
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads one character class of the grammar, from its "[". The same
+///		reading as the proxy's _grammar_class, with the same refusals
+///	@param[in] pattern
+///		The pattern
+///	@param[in,out] at
+///		Where its "[" is; where it ends
+///	@returns
+///		The refusal, or nothing
+//-------------------------------------------------------------------------
+static Text grammarClass(const std::string &pattern, size_t &at) {
+    ++at;
+    if (at < pattern.size() && pattern[at] == '^') ++at;
+    if (at < pattern.size() && pattern[at] == ']')
+        return _ts("\"", pattern,
+                   "\" has a class that is empty or starts with ] (write \\] "
+                   "for the character)");
+    bool first = true;
+    while (at < pattern.size() && pattern[at] != ']') {
+        // One member, then a range when a "-" that is not the class's last
+        // follows it
+        GrammarKind low, high;
+        if (auto wrong = grammarMember(pattern, at, first, low)) return wrong;
+        first = false;
+        if (at + 1 < pattern.size() && pattern[at] == '-' &&
+            pattern[at + 1] != ']') {
+            ++at;
+            if (auto wrong = grammarMember(pattern, at, false, high))
+                return wrong;
+            if (low != GrammarKind::Value || high != GrammarKind::Value)
+                return _ts("\"", pattern,
+                           "\" has a range with a class escape such as \\d "
+                           "at one end");
+        }
+    }
+    if (at >= pattern.size())
+        return _ts("\"", pattern, "\" leaves a group or a class open");
+    ++at;
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a repeat count from its "{": "{n}", "{n,}" or "{n,m}". The
+///		same reading as the proxy's _repeat_count, with the same refusals
+///	@param[in] pattern
+///		The pattern
+///	@param[in,out] at
+///		Where its "{" is; where it ends
+///	@returns
+///		The refusal, or nothing
+//-------------------------------------------------------------------------
+static Text grammarRepeat(const std::string &pattern, size_t &at) {
+    // A run of digits and its value, held at MaxRepeat + 1 once above it
+    const auto digits = [&pattern](size_t from, size_t &value) {
+        value = 0;
+        while (from < pattern.size() && pattern[from] >= '0' &&
+               pattern[from] <= '9')
+            value =
+                std::min(value * 10 + (pattern[from++] - '0'), MaxRepeat + 1);
+        return from;
+    };
+    size_t least = 0, most = 0;
+    size_t end = digits(at + 1, least);
+    const bool hasLeast = end > at + 1;
+    bool hasMost = true;
+    most = least;
+    if (end < pattern.size() && pattern[end] == ',') {
+        const auto start = end + 1;
+        end = digits(start, most);
+        hasMost = end > start;
+    }
+    at = end;
+    if (!hasLeast || end >= pattern.size() || pattern[end] != '}')
+        return _ts("\"", pattern,
+                   "\" has a lone {: write \\{ for the character");
+    if (least > MaxRepeat || (hasMost && (most > MaxRepeat || most < least)))
+        return _ts("\"", pattern, "\" has a repeat count above ", MaxRepeat,
+                   ", or with its least above its most");
+    at = end + 1;
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Checks a rule's expression against the grammar every regex engine
+///		that reads it reads alike: the engine checks it with std::regex
+///		(ECMAScript; MSVC's and libc++'s differ) and the proxy matches it
+///		with RE2 (R330).
+///		- Printable ASCII only: std::regex reads bytes and RE2 code
+///		  points, so a control or non-ASCII character has no form here
+///		  ("\xHH" stops at 7F).
+///		- Escapes: "\n \r \t \f \v", "\x" and two hex digits up to 7F,
+///		  "\d \D \w \W", "\b \B" outside a class, and "\" before
+///		  punctuation ("\.", "\/", "\-"). No other: "\s" (its set
+///		  differs), "\p", "\Q", "\A", "\z", "\a", "\u", "\c", an octal or
+///		  a backreference. A "$" before a name is written "[$]", so
+///		  "$scopes" is always the reference.
+///		- Groups "(...)" and "(?:...)", at most MaxDepth deep; no other
+///		  "(?" form. "|" only inside a group, so the expression stays
+///		  anchored. "$scopes" only as a whole group: "($scopes)".
+///		- Repeats "*", "+", "?" and "{n}", "{n,}", "{n,m}" (at most
+///		  MaxRepeat, the least no more than the most), each after
+///		  something that repeats (not "^", "$", "\b", "(", "|" or another
+///		  repeat), with one "?" after it to make it lazy. A "{", "}" or
+///		  "]" that is no part of one is escaped.
+///		- Classes: an optional "^", then members up to the first
+///		  unescaped "]"; never empty and never starting with "]". A member
+///		  is a character, a value escape or a set escape ("\d"); "[" is
+///		  escaped (no POSIX classes); "-" is first, last, or a range
+///		  between two characters.
+///		Left as they are, since no request reaches a rule with them: "."
+///		against "\r" and "$" before a trailing "\n" (a ruled query holding
+///		a control character is refused first, a path is matched raw, a
+///		header cannot carry one); and RE2's limit on a compiled program's
+///		size, which only the proxy refuses. The same check as the proxy's
+///		pattern_grammar (packages/ai/src/ai/egress/rules.py), with the
+///		same refusals; a change to one is a change to both
+///	@param[in] pattern
+///		The pattern, its "^" first
+///	@param[out] refs
+///		The references it makes
+///	@returns
+///		The refusal, or nothing
+//-------------------------------------------------------------------------
+static Text patternGrammar(const std::string &pattern,
+                           std::vector<Text> &refs) {
+    size_t depth = 0;
+    size_t groupBody = std::string::npos;
+    bool repeatable = false;
+    for (size_t at = 0; at < pattern.size();) {
+        const char c = pattern[at];
+        if (!isPrintable(c))
+            return _ts("\"", pattern,
+                       "\" holds a control or non-ASCII character");
+
+        // An escape: one character, a set, or a word boundary
+        if (c == '\\') {
+            GrammarKind kind;
+            if (auto wrong = grammarEscape(pattern, at, false, kind))
+                return wrong;
+            repeatable = kind != GrammarKind::Assert;
+            continue;
+        }
+
+        // A reference ("$" and a name), or the end anchor
+        if (c == '$') {
+            if (at + 1 < pattern.size() && isNameStart(pattern[at + 1])) {
+                if (auto wrong =
+                        grammarReference(pattern, at, groupBody, false, refs))
+                    return wrong;
+            } else
+                ++at;
+            repeatable = false;
+            continue;
+        }
+
+        // A repeat, and the one "?" that makes it lazy
+        if (c == '*' || c == '+' || c == '?' || c == '{') {
+            size_t end = at + 1;
+            if (c == '{') {
+                end = at;
+                if (auto wrong = grammarRepeat(pattern, end)) return wrong;
+            }
+            if (!repeatable)
+                return _ts("\"", pattern,
+                           "\" has a repeat with nothing before it to repeat");
+            at = end < pattern.size() && pattern[end] == '?' ? end + 1 : end;
+            repeatable = false;
+            continue;
+        }
+
+        if (c == '[') {
+            if (auto wrong = grammarClass(pattern, at)) return wrong;
+            repeatable = true;
+            continue;
+        }
+        if (c == '(') {
+            if (at + 1 < pattern.size() && pattern[at + 1] == '?') {
+                if (at + 2 >= pattern.size() || pattern[at + 2] != ':')
+                    return _ts("\"", pattern,
+                               "\" uses a (? form other than (?:, which a "
+                               "linear-time engine refuses");
+                at += 2;
+            }
+            if (++depth > MaxDepth)
+                return _ts("\"", pattern, "\" nests groups deeper than ",
+                           MaxDepth, " levels");
+            groupBody = ++at;
+            repeatable = false;
+            continue;
+        }
+        if (c == ')') {
+            if (!depth)
+                return _ts("\"", pattern, "\" closes a group it never opened");
+            --depth;
+            repeatable = true;
+        } else if (c == '|') {
+            if (!depth)
+                return _ts("\"", pattern,
+                           "\" has an alternative outside a group, which is "
+                           "not anchored");
+            repeatable = false;
+        } else if (c == '}' || c == ']')
+            return _ts("\"", pattern, "\" has a lone ", std::string(1, c),
+                       ": write \\", std::string(1, c), " for the character");
+        else
+            // "^" is an anchor; "." and every other character repeat
+            repeatable = c != '^';
+        ++at;
+    }
+    if (depth) return _ts("\"", pattern, "\" leaves a group or a class open");
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a value template ("Bearer $apikey"): every "$" starts the
 ///		short name of a credential field, collected into refs for the
 ///		check once the type's fields are expanded. There is no escape: a
@@ -552,14 +948,15 @@ static Text checkOrigin(const json::Value &value, std::vector<Text> &refs) {
 /// @details
 ///		Reads a rule's regular expression. It must be anchored: it leads
 ///		with "^" and has no alternative outside a group, so a search
-///		cannot match it in the middle of a path. It may use nothing a
-///		linear-time engine refuses (a backreference, lookaround or any
-///		"(?" form but "(?:"). "$scopes" is the one reference it may make,
-///		the node's approved targets as an escaped alternation, and must be
-///		a whole group ("($scopes)" or "(?:$scopes)") so the alternation
-///		stays inside it. A class's range may not be reversed
-///		(reversedRange), whichever library would read it. With each
-///		reference replaced, it must compile.
+///		cannot match it in the middle of a path. A class's range may not
+///		be reversed (reversedRange), whichever library would read it, and
+///		it keeps to the grammar every regex engine reads alike
+///		(patternGrammar): nothing a linear-time engine refuses (a
+///		backreference, lookaround or any "(?" form but "(?:"), and
+///		"$scopes", the node's approved targets as an escaped alternation,
+///		only as a whole group ("($scopes)" or "(?:$scopes)") so the
+///		alternation stays inside it. With each reference replaced, it
+///		must compile.
 ///		std::regex compiles by recursion, so a pattern longer than
 ///		MaxPattern or nesting groups deeper than MaxDepth is refused
 ///		before it is compiled: a type comes from a custom service or any
@@ -579,89 +976,17 @@ static Text checkPattern(const json::Value &value, std::vector<Text> &refs) {
     if (pattern.empty() || pattern[0] != '^')
         return _ts("\"", pattern, "\" is not anchored: it must start with ^");
 
-    std::string compiled;
-    size_t depth = 0;
-    bool inClass = false;
-    size_t groupBody = std::string::npos;  // where the last group's body starts
-    for (size_t at = 0; at < pattern.size(); ++at) {
-        const char c = pattern[at];
-
-        // An escape is one character, whatever it is - but never a
-        // backreference
-        if (c == '\\') {
-            if (at + 1 >= pattern.size())
-                return _ts("\"", pattern, "\" ends with a lone \\");
-            const char next = pattern[at + 1];
-            if (!inClass && ((next >= '1' && next <= '9') || next == 'k'))
-                return _ts("\"", pattern, "\" uses a backreference");
-            compiled += c;
-            compiled += next;
-            ++at;
-            continue;
-        }
-
-        // A reference: "$" and a name ("$" and anything else is the end
-        // anchor)
-        if (c == '$' && at + 1 < pattern.size() &&
-            isNameStart(pattern[at + 1])) {
-            size_t end = at + 1;
-            while (end < pattern.size() && isNameChar(pattern[end])) ++end;
-            const auto name = pattern.substr(at + 1, end - at - 1);
-            if (name != "scopes")
-                return _ts("\"", pattern, "\" names $", name,
-                           ": a rule may name only $scopes");
-            if (inClass || groupBody != at || end >= pattern.size() ||
-                pattern[end] != ')')
-                return _ts("\"", pattern,
-                           "\" must hold $scopes as a whole group: ($scopes)");
-            refs.push_back(Text{name});
-            compiled += "x";
-            at = end - 1;
-            continue;
-        }
-
-        compiled += c;
-        if (inClass) {
-            if (c == ']') inClass = false;
-            continue;
-        }
-        switch (c) {
-            case '[':
-                inClass = true;
-                break;
-            case '(':
-                if (at + 1 < pattern.size() && pattern[at + 1] == '?') {
-                    if (at + 2 >= pattern.size() || pattern[at + 2] != ':')
-                        return _ts("\"", pattern,
-                                   "\" uses a (? form other than (?:, which "
-                                   "a linear-time engine refuses");
-                    compiled += "?:";
-                    at += 2;
-                }
-                groupBody = at + 1;
-                if (++depth > MaxDepth)
-                    return _ts("\"", pattern, "\" nests groups deeper than ",
-                               MaxDepth, " levels");
-                break;
-            case ')':
-                if (!depth)
-                    return _ts("\"", pattern,
-                               "\" closes a group it never opened");
-                --depth;
-                break;
-            case '|':
-                if (!depth)
-                    return _ts("\"", pattern,
-                               "\" has an alternative outside a group, which "
-                               "is not anchored");
-                break;
-            default:
-                break;
-        }
-    }
-    if (inClass || depth)
-        return _ts("\"", pattern, "\" leaves a group or a class open");
+    // The grammar every regex engine reads alike, after the reversed range
+    // check (both parsers in that order)
     if (auto wrong = reversedRange(pattern)) return wrong;
+    if (auto wrong = patternGrammar(pattern, refs)) return wrong;
+
+    // Each reference replaced: the grammar holds "$scopes" only as one,
+    // never escaped
+    std::string compiled = pattern;
+    for (auto at = compiled.find("$scopes"); at != std::string::npos;
+         at = compiled.find("$scopes", at + 1))
+        compiled.replace(at, 7, "x");
 
     try {
         std::regex check{compiled, std::regex::ECMAScript};
@@ -1210,6 +1535,72 @@ static Text checkBodyTargets(const json::Value &targets) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The most templates a type's "objectPaths" lists
+//-------------------------------------------------------------------------
+static constexpr size_t MaxObjectPaths = 8;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "objectPaths": the paths where its provider takes an
+///		object's name as data after a scope (R261). Each template is a path
+///		of segments: exactly one "{scope}" (the segment a rule's $scopes
+///		binds), the last "{object}" (one segment, a "/" in the name
+///		escaped) or "{object*}" (the rest of the path), and every other a
+///		literal of letters, digits, "-", ".", "_" or "~", never "." or
+///		"..". On those paths the proxy judges the scope strictly and sends
+///		the name on untouched (rules.object_path_verdict); the engine only
+///		checks the member's form. The same check as the proxy's
+///		parse_object_paths (packages/ai/src/ai/egress/rules.py), with the
+///		same refusals; a change to one is a change to both
+///	@param[in] paths
+///		The list as authored
+//-------------------------------------------------------------------------
+static Text checkObjectPaths(const json::Value &paths) {
+    if (!paths.isArray() || paths.empty() || paths.size() > MaxObjectPaths)
+        return _ts("it lists 1 to ", MaxObjectPaths, " path templates");
+    for (const auto &path : paths) {
+        if (!path.isString() || path.asString().rfind("/", 0) != 0)
+            return "each template starts with \"/\"";
+        const auto text = path.asString();
+
+        // Its segments, after the leading "/"
+        std::vector<std::string> segments;
+        for (size_t start = 1;;) {
+            const auto end = text.find('/', start);
+            segments.push_back(text.substr(start, end - start));
+            if (end == std::string::npos) break;
+            start = end + 1;
+        }
+        const auto scopes =
+            std::count(segments.begin(), segments.end(), "{scope}");
+        if (scopes != 1)
+            return _ts("\"", text, "\" holds {scope} exactly once");
+        if (segments.back() != "{object}" && segments.back() != "{object*}")
+            return _ts("\"", text, "\" ends with {object} or {object*}");
+
+        // Every other segment a literal
+        for (size_t at = 0; at + 1 < segments.size(); ++at) {
+            const auto &segment = segments[at];
+            if (segment == "{scope}") continue;
+            bool literal =
+                !segment.empty() && segment != "." && segment != "..";
+            for (const char c : segment)
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                      (c >= '0' && c <= '9') || c == '-' || c == '.' ||
+                      c == '_' || c == '~'))
+                    literal = false;
+            if (!literal)
+                return _ts("\"", text, "\" has the segment \"", segment,
+                           "\", which is neither {scope}, {object} nor a "
+                           "literal of letters, digits, \"-\", \".\", "
+                           "\"_\" or \"~\"");
+        }
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		The wire protocols a login type may speak: the databases the
 ///		egress proxy's login lane knows of. The proxy serves postgres,
 ///		mysql and mariadb, and keeps a type speaking another out of its
@@ -1227,10 +1618,11 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 13> HttpOnlyKeys{
-    "allow",        "deny",       "bodyTargets", "clientBase", "usage",
-    "includeUsage", "authorize",  "token",       "refresh",    "transport",
-    "grpcServices", "unprefixed", "grpcMetadata"};
+static constexpr std::array<const char *, 17> HttpOnlyKeys{
+    "allow",        "deny",       "bodyTargets",  "clientBase",  "usage",
+    "includeUsage", "authorize",  "token",        "refresh",     "transport",
+    "grpcServices", "unprefixed", "grpcMetadata", "objectPaths", "tls",
+    "test",         "testList"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1645,6 +2037,11 @@ static Text checkTransport(const json::Value &decl) {
     if (decl.isMember("bodyTargets"))
         return "has the transport grpc, which has no \"bodyTargets\" (its "
                "bodies are protobuf)";
+    if (decl.isMember("objectPaths"))
+        return "has the transport grpc, which has no \"objectPaths\" (its "
+               "paths are fixed methods)";
+    if (decl.isMember("tls"))
+        return "has the transport grpc, which has no \"tls\"";
     if (decl.isMember("usage") && !decl["usage"].asString().empty())
         return "has the transport grpc, which has no \"usage\" parser";
     for (const auto *key : {"allow", "deny"})
@@ -1710,6 +2107,224 @@ static Text checkTransport(const json::Value &decl) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Whether text is base64, padded to a multiple of four, no whitespace
+///		(as the proxy decodes it, base64.b64decode(validate=True)): a test's
+///		fixed body or gRPC request
+//-------------------------------------------------------------------------
+static bool isBase64Text(const Text &text) noexcept {
+    size_t padding = 0;
+    for (const auto chr : text) {
+        if (chr == '=') {
+            ++padding;
+            continue;
+        }
+        if (padding) return false;
+        if (!std::isalnum((unsigned char)chr) && chr != '+' && chr != '/')
+            return false;
+    }
+    return padding <= 2 && text.size() % 4 == 0;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether text is a gRPC method as ":path" carries it,
+///		"/package.Service/Method": dotted identifiers (at least one dot),
+///		then one identifier
+//-------------------------------------------------------------------------
+static bool isGrpcMethod(const std::string &text) noexcept {
+    const auto identifier = [](const std::string &part) {
+        if (part.empty() ||
+            !(std::isalpha((unsigned char)part[0]) || part[0] == '_'))
+            return false;
+        for (const auto chr : part)
+            if (!std::isalnum((unsigned char)chr) && chr != '_') return false;
+        return true;
+    };
+    if (text.size() < 2 || text[0] != '/') return false;
+    const auto slash = text.find('/', 1);
+    if (slash == std::string::npos) return false;
+    const auto service = text.substr(1, slash - 1);
+    if (service.find('.') == std::string::npos ||
+        !identifier(text.substr(slash + 1)))
+        return false;
+    size_t start = 0;
+    for (size_t dot; (dot = service.find('.', start)) != std::string::npos;
+         start = dot + 1)
+        if (!identifier(service.substr(start, dot - start))) return false;
+    return identifier(service.substr(start));
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether text is a header name, an HTTP token (RFC 9110's tchar)
+//-------------------------------------------------------------------------
+static bool isToken(const std::string &text) noexcept {
+    if (text.empty()) return false;
+    for (const auto chr : text)
+        if (!std::isalnum((unsigned char)chr) &&
+            std::string_view{"!#$%&'*+-.^_`|~"}.find(chr) ==
+                std::string_view::npos)
+            return false;
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether text is fixed printable ASCII (a space, no other control),
+///		with no "$" (a test's header value or content type names no field)
+//-------------------------------------------------------------------------
+static bool isFixedText(const std::string &text) noexcept {
+    for (const auto chr : text)
+        if (chr < ' ' || chr > '~' || chr == '$') return false;
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The first member of an object that is not one of these, in name
+///		order; none when there is none (an empty key is a member too)
+//-------------------------------------------------------------------------
+static std::optional<std::string> unknownMember(
+    const json::Value &object,
+    std::initializer_list<std::string_view> known) noexcept {
+    auto names = object.getMemberNames();
+    std::sort(names.begin(), names.end());
+    for (const auto &name : names)
+        if (std::find(known.begin(), known.end(), name) == known.end())
+            return name;
+    return std::nullopt;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "test" or "testList" (R344 group 4b): the one fixed
+///		request a connection's Test sends. An HTTP test names a method
+///		(GET, HEAD, POST, PUT), a path of printable ASCII starting with "/"
+///		(no space, no "#") that holds $scope at most once, as a whole
+///		segment of its route, and no other "$", fixed headers (token names,
+///		printable values with no "$"), a body of {contentType, text |
+///		base64} and the statuses that pass (100 to 599). A gRPC type's test
+///		names its method ("/package.Service/Method"), a base64 request and
+///		whether its answer's status field is read.
+///
+///		The proxy's parser (credential_types.py _read_test) refuses exactly
+///		these forms with exactly these reasons (its TEST_REASONS), as the
+///		shared case table testdata/contracts/type_test_cases.json pins for
+///		both. Where a scoped type must name $scope, and that the type's own
+///		rules permit its test, are the proxy's alone: no rule evaluator is
+///		here
+///	@param[in] test
+///		The member as authored
+///	@param[in] grpc
+///		The type's transport is grpc
+//-------------------------------------------------------------------------
+static Text checkTypeTest(const json::Value &test, bool grpc) {
+    if (!test.isObject()) return "is not an object";
+    if (grpc) {
+        if (auto member =
+                unknownMember(test, {"grpc", "request", "statusField"});
+            member)
+            return _ts("holds the member \"", *member,
+                       "\", which a gRPC test does not take");
+        const auto method =
+            test["grpc"].isString() ? test["grpc"].asString() : std::string{};
+        if (!isGrpcMethod(method))
+            return "names no gRPC method /package.Service/Method";
+        if (test.isMember("request") &&
+            (!test["request"].isString() ||
+             !isBase64Text(test["request"].asString())))
+            return "has a request that is not base64 text";
+        if (test.isMember("statusField") && !test["statusField"].isBool())
+            return "has a statusField that is not true or false";
+        return {};
+    }
+
+    if (auto member = unknownMember(
+            test, {"method", "path", "headers", "body", "expect"});
+        member)
+        return _ts("holds the member \"", *member,
+                   "\", which an HTTP test does not take");
+    const auto method =
+        test["method"].isString() ? test["method"].asString() : std::string{};
+    if (method != "GET" && method != "HEAD" && method != "POST" &&
+        method != "PUT")
+        return "has a method that is not GET, HEAD, POST or PUT";
+    const auto path =
+        test["path"].isString() ? test["path"].asString() : std::string{};
+    bool printable = !path.empty() && path[0] == '/';
+    for (const auto chr : path)
+        if (chr < '!' || chr > '~' || chr == '#') printable = false;
+    if (!printable)
+        return "has a path that is not printable ASCII starting with \"/\", "
+               "with no space or \"#\"";
+    // Every $scope written is one whole segment of the route: none in a
+    // segment's text or the query, and no other "$"
+    // One pass over the "$" signs, nothing copied or erased (CodeRabbit):
+    // each must start a $scope that is a whole segment of the route, once
+    const auto routeEnd = std::min(path.find('?'), path.size());
+    size_t named = 0;
+    bool placed = true;
+    for (size_t at = path.find('$'); at != std::string::npos && placed;
+         at = path.find('$', at + 1)) {
+        const bool scope = path.compare(at, 6, "$scope") == 0;
+        const auto after = at + 6;
+        placed = scope && after <= routeEnd && path[at - 1] == '/' &&
+                 (after == routeEnd || path[after] == '/') && ++named == 1;
+    }
+    if (!placed)
+        return "names $scope other than as one whole segment of its path "
+               "(never in its query), or another $";
+    if (test.isMember("headers")) {
+        const auto &headers = test["headers"];
+        bool fixed = headers.isObject();
+        if (fixed)
+            for (const auto &name : headers.getMemberNames())
+                if (!isToken(name) || !headers[name].isString() ||
+                    !isFixedText(headers[name].asString()))
+                    fixed = false;
+        if (!fixed)
+            return "has headers that are not an object of HTTP token names "
+                   "and fixed printable text with no $";
+    }
+    if (test.isMember("body")) {
+        const auto &body = test["body"];
+        if (!body.isObject() ||
+            unknownMember(body, {"contentType", "text", "base64"}))
+            return "has a body that is not {contentType, text} or "
+                   "{contentType, base64}";
+        if (!body["contentType"].isString() ||
+            body["contentType"].asString().empty() ||
+            !isFixedText(body["contentType"].asString()))
+            return "has a body whose contentType is not fixed printable text "
+                   "with no $";
+        if (body.isMember("text") == body.isMember("base64"))
+            return "has a body that holds neither or both of text and base64";
+        if (body.isMember("text") && !body["text"].isString())
+            return "has a body whose text is not text";
+        if (body.isMember("base64") &&
+            (!body["base64"].isString() ||
+             !isBase64Text(body["base64"].asString())))
+            return "has a body whose base64 is not base64 text";
+    }
+    if (test.isMember("expect")) {
+        const auto &expect = test["expect"];
+        bool statuses = expect.isArray();
+        if (statuses)
+            for (const auto &status : expect)
+                // An integer as written: 200.0 or true is none
+                if ((status.type() != json::ValueType::intValue &&
+                     status.type() != json::ValueType::uintValue) ||
+                    !status.isInt() || status.asInt() < 100 ||
+                    status.asInt() > 599)
+                    statuses = false;
+        if (!statuses)
+            return "has an expect that is not a list of HTTP statuses";
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a credential type's schema as authored - everything but its
 ///		fields, which expand once every property definition is known -
 ///		collecting the "$name" references of its origin and auth
@@ -1738,9 +2353,21 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
                          [&](const char *key) { return member == key; }) !=
             TypeKeys.end())
             continue;
-        if (inNode && (member == "type" || member == "scopes")) continue;
+        if (inNode &&
+            (member == "type" || member == "scopes" || member == "matches"))
+            continue;
         return _ts("has the unknown member \"", member, "\"");
     }
+
+    // Its Test (R344 group 4b): the shape here; whether the type's own
+    // rules permit the request is the proxy's to judge, as it judges every
+    // request (credential_types.py), the engine having no rule evaluator
+    const bool grpcType =
+        decl["transport"].isString() && decl["transport"].asString() == "grpc";
+    for (const auto *key : {"test", "testList"})
+        if (decl.isMember(key))
+            if (auto wrong = checkTypeTest(decl[key], grpcType))
+                return _ts(key, ": ", wrong);
 
     // What the Add connection form shows
     if (!decl["label"].isString() || decl["label"].asString().empty())
@@ -1828,6 +2455,50 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
     if (decl.isMember("bodyTargets"))
         if (auto wrong = checkBodyTargets(decl["bodyTargets"]))
             return _ts("has a \"bodyTargets\" list that ", wrong);
+
+    // Where an object's name follows a scope as data (R261): never on a
+    // frame type, whose socket opens on one fixed path
+    if (decl.isMember("objectPaths")) {
+        if (frames)
+            return "takes its credential in a frame, so it has no "
+                   "\"objectPaths\"";
+        if (auto wrong = checkObjectPaths(decl["objectPaths"]))
+            return _ts("has an \"objectPaths\" list where ", wrong);
+    }
+
+    // The store's own TLS (O7): {"ca": "$field", "verify": "$field"}, each a
+    // field of the type (collected into refs, checked once the fields are
+    // expanded); "verify" only on a type whose requests are signed, since
+    // any other would send its secret to whoever answers. The same check as
+    // the proxy's _tls (credential_types.py), in the same words
+    if (decl.isMember("tls")) {
+        const auto &tls = decl["tls"];
+        const char *form =
+            "has a \"tls\" that is not {\"ca\": \"$field\", \"verify\": "
+            "\"$field\"}";
+        if (!tls.isObject() || tls.empty()) return form;
+        for (const auto &member : tls.getMemberNames())
+            if (member != "ca" && member != "verify") return form;
+        if (frames)
+            return "takes its credential in a frame, so it has no \"tls\"";
+        for (const auto *key : {"ca", "verify"}) {
+            if (!tls.isMember(key)) continue;
+            const auto &value = tls[key];
+            if (!value.isString() || value.asString().size() < 2 ||
+                value.asString()[0] != '$')
+                return form;
+            refs.push_back(Text{value.asString().substr(1)});
+        }
+        bool signs = false;
+        for (const auto &entry : decl["auth"])
+            if (entry.isObject() && entry["type"].isString() &&
+                entry["type"].asString() == "sign")
+                signs = true;
+        if (tls.isMember("verify") && !signs)
+            return "has a \"tls\" verify, which only a type whose requests "
+                   "are signed may name: any other would send its secret to "
+                   "whoever answers";
+    }
 
     // The named built-ins: a usage parser the proxy runs (an empty one is
     // none, as the proxy reads it), and the OAuth flows
@@ -2112,6 +2783,31 @@ static json::Value regionField(const json::Value &regions) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		A node block's "matches": an object of the connection's field to the
+///		node config's path whose value must equal it (azure's account label
+///		and its connection's account, R344). The server compares them at a
+///		start and a validation; the engine checks only the shape
+///	@param[in] block
+///		The node's "credentials" block
+//-------------------------------------------------------------------------
+static Text checkMatches(const json::Value &block) {
+    if (!block.isMember("matches")) return {};
+    const auto &matches = block["matches"];
+    if (!matches.isObject() || matches.empty())
+        return "has \"matches\" that is not an object of field to path";
+    // A path of only whitespace names none, as the server reads it (it
+    // trims a path: task_credentials._read_matches)
+    for (const auto &field : matches.getMemberNames())
+        if (field.empty() || !matches[field].isString() ||
+            matches[field].asString().find_first_not_of(" \t\r\n\f\v") ==
+                std::string::npos)
+            return _ts("has \"matches\" whose \"", field,
+                       "\" names no config path");
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a node's "credentials" block: one object naming its "type".
 ///		With none of a type's members it references a shared type and may
 ///		add only the node's "scopes"; with any it declares a type of its
@@ -2123,6 +2819,7 @@ static Text checkCredentialsBlock(const json::Value &block) {
     if (!block.isObject()) return "is not one object";
     if (!block["type"].isString() || !isTypeName(block["type"].asString()))
         return "names no \"type\" of 1 to 64 lowercase letters, digits or _";
+    if (auto wrong = checkMatches(block)) return wrong;
     if (declaresType(block)) {
         std::vector<Text> refs, ruleRefs;
         if (auto wrong = checkTypeShape(block, true, refs, ruleRefs))
@@ -2130,7 +2827,7 @@ static Text checkCredentialsBlock(const json::Value &block) {
         return {};
     }
     for (const auto &member : block.getMemberNames())
-        if (member != "type" && member != "scopes")
+        if (member != "type" && member != "scopes" && member != "matches")
             return _ts("has the unknown member \"", member, "\"");
     if (block.isMember("scopes") && !block["scopes"].isArray())
         return "has \"scopes\" that are not a list";
@@ -2410,6 +3107,19 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			alternation - only in a url, only as a whole group,
 //			"^/collections/($scopes)(/|$)", and only in a type with that
 //			"scopes" field.
+//		"tls" (optional):
+//			{"ca": "$field", "verify": "$field"}: the store's own TLS (O7),
+//			each a plain field of the type: a CA's PEM text its certificate
+//			is checked against beside the usual roots, and (on a type whose
+//			requests are signed only) a boolean that turns the check off.
+//		"objectPaths" (optional):
+//			["/{scope}/{object*}", "/storage/v1/b/{scope}/o/{object}", ...]:
+//			1 to 8 paths where the provider takes an object's name as data
+//			after a scope (R261, checkObjectPaths), in a type with the
+//			"scopes" field. On them the proxy judges the scope strictly and
+//			sends the name on byte for byte, refusing only an escaped NUL,
+//			a "%" that starts no escape, or a name that climbs above its
+//			scope with "..".
 //		"bodyTargets" (optional):
 //			[{"url": <path regex>, "method": <METHOD> | [...],
 //			  "paths": [<JSON pointer>, ...]}]: the requests whose JSON
@@ -3456,6 +4166,21 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
         if (auto wrong = checkLoginSecrets(decl, *fields))
             return refuse(wrong);
 
+    // A store's CA and its verify switch are plain fields (O7): listed and
+    // shown, as the proxy's _tls reads them
+    if (decl.isMember("tls")) {
+        std::vector<Text> secret;
+        collectSecretNames(*fields, secret);
+        for (const auto *key : {"ca", "verify"}) {
+            if (!decl["tls"].isMember(key)) continue;
+            const Text field{decl["tls"][key].asString().substr(1)};
+            if (std::find(secret.begin(), secret.end(), field) != secret.end())
+                return refuse(_ts("has a \"tls\" that reads $", field,
+                                  ", a field with \"secret\": true - a CA and "
+                                  "the verify switch are plain fields"));
+        }
+    }
+
     // The region field is the engine's to add; a host template reads a
     // plain string
     if (auto wrong = checkHostFields(decl, *fields)) return refuse(wrong);
@@ -3491,6 +4216,10 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
         return refuse(
             "has \"bodyTargets\" but no \"scopes\" field at its top level - "
             "the targets a body may name are the connection's scopes");
+    if (decl.isMember("objectPaths") && !scoped)
+        return refuse(
+            "has \"objectPaths\" but no \"scopes\" field at its top level - "
+            "the scope an object's name follows is one the connection lists");
 
     // A login type's connection lists there its tiers (read, write) and the
     // databases it may log in to, so a login type without the field could

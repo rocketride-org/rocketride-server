@@ -236,29 +236,46 @@ def test_a_transient_failure_is_retried_with_the_120_second_timeout_on_every_att
     assert waits == [2, 4, 8]
 
 
-def test_four_attempts_at_most_then_the_status_error_propagates(node, waits):
+def test_four_attempts_at_most_then_the_failure_names_v0_and_its_status(node, waits):
     client, seen = _upstream_client([503])
-    with client, pytest.raises(httpx.HTTPStatusError) as raised:
+    with client, pytest.raises(RuntimeError) as raised:
         _instance(node, client).generate_ui({'prompt': 'p'})
 
     assert len(seen) == 4
-    assert raised.value.response.status_code == 503
+    # R344 L2: v0 and its status, never httpx's text naming the egress proxy's address
+    assert str(raised.value) == 'v0 request failed (HTTP 503)'
 
 
-def test_a_refused_key_is_not_retried(node, waits):
-    client, seen = _upstream_client([401])
-    with client, pytest.raises(httpx.HTTPStatusError):
+def test_a_refused_key_is_not_retried_and_v0s_message_is_named(node, waits):
+    client, seen = _upstream_client([httpx.Response(401, json={'error': {'message': 'Invalid API key'}})])
+    with client, pytest.raises(RuntimeError) as raised:
         _instance(node, client).generate_ui({'prompt': 'p'})
 
     assert len(seen) == 1
+    assert str(raised.value) == 'v0 request failed (HTTP 401): Invalid API key'
 
 
 def test_a_redirect_is_not_followed_and_raises(node, waits):
     client, seen = _upstream_client([httpx.Response(302, headers={'location': 'https://elsewhere.example/'})])
-    with client, pytest.raises(httpx.HTTPStatusError):
+    with client, pytest.raises(RuntimeError, match=r'^v0 request failed \(HTTP 302\)$'):
         _instance(node, client).generate_ui({'prompt': 'p'})
 
     assert len(seen) == 1
+
+
+def test_a_refusal_by_the_egress_proxy_names_the_proxys_reason_and_never_its_address(node, waits):
+    refusal = httpx.Response(
+        403,
+        headers={'x-rr-proxy': 'refused'},
+        json={'error': 'request_not_allowed', 'message': 'The v0 credential does not allow this request'},
+    )
+    client, seen = _upstream_client([refusal])
+    with client, pytest.raises(RuntimeError) as raised:
+        _instance(node, client).refine_ui({'prompt': 'p', 'chat_id': 'abc'})
+
+    assert len(seen) == 1
+    assert str(raised.value) == 'v0 request refused by the egress proxy: The v0 credential does not allow this request'
+    assert '/h/v0' not in str(raised.value) and '7480' not in str(raised.value)
 
 
 def test_a_body_that_is_not_json_raises(node):

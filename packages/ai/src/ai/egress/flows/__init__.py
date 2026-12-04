@@ -87,12 +87,17 @@ class TokenFlow:
     Attributes:
         name: The name a type's ``token`` member gives.
         required: The type's fields the flow reads: a type naming it declares every one.
+        secret: Those of :attr:`required` it reads from the connection's
+            secret fields only (a client secret, a key file): a type naming it
+            declares each one ``secret: true``, so the value is kept sealed
+            and never listed.
         provides: The fields it mints for each request: a type naming it
             declares every one, so its placements may write them.
     """
 
     name: str = ''
     required: FrozenSet[str] = frozenset()
+    secret: FrozenSet[str] = frozenset()
     provides: FrozenSet[str] = frozenset()
 
     async def fields(self, grant: Grant, client: httpx.AsyncClient) -> Mapping[str, str]:
