@@ -3606,8 +3606,7 @@ TEST_CASE("store::Services::credentialTypes") {
         const std::string label(63, 'a');
         auto longHost = ownType();
         longHost["connect"] = json::Value{json::arrayValue};
-        longHost["connect"].append(label + "." + label + "." + label + "." +
-                                   label);
+        longHost["connect"].append(_ts(label, ".", label, ".", label, ".", label));
         REQUIRE_ERROR(resolveDefinition(credentialNode(longHost)),
                       Ec::InvalidParam, entry(1).c_str());
 
