@@ -264,6 +264,14 @@ def _trailers_only(status: int, message: str) -> List[Tuple[bytes, bytes]]:
     ]
 
 
+def _trailers_lost(provider: str) -> List[Tuple[bytes, bytes]]:
+    """The trailers that end a call whose upstream connection was lost after its answer began: UNAVAILABLE."""
+    return [
+        (b'grpc-status', str(UNAVAILABLE).encode('ascii')),
+        (b'grpc-message', _grpc_message(f'{provider} closed the connection')),
+    ]
+
+
 def is_loopback(peer: Optional[str]) -> bool:
     """
     Whether a connection's peer address is this machine's loopback.
@@ -1405,7 +1413,12 @@ class _Stream:
                     if self.traffic is not None:
                         self.traffic.status = 502
                     raise _Refusal(UNAVAILABLE, f'{provider.name} closed the connection')
-                self.down.reset(self.stream_id, h2.errors.ErrorCodes.CANCEL)
+                # Its answer under way: trailers of UNAVAILABLE end it, what grpcio reports
+                # when a direct channel's connection is lost mid-call (pymilvus retries on
+                # it); a reset with CANCEL read as CANCELLED, which no SDK retries
+                if self.traffic is not None:
+                    self.traffic.grpc_status = UNAVAILABLE
+                self.down.send_headers(self.stream_id, _trailers_lost(provider.name), end=True)
                 return
 
     @staticmethod
