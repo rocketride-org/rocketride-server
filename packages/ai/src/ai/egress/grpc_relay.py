@@ -909,7 +909,11 @@ class _Downstream:
     # ---- upstream connections -------------------------------------------------------
 
     async def upstream_for(
-        self, origin: str, tls_key: str = '', context: Optional[ssl.SSLContext] = None
+        self,
+        origin: str,
+        tls_key: str = '',
+        context: Optional[ssl.SSLContext] = None,
+        timeout: Optional[float] = CONNECT_TIMEOUT,
     ) -> '_Upstream':
         """
         This connection's HTTP/2 connection to an origin, with a TLS context, opened on first use.
@@ -918,6 +922,9 @@ class _Downstream:
             origin: The provider's origin.
             tls_key: The key its context is pooled by (``GrpcRelay.context_for``): ``''`` for the relay's own.
             context: That context; the relay's own when None.
+            timeout: The bound on opening it (the type's connect timeout): an
+                attempt past it fails, and leaves the pool, for every stream
+                waiting on it, so the next stream makes a fresh one.
 
         Raises:
             DestinationRefused: The origin's address is refused.
@@ -940,7 +947,7 @@ class _Downstream:
             # The attempt is the connection's, not this stream's: it runs as a
             # task of its own, so a stream cancelled while it waits (its
             # engine gone, its control cut) leaves it to the others waiting on it
-            attempt = asyncio.get_running_loop().create_task(upstream.connect())
+            attempt = asyncio.get_running_loop().create_task(upstream.connect(timeout))
 
             def failed(done: 'asyncio.Task', upstream: '_Upstream' = upstream) -> None:
                 # a failed attempt leaves the map, whoever is still waiting
@@ -1144,7 +1151,9 @@ class _Stream:
             for attempt in range(2):
                 # the type's own connect timeout, where its cluster is slow to accept
                 connect_wait = provider.timeouts.connect or CONNECT_TIMEOUT
-                self.up = await asyncio.wait_for(self.down.upstream_for(origin, tls_key, context), connect_wait)
+                self.up = await asyncio.wait_for(
+                    self.down.upstream_for(origin, tls_key, context, connect_wait), connect_wait
+                )
                 try:
                     self.up_id = await self.up.open_stream(upstream_headers)
                     break
@@ -1523,17 +1532,23 @@ class _Upstream:
         if self.closed:
             raise ConnectionError('the upstream connection ended')
 
-    async def connect(self) -> None:
+    async def connect(self, timeout: Optional[float] = CONNECT_TIMEOUT) -> None:
         """
         Resolve and check the origin's host, connect to an address that passed, and speak HTTP/2.
+
+        Args:
+            timeout: The bound on all of it (the type's connect timeout), a
+                tunnel through the operator's proxy included: a proxy that
+                takes the connection and never answers CONNECT fails it here.
 
         Raises:
             DestinationRefused: The host does not resolve, an address is refused,
                 or cleartext would reach a public address.
             OSError: No address answered, or the provider did not choose h2.
+            asyncio.TimeoutError: It took longer than ``timeout``.
         """
         try:
-            await self._connect()
+            await asyncio.wait_for(self._connect(timeout), timeout)
         except BaseException:
             # a stream waiting on this connection (``ready``) must see it failed
             self.closed = True
@@ -1543,7 +1558,7 @@ class _Upstream:
         finally:
             self._connected.set()
 
-    async def _connect(self) -> None:
+    async def _connect(self, timeout: Optional[float] = CONNECT_TIMEOUT) -> None:
         relay = self.relay
         parts = urlsplit(self.origin)
         host, secure = parts.hostname or '', parts.scheme == 'https'
@@ -1574,7 +1589,7 @@ class _Upstream:
                 )
                 if tunnels_by_name(proxy, host, port, checked):
                     through_proxy(proxy, host, port, None)
-                    self.reader, self.writer = await tunnel_streams(proxy, host, port, None, relay.roots)
+                    self.reader, self.writer = await tunnel_streams(proxy, host, port, timeout, relay.roots)
                     await self._tls_in_tunnel(host)
                     await self._speak_h2(host)
                     return
@@ -1601,7 +1616,7 @@ class _Upstream:
             tunnelled = through_proxy(proxy, host, port, address)
             try:
                 if tunnelled:
-                    self.reader, self.writer = await tunnel_streams(proxy, str(address), port, None, relay.roots)
+                    self.reader, self.writer = await tunnel_streams(proxy, str(address), port, timeout, relay.roots)
                     if secure:
                         await self._tls_in_tunnel(host)
                 else:

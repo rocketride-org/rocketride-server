@@ -261,10 +261,12 @@ class _Background:
 class _ConnectProxy:
     """A CONNECT proxy that records each request's head and forwards the tunnel to ``forward``, whatever it was asked."""
 
-    def __init__(self, background, forward_port, answer=b'HTTP/1.1 200 Connection established\r\n\r\n'):
+    def __init__(self, background, forward_port, answer=b'HTTP/1.1 200 Connection established\r\n\r\n', hang_first=0):
         self.background = background
         self.forward_port = forward_port
         self.answer = answer
+        # the first this many tunnels are taken and never answered, as a stuck proxy does
+        self.hang_first = hang_first
         self.heads = []
         self.server = background.run(asyncio.start_server(self._handle, '127.0.0.1', 0))
         self.port = self.server.sockets[0].getsockname()[1]
@@ -272,6 +274,12 @@ class _ConnectProxy:
     async def _handle(self, reader, writer):
         head = await reader.readuntil(b'\r\n\r\n')
         self.heads.append(head.decode('latin-1'))
+        if self.hang_first:
+            self.hang_first -= 1
+            # no answer: held until the client gives up and closes
+            await reader.read()
+            writer.close()
+            return
         writer.write(self.answer)
         await writer.drain()
         if not self.answer.split(b' ', 2)[1].startswith(b'2'):
@@ -569,4 +577,78 @@ def test_the_grpc_relay_by_name_refuses_a_name_resolving_here_to_a_metadata_addr
         assert stand_in.heads == []
     finally:
         core.stop()
+        background.stop()
+
+
+def test_a_hung_proxy_fails_one_grpc_attempt_in_time_and_the_next_stream_connects_afresh(tmp_path, monkeypatch):
+    """Item 5: a proxy that takes the connection and never answers CONNECT; the attempt is bounded and leaves the pool."""
+    import time
+    from concurrent import futures
+
+    from ai.egress import grpc_relay
+    from ai.egress.core import ProxyCore
+    from ai.egress.grpc_relay import GrpcRelay, upstream_context
+    from ai.egress.identity import EngineRef, Grant
+    from ai.egress.label import Label
+
+    from .types_fixture import kind, types_of
+
+    # the type's connect timeout, short (the relay reads it per stream)
+    monkeypatch.setattr(grpc_relay, 'CONNECT_TIMEOUT', 1.0)
+    ca, leaf = _pki(tmp_path, 'milvus.example.com')
+    pem = leaf.read_bytes()
+    cert_pem = pem.split(b'-----END CERTIFICATE-----')[0] + b'-----END CERTIFICATE-----\n'
+    key_pem = pem[len(cert_pem) - 1 :].lstrip()
+
+    def unary(request, context):
+        return b'echo:' + request
+
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=2))
+    handler = grpc.method_handlers_generic_handler('pkg.Echo', {'Unary': grpc.unary_unary_rpc_method_handler(unary)})
+    server.add_generic_rpc_handlers((handler,))
+    provider_port = server.add_secure_port('127.0.0.1:0', grpc.ssl_server_credentials([(key_pem, cert_pem)]))
+    server.start()
+    background = _Background()
+    core = ProxyCore(workers=1, name='egress-proxy-hung-test')
+    core.start()
+    try:
+        stand_in = _ConnectProxy(background, provider_port, hang_first=1)
+        origin = f'https://milvus.example.com:{provider_port}'
+
+        class Identity:
+            async def engine_for(self, token, peer):
+                return EngineRef('e1')
+
+            async def grant(self, engine, label, provider):
+                return Grant(label.control_id, label.account, provider, origin, {'apikey': 'k'}, targets=())
+
+            async def admits(self, engine, label):
+                return None
+
+        bearer = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
+        relay = GrpcRelay(
+            identity=Identity(),
+            types=types_of(echo=kind(bearer, transport='grpc', grpcServices=['pkg.Echo'])),
+            context=upstream_context(ca=str(ca)),
+            resolver=lambda host, port, *args, **kwargs: [(2, 1, 6, '', (PUBLIC, port))],
+            proxy=_proxy(port=stand_in.port),
+        )
+        port = core.add_tcp_listener('grpc-hung', relay.handle, '127.0.0.1').port
+        label = str(Label('0123456789abcdef0123456789abcdef', 'store'))
+        metadata = (('x-rr-credential', label), ('x-rr-engine', 'token'))
+        # One engine connection for both calls: the second must not wait on the first's attempt
+        with grpc.insecure_channel(f'127.0.0.1:{port}') as channel:
+            call = channel.unary_unary('/pkg.Echo/Unary')
+            started = time.monotonic()
+            with pytest.raises(grpc.RpcError) as hung:
+                call(b'hi', metadata=metadata, timeout=20)
+            assert hung.value.code() == grpc.StatusCode.UNAVAILABLE
+            assert time.monotonic() - started < 5
+            assert call(b'again', metadata=metadata, timeout=20) == b'echo:again'
+        assert len(stand_in.heads) == 2
+    finally:
+        # the provider and the relay first, so the stand-in's tunnels see their ends before its loop stops
+        server.stop(0).wait(5)
+        core.stop()
+        background.run(asyncio.sleep(0.2))
         background.stop()
