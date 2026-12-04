@@ -42,6 +42,7 @@ import type { SqlEndpoint, SqlDialect } from '../connect';
 import { announce } from '../a11y/announce';
 import { useSqlEnv } from '../sqlEnv';
 import { ALLOW_EXECUTE_OFF_TEXT, DATABASE_SAID_LABEL, GENERIC_ERROR_TEXT, describeFailure, maxRowsText } from '../sql/failure';
+import { learnExecuteOff } from '../sql/executeGate';
 import type { PlanParseResult } from '../sql/explain';
 import { buildExplain, countPlanNodes, formatRawPlan, parseExplain } from '../sql/explain';
 import { PlanTree } from './PlanTree';
@@ -192,8 +193,10 @@ export const ExplainPanel: React.FC<ExplainPanelProps> = ({ endpoint, dialect, s
 			// itself the way a Banner does — so say that it arrived.
 			announce(parsed.ok ? `Plan ready: ${countPlanNodes(parsed.root)} nodes` : 'Plan ready: raw output shown');
 		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			learnExecuteOff(endpoint.key, message);
 			if (signal.cancelled) return;
-			setError(err instanceof Error ? err.message : String(err));
+			setError(message);
 		} finally {
 			if (!signal.cancelled) setRunning(false);
 		}
