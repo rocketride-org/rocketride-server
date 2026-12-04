@@ -745,6 +745,91 @@ def test_a_custom_origin_form_both_parsers_refuse_is_refused_in_the_engines_word
     assert refusal in str(_refused(bearer('https://api.example.com', names=('url', 'apikey'), customOrigin=custom)))
 
 
+#: Values of ``defaultPort`` both parsers take on a connection-origin type (url, apikey), and
+#: the port each scheme then gets (None: its own 443 or 80). The engine's test "a defaultPort
+#: member is checked in the proxy's words" reads the same lists.
+DEFAULT_PORT_TAKEN = [
+    (6333, {'http': 6333, 'https': 6333}),
+    (1, {'http': 1, 'https': 1}),
+    (65535, {'http': 65535, 'https': 65535}),
+    ({'http': 19530}, {'http': 19530, 'https': None}),
+    ({'https': 8443}, {'http': None, 'https': 8443}),
+    ({'http': 19530, 'https': 443}, {'http': 19530, 'https': 443}),
+]
+
+#: The three refusals, in both parsers' words.
+DEFAULT_PORT_NOT_A_PORT = 'has a "defaultPort" that is neither a port from 1 to 65535 nor an object of them by scheme'
+DEFAULT_PORT_SCHEMES_REFUSED = 'has a "defaultPort" whose schemes are not one or both of http and https'
+DEFAULT_PORT_FOR_HTTP = 'has a "defaultPort" whose port for http is not one from 1 to 65535'
+
+#: Values both refuse on that type, and the refusal each gets (a port is a JSON integer from 1 to 65535).
+DEFAULT_PORT_REFUSED = [
+    (0, DEFAULT_PORT_NOT_A_PORT),
+    (65536, DEFAULT_PORT_NOT_A_PORT),
+    (-1, DEFAULT_PORT_NOT_A_PORT),
+    (6333.0, DEFAULT_PORT_NOT_A_PORT),
+    ('6333', DEFAULT_PORT_NOT_A_PORT),
+    (True, DEFAULT_PORT_NOT_A_PORT),
+    (None, DEFAULT_PORT_NOT_A_PORT),
+    ([6333], DEFAULT_PORT_NOT_A_PORT),
+    ({}, DEFAULT_PORT_SCHEMES_REFUSED),
+    ({'ftp': 21}, DEFAULT_PORT_SCHEMES_REFUSED),
+    ({'HTTP': 19530}, DEFAULT_PORT_SCHEMES_REFUSED),
+    ({'http': 19530, 'grpc': 1}, DEFAULT_PORT_SCHEMES_REFUSED),
+    ({'http': 0}, DEFAULT_PORT_FOR_HTTP),
+    ({'http': '19530'}, DEFAULT_PORT_FOR_HTTP),
+    ({'http': 19530.0}, DEFAULT_PORT_FOR_HTTP),
+    ({'http': True}, DEFAULT_PORT_FOR_HTTP),
+    ({'http': None}, DEFAULT_PORT_FOR_HTTP),
+    ({'https': 70000}, 'has a "defaultPort" whose port for https is not one from 1 to 65535'),
+]
+
+#: The refusal of a defaultPort on a type whose origin is not a connection's field.
+DEFAULT_PORT_NOT_FIELD = 'has a "defaultPort", which only a type whose origin is a connection\'s field ("$field") takes'
+
+
+@pytest.mark.parametrize('port, by_scheme', DEFAULT_PORT_TAKEN)
+def test_a_default_port_both_parsers_take_is_read(port, by_scheme):
+    # On an HTTP type, and on a gRPC type (the gRPC relay reads the same origin)
+    for schema in (bearer(defaultPort=port), _grpc(defaultPort=port)):
+        ctype = parse_type('acme', schema)
+        assert {scheme: ctype.default_port_for(scheme) for scheme in ('http', 'https')} == by_scheme
+
+
+@pytest.mark.parametrize('port, refusal', DEFAULT_PORT_REFUSED)
+def test_a_default_port_both_parsers_refuse_is_refused_in_the_engines_words(port, refusal):
+    assert refusal in str(_refused(bearer(defaultPort=port)))
+
+
+def test_a_type_with_no_default_port_keeps_every_schemes_own():
+    plain = parse_type('acme', bearer())
+    assert plain.default_port == () and plain.default_port_for('http') is None
+
+
+def test_a_default_port_is_only_for_a_type_whose_origin_is_a_connections_field():
+    # A fixed origin, a region's and a host template's name their own port
+    assert DEFAULT_PORT_NOT_FIELD in str(_refused(bearer('https://api.example.com', defaultPort=6333)))
+    assert DEFAULT_PORT_NOT_FIELD in str(_refused(bearer('https://api.example.com', defaultPort={'http': 19530})))
+    assert DEFAULT_PORT_NOT_FIELD in str(_refused(regional(defaultPort=6333)))
+    # A frame type's socket opens to its fixed origin
+    frame = [{'type': 'frame', 'pointer': '/d/token', 'when': {'/op': [2]}, 'value': '$apikey'}]
+    refused = _refused(kind(frame, 'https://gateway.example.com', names=('apikey',), defaultPort=6333))
+    assert 'takes its credential in a frame, so it has no "defaultPort"' in str(refused)
+    # A login type's login lane resolves its own origin: a member it does not take
+    assert 'defaultPort' in str(_refused(login(defaultPort=6333)))
+
+
+def test_qdrant_s_and_milvus_s_urls_with_no_port_go_where_their_old_nodes_went():
+    # Qdrant: the old node always added 6333, and Qdrant Cloud answers REST on it as on 443
+    qdrant = fixture_types().get('qdrant')
+    assert (qdrant.default_port_for('http'), qdrant.default_port_for('https')) == (6333, 6333)
+    # Milvus: the local profile dialled http://host:19530, the cloud profile https://host on 443
+    # (a Zilliz Cloud serverless URL names no port)
+    milvus = fixture_types().get('milvus')
+    assert (milvus.default_port_for('http'), milvus.default_port_for('https')) == (19530, None)
+    assert {t.name for t in fixture_types() if t.default_port} == {'qdrant', 'milvus'}
+
+
 def test_the_types_whose_old_nodes_read_an_endpoint_from_the_environment_take_a_custom_one():
     for name in ('google_storage', 'twelvelabs', 'reducto'):
         assert fixture_types().get(name).custom_origin_field == 'customEndpoint'

@@ -3040,6 +3040,80 @@ TEST_CASE("store::Services::credentialTypes") {
         }
     }
 
+    SECTION("a defaultPort member is checked in the proxy's words") {
+        // The port a connection's own URL goes to when it names none. The
+        // proxy's DEFAULT_PORT_TAKEN and DEFAULT_PORT_REFUSED
+        // (test_credential_types.py) are the same lists, and its _default_port
+        // refuses each in these words. The fixture type's origin is "$url".
+        // One port for every scheme, or an object of them by scheme
+        for (const auto &port :
+             {R"js(6333)js"_json, R"js(1)js"_json, R"js(65535)js"_json,
+              R"js({"http": 19530})js"_json, R"js({"https": 8443})js"_json,
+              R"js({"http": 19530, "https": 443})js"_json}) {
+            INFO(port.toStyledString());
+            auto type = ownType();
+            type["defaultPort"] = port;
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::string notAPort =
+            "has a \"defaultPort\" that is neither a port from 1 to 65535 nor "
+            "an object of them by scheme";
+        const std::string schemes =
+            "has a \"defaultPort\" whose schemes are not one or both of http "
+            "and https";
+        const std::string forHttp =
+            "has a \"defaultPort\" whose port for http is not one from 1 to "
+            "65535";
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js(0)js"_json, notAPort},
+            {R"js(65536)js"_json, notAPort},
+            {R"js(-1)js"_json, notAPort},
+            {R"js(6333.0)js"_json, notAPort},
+            {R"js("6333")js"_json, notAPort},
+            {R"js(true)js"_json, notAPort},
+            {R"js(null)js"_json, notAPort},
+            {R"js([6333])js"_json, notAPort},
+            {R"js({})js"_json, schemes},
+            {R"js({"ftp": 21})js"_json, schemes},
+            {R"js({"HTTP": 19530})js"_json, schemes},
+            {R"js({"http": 19530, "grpc": 1})js"_json, schemes},
+            {R"js({"http": 0})js"_json, forHttp},
+            {R"js({"http": "19530"})js"_json, forHttp},
+            {R"js({"http": 19530.0})js"_json, forHttp},
+            {R"js({"http": true})js"_json, forHttp},
+            {R"js({"http": null})js"_json, forHttp},
+            {R"js({"https": 70000})js"_json,
+             "has a \"defaultPort\" whose port for https is not one from 1 to "
+             "65535"},
+        };
+        for (const auto &[port, refusal] : refused) {
+            INFO(port.toStyledString());
+            auto type = ownType();
+            type["defaultPort"] = port;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+
+        // Only a type whose origin is a connection's field: a fixed origin
+        // names its own port
+        auto fixed = ownType();
+        fixed["origin"] = "https://api.example.com";
+        fixed["defaultPort"] = 6333;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(fixed)),
+                      Ec::InvalidParam,
+                      "has a \"defaultPort\", which only a type whose origin "
+                      "is a connection's field (\"$field\") takes");
+
+        // A login type's login lane resolves its own origin
+        auto database = loginType();
+        database["defaultPort"] = 5432;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(database)),
+                      Ec::InvalidParam,
+                      "has \"defaultPort\", which a login type (one with a "
+                      "\"protocol\") does not take");
+    }
+
     SECTION("a scopePatterns member is checked in the proxy's words") {
         // Whether a connection's targets may be patterns. The proxy's
         // SCOPE_PATTERNS_TAKEN and SCOPE_PATTERNS_REFUSED

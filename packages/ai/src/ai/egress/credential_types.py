@@ -81,6 +81,12 @@ A resolved type holds, as the engine hands it over:
   filled, it is where the connection's requests go in place of the type's
   origin, region or host template, under the same destination check and TLS
   rules as any connection's origin.
+- ``defaultPort``: a port from 1 to 65535 for every scheme (Qdrant's 6333),
+  or an object of them by scheme (Milvus's ``{"http": 19530}``), on a type
+  whose origin is a connection's field (``"$url"``) only: a connection URL
+  that names no port goes to its scheme's port there, on the HTTP and gRPC
+  relays alike; a scheme it does not name keeps its 443 or 80. Not on a
+  frame or login type.
 - ``usage``: the named parser reading the provider's token counts;
   ``includeUsage``: whether the relay asks a stream to report them.
 - ``clientBase``: the path a client's base URL ends with (``/v1``), so the
@@ -210,6 +216,7 @@ SCHEMA_KEYS = frozenset(
         'testList',
         'customOrigin',
         'scopePatterns',
+        'defaultPort',
     }
 )
 
@@ -340,6 +347,7 @@ _HTTP_ONLY_KEYS = frozenset(
         'testList',
         'customOrigin',
         'scopePatterns',
+        'defaultPort',
     }
 )
 
@@ -783,6 +791,10 @@ class CredentialType:
         custom_origin_field: The optional plain field where a connection may
             name its own origin (``customOrigin``); ``''`` when the type
             takes none.
+        default_port: The port a connection's own URL goes to when it names
+            none, by scheme (``defaultPort``): ``(('http', 19530),)``; a
+            scheme it does not name keeps its own 443 or 80. Empty when the
+            type takes none (:meth:`default_port_for`).
         object_paths: The paths where its provider takes an object's name
             as data after a scope (``objectPaths``, R261): on them the
             scope is judged strictly and the name forwarded untouched
@@ -832,6 +844,7 @@ class CredentialType:
     object_paths: Tuple[ObjectPath, ...] = ()
     tls: Optional[TlsFields] = None
     custom_origin_field: str = ''
+    default_port: Tuple[Tuple[str, int], ...] = ()
     origin: str = ''
     origin_field: str = ''
     client_base: str = ''
@@ -869,6 +882,18 @@ class CredentialType:
         if region_id is None or (isinstance(region_id, str) and not region_id.strip()):
             return self.regions[0]
         return next((region for region in self.regions if region.id == region_id), None)
+
+    def default_port_for(self, scheme: str) -> Optional[int]:
+        """
+        The port a connection URL of this scheme goes to when it names none (``defaultPort``).
+
+        Args:
+            scheme: The URL's scheme (``http``, ``https``).
+
+        Returns:
+            The type's port for it; None when the scheme keeps its own (443 or 80).
+        """
+        return next((port for named, port in self.default_port if named == scheme), None)
 
     @property
     def scoped(self) -> bool:
@@ -1333,6 +1358,78 @@ def _custom_origin(
             f'{where} has a "customOrigin" that reads ${name}, a field with "secret": true - an origin is a plain field'
         )
     return name
+
+
+#: The schemes a ``defaultPort`` object may name, in the order both parsers check them.
+DEFAULT_PORT_SCHEMES: Tuple[str, ...] = ('http', 'https')
+
+
+def _is_port(value: Any) -> bool:
+    """Whether a JSON value is a port: an integer from 1 to 65535 (a bool or a real is none)."""
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 65535
+
+
+def _default_port(
+    schema: Mapping[str, Any], where: str, origin_field: str, placements: Tuple[Placement, ...]
+) -> Tuple[Tuple[str, int], ...]:
+    """
+    A type's ``defaultPort``: the port a connection's own URL goes to when it names none.
+
+    Either one port for every scheme (Qdrant's 6333: its old node always
+    added it, and Qdrant Cloud answers on it as on 443), or an object of
+    ports by scheme, a scheme it does not name keeping its own 443 or 80
+    (Milvus's ``{"http": 19530}``: its old local profile dialled
+    ``http://host:19530``, its cloud profile ``https://host`` on 443). A
+    port is a whole number from 1 to 65535 (a JSON integer: a bool or a real
+    is none). Only on a type whose origin is a connection's field
+    (``"$url"``): a fixed origin, a region's or a host template's names its
+    own port. Not on a frame type. A login type takes none
+    (``_HTTP_ONLY_KEYS``). The same check as the engine's (services.cpp,
+    checkTypeShape), in the same words.
+
+    Args:
+        schema: The type as the engine resolved it.
+        where: What a refusal names.
+        origin_field: The field holding a connection's whole origin; ``''`` for any other origin.
+        placements: Its placements.
+
+    Returns:
+        ``((scheme, port), ...)`` for the schemes it sets; empty when the type takes none.
+
+    Raises:
+        CredentialTypeError: Neither a port nor an object of them, an object
+            naming no scheme or one but http and https, a scheme's port not
+            one, on a frame type, or on a type whose origin is not a
+            connection's field.
+    """
+    # Present is checked, as the engine checks it: a null is no port, never "none"
+    if 'defaultPort' not in schema:
+        return ()
+    raw = schema['defaultPort']
+    if _is_port(raw):
+        ports = tuple((scheme, raw) for scheme in DEFAULT_PORT_SCHEMES)
+    elif isinstance(raw, Mapping):
+        if not raw or any(key not in DEFAULT_PORT_SCHEMES for key in raw):
+            raise CredentialTypeError(
+                f'{where} has a "defaultPort" whose schemes are not one or both of http and https'
+            )
+        for scheme in DEFAULT_PORT_SCHEMES:
+            if scheme in raw and not _is_port(raw[scheme]):
+                raise CredentialTypeError(
+                    f'{where} has a "defaultPort" whose port for {scheme} is not one from 1 to 65535'
+                )
+        ports = tuple((scheme, raw[scheme]) for scheme in DEFAULT_PORT_SCHEMES if scheme in raw)
+    else:
+        raise CredentialTypeError(
+            f'{where} has a "defaultPort" that is neither a port from 1 to 65535 nor an object of them by scheme'
+        )
+    if any(p.kind == 'frame' for p in placements):
+        raise CredentialTypeError(f'{where} takes its credential in a frame, so it has no "defaultPort"')
+    if not origin_field:
+        raise CredentialTypeError(
+            f'{where} has a "defaultPort", which only a type whose origin is a connection\'s field ("$field") takes'
+        )
+    return ports
 
 
 def scope_pattern_refusal(ctype: 'CredentialType', targets: Iterable[str], field: str) -> Optional[str]:
@@ -1925,6 +2022,9 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     # Step 8e: a field where a connection may name its own origin (a self-hosted endpoint, an emulator)
     custom_origin_field = _custom_origin(schema, where, fields, placements)
 
+    # Step 8f: the port a connection's own URL goes to when it names none
+    default_port = _default_port(schema, where, origin_field, placements)
+
     # Step 9: what its rules judge is what the relay holds when it judges: a
     # request is judged before a token is minted (with a stand-in where the
     # minted fields go, so a refused request mints nothing) and before it is
@@ -1978,6 +2078,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         object_paths=object_paths,
         tls=tls,
         custom_origin_field=custom_origin_field,
+        default_port=default_port,
         origin=fixed,
         origin_field=origin_field,
         client_base=client_base,
