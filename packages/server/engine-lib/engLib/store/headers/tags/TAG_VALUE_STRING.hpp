@@ -50,14 +50,26 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		Set the string - may not be null terminated if the
-    ///		string length is != 0
+    ///		The most bytes the string can take, including its
+    ///		terminating NUL. Tags are built in MAX_TAGSIZE buffers
+    //-----------------------------------------------------------------
+    _const uint32_t MAX_VALUE_SIZE = MAX_IOSIZE;
+    static_assert(sizeof(TAG) + offsetof(DATA, value) + MAX_VALUE_SIZE <=
+                      MAX_TAGSIZE,
+                  "The string must fit in the tag buffer");
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Set the string. A string longer than MAX_VALUE_SIZE - 1
+    ///		bytes is cut to fit. The value is always NUL terminated
+    ///		and the payload size counts only the bytes copied
     //-----------------------------------------------------------------
     auto setString(Text *pValue) {
-        const auto pString = pValue->c_str();
-        Txtcpy(data.value, MAX_IOSIZE, pString);
+        const auto stringSize =
+            (Dword)std::min<size_t>(pValue->size(), MAX_VALUE_SIZE - 1);
+        memcpy(data.value, pValue->data(), stringSize);
+        data.value[stringSize] = 0;
 
-        const auto stringSize = (Dword)pValue->size();
         setPayloadSize(stringSize + 1);
         return this;
     }

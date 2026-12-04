@@ -73,6 +73,12 @@ Error IServiceFilterInstance::sendTagMetadata(ServicePipe &target,
     // Stringify the json object
     auto metadataString = metadata.stringify(true);
 
+    // Cut JSON cannot be parsed, so refuse metadata the tag cannot hold
+    if (metadataString.size() >= TAG_OBJECT_METADATA::MAX_VALUE_SIZE)
+        return APERR(Ec::InvalidParam, "Metadata is", metadataString.size(),
+                     "bytes, the most a metadata tag holds is",
+                     TAG_OBJECT_METADATA::MAX_VALUE_SIZE - 1);
+
     // Build the tag
     const auto pMetadata =
         TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)
