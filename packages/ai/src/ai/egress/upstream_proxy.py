@@ -299,6 +299,26 @@ def through_proxy(proxy: Optional[UpstreamProxy], host: str, port: int, address:
     return True
 
 
+def tunnels_by_name(proxy: UpstreamProxy, host: str, port: int, checked: Optional[Sequence[Any]]) -> bool:
+    """
+    Whether a name passed by :func:`~ai.egress.destination.check_proxy_name` is tunnelled by name (PROXY_RESOLVES).
+
+    A name that resolves here goes direct when NO_PROXY names one of its
+    addresses (a CIDR block or an address), as a resolved destination would;
+    a name only the proxy resolves meets NO_PROXY's names alone (already applied).
+
+    Args:
+        proxy: The proxy, its ``by_name`` on.
+        host: The provider's host.
+        port: Its port.
+        checked: The addresses the name resolves to here, None when only the proxy resolves it.
+
+    Returns:
+        True to send CONNECT by name; False to resolve and connect as for any destination.
+    """
+    return not (checked and any(bypasses(proxy, host, port, address) for address in checked))
+
+
 def connect_request(proxy: UpstreamProxy, target: str, port: int) -> bytes:
     """
     The CONNECT request that opens a tunnel to a target: its address, or its name under :data:`PROXY_RESOLVES`.

@@ -42,9 +42,13 @@ falls back to a direct connection.
 
 Some networks give the server no DNS for public names: only the proxy can resolve them. There the egress
 proxy cannot look up and check an address itself. Setting `RR_EGRESS_PROXY_RESOLVES=true` makes it ask the
-proxy for a tunnel **by name** instead, with no lookup or check of its own. What that gives up: your proxy, not
-the egress proxy, decides which address a connection's key goes to. Leave it off anywhere the server can
-resolve public names.
+proxy for a tunnel **by name** instead. What it can still tell, it still refuses: a cloud metadata service's
+name (`metadata.google.internal`, `instance-data` and the like); where the server does not reach its own
+network, a name that is never public (`localhost`, names under `.internal`, `.local`, `.home.arpa` or a
+cluster's `.svc`); and a name that does resolve on the server to an address it refuses. A name that resolves on
+the server to an address `NO_PROXY` names goes direct. A name only your proxy can resolve is not checked: your
+proxy, not the egress proxy, decides which address a connection's key goes to. Leave it off anywhere the server
+can resolve public names.
 
 ## What goes direct
 

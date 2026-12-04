@@ -102,7 +102,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response, Streamin
 from starlette.types import Receive, Scope, Send
 
 from .credential_types import CredentialType, CredentialTypes, FieldMissing, pem_problem
-from .destination import DestinationRefused, Resolver, is_private, resolve_destination
+from .destination import DestinationRefused, Resolver, check_proxy_name, is_private, resolve_destination
 from .flows import FlowError
 from .identity import EngineRef, Grant, Identity, IdentityError
 
@@ -132,6 +132,7 @@ from .upstream_proxy import (
     bypasses,
     through_proxy,
     tunnel_httpcore,
+    tunnels_by_name,
 )
 from .usage import MAX_JSON, Usage, add_stream_usage, make_tap
 
@@ -2048,8 +2049,11 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
         """
         # Step 0 (R368, Rod's decision b): where only the operator's proxy
         # resolves public names, its opt-in sends a TLS connection's CONNECT
-        # by name, with no local resolution or check (the proxy then decides
-        # where the key goes); cleartext is still resolved here, private only
+        # by name (the proxy then decides where the key goes). What this
+        # server can tell it still refuses (check_proxy_name: a metadata name,
+        # a name never public, one resolving here to a refused address), and a
+        # name resolving here meets NO_PROXY's address entries; cleartext is
+        # still resolved here, private only
         proxy = self._proxy
         if (
             proxy is not None
@@ -2058,11 +2062,31 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
             and not _is_address(host)
             and not bypasses(proxy, host, port)
         ):
+            loop = asyncio.get_running_loop()
+            started = loop.time()
             try:
-                through_proxy(proxy, host, port, None)
-            except UpstreamProxyError as error:
-                raise ProxyTunnelError(str(error)) from None
-            return await tunnel_httpcore(proxy, self._inner, host, port, timeout, self._roots, socket_options)
+                checked = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None,
+                        lambda: check_proxy_name(
+                            host,
+                            port,
+                            extra_refused=self._refused,
+                            resolver=self._resolver,
+                            allow_private=self._allow_private,
+                        ),
+                    ),
+                    timeout,
+                )
+            except asyncio.TimeoutError:
+                raise httpcore.ConnectTimeout(f'{host} did not resolve within the connect timeout') from None
+            if tunnels_by_name(proxy, host, port, checked):
+                try:
+                    through_proxy(proxy, host, port, None)
+                except UpstreamProxyError as error:
+                    raise ProxyTunnelError(str(error)) from None
+                remaining = None if timeout is None else max(timeout - (loop.time() - started), 0.0)
+                return await tunnel_httpcore(proxy, self._inner, host, port, remaining, self._roots, socket_options)
 
         # Step 1: resolve and check, on the proxy's worker pool (resolution
         # blocks). The connect timeout bounds the lookup as well: httpcore sets

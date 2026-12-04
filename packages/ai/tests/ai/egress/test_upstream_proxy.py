@@ -36,6 +36,7 @@ import asyncio
 import datetime
 import ipaddress
 import logging
+import socket
 import ssl
 import tempfile
 import threading
@@ -49,7 +50,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from ai.egress import http_relay
+from ai.egress import destination, http_relay
+from ai.egress.destination import DestinationRefused
 from ai.egress.http_relay import create_upstream_client, unreachable_cause
 from ai.egress.trust import OperatorRoots, http_context
 from ai.egress.upstream_proxy import (
@@ -61,6 +63,7 @@ from ai.egress.upstream_proxy import (
     proxy_settings,
     through_proxy,
     tunnel_answer,
+    tunnels_by_name,
 )
 
 #: A global address the provider's name resolves to (never connected to: the stand-in proxy goes to the local server).
@@ -315,9 +318,30 @@ def world(monkeypatch, tmp_path):
         resolved.append(host)
         return [ipaddress.ip_address(PUBLIC)]
 
+    # The by-name check, with this machine's DNS standing in: a name in `answers` resolves here, any other does not
+    checked, answers = [], {}
+
+    def by_name(host, port, **kwargs):
+        checked.append(host)
+
+        def getaddrinfo(name, port, **_kwargs):
+            if name not in answers:
+                raise socket.gaierror(socket.EAI_NONAME, 'Name or service not known')
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (answers[name], port))]
+
+        return destination.check_proxy_name(host, port, **{**kwargs, 'resolver': getaddrinfo})
+
     monkeypatch.setattr(http_relay, 'resolve_destination', resolve)
+    monkeypatch.setattr(http_relay, 'check_proxy_name', by_name)
     try:
-        yield {'ca': ca, 'leaf': leaf, 'background': background, 'resolved': resolved}
+        yield {
+            'ca': ca,
+            'leaf': leaf,
+            'background': background,
+            'resolved': resolved,
+            'checked': checked,
+            'answers': answers,
+        }
     finally:
         background.stop()
 
@@ -384,7 +408,48 @@ def test_by_name_the_tunnel_names_the_host_and_nothing_is_resolved_here(world):
     response = _get(world, _proxy(port=stand_in.port, by_name=True), provider.port)
     assert response.status_code == 200
     assert stand_in.heads[0].startswith(f'CONNECT store.example.com:{provider.port} HTTP/1.1\r\n')
-    assert world['resolved'] == []
+    # The name was looked at here, found only by the proxy, and tunnelled by name; never resolved to connect
+    assert world['checked'] == ['store.example.com'] and world['resolved'] == []
+
+
+def _get_host(world, proxy, host, port):
+    """One GET to ``host`` through the HTTP relay's upstream client and the proxy."""
+
+    async def go():
+        async with create_upstream_client(
+            public_only=True, verify=http_context(OperatorRoots()), proxy=proxy, http2=False
+        ) as client:
+            return await client.get(f'https://{host}:{port}/x')
+
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    'host, answer, words',
+    [
+        ('metadata.google.internal', None, 'a cloud metadata service'),
+        ('db.internal', None, 'a name that is never public'),
+        ('innocent.example.com', '169.254.169.254', '169.254.169.254'),
+    ],
+    ids=['metadata name', 'never public', 'resolves to metadata'],
+)
+def test_by_name_what_this_server_can_tell_is_still_refused_and_nothing_reaches_the_proxy(world, host, answer, words):
+    # Item 7 (R365/R368 review): the by-name opt-in no longer skips every destination rule
+    stand_in = _ConnectProxy(world['background'], 9)
+    if answer:
+        world['answers'][host] = answer
+    with pytest.raises(DestinationRefused, match=words):
+        _get_host(world, _proxy(port=stand_in.port, by_name=True), host, 443)
+    assert stand_in.heads == []
+
+
+def test_by_name_a_name_resolving_here_meets_no_proxys_address_entries():
+    proxy = _proxy(no_proxy=('93.184.216.0/24',), by_name=True)
+    # resolving here into a NO_PROXY block: direct, as any resolved destination
+    assert tunnels_by_name(proxy, 'api.example.com', 443, [ipaddress.ip_address('93.184.216.34')]) is False
+    # elsewhere, or only the proxy resolves it: by name
+    assert tunnels_by_name(proxy, 'api.example.com', 443, [ipaddress.ip_address('8.8.8.8')]) is True
+    assert tunnels_by_name(proxy, 'api.example.com', 443, None) is True
 
 
 def test_the_grpc_relay_tunnels_to_the_checked_address(tmp_path):
@@ -449,3 +514,51 @@ def test_the_grpc_relay_tunnels_to_the_checked_address(tmp_path):
         background.stop()
         server.stop(0)
         _ = tempfile  # the CA files live in tmp_path
+
+
+def test_the_grpc_relay_by_name_refuses_a_name_resolving_here_to_a_metadata_address():
+    """Item 7 on the gRPC relay: by name, a name this server resolves to 169.254.169.254 is refused, never tunnelled."""
+    from ai.egress.core import ProxyCore
+    from ai.egress.grpc_relay import GrpcRelay, upstream_context
+    from ai.egress.identity import Grant
+    from ai.egress.label import Label
+
+    from .types_fixture import kind, types_of
+
+    background = _Background()
+    core = ProxyCore(workers=1, name='egress-proxy-by-name-test')
+    core.start()
+    try:
+        stand_in = _ConnectProxy(background, 9)
+        origin = 'https://milvus.example.com:19530'
+
+        class Identity:
+            async def engine_for(self, token, peer):
+                from ai.egress.identity import EngineRef
+
+                return EngineRef('e1')
+
+            async def grant(self, engine, label, provider):
+                return Grant(label.control_id, label.account, provider, origin, {'apikey': 'k'}, targets=())
+
+            async def admits(self, engine, label):
+                return None
+
+        bearer = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
+        relay = GrpcRelay(
+            identity=Identity(),
+            types=types_of(echo=kind(bearer, transport='grpc', grpcServices=['pkg.Echo'])),
+            context=upstream_context(),
+            resolver=lambda host, port, *args, **kwargs: [(2, 1, 6, '', ('169.254.169.254', port))],
+            proxy=_proxy(port=stand_in.port, by_name=True),
+        )
+        port = core.add_tcp_listener('grpc-by-name', relay.handle, '127.0.0.1').port
+        label = str(Label('0123456789abcdef0123456789abcdef', 'store'))
+        with grpc.insecure_channel(f'127.0.0.1:{port}') as channel:
+            call = channel.unary_unary('/pkg.Echo/Unary')
+            with pytest.raises(grpc.RpcError):
+                call(b'hi', metadata=(('x-rr-credential', label), ('x-rr-engine', 'token')), timeout=20)
+        assert stand_in.heads == []
+    finally:
+        core.stop()
+        background.stop()

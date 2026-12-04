@@ -98,7 +98,7 @@ import h2.settings
 import httpx
 
 from .credential_types import CredentialType, CredentialTypes, pem_problem
-from .destination import DestinationRefused, Resolver, is_private, resolve_destination
+from .destination import DestinationRefused, Resolver, check_proxy_name, is_private, resolve_destination
 from .flows import FlowError
 from .http_relay import (
     CREDENTIAL_HEADER,
@@ -118,7 +118,7 @@ from .http_relay import (
 from .identity import EngineRef, Grant, Identity, IdentityError
 from .label import LabelError, parse_label
 from .trust import OperatorRoots, grpc_context
-from .upstream_proxy import UpstreamProxy, UpstreamProxyError, bypasses, through_proxy, tunnel_streams
+from .upstream_proxy import UpstreamProxy, UpstreamProxyError, bypasses, through_proxy, tunnel_streams, tunnels_by_name
 
 _log = logging.getLogger(__name__)
 
@@ -1551,7 +1551,10 @@ class _Upstream:
         proxy = relay.proxy
 
         # Step 0 (R368, Rod's decision b): where only the operator's proxy resolves
-        # public names, its opt-in tunnels a TLS connection by name, unchecked here
+        # public names, its opt-in tunnels a TLS connection by name. What this
+        # server can tell it still refuses (check_proxy_name: a metadata name, a
+        # name never public, one resolving here to a refused address); a name
+        # resolving here meets NO_PROXY's address entries too
         if proxy is not None and proxy.by_name and secure:
             try:
                 ipaddress.ip_address(host)
@@ -1559,11 +1562,22 @@ class _Upstream:
             except ValueError:
                 literal = False
             if not literal and not bypasses(proxy, host, port):
-                through_proxy(proxy, host, port, None)
-                self.reader, self.writer = await tunnel_streams(proxy, host, port, None, relay.roots)
-                await self._tls_in_tunnel(host)
-                await self._speak_h2(host)
-                return
+                checked = await asyncio.get_running_loop().run_in_executor(
+                    None,
+                    lambda: check_proxy_name(
+                        host,
+                        port,
+                        extra_refused=relay.extra_refused,
+                        resolver=relay.resolver,
+                        allow_private=relay.allow_private,
+                    ),
+                )
+                if tunnels_by_name(proxy, host, port, checked):
+                    through_proxy(proxy, host, port, None)
+                    self.reader, self.writer = await tunnel_streams(proxy, host, port, None, relay.roots)
+                    await self._tls_in_tunnel(host)
+                    await self._speak_h2(host)
+                    return
 
         # Step 1: resolve and check on the worker pool (resolution blocks)
         loop = asyncio.get_running_loop()

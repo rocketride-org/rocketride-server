@@ -71,6 +71,17 @@ _PRIVATE = tuple(ipaddress.ip_network(net) for net in ('10.0.0.0/8', '172.16.0.0
 #: 192.0.0.0/24, which Python before 3.12.4 counts as global.
 _METADATA = frozenset({ipaddress.ip_address('fd00:ec2::254'), ipaddress.ip_address('192.0.0.192')})
 
+#: The names cloud metadata services answer at, refused by name where no address
+#: is checked (a name the operator's proxy resolves: :func:`check_proxy_name`).
+METADATA_NAMES = frozenset(
+    {'metadata', 'metadata.google.internal', 'metadata.goog', 'instance-data', 'instance-data.ec2.internal'}
+)
+
+#: Names under these are never public (RFC 6761 and 6762, RFC 8375, ICANN's
+#: .internal, a cluster's own service names): refused by name, where private is
+#: not allowed, when no address is checked.
+_PRIVATE_SUFFIXES = ('.internal', '.local', '.localhost', '.home.arpa', '.svc')
+
 
 class DestinationRefused(Exception):
     """A destination the proxy will not connect to, with a sentence for the user."""
@@ -342,3 +353,48 @@ def resolve_destination(
     if not addresses:
         raise NameUnresolved(f'{name!r} resolves to no address')
     return addresses
+
+
+def check_proxy_name(
+    host: str,
+    port: int,
+    *,
+    extra_refused: Iterable[Union[str, IPNetwork]] = (),
+    resolver: Resolver = socket.getaddrinfo,
+    allow_private: bool = False,
+) -> Optional[List[IPAddress]]:
+    """
+    The check for a name the operator's proxy resolves (``RR_EGRESS_PROXY_RESOLVES``), its CONNECT sent by name.
+
+    What this server can tell, it still refuses: a metadata service's name
+    (:data:`METADATA_NAMES`) always; where private is not allowed, a name
+    that is never public (``localhost``, :data:`_PRIVATE_SUFFIXES`); and a
+    name that does resolve here, to any address :func:`resolve_destination`
+    refuses. A name only the proxy resolves is NOT checked: where it goes is
+    the proxy's to decide, which is what the operator's opt-in says.
+
+    Args:
+        host: The provider's host, a name.
+        port: Its port.
+        extra_refused: The cluster's own ranges, refused as well.
+        resolver: ``socket.getaddrinfo`` or a stand-in.
+        allow_private: Let loopback and the private ranges through.
+
+    Returns:
+        The checked addresses when the name resolves here (so NO_PROXY's
+        address entries can be applied), None when only the proxy resolves it.
+
+    Raises:
+        DestinationRefused: A name refused by name, or one resolving here to a refused address.
+    """
+    name = host.lower().rstrip('.')
+    if name in METADATA_NAMES:
+        raise DestinationRefused(f'Open egress does not reach {host} (a cloud metadata service)')
+    if not allow_private and (name == 'localhost' or name.endswith(_PRIVATE_SUFFIXES)):
+        raise DestinationRefused(f'Open egress does not reach {host} (a name that is never public)')
+    try:
+        return resolve_destination(
+            host, port, extra_refused=extra_refused, resolver=resolver, allow_private=allow_private
+        )
+    except NameUnresolved:
+        return None
