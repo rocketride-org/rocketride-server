@@ -4786,11 +4786,11 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
         std::vector<Text> required;
         collectRequiredNames(*fields, required);
         for (const auto &group : decl["oneOf"])
-            for (const auto &name : group)
+            for (const auto &member : group)
                 if (std::find(required.begin(), required.end(),
-                              Text{name.asString()}) != required.end())
+                              Text{member.asString()}) != required.end())
                     return refuse(_ts(
-                        "has a \"oneOf\" that names $", name.asString(),
+                        "has a \"oneOf\" that names $", member.asString(),
                         ", a field the type requires - a connection holds "
                         "one group or another"));
     }
