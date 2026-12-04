@@ -21,9 +21,9 @@ import { ConnectionsTree } from './components/ConnectionsTree';
 import { ConversationPane } from './components/ConversationPane';
 import { movedKey, rowWanted } from './core/connectionRules';
 import type { AgentSessionMeta } from './core/history';
-import type { AgentInfo } from './core/model';
+import type { AgentInfo } from 'shared/explorer/pipe/model';
 import { useSelection, useViewChoice } from './core/selection';
-import { wayName } from './core/sources';
+import { wayName } from 'shared/explorer/pipe/sources';
 import { useConnections } from './core/useConnections';
 
 // =============================================================================
