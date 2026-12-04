@@ -497,14 +497,48 @@ class LoginLane:
         # Step 4: the tier: write logs in as the connection's user, read as its
         # read-only user, never falling back to the write user (R75)
         if WRITE_SCOPE in grant.scopes:
-            tier, missing = ctype.login, 'no_login'
+            tier = WRITE_SCOPE
         elif READ_SCOPE in grant.scopes:
-            tier, missing = ctype.read_tier, 'no_read_user'
+            tier = READ_SCOPE
         else:
             raise LoginRefused('no_scope', 'The approval grants neither read nor write')
+        upstream = await self.upstream_for(ctype, grant, protocol, database, tier, engine_id=engine.engine_id)
+        return grant, upstream
+
+    async def upstream_for(
+        self, ctype: CredentialType, grant: Grant, protocol: str, database: str, tier: str, *, engine_id: str = ''
+    ) -> Upstream:
+        """
+        Where one login on a grant goes, and as whom: the tier's user, the checked addresses, the TLS policy.
+
+        The second half of :meth:`authorize`, and what a connection's Test
+        logs in with (``connection_test``), so a Test reaches the database
+        exactly as a run does.
+
+        Args:
+            ctype: The connection's login type.
+            grant: The grant: its fields, its origin, its keyring row.
+            protocol: The listener's protocol.
+            database: The database to log in to.
+            tier: ``write`` (the connection's user) or ``read`` (its
+                read-only user), never one for the other (R75).
+            engine_id: The engine the session belongs to; none for a Test.
+
+        Returns:
+            The upstream.
+
+        Raises:
+            LoginRefused: ``no_login``, ``no_read_user``, ``bad_login``,
+                ``no_origin``, ``bad_origin``, ``bad_destination``, ``bad_sslmode``.
+        """
+        name = ctype.name
+        if tier == WRITE_SCOPE:
+            login_tier, missing = ctype.login, 'no_login'
+        else:
+            login_tier, missing = ctype.read_tier, 'no_read_user'
         try:
-            login_user = tier.user.render(grant.value) if tier is not None else ''
-            login_password = tier.password.render(grant.value) if tier is not None else ''
+            login_user = login_tier.user.render(grant.value) if login_tier is not None else ''
+            login_password = login_tier.password.render(grant.value) if login_tier is not None else ''
         except FieldMissing:
             login_user = login_password = ''
         if not login_user or not login_password:
@@ -538,7 +572,7 @@ class LoginLane:
         # certificate (in this login's context only, never a shared one)
         rootcert = grant.value('sslrootcert') or None
         tls = TlsPolicy.for_upstream(host, addresses, grant.value('sslmode'), self._hosted, rootcert)
-        return grant, Upstream(
+        return Upstream(
             protocol=protocol,
             host=host,
             port=port,
@@ -547,7 +581,7 @@ class LoginLane:
             password=login_password,
             database=database,
             tls=tls,
-            engine_id=engine.engine_id,
+            engine_id=engine_id,
             control_id=grant.control_id,
             row_id=grant.row_id,
             connect_timeout=ctype.timeouts.connect,
