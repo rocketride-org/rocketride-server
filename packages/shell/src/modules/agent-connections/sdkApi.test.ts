@@ -233,6 +233,9 @@ test('a create names its team and sends its scopes among the fields; update, del
 	// An update sends only the changes named
 	await api.updateConnection('k1', { fields: { url: 'u', scopes: ['docs', 'more'] } });
 	assert.deepEqual(sent.find(([call]) => call === 'update'), ['update', { id: 'k1', changes: { fields: { url: 'u', scopes: ['docs', 'more'] } } }]);
+	// ... and what the form loaded, when it says (R254)
+	await api.updateConnection('k1', { fields: { url: 'u', scopes: ['more'] }, scopesLoaded: ['docs'] });
+	assert.deepEqual(sent.filter(([call]) => call === 'update').at(-1), ['update', { id: 'k1', changes: { fields: { url: 'u', scopes: ['more'] }, scopesLoaded: ['docs'] } }]);
 	await api.deleteConnection('k1');
 	assert.deepEqual(sent.at(-1), ['delete', 'k1']);
 

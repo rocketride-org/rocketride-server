@@ -341,6 +341,11 @@ def test_a_grant_is_the_nodes_ask_within_the_connections_scopes():
 
 def test_a_label_asking_for_part_of_the_nodes_names_gets_that_part():
     assert granted_scopes(STORE, ['read', 'write'], ('read', 'write'), (), ('read',)) == (('read',), ())
+    # a per-call node (targets None): every target its connection lists, less its names, in one order
+    assert granted_scopes(STORE, ['read', 'notes', 'write', 'docs'], ('read', 'write'), None) == (
+        ('read', 'write'),
+        ('docs', 'notes'),
+    )
 
 
 def test_a_label_asking_for_a_name_its_node_does_not_declare_is_refused():

@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 611daa36779654533843749e35d174a0bcaaea90
+// Source commit: 97b88c4936e47fc90b0efdddd8a34cde19ff43a5
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -157,9 +157,16 @@ export declare class DAPException extends Error {
      */
     readonly pipelineKey?: string;
     /**
+     * The argument a `TASK_INVALID_ARGUMENT` refusal names, by its name
+     * (`name`, `scopes`, a node's id), never its value: the input a form
+     * shows the refusal at, as for a connection name another connection of
+     * the type already has.
+     */
+    readonly field?: string;
+    /**
      * Wraps a DAP error packet: its `message` becomes the error message, and
-     * its `code`, `hint`, `names`, `missing`, `authUrl` and `pipelineKey` are
-     * read into typed fields.
+     * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey` and
+     * `field` are read into typed fields.
      *
      * @param dapResult - The server's error packet (or one the SDK built).
      */
@@ -1744,6 +1751,28 @@ export interface UpdateCredentialParams {
     secretFields?: Record<string, string>;
     /** Enable or disable it (`auth_required` is the keyring's to set). */
     status?: "active" | "disabled";
+    /**
+     * With `scopes` among the fields: the scopes as read before this edit (what
+     * a form loaded). Then only this edit's removals and additions are applied,
+     * to the scopes stored when the server writes, so a scope allowed meanwhile
+     * by someone else is kept.
+     */
+    scopesLoaded?: string[];
+}
+/** One request of a credential's test: for one target of a type with targets, else the one request. */
+export interface CredentialTargetResult {
+    /** The target it was run for; absent for a type with no targets. */
+    scope?: string;
+    /** Whether it passed: the provider answered one of the statuses the type expects. */
+    ok: boolean;
+    /** The HTTP status the provider or the proxy answered; absent when none came back. */
+    status?: number;
+    /** The provider's own error code (`ContainerNotFound`, `NoSuchBucket`, a gRPC status's name such as `NOT_FOUND`, `status_field`), or `timed_out` / `unreachable`. */
+    code?: string;
+    /** The proxy's refusal code when the proxy refused it before the provider saw it (`request_not_allowed`; for gRPC, the status's name). */
+    refusal?: string;
+    /** What it found, in words a person reads; never a body, a header's value or a secret. */
+    message: string;
 }
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
 export interface CredentialTestResult {
@@ -1757,6 +1786,10 @@ export interface CredentialTestResult {
     available?: boolean;
     /** What the test found or why it failed, in words a person reads. */
     message?: string;
+    /** One per request sent, in order; absent from a server that predates them. */
+    results?: CredentialTargetResult[];
+    /** The targets past the most one test runs for, which were not tested. */
+    untested?: string[];
 }
 /** A team, as the Agent Connections screens name it. */
 export interface ConnectionsTeam {
@@ -2095,6 +2128,30 @@ export interface PipelineConfig {
  * it, and so does a DataPipe for its own transaction.
  */
 export type PipelineTraceLevel = "none" | "metadata" | "summary" | "full";
+/**
+ * An app's OWN pipe, named by reference: `use({ app })`, `submit({ app })`
+ * and `validate({ app })` take it in place of a pipeline.
+ *
+ * The server loads the pipe itself, from a version of the app it serves
+ * the caller, and runs it only when it is one of the `.pipe` files that
+ * version shipped, unchanged since deploy. The run is then verifiably the
+ * app's: its connections are the ones your organization chose for the app
+ * (agent key `app:<appId>/<project_id>`), and a body-sent run never shares
+ * its control. A version deployed before apps recorded their pipes is
+ * refused until it is redeployed.
+ *
+ * In an app on the shell, pass only `pipe`: the client the app gets from
+ * `useShellConnection()` or `useClient()` fills `appId` and `version` (the
+ * version the shell loaded). Anywhere else, pass all three.
+ */
+export interface AppPipeRef {
+    /** The app's registry name, `developerId.slug` (filled by the app's client on the shell). */
+    appId?: string;
+    /** The pipe's path inside the app's deployed source, as the source zip holds it (`pipelines/summarize.pipe`). */
+    pipe: string;
+    /** The registry version of the app the caller is served (filled by the app's client on the shell). */
+    version?: number;
+}
 /**
  * What `submit()` returns: the pipe `close` body plus the resolution stamps.
  *
@@ -3983,6 +4040,56 @@ export interface ValidationError {
     id?: string;
 }
 /**
+ * Why a node's credential is not bound, or was not looked up.
+ *
+ * Not bound: `none_chosen` (a connection of the type is open to the caller,
+ * none is chosen for the node), `no_connection_of_type` (none of the type is
+ * open to them), `disabled` (the chosen connection is disabled or was
+ * deleted), `chosen_unusable` (the chosen one moved level, changed type, or
+ * names an address its type no longer takes), `no_keyring` (the server keeps
+ * no connections), `connection_mismatch` (the chosen connection is for another
+ * account than the node's config names: it comes with `level` and `connection`),
+ * `lists_no_target` (a per-call node's chosen connection lists no target of
+ * its own to choose from per call: it comes with `level` and `connection`).
+ * Not looked up: `no_project_id`, `single_component`,
+ * `signed_out`, `keyring_silent`, `session_changed`, `scope_from_environment`,
+ * `pipeline_key_too_long`, `node_error` (the node's own credential settings
+ * are refused in `errors`).
+ */
+export type CredentialBindingReason = "none_chosen" | "no_connection_of_type" | "disabled" | "chosen_unusable" | "no_keyring" | "connection_mismatch" | "lists_no_target" | "no_project_id" | "single_component" | "signed_out" | "keyring_silent" | "session_changed" | "scope_from_environment" | "pipeline_key_too_long" | "node_error";
+/**
+ * Whether one node that needs a credential has one bound for the caller, as
+ * `validate()` found it: the lookup a start makes, stopped before any secret
+ * is opened.
+ */
+export interface CredentialBinding {
+    /** The node's id. */
+    id: string;
+    /** The node's provider. */
+    provider: string;
+    /** The credential type it needs. */
+    type: string;
+    /**
+     * `bound`: a connection is chosen and allows what the node asks for.
+     * `insufficient`: one is chosen but lacks `missing`. `unbound`: none is
+     * usable (`reason`). `unchecked`: not looked up (`reason`).
+     */
+    status: "bound" | "unbound" | "insufficient" | "unchecked";
+    /** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
+    level?: "user" | "team" | "org";
+    /** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
+    connection?: {
+        id: string;
+        name: string;
+    };
+    /** The scopes the node needs beyond the connection's: present when insufficient. */
+    missing?: string[];
+    /** Why: present when unbound or unchecked. */
+    reason?: CredentialBindingReason;
+    /** A sentence saying why: present with `reason`. */
+    message?: string;
+}
+/**
  * Result of a pipeline validation via `validate()`.
  *
  * The engine checks required fields and component references, then the
@@ -3998,6 +4105,12 @@ export interface ValidationResult {
     converted?: Record<string, unknown>;
     /** What the conversion changed or dropped, present when it ran. */
     conversion?: ValidationError[];
+    /**
+     * Each node that needs a credential, bound or not for the caller, in the
+     * pipeline's order: present when any node needs one. The errors say the
+     * same of each unbound node, word for word.
+     */
+    credentials?: CredentialBinding[];
     /** Additional fields from the engine response. */
     [key: string]: unknown;
 }
@@ -5410,12 +5523,14 @@ declare class CredentialsApi {
      */
     allow(credentialId: string, scopes: string[]): Promise<CredentialRecord>;
     /**
-     * Runs a credential's test: one cheap request to its provider.
+     * Runs a credential's test: one cheap request to its provider, through the
+     * egress proxy, for each target (at most ten).
      *
      * @param credentialId - An active connection of one of the person's levels.
-     * @returns Whether the provider accepted it, and why not; `available: false` when its type has no test yet.
+     * @param scopes - The targets to test (a node's own); omitted, the connection's own. A pattern among them runs the type's listing test.
+     * @returns Whether the provider accepted it, and why not, per target; `available: false` when its type has no test.
      */
-    test(credentialId: string): Promise<CredentialTestResult>;
+    test(credentialId: string, scopes?: string[]): Promise<CredentialTestResult>;
     /**
      * Adds a connection for the person, a team they administer or their org. A
      * team connection needs `team.admin` on that team, an org connection an org admin.
@@ -6991,10 +7106,18 @@ export declare class RocketRideClient extends DAPClient {
      * 2. `source` field inside the pipeline config
      * 3. Implied source: the single component whose config.mode is 'Source'
      *
-     * @param options.pipeline - Pipeline configuration to validate
+     * An app's own pipe validates by reference too (`app` in place of
+     * `pipeline`, as on {@link use}): the server loads it from the app's
+     * version exactly as a run does, and checks its connections, and records
+     * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
+     *
+     * @param options.pipeline - Pipeline configuration to validate (XOR with app)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell `{ pipe }`)
      * @param options.source - Optional override for the source component ID
      * @returns Promise resolving to validation result with errors, warnings,
-     *          and resolved component
+     *          and resolved component; `credentials` (when any node needs one) says, per node,
+     *          whether a credential is bound for the caller, and if not why (`CredentialBinding`)
+     * @throws Error when not exactly one of pipeline or app is given, or `app` lacks `appId` or `version`
      * @throws CommandException if the server refuses the command (`code` says why, when it sends one);
      *         a pipeline that fails validation resolves, with its problems in `errors`
      *
@@ -7013,7 +7136,8 @@ export declare class RocketRideClient extends DAPClient {
      * them empty, never absent.
      */
     validate(options: {
-        pipeline: PipelineConfig | Record<string, unknown>;
+        pipeline?: PipelineConfig | Record<string, unknown>;
+        app?: AppPipeRef;
         source?: string;
     }): Promise<ValidationResult>;
     /**
@@ -7084,6 +7208,16 @@ export declare class RocketRideClient extends DAPClient {
      * `appId` wins). A client from `getClient()`, and any client outside the
      * shell, adds nothing, so pass it yourself there.
      *
+     * An app runs its OWN pipe by reference with `app` in place of
+     * `pipeline`/`filepath`: `use({ app: { appId, pipe: 'pipelines/summarize.pipe', version } })`.
+     * The server loads the pipe from that version of the app, which must be
+     * one it serves you, and runs it only when it is one of the `.pipe` files
+     * the version shipped, unchanged (see {@link AppPipeRef}). The run uses
+     * the connections your organization chose for the app, and a body-sent
+     * run of the same app never shares its control. In an app on the shell
+     * pass only `pipe`: the app's client fills `appId` and the version the
+     * shell loaded. No `token` or `appId` option goes with `app`.
+     *
      * @param options - Pipeline execution options
      * @param options.token - Overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Not a credential, and NOT the value the result's `token` carries: the developer id and the owner come from the account
      * @param options.filepath - Path to a `.pipe` or JSON file containing pipeline configuration (Node.js only)
@@ -7095,9 +7229,10 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
      * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, `{ pipe }`; the app's client fills the rest)
      *
      * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
-     * @throws Error if neither pipeline nor filepath is provided
+     * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
      * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` is not `developerId.slug`
      *
      * @example
@@ -7131,6 +7266,8 @@ export declare class RocketRideClient extends DAPClient {
         env?: Record<string, string>;
         /** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
         appId?: string;
+        /** An app's own pipe, by reference, in place of `pipeline`/`filepath`: the server loads it from a version of the app it serves you. */
+        app?: AppPipeRef;
     }): Promise<Record<string, unknown> & {
         token: string;
     }>;
@@ -7156,7 +7293,10 @@ export declare class RocketRideClient extends DAPClient {
      * spec in the app's namespace and stamps the usage with it; a named
      * pipeline's usage is attributed to its own publication, whoever calls it.
      * In an app on the shell, the app's client adds the app's `appId` to a
-     * spec call that sets none, as on `use()`.
+     * spec call that sets none, as on `use()`. An `app` (an app's own pipe,
+     * by reference, as on `use()`) is a spec call the server loads from the
+     * app's version: on the shell pass `{ pipe }` and the app's client fills
+     * `appId` and `version`.
      * Data up to `SUBMIT_INLINE_MAX` bytes
      * travels inline in the one request; larger data, and every call with
      * `onSSE`, streams through a pipe on the control the server answered with.
@@ -7176,8 +7316,9 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.env - `ROCKETRIDE_*` overrides (spec calls only)
      * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
      * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell `{ pipe }`)
      * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
-     * @throws Error when not exactly one of name/pipeline/filepath is given, when the retired `team` option is passed, when the server refuses, or when the server does not support `submit`
+     * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the server refuses, or when the server does not support `submit`
      *
      * @example
      * ```typescript
@@ -7202,6 +7343,8 @@ export declare class RocketRideClient extends DAPClient {
         pipelineTraceLevel?: PipelineTraceLevel;
         /** The app the spec is run for (`developerId.slug`); spec calls only, a name call lists it in `ignored`. */
         appId?: string;
+        /** An app's own pipe, by reference (XOR with name/pipeline/filepath): the server loads it from a version of the app it serves you. */
+        app?: AppPipeRef;
     }): Promise<SUBMIT_RESULT>;
     /**
      * Terminate a running pipeline.

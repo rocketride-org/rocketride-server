@@ -35,6 +35,7 @@ Types Defined:
     CredentialStatus: Whether a credential can be used now.
     CredentialSummary: A credential as a person may see it.
     CredentialRecord: A credential as the person's credential list shows it.
+    CredentialTargetResult: One request of a credential's test.
     CredentialTestResult: The result of a credential's test.
     ConnectionsTeam: A team, by id and name.
     ConnectionsContext: Who the person is to the Agent Connections screens.
@@ -113,6 +114,31 @@ class CredentialRecord(CredentialSummary):
     problem: NotRequired[str]
 
 
+class CredentialTargetResult(TypedDict):
+    """
+    One request of a credential's test: for one target of a type with targets, else the one request.
+
+    Attributes:
+        scope: The target it was run for; absent for a type with no targets.
+        ok: Whether it passed: the provider answered one of the statuses the type expects.
+        status: The HTTP status the provider or the proxy answered; absent when none came back.
+        code: The provider's own error code (``ContainerNotFound``,
+            ``NoSuchBucket``, a gRPC status's name such as ``NOT_FOUND``,
+            ``status_field``), or ``timed_out`` / ``unreachable``.
+        refusal: The proxy's refusal code when the proxy refused it before
+            the provider saw it (``request_not_allowed``; for gRPC, the
+            status's name).
+        message: What it found, in words a person reads; never a body, a header's value or a secret.
+    """
+
+    scope: NotRequired[str]
+    ok: bool
+    status: NotRequired[int]
+    code: NotRequired[str]
+    refusal: NotRequired[str]
+    message: str
+
+
 class CredentialTestResult(TypedDict):
     """
     The result of a credential's test: one cheap request the keyring runs against the provider.
@@ -124,11 +150,15 @@ class CredentialTestResult(TypedDict):
             while the catalog names none, and ``ok`` then says nothing about
             the credential. Absent from a server that predates it.
         message: What the test found or why it failed, in words a person reads.
+        results: One per request sent, in order; absent from a server that predates them.
+        untested: The targets past the most one test runs for, which were not tested.
     """
 
     ok: bool
     available: NotRequired[bool]
     message: NotRequired[str]
+    results: NotRequired[list[CredentialTargetResult]]
+    untested: NotRequired[list[str]]
 
 
 class ConnectionsTeam(TypedDict):

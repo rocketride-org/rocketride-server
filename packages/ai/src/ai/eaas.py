@@ -242,7 +242,14 @@ async def run(config: Dict[str, Any] = None) -> None:
     # Add our modules
     server.use('services')
     server.use('clients')
-    server.use('task')
+    # The egress proxy starts with the task module: enabled and not startable,
+    # the boot stops here, naming why (R344 L11), as the checks above do
+    from ai.modules.task.task_server import EgressStartError
+
+    try:
+        server.use('task')
+    except EgressStartError as e:
+        raise SystemExit(str(e)) from None
     server.use('task_http')
     server.use('shell')
     server.use('mcp')

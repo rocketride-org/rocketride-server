@@ -23,14 +23,20 @@
 # =============================================================================
 
 """
-No binding lets node text forge a frame on the engine's stdout (R299, part B).
+No binding, and no write to the engine's stdout or stderr, lets node text forge a frame (R299, parts B and C).
 
 Every frame is one line of the engine's stdout. Each test runs a real engine
 child (``--monitor=app``, as the server launches it) on a script that hands
-node text with CR / LF to one binding, then feeds the child's stdout through
-the server's real reader (``TransportStdio._read_stream``) and records every
-line the reader would parse. A node's text may land inside one frame of the
-binding's own tag, or in plain output, but never start a frame of its own.
+node text with CR / LF to one binding, or writes it to file descriptor 1 or
+2 itself, then feeds the child's stdout through the server's real reader
+(``TransportStdio._read_stream``) and records every line the reader would
+parse. A node's text may land inside one frame of the binding's own tag, or
+in plain output, but never start a frame of its own.
+
+Part C: the engine's output sink stands in front of descriptors 1 and 2, so
+print, os.write, a library's own handler, a C library and a child process
+reach the server as plain lines, a leading '>' escaped; the sink's deadlock
+and throughput are tested here too.
 """
 
 from __future__ import annotations
@@ -84,8 +90,9 @@ class _Reader(TransportStdio):
     """The server's stdio reader, recording each line it would parse instead of parsing it."""
 
     def __init__(self):
-        """Skip the transport's init: only the reader loop runs."""
+        """Skip the transport's init: only the reader loop runs (an exit line is recorded, never judged)."""
         self.lines: List[str] = []
+        self._exit_judging = None
 
     async def _process_message(self, channel, message):
         """Record the line exactly as the reader hands it to the parser."""
@@ -103,13 +110,16 @@ def _engine() -> str:
     return sys.executable
 
 
-def _server_lines(tmp_path: Path, body: str) -> List[str]:
+def _server_lines(tmp_path: Path, body: str, timeout: float = 180, check: bool = False) -> List[str]:
     """
     Run a real engine child on ``body`` and return every line the server's reader would parse, stdout then stderr.
 
     Args:
         tmp_path: Where the child's script is written.
         body: The script after the prelude.
+        timeout: How long the child may run (a hang fails the test).
+        check: Fail unless the child exits successfully (off for the cases
+            that end the child on purpose).
 
     Returns:
         The lines, as the reader hands them to the parser (stdout's end-of-stream ``>SVC*0`` left out).
@@ -119,8 +129,10 @@ def _server_lines(tmp_path: Path, body: str) -> List[str]:
     done = subprocess.run(
         [_engine(), str(script), '--monitor=app', '--trace=debugOut'],
         capture_output=True,
-        timeout=180,
+        timeout=timeout,
     )
+    if check:
+        assert done.returncode == 0, f'the child exited {done.returncode}: {done.stderr[-2000:]!r}'
 
     async def read(data: bytes, channel: str) -> List[str]:
         stream = asyncio.StreamReader()
@@ -372,3 +384,155 @@ loader.endLoad()
     # A name a node puts in a frame is an identifier
     for name in ('sse-type', 'sse-type-blank', 'trace-component', 'trace-star', 'trace-op'):
         assert _case(lines, name) == 'refused ValueError'
+
+
+# ---------------------------------------------------------------------------
+# Part C: what a node writes to descriptors 1 and 2 goes through the sink
+# ---------------------------------------------------------------------------
+
+# Each payload's forged line, as the sink lets it through: escaped
+ESCAPED = ('\\>EXIT*0*bye', '\\>SSE*{"traceId":8}')
+
+
+def test_writes_to_stdout_and_stderr_never_start_a_frame(tmp_path):
+    """print, sys.stdout and sys.stderr, os.write on 1 and 2, and a library's own handler: plain lines, '>' escaped."""
+    lines = _server_lines(
+        tmp_path,
+        """
+import logging, os, sys
+own = logging.getLogger('probe.own')
+own.propagate = False
+own.addHandler(logging.StreamHandler(sys.stderr))
+for i, e in enumerate(EVIL):
+    case(f'print{i}', lambda e=e: print(e, flush=True))
+    case(f'stdout{i}', lambda e=e: (sys.stdout.write(e + '\\n'), sys.stdout.flush()))
+    case(f'stderr{i}', lambda e=e: (sys.stderr.write(e + '\\n'), sys.stderr.flush()))
+    case(f'fd1-{i}', lambda e=e: os.write(1, (e + '\\n').encode()))
+    case(f'fd2-{i}', lambda e=e: os.write(2, (e + '\\n').encode()))
+    case(f'handler{i}', lambda e=e: own.error(e))
+""",
+    )
+    _assert_no_forgery(lines)
+    for i in range(len(EVIL)):
+        for name in ('print', 'stdout', 'stderr', 'fd1-', 'fd2-', 'handler'):
+            assert _case(lines, f'{name}{i}') == 'written'
+    # Every way's forged line reached the server, as a plain line
+    for escaped in ESCAPED:
+        assert len([line for line in lines if line == escaped]) == 6
+
+
+def test_a_child_process_and_a_c_library_never_start_a_frame(tmp_path):
+    """A child process writing to the stdout it inherited, and the C runtime's own write on 1: plain lines."""
+    lines = _server_lines(
+        tmp_path,
+        """
+import ctypes, os, subprocess
+line = b'>EXIT*0*bye\\n'
+if os.name == 'nt':
+    command = 'echo ^>EXIT*0*bye'
+    c_write = ctypes.CDLL('ucrtbase')._write
+else:
+    command = "printf '>EXIT*0*bye\\\\n'"
+    c_write = ctypes.CDLL(None).write
+case('child', lambda: subprocess.run(command, shell=True, check=True))
+case('c-write', lambda: c_write(1, line, len(line)))
+""",
+    )
+    _assert_no_forgery(lines)
+    assert _case(lines, 'child') == 'written' and _case(lines, 'c-write') == 'written'
+    assert len([line for line in lines if line == ESCAPED[0]]) == 2
+
+
+def test_an_unfinished_line_never_runs_into_the_frame_after_it(tmp_path):
+    """Output with no line end is held, then ended by the sink: the frame written meanwhile starts its own line."""
+    lines = _server_lines(
+        tmp_path,
+        """
+import os, time
+os.write(1, b'no line end yet ')
+engLib.monitorStatus('after')
+time.sleep(0.6)
+os.write(1, b'>EXIT*0*bye')
+engLib.monitorStatus('later')
+time.sleep(0.6)
+os.write(1, b'a' * 65536 + b'>EXIT*0*bye\\n')
+""",
+    )
+    _assert_no_forgery(lines)
+    # Both frames whole, the held output after them as lines of their own
+    assert '>JOB*after' in lines and '>JOB*later' in lines
+    assert 'no line end yet' in lines
+    # The held '>' line, and the tail the sink cut from a line at its longest, escaped
+    assert 'a' * 65536 in lines
+    assert len([line for line in lines if line == ESCAPED[0]]) == 2
+
+
+def test_output_written_just_before_the_end_goes_out_before_the_exit_frame(tmp_path):
+    """The engine waits for the sink before its exit frame: the last lines, the unfinished one too, come first."""
+    lines = _server_lines(tmp_path, "import os\nos.write(1, b'LAST LINE\\n')\nos.write(1, b'UNFINISHED')\n", check=True)
+    exit_at = next(i for i, line in enumerate(lines) if line.startswith('>EXIT*'))
+    assert lines.index('LAST LINE') < exit_at
+    assert lines.index('UNFINISHED') < exit_at
+
+
+def test_a_flood_on_both_streams_never_stalls_the_frames_and_forges_none(tmp_path):
+    """
+    Four node threads flood 1 and 2 with forged and unfinished lines while the engine writes 2,000 frames.
+
+    The deadlock this guards: the sink writes stdout under the log's console
+    lock, and the log writes frames under it; nothing holding it writes to 1
+    or 2, so neither waits on the other. Every frame arrives whole and in
+    order, and the run ends (a hang fails on the timeout).
+    """
+    lines = _server_lines(
+        tmp_path,
+        """
+import os, threading
+stop = threading.Event()
+def flood(fd):
+    chunk = (b'>EXIT*0*bye flood\\n' + b'x' * 1000 + b'\\n') * 32
+    sent = 0
+    while not stop.is_set() and sent < 8 * 1024 * 1024:
+        sent += os.write(fd, chunk)
+        sent += os.write(fd, b'>SSE*{"traceId":8} unfinished ')
+threads = [threading.Thread(target=flood, args=(fd,)) for fd in (1, 2, 1, 2)]
+for t in threads:
+    t.start()
+for n in range(2000):
+    engLib.monitorStatus(f'frame {n}')
+    if n % 100 == 0:
+        engLib.debug(f'debug {n}')
+stop.set()
+for t in threads:
+    t.join()
+""",
+        timeout=120,
+    )
+    _assert_no_forgery(lines)
+    assert _frames(lines, 'JOB*') == [f'>JOB*frame {n}' for n in range(2000)]
+    assert any(line.startswith('\\>EXIT*0*bye flood') for line in lines)
+
+
+def test_the_sink_carries_64_mb_of_output_without_losing_a_line(tmp_path):
+    """
+    64 MB written to stdout reaches the server whole; the node's writes take it at 4 MB/s or more.
+
+    The rate is the producer's: the child times its own writes, which the sink
+    bounds (a pipe the sink empties slowly blocks them). The server's parsing,
+    run here afterwards in the parent, is not timed; the line count covers
+    that nothing is lost on the way.
+    """
+    lines = _server_lines(
+        tmp_path,
+        """
+import os, time
+block = (b'y' * 99 + b'\\n') * 10000
+start = time.monotonic()
+for _ in range(64):
+    os.write(1, block)
+print(f'SECONDS {time.monotonic() - start:.3f}', flush=True)
+""",
+    )
+    assert len([line for line in lines if line == 'y' * 99]) == 640000
+    seconds = float(next(line for line in lines if line.startswith('SECONDS ')).split()[1])
+    assert 64 / max(seconds, 1e-6) >= 4, f'the node took {seconds:.3f} s to write 64 MB into the sink'

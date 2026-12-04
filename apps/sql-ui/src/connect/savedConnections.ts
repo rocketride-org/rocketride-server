@@ -45,6 +45,7 @@
 
 import { createSavedConnectionsStore } from 'shared/explorer';
 import type { SavedConnectionBase, SavedConnectionsStatus } from 'shared/explorer';
+import { forgetDirectPair, retiredPairs } from './directPipe';
 
 export { newConnectionId } from 'shared/explorer';
 export type { SavedConnectionsStatus };
@@ -109,6 +110,12 @@ export const savedConnectionsStore = createSavedConnectionsStore<SavedSqlConnect
 		if (conn.mode !== 'pipeline' || typeof conn.address === 'string') return true;
 		console.log('[sql-ui] dropped a saved connection without an address (pre-address record)', conn.id, conn.name);
 		return false;
+	},
+	// Once the list without them is durable, the pairs it retired (a direct
+	// record deleted, or naming another connection) are forgotten in the
+	// keyring, one after another (directPipe.ts)
+	afterCommit: async (previous, next, client) => {
+		for (const pair of retiredPairs(previous, next)) await forgetDirectPair(client, pair);
 	},
 });
 
