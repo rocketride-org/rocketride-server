@@ -55,6 +55,7 @@ from ai.egress.credential_types import (
     normalize_connection_fields,
     parse_type,
     scope_pattern_refusal,
+    sending_fields,
 )
 
 from .types_fixture import (
@@ -812,6 +813,43 @@ def test_a_custom_origin_form_both_parsers_take_is_read(custom):
 @pytest.mark.parametrize('custom, refusal', CUSTOM_ORIGIN_REFUSED)
 def test_a_custom_origin_form_both_parsers_refuse_is_refused_in_the_engines_words(custom, refusal):
     assert refusal in str(_refused(_custom_origin_type(custom)))
+
+
+#: The fields deciding where each shipped type's secret goes, or how safely (sending_fields): an
+#: update changing one carries the secret again (cmd_credentials).
+SENDING_FIELDS = {
+    # A fixed origin and no TLS fields: nothing a connection changes moves its key
+    'openai': set(),
+    'microsoft': set(),
+    'discord': set(),
+    # origin "$url", and a CA
+    'qdrant': {'url', 'caCertificate'},
+    'milvus': {'url'},
+    # customOrigin
+    'reducto': {'customEndpoint'},
+    'google_storage': {'customEndpoint'},
+    # regions; a host template
+    'qianfan': {'region'},
+    'pipedrive': {'company'},
+    'gmi': {'deployment'},
+    # origin "$endpoint" and tls (a signing type: its verify switch too); not the region or account it signs with
+    's3': {'endpoint', 'caCertificate', 'verifyCertificate'},
+    'azure_blob': {'endpoint', 'caCertificate', 'verifyCertificate'},
+    # a login's host and port, and its TLS as the login lane reads it; not its users
+    'postgres': {'host', 'port', 'sslmode', 'sslrootcert'},
+    'mysql': {'host', 'port', 'sslmode', 'sslrootcert'},
+}
+
+
+@pytest.mark.parametrize('name', sorted(SENDING_FIELDS))
+def test_the_fields_deciding_where_a_secret_goes_are_read_from_the_types_members(name):
+    assert sending_fields(fixture_types().get(name)) == SENDING_FIELDS[name]
+
+
+def test_a_login_type_without_the_tls_fields_names_only_its_host_and_port():
+    schema = login('postgres')
+    schema['properties'] = [prop for prop in schema['properties'] if prop['name'] not in ('sslmode', 'sslrootcert')]
+    assert sending_fields(parse_type('db', schema)) == {'host', 'port'}
 
 
 #: Values of ``defaultPort`` both parsers take on a connection-origin type (url, apikey), and

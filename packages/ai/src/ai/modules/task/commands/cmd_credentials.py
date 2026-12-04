@@ -78,6 +78,9 @@ says what to do, for the caller of the connection:
 Where a connection's requests go is its type's: a fixed origin, or the
 connection's field the type names (Qdrant's ``url``). Neither ``create`` nor
 ``update`` takes an origin of its own, and one a client still sends is not read.
+An ``update`` that changes a field deciding where a connection's secret goes,
+or how safely (``credential_types.sending_fields``), carries new secret fields:
+a connection's key goes only where it was entered for.
 
 The org, the person and their teams are the session's (``_account_info``):
 a request names a team only by id, checked against the session, so it
@@ -142,6 +145,7 @@ from ai.egress.credential_types import (
     load_credential_types,
     normalize_connection_fields,
     scope_pattern_refusal,
+    sending_fields,
     tls_field_problem,
 )
 from ai.egress.keyring import (
@@ -244,6 +248,10 @@ _EGRESS_CHANGES = frozenset({'secret', 'fields', 'scopes', 'scope_edit', 'status
 
 #: The refusal of a ``scopesLoaded`` with no scopes saved beside it.
 _LOADED_ALONE = 'scopesLoaded goes with the scopes among the fields: what the form loaded beside what it saves'
+
+#: The refusal of an update that changes where a connection's key goes, or
+#: how safely, without the key: ``{}`` is the fields it changes.
+_KEY_AGAIN = "Changing {} needs the key entered again: a connection's key goes only where it was entered for"
 
 
 # =============================================================================
@@ -827,6 +835,48 @@ def _signed_origin_problem(ctype: Any, fields: Mapping[str, Any]) -> Optional[st
     except SigningError as error:
         return str(error)
     return None
+
+
+def _sending_changes(kind: str, held: Mapping[str, Any], stored: Mapping[str, Any]) -> List[str]:
+    """
+    The fields deciding where a connection's key goes, or how safely, that an update changes.
+
+    The fields are its type's ``credential_types.sending_fields`` (its
+    origin's, custom origin's, region's, host template's, a login's host and
+    port, its TLS fields). An update's ``fields`` replace the stored ones
+    whole, so what is compared is what the connection holds against what it
+    will hold: a field left out is emptied. A value missing, None or blank
+    text is the field's declared default (S3's ``verifyCertificate`` true,
+    a region's first), as the proxy reads it, so a form that sends a default
+    the row never stored changes nothing.
+
+    Args:
+        kind: The credential type.
+        held: The fields the connection holds, as list shows them (``effective_fields``).
+        stored: The fields it will hold, normalized as the update keeps them.
+
+    Returns:
+        The fields whose value changes, in the type's order; none for a type
+        the server does not serve.
+    """
+    ctype = credential_types().get(kind)
+    resolved = _served_types().get(kind)
+    if ctype is None or resolved is None:
+        return []
+    defaults = {
+        prop['path']: prop.get('default')
+        for prop in resolved.get('properties') or []
+        if isinstance(prop, Mapping) and isinstance(prop.get('path'), str)
+    }
+
+    def value(fields: Mapping[str, Any], name: str) -> Any:
+        found = fields.get(name)
+        if found is None or (isinstance(found, str) and not found.strip()):
+            return defaults.get(name)
+        return found
+
+    sending = sending_fields(ctype)
+    return [name for name in ctype.fields if name in sending and value(held, name) != value(stored, name)]
 
 
 async def _check_flow_secret(kind: str, secrets: Optional[Mapping[str, Any]]) -> None:
@@ -1902,7 +1952,9 @@ class CredentialsCommands(DAPConn):
                 ``fields`` (new non-secret fields by path, replacing the old,
                 so every required one included; for a type with scopes,
                 ``scopes`` among them replaces what the connection allows,
-                and without it that is kept); ``secretFields`` (new secret
+                and without it that is kept; one that changes where the
+                connection's secret goes, or how safely, comes with new
+                ``secretFields``); ``secretFields`` (new secret
                 fields by path, sealed as ``create`` seals them, replacing
                 the old, every required one included: ``{}`` clears a key
                 its type does not require, and is refused for one it does;
@@ -1927,8 +1979,13 @@ class CredentialsCommands(DAPConn):
                 given, else those it keeps, against the secret fields given,
                 else those it keeps (whose names alone are read, so
                 ``fields`` without ``secretFields`` is refused for a
-                credential not active), or an argument the keyring refuses
-                (a new name taken among them).
+                credential not active), ``fields`` that change where a
+                connection holding a secret sends it, or how safely (a
+                field of ``credential_types.sending_fields``: its endpoint,
+                custom endpoint, region, host, port or TLS), without new
+                ``secretFields`` (as ``fields.<field>``: "Changing <field>
+                needs the key entered again ..."), or an argument the
+                keyring refuses (a new name taken among them).
             PermissionError: :data:`NOT_YOURS_TO_CHANGE`, also when the
                 session changed while the request ran; nothing changes.
             RuntimeError: The keyring cannot manage credentials.
@@ -1973,13 +2030,8 @@ class CredentialsCommands(DAPConn):
         # one not given is kept. A scoped type's scopes are the row's, not a field
         # kept is what list showed: a row saved before regions shows its saved origin's region or labels
         ctype = credential_types().get(row.provider)
-        normalized = _check_declared(
-            row.provider,
-            changes.get('fields'),
-            secrets,
-            field='credentialId',
-            kept=effective_fields(row, ctype) if ctype is not None else row.fields or {},
-        )
+        held = effective_fields(row, ctype) if ctype is not None else row.fields or {}
+        normalized = _check_declared(row.provider, changes.get('fields'), secrets, field='credentialId', kept=held)
         await _check_flow_secret(row.provider, secrets)
         if 'fields' in changes:
             changes['fields'], scopes = _split_scopes(row.provider, normalized)
@@ -1994,6 +2046,7 @@ class CredentialsCommands(DAPConn):
         # Step 3: a field is secret or not, never both, as the credential will
         # be: the fields given, else those it keeps; the secret fields given,
         # else the names of those it keeps, read without their values
+        secret_names: Iterable[str] = ()
         if 'fields' in changes or secrets is not None:
             plain = changes['fields'] if 'fields' in changes else (row.fields or {})
             secret_names = secrets if secrets is not None else await _secret_names(backend, row)
@@ -2002,6 +2055,18 @@ class CredentialsCommands(DAPConn):
         # Step 4: the role was checked before that read: changed only while the session is still the caller's
         if not self._credentials_acts_for(caller):
             raise PermissionError(NOT_YOURS_TO_CHANGE)
+
+        # Step 4b: where the key goes, or how safely, changes only with the key
+        # itself. New secretFields replace the kept secret whole (both
+        # keyrings), so the kept one never reaches the new place; without
+        # them, a connection holding a secret keeps it, and a change to its
+        # endpoint, region, host, port or TLS would send it somewhere it was
+        # not entered for (a team member pointing an org connection's key at
+        # their own server). One holding no secret has none to move
+        if normalized is not None and secrets is None and set(secret_names):
+            moved = _sending_changes(row.provider, held, normalized)
+            if moved:
+                raise _refuse(f'fields.{moved[0]}', _KEY_AGAIN.format(' and '.join(moved)))
 
         # Step 5: change it in the caller's org; one deleted meanwhile is the protocol's KeyError
         try:
