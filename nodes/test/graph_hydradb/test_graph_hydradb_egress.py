@@ -24,7 +24,9 @@ stand-in for the proxy:
   named without the proxy's address, a 4xx never retried, a redirect never
   followed;
 - the convert: a pipe saved with a key and an API URL keeps its database,
-  loses both, and is told where its endpoint went, never its key.
+  loses both, and is told where its endpoint went, never its key; its notice
+  names the account variable ROCKETRIDE_GRAPH_HYDRADB_APIKEY the key may have
+  come from (R121 entry 4, option a).
 """
 
 from __future__ import annotations
@@ -474,11 +476,36 @@ def test_an_old_pipe_with_its_profile_converts_the_same():
     assert not any('reached HydraDB at' in m for m in messages)
 
 
-def test_a_key_left_as_a_variable_is_dropped():
-    result, kept, _ = _convert({'api_key': '${ROCKETRIDE_GRAPH_HYDRADB_APIKEY}', 'database': 'acme'})
+def _key_notice(messages: List[str]) -> str:
+    """The one notice saying the key is the connection's now (R121 entry 4, option a)."""
+    (notice,) = [m for m in messages if 'no longer holds a HydraDB key' in m]
+    return notice
+
+
+def test_a_key_left_as_a_variable_is_dropped_and_the_notice_names_the_variable():
+    result, kept, messages = _convert({'api_key': '${ROCKETRIDE_GRAPH_HYDRADB_APIKEY}', 'database': 'acme'})
 
     assert not result.errors
     assert kept == {'database': 'acme'}
+    notice = _key_notice(messages)
+    assert 'the key this pipe used for the database acme' in notice
+    assert 'ROCKETRIDE_GRAPH_HYDRADB_APIKEY' in notice and 'Create a HydraDB connection with that key' in notice
+
+
+@pytest.mark.parametrize(
+    'config',
+    [
+        {'api_key': KEY, 'database': 'acme'},
+        {'api_key': KEY, 'database': 'acme', 'base_url': 'https://hydradb.example.internal'},
+        {'profile': 'default', 'api_key': KEY, 'database': 'acme'},
+    ],
+)
+def test_a_pipe_with_its_own_key_gets_the_same_notice_never_naming_the_key(config):
+    result, _, messages = _convert(config)
+
+    assert not result.errors
+    # The notice names the variable and the database, never the key (``_convert`` checks every message)
+    assert 'ROCKETRIDE_GRAPH_HYDRADB_APIKEY' in _key_notice(messages)
 
 
 def test_a_current_pipe_is_left_as_it_is():

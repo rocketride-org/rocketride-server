@@ -111,9 +111,11 @@ The node read its endpoint from its **API URL** before, and earlier from
 `HYDRA_DB_BASE_URL` in the engine's environment. Neither is read now. A pipe
 saved with an API URL still opens: the conversion drops it and names it, so the
 connection can be given that endpoint, and drops the stored key without naming
-it. An engine that still sets `HYDRA_DB_BASE_URL` to an endpoint other than the
-public one starts the node with a warning naming that endpoint; set it as the
-connection's Custom endpoint.
+it. Its notice says the key, whether the pipe held its own or read it from the
+account variable `ROCKETRIDE_GRAPH_HYDRADB_APIKEY`, is now the connection's: that
+variable no longer supplies the node's key. An engine that still sets
+`HYDRA_DB_BASE_URL` to an endpoint other than the public one starts the node
+with a warning naming that endpoint; set it as the connection's Custom endpoint.
 
 ## Limitations
 
