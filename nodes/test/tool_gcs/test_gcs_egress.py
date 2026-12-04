@@ -326,7 +326,8 @@ def test_the_client_is_aimed_at_the_proxy_and_holds_no_key(gcs, monkeypatch):
         iglobal = _begun(gcs, monkeypatch, upstream.url, project='acme-prod')
         try:
             client = iglobal.gcs_client()
-            assert client.api_endpoint == upstream.url
+            # API_BASE_URL: where every google-cloud-storage from 2.13.0 (the floor) keeps the endpoint
+            assert client._connection.API_BASE_URL == upstream.url
             assert client.project == 'acme-prod'
             # Anonymous: the SDK holds no key and mints no token
             assert type(client._credentials).__name__ == 'AnonymousCredentials'
@@ -428,7 +429,7 @@ def test_an_emulator_variable_is_named_at_start_and_never_reroutes_the_node(gcs,
     with _CloudStorage() as upstream:
         iglobal = _begun(gcs, monkeypatch, upstream.url)
         try:
-            assert iglobal.gcs_client().api_endpoint == upstream.url
+            assert iglobal.gcs_client()._connection.API_BASE_URL == upstream.url
             assert _instance(gcs, iglobal).list_files({'prefix': 'a/'}) == ['data/a/b.txt']
         finally:
             iglobal.endGlobal()

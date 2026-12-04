@@ -417,6 +417,9 @@ QDRANT_LIKE = parse_type('acme', bearer(defaultPort=6333))
         # A base path stays after the port; an IPv6 address keeps its brackets
         ('http://qdrant.internal/base/', 'http://qdrant.internal:6333/base'),
         ('http://[fd00::5]', 'http://[fd00::5]:6333'),
+        # An empty port (host:, which urlsplit reads as none) loses its colon, never host::6333
+        ('http://q.example.com:/base', 'http://q.example.com:6333/base'),
+        ('http://[fd00::5]:', 'http://[fd00::5]:6333'),
         # A URL that names a port keeps it, 443 and 80 included
         ('https://abc.cloud.qdrant.io:443', 'https://abc.cloud.qdrant.io:443'),
         ('http://localhost:80', 'http://localhost:80'),

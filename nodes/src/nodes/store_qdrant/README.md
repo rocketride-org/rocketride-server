@@ -126,7 +126,7 @@ The node's configuration names no server and no key. It declares that it needs a
 
 | Field           | What it is                                                                                   |
 | --------------- | -------------------------------------------------------------------------------------------- |
-| `url`           | Where the cluster runs, with the port it answers REST on: `https://<cluster-id>.<region>.<provider>.cloud.qdrant.io` (Qdrant Cloud answers on 443 or 6333) or `http://localhost:6333`. Write the port for your own server: a URL without one goes to 443 (https) or 80 (http) |
+| `url`           | Where the cluster runs, with the port it answers REST on: `https://<cluster-id>.<region>.<provider>.cloud.qdrant.io` (Qdrant Cloud answers on 443 or 6333) or `http://localhost:6333`. A URL without a port goes to 6333, Qdrant's own port, over http or https alike; a server that answers on 443 only takes the port written, `https://qdrant.example.com:443`. A written port is kept as it is |
 | `apikey`        | The cluster's API key, if it takes one (secret; it never leaves the server). Leave it empty for a Qdrant with no authentication |
 | `scopes`        | The collections the connection may reach. With none listed it reaches none.                  |
 | `caCertificate` | Optional: the PEM certificate of the CA behind your Qdrant's own certificate (a private CA, or a self-signed server), trusted beside the usual roots |

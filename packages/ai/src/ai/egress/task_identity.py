@@ -394,8 +394,11 @@ def with_default_port(origin: str, ctype: CredentialType) -> str:
     if parts.port is not None or port is None:
         return origin
     # The netloc as written: an IPv6 address keeps its brackets ([::1]), and a
-    # checked origin holds no user information, so the port follows it directly
-    return urlunsplit((parts.scheme, f'{parts.netloc}:{port}', parts.path, parts.query, parts.fragment))
+    # checked origin holds no user information, so the port follows it directly.
+    # An empty port (host:, which urlsplit reads as no port) loses its colon
+    # first, so the default never makes host::6333
+    netloc = parts.netloc[:-1] if parts.netloc.endswith(':') else parts.netloc
+    return urlunsplit((parts.scheme, f'{netloc}:{port}', parts.path, parts.query, parts.fragment))
 
 
 class KeyringAccountStore:
