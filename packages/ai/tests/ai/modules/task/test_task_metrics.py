@@ -755,9 +755,9 @@ def test_a_closed_trees_gpu_becomes_an_increment_of_its_paying_unit(fake_psutil,
 def test_two_publications_used_by_one_caller_are_two_rows(fake_psutil, no_gpu, mock_billing_rates):
     """The publication that answered is in the key: Staging and Production never share a row (plan 8.2)."""
     sink = task_metrics.UsageSink(post=None)
-    sink.post(_usage(1, team='staging', version=5), {'hold_time': 0.5})
-    sink.post(_usage(2, team='production', version=4), {'hold_time': 0.25})
-    sink.post(_usage(3, team='production', version=4), {'hold_time': 0.25})
+    sink.post(_usage(1, team='staging', version=5), {'hold_time': 0.5}, requests=1)
+    sink.post(_usage(2, team='production', version=4), {'hold_time': 0.25}, requests=1)
+    sink.post(_usage(3, team='production', version=4), {'hold_time': 0.25}, requests=1)
     assert set(sink.pending) == {_key(publication='production', version=4), _key(publication='staging')}
     production = sink.pending[_key(publication='production', version=4)]
     assert production['request_count'] == 2 and production['row']['context']['team'] == 'production'
@@ -769,7 +769,7 @@ def test_a_dev_run_serves_through_no_publication(fake_psutil, no_gpu, mock_billi
     usage = task_metrics.TraceUsage(
         control_key='dev.user-a.acme.docBrain.chat', billing=_attribution(), address='acme.docBrain.chat', rung='dev'
     )
-    sink.post(usage, {'hold_time': 0.5})
+    sink.post(usage, {'hold_time': 0.5}, requests=1)
     key = _key(rung='dev', publication=None, version=None)
     assert list(sink.pending) == [key]
     assert (sink.pending[key]['row']['context']['team'], sink.pending[key]['row']['context']['version']) == (None, None)
@@ -801,9 +801,9 @@ def test_usage_on_two_days_adds_into_one_row(monkeypatch):
     """There is no day in the key: a control's usage tomorrow adds to the row it charged today."""
     sink = task_metrics.UsageSink(post=None)
     monkeypatch.setattr(task_metrics.time, 'time', lambda: 20772 * 86400 + 10)
-    sink.post(_usage(1), {'hold_time': 0.5})
+    sink.post(_usage(1), {'hold_time': 0.5}, requests=1)
     monkeypatch.setattr(task_metrics.time, 'time', lambda: 20773 * 86400 + 10)
-    sink.post(_usage(2), {'hold_time': 0.25})
+    sink.post(_usage(2), {'hold_time': 0.25}, requests=1)
     assert list(sink.pending) == [_key()] and sink.pending[_key()]['request_count'] == 2
     assert 'day' not in sink.pending[_key()]['row']['context']
 
@@ -851,8 +851,8 @@ async def test_the_sink_coalesces_increments_and_retries_a_failed_write_under_it
         return True
 
     sink = task_metrics.UsageSink(post=post)
-    sink.post(_usage(1), {'hold_time': 0.5})
-    sink.post(_usage(2), {'hold_time': 0.25, 'tokens': 2.0})
+    sink.post(_usage(1), {'hold_time': 0.5}, requests=1)
+    sink.post(_usage(2), {'hold_time': 0.25, 'tokens': 2.0}, requests=1)
     key = _key()
     assert sink.pending[key]['amount'] == 0.75 and sink.pending[key]['request_count'] == 2
     assert sink.pending[_key(resource='tokens')]['request_count'] == 1
@@ -861,7 +861,7 @@ async def test_the_sink_coalesces_increments_and_retries_a_failed_write_under_it
     await sink.flush()
     assert writes == [] and sink.pending == {} and len(sink.unconfirmed) == 2, 'detached, unconfirmed, nothing lost'
     # Posted while the first write is out: a NEW entry under a new id
-    sink.post(_usage(3), {'hold_time': 0.75})
+    sink.post(_usage(3), {'hold_time': 0.75}, requests=1)
     assert sink.pending[key]['increment_id'] != first_id
     fail['on'] = False
     await sink.flush()
@@ -883,15 +883,15 @@ def test_a_tree_without_a_paying_org_is_not_posted():
     sink = task_metrics.UsageSink(post=None)
     usage = _usage(1)
     usage.billing = None
-    sink.post(usage, {'hold_time': 1.0})
-    sink.post(_usage(2, billing=_attribution(org='')), {'hold_time': 1.0})
+    sink.post(usage, {'hold_time': 1.0}, requests=1)
+    sink.post(_usage(2, billing=_attribution(org='')), {'hold_time': 1.0}, requests=1)
     assert sink.pending == {}
 
 
 def test_a_run_with_no_caller_is_posted_with_its_team_and_no_user():
     """A scheduled or run-now team run has no caller: its row carries the team and no user."""
     sink = task_metrics.UsageSink(post=None)
-    sink.post(_usage(1, billing=_attribution(user='', team='team-1')), {'hold_time': 0.5})
+    sink.post(_usage(1, billing=_attribution(user='', team='team-1')), {'hold_time': 0.5}, requests=1)
     key = _key(user=None, team='team-1')
     assert list(sink.pending) == [key]
     row = sink.pending[key]['row']
@@ -901,7 +901,7 @@ def test_a_run_with_no_caller_is_posted_with_its_team_and_no_user():
 def test_a_run_with_no_caller_and_no_team_is_posted_for_its_org_alone():
     """An org-owned run (plan 8.3) names neither a user nor a team."""
     sink = task_metrics.UsageSink(post=None)
-    sink.post(_usage(1, billing=_attribution(user='', team=''), team=''), {'hold_time': 0.5})
+    sink.post(_usage(1, billing=_attribution(user='', team=''), team=''), {'hold_time': 0.5}, requests=1)
     [pending] = sink.pending.values()
     assert (pending['row']['org_id'], pending['row']['user_id'], pending['row']['team_id']) == ('org-1', None, None)
 
@@ -915,9 +915,9 @@ def test_two_paying_units_never_share_a_key():
         return True
 
     sink = task_metrics.UsageSink(post=post)
-    sink.post(_usage(1, billing=_attribution(org='org-1')), {'hold_time': 0.5})
-    sink.post(_usage(2, billing=_attribution(org='org-1')), {'hold_time': 0.25})
-    sink.post(_usage(3, billing=_attribution(org='org-2', team='team-b')), {'hold_time': 1.0})
+    sink.post(_usage(1, billing=_attribution(org='org-1')), {'hold_time': 0.5}, requests=1)
+    sink.post(_usage(2, billing=_attribution(org='org-1')), {'hold_time': 0.25}, requests=1)
+    sink.post(_usage(3, billing=_attribution(org='org-2', team='team-b')), {'hold_time': 1.0}, requests=1)
     asyncio.run(sink.flush())
 
     assert sorted((w['org_id'], w['team_id'], w['amount'], w['request_count']) for w in writes) == [
@@ -936,7 +936,7 @@ def test_a_failed_usage_write_is_logged_as_an_error(monkeypatch):
         raise RuntimeError('ledger down')
 
     sink = task_metrics.UsageSink(post=post)
-    sink.post(_usage(1), {'hold_time': 0.5})
+    sink.post(_usage(1), {'hold_time': 0.5}, requests=1)
     asyncio.run(sink.flush())
 
     assert len(errors) == 1 and 'ledger down' in errors[0] and _key() in errors[0]
@@ -992,7 +992,7 @@ def test_the_usage_key_changes_with_the_app():
 def test_a_row_carries_the_app_beside_the_callers_own_columns():
     """The row names the app as attribution; the payer columns are the caller's org, user and team, unchanged."""
     sink = task_metrics.UsageSink(post=None)
-    sink.post(_app_usage(), {'tokens': 2.0})
+    sink.post(_app_usage(), {'tokens': 2.0}, requests=1)
     [pending] = sink.pending.values()
     row = pending['row']
     assert row['app_id'] == 'store.viewer'
@@ -1018,8 +1018,8 @@ def test_a_row_without_an_app_carries_none():
     before or after it).
     """
     sink = task_metrics.UsageSink(post=None)
-    sink.post(_usage(1), {'hold_time': 0.5})
-    sink.post(_app_usage(app_id=''), {'tokens': 1.0})
+    sink.post(_usage(1), {'hold_time': 0.5}, requests=1)
+    sink.post(_app_usage(app_id=''), {'tokens': 1.0}, requests=1)
     rows = [pending['row'] for pending in sink.pending.values()]
     assert ['app_id' in row for row in rows] == [False, False]
     assert [row['context']['app_id'] for row in rows] == [None, None]
@@ -1030,10 +1030,10 @@ def test_a_row_without_an_app_carries_none():
 def test_the_same_spec_for_two_apps_is_two_rows():
     """One caller, one pipe, two apps: each app's usage adds into its own row and never into the other's."""
     sink = task_metrics.UsageSink(post=None)
-    sink.post(_app_usage('store.viewer'), {'tokens': 1.0})
-    sink.post(_app_usage('store.editor'), {'tokens': 2.0})
-    sink.post(_app_usage('store.viewer'), {'tokens': 4.0})
-    sink.post(_app_usage(''), {'tokens': 8.0})
+    sink.post(_app_usage('store.viewer'), {'tokens': 1.0}, requests=1)
+    sink.post(_app_usage('store.editor'), {'tokens': 2.0}, requests=1)
+    sink.post(_app_usage('store.viewer'), {'tokens': 4.0}, requests=1)
+    sink.post(_app_usage(''), {'tokens': 8.0}, requests=1)
     amounts = {
         pending['row'].get('app_id'): (pending['amount'], pending['request_count']) for pending in sink.pending.values()
     }
@@ -1049,8 +1049,8 @@ def test_the_write_is_handed_the_app(monkeypatch):
         return True
 
     sink = task_metrics.UsageSink(post=post)
-    sink.post(_app_usage(), {'tokens': 2.0})
-    sink.post(_usage(1), {'hold_time': 0.5})
+    sink.post(_app_usage(), {'tokens': 2.0}, requests=1)
+    sink.post(_usage(1), {'hold_time': 0.5}, requests=1)
     asyncio.run(sink.flush())
     assert sorted((w['resource'], w.get('app_id')) for w in writes) == [
         ('hold_time', None),
@@ -1095,7 +1095,7 @@ def test_a_ledger_that_predates_app_attribution_takes_the_write_without_an_app()
         return True
 
     sink = task_metrics.UsageSink(post=post)
-    sink.post(_usage(1), {'hold_time': 0.5})
+    sink.post(_usage(1), {'hold_time': 0.5}, requests=1)
     asyncio.run(sink.flush())
     assert writes == ['hold_time'] and not sink._unconfirmed
 
@@ -1246,10 +1246,10 @@ def _owned_by(control_key):
 
 
 def _unbounded(tm, *keys):
-    """Give each control ample held-binding time, so the per-control bound never binds (the bound has its own tests)."""
+    """Give each control ample in-flight time, so the per-control bound never binds (the bound has its own tests)."""
     for key in keys:
-        record = tm._binding_time.setdefault(key, task_metrics.BindingTime())
-        record.held_ms = max(record.held_ms, 1e12)
+        record = tm._in_flight.setdefault(key, task_metrics.InFlightTime())
+        record.in_flight_ms = max(record.in_flight_ms, 1e12)
 
 
 class _Posts(list):
@@ -1264,13 +1264,18 @@ class _Posts(list):
         self.shares.clear()
 
 
-def _engine_metrics(fake_psutil, owners, shared=True, start=True):
+def _engine_metrics(fake_psutil, owners, shared=True, start=True, seeded=True):
     """A TaskMetrics whose trees belong to ``owners[trace_id]``, recording every usage post.
 
     With ``start``, the pipeline is up and the first object's starting
     snapshot has arrived with no CPU before it; without, the test brings the
     pipeline up itself. Every control a tree is claimed for gets ample
-    held-binding time (``_unbounded``).
+    in-flight time (``_unbounded``), and a control whose tree's thread CPU
+    rises in a snapshot had a request in flight in that window
+    (``_in_flight_for``): these tests are about the split, not the gate,
+    which has its own tests driven through ``request_began`` /
+    ``request_ended`` with the bound on: with ``seeded`` False nothing is
+    seeded and the test drives every request itself.
     """
     tm, status = _make_metrics(fake_psutil)
     tm.org_id, tm.user_id, tm.team_id, tm.billing_run_id = 'org-1', 'user-1', '', 'run-1'
@@ -1279,12 +1284,28 @@ def _engine_metrics(fake_psutil, owners, shared=True, start=True):
     def attribute(trace_id):
         if trace_id not in owners:
             return None
-        _unbounded(tm, owners[trace_id])
+        if seeded:
+            _unbounded(tm, owners[trace_id])
         return _owned_by(owners[trace_id])
 
     tm._attribute = attribute
+    merge = tm.merge_subprocess_metrics
+    thread_seen = {}
+
+    def merge_in_flight(snapshot):
+        for raw_id, bucket in (snapshot.get('traces') or {}).items():
+            thread = float((bucket.get('timers') or {}).get('cpu_thread', 0.0))
+            if thread > thread_seen.get(raw_id, 0.0):
+                thread_seen[raw_id] = thread
+                usage = tm._attribute(int(raw_id)) if tm._attribute is not None else None
+                if usage is not None:
+                    _in_flight_for(tm, **{usage.control_key: 1.0})
+        merge(snapshot)
+
+    if seeded:
+        tm.merge_subprocess_metrics = merge_in_flight
     posts = _Posts()
-    tm.usage_sink.post = lambda usage, tokens, requests=1: posts.append((usage.control_key, dict(tokens), requests))
+    tm.usage_sink.post = lambda usage, tokens, requests=0: posts.append((usage.control_key, dict(tokens), requests))
     post_share = tm._post_cpu_share
 
     def share(control, ms, rate, requests=0):
@@ -1316,9 +1337,9 @@ def _snapshot(busy_ms, children_ms, **traces):
 
 
 def _busy_cpu(tm, ms):
-    """One busy sample: the server measured ``ms`` of the engine tree's CPU while a binding was open."""
+    """One busy sample: the server measured ``ms`` of the engine tree's CPU while a request was in flight."""
     tm._sample_cpu_ms = ms
-    tm._binding_seen = True
+    tm._in_flight_seen = True
     tm._accumulate_sample(0.25)
 
 
@@ -1339,12 +1360,12 @@ def _window(tm, busy_ms, children_ms, **traces):
     tm.merge_subprocess_metrics(_snapshot(busy_ms, children_ms, **traces))
 
 
-def _held(tm, **binding_ms):
-    """Each control's held-binding milliseconds in the current window, as the server's records would show them."""
-    for key, ms in binding_ms.items():
-        record = tm._binding_time.setdefault(key, task_metrics.BindingTime())
+def _in_flight_for(tm, **in_flight_ms):
+    """Each control's in-flight milliseconds in the current window, as the server's records would show them."""
+    for key, ms in in_flight_ms.items():
+        record = tm._in_flight.setdefault(key, task_metrics.InFlightTime())
         record.window_ms += ms
-        record.held_ms = max(record.held_ms, 1e12)
+        record.in_flight_ms = max(record.in_flight_ms, 1e12)
 
 
 def _cpu_shares(posts):
@@ -1403,16 +1424,17 @@ def test_a_control_with_no_work_in_the_window_is_charged_nothing(fake_psutil, no
     assert _cpu_shares(posts) == pytest.approx({'b': 1.0})
 
 
-def test_held_binding_time_splits_when_no_request_measured_thread_cpu(fake_psutil, no_gpu, monkeypatch):
-    """No thread CPU in the window: the server's held-binding ms, 1000 and 3000, split it 1:3.
+def test_in_flight_time_splits_when_no_request_measured_thread_cpu(fake_psutil, no_gpu, monkeypatch):
+    """No thread CPU in the window: the server's in-flight ms, 1000 and 3000, split it 1:3.
 
     Converted: the fallback weight used to be the trees' in-process hold
-    time; it is the server's own record of each control's bindings now, and
-    a hold a tree reports (here the reverse, 3:1) moves nothing.
+    time, then the server's held-binding time; it is the server's own
+    record of each control's requests in flight now, and a hold a tree
+    reports (here the reverse, 3:1) moves nothing.
     """
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     _window(tm, 400.0, 0.0, t1=(0.0, 0.0, 3000.0, False), t2=(0.0, 0.0, 1000.0, False))
-    _held(tm, a=1000.0, b=3000.0)
+    _in_flight_for(tm, a=1000.0, b=3000.0)
     _report(tm, monkeypatch)
 
     assert _cpu_shares(posts) == pytest.approx({'a': 0.1, 'b': 0.3})
@@ -1427,19 +1449,19 @@ def test_cpu_in_a_window_no_request_ran_in_is_charged_to_nobody(fake_psutil, no_
     debit.assert_not_awaited()
 
 
-def test_child_cpu_in_a_window_with_no_thread_cpu_is_paid_by_the_control_holding_the_binding(
+def test_child_cpu_in_a_window_with_no_thread_cpu_is_paid_by_the_control_with_a_request_in_flight(
     fake_psutil, no_gpu, monkeypatch
 ):
-    """A's request only ran a child process (0.5 s): no thread CPU, but A held the binding, so A pays the 0.5 s.
+    """A's request only ran a child process (0.5 s): no thread CPU, but A's request was in flight, so A pays the 0.5 s.
 
     Converted: with no split weight the window used to be charged to
-    nobody, an undercount until the server's held-binding time could name
-    the payer; it does now. The child figure itself still names nobody,
+    nobody, an undercount until the server's own records could name the
+    payer; its in-flight time does now. The child figure itself still names nobody,
     and a later window's callers never pay the earlier one.
     """
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     _window(tm, 0.0, 500.0, t1=(0.0, 500.0, 0.0, False))
-    _held(tm, a=800.0)
+    _in_flight_for(tm, a=800.0)
     debit = _report(tm, monkeypatch)
     assert _cpu_shares(posts) == pytest.approx({'a': 0.5})
     debit.assert_not_awaited()
@@ -2120,7 +2142,7 @@ def test_a_control_that_holds_the_engine_again_keeps_its_entry(fake_psutil, no_g
 def test_a_share_posted_with_no_request_leaves_the_request_count_alone():
     sink = task_metrics.UsageSink(post=AsyncMock())
     usage = _owned_by('a')
-    sink.post(usage, {'tokens': 1.0})
+    sink.post(usage, {'tokens': 1.0}, requests=1)
     sink.post(usage, {'tokens': 2.0}, requests=0)
     (pending,) = sink.pending.values()
     assert pending['amount'] == pytest.approx(3.0) and pending['request_count'] == 1
@@ -2164,7 +2186,7 @@ def _three_callers(fake_psutil, monkeypatch, child):
         t2=(200.0, 0.0, 0.0, False),
         t3=(300.0, 0.0, 0.0, True),
     )
-    _held(tm, a=1000.0, b=3000.0)
+    _in_flight_for(tm, a=1000.0, b=3000.0)
     _report(tm, monkeypatch)
     return first, _cpu_shares(posts)
 
@@ -2889,21 +2911,21 @@ class _Clock:
 
 
 def _monotonic(monkeypatch):
-    """Drive the bindings' wall time from a hand-moved clock."""
+    """Drive the in-flight wall time from a hand-moved clock."""
     clock = _Clock()
     monkeypatch.setattr(task_metrics.time, 'monotonic', clock)
     return clock
 
 
 def _sample(tm, ms):
-    """One sample in which the server measured ``ms`` of the engine tree's CPU, busy or not as the bindings say."""
+    """One sample in which the server measured ``ms`` of the engine tree's CPU, busy or not as the requests in flight say."""
     tm._sample_cpu_ms = ms
     tm._accumulate_sample(0.25)
 
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
 def test_idle_samples_are_never_billed(fake_psutil, no_gpu, monkeypatch, shared):
-    """3 s of CPU with no binding open (a listener's own loop, a warm engine): nobody pays it, on any engine."""
+    """3 s of CPU with no request in flight (a listener's own loop, a warm engine): nobody pays it, on any engine."""
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=shared)
     for _ in range(3):
         _sample(tm, 1000.0)
@@ -2914,20 +2936,61 @@ def test_idle_samples_are_never_billed(fake_psutil, no_gpu, monkeypatch, shared)
     debit.assert_not_awaited()
 
 
-def test_a_sample_is_busy_when_a_binding_was_open_at_any_point_during_it(fake_psutil, no_gpu, monkeypatch):
-    """A binding that opens and closes between two samples makes the next sample busy; the one after is idle again."""
+def test_a_sample_is_busy_when_a_request_was_in_flight_at_any_point_during_it(fake_psutil, no_gpu, monkeypatch):
+    """A request sent and answered between two samples makes the next sample busy; the one after is idle again.
+
+    Converted: busy used to mean a binding open; it means a request the
+    server forwarded is in flight now (the busy note, R190 v3).
+    """
     _monotonic(monkeypatch)
-    tm, _, _ = _engine_metrics(fake_psutil, {}, shared=False)
-    tm.open_binding('a')
-    tm.close_binding('a')
-    _sample(tm, 400.0)  # the binding was open during it
-    _sample(tm, 300.0)  # nothing open since the last sample
-    tm.open_binding('a')
+    tm, _, _ = _engine_metrics(fake_psutil, {}, shared=False, seeded=False)
+    tm.request_began('a')
+    tm.request_ended('a')
+    _sample(tm, 400.0)  # the request was in flight during it
+    _sample(tm, 300.0)  # nothing in flight since the last sample
+    tm.request_began('a')
     _sample(tm, 200.0)
-    _sample(tm, 100.0)  # still open
-    tm.close_binding('a')
+    _sample(tm, 100.0)  # still in flight
+    tm.request_ended('a')
 
     assert (tm._busy_cpu_ms, tm._idle_cpu_ms) == (pytest.approx(700.0), pytest.approx(300.0))
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+def test_a_stale_open_binding_with_no_request_in_flight_bills_no_cpu(fake_psutil, no_gpu, monkeypatch, shared):
+    """R190 review #1: a pipe the engine reaped idle leaves its binding open on the server; its idle CPU is billed to nobody.
+
+    A's binding is admitted and never ended (the engine reaped the pipe and
+    told the server nothing). B's one request is in flight for 250 ms, in
+    which the engine used 300 ms; the 5 s that follow are idle. B pays its
+    300 ms (the owner, on a private engine), A pays nothing, and A's request
+    is still counted. On the code before, the open binding made every sample
+    busy and all 5.3 s were billed (B, with 300 ms of work, paying them on a
+    shared engine).
+    """
+    clock = _monotonic(monkeypatch)
+    tm, _, posts = _engine_metrics(fake_psutil, {}, shared=shared, seeded=False)
+    tm._attribute_control = lambda key: _owned_by(key)
+    tm.open_binding('a')  # admitted, never ended
+    tm.open_binding('b')
+    tm.request_began('b')
+    clock.now += 0.25
+    tm.request_ended('b')
+    _sample(tm, 300.0)
+    for _ in range(5):
+        clock.now += 0.25
+        _sample(tm, 1000.0)
+    assert (tm._busy_cpu_ms, tm._idle_cpu_ms) == (pytest.approx(300.0), pytest.approx(5000.0))
+    debit = _report(tm, monkeypatch)
+
+    if shared:
+        assert _cpu_shares(posts) == pytest.approx({'b': 0.3})
+        assert ('a', {'tokens': 0.0}, 1) in posts
+        debit.assert_not_awaited()
+    else:
+        lines = {call.kwargs['description']: call.kwargs['amount'] for call in debit.await_args_list}
+        assert lines['cpu_utilization'] == pytest.approx(0.3)
+        assert posts == [('a', {'tokens': 0.0}, 1), ('b', {'tokens': 0.0}, 1)]
 
 
 def test_a_private_engine_running_its_own_source_is_busy_from_service_up(fake_psutil, no_gpu, monkeypatch):
@@ -2950,11 +3013,11 @@ def test_a_private_engines_owner_pays_the_busy_cpu_whatever_the_engine_block_and
     """S is 2 s of busy samples: the owner pays 2 s, though the engine block says 50 s and the requests 30 s."""
     _monotonic(monkeypatch)
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=False)
-    tm.open_binding('a')
+    tm.request_began('a')
     _sample(tm, 1200.0)
     _sample(tm, 700.0)
-    tm.close_binding('a')
-    _sample(tm, 100.0)  # the binding closed during it: busy
+    tm.request_ended('a')
+    _sample(tm, 100.0)  # the request was answered during it: busy
     _sample(tm, 5000.0)  # idle
     tm.merge_subprocess_metrics(_snapshot(40000.0, 10000.0, t1=(30000.0, 0.0, 0.0, True)))
     debit = _report(tm, monkeypatch)
@@ -2965,7 +3028,7 @@ def test_a_private_engines_owner_pays_the_busy_cpu_whatever_the_engine_block_and
 
 
 # ---------------------------------------------------------------------------
-# Who pays on a shared engine: S split by thread CPU, the held-binding fallback, the per-control bound
+# Who pays on a shared engine: S split by thread CPU, the in-flight fallback, the per-control bound
 # ---------------------------------------------------------------------------
 
 
@@ -3011,76 +3074,111 @@ def test_the_unmeasured_remainder_is_split_by_thread_cpu(fake_psutil, no_gpu, mo
     assert _cpu_shares(posts) == pytest.approx({'a': 0.1 + 0.6 * 0.25, 'b': 0.3 + 0.6 * 0.75})
 
 
-def test_with_no_thread_cpu_the_servers_held_binding_time_splits_the_window(fake_psutil, no_gpu, monkeypatch):
-    """T = 0: A held one binding 1 s, B two bindings 1.5 s each: S (900 ms) splits 1000:3000 by binding ms.
+def test_with_no_thread_cpu_the_servers_in_flight_time_splits_the_window(fake_psutil, no_gpu, monkeypatch):
+    """T = 0: A had a request in flight 1 s, B two overlapping ones over 1.5 s: S (900 ms) splits 1000:1500.
 
-    The bindings come from the server's records (``open_binding`` /
-    ``close_binding``); C's binding ended before the window and weighs nothing.
+    The time comes from the server's own awaits (``request_began`` /
+    ``request_ended``), counted once per control however many of its
+    requests overlap; C's request was answered before the window and weighs
+    nothing. Converted: the weight was held-binding ms, summed over a
+    control's open bindings (1000:3000).
     """
     clock = _monotonic(monkeypatch)
-    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'}, seeded=False)
     tm._attribute_control = lambda key: _owned_by(key)
-    tm.open_binding('c')
+    tm.request_began('c')
     clock.now += 1.0
-    tm.close_binding('c')
+    tm.request_ended('c')
     _report(tm, monkeypatch)  # C's window: no busy sample in it
     posts.clear()
 
-    tm.open_binding('a')
-    tm.open_binding('b')
-    tm.open_binding('b')
+    tm.request_began('a')
+    tm.request_began('b')
+    tm.request_began('b')
     clock.now += 1.0
-    tm.close_binding('a')
+    tm.request_ended('a')
     clock.now += 0.5
-    tm.close_binding('b')
-    tm.close_binding('b')
+    tm.request_ended('b')
+    tm.request_ended('b')
     _busy_cpu(tm, 900.0)
     tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(0.0, 0.0, 99999.0, False), t2=(0.0, 0.0, 0.0, False)))
     _report(tm, monkeypatch)
 
-    assert _cpu_shares(posts) == pytest.approx({'a': 0.225, 'b': 0.675})
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.36, 'b': 0.54})
 
 
-def test_a_control_is_charged_no_more_than_its_held_wall_time_times_the_cpu_count(fake_psutil, no_gpu, monkeypatch):
-    """A held a binding 100 ms (4 CPUs: 400 ms of headroom) and claims 90% of a 2 s window by its thread CPU.
+def test_thread_cpu_of_a_control_with_no_request_in_flight_weighs_nothing(fake_psutil, no_gpu, monkeypatch):
+    """R190 review #4: B's thread CPU lands in a window B had no request in flight in; A, the only one in flight, pays S.
+
+    B had a request in flight in an earlier window, so it has headroom; its
+    900 ms now (a thread a node left running after B's answer, or a forged
+    figure) moves no charge onto B and none off A. On the code before, B's
+    weight counted in any window and B paid 0.9.
+    """
+    clock = _monotonic(monkeypatch)
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'}, seeded=False)
+    tm._attribute_control = lambda key: _owned_by(key)
+    tm.request_began('b')
+    clock.now += 1.0
+    tm.request_ended('b')
+    _report(tm, monkeypatch)  # B's window: nothing busy in it
+    posts.clear()
+
+    tm.request_began('a')
+    clock.now += 1.0
+    tm.request_ended('a')
+    _busy_cpu(tm, 1000.0)
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(900.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 1.0})
+
+
+def test_a_control_is_charged_no_more_than_its_in_flight_wall_time_times_the_cpu_count(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """A had a request in flight 100 ms (4 CPUs: 400 ms of headroom) and claims 90% of a 2 s window by its thread CPU.
 
     A pays 400 ms; the 1.4 s over its bound goes to B, the window's other
     control with headroom, so B pays 1.6 s and the window still totals 2 s.
+    A's binding stays open the whole 10 s (a pipe never closed): an open
+    binding adds nothing to the bound, only time in flight does. On the
+    code before, the open binding gave A 40 s of headroom and A paid 1.8 s.
     """
     clock = _monotonic(monkeypatch)
-    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
-    tm.open_binding('a')
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'}, seeded=False)
+    tm.open_binding('a')  # open the whole window, never ended
     tm.open_binding('b')
+    tm.request_began('a')
+    tm.request_began('b')
     clock.now += 0.1
-    tm.close_binding('a')
+    tm.request_ended('a')
     clock.now += 9.9
-    tm.close_binding('b')
+    tm.request_ended('b')
     _busy_cpu(tm, 2000.0)
     tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(900.0, 0.0, 0.0, False), t2=(100.0, 0.0, 0.0, False)))
-    tm._binding_time['a'].held_ms = 100.0  # undo the fixture's headroom for A: the bound itself is under test
     _report(tm, monkeypatch)
 
     assert _cpu_shares(posts) == pytest.approx({'a': 0.4, 'b': 1.6})
-    assert tm._binding_time['a'].charged_ms == pytest.approx(400.0)
+    assert tm._in_flight['a'].charged_ms == pytest.approx(400.0)
+    assert tm._in_flight['a'].in_flight_ms == pytest.approx(100.0)
 
 
 def test_cpu_over_every_controls_bound_is_charged_to_nobody(fake_psutil, no_gpu, monkeypatch):
-    """A and B each held a binding 100 ms (400 ms of headroom each, 4 CPUs): of a 2 s window they pay 400 ms each, no more."""
+    """A and B each had a request in flight 100 ms (400 ms of headroom each, 4 CPUs): of a 2 s window they pay 400 ms each."""
     clock = _monotonic(monkeypatch)
-    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
-    tm.open_binding('a')
-    tm.open_binding('b')
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'}, seeded=False)
+    tm.request_began('a')
+    tm.request_began('b')
     clock.now += 0.1
-    tm.close_binding('a')
-    tm.close_binding('b')
+    tm.request_ended('a')
+    tm.request_ended('b')
     _busy_cpu(tm, 2000.0)
     tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(500.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, False)))
-    for key in ('a', 'b'):
-        tm._binding_time[key].held_ms = 100.0
     _report(tm, monkeypatch)
     assert _cpu_shares(posts) == pytest.approx({'a': 0.4, 'b': 0.4})
 
-    # The bound is cumulative: with no more held time, a later window charges them nothing
+    # The bound is cumulative: with no more time in flight, a later window charges them nothing
     posts.clear()
     _busy_cpu(tm, 1000.0)
     tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(900.0, 0.0, 0.0, False), t2=(900.0, 0.0, 0.0, False)))
@@ -3089,7 +3187,7 @@ def test_cpu_over_every_controls_bound_is_charged_to_nobody(fake_psutil, no_gpu,
 
 
 def test_a_reserved_share_settled_on_a_claim_is_held_to_the_claimers_bound(fake_psutil, no_gpu, monkeypatch):
-    """X's unclaimed tree holds 750 ms of a window; when X's claim lands with 100 ms held (400 of headroom), X pays 400."""
+    """X's unclaimed tree holds 750 ms of a window; when X's claim lands with 100 ms in flight (400 of headroom), X pays 400."""
     owners = {1: 'a'}
     tm, _, posts = _engine_metrics(fake_psutil, owners)
     _busy_cpu(tm, 1000.0)
@@ -3099,8 +3197,8 @@ def test_a_reserved_share_settled_on_a_claim_is_held_to_the_claimers_bound(fake_
     posts.clear()
 
     def claim(trace_id):
-        record = tm._binding_time.setdefault('x', task_metrics.BindingTime())
-        record.held_ms = 100.0
+        record = tm._in_flight.setdefault('x', task_metrics.InFlightTime())
+        record.in_flight_ms = 100.0
         return _owned_by('x') if trace_id == 2 else None
 
     tm._attribute = claim
@@ -3119,7 +3217,6 @@ def test_requests_are_counted_per_binding_and_posted_with_the_cpu_share(fake_psu
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     for key in ('a', 'a', 'a', 'b'):
         tm.open_binding(key)
-        tm.close_binding(key)
     _busy_cpu(tm, 1000.0)
     tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(300.0, 0.0, 0.0, True), t2=(100.0, 0.0, 0.0, True)))
     _report(tm, monkeypatch)
@@ -3140,12 +3237,125 @@ def test_requests_with_no_cpu_share_are_posted_with_no_tokens(fake_psutil, no_gp
     tm, _, posts = _engine_metrics(fake_psutil, {}, shared=shared)
     tm._attribute_control = lambda key: _owned_by(key)
     tm.open_binding('a')
-    tm.close_binding('a')
     tm.open_binding('a')
-    tm.close_binding('a')
     _report(tm, monkeypatch)
 
     assert posts == [('a', {'tokens': 0.0}, 2)]
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+def test_a_request_is_counted_under_its_admission_when_the_control_is_gone_by_the_report(
+    fake_psutil, no_gpu, monkeypatch, shared
+):
+    """R190 review: a count is never dropped for a control unregistered before the report; one nobody can name is logged.
+
+    A's binding was admitted while A was registered: it is counted under
+    the attribution the server knew then. Z's admission named nobody: its
+    count is lost, and a warning says so. On the code before,
+    ``open_binding`` took no attribution, A's count was lost too, and on a
+    shared engine both went without a word.
+    """
+    warnings = []
+    monkeypatch.setattr(task_metrics, 'warning', warnings.append)
+    tm, _, posts = _engine_metrics(fake_psutil, {}, shared=shared)
+    tm._attribute_control = lambda key: None  # both are gone from the registry by the report
+    tm.open_binding('a', _owned_by('a'))
+    tm.open_binding('z')
+    _report(tm, monkeypatch)
+
+    assert posts == [('a', {'tokens': 0.0}, 1)]
+    assert len(warnings) == 1 and 'control z ' in warnings[0]
+
+
+def test_a_report_that_fails_part_way_leaves_its_window_for_the_next(fake_psutil, no_gpu, monkeypatch):
+    """R190 review #5: a split that raises loses nothing; the next report charges the window's CPU and counts its request.
+
+    On the code before, the busy CPU and the window's requests were taken
+    before the split ran, so the failure lost both.
+    """
+    errors = []
+    monkeypatch.setattr(task_metrics, 'error', errors.append)
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.open_binding('a')
+    _window(tm, 1000.0, 0.0, t1=(100.0, 0.0, 0.0, False))
+    bounded = tm._bounded
+    tm._bounded = MagicMock(side_effect=RuntimeError('split failed'))
+    _report(tm, monkeypatch)
+    assert posts == [] and any('split failed' in line for line in errors)
+    assert tm._busy_cpu_ms == pytest.approx(1000.0)
+
+    tm._bounded = bounded
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 1.0})
+    assert sum(requests for _, _, requests in posts) == 1
+
+
+def test_a_late_claim_of_a_pruned_controls_tree_is_held_to_the_bound_it_earned(fake_psutil, no_gpu, monkeypatch):
+    """R190 review #7: a control pruned before a late claim of its tree lands keeps its in-flight total.
+
+    X's request was in flight 1 s (4 s of headroom on 4 CPUs) and its
+    unclaimed tree's 750 ms is reserved; X releases the engine and is pruned
+    before the claim lands. The claim posts the 750 ms. On the code before,
+    the pruned control's bound went with it and the share was charged to
+    nobody.
+    """
+    clock = _monotonic(monkeypatch)
+    owners = {1: 'a'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners, seeded=False)
+    tm._attribute_control = lambda key: _owned_by(key)
+    tm.request_began('a')
+    tm.request_began('x')
+    clock.now += 1.0
+    tm.request_ended('a')
+    tm.request_ended('x')
+    _busy_cpu(tm, 1000.0)
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(300.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert tm._reserved == pytest.approx({2: 750.0})
+
+    tm.release_control('x')
+    _report(tm, monkeypatch)
+    assert 'x' not in tm._controls and 'x' in tm._in_flight
+    posts.clear()
+
+    owners[2] = 'x'  # the claim lands
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0))
+    assert _cpu_shares(posts) == pytest.approx({'x': 0.75})
+
+
+def test_the_sink_counts_no_request_unless_told():
+    """R190 review #8: a post counts a request only when the caller says so; requests are counted per admitted binding."""
+    sink = task_metrics.UsageSink(post=AsyncMock())
+    sink.post(_owned_by('a'), {'tokens': 1.0})
+    (pending,) = sink.pending.values()
+    assert pending['request_count'] == 0
+
+
+def test_the_interval_since_the_loops_last_sample_is_billed_at_the_engines_end(monkeypatch, fake_psutil, no_gpu):
+    """R190 review #7: the CPU between the loop's last sample and the engine's end is sampled once more, and billed when busy.
+
+    On the code before, the final report charged nothing of the last 600 ms.
+    """
+    proc = MagicMock(name='proc')
+    proc.cpu_percent.return_value = 0.0
+    proc.memory_info.return_value = SimpleNamespace(rss=0)
+    proc.children.return_value = []
+    _root_cpu(proc, (10.0, 0.0), (10.6, 0.0))
+    fake_psutil.Process.return_value = proc
+    tm, _ = _make_metrics(fake_psutil)
+    tm.org_id, tm.user_id, tm.billing_run_id = 'org-1', 'user-1', 'run-1'
+    tm.set_service_up(True)
+    monkeypatch.setattr(task_metrics.time, 'time', lambda: 100.25)
+    tm._sample_cpu_memory()  # the loop's last sample: the root's baseline
+    tm._accumulate_sample(0.25)
+    tm._last_sample_time = 100.0
+    tm.request_began('a')
+    debit = AsyncMock(return_value=True)
+    monkeypatch.setattr(sys.modules['ai.account'].account, 'apply_debit', debit)
+    asyncio.run(tm.stop_monitoring())
+
+    lines = {call.kwargs['description']: call.kwargs['amount'] for call in debit.await_args_list}
+    assert lines['cpu_utilization'] == pytest.approx(0.6)
 
 
 def test_the_sink_writes_a_row_for_requests_with_no_tokens_and_none_for_nothing():
@@ -3163,20 +3373,67 @@ def test_the_sink_writes_a_row_for_requests_with_no_tokens_and_none_for_nothing(
     assert empty.pending == {}
 
 
-def test_the_task_engine_tells_its_metrics_of_every_binding_it_admits_and_ends():
-    """``TaskEngine.admit_binding`` / ``end_binding`` open and close the binding in the metrics, once each."""
+def test_the_task_engine_counts_a_request_per_binding_it_admits_and_its_end_tells_billing_nothing():
+    """``admit_binding`` counts one request under who the control is; ``end_binding`` makes nothing idle or busy.
+
+    Converted: the binding used to open and close in the metrics, its open
+    time making the engine busy.
+    """
     from ai.modules.task.task_engine import TaskEngine
 
     engine = TaskEngine.__new__(TaskEngine)
     engine._bindings = {}
     engine._task_metrics = MagicMock()
+    who = _owned_by('c-a')
+    engine._attribute_control = lambda key: who
     engine.admit_binding('cid-1', 'c-a', None)
     engine.end_binding('cid-1')
     engine.end_binding('cid-1')  # a second end of the same binding is nothing
     engine.end_binding('never-admitted')
 
-    engine._task_metrics.open_binding.assert_called_once_with('c-a')
-    engine._task_metrics.close_binding.assert_called_once_with('c-a')
+    engine._task_metrics.open_binding.assert_called_once_with('c-a', who)
+    assert [name for name, _args, _kwargs in engine._task_metrics.method_calls] == ['open_binding']
+
+
+def test_a_request_in_flight_is_bracketed_on_the_metrics_it_began_on():
+    """``TaskEngine.request_in_flight`` begins and ends on one metrics object, whatever the send does meanwhile."""
+    from ai.modules.task.task_engine import TaskEngine
+
+    engine = TaskEngine.__new__(TaskEngine)
+    first, second = MagicMock(name='first'), MagicMock(name='second')
+    engine._task_metrics = first
+    with pytest.raises(RuntimeError):
+        with engine.request_in_flight('c-a'):
+            first.request_began.assert_called_once_with('c-a')
+            engine._task_metrics = second  # the engine launched again meanwhile
+            raise RuntimeError('send failed')
+    first.request_ended.assert_called_once_with('c-a')
+    second.request_began.assert_not_called()
+    second.request_ended.assert_not_called()
+
+    engine._task_metrics = None
+    with engine.request_in_flight('c-a'):
+        pass  # no metrics: nothing to tell
+
+
+def test_a_released_controls_bindings_end_with_its_hold():
+    """R190 review #1: ``release`` ends the control's bindings (a pipe reaped idle never ends otherwise); another's stay.
+
+    On the code before, the released control's two bindings stayed recorded.
+    """
+    from ai.modules.task.task_engine import TaskEngine
+
+    engine = TaskEngine.__new__(TaskEngine)
+    engine._bindings = {}
+    engine._holds = {'c-a': True, 'c-b': True}
+    engine._server = MagicMock()
+    engine._task_metrics = None
+    for cid, key in (('cid-1', 'c-a'), ('cid-2', 'c-a'), ('cid-3', 'c-b')):
+        engine.admit_binding(cid, key, None)
+
+    assert engine.release('c-a') == 1
+    assert (engine.bindings_of('c-a'), engine.bindings_of('c-b')) == (0, 1)
+    assert engine.binding_control('cid-1') is None and engine.binding_caller('cid-2') is None
 
 
 @pytest.mark.parametrize(
@@ -3190,7 +3447,7 @@ def test_the_task_engine_tells_its_metrics_of_every_binding_it_admits_and_ends()
     ids=['private_scan', 'private_listener', 'request_source', 'shared'],
 )
 def test_only_a_private_scan_engine_runs_its_own_source(monkeypatch, self_driven, shared, kind, expected):
-    """A scan's whole run after service-up is busy; a listener's loop between bindings is idle; a request source has bindings."""
+    """A scan's whole run after service-up is busy; a listener's is not (the listener switch); a request source's requests are."""
     from ai.modules.task import task_engine
     from ai.modules.task.task_engine import TaskEngine
 
@@ -3362,11 +3619,11 @@ def test_a_sampler_reading_is_billed_as_its_percent_over_the_interval_when_busy(
     tm.org_id, tm.user_id, tm.billing_run_id = 'org-1', 'user-1', 'run-1'
     tm.set_service_up(True)
     tm._apply_sampler_reading((150.0, 0))
-    tm._accumulate_sample(2.0)  # no binding open: idle
-    tm.open_binding('a')
+    tm._accumulate_sample(2.0)  # no request in flight: idle
+    tm.request_began('a')
     tm._apply_sampler_reading((150.0, 0))
     tm._accumulate_sample(2.0)
-    tm.close_binding('a')
+    tm.request_ended('a')
 
     assert (tm._busy_cpu_ms, tm._idle_cpu_ms) == (pytest.approx(3000.0), pytest.approx(3000.0))
     debit = _report(tm, monkeypatch)

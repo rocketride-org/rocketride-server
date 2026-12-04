@@ -476,7 +476,11 @@ class DataCommands(DAPConn):
         try:
             # A start that never confirms running is engine_start_failed
             await wait_running(frame.engine)
-            response = await frame.engine._send_data(forwarded)
+            # In flight from the send to the answer, per control and engine:
+            # the engine's CPU meanwhile is billable work (R190), and only
+            # then; an open pipe between frames is idle
+            with frame.engine.request_in_flight(control.key):
+                response = await frame.engine._send_data(forwarded)
         finally:
             control.end_request()
             # The engine the frame went to dates its idle time from it, at the

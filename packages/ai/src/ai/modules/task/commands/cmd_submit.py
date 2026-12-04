@@ -385,7 +385,11 @@ class SubmitCommands(DAPConn):
             if session is not None:
                 require_session(self, epoch, _SESSION_CHANGED)
             self._server.admit_binding(control, task, correlation_id, caller)
-            return await _round_trip()
+            # In flight from the open's send to the close's answer: the
+            # engine's CPU meanwhile is billable work (R190), as a streamed
+            # pipe's frames are (cmd_data's forward)
+            with task.request_in_flight(control.key):
+                return await _round_trip()
         finally:
             pending = closing['close']
             if pending is not None and not pending.done():

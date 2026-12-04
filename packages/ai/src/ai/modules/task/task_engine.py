@@ -63,7 +63,20 @@ import secrets
 import shlex
 import signal
 from collections import deque
-from typing import TYPE_CHECKING, Awaitable, Callable, Deque, Dict, Any, List, Mapping, NamedTuple, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Awaitable,
+    Callable,
+    Deque,
+    Dict,
+    Any,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
 
 from rocketlib import debug, warning, args as startup_args
@@ -2432,11 +2445,12 @@ class TaskEngine(DAPBase):
                 server opens with no caller.
         """
         self._bindings[correlation_id] = AdmittedBinding(control_key, caller)
-        # The metrics learn it from the server's own record: the engine's CPU
-        # while it is open is billable, its control's held-binding time runs,
-        # and it is one request of that control
+        # The metrics learn it from the server's own record: it is one request
+        # of that control, counted under who the control is now, so the count
+        # survives the control being gone by the report. An admitted binding
+        # makes no CPU billable: only a frame in flight does (request_in_flight)
         if self._task_metrics is not None:
-            self._task_metrics.open_binding(control_key)
+            self._task_metrics.open_binding(control_key, self._attribute_control(control_key))
 
     def end_binding(self, correlation_id: str) -> None:
         """
@@ -2445,9 +2459,37 @@ class TaskEngine(DAPBase):
         Args:
             correlation_id: The binding's request id.
         """
-        binding = self._bindings.pop(correlation_id, None)
-        if binding is not None and self._task_metrics is not None:
-            self._task_metrics.close_binding(binding.control_key)
+        self._bindings.pop(correlation_id, None)
+
+    @contextlib.contextmanager
+    def request_in_flight(self, control_key: str) -> Iterator[None]:
+        """
+        Bracket one request the server sends this engine, from the send to the answer: the engine is busy meanwhile.
+
+        Billing's measure of work in progress (R190): a sample of the engine's
+        CPU is billable only while a request the server forwarded is in
+        flight, and a shared engine's control weighs in the split, and is
+        bounded, by its in-flight time (``TaskMetrics.request_began``). The
+        server's own await brackets it, per control and engine, so no word
+        from the engine (a pipe it reaped idle, a binding nobody ended) can
+        make an idle engine look busy. The metrics the bracket opened on are
+        the ones it closes on, so an engine relaunched meanwhile never
+        unbalances the next launch's.
+
+        Args:
+            control_key: The registry key of the control the request came through.
+
+        Yields:
+            Nothing: the body is the send and its answer.
+        """
+        metrics = self._task_metrics
+        if metrics is not None:
+            metrics.request_began(control_key)
+        try:
+            yield
+        finally:
+            if metrics is not None:
+                metrics.request_ended(control_key)
 
     def bindings_of(self, control_key: str) -> int:
         """
@@ -4349,15 +4391,23 @@ class TaskEngine(DAPBase):
         the holds again on their next request, and one naming a control this
         engine no longer holds is refused (egress proxy plan §3).
 
+        The control's bindings here end with its hold: a drain lets go only
+        once none is open, so what is left is a binding the server never
+        heard end (a pipe the engine reaped idle). Its nodes reach no state or
+        files after this (``end_binding``). Billing never read it: a binding
+        makes nothing busy (``request_in_flight``).
+
         Args:
             control_key: The releasing control's registry key.
 
         Returns:
             The number of holds that remain.
         """
-        # Step 1: the hold, if the control had one here
+        # Step 1: the hold, if the control had one here, and every binding of the control
         held = control_key in self._holds
         self._holds.pop(control_key, None)
+        for correlation_id in [cid for cid, binding in self._bindings.items() if binding.control_key == control_key]:
+            self.end_binding(correlation_id)
 
         # Step 2: a hold that went is what the proxy's cache must not outlive,
         # and what the metrics forget once everything it used is posted
@@ -4541,13 +4591,13 @@ class TaskEngine(DAPBase):
         SHARED engine has no owner: it reports no identity and writes no
         remainder debit. Its callers' cost rides their usage rows (plan 8.3):
         each request's own GPU, and at every report each control's share of
-        the engine's CPU while a binding was open, as the server measures the
-        process tree, split by the requests' thread CPU (``TaskMetrics._bill_cpu``).
-        The CPU of the ``getPipe`` call itself (the credit gate, and on a
-        fresh slot the node module's first import and the native
-        ``beginFilterInstance``) runs before the request's stopwatch, inside
-        its binding: it is in the window's unmeasured remainder, split by
-        share (R101).
+        the engine's CPU while a request was in flight, as the server
+        measures the process tree, split by the requests' thread CPU
+        (``TaskMetrics._bill_cpu``). The CPU of the ``getPipe`` call itself
+        (the credit gate, and on a fresh slot the node module's first import
+        and the native ``beginFilterInstance``) runs before the request's
+        stopwatch, inside its open's frame: it is in the window's unmeasured
+        remainder, split by share (R101).
 
         Returns:
             The keyword arguments naming the engine to its metrics.
@@ -4570,12 +4620,21 @@ class TaskEngine(DAPBase):
 
         A source that drives itself (``self_driven``) and is not a listener
         is a ``scan``: it reads on its own from service-up until it ends, and
-        nothing of it passes through a binding the server admits, so the run
-        itself is the server's measure of work in progress. A listener waits
-        for messages between its bindings, which is idle; a request source's
-        work arrives as admitted bindings. The kind is the entry source's
-        declared ``sourceKind``, read by the one rule (``source_kind``) from
-        the same catalog ``component_facts`` reads.
+        nothing of it passes through a request the server forwards, so the
+        run itself is the server's measure of work in progress. A request
+        source's work arrives as requests the server forwards
+        (``request_in_flight``). The kind is the entry source's declared
+        ``sourceKind``, read by the one rule (``source_kind``) from the same
+        catalog ``component_facts`` reads.
+
+        THE LISTENER SWITCH (R190, open with Rod): a listener (Discord,
+        Telegram, a webhook loop) handles its messages on bindings it opens
+        itself, inside the engine, which the server never forwards, so with
+        this False neither its loop nor its message handling is ever busy:
+        a private listener engine's CPU is not billed (today's behaviour,
+        kept until Rod rules; the egress proxy's usage for it still is,
+        ``add_control_usage``). Rod's option (a), a listener billed like a
+        scan, is the ``!= 'listener'`` test below dropped.
 
         Returns:
             True for a private engine whose entry source is a ``scan``.

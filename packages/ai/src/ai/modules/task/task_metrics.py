@@ -26,7 +26,7 @@ import psutil
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple
-from rocketlib import debug, error
+from rocketlib import debug, error, warning
 from ai.constants import (
     CONST_METRICS_SAMPLE_INTERVAL,
     CONST_BILLING_REPORT_INTERVAL,
@@ -83,9 +83,10 @@ CONST_CLOSED_TREE_SECONDS = 60.0
 #: CPU, the weight a shared engine's CPU is split by, and its child processes'
 #: CPU, which only the health line reads. A per-trace child figure charges
 #: nothing: it is reported from inside the engine process, where node code
-#: runs and can post any figure on any trace. A window in which no request
-#: measured any thread CPU is split by the server's own held-binding time
-#: instead (``TaskMetrics.open_binding``), never by an in-process hold
+#: runs and can post any figure on any trace. A control's thread CPU weighs
+#: only in a window in which it had a request in flight; a window in which no
+#: request measured any thread CPU is split by the server's own in-flight time
+#: instead (``TaskMetrics.request_began``), never by an in-process hold
 CONST_SPLIT_TIMERS = ('cpu_thread', 'cpu_child')
 
 
@@ -190,7 +191,8 @@ class ControlUsage:
     What one control's requests measured on this engine, since the engine started.
 
     Its share of a shared engine's CPU is split by its thread CPU at each
-    billing report (by its held-binding time when no request measured any);
+    billing report, in the windows it had a request in flight (by its
+    in-flight time when no request measured any);
     its child figure feeds the health line only. ``closed`` holds the final
     figures of its finished trees; an open tree's running figures are read
     from ``TaskMetrics.traces``.
@@ -227,36 +229,47 @@ class ControlUsage:
 
 
 @dataclass
-class BindingTime:
+class InFlightTime:
     """
-    One control's bindings on this engine, as the server admitted and ended them.
+    One control's requests on this engine, as the server forwarded them and heard their answers.
 
-    The server records every binding it sends an engine before its first
-    frame and forgets it after its last (``TaskEngine.admit_binding`` /
-    ``end_binding``), so these figures come from the server's own records,
-    never from the engine process.
+    A request is IN FLIGHT from the moment the server sends one of its frames
+    to the engine until the engine's answer comes back (``cmd_data``'s
+    forward, ``cmd_submit``'s round trip, through
+    ``TaskEngine.request_in_flight``), so these figures come from the
+    server's own awaits, never from the engine process. An open pipe with no
+    frame in flight is idle: a pipe the engine reaped without the server
+    hearing, a released control's binding and a long-open pipe between its
+    writes are all idle, with no word from the engine.
 
     Attributes:
-        open: The control's bindings open now.
-        since: When ``open`` last changed or the figures were last brought up
-            to date (``time.monotonic`` seconds).
-        window_ms: Binding milliseconds since the last report, summed over
-            the control's bindings (two bindings open for 1 s are 2000 ms):
-            the split weights of a window in which no request measured any
+        in_flight: The control's requests in flight now.
+        since: When ``in_flight`` last changed or the figures were last
+            brought up to date (``time.monotonic`` seconds).
+        window_ms: Wall milliseconds since the last report during which the
+            control had at least one request in flight: its thread CPU
+            weighs in that report's split only when this is above 0, and it
+            is the split weight of a window in which no request measured any
             thread CPU.
-        held_ms: Wall milliseconds, since the engine started, during which
-            the control held at least one binding: its CPU charge here is
-            bounded by this times the engine's logical CPU count.
+        in_flight_ms: Wall milliseconds, since the engine started, during
+            which the control had at least one request in flight: its CPU
+            charge here is bounded by this times the engine's logical CPU
+            count.
         charged_ms: The CPU milliseconds charged to the control here so far.
-        requests: Bindings admitted since the last report, each one request.
+        requests: Bindings the server admitted since the last report, each
+            one request (``open_binding``).
+        attribution: Who the control is, as the server knew it when it
+            admitted the control's binding: its requests are counted under
+            it when the control is gone by the report.
     """
 
-    open: int = 0
+    in_flight: int = 0
     since: float = 0.0
     window_ms: float = 0.0
-    held_ms: float = 0.0
+    in_flight_ms: float = 0.0
     charged_ms: float = 0.0
     requests: int = 0
+    attribution: Optional['TraceUsage'] = None
 
 
 def usage_key(
@@ -346,20 +359,21 @@ class UsageSink:
         self._pending: Dict[str, Dict[str, Any]] = {}
         self._unconfirmed: Dict[str, Dict[str, Any]] = {}
 
-    def post(self, usage: 'TraceUsage', tokens: Dict[str, float], requests: int = 1) -> None:
+    def post(self, usage: 'TraceUsage', tokens: Dict[str, float], requests: int = 0) -> None:
         """
         Queue usage as increments to its ledger rows: a closed request tree's, or a control's share.
 
         Args:
             usage: The accumulator naming the paying unit, address and rung.
             tokens: Tokens per resource, already converted at the rates.
-            requests: How many requests the usage counts. ``TaskMetrics``
-                passes the bindings the server admitted for the control since
-                the last report with its CPU share (or alone, with no
-                tokens), and 0 for usage that counts no request (a closed
-                tree's GPU, the egress proxy's usage).
-                A resource whose amount is not positive still writes its row
-                when this is positive, with amount 0.
+            requests: How many requests the usage counts, 0 unless said: a
+                request is counted only where the server admitted its
+                binding. ``TaskMetrics`` passes the bindings admitted for the
+                control since the last report with its CPU share (or alone,
+                with no tokens), and 0 for usage that counts no request (a
+                closed tree's GPU, the egress proxy's usage). A resource
+                whose amount is not positive still writes its row when this
+                is positive, with amount 0.
         """
         billing = usage.billing
         # The org is the payer; without one there is nobody to charge. A user
@@ -575,9 +589,12 @@ class TaskMetrics:
                 busy-window line (R106)
             own_source: A private engine runs its own source's run (a scan):
                 the run is in progress from service-up until it ends, so
-                every sample after service-up is busy, a binding open or not.
-                False for a listener, whose own loop between bindings is idle,
-                and for every engine whose work arrives as bindings
+                every sample after service-up is busy, a request in flight or
+                not. False for every engine whose work arrives as requests the
+                server forwards, and for a listener: the bindings a listener
+                opens itself never pass through the server, so neither its
+                loop nor its message handling is busy (the listener switch,
+                ``TaskEngine._runs_own_source``, until Rod rules on listeners)
 
         Raises:
             psutil.NoSuchProcess: If process does not exist
@@ -654,17 +671,21 @@ class TaskMetrics:
         # tree's CPU in the last sample, not yet accumulated, and since the
         # last report the CPU of the busy samples (a window's billable CPU)
         # and of the idle ones (never billed). A sample is busy when a
-        # binding the server admitted was open during it, or, on a private
-        # engine running its own source, whenever the pipeline is up
+        # request the server forwarded to this engine was in flight during
+        # it, or, on a private engine running its own source, whenever the
+        # pipeline is up
         self._sample_cpu_ms: float = 0.0
         self._busy_cpu_ms: float = 0.0
         self._idle_cpu_ms: float = 0.0
         # The root process's CPU total (user + system, seconds) at the last sample
         self._root_cpu_s: Optional[float] = None
-        # Per control: its bindings, as the server admitted and ended them
-        self._binding_time: Dict[str, BindingTime] = {}
-        # Whether a binding was open at any point since the last sample
-        self._binding_seen: bool = False
+        # Per control: its requests in flight and admitted, from the server's own records
+        self._in_flight: Dict[str, InFlightTime] = {}
+        # Whether a request was in flight at any point since the last sample
+        self._in_flight_seen: bool = False
+        # When the last sample was taken (epoch seconds): the final sample at
+        # the engine's end covers the interval since (stop_monitoring)
+        self._last_sample_time: Optional[float] = None
         # The split timers (ms, the highest seen) of each open tree nobody has
         # claimed yet. With the closed ones waiting in _orphans, they are a
         # request's figures whose payer is not known yet: the tree weighs in
@@ -1052,10 +1073,11 @@ class TaskMetrics:
         CPU since the previous sample (``_sample_cpu_memory``), or under a
         runtime's sampler its percent over the interval (the sampler reads
         the container's counters from outside it). It counts toward the
-        window's billable CPU only when the sample was busy: a binding the
-        server admitted was open at some point during it, or a private
-        engine runs its own source (``own_source``). An idle sample's CPU is
-        never billed, on any engine.
+        window's billable CPU only when the sample was busy: a request the
+        server forwarded to this engine was in flight at some point during
+        it (``request_began``), or a private engine runs its own source
+        (``own_source``). An idle sample's CPU is never billed, on any
+        engine: an open pipe with nothing in flight is idle.
 
         Args:
             interval: Time elapsed since last sample (seconds)
@@ -1065,8 +1087,8 @@ class TaskMetrics:
         if self._sampler is not None:
             self._sample_cpu_ms = self._cpu_percent_raw * interval * 10.0
         cpu_ms, self._sample_cpu_ms = max(0.0, self._sample_cpu_ms), 0.0
-        busy = self._binding_seen or self._own_source
-        self._binding_seen = any(record.open > 0 for record in self._binding_time.values())
+        busy = self._in_flight_seen or self._own_source
+        self._in_flight_seen = any(record.in_flight > 0 for record in self._in_flight.values())
 
         # Track peaks (user-facing — always, regardless of billing gate)
         self._status.metrics.peak_cpu_percent = max(
@@ -1293,97 +1315,152 @@ class TaskMetrics:
         if control is not None:
             control.ended = False
 
-    def open_binding(self, control_key: str) -> None:
+    def _record(self, control_key: str) -> InFlightTime:
         """
-        The server admitted a binding of a control on this engine (``TaskEngine.admit_binding``).
+        One control's in-flight figures, created on first use.
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            The control's figures.
+        """
+        record = self._in_flight.get(control_key)
+        if record is None:
+            record = self._in_flight[control_key] = InFlightTime(since=time.monotonic())
+        return record
+
+    def open_binding(self, control_key: str, attribution: Optional[TraceUsage] = None) -> None:
+        """
+        The server admitted a binding of a control on this engine (``TaskEngine.admit_binding``): one request of it.
 
         From the server's own records, never the engine process's: the
-        samples from now until the binding ends are busy (their CPU is
-        billable), the control's held-binding time runs, and the binding is
-        one request of the control, posted with its CPU share at the next
-        report.
+        binding is one request of the control, posted with its CPU share at
+        the next report. Admitting a binding makes nothing busy; a request is
+        billable CPU only while one of its frames is in flight
+        (``request_began``).
 
         Args:
             control_key: The registry key of the control the binding runs under.
+            attribution: Who the control is, as the server knows it now: the
+                request is counted under it even when the control is gone by
+                the report (a control released and unregistered meanwhile).
+        """
+        record = self._record(control_key)
+        record.requests += 1
+        if attribution is not None:
+            record.attribution = attribution
+
+    def request_began(self, control_key: str) -> None:
+        """
+        The server sent one of a control's frames to this engine and awaits the answer (``TaskEngine.request_in_flight``).
+
+        The samples from now until the answer comes back are busy (their CPU
+        is billable), and the control's in-flight time runs: the weight
+        gate of its thread CPU, the fallback split weight and its per-control
+        bound.
+
+        Args:
+            control_key: The registry key of the control the frame came through.
         """
         now = time.monotonic()
-        record = self._binding_time.get(control_key)
-        if record is None:
-            record = self._binding_time[control_key] = BindingTime(since=now)
-        self._advance_binding(record, now)
-        record.open += 1
-        record.requests += 1
-        self._binding_seen = True
+        record = self._record(control_key)
+        self._advance(record, now)
+        record.in_flight += 1
+        self._in_flight_seen = True
 
-    def close_binding(self, control_key: str) -> None:
+    def request_ended(self, control_key: str) -> None:
         """
-        A binding the server admitted ended (``TaskEngine.end_binding``).
+        The engine answered a frame ``request_began`` counted (or the send failed).
 
         Args:
-            control_key: The registry key of the control the binding ran under.
+            control_key: The registry key of the control the frame came through.
         """
-        record = self._binding_time.get(control_key)
-        if record is None or record.open <= 0:
+        record = self._in_flight.get(control_key)
+        if record is None or record.in_flight <= 0:
             return
-        self._advance_binding(record, time.monotonic())
-        record.open -= 1
+        self._advance(record, time.monotonic())
+        record.in_flight -= 1
 
     @staticmethod
-    def _advance_binding(record: BindingTime, now: float) -> None:
+    def _advance(record: InFlightTime, now: float) -> None:
         """
-        Bring one control's binding figures up to ``now``.
+        Bring one control's in-flight figures up to ``now``.
+
+        Wall time with at least one request in flight counts once, however
+        many are: two requests of one control in flight for 1 s are 1000 ms.
 
         Args:
-            record: The control's binding figures.
+            record: The control's in-flight figures.
             now: ``time.monotonic`` seconds.
         """
         elapsed_ms = max(0.0, now - record.since) * 1000.0
-        record.window_ms += elapsed_ms * record.open
-        if record.open > 0:
-            record.held_ms += elapsed_ms
+        if record.in_flight > 0:
+            record.window_ms += elapsed_ms
+            record.in_flight_ms += elapsed_ms
         record.since = now
 
-    def _take_binding_window(self) -> Tuple[Dict[str, float], Dict[str, int]]:
+    def _read_window(self) -> Tuple[Dict[str, float], Dict[str, int]]:
         """
-        Each control's binding milliseconds and admitted bindings since the last report, then zero.
+        Each control's in-flight milliseconds and admitted bindings since the last report, read but not yet taken.
+
+        ``_take_window`` takes them once the report's charges are worked out,
+        so a report that fails on the way leaves them for the next one.
 
         Returns:
-            ``(binding_ms, requests)`` by control key, each holding only the
+            ``(in_flight_ms, requests)`` by control key, each holding only the
             controls with a positive figure.
         """
         now = time.monotonic()
-        binding_ms: Dict[str, float] = {}
+        in_flight_ms: Dict[str, float] = {}
         requests: Dict[str, int] = {}
-        for key, record in self._binding_time.items():
-            self._advance_binding(record, now)
+        for key, record in self._in_flight.items():
+            self._advance(record, now)
             if record.window_ms > 0:
-                binding_ms[key] = record.window_ms
+                in_flight_ms[key] = record.window_ms
             if record.requests > 0:
                 requests[key] = record.requests
-            record.window_ms, record.requests = 0.0, 0
-        return binding_ms, requests
+        return in_flight_ms, requests
+
+    def _take_window(self, busy_ms: float, in_flight_ms: Dict[str, float], requests: Dict[str, int]) -> None:
+        """
+        Take what ``_read_window`` read, and the window's busy CPU, off the running figures.
+
+        Only what was read is taken: anything added since stays for the next report.
+
+        Args:
+            busy_ms: The busy CPU the report charges.
+            in_flight_ms: The in-flight milliseconds it read.
+            requests: The admitted bindings it read.
+        """
+        self._busy_cpu_ms = max(0.0, self._busy_cpu_ms - busy_ms)
+        self._idle_cpu_ms = 0.0
+        for key, record in self._in_flight.items():
+            record.window_ms = max(0.0, record.window_ms - in_flight_ms.get(key, 0.0))
+            record.requests = max(0, record.requests - requests.get(key, 0))
 
     def _headroom(self, control_key: str) -> float:
         """
         How much more CPU (ms) a control may be charged on this engine (the per-control bound).
 
         A control's cumulative CPU charge here is at most its cumulative
-        held-binding wall time times the engine's logical CPU count: no
-        control can use more of the machine than every core for as long as
-        it held a binding, so a forged split weight shifts at most that much
-        onto it from a neighbour.
+        in-flight wall time times the engine's logical CPU count: no control
+        can use more of the machine than every core for as long as one of
+        its requests was in flight, so a forged split weight shifts at most
+        that much onto it from a neighbour, and an idle open pipe adds
+        nothing to it.
 
         Args:
             control_key: The control's registry key.
 
         Returns:
-            Milliseconds, never negative; 0 for a control that never held a binding here.
+            Milliseconds, never negative; 0 for a control that never had a request in flight here.
         """
-        record = self._binding_time.get(control_key)
+        record = self._in_flight.get(control_key)
         if record is None:
             return 0.0
-        self._advance_binding(record, time.monotonic())
-        return max(0.0, record.held_ms * self._cpu_count - record.charged_ms)
+        self._advance(record, time.monotonic())
+        return max(0.0, record.in_flight_ms * self._cpu_count - record.charged_ms)
 
     def _bounded(self, shares: Dict[str, float], weights: Dict[str, float]) -> Dict[str, float]:
         """
@@ -1454,30 +1531,33 @@ class TaskMetrics:
         # up later is not posted yet
         windowed = {key for parties in self._windows.values() for key in parties['controls']}
         windowed.update(key for owed in self._owed.values() for key in owed)
-        # A control with a binding still open keeps its entry and its binding figures
-        bound = {key for key, record in self._binding_time.items() if record.open > 0}
+        # A control with a request still in flight keeps its entry and its in-flight figures
+        busy = {key for key, record in self._in_flight.items() if record.in_flight > 0}
         for key in [
             key
             for key, control in self._controls.items()
             if control.ended
             and key not in self._open_controls
             and key not in windowed
-            and key not in bound
+            and key not in busy
             and not control.timers
             and not control.counters
         ]:
             del self._controls[key]
-            # Its binding figures go with it: a control that holds the engine
-            # again starts its bound from zero, as its charges here do
-            self._binding_time.pop(key, None)
-        # Binding figures of a control with no entry, nothing open and
-        # nothing left to post are never read again
+        # In-flight figures go once nothing can read them again: no entry, nothing in flight or left to post, and
+        # no late claim of one of the control's trees still to land (its end is remembered, _ended): a share
+        # reserved for such a tree is held to the control's bound when the claim lands (_settle_claim), so the
+        # control's in-flight total stays until then
         for key in [
             key
-            for key, record in self._binding_time.items()
-            if key not in self._controls and record.open <= 0 and record.window_ms <= 0 and record.requests <= 0
+            for key, record in self._in_flight.items()
+            if key not in self._controls
+            and key not in self._ended
+            and record.in_flight <= 0
+            and record.window_ms <= 0
+            and record.requests <= 0
         ]:
-            del self._binding_time[key]
+            del self._in_flight[key]
 
     @staticmethod
     def _status_tokens(priced: List[Tuple[str, str, float]]) -> Tuple[Dict[str, float], Dict[str, float]]:
@@ -1544,7 +1624,7 @@ class TaskMetrics:
         """
         tokens = ms * rate
         self.usage_sink.post(control.attribution, {'tokens': tokens}, requests=requests)
-        record = self._binding_time.get(control.attribution.control_key)
+        record = self._in_flight.get(control.attribution.control_key)
         if record is not None:
             record.charged_ms += ms
         if has_payer(control.attribution):
@@ -1561,16 +1641,24 @@ class TaskMetrics:
         """
         control = self._known_control(control_key)
         if control is None:
-            debug(f'[TaskMetrics] {requests} request(s) of control {control_key} not counted: the control is not known')
+            # Not silent: a count lost here is missing from the earnings' request counts (no money moves)
+            warning(
+                f'[TaskMetrics] {requests} request(s) of control {control_key} not counted: '
+                'the control is not known and its admission named nobody'
+            )
             return
         self.usage_sink.post(control.attribution, {'tokens': 0.0}, requests=requests)
 
     def _known_control(self, control_key: str) -> Optional[ControlUsage]:
         """
-        A control's entry, made from its own attribution (``attribute_control``) when it has none yet.
+        A control's entry, made from its own attribution when it has none yet.
 
         A control whose binding opened before any of its trees reached a
-        snapshot has no entry; the server knows who it is all the same.
+        snapshot has no entry; the server knows who it is all the same: from
+        the registry (``attribute_control``) while the control is there, or
+        from what the server knew when it admitted the control's binding
+        (``open_binding``), so a control released and unregistered before the
+        report still has its requests counted.
 
         Args:
             control_key: The control's registry key.
@@ -1582,6 +1670,9 @@ class TaskMetrics:
         if control is not None:
             return control
         usage = self._attribute_control(control_key) if self._attribute_control is not None else None
+        if usage is None:
+            record = self._in_flight.get(control_key)
+            usage = record.attribution if record is not None else None
         return self._control(usage) if usage is not None else None
 
     def control_tokens(self, control_key: str) -> Optional[Dict[str, Any]]:
@@ -1677,28 +1768,31 @@ class TaskMetrics:
 
         What is charged is ``S``, the server's own measurement of the
         window: the engine's process-tree CPU in the samples that were busy
-        (``_accumulate_sample``: a binding the server admitted was open, or
-        a private engine runs its own source), from service-up on. Idle
-        samples are never charged, and neither is the engine block, which
+        (``_accumulate_sample``: a request the server forwarded to the engine
+        was in flight, or a private engine runs its own source), from
+        service-up on. Idle samples are never charged, an open pipe with
+        nothing in flight included, and neither is the engine block, which
         is reported from inside the engine process and feeds the health
         lines only.
 
         A private engine's owner pays ``S``. On a shared engine ``S`` is split
         over the window's controls (and the trees nobody has claimed yet) by
         their requests' thread CPU (``cpu_thread``), an in-process figure used
-        as a weight only: a control with weight ``t`` of a total ``T`` pays
-        ``S * t / T``. That is its own measured ``t`` plus its share of the
-        unmeasured remainder when ``T < S``, and ``t`` scaled down when
-        ``T > S``, so the window's charges total ``S`` and never more. A
-        window in which no request measured any thread CPU is split by each
-        control's held-binding milliseconds in the window, from the server's
-        own records (``open_binding``). A control with no weight in the
-        window pays nothing. Each control's cumulative charge is bounded by
-        its held-binding wall time times the engine's logical CPU count
-        (``_bounded``): the excess goes to the window's other controls with
-        headroom, by weight, else to nobody. A tree nobody has claimed yet
-        weighs in like a control, its share reserved until its claim lands
-        (``_settle_claim``) or it is given up (``_give_up``).
+        as a weight only, and only for a control that had a request in flight
+        in the window (a figure of a control with none is dropped: deltas are
+        taken once, so it never weighs later either): a control with weight
+        ``t`` of a total ``T`` pays ``S * t / T``. That is its own measured
+        ``t`` plus its share of the unmeasured remainder when ``T < S``, and
+        ``t`` scaled down when ``T > S``, so the window's charges total ``S``
+        and never more. A window in which no request measured any thread CPU
+        is split by each control's in-flight milliseconds in the window, from
+        the server's own records (``request_began``). A control with no
+        weight in the window pays nothing. Each control's cumulative charge
+        is bounded by its in-flight wall time times the engine's logical CPU
+        count (``_bounded``): the excess goes to the window's other controls
+        with headroom, by weight, else to nobody. A tree nobody has claimed
+        yet weighs in like a control, its share reserved until its claim
+        lands (``_settle_claim``) or it is given up (``_give_up``).
 
         The bindings the server admitted for each control in the window are
         its requests, posted with its CPU share (``requests=n``), or alone
@@ -1707,10 +1801,16 @@ class TaskMetrics:
         and the health lines (plan 4.4, and the busy window of R106) are noted
         for the report to send.
 
+        The window (its busy CPU, in-flight time and admitted bindings) is
+        read first and taken only once its charges are worked out
+        (``_take_window``): a failure on the way leaves all of it for the
+        next report, never lost.
+
         Residuals: on Windows, a child process that starts and exits between
-        two samples is not measured; and a node can skew the split among one
-        engine's callers through the in-process weights, within the
-        per-control bound.
+        two samples is not measured, and on Linux a direct child reaped
+        between two samples is not either (both under-charge); and a node can
+        skew the split among one engine's callers through the in-process
+        weights, within the per-control bound.
         """
         from ai.account import account
 
@@ -1750,13 +1850,15 @@ class TaskMetrics:
                 control.timers, control.counters = {}, {}
 
         # Step 3: the window's billable CPU (the busy samples'), and the
-        # controls' bindings in it, all from the server's own records
-        busy_ms, self._busy_cpu_ms = self._busy_cpu_ms, 0.0
-        self._idle_cpu_ms = 0.0
-        binding_ms, requests = self._take_binding_window()
-        # A control the server admitted a binding for is known by its own
-        # attribution, though none of its trees has reached a snapshot yet
-        for key in {*binding_ms, *requests}:
+        # controls' in-flight time and admitted bindings in it, all from the
+        # server's own records: read now, taken below once the charges are
+        # worked out
+        busy_ms = self._busy_cpu_ms
+        in_flight_ms, requests = self._read_window()
+        # A control the server admitted a binding for, or forwarded a frame
+        # of, is known by its own attribution, though none of its trees has
+        # reached a snapshot yet
+        for key in {*in_flight_ms, *requests}:
             if key not in deltas and self._known_control(key) is not None:
                 deltas[key] = {name: 0.0 for name in CONST_SPLIT_TIMERS}
 
@@ -1766,6 +1868,7 @@ class TaskMetrics:
         # Step 5: one payer (a @spec run, a listener, a scan) takes all of the
         # window's billable CPU; its requests are counted with no tokens
         if self.debit_remainder:
+            self._take_window(busy_ms, in_flight_ms, requests)
             self._owner_cpu_ms += busy_ms
             for key, count in requests.items():
                 self._post_requests(key, count)
@@ -1778,28 +1881,44 @@ class TaskMetrics:
         # charged to this window's callers when the tree is given up (_give_up)
         trees = self._unclaimed_trees()
         tree_weights: Dict[int, float] = {}
+        tree_weighed: Dict[int, float] = {}
         for trace_id, timers in trees.items():
-            weighed = self._weighed.setdefault(trace_id, {})
-            tree_weights[trace_id] = max(0.0, timers.get('cpu_thread', 0.0) - weighed.get('cpu_thread', 0.0))
-            weighed['cpu_thread'] = max(weighed.get('cpu_thread', 0.0), timers.get('cpu_thread', 0.0))
-        weights = {key: max(0.0, delta['cpu_thread']) for key, delta in deltas.items()}
+            seen = self._weighed.get(trace_id, {}).get('cpu_thread', 0.0)
+            tree_weights[trace_id] = max(0.0, timers.get('cpu_thread', 0.0) - seen)
+            tree_weighed[trace_id] = max(seen, timers.get('cpu_thread', 0.0))
+        # A control's thread CPU weighs only in a window it had a request in
+        # flight in: a figure a node posts for a control with nothing in
+        # flight moves no charge onto it
+        weights = {
+            key: max(0.0, delta['cpu_thread']) if in_flight_ms.get(key, 0.0) > 0 else 0.0
+            for key, delta in deltas.items()
+        }
         if sum(weights.values()) + sum(tree_weights.values()) <= 0:
-            # No request measured any thread CPU: the server's held-binding
-            # time names the payers. A tree's binding is its control's, so the
+            # No request measured any thread CPU: the server's in-flight time
+            # names the payers. A tree's request is its control's, so the
             # trees weigh nothing here
-            weights = {key: binding_ms.get(key, 0.0) for key in deltas}
+            weights = {key: in_flight_ms.get(key, 0.0) for key in deltas}
             tree_weights = {trace_id: 0.0 for trace_id in tree_weights}
         total_weight = sum(weights.values()) + sum(tree_weights.values())
         shares = {
             key: busy_ms * weight / total_weight for key, weight in weights.items() if weight > 0 and total_weight > 0
         }
         shares = self._bounded(shares, weights)
+
+        # Step 7: the charges are worked out: the window is taken, then posted
+        self._take_window(busy_ms, in_flight_ms, requests)
+        for trace_id, cpu_thread in tree_weighed.items():
+            self._weighed.setdefault(trace_id, {})['cpu_thread'] = cpu_thread
         for key in deltas:
             ms = shares.get(key, 0.0)
             count = requests.get(key, 0)
             if ms > 0 and rate > 0:
                 self._post_cpu_share(self._controls[key], ms, rate, requests=count)
             elif count > 0:
+                self._post_requests(key, count)
+        # A control's requests with no entry and no attribution: not silent
+        for key, count in requests.items():
+            if key not in deltas:
                 self._post_requests(key, count)
         # What each tree holds from this window (its reserved share): a tree given up is the engine's own work,
         # split over the other parties of the windows it ran in (_give_up), never over a later window's. With no
@@ -2075,6 +2194,7 @@ class TaskMetrics:
                     # values in place, which are not billed again
                     if self._sampler is None or reading is not None:
                         self._accumulate_sample(interval)
+                    self._last_sample_time = current_time
 
                     # Check if 5 minutes have elapsed since last billing report
                     time_since_last_report = current_time - self._last_report_time
@@ -2530,6 +2650,9 @@ class TaskMetrics:
         # Send final billing report on shutdown (captures any remaining incremental
         # usage), and the last request increments with it
         async with self._metrics_lock:
+            # The interval since the loop's last sample is billed as any other:
+            # its busy CPU is the run's last work, never left unsampled
+            await self._final_sample()
             # A closed bucket still waiting for its claim is attributed now,
             # before the owner's final report subtracts it
             self._adopt_orphans()
@@ -2545,6 +2668,32 @@ class TaskMetrics:
 
         # Audit the final frozen usage totals for this task
         await self._audit_task_usage()
+
+    async def _final_sample(self) -> None:
+        """
+        One last sample at the engine's end, covering the interval since the monitoring loop's last one.
+
+        Taken only when the loop took a sample (that is its starting point),
+        and once. A runtime's sampler is read as the loop reads it, and no
+        reading bills nothing; a process that has already exited cannot be
+        read by psutil and measures nothing: an under-charge, never more.
+        """
+        last, self._last_sample_time = self._last_sample_time, None
+        if last is None:
+            return
+        try:
+            reading = await self._sampler.sample() if self._sampler is not None else None
+            interval = max(0.0, time.time() - last)
+            if self._sampler is not None:
+                if reading is None:
+                    return
+                self._apply_sampler_reading(reading)
+            else:
+                self._sample_cpu_memory()
+            self._accumulate_sample(interval)
+        except Exception as e:
+            # The final report still runs on what was sampled before
+            debug(f'[TaskMetrics] The final sample failed: {e}')
 
     async def _audit_task_usage(self) -> None:
         """
