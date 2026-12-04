@@ -42,6 +42,8 @@ responses are retried (four attempts in all, with exponential waits). A redirect
 followed: a 3xx from v0 raises as a tool error. The `chat_id` a refinement sends is
 escaped as one path segment, so it can only ever name a chat.
 
+A request the egress proxy refuses itself (a path or method the connection does not allow, a private address the server does not reach) fails as `v0 request refused by the egress proxy: <reason>`, the proxy's own sentence, which names the connection's type and what was refused, never the key or the proxy's address. Any other failure is the provider's.
+
 ## Upstream docs
 
 - [v0 documentation](https://v0.dev/docs)

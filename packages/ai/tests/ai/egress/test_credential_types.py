@@ -26,6 +26,9 @@
 from __future__ import annotations
 
 import base64
+import copy
+import json
+from pathlib import Path
 
 import pytest
 
@@ -108,9 +111,9 @@ PORTED = {
 #: The database login types (plan §18 R75): one per protocol the login lane serves.
 LOGIN_TYPES = {'postgres', 'mysql', 'mariadb'}
 
-#: The types added since: object stores signed at the proxy, Microsoft Graph through a token trade,
-#: and Milvus over the gRPC relay.
-ADDED = {'s3', 'azure_blob', 'microsoft', 'milvus'}
+#: The types added since: object stores signed at the proxy, Microsoft Graph and Cloud Storage
+#: through a token trade, and Milvus over the gRPC relay.
+ADDED = {'s3', 'azure_blob', 'microsoft', 'milvus', 'google_storage'}
 
 #: The API-key types added for the egress proxy's tools (R290): search, scraping, data, documents, video, calls, apps.
 API_KEY_TOOLS = {'exa', 'tavily', 'crustdata', 'firecrawl', 'apify', 'reducto', 'twelvelabs', 'bland', 'v0'}
@@ -587,6 +590,76 @@ def test_a_token_flow_types_rules_on_other_headers_and_names_are_taken():
     assert parse_type('acme', schema).token_flow.name == 'microsoft-client-credentials'
 
 
+#: A Google service account type's fields, as a type naming that flow declares them.
+GOOGLE_FIELDS = ('serviceAccountKey', 'accessToken')
+
+
+@pytest.mark.parametrize(
+    'flow, origin, names, secret',
+    [
+        ('microsoft-client-credentials', 'https://graph.microsoft.com', FLOW_FIELDS, 'clientSecret'),
+        ('google-service-account-storage', 'https://storage.googleapis.com', GOOGLE_FIELDS, 'serviceAccountKey'),
+    ],
+)
+def test_a_token_flows_secret_field_declared_plain_is_refused_and_declared_secret_is_taken(flow, origin, names, secret):
+    # A plain field is stored unsealed and listed: the flow names the fields it
+    # reads as secrets, and a type declaring one of them plain is refused (R318)
+    schema = kind([MINTED], origin, names=names, token=flow)
+    assert parse_type('acme', schema).token_flow.name == flow
+    for prop in schema['properties']:
+        if prop['name'] == secret:
+            del prop['secret']
+    _refused(
+        schema, match=f'its {flow} token flow reads {secret} as a secret, which the type declares as a plain field'
+    )
+
+
+#: Forms of ``tls`` both parsers take on a plain type (url, apikey): a CA alone. The engine's test
+#: "a tls member is checked in the proxy's words" reads the same lists.
+TLS_TAKEN = [{'ca': '$url'}]
+
+#: Forms both refuse on that type, and the refusal each gets.
+TLS_REFUSED = [
+    ({'x': '$url'}, 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    ({}, 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    ([], 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    ({'ca': 'url'}, 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    ({'ca': '$'}, 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    (
+        {'verify': '$url'},
+        'has a "tls" verify, which only a type whose requests are signed may name: any other would send its '
+        'secret to whoever answers',
+    ),
+    ({'ca': '$nope'}, 'reads $nope, which is none of its fields'),
+    (
+        {'ca': '$apikey'},
+        'has a "tls" that reads $apikey, a field with "secret": true - a CA and the verify switch are plain fields',
+    ),
+]
+
+
+def test_a_tls_member_written_null_is_refused_as_the_engine_refuses_it():
+    assert 'has a "tls" that is not' in str(_refused({**bearer(), 'tls': None}))
+
+
+@pytest.mark.parametrize('tls', TLS_TAKEN)
+def test_a_tls_form_both_parsers_take_is_read(tls):
+    assert parse_type('acme', bearer(tls=tls)).tls is not None
+
+
+@pytest.mark.parametrize('tls, refusal', TLS_REFUSED)
+def test_a_tls_form_both_parsers_refuse_is_refused_in_the_engines_words(tls, refusal):
+    assert refusal in str(_refused(bearer(tls=tls)))
+
+
+def test_a_token_flows_other_required_fields_may_be_plain():
+    # Microsoft's tenantId and clientId are required and plain, as the shipped type declares them
+    schema = kind([MINTED], 'https://graph.microsoft.com', names=FLOW_FIELDS, token='microsoft-client-credentials')
+    plain = {prop['name'] for prop in schema['properties'] if not prop.get('secret')}
+    assert {'tenantId', 'clientId'} <= plain
+    assert parse_type('acme', schema).token_flow.name == 'microsoft-client-credentials'
+
+
 @pytest.mark.parametrize('key', ['authorize', 'token', 'refresh'])
 def test_a_type_that_needs_an_oauth_flow_is_refused_since_the_proxy_runs_none_yet(key):
     _refused({**bearer(), key: 'google'}, match=f'{key} names .google., which is no OAuth flow')
@@ -707,9 +780,10 @@ def test_fields_in_groups_and_selector_branches_are_the_types_fields_too():
         ({'allow': [{'path': '^/x'}]}, 'holds path'),
         ({'allow': [{'url': '/x'}]}, 'anchored'),
         ({'allow': [{'url': ''}]}, 'regular expression'),
-        ({'allow': [{'url': '^/(a)\\1'}]}, 'linear time'),
-        ({'allow': [{'url': '^/(?=a)'}]}, 'linear time'),
-        ({'allow': [{'url': '^/(unclosed'}]}, 'linear time'),
+        ({'allow': [{'url': '^/(a)\\1'}]}, 'uses a backreference'),
+        ({'allow': [{'url': '^/(?=a)'}]}, 'uses a \\(\\? form other than'),
+        ({'allow': [{'url': '^/(unclosed'}]}, 'leaves a group or a class open'),
+        ({'allow': [{'url': '^/(a{1000}){1000}'}]}, 'linear time'),
         ({'deny': [{'method': 'GE T'}]}, 'method'),
         ({'deny': [{'method': []}]}, 'method'),
         ({'deny': [{'method': 7}]}, 'method'),
@@ -2001,3 +2075,200 @@ def test_a_grpc_type_takes_no_regions_or_host_template_yet(make):
     # the same type on HTTP loads
     schema.pop('transport'), schema.pop('grpcServices')
     parse_type('acme', schema)
+
+
+# ==== A type's test (R344 group 4b) ======================================================
+
+SCOPED_ALLOW = [{'url': '^/($scopes)/?$', 'method': ['HEAD', 'GET']}]
+
+
+def _scoped(**extra):
+    """A scoped store type: HEAD and GET on a target the connection allows."""
+    return kind(BEARER, scoped=True, allow=copy.deepcopy(SCOPED_ALLOW), **extra)
+
+
+def test_a_scoped_types_test_names_its_target_and_is_sent_with_it():
+    ctype = parse_type('store', _scoped(test={'method': 'HEAD', 'path': '/$scope', 'expect': [200]}))
+    assert (ctype.test.method, ctype.test.expect, ctype.test.scoped) == ('HEAD', (200,), True)
+    assert ctype.test.target('alpha') == '/alpha'
+    assert ctype.test_list is None
+
+
+def test_an_unscoped_types_test_is_one_fixed_request_with_its_headers_and_body():
+    schema = bearer(
+        allow=[{'url': '^/upload$', 'method': ['POST']}],
+        test={
+            'method': 'POST',
+            'path': '/upload',
+            'headers': {'X-Probe': 'yes'},
+            'body': {'contentType': 'text/plain', 'base64': base64.b64encode(b'probe').decode()},
+        },
+    )
+    test = parse_type('acme', schema).test
+    assert (test.scoped, test.target(), test.headers, test.body, test.content_type, test.expect) == (
+        False,
+        '/upload',
+        (('x-probe', 'yes'),),
+        b'probe',
+        'text/plain',
+        (),
+    )
+
+
+def test_a_grpc_types_test_names_its_method_and_a_fixed_message():
+    test = parse_type(
+        'milvusish', _grpc(test={'grpc': '/milvus.proto.milvus.MilvusService/Connect', 'statusField': True})
+    ).test
+    assert (test.grpc, test.request, test.status_field, test.method) == (
+        '/milvus.proto.milvus.MilvusService/Connect',
+        b'',
+        True,
+        '',
+    )
+
+
+def test_a_test_the_types_own_deny_covers_is_refused_at_load():
+    # Status's negative case: the rules that judge an engine's request judge the test
+    _refused(
+        _scoped(test={'method': 'HEAD', 'path': '/$scope'}, deny=[{'url': '^/', 'method': ['HEAD']}]),
+        name='store',
+        match="the type's own rules refuse its test",
+    )
+    _refused(
+        _grpc(
+            test={'grpc': '/milvus.proto.milvus.MilvusService/Connect'},
+            deny=[{'url': r'^/milvus\.proto\.milvus\.MilvusService/Connect$'}],
+        ),
+        match="the type's own rules refuse its test, POST /milvus",
+    )
+    # The allow list too: a method it never lets through
+    _refused(_scoped(test={'method': 'PUT', 'path': '/$scope'}), name='store', match="the type's own rules refuse")
+
+
+def test_a_test_is_judged_by_the_live_requests_own_function_its_deny_readings_included():
+    # Proxy's review: check_request, so a deny a decoded reading (R337) catches refuses the test at load
+    allow = [{'url': '^/'}]
+    deny = [{'url': '^/[^/]+/admin(/|$)'}]
+    _refused(
+        kind(BEARER, scoped=True, allow=allow, deny=deny, test={'method': 'GET', 'path': '/$scope/%61dmin'}),
+        name='store',
+        match=r"the type's own rules refuse its test, GET /\$scope/%61dmin \(request_not_allowed\)",
+    )
+    # ... and on an object path, its most lenient reading (R261): the dot segment resolved
+    objects = {'objectPaths': ['/{scope}/{object*}']}
+    _refused(
+        kind(
+            BEARER, scoped=True, allow=allow, deny=deny, test={'method': 'GET', 'path': '/$scope/x/../admin'}, **objects
+        ),
+        name='store',
+        match="the type's own rules refuse its test",
+    )
+    # The same type takes a test the deny does not reach
+    parse_type('store', kind(BEARER, scoped=True, allow=allow, deny=deny, test={'method': 'GET', 'path': '/$scope/a'}))
+
+
+#: The shared case table both parsers read (R344 group 4b, Proxy's review).
+TYPE_TEST_CASES = json.loads(
+    (Path(__file__).resolve().parents[5] / 'testdata' / 'contracts' / 'type_test_cases.json').read_text(
+        encoding='utf-8'
+    )
+)
+
+
+def test_the_reasons_are_the_shared_tables_word_for_word():
+    assert module.TEST_REASONS == TYPE_TEST_CASES['reasons']
+
+
+@pytest.mark.parametrize('case', TYPE_TEST_CASES['cases'], ids=lambda case: case['name'])
+def test_a_test_is_taken_or_refused_as_the_shared_case_table_says(case):
+    # The engine's parser reads the same table (store::Services::credentialTypes): same verdict, same words
+    if case['transport'] == 'grpc':
+        schema = _grpc(test=case['test'])
+        schema['grpcServices'] = ['p.S', 'milvus.proto.milvus.MilvusService']
+    else:
+        schema = kind(BEARER, scoped=True, allow=[{'url': '^/'}], test=case['test'])
+    if case['refused'] is None:
+        parse_type('store', schema)
+        return
+    reason = TYPE_TEST_CASES['reasons'][case['refused']].replace('{member}', case.get('member', ''))
+    refused = _refused(schema, name='store')
+    assert str(refused).endswith(f'test: {reason}'), str(refused)
+
+
+def test_an_empty_member_name_is_an_unknown_member():
+    # Not in the shared table: the engine's JSON parser refuses an empty member name at parse, so a
+    # type holding one never reaches its checkTypeTest; the proxy refuses it as an unknown member
+    reason = module.TEST_REASONS['http_member'].format(member='')
+    refused = _refused(_scoped(test={'method': 'HEAD', 'path': '/$scope', '': 1}), name='store')
+    assert str(refused).endswith(f'test: {reason}')
+    refused = _refused(
+        _scoped(test={'method': 'POST', 'path': '/$scope', 'body': {'contentType': 'a/b', 'text': 'x', '': 1}}),
+        name='store',
+    )
+    assert str(refused).endswith(f'test: {module.TEST_REASONS["body"]}')
+
+
+def test_a_grpc_test_names_a_service_its_type_serves():
+    # CodeRabbit on #3705: the gRPC relay finds a call's type by its service; another reaches none
+    _refused(_grpc(test={'grpc': '/other.Service/Ping'}), match='names the gRPC service other.Service')
+    parse_type('milvusish', _grpc(test={'grpc': '/milvus.proto.milvus.MilvusService/Connect'}))
+
+
+def test_a_rule_on_a_header_the_credential_writes_is_left_to_the_live_relay():
+    # CodeRabbit on #3705: the Bearer value is written only when a connection is there, so a rule
+    # requiring it cannot be judged at load: the type loads, and the relay judges a live request
+    allow = [{'url': '^/', 'header': {'authorization': '^Bearer .+$'}}]
+    ctype = parse_type('acme', bearer(allow=allow, test={'method': 'GET', 'path': '/ping'}))
+    assert ctype.test.path == '/ping'
+    # A fixed request an unconditional deny covers is still refused at load
+    _refused(
+        bearer(allow=allow, deny=[{'url': '^/ping$'}], test={'method': 'GET', 'path': '/ping'}),
+        match="the type's own rules refuse its test",
+    )
+
+
+def test_a_refusal_some_target_escapes_is_left_to_the_live_relay():
+    # CodeRabbit on #3705: a deny on names starting rr- refuses the sample target but not /alpha;
+    # the type loads, and the relay judges each target a connection lists
+    allow = [{'url': '^/($scopes)$', 'method': ['HEAD']}]
+    ctype = parse_type(
+        'store',
+        kind(BEARER, scoped=True, allow=allow, deny=[{'url': '^/rr-'}], test={'method': 'HEAD', 'path': '/$scope'}),
+    )
+    assert ctype.test.scoped
+    # A refusal every target meets is still refused at load
+    _refused(
+        kind(BEARER, scoped=True, allow=allow, deny=[{'url': '^/'}], test={'method': 'HEAD', 'path': '/$scope'}),
+        name='store',
+        match="the type's own rules refuse its test",
+    )
+
+
+def test_a_rule_on_a_query_parameter_the_credential_writes_is_left_to_the_live_relay():
+    # CodeRabbit on #3705: the relay adds the key's query parameter before it judges; at load it is absent
+    auth = [{'type': 'query', 'name': 'apikey', 'value': '$apikey'}]
+    allow = [{'url': '^/ping$', 'query': {'apikey': '^.+$'}}]
+    ctype = parse_type('acme', kind(auth, allow=allow, test={'method': 'GET', 'path': '/ping'}))
+    assert ctype.test.path == '/ping'
+    _refused(
+        kind(auth, allow=allow, deny=[{'url': '^/ping$'}], test={'method': 'GET', 'path': '/ping'}),
+        match="the type's own rules refuse its test",
+    )
+
+
+def test_a_listing_test_names_no_target_and_only_a_scoped_type_has_one():
+    listing = {'method': 'GET', 'path': '/?comp=list'}
+    allow = copy.deepcopy(SCOPED_ALLOW) + [{'url': '^/$', 'method': ['GET'], 'query': {'comp': '^list$'}}]
+    ctype = parse_type('store', kind(BEARER, scoped=True, allow=allow, testList=listing))
+    assert (ctype.test_list.scoped, ctype.test_list.target()) == (False, '/?comp=list')
+    # a listing names no target ...
+    _refused(
+        kind(BEARER, scoped=True, allow=allow, testList={'method': 'GET', 'path': '/$scope'}),
+        name='store',
+        match='not a listing, may name',
+    )
+    # ... an unscoped type's test names none either, and an unscoped type has no listing
+    _refused(bearer(test={'method': 'GET', 'path': '/$scope'}), match='not a listing, may name')
+    _refused(bearer(testList=listing), match='testList lists what a scope names')
+    # ... and a scoped type's own test names its target
+    _refused(_scoped(test={'method': 'HEAD', 'path': '/'}), name='store', match=r"a scoped type's test names \$scope")

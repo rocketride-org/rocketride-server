@@ -34,10 +34,11 @@ namespace {
 /// The engine runtimes (client.RUNTIMES)
 constexpr std::array<const char *, 3> Runtimes{"spawn", "docker", "k8s"};
 
-/// The listeners an engine may reach (client.LISTENERS)
-constexpr std::array<const char *, 10> Listeners{
-    "http",  "doors", "connect",    "postgres", "mysql",
-    "redis", "bolt",  "clickhouse", "mongo",    "iggy"};
+/// The listeners an engine may reach (client.LISTENERS); a name the task file
+/// holds that is not here is skipped (R343)
+constexpr std::array<const char *, 12> Listeners{
+    "http",    "doors", "connect", "grpc",  "postgres",   "mysql",
+    "mariadb", "redis", "bolt",    "mongo", "clickhouse", "iggy"};
 
 /// The prefix every control id carries (label.CONTROL_ID_PREFIX)
 constexpr char ControlIdPrefix[] = "=control/";
@@ -216,12 +217,16 @@ ErrorOr<Endpoints> Endpoints::fromTaskFile(
         return APERR(Ec::InvalidParam,
                      "The egress section names no proxy host or token");
 
-    // Step 2: every port is a known listener on a real port
+    // Step 2: every listener this engine knows is on a real port. A name it
+    // does not know is skipped: it can never dial a listener it has no name
+    // for, and refusing it would leave every C++ node with no proxy the next
+    // time the service adds one (R343). A node whose listener is absent still
+    // fails closed when it asks for it
     const auto &ports = section["ports"];
     for (const auto &name : ports.getMemberNames()) {
+        if (!oneOf(Listeners, name)) continue;
         const auto &port = ports[name];
-        if (!oneOf(Listeners, name) || !port.isInt() || port.asInt() <= 0 ||
-            port.asInt() >= 65536)
+        if (!port.isInt() || port.asInt() <= 0 || port.asInt() >= 65536)
             return APERR(Ec::InvalidParam, "Listener has no usable port", name);
         endpoints.ports[Text{name}] = port.asInt();
     }

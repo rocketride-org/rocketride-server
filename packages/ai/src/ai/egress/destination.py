@@ -200,6 +200,33 @@ def _refusal(address: IPAddress, extra: Sequence[IPNetwork], allow_private: bool
     return None
 
 
+#: What a refusal of a private address adds when the server's setting would let it through.
+PRIVATE_HINT = (
+    ": a connection reaches a private or loopback address only where the RocketRide server's "
+    '"egress.allow_private" setting allows it (on by default on a server of your own, off on the hosted one)'
+)
+
+
+def _private_hint(address: IPAddress, extra: Sequence[IPNetwork], allow_private: bool) -> str:
+    """
+    The hint naming the server's setting, for an address refused only because private addresses are not allowed.
+
+    A link-local, metadata or cluster address is refused whatever the
+    setting, so its refusal names no setting.
+
+    Args:
+        address: The refused address.
+        extra: The cluster's own ranges.
+        allow_private: The setting the refusal was made under.
+
+    Returns:
+        :data:`PRIVATE_HINT`, or ``''``.
+    """
+    if allow_private or _refusal(address, extra, allow_private=True) is not None:
+        return ''
+    return PRIVATE_HINT
+
+
 def _networks(extra: Iterable[Union[str, IPNetwork]]) -> List[IPNetwork]:
     """
     The caller's extra refused ranges, parsed once.
@@ -277,7 +304,9 @@ def resolve_destination(
     if literal is not None:
         reason = _refusal(literal, networks, allow_private)
         if reason is not None:
-            raise DestinationRefused(f'Open egress does not reach {literal} ({reason})')
+            raise DestinationRefused(
+                f'Open egress does not reach {literal} ({reason}){_private_hint(literal, networks, allow_private)}'
+            )
         return [literal]
 
     # Step 2: resolve the name, once
@@ -293,7 +322,10 @@ def resolve_destination(
         parsed = ipaddress.ip_address(str(sockaddr[0]).split('%', 1)[0])
         reason = _refusal(parsed, networks, allow_private)
         if reason is not None:
-            raise DestinationRefused(f'Open egress does not reach {name} ({parsed} is {reason})')
+            raise DestinationRefused(
+                f'Open egress does not reach {name} ({parsed} is {reason})'
+                f'{_private_hint(parsed, networks, allow_private)}'
+            )
         if parsed not in addresses:
             addresses.append(parsed)
     if not addresses:
