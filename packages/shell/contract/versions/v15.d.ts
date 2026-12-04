@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-03T21:04:25.565Z
-// Source commit: 9bdc32a1749245dff6016c2223c9ccd436181436
+// Generated:     2026-12-04T01:30:56.051Z
+// Source commit: 7995c81afc4431aa85555afee3b4f316b62c7d44
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -16638,8 +16638,6 @@ interface TurnControllerOptions {
     initialMessages?: ChatMessage[];
     /** The request for a turn, read when the turn begins, so the host's latest one runs. */
     request: () => ChatRequest;
-    /** The formatted time for new rows (default: the local hour and minute, as v0). */
-    now?: () => string;
     /** Overrides STOP_GRACE_MS; tests pass 0. */
     stopGraceMs?: number;
 }
