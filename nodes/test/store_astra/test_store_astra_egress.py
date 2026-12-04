@@ -100,7 +100,7 @@ def test_the_test_connection_lists_the_collection_the_test_node_reaches():
     connection = _service()['test']['connection']
 
     assert connection['fields'] == {'url': 'http://localhost:8080', 'scopes': ['ROCKETRIDE']}
-    assert list(connection['secretFields']) == ['apikey']
+    assert list(connection['secretFields']) == ['applicationToken']
 
 
 # =============================================================================
@@ -283,12 +283,14 @@ def _judge(ctype, targets, path, body):
     check_body(ctype, entries, targets, json.dumps(body).encode('utf-8'))
 
 
-def test_the_type_writes_the_token_header_from_the_connections_key_at_its_url():
+def test_the_type_writes_the_token_header_from_the_connections_application_token_at_its_url():
     ctype = _astra_type()
 
     assert (ctype.origin, ctype.origin_field) == ('', 'url')
-    assert [(p.kind, p.name, p.value.text, p.optional) for p in ctype.auth] == [('header', 'token', '$apikey', False)]
-    assert ctype.fields == ('url', 'apikey', 'scopes')
+    assert [(p.kind, p.name, p.value.text, p.optional) for p in ctype.auth] == [
+        ('header', 'token', '$applicationToken', False)
+    ]
+    assert ctype.fields == ('url', 'applicationToken', 'scopes')
 
 
 @pytest.mark.parametrize('operation, reply, command, path', OPERATIONS)

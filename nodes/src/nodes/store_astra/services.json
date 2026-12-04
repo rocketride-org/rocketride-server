@@ -85,7 +85,7 @@
 		//
 		"connection": {
 			"fields": { "url": "http://localhost:8080", "scopes": ["ROCKETRIDE"] },
-			"secretFields": { "apikey": "test-token" } // gitleaks:allow (a dummy token: the local test Data API's)
+			"secretFields": { "applicationToken": "test-token" } // gitleaks:allow (a dummy token: the local test Data API's)
 		},
 		"cases": [
 			{
