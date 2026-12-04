@@ -121,4 +121,40 @@ TEST_CASE("store::json") {
         REQUIRE(results[0]["index"] == 0);
         REQUIRE(results[2]["index"] == 2);
     }
+
+    //-----------------------------------------------------------------
+    // Whole numbers beyond 32 bits must pass through the Python node
+    // exactly, as whole numbers, and reals must stay reals (#3716).
+    //-----------------------------------------------------------------
+    SECTION("response keeps whole numbers beyond 32 bits") {
+        JsonFilterTest filter;
+
+        REQUIRE_NO_ERROR(filter.connect());
+
+        auto pipe = filter.openObject("test.json"_tv, Entry::FLAGS::INDEX);
+        REQUIRE_NO_ERROR(pipe);
+
+        json::Value data;
+        data["order_id"] = json::Value::Int64(9876543210LL);
+        data["exact"] = json::Value::Int64(9007199254740993LL);
+        data["min"] = json::Value::Int64(INT64_MIN);
+        data["umax"] = json::Value::UInt64(UINT64_MAX);
+        data["real"] = 3e9;
+        REQUIRE_NO_ERROR(pipe->writeJson(data));
+
+        REQUIRE_NO_ERROR(filter.closeObject(*pipe));
+
+        auto captured = filter.getJson();
+        REQUIRE(captured.isObject());
+        REQUIRE(captured["order_id"].type() == json::intValue);
+        REQUIRE(captured["order_id"].asInt64() == 9876543210LL);
+        REQUIRE(captured["exact"].type() == json::intValue);
+        REQUIRE(captured["exact"].asInt64() == 9007199254740993LL);
+        REQUIRE(captured["min"].type() == json::intValue);
+        REQUIRE(captured["min"].asInt64() == INT64_MIN);
+        REQUIRE(captured["umax"].type() == json::uintValue);
+        REQUIRE(captured["umax"].asUInt64() == UINT64_MAX);
+        REQUIRE(captured["real"].type() == json::realValue);
+        REQUIRE(captured["real"].asDouble() == 3e9);
+    }
 }

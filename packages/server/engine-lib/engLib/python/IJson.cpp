@@ -43,6 +43,12 @@ py::object getPythonValue(const json::Value &val) noexcept(false) {
         ret = py::cast(val.asBool());
     else if (val.isInt())
         ret = py::cast(val.asInt());
+    // Whole numbers beyond 32 bits, by stored type: isInt64() is also
+    // true for a whole real, which must stay a float
+    else if (val.type() == json::intValue)
+        ret = py::cast(val.asInt64());
+    else if (val.type() == json::uintValue)
+        ret = py::cast(val.asUInt64());
     else if (val.isDouble())
         ret = py::cast(val.asDouble());
     else if (val.isNull())
@@ -75,9 +81,23 @@ void setJsonValue(json::Value &target,
         target = (Text)(value.cast<std::string>());
     else if (py::isinstance<py::bool_>(value))
         target = value.cast<bool>();
-    else if (py::isinstance<py::int_>(value))
-        target = value.cast<int>();
-    else if (py::isinstance<py::float_>(value))
+    else if (py::isinstance<py::int_>(value)) {
+        // Python ints are unbounded: keep any that fits in 64 bits (unsigned
+        // above the signed range) and refuse wider ones, never change them
+        int overflow = 0;
+        const auto number = PyLong_AsLongLongAndOverflow(value.ptr(), &overflow);
+        if (!overflow)
+            target = json::Value::Int64(number);
+        else if (const auto unumber = PyLong_AsUnsignedLongLong(value.ptr());
+                 !PyErr_Occurred())
+            target = json::Value::UInt64(unumber);
+        else {
+            PyErr_Clear();
+            throw std::overflow_error(
+                "Integer is out of range: JSON holds whole numbers from "
+                "-9223372036854775808 to 18446744073709551615");
+        }
+    } else if (py::isinstance<py::float_>(value))
         target = value.cast<double>();
     else if (py::isinstance<json::Value>(value))
         target = value.cast<json::Value>();
