@@ -79,6 +79,25 @@ export interface ShellPrefsMap {
 	sidebarMode?: string;
 	/** DataGrid layout blobs: tableId -> { persistence type -> blob }. */
 	tableLayouts?: Record<string, Record<string, unknown>>;
+	/** What this workspace remembers about first use (see {@link FirstUseRecord}). */
+	firstUse?: FirstUseRecord;
+}
+
+/**
+ * The first-use record of one workspace: how its owner said they use
+ * RocketRide, plus one flag per app whose first-run introduction is done.
+ *
+ * It lives in the workspace file and not in a database, so it follows the
+ * account to every device and needs no schema. An app id always contains a
+ * dot, so it can never collide with `mode`.
+ *
+ * @example { mode: 'builder', 'rocketride.home': true, 'rocketride.pipeBuilder': true }
+ */
+export interface FirstUseRecord {
+	/** The answer to the desktop's first-use question; absent until it is answered. */
+	mode?: 'builder' | 'user';
+	/** True once the named app's first-run introduction has been finished or skipped. */
+	[appId: string]: boolean | 'builder' | 'user' | undefined;
 }
 
 /** A strict-typed view over a store: keys and value types from one map. */

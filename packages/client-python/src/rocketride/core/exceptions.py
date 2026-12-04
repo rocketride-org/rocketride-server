@@ -269,6 +269,17 @@ class DAPException(Exception):
         key = self.dap_result.get('pipelineKey')
         return key if isinstance(key, str) and key else None
 
+    @property
+    def field(self) -> Optional[str]:
+        """
+        The argument a ``TASK_INVALID_ARGUMENT`` refusal names, by its name (``name``, ``scopes``, a node's id), or None.
+
+        Never a value: it says which input to show the refusal at, as a form
+        does for a connection name another connection of the type already has.
+        """
+        field = self.dap_result.get('field')
+        return field if isinstance(field, str) and field else None
+
 
 class RocketRideException(DAPException):
     """

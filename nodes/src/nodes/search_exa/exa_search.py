@@ -16,7 +16,7 @@ import httpx
 
 from ai.common.chat import ChatBase
 from ai.common.schema import Answer, Question
-from ai.egress.client import Credential, http_client
+from ai.egress.client import Credential, http_client, proxy_refusal
 
 
 #: The search endpoint under the connection's URL (the exa type has no clientBase).
@@ -204,7 +204,12 @@ class ExaSearch(ChatBase):
         return raw_url
 
     def _map_error(self, response: httpx.Response) -> Exception:
-        """The failure a response that is not a 2xx raises: 401 and 429 by name, any other with its status."""
+        """The failure a response that is not a 2xx raises: the egress proxy's refusal with its reason, 401 and 429 by name, any other with its status."""
+        # The proxy's own refusal (its 401 included: a bad engine token, never Exa's
+        # verdict on the key) names why, in the proxy's words (R344 L2)
+        refused = proxy_refusal(response)
+        if refused:
+            return RuntimeError(f'Exa request refused by the egress proxy: {refused}')
         try:
             payload = response.json()
         except ValueError:

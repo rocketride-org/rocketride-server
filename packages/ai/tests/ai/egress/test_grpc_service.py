@@ -221,10 +221,14 @@ def test_a_revoked_engine_loses_its_open_stream_at_once(stack):
         stream = channel.unary_stream('/pkg.Echo/Wait')(b'', timeout=30)
         assert next(stream) == b'tick'
         assert provider.waiting.wait(10)
+        began = time.monotonic()
         stack['service'].revoke_engine('e-revoke')
-        with pytest.raises(grpc.RpcError):
+        with pytest.raises(grpc.RpcError) as cut:
             for _ in stream:
                 pass
+        # the revocation drops the engine's connection: never the call's 30 s deadline (R323)
+        assert time.monotonic() - began < 10
+    assert cut.value.code() == grpc.StatusCode.UNAVAILABLE
     assert provider.ended.wait(10)
 
 
@@ -237,10 +241,12 @@ def test_a_forgotten_control_loses_its_open_stream_at_once(stack):
         stream = channel.unary_stream('/pkg.Echo/Wait')(b'', timeout=30)
         assert next(stream) == b'tick'
         assert provider.waiting.wait(10)
+        began = time.monotonic()
         stack['service'].forget_control(CONTROL_ID)
         with pytest.raises(grpc.RpcError) as cut:
             for _ in stream:
                 pass
+        assert time.monotonic() - began < 10
     assert cut.value.code() == grpc.StatusCode.CANCELLED
     assert provider.ended.wait(10)
 

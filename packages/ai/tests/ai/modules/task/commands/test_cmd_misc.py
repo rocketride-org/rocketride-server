@@ -750,7 +750,9 @@ async def test_on_rrext_validate_short_values_keep_structural_fields(monkeypatch
 
     reply = await _reply(conn, {'version': 1, 'component': component})
 
-    assert set(reply) == {'version', 'component', 'errors', 'warnings'}
+    # The llm node needs a credential; its own settings are refused above, so it is not looked up (R344 group 4a)
+    assert set(reply) == {'version', 'component', 'errors', 'warnings', 'credentials'}
+    assert [(b['id'], b['status'], b['reason']) for b in reply['credentials']] == [('llm_1', 'unchecked', 'node_error')]
     assert reply['errors'][0]['id'] == 'llm_1'
     direct = _fake_validator({'pipeline': {'version': 1, 'components': [component]}})
     assert reply['component'] == direct['pipeline']['components'][0]
@@ -2368,7 +2370,7 @@ async def test_on_rrext_validate_of_an_apps_own_pipe_checks_and_records_under_th
     async def record(org_id, key, nodes, user_id=None):
         recorded.append((org_id, key, nodes, user_id))
 
-    async def check(components, *, org_id='', user_id='', team_id='', key='', current=lambda: True):
+    async def check(components, *, org_id='', user_id='', team_id='', key='', current=lambda: True, **_):
         checked.append(key)
         return task_credentials.CredentialCheck()
 
