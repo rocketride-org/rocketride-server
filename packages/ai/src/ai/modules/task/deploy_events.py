@@ -92,10 +92,11 @@ async def broadcast_deploy_changed(server: Any, org_id: str, team_id: str, proje
     except Exception as e:
         error(f'[DEPLOY] {project_id}: serving-cache invalidation failed: {e}')
     # What its served versions need, recomputed whole: every deploy, publish,
-    # review and build change reaches this event (R76 gap 1). It never raises
-    from .served_requirements import on_serve_change
+    # review and build change reaches this event (R76 gap 1). Its own task: the
+    # broadcast below never waits for a registry read, and never raises for it
+    from .served_requirements import schedule_serve_change
 
-    await on_serve_change(org_id, project_id, action)
+    schedule_serve_change(org_id, project_id, action)
     try:
         # Local import: rocketride is the client SDK package — imported
         # lazily so module import never depends on it.

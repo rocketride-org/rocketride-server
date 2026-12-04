@@ -90,6 +90,7 @@ _REQUIREMENT_KEYS = ('node_id', 'type', 'scopes', 'title', 'pipeline')
 _locks: Dict[Tuple[str, str], asyncio.Lock] = {}
 _epochs: Dict[Tuple[str, str], int] = {}
 _run_started: Set[Tuple[str, str]] = set()
+_tasks: Set['asyncio.Task[None]'] = set()
 
 
 def _lock(slot: Tuple[str, str]) -> asyncio.Lock:
@@ -191,7 +192,11 @@ async def _app_needs(org_id: str, app_id: str, versions: Iterable[int]) -> Dict[
     found: Dict[str, Dict[int, List[Dict[str, Any]]]] = {}
     for version in versions:
         entry = await registry_entry_of(org_id, app_id, version)
-        artifact_path = str((entry or {}).get('artifactPath') or '')
+        if entry is None:
+            # A served version whose entry cannot be read: never read as one with no
+            # pipes, which would clear the app's rows because the lookup failed
+            raise LookupError(f'version {version} of {app_id} could not be read from the registry')
+        artifact_path = str(entry.get('artifactPath') or '')
         for record in recorded_pipes(entry) or []:
             project_id = record.get('projectId')
             if not isinstance(project_id, str) or not project_id or not artifact_path:
@@ -302,10 +307,39 @@ async def on_serve_change(org_id: str, artifact_id: str, action: str = '') -> No
         return
     slot = (org_id, artifact_id)
     _epochs[slot] = _epochs.get(slot, 0) + 1
+    await _recompute_logged(org_id, artifact_id)
+
+
+async def _recompute_logged(org_id: str, artifact_id: str) -> None:
+    """:func:`_recompute_ordered`, its failure logged by type only, never raised."""
     try:
         await _recompute_ordered(org_id, artifact_id)
     except Exception as exc:
         warning(f'The requirements of {artifact_id!r} were not recomputed: {type(exc).__name__}')
+
+
+def schedule_serve_change(org_id: str, artifact_id: str, action: str = '') -> None:
+    """
+    :func:`on_serve_change` as its own task: the deploy event's broadcast never waits for it.
+
+    The epoch is bumped at once, so a recompute already running sees the change
+    and runs again; the recompute itself goes on in the background under the
+    artifact's lock. A caller cancelled meanwhile no longer stops it, nor is the
+    caller's own work (the deploy event's broadcast) held back by a slow registry.
+
+    Args:
+        org_id: The org.
+        artifact_id: The registry name the change was to.
+        action: The change, as the deploy event names it; a run's own events change nothing served.
+    """
+    if action in _NOT_SERVING or not org_id or not artifact_id:
+        return
+    slot = (org_id, artifact_id)
+    _epochs[slot] = _epochs.get(slot, 0) + 1
+    task = asyncio.get_running_loop().create_task(_recompute_logged(org_id, artifact_id))
+    # A reference held until it ends, so the loop never drops a task still running
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
 
 
 async def on_run(org_id: str, key: str) -> None:

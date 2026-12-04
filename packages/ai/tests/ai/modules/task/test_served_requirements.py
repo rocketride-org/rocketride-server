@@ -43,6 +43,9 @@ from ai.egress.keyring import set_keyring_backend
 from ai.modules.task import served_requirements as served
 from ai.modules.task.task_credentials import record_requirements
 
+#: The module's own extraction, kept before the fixture replaces it.
+_REAL_NEEDS = served._needs
+
 ORG = 'org-1'
 PIPE = 'acme.docBrain'
 APP = 'acme.brandy'
@@ -389,3 +392,73 @@ async def test_an_app_version_that_recorded_no_pipes_recomputes_to_nothing_witho
 
     await served.on_serve_change(ORG, APP, 'deploy')
     assert ring.rows(f'app:{APP}/doc') == []
+
+
+@pytest.mark.asyncio
+async def test_an_app_version_the_registry_cannot_read_keeps_its_rows(world, monkeypatch):
+    # CodeRabbit on #3711: a failed lookup (None) was read as a version with no pipes and cleared the rows
+    ring, registry = world
+    _app_version(monkeypatch, {}, {})
+    registry.publishes[APP] = [_row(1, TEAM, build='ok')]
+    ring.needs[(ORG, f'app:{APP}/doc', None)] = [_need('store_1')]
+    warned: List[str] = []
+    monkeypatch.setattr(served, 'warning', warned.append)
+
+    await served.on_serve_change(ORG, APP, 'deploy')
+    assert ring.rows(f'app:{APP}/doc') == [_need('store_1')]
+    assert len(warned) == 1 and 'LookupError' in warned[0]
+
+
+# ==== The deploy event never waits for the recompute ================================
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_recompute_never_holds_its_caller_and_still_runs(world, monkeypatch):
+    # CodeRabbit on #3711: the deploy broadcast waited on the registry read
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    _serve(registry, 1, _row(1, TEAM))
+    gate = asyncio.Event()
+    real = served.recompute
+
+    async def slow(org_id, artifact_id):
+        await gate.wait()
+        await real(org_id, artifact_id)
+
+    monkeypatch.setattr(served, 'recompute', slow)
+
+    # Returns at once, before the recompute can run; a run's own event schedules nothing
+    served.schedule_serve_change(ORG, PIPE, 'run')
+    assert not served._tasks
+    served.schedule_serve_change(ORG, PIPE, 'deploy')
+    assert ring.rows(PIPE) == [] and len(served._tasks) == 1
+
+    gate.set()
+    await asyncio.wait_for(asyncio.gather(*served._tasks), 1.0)
+    assert ring.rows(PIPE) == [_need('store_1')]
+    assert not served._tasks
+
+
+# ==== The real extraction, from a stored pipeline ===================================
+
+
+from .test_credentials import _node, _stored, catalog, stores  # noqa: E402, F401 - the credentialed catalog's fixtures
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures('stores')
+@pytest.mark.parametrize('wrapped', [False, True])
+async def test_a_served_versions_rows_are_its_credentialed_nodes_read_from_its_bytes(world, monkeypatch, wrapped):
+    # CodeRabbit on #3711: the other tests stand in for the extraction; this one reads a stored pipeline
+    # with a credentialed component, flat or wrapped as a .pipe file, through the real conversion
+    ring, registry = world
+    monkeypatch.setattr(served, '_needs', _REAL_NEEDS)
+    pipeline = _stored({**_node('store_1', collection='invoices'), 'name': 'Knowledge base'})
+    registry.artifacts[1] = {'pipeline': pipeline} if wrapped else pipeline
+    _serve(registry, 1, _row(1, TEAM))
+
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    [row] = ring.rows(PIPE)
+    assert (row['node_id'], row['type'], row['title']) == ('store_1', 'qdrant', 'Knowledge base')
+    # The scope the node's config names is a literal of the stored bytes (rule 6)
+    assert 'invoices' in row['scopes']
