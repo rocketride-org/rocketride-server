@@ -1,4 +1,9 @@
 fastapi
+# opentelemetry-api 1.46.0 (2026-12-04) takes one positional argument in
+# _logs.get_logger; fastapi 0.165.1 still passes three, so every HTTP request and
+# WebSocket upgrade returns 500. Remove this line once a fastapi release calls the
+# new signature.
+opentelemetry-api<1.46
 # 1.5.0 is the first release whose GZipMiddleware leaves 206 Partial Content alone.
 starlette>=1.5.0
 uvicorn
