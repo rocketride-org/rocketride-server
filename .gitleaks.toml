@@ -30,7 +30,10 @@ description = "Hardcoded API key in node services.json config"
 regex = '''(?i)"(apikey|api_key|secret_key|access_key)"\s*:\s*"([^"]{16,})"'''
 secretGroup = 2
 keywords = ["apikey", "api_key", "secret_key", "access_key"]
-path = '''services.*\.json$'''
+# A node's services file only: services.json or services.<name>[.<name>].json,
+# the whole file name (not myservices.json), never across a directory
+# (not services/example.json); either separator, as the path is given
+path = '''(^|[\\/])services(\.[^\\/]+)?\.json$'''
 
     [rules.allowlist]
     regexes = [
