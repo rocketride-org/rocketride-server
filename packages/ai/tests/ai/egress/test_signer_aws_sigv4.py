@@ -1009,7 +1009,18 @@ def test_an_interface_endpoint_is_signed_for_the_region_its_host_names(signer):
 
     class Recording(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request):
-            seen.append(request.headers['authorization'])
+            # The Authorization sent, and the one botocore writes for eu-west-2 at the same instant:
+            # the scope alone would pass with a signing key derived for us-east-1
+            target = request.extensions.get('target', request.url.raw_path).decode('ascii')
+            url = f'{request.url.scheme}://{request.url.netloc.decode("ascii")}{target}'
+            expected = _botocore(
+                request.method,
+                url,
+                list(request.headers.multi_items()),
+                request.headers.get('x-amz-content-sha256'),
+                region='eu-west-2',
+            )
+            seen.append((request.headers['authorization'], expected))
             return httpx.Response(200, stream=httpx.ByteStream(b'<ok/>'))
 
     async def go():
@@ -1038,8 +1049,9 @@ def test_an_interface_endpoint_is_signed_for_the_region_its_host_names(signer):
 
     response = asyncio.run(go())
     assert response.status_code == 200
-    (authorization,) = seen
+    ((authorization, expected),) = seen
     assert '/eu-west-2/s3/aws4_request' in authorization and 'us-east-1' not in authorization
+    assert authorization == expected
 
 
 def test_a_store_behind_a_reverse_proxy_gets_its_prefix_signed_before_the_bucket(signer):

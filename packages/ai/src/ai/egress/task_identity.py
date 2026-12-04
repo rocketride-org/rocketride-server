@@ -540,7 +540,8 @@ async def grant_for_row(
     granted, granted_targets = granted_scopes(ctype, row.scopes, names, targets, asked)
 
     # Step 5: a row saved with its own origin before the types existed
-    # (R198): refused where its type's origin is fixed and another, read
+    # (R198): refused where its type's origin is fixed and another (unless
+    # the connection names its own, customOrigin, which wins in _origin), read
     # into its type's origin field where that is empty, mapped to a region
     # or a host template's labels where it is one of them (ai.egress.origins)
     problem = origin_problem(row, ctype)

@@ -3020,15 +3020,24 @@ TEST_CASE("store::Services::credentialTypes") {
         // A connection's own origin. The proxy's CUSTOM_ORIGIN_TAKEN and
         // CUSTOM_ORIGIN_REFUSED (test_credential_types.py) are the same lists,
         // and its _custom_origin refuses each in these words. The fixture type
-        // is a plain one (url, apikey secret)
+        // is a plain one (url, apikey secret), with host in a group
+        const auto node = [](const json::Value &custom) {
+            auto type = ownType();
+            type["customOrigin"] = custom;
+            auto grouped = credentialNode(type);
+            grouped["propertyDefinitions"]["fx.host"] =
+                R"js({ "type": "string", "title": "Host" })js"_json;
+            grouped["propertyDefinitions"]["fx.more"] =
+                R"js({ "title": "More", "properties": ["fx.host"] })js"_json;
+            grouped["credentials"]["properties"].append("fx.more");
+            return grouped;
+        };
         const std::vector<json::Value> taken{
             R"js("$url")js"_json,
         };
         for (const auto &custom : taken) {
             INFO(custom.toStyledString());
-            auto type = ownType();
-            type["customOrigin"] = custom;
-            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+            REQUIRE_NO_ERROR(resolveDefinition(node(custom)));
         }
 
         const std::vector<std::pair<json::Value, std::string>> refused{
@@ -3041,13 +3050,16 @@ TEST_CASE("store::Services::credentialTypes") {
             {R"js("$apikey")js"_json,
              "has a \"customOrigin\" that reads $apikey, a field with "
              "\"secret\": true - an origin is a plain field"},
+            // a connection's fields are kept by path: one in a group would
+            // never be read
+            {R"js("$host")js"_json,
+             "has a \"customOrigin\" that reads $host, which is not one "
+             "top-level field of the type"},
         };
         for (const auto &[custom, refusal] : refused) {
             INFO(custom.toStyledString());
-            auto type = ownType();
-            type["customOrigin"] = custom;
-            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
-                          Ec::InvalidParam, refusal.c_str());
+            REQUIRE_ERROR(resolveDefinition(node(custom)), Ec::InvalidParam,
+                          refusal.c_str());
         }
     }
 

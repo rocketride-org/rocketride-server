@@ -34,8 +34,9 @@ its answer:
   a 200 whole, up to :data:`MAX_LISTING` bytes; any other status is relayed
   as it is (an error names no bucket);
 - an answer holding a DOCTYPE or an ENTITY declaration is refused before it
-  is parsed (no entity is ever expanded), then it is read with the standard
-  library's parser;
+  is parsed (no entity is ever expanded): a byte check for ASCII-compatible
+  text, then an expat scan that sees the declaration in any encoding (UTF-16
+  included); then it is read with the standard library's parser;
 - each entry whose name no pattern of the grant names is dropped; everything
   else is kept as it was, the paging markers (S3's ``ContinuationToken``,
   Azure's ``NextMarker``) included, so a page that filters to nothing still
@@ -52,6 +53,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass
 from typing import Callable, Dict, FrozenSet, Optional, Sequence, Tuple
+from xml.parsers import expat
 
 #: The most of a listing's answer the relay reads: S3 pages ListBuckets at
 #: 10,000 buckets, Azure ListContainers at 5,000 containers, each well under this.
@@ -145,6 +147,38 @@ def _local(tag: str) -> str:
     return tag.rsplit('}', 1)[-1]
 
 
+def _declared(*_: object) -> None:
+    """An expat handler for a DOCTYPE or an entity declaration: refused, before anything in it is read."""
+    raise ListingError('the answer declares a DOCTYPE or an ENTITY')
+
+
+def _refuse_declarations(body: bytes) -> None:
+    """
+    Refuse an answer that declares a DOCTYPE or an entity, in whatever encoding it is written.
+
+    The byte check before it is a cheap pre-filter for ASCII-compatible text
+    only: UTF-16 (a byte-order mark, a NUL beside each ASCII character) or
+    another encoding hides the declaration from it. Expat reads the text as
+    decoded and calls a handler at the declaration's start, so the scan
+    refuses it there, before its internal subset is read and before
+    ElementTree parses (and would expand) anything. Text that is not XML is
+    left for ElementTree to report.
+
+    Args:
+        body: The upstream's 200 answer, whole and unencoded.
+
+    Raises:
+        ListingError: A DOCTYPE or an entity declaration.
+    """
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = _declared
+    parser.EntityDeclHandler = _declared
+    try:
+        parser.Parse(body, True)
+    except expat.ExpatError:
+        pass
+
+
 def filter_listing(listing: Listing, body: bytes, admits: Callable[[str], bool]) -> bytes:
     """
     A listing's answer with every entry ``admits`` refuses dropped, and nothing else changed.
@@ -168,6 +202,7 @@ def filter_listing(listing: Listing, body: bytes, admits: Callable[[str], bool])
     folded = body.lower()
     if b'<!doctype' in folded or b'<!entity' in folded:
         raise ListingError('the answer declares a DOCTYPE or an ENTITY')
+    _refuse_declarations(body)
     try:
         root = ElementTree.fromstring(body)
     except ElementTree.ParseError:

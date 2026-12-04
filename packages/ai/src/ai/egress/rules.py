@@ -865,32 +865,53 @@ def scope_pattern_regex(pattern: str) -> Optional[str]:
 
 
 @lru_cache(maxsize=1024)
-def _name_regex(pattern: str) -> Optional['re.Pattern[str]']:
-    """A pattern compiled over a decoded name, for :func:`pattern_matches`; None when it is not a pattern."""
+def _name_regex(pattern: str) -> Optional[Any]:
+    """
+    A pattern compiled with RE2 over a decoded name, for :func:`pattern_matches`.
+
+    RE2, as :func:`scope_pattern_regex` is for a raw path: its matching time
+    is linear in the name's length, so a pattern of many ``*`` (``*a*a*a*b``)
+    never holds the proxy's loop the way a backtracking engine would while it
+    tries each way to divide a name among them.
+
+    Args:
+        pattern: The pattern.
+
+    Returns:
+        The compiled expression; None when it is not a pattern, or RE2 will
+        not compile it (it then matches nothing).
+    """
     try:
         tokens = _pattern_tokens(pattern)
     except ValueError:
         return None
     if tokens == (('any',),):
-        return re.compile(r'[^/]+')
-    parts: List[str] = []
-    for token in tokens:
-        if token[0] == 'lit':
-            parts.append(re.escape(token[1]))
-        elif token[0] == 'any':
-            parts.append('[^/]*')
-        elif token[0] == 'one':
-            parts.append('[^/]')
-        else:
-            _, negated, members = token
-            listed = _class_text(members, re.escape)
-            parts.append(f'[^{listed}/]' if negated else f'[{listed}]')
-    return re.compile(''.join(parts))
+        expression = r'[^/]+'
+    else:
+        parts: List[str] = []
+        for token in tokens:
+            if token[0] == 'lit':
+                parts.append(re2.escape(token[1]))
+            elif token[0] == 'any':
+                parts.append('[^/]*')
+            elif token[0] == 'one':
+                parts.append('[^/]')
+            else:
+                _, negated, members = token
+                listed = _class_text(members, re2.escape)
+                parts.append(f'[^{listed}/]' if negated else f'[{listed}]')
+        expression = ''.join(parts)
+    try:
+        return re2.compile(expression, _OPTIONS)
+    except re2.error:
+        return None
 
 
 def pattern_matches(pattern: str, name: str) -> bool:
     """
     Whether a decoded name (a request's bucket) is one a pattern names.
+
+    A full match, in RE2 (:func:`_name_regex`): linear in the name's length.
 
     Args:
         pattern: The pattern (``logs-*``).

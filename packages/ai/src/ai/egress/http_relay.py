@@ -1854,8 +1854,16 @@ def create_http_app(
                     if size > MAX_LISTING:
                         raise ListingError('the answer is larger than the proxy reads')
                     chunks.append(chunk)
-                content = filter_listing(
-                    listing, b''.join(chunks), lambda name: scopes_admit(grant.targets, name, patterns=True)
+                # Parsed, filtered and written again on the worker pool: up to
+                # MAX_LISTING of XML would otherwise hold the loop every other
+                # request waits on. A ListingError raised there is raised here
+                targets = grant.targets
+                content = await asyncio.get_running_loop().run_in_executor(
+                    None,
+                    filter_listing,
+                    listing,
+                    b''.join(chunks),
+                    lambda name: scopes_admit(targets, name, patterns=True),
                 )
             except ListingError as error:
                 traffic.status = 502

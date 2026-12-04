@@ -31,11 +31,13 @@ names its patterns name; one naming each bucket keeps them refused.
 """
 
 import asyncio
+import threading
 import xml.etree.ElementTree as ElementTree
 
 import httpx
 import pytest
 
+from ai.egress import http_relay as http_relay_module
 from ai.egress.http_relay import create_http_app
 from ai.egress.identity import EngineRef, Grant
 from ai.egress.label import Label
@@ -174,6 +176,18 @@ def test_an_answer_the_proxy_cannot_filter_safely_is_refused_naming_why(answer, 
         filter_listing(S3, answer, _admits('*'))
 
 
+def test_a_declaration_in_utf16_is_refused_though_no_byte_spells_it():
+    # A byte-order mark and a NUL beside each character: the byte check sees no "<!doctype", and
+    # ElementTree would expand the entity; the parser's own scan sees the declaration decoded
+    answer = (
+        '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x [<!ENTITY a "aaaa">]>'
+        '<ListAllMyBucketsResult>&a;</ListAllMyBucketsResult>'
+    ).encode('utf-16')
+    assert answer[:2] in (b'\xff\xfe', b'\xfe\xff') and b'<!doctype' not in answer.lower()
+    with pytest.raises(ListingError, match='DOCTYPE or an ENTITY'):
+        filter_listing(S3, answer, _admits('*'))
+
+
 # ==== Through the relay ===============================================================
 
 ENGINE = 'engine-token-listing'
@@ -272,6 +286,21 @@ def test_an_encoded_or_unreadable_answer_is_never_relayed():
     response, _ = _listed(('*',), whole_list=True, answer=unsafe)
     assert (response.status_code, response.json()['error']) == (502, 'listing_unreadable')
     assert 'declares a DOCTYPE or an ENTITY' in response.json()['message']
+
+
+def test_a_listing_is_filtered_on_the_worker_pool_never_the_proxys_loop(monkeypatch):
+    # Up to MAX_LISTING of XML parsed and written again: on the loop, every other request would wait
+    threads = []
+
+    def recording(*args):
+        threads.append(threading.get_ident())
+        return filter_listing(*args)
+
+    monkeypatch.setattr(http_relay_module, 'filter_listing', recording)
+    response, _ = _listed(('logs-*',), whole_list=True)
+    assert response.status_code == 200 and _names(response.content) == ['logs-2026', 'logs-2025']
+    # asyncio.run ran the loop on this thread: the filter ran on another
+    assert len(threads) == 1 and threads[0] != threading.get_ident()
 
 
 def test_an_error_answer_is_relayed_as_it_is():

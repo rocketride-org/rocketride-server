@@ -3210,8 +3210,9 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			"^/collections/($scopes)(/|$)", and only in a type with that
 //			"scopes" field.
 //		"customOrigin" (optional):
-//			"$field": an optional plain field where a connection may name its
-//			own origin (a self-hosted or private endpoint, an emulator):
+//			"$field": an optional plain field, at the type's top level,
+//			where a connection may name its own origin (a self-hosted or
+//			private endpoint, an emulator):
 //			filled, its requests go there in place of the type's origin,
 //			region or host template, under the proxy's destination check.
 //		"tls" (optional):
@@ -4304,6 +4305,22 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
             return refuse(_ts("has a \"customOrigin\" that reads $", field,
                               ", a field with \"secret\": true - an origin is "
                               "a plain field"));
+        // One field at the type's top level: a connection's fields are kept
+        // by path, and the proxy reads the origin at the field's name, so
+        // one in a group would never be read (the proxy's _custom_origin, in
+        // the same words)
+        std::vector<const json::Value *> found;
+        collectFieldsNamed(*fields, field, found);
+        bool topLevel = false;
+        if (found.size() == 1)
+            for (const auto &property : *fields)
+                if (&property == found[0] &&
+                    property.lookup<Text>("path") == field)
+                    topLevel = true;
+        if (!topLevel)
+            return refuse(_ts("has a \"customOrigin\" that reads $", field,
+                              ", which is not one top-level field of the "
+                              "type"));
     }
 
     // The region field is the engine's to add; a host template reads a

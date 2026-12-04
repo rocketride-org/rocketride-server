@@ -39,6 +39,7 @@ from .types_fixture import bearer
 
 import re2
 
+from ai.egress import rules as rules_module
 from ai.egress.rules import (
     ANY_MEMBER,
     BodyShapeError,
@@ -1726,6 +1727,16 @@ def test_a_patterns_path_form_never_reaches_past_its_segment_or_an_empty_one():
         for segment in ('', 'a/b', 'a%2Fb', 'a%2fb', 'a%25', 'a%5Cb', '%00', '%78'):
             assert not re2.fullmatch(expression, segment), (pattern, segment)
     assert re2.fullmatch(scope_pattern_regex('*'), '%24web')
+
+
+def test_a_pattern_of_many_stars_is_matched_in_re2_and_names_nothing_it_does_not_spell():
+    # A backtracking engine tries each way to divide the name among the stars before it says no,
+    # holding the proxy's loop; RE2's time is linear in the name's length
+    pattern = '*a*a*a*a*a*a*a*a*a*a*b'
+    assert scope_pattern_problem(pattern) is None
+    assert not isinstance(rules_module._name_regex(pattern), re.Pattern)
+    assert not pattern_matches(pattern, 'a' * 40)
+    assert pattern_matches(pattern, 'a' * 40 + 'b')
 
 
 @pytest.mark.parametrize('pattern, reason', BROKEN_PATTERNS)

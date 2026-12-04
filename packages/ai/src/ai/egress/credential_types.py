@@ -80,8 +80,9 @@ A resolved type holds, as the engine hands it over:
   the usual roots), and, on a type whose requests are signed only, a plain
   boolean field that turns the check off (the key never travels, only a
   signature; any other type would hand its secret to whoever answers).
-- ``customOrigin``: ``"$field"``, an optional plain field where a connection
-  may name its own origin (a self-hosted or private endpoint, an emulator):
+- ``customOrigin``: ``"$field"``, an optional plain field at the type's top
+  level where a connection may name its own origin (a self-hosted or private
+  endpoint, an emulator):
   filled, it is where the connection's requests go in place of the type's
   origin, region or host template, under the same destination check and TLS
   rules as any connection's origin.
@@ -1349,8 +1350,9 @@ def _custom_origin(
         The field's short name; ``''`` when the type takes none.
 
     Raises:
-        CredentialTypeError: Not ``"$field"``, a field it does not have or a
-            secret one, or a frame type.
+        CredentialTypeError: Not ``"$field"``, a field it does not have, a
+            secret one or one that is not one field at its top level, or a
+            frame type.
     """
     raw = schema.get('customOrigin')
     if raw is None:
@@ -1367,6 +1369,16 @@ def _custom_origin(
     if name in sealed:
         raise CredentialTypeError(
             f'{where} has a "customOrigin" that reads ${name}, a field with "secret": true - an origin is a plain field'
+        )
+    # One field at the type's top level: a connection's fields are kept by
+    # path, and the relay reads the origin at the field's name, so one in a
+    # group would never be read and its requests would go to the type's origin
+    properties = schema.get('properties') or []
+    found: List[Mapping[str, Any]] = []
+    _fields_named(properties, name, found)
+    if len(found) != 1 or not any(found[0] is prop for prop in properties) or found[0].get('path') != name:
+        raise CredentialTypeError(
+            f'{where} has a "customOrigin" that reads ${name}, which is not one top-level field of the type'
         )
     return name
 

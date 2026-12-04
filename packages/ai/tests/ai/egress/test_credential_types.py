@@ -780,8 +780,9 @@ def test_a_pattern_that_is_not_one_is_refused_for_a_type_that_takes_them_and_rea
     assert scope_pattern_refusal(plain, ['[ab'], 'fields.scopes') is None
 
 
-#: Forms of ``customOrigin`` both parsers take on a plain type (url, apikey). The engine's test
-#: "a customOrigin member is checked in the proxy's words" reads the same lists.
+#: Forms of ``customOrigin`` both parsers take on a plain type (url, apikey, and host in a
+#: group). The engine's test "a customOrigin member is checked in the proxy's words" reads the
+#: same lists, on the same type.
 CUSTOM_ORIGIN_TAKEN = ['$url']
 
 #: Forms both refuse on that type, and the refusal each gets.
@@ -791,22 +792,26 @@ CUSTOM_ORIGIN_REFUSED = [
     (7, 'has a "customOrigin" that is not "$field"'),
     ('$nope', 'reads $nope, which is none of its fields'),
     ('$apikey', 'has a "customOrigin" that reads $apikey, a field with "secret": true - an origin is a plain field'),
+    # a connection's fields are kept by path: one in a group would never be read
+    ('$host', 'has a "customOrigin" that reads $host, which is not one top-level field of the type'),
 ]
+
+
+def _custom_origin_type(custom):
+    """The plain type both parsers' customOrigin lists are read on: url, apikey, and host in a group."""
+    schema = bearer('https://api.example.com', names=('url', 'apikey'), customOrigin=custom)
+    schema['properties'].append({'name': 'more', 'properties': [{**field('host'), 'path': 'more.host'}]})
+    return schema
 
 
 @pytest.mark.parametrize('custom', CUSTOM_ORIGIN_TAKEN)
 def test_a_custom_origin_form_both_parsers_take_is_read(custom):
-    assert (
-        parse_type(
-            'acme', bearer('https://api.example.com', names=('url', 'apikey'), customOrigin=custom)
-        ).custom_origin_field
-        == 'url'
-    )
+    assert parse_type('acme', _custom_origin_type(custom)).custom_origin_field == 'url'
 
 
 @pytest.mark.parametrize('custom, refusal', CUSTOM_ORIGIN_REFUSED)
 def test_a_custom_origin_form_both_parsers_refuse_is_refused_in_the_engines_words(custom, refusal):
-    assert refusal in str(_refused(bearer('https://api.example.com', names=('url', 'apikey'), customOrigin=custom)))
+    assert refusal in str(_refused(_custom_origin_type(custom)))
 
 
 #: Values of ``defaultPort`` both parsers take on a connection-origin type (url, apikey), and
