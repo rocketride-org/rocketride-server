@@ -1,0 +1,464 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+A published agent's requirements are a function of the versions actually served (R76 gap 1, R301).
+
+The registry (publish rows, artifacts, an app's recorded pipes) and the
+keyring are stand-ins; a stored pipeline's needs are written into it as
+``needs``, so each test reads what it serves. The recompute itself, its
+merge, its single writer and its ordering are the module's own.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from typing import Any, Dict, List
+
+import pytest
+
+from ai.egress.keyring import set_keyring_backend
+from ai.modules.task import served_requirements as served
+from ai.modules.task.task_credentials import record_requirements
+
+#: The module's own extraction, kept before the fixture replaces it.
+_REAL_NEEDS = served._needs
+
+ORG = 'org-1'
+PIPE = 'acme.docBrain'
+APP = 'acme.brandy'
+
+
+def _need(node_id: str, kind: str = 'qdrant', scopes=('read',)) -> Dict[str, Any]:
+    return {'node_id': node_id, 'type': kind, 'scopes': list(scopes), 'title': '', 'pipeline': ''}
+
+
+def _row(version: int, audience: Dict[str, str], state: str = 'enabled', review: str = 'private', build=None):
+    row = {'version': version, 'state': state, 'artifactState': review, 'audience': audience}
+    if build is not None:
+        row['artifactBuild'] = build
+    return row
+
+
+TEAM = {'type': 'team', 'id': 'team-1'}
+OTHER_TEAM = {'type': 'team', 'id': 'team-2'}
+PUBLIC = {'type': 'public', 'id': ''}
+
+
+class _Keyring:
+    """The keyring's requirement rows, by (org, key, recorder)."""
+
+    def __init__(self) -> None:
+        self.needs: Dict[tuple, List[Dict[str, Any]]] = {}
+        self.writes: List[str] = []
+
+    def put_requirements(self, *, org_id, pipeline_key, nodes, recorded_by=None):
+        self.writes.append(pipeline_key)
+        self.needs[(org_id, pipeline_key, recorded_by)] = [dict(node) for node in nodes]
+
+    def requirements(self, *, org_id, pipeline_key=None):
+        return [
+            {'pipeline_key': key, 'recorded_by': recorder, **node}
+            for (org, key, recorder), nodes in self.needs.items()
+            if org == org_id and pipeline_key in (None, key)
+            for node in nodes
+        ]
+
+    def rows(self, key: str) -> List[Dict[str, Any]]:
+        return self.needs.get((ORG, key, None), [])
+
+
+class _Registry:
+    """The account's registry: kinds, publish rows, artifacts."""
+
+    def __init__(self) -> None:
+        self.kinds = {PIPE: 'pipe', APP: 'app'}
+        self.publishes: Dict[str, List[Dict[str, Any]]] = {PIPE: [], APP: []}
+        self.artifacts: Dict[int, Dict[str, Any]] = {}
+        self.review_ladder = True
+        self.fail = False
+
+    async def deployments_kinds(self, org_id, names):
+        return {name: self.kinds[name] for name in names if name in self.kinds}
+
+    async def publish_of_app(self, org_id, kind, artifact_id):
+        if self.fail:
+            raise OSError('the registry is down')
+        return list(self.publishes.get(artifact_id, []))
+
+    async def deployments_artifact(self, org_id, project_id, version):
+        return self.artifacts[version]
+
+
+@pytest.fixture
+def world(monkeypatch):
+    """A fresh process: the keyring, the registry and the needs a stored pipeline declares."""
+    import ai.account
+
+    served.reset()
+    ring, registry = _Keyring(), _Registry()
+    set_keyring_backend(ring)
+    monkeypatch.setattr(ai.account, 'account', registry)
+
+    def needs(pipeline):
+        # As the module's own reads a stored pipe: flat, or wrapped under "pipeline"
+        flat = (pipeline or {}).get('pipeline', pipeline or {})
+        return [dict(node) for node in flat.get('needs', [])]
+
+    monkeypatch.setattr(served, '_needs', needs)
+    yield ring, registry
+    set_keyring_backend(None)
+    served.reset()
+
+
+def _serve(registry, version, *rows):
+    registry.publishes[PIPE] = [row for row in registry.publishes[PIPE] if row['version'] != version] + list(rows)
+
+
+# ==== Pipes ======================================================================
+
+
+@pytest.mark.asyncio
+async def test_an_added_version_served_nowhere_records_nothing_and_served_to_a_team_it_does(world):
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+
+    # Added, pending review on the store: nothing a run can resolve
+    _serve(registry, 1, _row(1, PUBLIC, review='submit'))
+    await served.on_serve_change(ORG, PIPE, 'add')
+    assert ring.rows(PIPE) == []
+
+    # Served to a team: its members, and everyone in the org, can choose before any run
+    _serve(registry, 1, _row(1, TEAM))
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    assert ring.rows(PIPE) == [_need('store_1')]
+
+
+@pytest.mark.asyncio
+async def test_a_pending_version_never_takes_a_live_versions_row_and_a_served_one_takes_it_only_when_wider(world):
+    # The parity walk: v1 served, v2 pending with store_1's type changed, v2 served
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1', 'qdrant')]}
+    registry.artifacts[2] = {'needs': [_need('store_1', 'milvus'), _need('llm_1', 'openai')]}
+
+    _serve(registry, 1, _row(1, TEAM))
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    assert ring.rows(PIPE) == [_need('store_1', 'qdrant')]
+
+    # v2 on the store, pending: nothing changes, so a member choosing for v1 still can
+    _serve(registry, 2, _row(2, PUBLIC, review='submit'))
+    await served.on_serve_change(ORG, PIPE, 'submit')
+    assert ring.rows(PIPE) == [_need('store_1', 'qdrant')]
+
+    # v2 served to one other team: one audience each, the newer wins store_1; v1's node set stays offered
+    _serve(registry, 2, _row(2, OTHER_TEAM))
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    assert ring.rows(PIPE) == [_need('store_1', 'milvus'), _need('llm_1', 'openai')]
+
+    # v1 served more widely again (two teams): its type comes back, v2's other node stays
+    _serve(registry, 1, _row(1, TEAM), _row(1, {'type': 'team', 'id': 'team-3'}))
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    assert ring.rows(PIPE) == [_need('store_1', 'qdrant'), _need('llm_1', 'openai')]
+
+
+@pytest.mark.asyncio
+async def test_two_served_versions_of_one_type_ask_for_both_versions_scopes(world):
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1', scopes=('read', 'docs'))]}
+    registry.artifacts[2] = {'needs': [_need('store_1', scopes=('read', 'invoices'))]}
+    _serve(registry, 1, _row(1, TEAM))
+    _serve(registry, 2, _row(2, OTHER_TEAM))
+
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    assert ring.rows(PIPE) == [_need('store_1', scopes=('read', 'invoices', 'docs'))]
+
+
+@pytest.mark.asyncio
+async def test_the_last_served_version_withdrawn_clears_the_rows_and_a_run_event_changes_nothing(world):
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    _serve(registry, 1, _row(1, TEAM))
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+
+    # A run's own events serve nothing new: not even read
+    registry.fail = True
+    await served.on_serve_change(ORG, PIPE, 'run')
+    registry.fail = False
+    assert ring.rows(PIPE) == [_need('store_1')]
+
+    _serve(registry, 1, _row(1, TEAM, state='disabled'))
+    await served.on_serve_change(ORG, PIPE, 'disabled')
+    assert ring.rows(PIPE) == []
+
+
+@pytest.mark.asyncio
+async def test_a_registry_that_cannot_be_read_leaves_the_rows_and_never_raises(world, monkeypatch):
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    _serve(registry, 1, _row(1, TEAM))
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    warned: List[str] = []
+    monkeypatch.setattr(served, 'warning', warned.append)
+
+    registry.fail = True
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    assert ring.rows(PIPE) == [_need('store_1')]
+    assert len(warned) == 1 and 'OSError' in warned[0] and 'down' not in warned[0]
+
+
+@pytest.mark.asyncio
+async def test_a_serve_change_during_a_recompute_runs_it_again_so_the_newer_set_stands(world, monkeypatch):
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    registry.artifacts[2] = {'needs': [_need('llm_1', 'openai')]}
+    _serve(registry, 1, _row(1, TEAM))
+    real = served.recompute
+    calls = []
+
+    async def recompute(org_id, artifact_id):
+        calls.append(1)
+        await real(org_id, artifact_id)
+        if len(calls) == 1:
+            # v1 withdrawn and v2 served while the first recompute wrote v1's set: the
+            # concurrent serve change bumps the epoch, then waits on the lock this holds
+            registry.publishes[PIPE] = [_row(2, TEAM)]
+            later.append(asyncio.ensure_future(served.on_serve_change(ORG, PIPE, 'deploy')))
+            await asyncio.sleep(0)
+
+    later: List[Any] = []
+    monkeypatch.setattr(served, 'recompute', recompute)
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    # The first change's own loop ran again behind the newer epoch: the newer set stands already
+    assert len(calls) == 2 and ring.rows(PIPE) == [_need('llm_1', 'openai')]
+    await asyncio.wait_for(later[0], 1.0)
+    assert ring.rows(PIPE) == [_need('llm_1', 'openai')]
+
+
+# ==== Runs and validations ========================================================
+
+
+@pytest.mark.asyncio
+async def test_a_run_of_a_published_key_writes_no_rows_of_its_own_and_recomputes_once_per_process(world):
+    # R301: a run of an old version used to replace the org's rows with its own nodes
+    ring, registry = world
+    registry.artifacts[2] = {'needs': [_need('store_1'), _need('llm_1', 'openai')]}
+    _serve(registry, 2, _row(2, TEAM))
+    # Rows an older server's run wrote, from an older version: never left to mix
+    ring.needs[(ORG, PIPE, None)] = [_need('old_node', 'cohere')]
+
+    await record_requirements(ORG, PIPE, [_need('old_node', 'cohere')], 'user-a')
+    assert ring.rows(PIPE) == [_need('store_1'), _need('llm_1', 'openai')]
+
+    # Once per key in this process: a second run neither writes nor recomputes
+    ring.writes.clear()
+    registry.fail = True
+    await record_requirements(ORG, PIPE, [_need('old_node', 'cohere')], 'user-b')
+    assert ring.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_dev_runs_rows_are_still_its_persons(world):
+    ring, _ = world
+    await record_requirements(ORG, 'dev:docBrain', [_need('store_1')], 'user-a')
+    assert ring.needs[(ORG, 'dev:docBrain', 'user-a')] == [_need('store_1')]
+
+
+@pytest.mark.asyncio
+async def test_a_runs_wait_for_the_first_recompute_is_bounded_and_the_recompute_goes_on(world, monkeypatch):
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    _serve(registry, 1, _row(1, TEAM))
+    monkeypatch.setattr(served, 'RUN_BOUND', 0.05)
+    warned: List[str] = []
+    monkeypatch.setattr(served, 'warning', warned.append)
+    gate = asyncio.Event()
+    real = served.recompute
+
+    async def slow(org_id, artifact_id):
+        await gate.wait()
+        await real(org_id, artifact_id)
+
+    monkeypatch.setattr(served, 'recompute', slow)
+    await asyncio.wait_for(served.on_run(ORG, PIPE), 1.0)
+    assert ring.rows(PIPE) == [] and 'still being recomputed' in warned[0]
+
+    gate.set()
+    for _ in range(50):
+        if ring.rows(PIPE):
+            break
+        await asyncio.sleep(0.01)
+    assert ring.rows(PIPE) == [_need('store_1')]
+
+
+def test_the_artifact_of_a_key():
+    assert served.artifact_of_key(PIPE) == PIPE
+    assert served.artifact_of_key(f'app:{APP}/doc') == APP
+    assert served.artifact_of_key('dev:docBrain') is None
+    assert served.artifact_of_key('') is None
+
+
+# ==== Apps =======================================================================
+
+
+def _app_version(monkeypatch, entries: Dict[int, Any], files: Dict[str, bytes]):
+    """An app's registry entries by version and its source files by path."""
+    import ai.account.app_deploy as app_deploy
+    import ai.modules.task.app_pipe as app_pipe
+
+    async def entry_of(org_id, artifact_id, version):
+        return entries.get(version)
+
+    async def read(path):
+        return files[path]
+
+    monkeypatch.setattr(app_deploy, 'registry_entry_of', entry_of)
+    monkeypatch.setattr(app_pipe, 'read_store_bytes', read)
+
+
+def _pipe_file(needs):
+    raw = json.dumps({'pipeline': {'project_id': 'doc', 'needs': needs}}).encode()
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_an_app_version_served_records_each_listed_pipe_under_its_app_key(world, monkeypatch):
+    ring, registry = world
+    raw, digest = _pipe_file([_need('store_1')])
+    path = 'orgs/org-1/files/.deployments/acme.brandy/v000001'
+    _app_version(
+        monkeypatch,
+        {
+            1: {
+                'artifactPath': f'{path}.json',
+                'metadata': {'pipes': [{'path': 'p/doc.pipe', 'projectId': 'doc', 'sha256': digest}]},
+            }
+        },
+        {f'{path}/source/p/doc.pipe': raw},
+    )
+    # Uploaded, still building: not served
+    registry.publishes[APP] = [_row(1, TEAM, build='building')]
+    await served.on_serve_change(ORG, APP, 'deploy')
+    assert ring.rows(f'app:{APP}/doc') == []
+
+    registry.publishes[APP] = [_row(1, TEAM, build='ok')]
+    await served.on_serve_change(ORG, APP, 'build')
+    assert ring.rows(f'app:{APP}/doc') == [_need('store_1')]
+
+    # A file that is not the one the version recorded is never read
+    registry.publishes[APP] = [_row(1, TEAM, build='ok')]
+    _app_version(
+        monkeypatch,
+        {
+            1: {
+                'artifactPath': f'{path}.json',
+                'metadata': {'pipes': [{'path': 'p/doc.pipe', 'projectId': 'doc', 'sha256': '0' * 64}]},
+            }
+        },
+        {f'{path}/source/p/doc.pipe': raw},
+    )
+    await served.on_serve_change(ORG, APP, 'deploy')
+    assert ring.rows(f'app:{APP}/doc') == []
+
+
+@pytest.mark.asyncio
+async def test_an_app_version_that_recorded_no_pipes_recomputes_to_nothing_without_error(world, monkeypatch):
+    # R303: a seeded version deployed before apps recorded their pipes
+    ring, registry = world
+    _app_version(monkeypatch, {1: {'artifactPath': 'orgs/org-1/files/x.json', 'metadata': {}}}, {})
+    registry.publishes[APP] = [_row(1, TEAM, build='ok')]
+    ring.needs[(ORG, f'app:{APP}/doc', None)] = [_need('stale')]
+
+    await served.on_serve_change(ORG, APP, 'deploy')
+    assert ring.rows(f'app:{APP}/doc') == []
+
+
+@pytest.mark.asyncio
+async def test_an_app_version_the_registry_cannot_read_keeps_its_rows(world, monkeypatch):
+    # CodeRabbit on #3711: a failed lookup (None) was read as a version with no pipes and cleared the rows
+    ring, registry = world
+    _app_version(monkeypatch, {}, {})
+    registry.publishes[APP] = [_row(1, TEAM, build='ok')]
+    ring.needs[(ORG, f'app:{APP}/doc', None)] = [_need('store_1')]
+    warned: List[str] = []
+    monkeypatch.setattr(served, 'warning', warned.append)
+
+    await served.on_serve_change(ORG, APP, 'deploy')
+    assert ring.rows(f'app:{APP}/doc') == [_need('store_1')]
+    assert len(warned) == 1 and 'LookupError' in warned[0]
+
+
+# ==== The deploy event never waits for the recompute ================================
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_recompute_never_holds_its_caller_and_still_runs(world, monkeypatch):
+    # CodeRabbit on #3711: the deploy broadcast waited on the registry read
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    _serve(registry, 1, _row(1, TEAM))
+    gate = asyncio.Event()
+    real = served.recompute
+
+    async def slow(org_id, artifact_id):
+        await gate.wait()
+        await real(org_id, artifact_id)
+
+    monkeypatch.setattr(served, 'recompute', slow)
+
+    # Returns at once, before the recompute can run; a run's own event schedules nothing
+    served.schedule_serve_change(ORG, PIPE, 'run')
+    assert not served._tasks
+    served.schedule_serve_change(ORG, PIPE, 'deploy')
+    assert ring.rows(PIPE) == [] and len(served._tasks) == 1
+
+    gate.set()
+    await asyncio.wait_for(asyncio.gather(*served._tasks), 1.0)
+    assert ring.rows(PIPE) == [_need('store_1')]
+    assert not served._tasks
+
+
+# ==== The real extraction, from a stored pipeline ===================================
+
+
+from .test_credentials import _node, _stored, catalog, stores  # noqa: E402, F401 - the credentialed catalog's fixtures
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures('stores')
+@pytest.mark.parametrize('wrapped', [False, True])
+async def test_a_served_versions_rows_are_its_credentialed_nodes_read_from_its_bytes(world, monkeypatch, wrapped):
+    # CodeRabbit on #3711: the other tests stand in for the extraction; this one reads a stored pipeline
+    # with a credentialed component, flat or wrapped as a .pipe file, through the real conversion
+    ring, registry = world
+    monkeypatch.setattr(served, '_needs', _REAL_NEEDS)
+    pipeline = _stored({**_node('store_1', collection='invoices'), 'name': 'Knowledge base'})
+    registry.artifacts[1] = {'pipeline': pipeline} if wrapped else pipeline
+    _serve(registry, 1, _row(1, TEAM))
+
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    [row] = ring.rows(PIPE)
+    assert (row['node_id'], row['type'], row['title']) == ('store_1', 'qdrant', 'Knowledge base')
+    # The scope the node's config names is a literal of the stored bytes (rule 6)
+    assert 'invoices' in row['scopes']

@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from typing import Optional
 
 import pytest
 
@@ -32,11 +33,48 @@ def _can_bypass_dumpable() -> bool:
 _IMPORT_SRC = f'import sys; sys.path.insert(0, {_SRC!r})\n'
 
 
-def _child(code: str) -> subprocess.CompletedProcess:
-    """Run ``code`` in a fresh interpreter that imports this checkout's ai package."""
+# The engine binary clears its own dumpable flag at native start (R348); a
+# child that must start dumpable keeps it with the developer's opt-out
+_DUMPABLE_ENV = dict(os.environ, RR_DUMPABLE='1')
+
+
+def _child(code: str, *args: str, env: Optional[dict] = None) -> subprocess.CompletedProcess:
+    """Run ``code`` in a fresh interpreter (the engine) that imports this checkout's ai package."""
     return subprocess.run(
-        [sys.executable, '-c', _IMPORT_SRC + textwrap.dedent(code)], capture_output=True, text=True, timeout=60
+        [sys.executable, '-c', _IMPORT_SRC + textwrap.dedent(code), *args],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
     )
+
+
+_PRINT_DUMPABLE = """
+    from ai.proc_privacy import is_dumpable
+    print(is_dumpable())
+    """
+
+
+@linux_only
+@pytest.mark.parametrize(
+    'env, args, expected',
+    [
+        (None, (), 'False'),
+        ('1', (), 'True'),
+        ('1', ('--hosted',), 'False'),  # a hosted engine ignores the opt-out
+        ('1', ('--saas',), 'False'),
+        ('yes', (), 'False'),  # only the documented value opts out
+    ],
+    ids=['default', 'opt-out', 'opt-out-hosted', 'opt-out-saas', 'opt-out-not-1'],
+)
+def test_the_engine_starts_not_dumpable_unless_a_developer_keeps_it(env, args, expected):
+    """R348: the engine binary clears its dumpable flag at native start, before any Python runs."""
+    child_env = {k: v for k, v in os.environ.items() if k not in ('RR_DUMPABLE', pp.CONST_PROC_PRIVATE_ENV)}
+    if env is not None:
+        child_env['RR_DUMPABLE'] = env
+    out = _child(_PRINT_DUMPABLE, *args, env=child_env)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split()[-1:] == [expected], out.stdout
 
 
 @linux_only
@@ -47,7 +85,8 @@ def test_make_process_private_clears_dumpable_in_a_real_process():
         before = is_dumpable()
         make_process_private()
         print(before, is_dumpable())
-        """
+        """,
+        env=_DUMPABLE_ENV,
     )
     assert out.returncode == 0, out.stderr
     assert out.stdout.split() == ['True', 'False']
@@ -71,6 +110,7 @@ def test_private_process_environ_is_unreadable_by_the_same_uid():
         ],
         stdout=subprocess.PIPE,
         text=True,
+        env=_DUMPABLE_ENV,
     )
     try:
         assert child.stdout.readline().strip() == 'ready'
@@ -84,17 +124,40 @@ def test_private_process_environ_is_unreadable_by_the_same_uid():
 
 @linux_only
 def test_dumpable_process_environ_is_readable_control():
-    """Control for the test above: without the call the canary is readable."""
+    """Control for the test above: a dumpable engine (the opt-out) without the call has its canary readable."""
     child = subprocess.Popen(
         [sys.executable, '-c', 'import time\nprint("ready", flush=True)\ntime.sleep(30)\n'],
         stdout=subprocess.PIPE,
         text=True,
-        env=dict(os.environ, PROC_PRIVACY_CANARY='canary-value-123'),
+        env=dict(_DUMPABLE_ENV, PROC_PRIVACY_CANARY='canary-value-123'),
     )
     try:
         assert child.stdout.readline().strip() == 'ready'
         with open(f'/proc/{child.pid}/environ', 'rb') as f:
             assert b'PROC_PRIVACY_CANARY=canary-value-123' in f.read()
+    finally:
+        child.kill()
+        child.wait()
+
+
+@linux_only
+@pytest.mark.skipif(
+    sys.platform.startswith('linux') and _can_bypass_dumpable(), reason='root/CAP_SYS_PTRACE ignores dumpable'
+)
+def test_an_engine_environ_is_unreadable_by_the_same_uid_without_any_call():
+    """R348: an engine that never called make_process_private is already closed to a same-UID sibling."""
+    env = {k: v for k, v in os.environ.items() if k not in ('RR_DUMPABLE', pp.CONST_PROC_PRIVATE_ENV)}
+    child = subprocess.Popen(
+        [sys.executable, '-c', 'import time\nprint("ready", flush=True)\ntime.sleep(30)\n'],
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        assert child.stdout.readline().strip() == 'ready'
+        with pytest.raises(PermissionError):
+            with open(f'/proc/{child.pid}/environ', 'rb') as f:
+                f.read()
     finally:
         child.kill()
         child.wait()

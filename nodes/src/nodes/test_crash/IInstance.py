@@ -48,6 +48,8 @@ class IInstance(IInstanceBase):
 
         - ``segv``: a read of address 0. (``ctypes.string_at(0)`` would only
           raise ``OSError`` on Windows, where ctypes guards its foreign calls.)
+        - ``segv-1536m``: the same, holding 1.5 GiB of written memory first,
+          so a core dump of the process would take seconds (R348).
         - ``abort``: ``os.abort()``.
         - ``failfast``: Windows ``RaiseFailFastException``, which skips every
           handler in the process.
@@ -59,6 +61,11 @@ class IInstance(IInstanceBase):
             text: The way to end, one of the names above.
         """
         if text == 'segv':
+            ctypes.c_int.from_address(0).value
+        elif text == 'segv-1536m':
+            held = bytearray(1536 * 1024 * 1024)
+            for i in range(0, len(held), 4096):
+                held[i] = 1  # every page written, so every page would be dumped
             ctypes.c_int.from_address(0).value
         elif text == 'abort':
             os.abort()

@@ -251,6 +251,40 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
+    ///		The generation putPipe() is ending, and the thread ending it,
+    ///		set at the start of putPipe() (R351): from then on an instance
+    ///		of the chain is bound to that generation only by the ending
+    ///		thread itself (a node's endInstance writing on into the next
+    ///		node), never by another thread's call, which would construct
+    ///		a node the endInstance pass has already passed and leave it
+    ///		bound. Cleared by the getPipe() that hands the pipe out again
+    //-----------------------------------------------------------------
+    std::atomic<uint64_t> endingGeneration{0};
+    std::atomic<std::thread::id> endingThread{};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Set by a putPipe() whose wait for the calls in flight timed
+    ///		out (R351): the pipe stays busy, so getPipe() skips it (and
+    ///		builds another when none is free), and the last of those
+    ///		calls to end gives it back. Taken by exchange, so it is given
+    ///		back once
+    //-----------------------------------------------------------------
+    std::atomic<bool> quarantined{false};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The binding generation whose one putPipe() a Python caller has
+    ///		claimed, by compare and exchange before the teardown: a second
+    ///		put of that binding, through any handle of it (a getPipe()
+    ///		handle, its .pipe or its .next) and even one racing the first
+    ///		through its endInstance pass, is refused before it touches the
+    ///		pipe. The next getPipe()'s new generation is unclaimed
+    //-----------------------------------------------------------------
+    std::atomic<uint64_t> putGeneration{0};
+
+    //-----------------------------------------------------------------
+    /// @details
     ///		The binding's caller context (plan 5.3): set by the opener
     ///		right after getPipe(), copied into each Python instance of
     ///		the chain when the binder constructs it, cleared by

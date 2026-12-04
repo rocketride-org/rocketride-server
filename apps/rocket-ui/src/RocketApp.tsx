@@ -53,6 +53,7 @@ import type { BuiltinToolServices } from 'shared/tools/core';
 import { appdevFrames } from './surfaces/preview/session/appdevFrames';
 import HtmlPageProvider from './surfaces/pages/HtmlPageProvider';
 import DesktopProvider from './surfaces/pages/DesktopProvider';
+import { BuilderTour } from './surfaces/tour/BuilderTour';
 import DevToolReadmeProvider from './surfaces/pages/DevToolReadmeProvider';
 import DevToolMount from './surfaces/devtools/DevToolMount';
 import { ToolGlyph } from './surfaces/devtools/ToolGlyph';
@@ -430,6 +431,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	return (
 		<AppLayout sidebar={sidebar} sidebarMode="vscode" sidebarViews={sidebarViews} showStatus status={statusNode}>
 			<RocketAppReady docs={getDocs()!} />
+			{/* First visit: the guided tour of this app (nothing once it has been seen) */}
+			<BuilderTour />
 			{discardConfirm && (
 				<ConfirmDialog
 					title="Discard all pending changes"
@@ -517,7 +520,7 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 	// --- Render editor groups layout ------------------------------------------
 
 	return (
-		<div style={styles.container}>
+		<div data-rr-tour="editors" style={styles.container}>
 			<DocSplitLayout
 				docs={docs}
 				renderPane={(groupId: string) => {

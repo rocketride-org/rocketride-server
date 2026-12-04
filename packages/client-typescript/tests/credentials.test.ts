@@ -103,6 +103,13 @@ describe('CredentialsApi', () => {
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'test', credentialId: 'row-1' });
 	});
 
+	it('test sends the targets named, and returns each target\'s result', async () => {
+		const result = { ok: false, available: true, message: 'failed: HTTP 404, NoSuchBucket', results: [{ scope: 'docs', ok: false, status: 404, code: 'NoSuchBucket', message: 'HTTP 404, NoSuchBucket' }] };
+		const client = fakeClient(result);
+		expect(await new CredentialsApi(client).test('row-1', ['docs'])).toEqual(result);
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'test', credentialId: 'row-1', scopes: ['docs'] });
+	});
+
 	it('list sends no filter by default and unwraps the list', async () => {
 		const client = fakeClient({ credentials: [record] });
 		expect(await new CredentialsApi(client).list()).toEqual([record]);

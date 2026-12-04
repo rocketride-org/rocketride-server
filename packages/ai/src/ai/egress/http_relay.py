@@ -1256,6 +1256,7 @@ def create_http_app(
     peer_of: Callable[[Request], Optional[str]] = lambda request: request.client.host if request.client else None,
     meter: Optional[Meter] = None,
     tls_factory: Optional[Callable[[Any], httpx.AsyncClient]] = None,
+    tls_clients: Optional[TlsClients] = None,
 ) -> FastAPI:
     """
     The relay's ASGI app.
@@ -1276,12 +1277,16 @@ def create_http_app(
         tls_factory: Builds a client like ``client`` from a TLS context, for
             a connection with its own CA or with the check off (O7,
             :class:`TlsClients`); None builds a plain one.
+        tls_clients: Those clients, kept by the caller to share with another
+            app (a connection's Test, R344 group 4b, uses the listener's, so
+            it builds and leaves behind no client of its own); None builds
+            them here from ``client`` and ``tls_factory``.
 
     Returns:
         The app, to serve on the proxy's own listener.
     """
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    tls_clients = TlsClients(client, tls_factory)
+    tls_clients = tls_clients if tls_clients is not None else TlsClients(client, tls_factory)
 
     @app.api_route(
         '/h/{provider_name}/{path:path}', methods=['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']

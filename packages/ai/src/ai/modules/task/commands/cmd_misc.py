@@ -646,13 +646,22 @@ class MiscCommands(DAPConn):
             # session that is no longer that person, org and team is answered
             # the .pipe's own checks only, never what that keyring held
             if not self._validating_still(identity, ladder_team):
-                credentials = await self._credential_check(submitted, None)
+                credentials = await self._credential_check(submitted, None, unchecked='session_changed')
             if credentials.errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + credentials.errors
             if credentials.warnings:
                 data = dict(data)
                 data['warnings'] = list(data.get('warnings') or []) + credentials.warnings
+            # Each credentialed node's binding, for this caller: bound (with
+            # the connection and its level), unbound (and why), short of
+            # scopes, or not looked up (and why). A keyring lookup only, the
+            # one above, which a start makes too; no secret is opened (R344
+            # group 4a). Beside the errors, which are what they were; a
+            # pipeline with no credentialed node is answered as it always was
+            if credentials.bindings:
+                data = dict(data)
+                data['credentials'] = credentials.bindings
 
             # An app's own pipe (R252) goes back only to the session it was
             # loaded for: one replaced during any await since the load (the
@@ -700,7 +709,13 @@ class MiscCommands(DAPConn):
         return _session_identity(info) == identity and _ladder_team(info) == team_id
 
     async def _credential_check(
-        self, submitted: Dict[str, Any], identity: Optional[Tuple[str, str]], team_id: str = '', *, key: str = ''
+        self,
+        submitted: Dict[str, Any],
+        identity: Optional[Tuple[str, str]],
+        team_id: str = '',
+        *,
+        key: str = '',
+        unchecked: Optional[str] = None,
     ) -> CredentialCheck:
         """
         A validation's credential checks, for the person validating (``task_credentials.check_credentials``).
@@ -722,10 +737,13 @@ class MiscCommands(DAPConn):
             key: The key an app's own pipe (``app``, R252) reads its
                 choices under (``task_credentials.app_key_for``); '' for a
                 pipeline the call sent, whose dev key is derived here.
+            unchecked: Why no keyring is read at all, for the bindings
+                (``session_changed``), when the caller knows it.
 
         Returns:
-            The errors (``{id, message}``), the warnings (``{message}``) and
-            whether a scope field is set from the environment.
+            The errors (``{id, message}``), the warnings (``{message}``),
+            whether a scope field is set from the environment, and each
+            credentialed node's binding (R344 group 4a).
         """
         full = 'components' in submitted
         components = submitted.get('components') if full else [submitted.get('component') or {}]
@@ -745,6 +763,8 @@ class MiscCommands(DAPConn):
             team_id=team_id,
             key=key,
             current=current,
+            single=not full,
+            unchecked=unchecked,
         )
 
     async def _record_validated_requirements(
@@ -766,9 +786,10 @@ class MiscCommands(DAPConn):
         over what the connections screens list.
 
         An app's own pipe (``app``, R252) passes its ``key``
-        (``task_credentials.app_key_for``): its requirements are built from
-        the bytes the server loaded from the app's version and recorded for
-        nobody, the org's, as a run of it records them.
+        (``task_credentials.app_key_for``): its rows are the org's, a function
+        of the app versions actually served (``served_requirements``), so the
+        validation writes none of its own and asks for that recompute once per
+        key per process, as a run of it does (R76 gap 1, R301).
 
         Args:
             pipeline: The pipeline as submitted (after conversion).

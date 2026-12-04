@@ -139,6 +139,39 @@ loader.endLoad()
     assert len(logged) == 1 and 'response_1' in logged[0]
 
 
+def test_an_instance_kept_past_the_endpoints_teardown_is_refused_never_read(tmp_path):
+    """
+    A handle used after endLoad finds its filter instance gone and is refused (R351, item 1).
+
+    The handle held a raw pointer to the slot's filter instance, freed with
+    the endpoint: a use after endLoad read freed memory (CodeRabbit on #3703).
+    It holds the instance's weak pointer now, so the use is refused like any
+    other after the call, and its repr reads the name it kept.
+    """
+    lines = _server_lines(
+        tmp_path,
+        KEEP
+        + """
+loader.endLoad()
+del loader, target
+import gc
+gc.collect()
+case('after-teardown-sse', lambda: stale.sendSSE('thinking', note='stale'))
+case('after-teardown-read', lambda: stale.pipeId)
+case('after-teardown-method', lambda: write('stale'))
+print(f'REPR {stale!r}', flush=True)
+""",
+        check=True,
+    )
+    for name in ('after-teardown-sse', 'after-teardown-read', 'after-teardown-method'):
+        assert _case(lines, name) == 'refused RuntimeError', name
+    assert (
+        next(line for line in lines if line.startswith('REPR '))
+        == 'REPR <IBoundInstance response_1 (its call has finished)>'
+    )
+    assert not [f for f in _frames(lines, 'SSE*') if 'stale' in f]
+
+
 CHAIN = {
     'pipeline': {
         'source': 'prompt_1',
@@ -225,6 +258,261 @@ loader.endLoad()
     assert int(second_trace) != int(first_trace)
     # Started after the put, the write is refused
     assert _case(lines, 'after-put') == 'refused RuntimeError'
+
+
+def test_a_call_during_the_endinstance_pass_never_builds_a_node_the_pass_has_passed(tmp_path):
+    """
+    A worker's touch of a node putPipe has already ended is refused, never a new instance left bound (R351, item 2).
+
+    The pass ends the chain's nodes in order. While a later node's endInstance
+    runs (here it sleeps, letting the worker run), a worker holding the
+    handle of a node the pass already ended reads ``pyInstance``. Before, that
+    constructed the node again under the ending binding (CodeRabbit on #3703),
+    and nothing ended it. A node's own endInstance writing on into the next
+    node still binds it: that runs on the ending thread.
+    """
+    lines = _server_lines(
+        tmp_path,
+        f"""
+import threading, time
+import nodes.response.IInstance as response
+import nodes.test_crash.IInstance as middle
+from rocketlib import getObject
+
+CHAIN = {CHAIN!r}
+kept = {{}}
+begun = []
+ending = threading.Event()
+result = {{}}
+
+def forward(self, text):
+    kept['instance'] = self.instance
+    self.instance.writeText(text)
+
+def begin(self):
+    begun.append(1)
+
+original_end = getattr(response.IInstance, 'endInstance', None)
+
+def slow_end(self):
+    ending.set()
+    time.sleep(0.5)
+    if original_end:
+        original_end(self)
+
+middle.IInstance.writeText = forward
+middle.IInstance.beginInstance = begin
+response.IInstance.endInstance = slow_end
+loader = engLib.ILoader()
+loader.beginLoad(CHAIN)
+target = loader.target
+first = target.getPipe('none')
+first.open(getObject(obj={{'url': 'discord://1/2', 'name': 'one'}}))
+first.writeText('go')
+first.close()
+
+def worker():
+    ending.wait(5)
+    try:
+        kept['instance'].pyInstance
+        result['touch'] = 'written'
+    except Exception as e:
+        result['touch'] = f'refused {{type(e).__name__}}'
+
+thread = threading.Thread(target=worker)
+thread.start()
+target.putPipe(first)
+thread.join()
+print(f'RESULT {{result["touch"]}} {{len(begun)}}', flush=True)
+loader.endLoad()
+""",
+        check=True,
+    )
+    touch, begun = next(line for line in lines if line.startswith('RESULT ')).split(' ', 1)[1].rsplit(' ', 1)
+    # Refused, and the middle node was constructed once, for the call, never again for the ending binding
+    assert touch.startswith('refused '), touch
+    assert begun == '1'
+
+
+def test_a_pipe_whose_late_call_outlives_the_bound_is_quarantined_then_given_back(tmp_path):
+    """
+    A call still running when putPipe's wait gives up keeps its pipe out of the pool until it ends (R351, item 3).
+
+    Before, the pipe was handed out again with the call still inside its
+    instances (CodeRabbit on #3703). Now the next getPipe takes another pipe
+    (the pool grows: it never waits on the quarantined one), and the late
+    call's end gives the pipe back: afterwards the endpoint holds exactly the
+    two pipes it built, none lost.
+    """
+    lines = _server_lines(
+        tmp_path,
+        f"""
+import threading, time
+import nodes.response.IInstance as response
+import nodes.test_crash.IInstance as middle
+from rocketlib import getObject
+
+CHAIN = {CHAIN!r}
+inside = threading.Event()
+release = threading.Event()
+kept = {{}}
+
+def slow(self, text):
+    if text == 'late':
+        inside.set()
+        # Held until the test has taken its second pipe: the call is still
+        # running through that getPipe however the main thread is scheduled
+        # (bounded, so a failure before the release cannot hang the child)
+        release.wait(30)
+
+def forward(self, text):
+    kept['instance'] = self.instance
+
+response.IInstance.writeText = slow
+middle.IInstance.writeText = forward
+loader = engLib.ILoader()
+loader.beginLoad(CHAIN)
+target = loader.target
+
+def opened():
+    pipe = target.getPipe('none')
+    pipe.open(getObject(obj={{'url': 'discord://1/2', 'name': 'one'}}))
+    return pipe
+
+first = opened()
+first.writeText('go')
+first.close()
+first_id = first.pipeId
+worker = threading.Thread(target=lambda: kept['instance'].writeText('late'))
+worker.start()
+inside.wait(5)
+started = time.monotonic()
+target.putPipe(first)
+waited = time.monotonic() - started
+
+# The late call is still running: the next pipe is another one
+second = target.getPipe('none')
+second_id = second.pipeId
+target.putPipe(second)
+release.set()
+worker.join()
+
+# Given back: two pipes held at once are exactly the two built
+a = target.getPipe('none')
+b = target.getPipe('none')
+print(f'RESULT {{first_id}} {{second_id}} {{sorted([a.pipeId, b.pipeId])}} {{waited:.1f}}', flush=True)
+target.putPipe(a)
+target.putPipe(b)
+loader.endLoad()
+""",
+        timeout=120,
+        check=True,
+    )
+    result = next(line for line in lines if line.startswith('RESULT ')).split(' ', 3)[1:]
+    first_id, second_id, held, waited = int(result[0]), int(result[1]), *result[2].rsplit(' ', 1)
+    assert second_id != first_id
+    assert eval(held) == sorted([first_id, second_id])
+    # putPipe returns at its 5 s budget, the late call still held
+    assert 4.5 <= float(waited) < 7.0
+    assert any('the pipe is quarantined until it ends' in line for line in lines)
+
+
+def test_a_sub_pipe_kept_past_its_put_acts_for_no_caller(tmp_path):
+    """
+    A pipe from getPipe is held to its binding: kept and used after putPipe, or put back twice, it is refused (R351, item 4a).
+
+    Before, getPipe returned the slot's raw pipe: a kept one wrote into
+    whichever binding the slot served next, and a second putPipe ended that
+    other caller's binding.
+    """
+    lines = _server_lines(
+        tmp_path,
+        """
+from rocketlib import getObject
+
+loader = engLib.ILoader()
+loader.beginLoad(PIPELINE)
+target = loader.target
+pipe = target.getPipe('none')
+print(f'TYPE {type(pipe).__name__}', flush=True)
+pipe.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+case('inside-write', lambda: pipe.writeText('inside'))
+pipe.close()
+target.putPipe(pipe)
+case('kept-write', lambda: pipe.writeText('stale'))
+case('put-twice', lambda: target.putPipe(pipe))
+second = target.getPipe('none')
+second.open(getObject(obj={'url': 'discord://1/3', 'name': 'two'}))
+case('kept-after-reuse', lambda: pipe.writeText('stale'))
+case('put-the-other-callers', lambda: target.putPipe(pipe))
+case('second-write', lambda: second.writeText('second'))
+second.close()
+target.putPipe(second)
+loader.endLoad()
+""",
+        check=True,
+    )
+    assert next(line for line in lines if line.startswith('TYPE ')) == 'TYPE IBoundInstance'
+    assert _case(lines, 'inside-write') == 'written'
+    assert _case(lines, 'kept-write') == 'refused RuntimeError'
+    assert _case(lines, 'kept-after-reuse') == 'refused RuntimeError'
+    for name in ('put-twice', 'put-the-other-callers'):
+        assert _case(lines, name).startswith('refused '), name
+    # The refused put did not end the caller now on the slot
+    assert _case(lines, 'second-write') == 'written'
+
+
+def test_a_second_put_through_another_handle_during_the_teardown_is_refused(tmp_path):
+    """
+    A binding is put back once, whichever of its handles puts it (CodeRabbit on #3710).
+
+    ``first.pipe`` hands out another handle of the same binding. Put back
+    from a node's endInstance, inside the first putPipe's pass (before the
+    pipe is marked closing, so the handle still passes its own check), it
+    used to reach the endpoint a second time and end the binding again. The
+    claim is the binding's, on the pipe: the second put is refused, the first
+    finishes, and the slot serves the next caller.
+    """
+    lines = _server_lines(
+        tmp_path,
+        """
+import nodes.response.IInstance as response
+from rocketlib import getObject
+
+held = {}
+original_end = getattr(response.IInstance, 'endInstance', None)
+
+def end(self):
+    if 'alias' in held:
+        case('put-alias-in-pass', lambda: target.putPipe(held.pop('alias')))
+    if original_end:
+        original_end(self)
+
+response.IInstance.endInstance = end
+loader = engLib.ILoader()
+loader.beginLoad(PIPELINE)
+target = loader.target
+first = target.getPipe('none')
+first.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+first.writeText('first')
+first.close()
+held['alias'] = first.pipe
+print(f'ALIAS {type(held["alias"]).__name__}', flush=True)
+case('put-first', lambda: target.putPipe(first))
+second = target.getPipe('none')
+second.open(getObject(obj={'url': 'discord://1/3', 'name': 'two'}))
+case('second-write', lambda: second.writeText('second'))
+second.close()
+case('put-second', lambda: target.putPipe(second))
+loader.endLoad()
+""",
+        check=True,
+    )
+    assert next(line for line in lines if line.startswith('ALIAS ')) == 'ALIAS IBoundInstance'
+    assert _case(lines, 'put-alias-in-pass').startswith('refused '), _case(lines, 'put-alias-in-pass')
+    assert _case(lines, 'put-first') == 'written'
+    assert _case(lines, 'second-write') == 'written'
+    assert _case(lines, 'put-second') == 'written'
 
 
 # ---------------------------------------------------------------------------
