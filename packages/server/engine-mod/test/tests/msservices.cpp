@@ -269,8 +269,9 @@ TEST_CASE(
     // D3: a failed mail request's result was read for its sync token
     // (undefined on an error) and the scan went on to the child folders; it
     // is the scan's error now, as a child folder's already was. The request
-    // fails as a transport failure (the stand-in drops it), which the node
-    // retries at once, not as a status, which it retries 15 s apart
+    // fails as Graph throttling with Retry-After: 0, which the node gives up
+    // on after its retries without waiting; a transport failure or any other
+    // status is retried 15 s apart, for about 25 minutes
     using namespace msservices_test;
     test::StandInProxy graph{[](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
@@ -280,11 +281,11 @@ TEST_CASE(
             return reply(200, R"({"value": [{"id": "inbox-1",
                 "displayName": "Inbox", "parentFolderId": "root-1",
                 "childFolderCount": 0}]})");
-        if (request.path.find("/messages/delta") != Text::npos) {
-            test::StandInReply dropped;
-            dropped.drop = true;
-            return dropped;
-        }
+        if (request.path.find("/messages/delta") != Text::npos)
+            return test::StandInReply{
+                429,
+                {{"Content-Type", "application/json"}, {"Retry-After", "0"}},
+                R"({"error": {"code": "TooManyRequests"}})"};
         return reply(404, R"({"error": {"code": "ErrorItemNotFound"}})");
     }};
     REQUIRE(graph);
