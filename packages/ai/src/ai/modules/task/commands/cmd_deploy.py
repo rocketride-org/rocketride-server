@@ -107,6 +107,18 @@ _RUN_SESSION_CHANGED = "The session changed after the run started: it is the pre
 #: with the next session's identity, never reach it
 _DEPLOY_READ_SESSION_CHANGED = 'The session changed while the request ran, so its answer was not sent: send it again'
 
+#: The refusal of a request that may write, once the session was replaced and nothing tells how far it got: an add
+#: may have stored its version before it failed or answered, so the caller is pointed at what stands, never told
+#: that nothing changed or to send it again, which could make the change twice
+_DEPLOY_MAY_HAVE_CHANGED = (
+    'The session changed while the request ran, so its answer was not sent: it may have changed the deployment '
+    'already, so read the deployment to see what stands before sending it again'
+)
+
+#: The subcommands, on either door, that only read: a refusal of one may say that nothing changed and to send it
+#: again. Every other subcommand may write, and an unknown one is treated as one that does
+_READ_SUBCOMMANDS = frozenset({'versions', 'artifact', 'history', 'list', 'get', 'preview', 'interfaces'})
+
 if TYPE_CHECKING:
     from ..task_scheduler import TaskScheduler
     from ..task_server import TaskServer
@@ -599,6 +611,7 @@ class _DeployBase(DAPConn):
         """
         epoch = getattr(self, '_session_epoch', 0)
         standing = session_standing(getattr(self, '_account_info', None))
+        subcommand = None
         try:
             args = request.get('arguments') or {}
             subcommand = args.get('subcommand')
@@ -606,9 +619,14 @@ class _DeployBase(DAPConn):
                 raise ValueError('Subcommand is required')
             if handler := handlers.get(subcommand):
                 response = await handler(request, args)
-                # A mutating handler refused already, saying what stands; this is a read's: another principal
-                # gets no answer, while a refresh of the same person's session with the same rights still does
-                require_standing(self, standing, _DEPLOY_READ_SESSION_CHANGED)
+                # Another principal gets no answer, while a refresh of the same person's session with the
+                # same rights still does. Only a read's refusal may say to send it again: a handler that
+                # may write can have written before it answered (an error it returned included)
+                require_standing(
+                    self,
+                    standing,
+                    _DEPLOY_READ_SESSION_CHANGED if subcommand in _READ_SUBCOMMANDS else _DEPLOY_MAY_HAVE_CHANGED,
+                )
                 return response
             raise ValueError(f'Unknown subcommand: {subcommand}')
         except SessionChanged:
@@ -617,7 +635,10 @@ class _DeployBase(DAPConn):
         except Exception as e:
             self.debug_message(f'{label} operation failed: {str(e)}')
             if getattr(self, '_session_epoch', 0) != epoch:
-                raise SessionChanged(_DEPLOY_SESSION_CHANGED) from None
+                # Nothing tells how far the handler got before it failed: a read changed nothing, while
+                # anything else may have stored what it was writing (a version, its state, its audit)
+                read = subcommand in _READ_SUBCOMMANDS
+                raise SessionChanged(_DEPLOY_SESSION_CHANGED if read else _DEPLOY_MAY_HAVE_CHANGED) from None
             raise
 
 

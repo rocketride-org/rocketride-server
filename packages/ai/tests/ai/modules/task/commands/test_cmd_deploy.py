@@ -2095,6 +2095,9 @@ class TestSessionReplacedMidHandler:
             await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE}})
         assert 'store down' not in str(err.value) and 'version' not in str(err.value)
         assert err.value.__cause__ is None and err.value.__suppress_context__
+        # The version was stored before the write failed: never "nothing was changed", never a plain resend
+        assert 'nothing was changed' not in str(err.value)
+        assert 'read the deployment to see what stands' in str(err.value)
         # The failed-state flip still ran, as the session that stored the version
         assert [(c.args[3], c.args[4]['userId']) for c in account_stub.set_artifact_state.await_args_list] == [
             ('failed', 'user-1')
@@ -2122,6 +2125,33 @@ class TestSessionReplacedMidHandler:
             await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE, 'deployTo': '@public'}})
         assert 'Version 3' not in str(err.value)
         account_stub.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_handler_that_may_write_and_answers_after_a_replacement_never_says_to_send_it_again(
+        self, account_stub
+    ):
+        """A writing subcommand's answer after another principal took the connection is refused, pointing at what
+        stands: it may have written before it answered (an error it returned included), so a resend could write twice.
+        A read's refusal still says to send it again.
+        """
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+
+        async def wrote_then_answered(request, args):
+            _replace_session(conn)
+            return {'ok': False, 'error': 'the audit write failed after the version was stored'}
+
+        conn._deploy_subcommand_handlers['add'] = wrote_then_answered
+        with pytest.raises(SessionChanged) as err:
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE}})
+        assert 'read the deployment to see what stands' in str(err.value)
+        assert 'send it again' not in str(err.value).replace('before sending it again', '')
+
+        conn = _session_conn()
+        conn._deploy_subcommand_handlers['versions'] = _replacing(conn, {'versions': []})
+        with pytest.raises(SessionChanged, match='its answer was not sent: send it again'):
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'versions', 'projectId': 'proj-1'}})
 
     @pytest.mark.asyncio
     async def test_a_failure_in_an_unchanged_session_is_still_its_own_error(self, account_stub, monkeypatch):
