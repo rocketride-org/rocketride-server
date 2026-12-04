@@ -110,7 +110,7 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 34> TypeKeys{
+static constexpr std::array<const char *, 35> TypeKeys{
     "label",        "description",  "properties",    "origin",
     "auth",         "allow",        "deny",          "bodyTargets",
     "usage",        "includeUsage", "clientBase",    "authorize",
@@ -118,7 +118,7 @@ static constexpr std::array<const char *, 34> TypeKeys{
     "regions",      "hostLabels",   "transport",     "grpcServices",
     "unprefixed",   "grpcMetadata", "objectPaths",   "tls",
     "test",         "testList",     "customOrigin",  "scopePatterns",
-    "scopeListing", "defaultPort",  "timeouts",
+    "scopeListing", "defaultPort",  "originList",    "timeouts",
     "oneOf",        "connect",      "checks"};
 
 //-------------------------------------------------------------------------
@@ -1751,13 +1751,13 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 23> HttpOnlyKeys{
+static constexpr std::array<const char *, 24> HttpOnlyKeys{
     "allow",        "deny",         "bodyTargets",   "clientBase",
     "usage",        "includeUsage", "authorize",     "token",
     "refresh",      "transport",    "grpcServices",  "unprefixed",
     "grpcMetadata", "objectPaths",  "tls",           "test",
     "testList",     "customOrigin", "scopePatterns", "scopeListing", "defaultPort",
-    "oneOf",        "connect"};
+    "originList",   "oneOf",        "connect"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -2265,6 +2265,9 @@ static Text checkTransport(const json::Value &decl) {
     // "verify", since a grpc type never signs
     if (decl.isMember("customOrigin"))
         return "has the transport grpc, which has no \"customOrigin\"";
+    // One origin a stream goes to: the gRPC relay fails over to no other
+    if (decl.isMember("originList"))
+        return "has the transport grpc, which has no \"originList\"";
     if (decl.isMember("scopePatterns"))
         return "has the transport grpc, which has no \"scopePatterns\"";
     if (decl.isMember("scopeListing"))
@@ -2707,6 +2710,46 @@ static Text checkSharedHeaders(const json::Value &auth,
 
 //-------------------------------------------------------------------------
 /// @details
+///		Checks a type's "originList": how many origins its connection's
+///		origin field may hold, comma-separated, which the proxy's relay
+///		fails over among (python-arango's endpoint list, which the old
+///		graph_arango node passed). A whole number from 2 to 8 (a JSON
+///		integer: a real or a bool is none), only on a type whose origin
+///		is exactly one connection's field ("$field": a fixed origin, a
+///		region's or a host template's is one), never on a frame type,
+///		and never beside a "customOrigin" (one way to name where requests
+///		go). A gRPC type takes none (checkTransport), nor a login type
+///		(HttpOnlyKeys). The same check as the proxy's _origin_list
+///		(credential_types.py), in the same words and order
+///	@param[in] decl
+///		The type as authored
+///	@param[in] frames
+///		Whether it takes its credential in a frame
+//-------------------------------------------------------------------------
+static Text checkOriginList(const json::Value &decl, bool frames) {
+    if (!decl.isMember("originList")) return {};
+    const auto &count = decl["originList"];
+    const bool whole = (count.type() == json::ValueType::intValue &&
+                        count.asInt64() >= 2 && count.asInt64() <= 8) ||
+                       (count.type() == json::ValueType::uintValue &&
+                        count.asUInt64() >= 2 && count.asUInt64() <= 8);
+    if (!whole)
+        return "has an \"originList\" that is not a whole number from 2 to 8";
+    if (frames)
+        return "takes its credential in a frame, so it has no \"originList\"";
+    const auto &origin = decl["origin"];
+    if (decl.isMember("regions") || !origin.isString() ||
+        origin.asString().size() < 2 || origin.asString()[0] != '$')
+        return "has an \"originList\", which only a type whose origin is a "
+               "connection's field (\"$field\") takes";
+    if (decl.isMember("customOrigin"))
+        return "has both \"originList\" and \"customOrigin\": a connection "
+               "names where its requests go one way only";
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a credential type's schema as authored - everything but its
 ///		fields, which expand once every property definition is known -
 ///		collecting the "$name" references of its origin and auth
@@ -3063,6 +3106,10 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
 
     // How its requests reach the proxy, and for gRPC the services it serves
     if (auto wrong = checkTransport(decl)) return wrong;
+
+    // How many origins a connection's origin field may hold, which the
+    // proxy's relay fails over among (python-arango's endpoint list)
+    if (auto wrong = checkOriginList(decl, frames > 0)) return wrong;
 
     // The node's own scopes ride along; the server reads them
     if (inNode && decl.isMember("scopes") && !decl["scopes"].isArray())
@@ -3883,6 +3930,14 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			own origin (a self-hosted or private endpoint, an emulator):
 //			filled, its requests go there in place of the type's origin,
 //			region or host template, under the proxy's destination check.
+//		"originList" (optional):
+//			A whole number from 2 to 8, on an HTTP type whose origin is a
+//			connection's field ("$url") only: that field may then hold up
+//			to that many origins, comma-separated, each checked as one is.
+//			The proxy's relay sends a request to the connection's current
+//			origin and moves to the next only when nothing went out
+//			(python-arango's coordinator failover). Not on a frame, gRPC,
+//			login or "customOrigin" type (checkOriginList).
 //		"tls" (optional):
 //			{"ca": "$field", "verify": "$field"}: the store's own TLS (O7),
 //			each a plain field of the type: a CA's PEM text its certificate

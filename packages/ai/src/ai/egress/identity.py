@@ -117,7 +117,9 @@ class Grant:
         account: The label's account part: the node whose credential it names.
         provider: The connection's credential type.
         origin: The upstream origin the request goes to (``https://host[:port]``,
-            a connection's own origin with its base path).
+            a connection's own origin with its base path): the first of
+            ``origins`` as the grant is built. The relay's copy for one
+            request holds the origin that request went to.
         secrets: The connection's secret fields by short name (``{"apikey": ...}``).
             They exist only inside the proxy's process and never print.
         scopes: The scope names granted: what the label asked for, within
@@ -136,6 +138,10 @@ class Grant:
             :meth:`CachedIdentity.grant` before it asks, else as the grant
             is made. A token flow keeps nothing for a grant whose row was
             forgotten after it (R339).
+        origins: Every origin the connection's requests may go to, in the
+            order its field lists them (a type's ``originList``), the relay
+            failing over among them; ``(origin,)`` when it names one, as
+            it is made when none is given.
     """
 
     control_id: str
@@ -150,13 +156,15 @@ class Grant:
     row_id: str = field(default='', hash=False)
     read: int = field(default_factory=ticket, hash=False, compare=False, repr=False)
     whole_list: bool = field(default=False, hash=False)
+    origins: Tuple[str, ...] = field(default=(), hash=False)
 
     def __post_init__(self) -> None:
-        """Freeze the fields and secrets, so a grant the cache shares cannot change under a request."""
+        """Freeze the fields and secrets, so a grant the cache shares cannot change under a request; one origin is a list of one."""
         object.__setattr__(self, 'secrets', MappingProxyType(dict(self.secrets)))
         object.__setattr__(self, 'fields', MappingProxyType(dict(self.fields)))
         object.__setattr__(self, 'scopes', tuple(self.scopes))
         object.__setattr__(self, 'targets', tuple(self.targets))
+        object.__setattr__(self, 'origins', tuple(self.origins) or (self.origin,))
 
     def value(self, name: str) -> Optional[str]:
         """

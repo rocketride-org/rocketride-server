@@ -91,6 +91,14 @@ A resolved type holds, as the engine hands it over:
   that names no port goes to its scheme's port there, on the HTTP and gRPC
   relays alike; a scheme it does not name keeps its 443 or 80. Not on a
   frame or login type.
+- ``originList``: a whole number from 2 to 8, on an HTTP type whose origin
+  is a connection's field (``"$url"``) only: that field may then hold up to
+  that many origins, comma-separated, each read and checked as a single one
+  is (:func:`connection_origins`). The HTTP relay sends a request to the
+  connection's current origin and moves to the next only when nothing went
+  out (``http_relay.CurrentOrigins``): python-arango's coordinator
+  failover. Not on a frame, gRPC, login or ``customOrigin`` type, nor one
+  with a fixed origin, regions or a host template.
 - ``usage``: the named parser reading the provider's token counts;
   ``includeUsage``: whether the relay asks a stream to report them.
 - ``clientBase``: the path a client's base URL ends with (``/v1``), so the
@@ -256,6 +264,7 @@ SCHEMA_KEYS = frozenset(
         'scopePatterns',
         'scopeListing',
         'defaultPort',
+        'originList',
         'timeouts',
         # The groups of fields a connection holds exactly one of
         'oneOf',
@@ -439,6 +448,7 @@ _HTTP_ONLY_KEYS = frozenset(
         'scopePatterns',
         'scopeListing',
         'defaultPort',
+        'originList',
         'oneOf',
         'connect',
     }
@@ -1146,6 +1156,9 @@ class CredentialType:
             none, by scheme (``defaultPort``): ``(('http', 19530),)``; a
             scheme it does not name keeps its own 443 or 80. Empty when the
             type takes none (:meth:`default_port_for`).
+        origin_list: The most origins its origin field may hold,
+            comma-separated (``originList``, 2 to 8), which the relay fails
+            over among; 0 when the field holds one.
         timeouts: Its own upstream timeouts (``timeouts``); the relay's own
             where it sets none.
         untrimmed: The fields whose value is kept exactly as given: a
@@ -1213,6 +1226,7 @@ class CredentialType:
     custom_origin_field: str = ''
     scope_listing: str = ''
     default_port: Tuple[Tuple[str, int], ...] = ()
+    origin_list: int = 0
     timeouts: TypeTimeouts = field(default_factory=TypeTimeouts)
     untrimmed: FrozenSet[str] = frozenset()
     origin: str = ''
@@ -1369,6 +1383,80 @@ def check_connection_origin(origin: Any) -> Optional[str]:
     return origin.rstrip('/')
 
 
+#: What separates the origins a list field holds (``originList``).
+ORIGIN_SEPARATOR = ','
+
+#: The fewest and the most origins an ``originList`` lets a field hold (one is no list).
+MIN_ORIGIN_LIST = 2
+MAX_ORIGIN_LIST = 8
+
+#: The port a scheme's origin goes to when it names none and its type sets none.
+_SCHEME_PORTS = {'http': 80, 'https': 443}
+
+
+def connection_origins(ctype: CredentialType, value: Any) -> Tuple[str, ...]:
+    """
+    The origins a connection's origin field holds: up to its type's ``originList``, comma-separated, each checked as one is.
+
+    The spaces around each origin are taken off; each is then read by
+    :func:`check_connection_origin`, the one check of a single origin (the
+    type's ``defaultPort`` is written in where the grant is built,
+    ``task_identity``, and where each may lead is checked as the proxy
+    connects to it). Two that name the same scheme, host, port (the type's
+    or the scheme's when one names none) and base path are one origin
+    listed twice. The one check of a list, made when a connection is saved
+    (:func:`normalize_connection_fields`) and when its grant is built.
+
+    Args:
+        ctype: The connection's type (``origin_list``: how many it takes;
+            one for a type with no list).
+        value: The field's value.
+
+    Returns:
+        The origins, in the order listed, each without a trailing ``/``.
+
+    Raises:
+        ConnectionFieldError: Not text, an empty item, more origins than
+            the type takes, one that is not an http or https URL, or one
+            listed twice; the message names the field and the origin's
+            place, never a value.
+    """
+    name = ctype.origin_field
+    most = max(ctype.origin_list, 1)
+    form = f'{name} is up to {most} http or https URLs, separated by commas'
+    if not isinstance(value, str):
+        raise ConnectionFieldError(name, form)
+    items = [item.strip() for item in value.split(ORIGIN_SEPARATOR)]
+
+    # Step 1: how many, and none empty
+    if len(items) > most:
+        raise ConnectionFieldError(
+            name, f'{name} lists {len(items)} origins, and the {ctype.name} type takes {most} at most'
+        )
+    if any(not item for item in items):
+        raise ConnectionFieldError(name, f'{name} holds an empty origin between its commas: {form}')
+
+    # Step 2: each one as a single origin is read, and none twice
+    origins: List[str] = []
+    seen: Dict[Tuple[str, str, int, str], int] = {}
+    for place, item in enumerate(items, start=1):
+        origin = check_connection_origin(item)
+        which = 'its origin' if len(items) == 1 else f'its origin {place}'
+        if origin is None:
+            raise ConnectionFieldError(
+                name,
+                f'{name} holds {which} that is not an http or https URL (scheme, host, optional port and base path)',
+            )
+        parts = urlsplit(origin)
+        port = parts.port or ctype.default_port_for(parts.scheme) or _SCHEME_PORTS[parts.scheme]
+        key = (parts.scheme, parts.hostname or '', port, parts.path.rstrip('/'))
+        if key in seen:
+            raise ConnectionFieldError(name, f'{name} lists one origin twice: its origins {seen[key]} and {place}')
+        seen[key] = place
+        origins.append(origin)
+    return tuple(origins)
+
+
 def check_region_origin(origin: Any, where: str = 'origin') -> str:
     """
     A region's origin: a fixed origin (:func:`check_fixed_origin`) and an optional base path.
@@ -1496,12 +1584,13 @@ def trimmed_secrets(ctype: Optional[CredentialType], secrets: Mapping[str, Any])
 
 def normalize_connection_fields(ctype: CredentialType, fields: Mapping[str, Any]) -> Dict[str, Any]:
     """
-    A connection's fields as they are kept: its region one the type offers, its host template's field its labels.
+    A connection's fields as they are kept: its region one the type offers, its host template's field its labels, its origins a list it takes.
 
-    The one check of both, for every keyring (``cmd_credentials`` runs it
+    The one check of each, for every keyring (``cmd_credentials`` runs it
     on create and update); the relay holds a connection to the same rules
-    (:func:`host_labels`, :meth:`CredentialType.region`). An empty field is
-    kept as it is: the region's default, the template field's default.
+    (:func:`host_labels`, :meth:`CredentialType.region`,
+    :func:`connection_origins`). An empty field is kept as it is: the
+    region's default, the template field's default, no origin.
 
     Args:
         ctype: The connection's type.
@@ -1513,7 +1602,8 @@ def normalize_connection_fields(ctype: CredentialType, fields: Mapping[str, Any]
     Raises:
         ConnectionFieldError: A region the type does not offer, or a host
             template's field that is no 1 to ``hostLabels`` labels once what
-            a person pastes is taken off (:func:`_pasted_labels`); the
+            a person pastes is taken off (:func:`_pasted_labels`), or an
+            origin list it does not take (:func:`connection_origins`); the
             message names the field, never its value.
     """
     normalized = dict(fields)
@@ -1537,6 +1627,13 @@ def normalize_connection_fields(ctype: CredentialType, fields: Mapping[str, Any]
                 '(letters, digits and "-"), or a URL on it',
             )
         normalized[template.field] = labels
+
+    # Step 3: an origin field that holds a list (originList): each origin
+    # checked as one is, none empty, none twice, no more than the type
+    # takes. Kept as given: the grant reads it with the same check
+    listed = normalized.get(ctype.origin_field) if ctype.origin_list and ctype.origin_field else None
+    if listed is not None and not (isinstance(listed, str) and not listed.strip()):
+        connection_origins(ctype, listed)
     return normalized
 
 
@@ -1914,6 +2011,57 @@ def _default_port(
             f'{where} has a "defaultPort", which only a type whose origin is a connection\'s field ("$field") takes'
         )
     return ports
+
+
+def _origin_list(schema: Mapping[str, Any], where: str, origin_field: str, placements: Tuple[Placement, ...]) -> int:
+    """
+    A type's ``originList``: how many origins its connection's origin field may hold, comma-separated.
+
+    python-arango's endpoint list: the old graph_arango node passed a
+    comma-separated endpoint, and its client failed over between the
+    ArangoDB coordinators it named. A whole number from
+    :data:`MIN_ORIGIN_LIST` to :data:`MAX_ORIGIN_LIST` (a JSON integer: a
+    bool or a real is none), only on a type whose origin is exactly one
+    connection's field (``"$url"``): a fixed origin, a region's or a host
+    template's is one. Not on a frame type (its socket opens to its fixed
+    origin), nor beside a ``customOrigin`` (one way to name where requests
+    go). A gRPC type takes none (``_transport``), nor a login type
+    (``_HTTP_ONLY_KEYS``). The same check as the engine's (services.cpp,
+    checkOriginList), in the same words and order.
+
+    Args:
+        schema: The type as the engine resolved it.
+        where: What a refusal names.
+        origin_field: The field holding a connection's whole origin; ``''`` for any other origin.
+        placements: Its placements.
+
+    Returns:
+        The most origins the field holds; 0 when the type takes no list.
+
+    Raises:
+        CredentialTypeError: Not a whole number from 2 to 8, on a frame
+            type, on a type whose origin is not a connection's field, or
+            beside a ``customOrigin``.
+    """
+    # Present is checked, as the engine checks it: a null is no number, never "none"
+    if 'originList' not in schema:
+        return 0
+    raw = schema['originList']
+    if isinstance(raw, bool) or not isinstance(raw, int) or not MIN_ORIGIN_LIST <= raw <= MAX_ORIGIN_LIST:
+        raise CredentialTypeError(
+            f'{where} has an "originList" that is not a whole number from {MIN_ORIGIN_LIST} to {MAX_ORIGIN_LIST}'
+        )
+    if any(p.kind == 'frame' for p in placements):
+        raise CredentialTypeError(f'{where} takes its credential in a frame, so it has no "originList"')
+    if not origin_field:
+        raise CredentialTypeError(
+            f'{where} has an "originList", which only a type whose origin is a connection\'s field ("$field") takes'
+        )
+    if 'customOrigin' in schema:
+        raise CredentialTypeError(
+            f'{where} has both "originList" and "customOrigin": a connection names where its requests go one way only'
+        )
+    return raw
 
 
 def _connect(schema: Mapping[str, Any], where: str, fields: Tuple[str, ...]) -> Tuple[ConnectHost, ...]:
@@ -2898,6 +3046,9 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     # Step 8f: the port a connection's own URL goes to when it names none
     default_port = _default_port(schema, where, origin_field, placements)
 
+    # Step 8f2: how many origins a connection's origin field may hold, which the relay fails over among
+    origin_list = _origin_list(schema, where, origin_field, placements)
+
     # Step 8g: its own upstream timeouts, where its provider is slower than the relay's defaults
     timeouts = _timeouts(schema, where, protocol=None)
 
@@ -2969,6 +3120,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         custom_origin_field=custom_origin_field,
         scope_listing=scope_listing,
         default_port=default_port,
+        origin_list=origin_list,
         timeouts=timeouts,
         untrimmed=frozenset(untrimmed),
         origin=fixed,
@@ -3719,6 +3871,9 @@ def _transport(
     # A grpc type's "tls" is a CA only (R365): "verify" is refused by _tls, since a grpc type never signs
     if 'customOrigin' in schema:
         raise CredentialTypeError(f'{where} has the transport grpc, which has no "customOrigin"')
+    # One origin a stream goes to: the gRPC relay fails over to no other
+    if 'originList' in schema:
+        raise CredentialTypeError(f'{where} has the transport grpc, which has no "originList"')
     if 'scopePatterns' in schema:
         raise CredentialTypeError(f'{where} has the transport grpc, which has no "scopePatterns"')
     if 'scopeListing' in schema:

@@ -58,13 +58,16 @@ from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Protocol, S
 from urllib.parse import urlsplit, urlunsplit
 
 from .credential_types import (
+    ORIGIN_SEPARATOR,
     REGION_FIELD,
+    ConnectionFieldError,
     CredentialType,
     CredentialTypes,
     FieldMissing,
     allowed_scopes,
     basic_auth_problem,
     check_connection_origin,
+    connection_origins,
     credential_types,
     held_fields,
     host_labels,
@@ -380,6 +383,41 @@ def _origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
     return origin
 
 
+def _origins(ctype: CredentialType, fields: Mapping[str, str]) -> Tuple[str, ...]:
+    """
+    Every origin a connection's requests may go to, in order: the list its origin field holds (``originList``), else its one origin.
+
+    A type with an ``originList`` reads a field holding a comma as that list
+    (``credential_types.connection_origins``, the check a save makes), each
+    origin with the type's ``defaultPort`` written in as a single one gets
+    it; a field holding no comma is one origin, read exactly as
+    :func:`_origin` reads it for any type. The relay sends each request to
+    the connection's current origin and fails over among the rest
+    (``http_relay.CurrentOrigins``).
+
+    Args:
+        ctype: The connection's type.
+        fields: The connection's plain fields.
+
+    Returns:
+        The origins, the first where the grant's ``origin`` points.
+
+    Raises:
+        IdentityError: 403 ``bad_origin`` for a list its type does not take
+            (an empty item, too many, one that is not an http(s) URL, one
+            twice), naming the field and the origin's place, never a
+            value; whatever :func:`_origin` raises for a single one.
+    """
+    held = fields.get(ctype.origin_field) if ctype.origin_list and ctype.origin_field else None
+    if not isinstance(held, str) or ORIGIN_SEPARATOR not in held:
+        return (_origin(ctype, fields),)
+    try:
+        listed = connection_origins(ctype, held)
+    except ConnectionFieldError as error:
+        raise IdentityError(403, 'bad_origin', f'The {ctype.name} connection cannot be used: {error}') from None
+    return tuple(with_default_port(origin, ctype) if ctype.default_port else origin for origin in listed)
+
+
 def with_default_port(origin: str, ctype: CredentialType) -> str:
     """
     An origin with the type's port for its scheme written in when it names none; one that names a port is kept.
@@ -575,12 +613,14 @@ async def grant_for_row(
         raise IdentityError(403, 'unsupported_credential', groups)
 
     # The row's id rides with the grant, so the row's deletion or change
-    # finds what the proxy kept from it (CachedIdentity.forget_row)
+    # finds what the proxy kept from it (CachedIdentity.forget_row). Every
+    # origin its field lists rides too (originList), the first its origin
+    origins = _origins(ctype, fields)
     return Grant(
         control_id,
         account,
         provider,
-        _origin(ctype, fields),
+        origins[0],
         secrets,
         granted,
         fields,
@@ -588,6 +628,7 @@ async def grant_for_row(
         row_id=row_id,
         read=read,
         whole_list=targets is None,
+        origins=origins,
     )
 
 

@@ -58,6 +58,12 @@ swapped for the connection's real credential. What it guarantees:
   that passed. Where private addresses are allowed, loopback and the private
   ranges pass as well (plain http to those only); link-local and metadata
   addresses never do.
+- **A connection that lists origins fails over only when nothing went out.**
+  A type with an ``originList`` (ArangoDB's coordinators) lets its
+  connection name several; a request goes to the connection's current one
+  (:class:`CurrentOrigins`) and moves to the next only when that one could
+  not be reached or connected to in time, never once any of the request was
+  sent.
 
 OAuth refresh and re-signing are added with E3 (plan §15).
 """
@@ -74,6 +80,7 @@ import ipaddress
 import re
 import socket
 import ssl
+import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, replace
@@ -102,7 +109,14 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response, Streamin
 from starlette.types import Receive, Scope, Send
 
 from .credential_types import ConnectionFieldError, CredentialType, CredentialTypes, FieldMissing, pem_problem
-from .destination import DestinationRefused, Resolver, check_proxy_name, is_private, resolve_destination
+from .destination import (
+    DestinationRefused,
+    NameUnresolved,
+    Resolver,
+    check_proxy_name,
+    is_private,
+    resolve_destination,
+)
 from .flows import FlowError
 from .identity import EngineRef, Grant, Identity, IdentityError
 
@@ -1475,6 +1489,90 @@ def unreachable_cause(error: BaseException) -> str:
     return 'the connection broke'
 
 
+#: The most keyring rows whose current origin :class:`CurrentOrigins` keeps: past it the one
+#: used longest ago is dropped, and its connection's next request starts at its first origin.
+MAX_CURRENT_ORIGINS = 10_000
+
+
+class CurrentOrigins:
+    """
+    The origin each connection that lists several (``originList``) sends to now, by keyring row.
+
+    python-arango's fallback host resolver, which the old graph_arango node
+    ran: its client sent every request to one coordinator and, when that
+    one could not be reached, moved to the next and stayed there. So here a
+    request goes to its row's current origin, then, only while nothing of
+    it has gone out, to each other origin once, in list order after the
+    current one, wrapping; the one that answers is the row's current origin
+    from then on. Kept in memory for the process, as the old client kept
+    its host: a restart starts every row at its first origin, and so does a
+    row whose list no longer names its current one. Bounded at
+    :data:`MAX_CURRENT_ORIGINS` rows, the least recently used dropped
+    first; a row at its first origin holds no entry. A grant of one origin,
+    or of no row, keeps nothing. Safe from any thread.
+    """
+
+    def __init__(self, bound: int = MAX_CURRENT_ORIGINS) -> None:
+        """
+        Args:
+            bound: The most rows kept.
+        """
+        self._bound = bound
+        self._rows: 'OrderedDict[str, str]' = OrderedDict()
+        self._lock = threading.Lock()
+
+    def __len__(self) -> int:
+        """How many rows hold an origin other than their first."""
+        with self._lock:
+            return len(self._rows)
+
+    def order(self, grant: Grant) -> Tuple[str, ...]:
+        """
+        The origins one request tries, in order: its row's current one, then each other once in list order after it, wrapping.
+
+        Args:
+            grant: The request's grant (its ``origins`` and ``row_id``).
+
+        Returns:
+            Each of the grant's origins once; ``(grant.origin,)`` for a grant of one.
+        """
+        origins = grant.origins
+        if len(origins) < 2:
+            return (grant.origin,)
+        current = None
+        if grant.row_id:
+            with self._lock:
+                current = self._rows.get(grant.row_id)
+                if current is not None:
+                    self._rows.move_to_end(grant.row_id)
+        start = origins.index(current) if current in origins else 0
+        return origins[start:] + origins[:start]
+
+    def answered(self, grant: Grant, origin: str) -> None:
+        """
+        One of a grant's origins answered a request: its row's current origin from now on.
+
+        Args:
+            grant: The request's grant.
+            origin: The origin that answered.
+        """
+        if len(grant.origins) < 2 or not grant.row_id:
+            return
+        with self._lock:
+            if origin == grant.origins[0]:
+                self._rows.pop(grant.row_id, None)
+                return
+            self._rows[grant.row_id] = origin
+            self._rows.move_to_end(grant.row_id)
+            while len(self._rows) > self._bound:
+                self._rows.popitem(last=False)
+
+
+#: The process's current origins, which every relay app shares unless given its own: the
+#: listener's and a connection's Test (which tries a row's origins as a run does).
+CURRENT_ORIGINS = CurrentOrigins()
+
+
 def create_http_app(
     *,
     identity: Identity,
@@ -1484,6 +1582,7 @@ def create_http_app(
     meter: Optional[Meter] = None,
     tls_factory: Optional[Callable[[Any], httpx.AsyncClient]] = None,
     tls_clients: Optional[TlsClients] = None,
+    current_origins: Optional[CurrentOrigins] = None,
 ) -> FastAPI:
     """
     The relay's ASGI app.
@@ -1509,12 +1608,16 @@ def create_http_app(
             app (a connection's Test, R344 group 4b, uses the listener's, so
             it builds and leaves behind no client of its own); None builds
             them here from ``client`` and ``tls_factory``.
+        current_origins: The origin each connection that lists several sends
+            to now (``originList``); None shares the process's
+            (:data:`CURRENT_ORIGINS`).
 
     Returns:
         The app, to serve on the proxy's own listener.
     """
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     tls_clients = tls_clients if tls_clients is not None else TlsClients(client, tls_factory)
+    rotation = current_origins if current_origins is not None else CURRENT_ORIGINS
 
     @app.api_route(
         '/h/{provider_name}/{path:path}', methods=['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
@@ -1616,11 +1719,21 @@ def create_http_app(
         """
         signing = provider.signing
 
-        # A type that signs: its connection's origin must be one its rules can
+        # The origins this request may go to, in the order tried: its one,
+        # or (originList) its row's current one, then each other once
+        # (CurrentOrigins). It is built for the first; another is tried only
+        # while nothing of it has gone out (Step 7)
+        order = rotation.order(grant)
+        if grant.origin != order[0]:
+            grant = replace(grant, origin=order[0])
+
+        # A type that signs: its connection's origins must be ones its rules can
         # judge requests under (a service's root, never a bucket's own host)
         if signing is not None and signing.signer is not None:
             try:
-                signing.signer.check_origin(grant.origin, dict(render_auth(provider, grant).signed))
+                signed = dict(render_auth(provider, grant).signed)
+                for each in order:
+                    signing.signer.check_origin(each, signed)
             except Refused as refused:
                 return _error(refused.status, refused.code, str(refused))
             except SigningError as error:
@@ -1744,12 +1857,6 @@ def create_http_app(
                 prepared = prepare(grant)
             except Refused as refused:
                 return _error(refused.status, refused.code, str(refused))
-        rendered, headers, url, target, listing = prepared
-        # The account's listing is read whole to be filtered: asked for
-        # unencoded (on the request as built last, the one that goes upstream)
-        if listing is not None:
-            headers = [(k, v) for k, v in headers if k.lower() != 'accept-encoding']
-            headers.append(('accept-encoding', 'identity'))
 
         # Step 6: the upstream request; a body streams only when the engine sends one.
         # What the meter books and the audit line names: the control and node
@@ -1790,6 +1897,10 @@ def create_http_app(
         # the option is asked to report its usage; any other body streams
         # through untouched
         content: Any = None
+        whole: Optional[bytes] = None
+        # Whether the transport has begun to take the body: an origin failed
+        # after that is never left for another (Step 7), whatever httpx says
+        began = False
         length = request.headers.get('content-length', '')
         if body is not None:
             content = body
@@ -1806,6 +1917,8 @@ def create_http_app(
         elif has_body:
 
             async def counted() -> AsyncIterator[bytes]:
+                nonlocal began
+                began = True
                 async for chunk in request.stream():
                     traffic.bytes_out += len(chunk)
                     yield chunk
@@ -1818,81 +1931,150 @@ def create_http_app(
         # unreachable before sending sent none of it, and an upstream that
         # reads it and then fails has it all the same
         if isinstance(content, bytes):
-            headers = [(k, v) for k, v in headers if k.lower() != 'content-length']
-            headers.append(('content-length', str(len(content))))
             whole = content
 
             async def counted_whole() -> AsyncIterator[bytes]:
+                nonlocal began
+                began = True
                 traffic.bytes_out += len(whole)
                 yield whole
 
             content = counted_whole()
 
-        # A type that signs: signed last, with its headers, URL and length
-        # final, so the signature covers exactly what is sent
-        if signing is not None and signing.signer is not None:
-            try:
-                headers = signing.signer.sign(request.method, url, headers, dict(rendered.signed), target=target)
-            except SigningError as error:
-                return _error(400, 'unsigned_request', f'The {provider.name} request cannot be signed: {error}')
+        def outgoing(
+            built: Tuple[Rendered, List[Tuple[str, str]], httpx.URL, bytes, Optional[Listing]],
+        ) -> Tuple[Rendered, httpx.URL, bytes, Optional[Listing], List[Tuple[bytes, bytes]]]:
+            """
+            One origin's request as it goes on the wire: its headers final, then signed.
 
-        # The headers go to httpx as bytes, each the bytes the engine sent:
-        # the server read them as latin-1, and httpx writes a str value in
-        # ASCII, failing on any byte above 0x7f. The connection's credential
-        # is ASCII already (render_auth), so nothing here fails to encode
-        wire = [(name.encode('latin-1'), value.encode('latin-1')) for name, value in headers]
-        # The client for the connection's TLS: the shared one, or its CA's or with the check off (O7),
-        # held by this request until its response is closed (release), so no eviction cuts it
-        try:
-            lease = tls_clients.lease(provider, grant)
-        except Refused as refused:
-            return _error(refused.status, refused.code, str(refused))
-        upstream_client = lease.client
+            Args:
+                built: What :func:`prepare` made for that origin.
+
+            Returns:
+                (the rendered placements, the URL, the request line's target,
+                the account listing it is or None, the headers as bytes).
+
+            Raises:
+                SigningError: A type that signs could not sign it.
+            """
+            rendered, headers, url, target, listing = built
+            # The account's listing is read whole to be filtered: asked for
+            # unencoded (on the request as built last, the one that goes upstream)
+            if listing is not None:
+                headers = [(k, v) for k, v in headers if k.lower() != 'accept-encoding']
+                headers.append(('accept-encoding', 'identity'))
+            if whole is not None:
+                headers = [(k, v) for k, v in headers if k.lower() != 'content-length']
+                headers.append(('content-length', str(len(whole))))
+            # A type that signs: signed last, with its headers, URL and length
+            # final, so the signature covers exactly what is sent
+            if signing is not None and signing.signer is not None:
+                headers = signing.signer.sign(request.method, url, headers, dict(rendered.signed), target=target)
+            # The headers go to httpx as bytes, each the bytes the engine sent:
+            # the server read them as latin-1, and httpx writes a str value in
+            # ASCII, failing on any byte above 0x7f. The connection's credential
+            # is ASCII already (render_auth), so nothing here fails to encode
+            wire = [(name.encode('latin-1'), value.encode('latin-1')) for name, value in headers]
+            return rendered, url, target, listing, wire
+
+        def failover(attempt: int, outcome: str) -> bool:
+            """Whether a request whose origin failed with nothing sent goes on to the next: one is left, and no byte of its body went."""
+            if attempt == len(order) - 1 or began:
+                return False
+            _log.info(
+                'The %s connection %s: %s gave %s; its next origin is tried',
+                provider.name,
+                grant.row_id or grant.account,
+                traffic.origin,
+                outcome,
+            )
+            return True
 
         # Step 7: send, the request line as judged and signed, byte for byte
         # (R261); a failure to reach the upstream is the proxy's to report,
-        # and still metered and audited: part of the body may have gone out
-        try:
-            # the type's own timeouts, where its provider is slower than the relay's defaults
-            upstream = upstream_client.build_request(
-                request.method,
-                url,
-                headers=wire,
-                content=content,
-                extensions={'target': target},
-                timeout=upstream_timeout(provider),
-            )
-            response = await upstream_client.send(upstream, stream=True)
-        except DestinationRefused as error:
-            lease.done()
-            return unreached(_error(403, 'destination_refused', str(error)))
-        # Whether the request reached the provider decides the code, so a node can tell a
-        # request safe to send again (nothing went out) from one that may have been acted on:
-        # its own client before the conversion retried a POST only when it never connected
-        except (httpx.ConnectTimeout, httpx.PoolTimeout):
-            lease.done()
-            return unreached(_error(504, 'upstream_timeout', f'{provider.name} did not answer in time'))
-        except httpx.TimeoutException:
-            lease.done()
-            # Read or write: the request had begun to go out
-            return unreached(
-                _error(504, 'upstream_slow', f'{provider.name} did not answer in time once the request was sent')
-            )
-        except httpx.ConnectError as error:
-            lease.done()
-            # Its cause named (O7, O16): a TLS failure is not a network fault, and says what to fix
-            return unreached(
-                _error(502, 'upstream_unreachable', f'{provider.name} could not be reached: {unreachable_cause(error)}')
-            )
-        except httpx.TransportError as error:
-            lease.done()
-            # The connection was made and the request began to go out, then broke
-            return unreached(
-                _error(502, 'upstream_broken', f'{provider.name} broke off the request: {unreachable_cause(error)}')
-            )
-        except BaseException:
-            lease.done()
-            raise
+        # and still metered and audited: part of the body may have gone out.
+        # A connection that lists origins (originList) goes on to the next
+        # only when this one gave upstream_unreachable or upstream_timeout
+        # (or its name did not resolve) before anything was sent: never on
+        # upstream_broken or upstream_slow, which may have been acted on. The
+        # last one's answer is the engine's; the one that answers is the
+        # row's current origin from then on
+        for attempt, at in enumerate(order):
+            if attempt:
+                # The next origin's request: the same rules, placements and TLS, its own Host
+                grant = replace(grant, origin=at)
+                try:
+                    prepared = prepare(grant)
+                except Refused as refused:
+                    return _error(refused.status, refused.code, str(refused))
+            # What the meter books and the audit line names: the origin this attempt goes to
+            traffic.origin, traffic.path = _audit_target(f'{grant.origin.rstrip("/")}{node_path}')
+            try:
+                rendered, url, target, listing, wire = outgoing(prepared)
+            except SigningError as error:
+                return _error(400, 'unsigned_request', f'The {provider.name} request cannot be signed: {error}')
+            # The client for the connection's TLS: the shared one, or its CA's or with the check off (O7),
+            # held by this request until its response is closed (release), so no eviction cuts it
+            try:
+                lease = tls_clients.lease(provider, grant)
+            except Refused as refused:
+                return _error(refused.status, refused.code, str(refused))
+            upstream_client = lease.client
+            try:
+                # the type's own timeouts, where its provider is slower than the relay's defaults
+                upstream = upstream_client.build_request(
+                    request.method,
+                    url,
+                    headers=wire,
+                    content=content,
+                    extensions={'target': target},
+                    timeout=upstream_timeout(provider),
+                )
+                response = await upstream_client.send(upstream, stream=True)
+            except NameUnresolved as error:
+                lease.done()
+                # A name that does not resolve was never connected to: a list skips it, as the login lane's does
+                if failover(attempt, 'destination_refused'):
+                    continue
+                return unreached(_error(403, 'destination_refused', str(error)))
+            except DestinationRefused as error:
+                lease.done()
+                return unreached(_error(403, 'destination_refused', str(error)))
+            # Whether the request reached the provider decides the code, so a node can tell a
+            # request safe to send again (nothing went out) from one that may have been acted on:
+            # its own client before the conversion retried a POST only when it never connected
+            except (httpx.ConnectTimeout, httpx.PoolTimeout):
+                lease.done()
+                if failover(attempt, 'upstream_timeout'):
+                    continue
+                return unreached(_error(504, 'upstream_timeout', f'{provider.name} did not answer in time'))
+            except httpx.TimeoutException:
+                lease.done()
+                # Read or write: the request had begun to go out
+                return unreached(
+                    _error(504, 'upstream_slow', f'{provider.name} did not answer in time once the request was sent')
+                )
+            except httpx.ConnectError as error:
+                lease.done()
+                if failover(attempt, 'upstream_unreachable'):
+                    continue
+                # Its cause named (O7, O16): a TLS failure is not a network fault, and says what to fix
+                return unreached(
+                    _error(
+                        502, 'upstream_unreachable', f'{provider.name} could not be reached: {unreachable_cause(error)}'
+                    )
+                )
+            except httpx.TransportError as error:
+                lease.done()
+                # The connection was made and the request began to go out, then broke
+                return unreached(
+                    _error(502, 'upstream_broken', f'{provider.name} broke off the request: {unreachable_cause(error)}')
+                )
+            except BaseException:
+                lease.done()
+                raise
+            rotation.answered(grant, at)
+            break
 
         # Step 8: the response, relayed raw as it arrives. The tap reads each
         # chunk before it is sent on; the upstream connection is released

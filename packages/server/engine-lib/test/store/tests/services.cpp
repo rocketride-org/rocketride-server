@@ -3380,6 +3380,113 @@ TEST_CASE("store::Services::credentialTypes") {
                       "\"protocol\") does not take");
     }
 
+    SECTION("an originList member is checked in the proxy's words") {
+        // How many origins a connection's origin field may hold, which the
+        // proxy's relay fails over among (python-arango's endpoint list). The
+        // proxy's ORIGIN_LIST_TAKEN and ORIGIN_LIST_REFUSED
+        // (test_credential_types.py) are the same lists, each row's members
+        // set on the fixture type (its origin "$url"), and its _origin_list
+        // refuses each in these words
+        const std::vector<json::Value> taken{
+            R"js({ "originList": 2 })js"_json,
+            R"js({ "originList": 8 })js"_json,
+            R"js({ "originList": 3, "defaultPort": 8529 })js"_json,
+        };
+        for (const auto &members : taken) {
+            INFO(members.toStyledString());
+            auto type = ownType();
+            for (const auto &name : members.getMemberNames())
+                type[name] = members[name];
+            auto loaded = resolveDefinition(credentialNode(type));
+            REQUIRE_NO_ERROR(loaded);
+            // It rides the resolved type to the proxy
+            CHECK(loaded->serviceSchema["credentials"]["originList"] ==
+                  members["originList"]);
+        }
+
+        const std::string form =
+            "has an \"originList\" that is not a whole number from 2 to 8";
+        const std::string notField =
+            "has an \"originList\", which only a type whose origin is a "
+            "connection's field (\"$field\") takes";
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js({ "originList": 1 })js"_json, form},
+            {R"js({ "originList": 9 })js"_json, form},
+            {R"js({ "originList": 0 })js"_json, form},
+            {R"js({ "originList": -2 })js"_json, form},
+            {R"js({ "originList": 2.0 })js"_json, form},
+            {R"js({ "originList": "2" })js"_json, form},
+            {R"js({ "originList": true })js"_json, form},
+            {R"js({ "originList": null })js"_json, form},
+            {R"js({ "originList": [2] })js"_json, form},
+            {R"js({ "originList": 2, "origin": "https://api.example.com" })js"_json,
+             notField},
+            {R"js({ "originList": 2, "customOrigin": "$url" })js"_json,
+             "has both \"originList\" and \"customOrigin\": a connection "
+             "names where its requests go one way only"},
+        };
+        for (const auto &[members, expected] : refused) {
+            INFO(members.toStyledString());
+            auto type = ownType();
+            for (const auto &name : members.getMemberNames())
+                type[name] = members[name];
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, expected.c_str());
+        }
+
+        // A region's origin and a host template's are each one origin (the
+        // proxy's test_an_origin_list_is_only_for_an_http_field_origin_type)
+        auto regional = ownType();
+        regional.removeMember("origin");
+        regional["regions"] = R"js([
+            { "id": "global", "label": "International", "origin": "https://api.example.com/v1" }
+        ])js"_json;
+        regional["originList"] = 2;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(regional)),
+                      Ec::InvalidParam, notField.c_str());
+        auto templated = ownType();
+        templated["origin"] = "https://$url.example.com";
+        templated["originList"] = 2;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(templated)),
+                      Ec::InvalidParam, notField.c_str());
+
+        // A frame type's socket opens to its fixed origin
+        auto framed = ownType();
+        framed["origin"] = "https://gateway.example.com";
+        framed["auth"] = R"js([
+            { "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2] } }
+        ])js"_json;
+        framed["originList"] = 2;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(framed)),
+                      Ec::InvalidParam,
+                      "takes its credential in a frame, so it has no "
+                      "\"originList\"");
+
+        // A gRPC stream goes to one origin
+        auto grpcType = ownType();
+        grpcType["transport"] = "grpc";
+        grpcType["grpcServices"] = R"js(["milvus.proto.milvus.MilvusService"])js"_json;
+        grpcType["auth"] = R"js([
+            { "type": "header", "name": "authorization", "value": "$apikey", "encoding": "base64" }
+        ])js"_json;
+        grpcType["allow"] = R"js([{ "url": "^/milvus\\.proto\\.milvus\\.MilvusService/(Search|Query)$" }])js"_json;
+        grpcType["deny"] = R"js([{ "header": { "x-mode": "^admin$" } }])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(grpcType)));
+        grpcType["originList"] = 2;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(grpcType)),
+                      Ec::InvalidParam,
+                      "has the transport grpc, which has no \"originList\"");
+
+        // A login type's login lane resolves its own origin (a postgres host
+        // list is its own field's, R121)
+        auto database = loginType();
+        database["originList"] = 2;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(database)),
+                      Ec::InvalidParam,
+                      "has \"originList\", which a login type (one with a "
+                      "\"protocol\") does not take");
+    }
+
     SECTION("a scopePatterns member is checked in the proxy's words") {
         // Whether a connection's targets may be patterns. The proxy's
         // SCOPE_PATTERNS_TAKEN and SCOPE_PATTERNS_REFUSED

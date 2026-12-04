@@ -136,6 +136,7 @@ from ai.account import account
 from ai.account.models import home_team, team_order
 from ai.common.dap import DAPConn, TransportBase
 from ai.egress.credential_types import (
+    ORIGIN_SEPARATOR,
     ConnectionFieldError,
     basic_auth_problem,
     credential_types,
@@ -780,7 +781,8 @@ def _check_declared(
         if problem is not None:
             raise _refuse('secretFields', problem)
 
-    # A region the type offers; a host template's field as its labels, from what a person pasted.
+    # A region the type offers; a host template's field as its labels, from what a person pasted;
+    # an origin field's list (originList), each origin checked as one is.
     # On an update, a field resent with the value the connection holds is kept as it is
     ctype = credential_types().get(kind)
     if fields is None or ctype is None:
@@ -825,7 +827,8 @@ def _signed_origin_problem(ctype: Any, fields: Mapping[str, Any]) -> Optional[st
 
     Returns:
         The signer's sentence, or None when the type does not sign, names no
-        endpoint field, or the endpoint is one its signer takes.
+        endpoint field, or the endpoint (each one, for a type whose field
+        holds a list of them) is one its signer takes.
     """
     signing = getattr(ctype, 'signing', None)
     origin_field = getattr(ctype, 'origin_field', None)
@@ -839,10 +842,15 @@ def _signed_origin_problem(ctype: Any, fields: Mapping[str, Any]) -> Optional[st
         given = [fields.get(field) for field in template.names]
         if all(isinstance(value, str) for value in given):
             values[name] = ''.join(part for pair in zip(template.literals, [*given, '']) for part in pair)
-    try:
-        signing.signer.check_origin(origin.strip(), values)
-    except SigningError as error:
-        return str(error)
+    # Each origin a list holds (originList), as the relay checks each before it sends
+    listed = origin.split(ORIGIN_SEPARATOR) if getattr(ctype, 'origin_list', 0) else [origin]
+    for endpoint in (item.strip() for item in listed):
+        if not endpoint:
+            continue
+        try:
+            signing.signer.check_origin(endpoint, values)
+        except SigningError as error:
+            return str(error)
     return None
 
 

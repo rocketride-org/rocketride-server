@@ -999,6 +999,66 @@ def test_qdrant_s_and_milvus_s_urls_with_no_port_go_where_their_old_nodes_went()
     assert {t.name for t in fixture_types() if t.default_port} == {'qdrant', 'milvus'}
 
 
+#: Members of a scoped type (url, apikey, scopes; its origin ``$url``) both parsers take for
+#: ``originList``. The engine's test "an originList member is checked in the proxy's words" reads
+#: the same lists, each row's members set on its fixture type.
+ORIGIN_LIST_TAKEN = [
+    {'originList': 2},
+    {'originList': 8},
+    {'originList': 3, 'defaultPort': 8529},
+]
+
+#: The refusals of a value that is none, and of a type whose origin is not one field, in both parsers' words.
+ORIGIN_LIST_FORM = 'has an "originList" that is not a whole number from 2 to 8'
+ORIGIN_LIST_NOT_FIELD = 'has an "originList", which only a type whose origin is a connection\'s field ("$field") takes'
+
+#: Members both refuse on that type, and the refusal each gets (a count is a JSON integer from 2 to 8).
+ORIGIN_LIST_REFUSED = [
+    ({'originList': 1}, ORIGIN_LIST_FORM),
+    ({'originList': 9}, ORIGIN_LIST_FORM),
+    ({'originList': 0}, ORIGIN_LIST_FORM),
+    ({'originList': -2}, ORIGIN_LIST_FORM),
+    ({'originList': 2.0}, ORIGIN_LIST_FORM),
+    ({'originList': '2'}, ORIGIN_LIST_FORM),
+    ({'originList': True}, ORIGIN_LIST_FORM),
+    ({'originList': None}, ORIGIN_LIST_FORM),
+    ({'originList': [2]}, ORIGIN_LIST_FORM),
+    ({'originList': 2, 'origin': 'https://api.example.com'}, ORIGIN_LIST_NOT_FIELD),
+    (
+        {'originList': 2, 'customOrigin': '$url'},
+        'has both "originList" and "customOrigin": a connection names where its requests go one way only',
+    ),
+]
+
+
+@pytest.mark.parametrize('members', ORIGIN_LIST_TAKEN)
+def test_an_origin_list_both_parsers_take_is_read(members):
+    assert parse_type('acme', _scoped_type(**members)).origin_list == members['originList']
+
+
+@pytest.mark.parametrize('members, refusal', ORIGIN_LIST_REFUSED)
+def test_an_origin_list_both_parsers_refuse_is_refused_in_the_engines_words(members, refusal):
+    assert refusal in str(_refused(_scoped_type(**members)))
+
+
+def test_a_type_with_no_origin_list_takes_one_origin():
+    assert parse_type('acme', bearer()).origin_list == 0
+
+
+def test_an_origin_list_is_only_for_an_http_field_origin_type():
+    # A region's origin and a host template's are each one origin
+    assert ORIGIN_LIST_NOT_FIELD in str(_refused(regional(originList=2)))
+    assert ORIGIN_LIST_NOT_FIELD in str(_refused(templated(originList=2)))
+    # A frame type's socket opens to its fixed origin
+    frame = [{'type': 'frame', 'pointer': '/d/token', 'when': {'/op': [2]}, 'value': '$apikey'}]
+    refused = _refused(kind(frame, 'https://gateway.example.com', names=('apikey',), originList=2))
+    assert 'takes its credential in a frame, so it has no "originList"' in str(refused)
+    # A gRPC stream goes to one origin
+    assert 'has the transport grpc, which has no "originList"' in str(_refused(_grpc(originList=2)))
+    # A login type's login lane resolves its own origin: a member it does not take
+    assert 'originList' in str(_refused(login(originList=2)))
+
+
 def test_the_types_whose_old_nodes_read_an_endpoint_from_the_environment_take_a_custom_one():
     for name in ('google_storage', 'twelvelabs', 'reducto'):
         assert fixture_types().get(name).custom_origin_field == 'customEndpoint'

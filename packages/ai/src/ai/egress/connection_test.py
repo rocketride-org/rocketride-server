@@ -59,7 +59,10 @@ words and SQLSTATEs, never the database's own message.
 Bounded: :data:`TEST_TIMEOUT` seconds per request (a database's login: a
 run's own login budget for each tier's walk of its hosts, each address its
 connect timeout or what is left), at most :data:`TEST_MAX_TARGETS` targets
-and :data:`TEST_TOTAL` seconds in all, none retried. The answer names, per target, whether it passed, the status, the
+and :data:`TEST_TOTAL` seconds in all, none retried (a connection that
+lists origins, ``originList``, goes on to its next origin within the one
+request, as a run's does, only while nothing was sent, and its answer names
+the origin that answered). The answer names, per target, whether it passed, the status, the
 provider's own error code (``x-ms-error-code``, S3's ``<Code>``, a gRPC
 status's name, Milvus's status code) or the proxy's refusal code, and a
 sentence; never a body, a header's value, a provider's message, a signature
@@ -186,11 +189,27 @@ async def _send(
     audit: Callable[[str], None],
     token: str,
 ) -> Dict[str, Any]:
-    """Send one test request through the relay app; its answer, read for its status and code only."""
+    """
+    Send one test request through the relay app; its answer, read for its status and code only.
+
+    A connection that lists origins (``originList``) is tried as a run's
+    request is: its current origin, then the next only while nothing was
+    sent (``http_relay.CurrentOrigins``, the relay's own). Its answer then
+    names the origin that answered, or the last one tried, as
+    ``scheme://host[:port]``.
+    """
+    reached: List[str] = []
 
     def meter(_grant: Grant, traffic: Traffic) -> None:
         # The run's audit line, marked as a connection test; nothing is booked on a control
+        reached.append(traffic.origin)
         audit(f'connection test: {traffic.audit()}')
+
+    def tried(result: Dict[str, Any]) -> Dict[str, Any]:
+        # Which of a list's origins the relay went to last: the one that answered, when one did
+        if len(grant.origins) > 1 and reached:
+            result['origin'] = reached[-1]
+        return result
 
     # The listener's own TLS clients: a connection's CA, or its check off, is honoured as for a run
     app = create_http_app(
@@ -223,8 +242,8 @@ async def _send(
             message = str(parsed.get('message') or message)
         except (ValueError, AttributeError):
             pass
-        return _result(
-            scope, ok=False, status=status, refusal=refusal or 'refused', message=message or f'HTTP {status}'
+        return tried(
+            _result(scope, ok=False, status=status, refusal=refusal or 'refused', message=message or f'HTTP {status}')
         )
 
     # The provider's answer: its own error code when it gave one, never its body
@@ -236,7 +255,7 @@ async def _send(
         found = _S3_CODE.search(body)
         code = found.group(1).decode('ascii') if found else ''
     message = f'HTTP {status}' + (f', {code}' if code else '')
-    return _result(scope, ok=passed, status=status, **({'code': code} if code else {}), message=message)
+    return tried(_result(scope, ok=passed, status=status, **({'code': code} if code else {}), message=message))
 
 
 def _varint(data: bytes, at: int) -> Tuple[int, int]:
@@ -704,7 +723,9 @@ async def run_connection_test(
         ``{ok, available, message, results}``: ``available`` False when the
         type declares no such test (``ok`` False then says nothing about the
         connection); ``results`` one per request, ``{scope?, ok, status?,
-        code?, refusal?, message}``; ``untested`` the targets beyond
+        code?, refusal?, message, origin?}`` (``origin``: for a connection
+        that lists origins, the one that answered or was tried last);
+        ``untested`` the targets beyond
         :data:`TEST_MAX_TARGETS`, when there are any.
     """
     # A login type's Test is the protocol's own: a login and a query per database
