@@ -1092,12 +1092,17 @@ def _dotted_key_problems(where: str, legacy: dict, service: dict, schema_of) -> 
     paths |= {leaf.path for s in plan.selectors for leaves in s.branches.values() for leaf in leaves.values()}
     paths |= _group_paths(schema.get('properties'))
     blocks = plan.groups | set(worker.profiles) | {branch for s in plan.selectors for branch in s.branches}
+    # A two-segment key legacy.dropped names in exactly that form is no typo, its block gone from the
+    # schema or not (R322): the bare-name route keeps its real-block guard against a misspelt block
+    explicit = {name for name in legacy.get('dropped') or [] if isinstance(name, str)}
     problems = []
     for at, key in dotted:
         parts = key.split('.')
         if key in paths or worker._is_dropped(parts[0], None):
             continue
         if len(parts) == 2 and parts[0] in blocks and worker._is_dropped(parts[1], parts[0]):
+            continue
+        if len(parts) == 2 and key in explicit:
             continue
         problems.append(f'{where} {at}: dotted key {key!r} is neither a schema path nor dropped by legacy.dropped')
     return problems
@@ -1634,6 +1639,69 @@ def test_a_scope_rule_whose_array_is_dropped_refuses(dropped):
     result = convert_pipeline(pipe(config, provider='store'), _store_with(STORE_SCHEMA, legacy))
     assert [e['message'] for e in result.errors] == [MALFORMED_SCOPE]
     assert config_of(result) == config and not result.touched
+
+
+def test_a_derived_scope_longer_than_the_field_holds_is_refused_naming_the_limit():
+    # R322: never left for the resolver to fail on later
+    schema = copy.deepcopy(STORE_SCHEMA)
+    next(p for p in schema['properties'] if p['name'] == 'containers')['maxItems'] = 2
+    config = {'include': ['a/x', 'b/y', 'c/z']}
+    result = convert_pipeline(pipe(config, provider='store'), _store_with(schema, STORE_LEGACY))
+    assert [e['message'] for e in result.errors] == [
+        'the include paths name 3 containers (a, b, c), more than the 2 containers holds: split the pipe, or name fewer'
+    ]
+    assert config_of(result) == config and not result.touched
+    # As many as it holds is derived as before
+    result = convert_pipeline(pipe({'include': ['a/x', 'b/y']}, provider='store'), _store_with(schema, STORE_LEGACY))
+    assert not result.errors and config_of(result)['containers'] == ['a', 'b']
+
+
+@pytest.mark.parametrize('member', ['field', 'from'])
+def test_a_scope_rule_whose_field_or_from_is_a_list_is_refused_as_malformed(member):
+    # R322: a list there was a TypeError in the conversion, not the malformed rule's error
+    legacy = {**STORE_LEGACY, 'scopeFromPaths': {**STORE_LEGACY['scopeFromPaths'], member: ['containers']}}
+    for config in ({'include': ['a/x']}, {'profile': 'x', 'include': ['a/x']}, {'accountKey': 'k', 'include': ['a/x']}):
+        result = convert_pipeline(pipe(config, provider='store'), _store_with(STORE_SCHEMA, legacy))
+        assert [e['message'] for e in result.errors] == [MALFORMED_SCOPE], config
+
+
+def test_a_null_scope_rule_is_refused_for_an_empty_config_too():
+    # R322: no paths to check, but the rule cannot be checked either; the same refusal as for any config
+    legacy = {**STORE_LEGACY, 'scopeFromPaths': None}
+    result = convert_pipeline(pipe({}, provider='store'), _store_with(STORE_SCHEMA, legacy))
+    assert [e['message'] for e in result.errors] == [MALFORMED_SCOPE]
+    # A well-formed rule with an empty config converts nothing, and says nothing
+    result = convert_pipeline(pipe({}, provider='store'), _store_with(STORE_SCHEMA, STORE_LEGACY))
+    assert not result.errors and not result.warnings and not result.touched
+
+
+def test_a_current_config_with_nothing_to_drop_still_gets_its_warn_notices():
+    # R322: legacy.warn reads current and old configs alike; this path used to drop the notice
+    legacy = {**STORE_LEGACY, 'warn': [{'key': 'label', 'message': 'this pipe used the label {value}'}]}
+    result = convert_pipeline(
+        pipe({'label': 'prod', 'containers': ['a']}, provider='store'), _store_with(STORE_SCHEMA, legacy)
+    )
+    assert not result.errors
+    assert [w['message'] for w in result.warnings] == ['this pipe used the label prod']
+
+
+def test_a_dotted_key_dropped_in_exactly_that_form_passes_the_ci_check_its_group_gone():
+    # R322: the check was too strict for a two-segment drop whose group the schema no longer has
+    schema = {'capabilities': 0, 'params': [], 'properties': [{'name': 'label', 'path': 'label', 'type': 'string'}]}
+    service = {'protocol': 'store://'}
+    legacy = {
+        'dropped': ['parameters.region', 'url'],
+        'warn': [
+            {'key': 'parameters.region', 'message': 'region {value}'},
+            # A misspelt block with a bare drop is still a typo
+            {'key': 'parametrs.url', 'message': 'url {value}'},
+        ],
+    }
+    problems = _dotted_key_problems('store/services.json', legacy, service, lambda provider: schema)
+    assert problems == [
+        "store/services.json legacy.warn[1]: dotted key 'parametrs.url' is neither a schema path nor dropped by "
+        'legacy.dropped'
+    ]
 
 
 def test_two_different_values_for_a_scope_array_are_refused():
