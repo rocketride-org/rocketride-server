@@ -115,6 +115,10 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
   write.
 - Writes batch for 300 ms, except the recording switch, which writes through.
 - Runs that finish before the switch is read wait until hydrate.
+- `attachPrefs(api, owner)` names whose prefs `api` reads; under a new owner
+  the store drops what it holds instead of merging it into the new file. The
+  bridge passes the workspace's per-user `updatePrefs` and stays detached
+  while a new user's workspace loads.
 - Before each write, `history/trim.ts` collapses repeats, bounds text and
   errors, caps the count (pins go last) and keeps the bag within budget.
 
