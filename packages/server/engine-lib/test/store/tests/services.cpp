@@ -906,6 +906,14 @@ TEST_CASE("store::Services::credentialTypes") {
     auto types = IServices::getCredentialTypes();
     REQUIRE_NO_ERROR(types);
 
+    // A node with no credential, walked beside one the walk leaves out, to
+    // show the rest still loads. Internal, so the listing other tests walk
+    // leaves it out: a fixture loads without its properties expanded
+    const auto plainNode = [](const char *type) {
+        return _ts(R"js({ "protocol": ")js", type,
+                   R"js(://", "title": "Plain", "capabilities": ["internal"], "properties": [] })js");
+    };
+
     SECTION("the shared file loads: the 22 providers of the egress catalog") {
         for (const auto *name : {"openai",
                                  "anthropic",
@@ -4245,6 +4253,57 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK_FALSE(after->isMember("fixture_own"));
     }
 
+    // The egress proxy's table asks with the served nodes' list (R384,
+    // credential_types._ask_engine), from whatever thread first asks: a
+    // list replaces the custom services of a call already active on the
+    // thread, never adds to them, so the answer is that list's types and
+    // the registered ones, never the outer call's
+    SECTION(
+        "custom services: an explicit list inside another call's scope sees "
+        "that list's types and the registered ones, not the outer call's "
+        "(R384)") {
+        const auto declaring = [](const char *service, const char *type) {
+            auto def = customNode(service);
+            def["propertyDefinitions"] =
+                credentialNode(ownType())["propertyDefinitions"];
+            def["credentials"] = ownType();
+            def["credentials"]["type"] = type;
+            return def;
+        };
+        auto outer = IServices::withCustomServices(
+            customList({declaring("custom_outer_typed", "fixture_outer")}));
+        REQUIRE_NO_ERROR(outer);
+        auto outside = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(outside);
+        REQUIRE(outside->isMember("fixture_outer"));
+
+        {
+            auto inner = IServices::withCustomServices(
+                customList({declaring("custom_inner_typed", "fixture_inner")}));
+            REQUIRE_NO_ERROR(inner);
+            auto seen = IServices::getCredentialTypes();
+            REQUIRE_NO_ERROR(seen);
+            CHECK(seen->isMember("fixture_inner"));
+            CHECK_FALSE(seen->isMember("fixture_outer"));
+
+            // Exactly the registered types and the inner list's one
+            for (const auto &name : types->getMemberNames()) {
+                INFO(name);
+                CHECK(seen->isMember(name));
+            }
+            for (const auto &name : seen->getMemberNames()) {
+                INFO(name);
+                CHECK((name == "fixture_inner" || types->isMember(name)));
+            }
+        }
+
+        // The outer call's own types are back once the inner scope ends
+        auto restored = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(restored);
+        CHECK(restored->isMember("fixture_outer"));
+        CHECK_FALSE(restored->isMember("fixture_inner"));
+    }
+
     SECTION("custom services: a redeclared type is refused") {
         // A shared one
         auto shared = customNode("custom_shared");
@@ -4305,48 +4364,51 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK_FALSE(after->isMember("fxbroken"));
     }
 
+    // A collision in the start-up scan leaves the offender out, logged, and
+    // the load goes on, as a second definition of a logical type does
+    // (R382, settleClaims): one bad node must not take a shared type, or
+    // the engine, down. A call's custom services are refused instead
     SECTION(
-        "the walk: a second shared file declaring a type is refused, naming "
-        "both") {
+        "the walk: a second declaration of a shared type an earlier load "
+        "registered is left out; the registered one stands and the load "
+        "goes on") {
         const auto root =
             writeFixture("credential-types-shared-twice",
                          {{"core/services.credentials.json",
                            R"js({ "credentials": { "openai": { "label": "Again",
                    "properties": ["credential.apikey"], "origin": "https://x.example.com",
-                   "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] } } })js"}});
-        const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE_ERROR(ccode, Ec::InvalidParam,
-                      "The credential type openai is declared by");
-        CHECK(refusal(ccode).contains("credential-types-shared-twice"));
-        CHECK(refusal(ccode).contains("nodes"));
+                   "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] } } })js"},
+                          {"fx_other/services.json",
+                           plainNode("fxsharedtwiceother")}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        CHECK(IServices::getServiceDefinition((Text) "fxsharedtwiceother"));
         auto after = IServices::getCredentialTypes();
         REQUIRE_NO_ERROR(after);
         CHECK((*after)["openai"]["label"] == "OpenAI");
     }
 
     SECTION(
-        "the walk: a node declaring a shared type is refused; the shared "
-        "file's "
-        "stands") {
+        "the walk: a node declaring a shared type's name is left out; the "
+        "shared file's stands and the rest of the walk loads") {
         const auto root = writeFixture(
             "credential-types-node-redeclares",
             {{"fx_node/services.json",
               R"js({ "protocol": "fxredeclare://", "properties": [],
                    "credentials": { "type": "openai", "label": "Mine",
                      "properties": ["credential.apikey"], "origin": "https://x.example.com",
-                     "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] } })js"}});
-        const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE_ERROR(
-            ccode, Ec::InvalidParam,
-            "The credential type openai is declared by the shared file");
-        CHECK(refusal(ccode).contains("services.credentials.json"));
-        CHECK(refusal(ccode).contains("fx_node"));
+                     "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] } })js"},
+             {"fx_other/services.json", plainNode("fxredeclareother")}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxredeclare"));
+        CHECK(IServices::getServiceDefinition((Text) "fxredeclareother"));
+        auto after = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(after);
+        CHECK((*after)["openai"]["label"] == "OpenAI");
     }
 
     SECTION(
-        "the walk: two nodes declaring one new type are both refused, naming "
-        "both") {
+        "the walk: two nodes declaring one new type are both left out; the "
+        "rest of the walk loads") {
         const auto node = [](const char *protocol) {
             return _ts(R"js({ "protocol": ")js", protocol,
                        R"js(://", "properties": [],
@@ -4355,16 +4417,15 @@ TEST_CASE("store::Services::credentialTypes") {
                      "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] } })js");
         };
         const auto first = node("fxdupa"), second = node("fxdupb");
-        const auto root = writeFixture(
-            "credential-types-node-twice",
-            {{"fx_a/services.json", first}, {"fx_b/services.json", second}});
-        const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE_ERROR(ccode, Ec::InvalidParam,
-                      "The credential type fxdup is declared by");
-        CHECK(refusal(ccode).contains("fx_a"));
-        CHECK(refusal(ccode).contains("fx_b"));
+        const auto root =
+            writeFixture("credential-types-node-twice",
+                         {{"fx_a/services.json", first},
+                          {"fx_b/services.json", second},
+                          {"fx_other/services.json", plainNode("fxdupother")}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxdupa"));
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxdupb"));
+        CHECK(IServices::getServiceDefinition((Text) "fxdupother"));
         auto after = IServices::getCredentialTypes();
         REQUIRE_NO_ERROR(after);
         CHECK_FALSE(after->isMember("fxdup"));
@@ -4436,10 +4497,13 @@ TEST_CASE("store::Services::credentialTypes") {
     // out every type that claims a service another also claims, so a node's
     // type claiming the shipped milvus type's service, under any name, took
     // milvus out of service. A node's type never replaces or disables a
-    // shared one: the node's is refused, naming it, and the shared one stands
+    // shared one: in the start-up scan the node is left out, with its type,
+    // and the shared one stands and still serves its service; the rest of
+    // the walk loads
     SECTION(
-        "the walk: a node's type claiming a shared type's gRPC service is "
-        "refused; the shared type keeps it (R306)") {
+        "the walk: a node's type claiming a shared type's gRPC service, or "
+        "its name, is left out with its node; the shared type keeps its "
+        "service and the load goes on (R306)") {
         const char *milvusService = "milvus.proto.milvus.MilvusService";
 
         // The start-up shared file's milvus, claimed under a new name
@@ -4450,16 +4514,11 @@ TEST_CASE("store::Services::credentialTypes") {
                    "credentials": { "type": "fxgrpcclaim", "label": "Mine",
                      "transport": "grpc", "grpcServices": ["milvus.proto.milvus.MilvusService"],
                      "properties": ["credential.url", "credential.apikey"], "origin": "$url",
-                     "auth": [{ "type": "header", "name": "authorization", "value": "$apikey" }] } })js"}});
-        const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE_ERROR(ccode, Ec::InvalidParam,
-                      "The credential type fxgrpcclaim declared by");
-        CHECK(refusal(ccode).contains("fx_node"));
-        CHECK(refusal(ccode).contains(
-            "claims the gRPC service milvus.proto.milvus.MilvusService which "
-            "the shared type milvus in"));
-        CHECK(refusal(ccode).contains("services.credentials.json"));
+                     "auth": [{ "type": "header", "name": "authorization", "value": "$apikey" }] } })js"},
+             {"fx_other/services.json", plainNode("fxgrpcclaimother")}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxgrpcclaim"));
+        CHECK(IServices::getServiceDefinition((Text) "fxgrpcclaimother"));
 
         auto after = IServices::getCredentialTypes();
         REQUIRE_NO_ERROR(after);
@@ -4468,9 +4527,31 @@ TEST_CASE("store::Services::credentialTypes") {
         REQUIRE((*after)["milvus"]["grpcServices"].size() == 1u);
         CHECK((*after)["milvus"]["grpcServices"][0] == milvusService);
 
+        // The shipped gRPC type's name, on a service of the node's own: the
+        // node is left out, and milvus is the shared file's, still serving
+        // its own service
+        const auto named = writeFixture(
+            "credential-types-node-names-grpc",
+            {{"fx_node/services.json",
+              R"js({ "protocol": "fxgrpcnamed://", "properties": [],
+                   "credentials": { "type": "milvus", "label": "Mine",
+                     "transport": "grpc", "grpcServices": ["fx.named.v1.Named"],
+                     "properties": ["credential.url", "credential.apikey"], "origin": "$url",
+                     "auth": [{ "type": "header", "name": "authorization", "value": "$apikey" }] } })js"},
+             {"fx_other/services.json", plainNode("fxgrpcnamedother")}});
+        REQUIRE_NO_ERROR(IServices::loadServices(named, (Text) "*"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxgrpcnamed"));
+        CHECK(IServices::getServiceDefinition((Text) "fxgrpcnamedother"));
+        auto kept = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(kept);
+        REQUIRE(kept->isMember("milvus"));
+        CHECK((*kept)["milvus"]["label"] == "Milvus");
+        REQUIRE((*kept)["milvus"]["grpcServices"].size() == 1u);
+        CHECK((*kept)["milvus"]["grpcServices"][0] == milvusService);
+
         // The same walk's own shared type, settled but not yet registered
-        // when the nodes are checked: the node's claim is refused all the
-        // same, and the refused walk registers neither
+        // when the nodes are checked: the node is left out all the same, and
+        // the shared type registers with its service
         const auto walk = writeFixture(
             "credential-types-node-claims-walk-grpc",
             {{"core/services.credentials.json",
@@ -4484,20 +4565,14 @@ TEST_CASE("store::Services::credentialTypes") {
                      "transport": "grpc", "grpcServices": ["fx.walk.v1.Walk"],
                      "properties": ["credential.url", "credential.apikey"], "origin": "$url",
                      "auth": [{ "type": "header", "name": "authorization", "value": "$apikey" }] } })js"}});
-        const auto walked = IServices::loadServices(walk, (Text) "*");
-        REQUIRE_ERROR(walked, Ec::InvalidParam,
-                      "The credential type fxwalkclaim declared by");
-        CHECK(refusal(walked).contains("fx_node"));
-        CHECK(refusal(walked).contains(
-            "claims the gRPC service fx.walk.v1.Walk which the shared type "
-            "fxwalkgrpc in"));
-        CHECK(
-            refusal(walked).contains("credential-types-node-claims-walk-grpc"));
+        REQUIRE_NO_ERROR(IServices::loadServices(walk, (Text) "*"));
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxwalkclaim"));
         auto settled = IServices::getCredentialTypes();
         REQUIRE_NO_ERROR(settled);
-        CHECK_FALSE(settled->isMember("fxwalkgrpc"));
         CHECK_FALSE(settled->isMember("fxwalkclaim"));
+        REQUIRE(settled->isMember("fxwalkgrpc"));
+        REQUIRE((*settled)["fxwalkgrpc"]["grpcServices"].size() == 1u);
+        CHECK((*settled)["fxwalkgrpc"]["grpcServices"][0] == "fx.walk.v1.Walk");
     }
 
     SECTION(

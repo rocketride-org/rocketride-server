@@ -198,13 +198,15 @@ public:
     ///		services.*json under it (recursively) is parsed and refused
     ///		if still in the old format. Once the walk is done the
     ///		credential types are settled (the shared ones resolved, a
-    ///		redeclared type or a reference to an undeclared one
-    ///		refused) and only then is anything
-    ///		registered, so a refused directory registers nothing.
-    ///		A logical type more than one definition claims, or one
-    ///		already registered, is settled by settleClaims: the
-    ///		claimants it leaves out are logged and not registered,
-    ///		and the rest still load. init() runs it over the nodes
+    ///		reference to an undeclared one refused) and only then is
+    ///		anything registered, so a refused directory registers
+    ///		nothing. A logical type more than one definition claims,
+    ///		or one already registered, is settled by settleClaims, and
+    ///		a credential type that collides with another (by name, or
+    ///		by a gRPC service a shared type serves) by
+    ///		settleCredentialTypes: what they leave out is logged and
+    ///		not registered, and the rest still load. init() runs it
+    ///		over the nodes
     ///		tree; public so a fixture directory can be loaded in a
     ///		test
     //-----------------------------------------------------------------
@@ -336,6 +338,20 @@ private:
         ServiceDefinitions services;
     };
 
+    //-----------------------------------------------------------------
+    ///	@details
+    ///		One credential type collision checkDeclarations finds: the
+    ///		words a call's custom services are refused with, naming
+    ///		every file or custom service involved, and the logical
+    ///		types of the services being checked whose declaration
+    ///		collides, the ones the start-up scan leaves out. A
+    ///		registered service is never an offender: it stays
+    //-----------------------------------------------------------------
+    struct Collision {
+        Text words;
+        std::vector<iText> offenders;
+    };
+
     //-------------------------------------------------------------
     // This is the context used to pass to the recursive functions
     //-------------------------------------------------------------
@@ -398,7 +414,8 @@ private:
                                 const Path &definitionPath, Scan &scan);
     static Error settleCredentialTypes(Scan &scan);
     static Error checkDeclarations(const ServiceDefinitions &services,
-                                   const CredentialTypes &pending = {});
+                                   const CredentialTypes &pending = {},
+                                   std::vector<Collision> *collisions = nullptr);
     static ErrorOr<json::Value> resolveCredentialType(ServiceContext &context,
                                                       const Text &name,
                                                       const json::Value &decl,

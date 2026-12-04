@@ -2205,9 +2205,10 @@ static bool isGrpcService(const std::string &name) noexcept {
 ///		query rule; and it lists the gRPC services it serves in
 ///		"grpcServices", which only a gRPC type has. That no two types
 ///		claim one service is the proxy's check (its table sees every type),
-///		but a node's type claiming a shared type's service is refused here
-///		(checkDeclarations, R306): the proxy cannot tell a node's type from
-///		a shared one, and would leave out both
+///		but a node's type claiming a shared type's service collides
+///		(checkDeclarations, R306), so the start-up scan leaves its node out
+///		and a call's custom services are refused: the proxy cannot tell a
+///		node's type from a shared one, and would leave out both
 ///	@param[in] decl
 ///		The type as authored
 //-------------------------------------------------------------------------
@@ -4050,7 +4051,8 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			"milvus.proto.milvus.MilvusService"), which only a gRPC type
 //			has. The proxy picks a stream's type by its service, so it
 //			refuses a service two types claim. A node's type that claims a
-//			service a shared type serves is refused at load (R306): the
+//			service a shared type serves is left out at load, with its
+//			node, and refused in a call's custom services (R306): the
 //			shared type keeps it.
 //		"unprefixed" (optional):
 //			true: the HTTP listener also serves the type at a path with no
@@ -4066,9 +4068,12 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //	"_" (it travels in a label). The types are settled once the whole
 //	directory is scanned, so the order files load in changes nothing: a
 //	type the shared file declares is the shared file's, and a node that
-//	declares it again is refused; a type two nodes declare is refused for
-//	both. The error names every file involved. A call's custom services
-//	are held to the same rules against the registered types.
+//	declares it again is left out; a type two nodes declare leaves both
+//	out. A node left out is not registered, its type with it, and the
+//	rest of the directory loads (settleCredentialTypes); the logged error
+//	names every file involved. A call's custom services are held to the
+//	same rules against the registered types, and refused when they break
+//	one.
 //
 //	Service definition file
 //	-----------------------------------
@@ -4169,7 +4174,9 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			or declares a type only this node uses: "type" and "scopes"
 //			beside the members of a credential type (see "Credential
 //			types"). A block with none of a type's members references; a
-//			block naming a shared type and declaring it is refused. A
+//			block naming a shared type and declaring it collides (the
+//			start-up scan leaves the node out, a call's custom services
+//			are refused). A
 //			reference names a shared type only: a type a node declares is
 //			that node's alone. "scopes" passes through as authored: the
 //			server reads and checks it (ai.modules.task.task_credentials).
@@ -5910,48 +5917,73 @@ Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Refuses a credential type a node declares when a shared file
-///		declares it (the shared file's is the type), one more than one
-///		node declares (each is refused: neither is the type), and one that
-///		claims a gRPC service a shared type serves (R306: the proxy picks a
+///		Finds the credential types a node declares that collide: one a
+///		shared file declares (the shared file's is the type), one more
+///		than one node declares (neither is the type), and one that claims
+///		a gRPC service a shared type serves (R306: the proxy picks a
 ///		stream's type by its service and leaves out every type that claims
 ///		one twice, so a node's claim would take the shared type out of
-///		service; the node's type is the one refused). The given
+///		service; the node's type is the one that collides). The given
 ///		services are checked with the registered ones they do not replace,
 ///		so a node scanned later, or a custom service, meets every
-///		declaration already made. The error names every file involved.
-///		A node that references a type must name a shared one, so a walk
-///		refuses a dangling reference before it registers anything
+///		declaration already made; only the given ones are a collision's
+///		offenders, and a registered one stays. The words name every file
+///		or custom service involved. Without collisions the first one
+///		refuses: a call's custom services are refused. With it, every one
+///		is handed back instead, and the start-up scan's settle path
+///		(settleCredentialTypes) leaves the offenders out. A node that
+///		references a type must name a shared one, so a dangling reference
+///		is refused either way, before anything registers
 ///	@param[in] services
 ///		The services being added: a walk's, or a call's custom ones
 ///	@param[in] pending
 ///		The shared types the same walk declares, not yet registered
+///	@param[out] collisions
+///		When given, every collision, in the order found, instead of the
+///		first one's refusal
 //-------------------------------------------------------------------------
 Error IServices::checkDeclarations(const ServiceDefinitions &services,
-                                   const CredentialTypes &pending) {
+                                   const CredentialTypes &pending,
+                                   std::vector<Collision> *collisions) {
     // Who declares each type a node declares, and the gRPC services each
     // such type claims (read as authored: a malformed list is the type's
-    // own check's to refuse, when the node's schema is built)
+    // own check's to refuse, when the node's schema is built). Each
+    // declarer of the given services is also kept by its logical type,
+    // the one a collision names as its offender
     std::map<Text, std::vector<Text>> declared;
+    std::map<Text, std::vector<iText>> givenBy;
     struct Claim {
         Text service, type, who;
+        std::optional<iText> given;
     };
     std::vector<Claim> claims;
-    const auto collect = [&](const ServiceDefinition &def) {
+    const auto collect = [&](const ServiceDefinition &def, bool given) {
         if (!def.serviceDefinition.isMember("credentials")) return;
         const auto &block = def.serviceDefinition["credentials"];
         if (!declaresType(block) || !block["type"].isString()) return;
         const Text name{block["type"].asString()};
         declared[name].push_back(describeService(def));
+        if (given) givenBy[name].push_back(def.logicalType);
         if (!block["grpcServices"].isArray()) return;
         for (const auto &service : block["grpcServices"])
             if (service.isString())
                 claims.push_back(
-                    {Text{service.asString()}, name, describeService(def)});
+                    {Text{service.asString()}, name, describeService(def),
+                     given ? std::optional<iText>{def.logicalType}
+                           : std::nullopt});
     };
     for (const auto &[logicalType, def] : m_services)
-        if (services.find(logicalType) == services.end()) collect(def);
-    for (const auto &item : services) collect(item.second);
+        if (services.find(logicalType) == services.end()) collect(def, false);
+    for (const auto &item : services) collect(item.second, true);
+
+    // The first collision is the refusal, unless the caller takes them all
+    std::optional<Text> refusal;
+    const auto collide = [&](Text words, std::vector<iText> offenders) {
+        if (collisions)
+            collisions->push_back({_mv(words), _mv(offenders)});
+        else if (!refusal)
+            refusal = _mv(words);
+    };
 
     for (const auto &[name, who] : declared) {
         // A shared type is the shared file's
@@ -5961,24 +5993,28 @@ Error IServices::checkDeclarations(const ServiceDefinitions &services,
         else if (const auto registered = m_credentialTypes.find(name);
                  registered != m_credentialTypes.end())
             shared = &registered->second;
-        if (shared)
-            return APERR(Ec::InvalidParam, "The credential type", name,
-                         "is declared by the shared file",
-                         shared->definitionPath, "and again by", joinNames(who),
-                         "- a node may only reference it");
+        if (shared) {
+            collide(_ts("The credential type ", name,
+                        " is declared by the shared file ",
+                        shared->definitionPath, " and again by ",
+                        joinNames(who), " - a node may only reference it"),
+                    givenBy[name]);
+            continue;
+        }
 
         // A node's own type is that node's alone
         if (who.size() > 1)
-            return APERR(Ec::InvalidParam, "The credential type", name,
-                         "is declared by", joinNames(who),
-                         "- a type more than one node uses belongs in the "
-                         "shared file (services.credentials.json)");
+            collide(_ts("The credential type ", name, " is declared by ",
+                        joinNames(who),
+                        " - a type more than one node uses belongs in the "
+                        "shared file (services.credentials.json)"),
+                    givenBy[name]);
     }
 
     // A gRPC service a shared type serves is that type's (R306). The proxy
     // leaves out every type that claims a service another also claims, so
     // a node's type claiming it, under any name, would take the shared type
-    // out of service: the node's is refused and the shared one stands
+    // out of service: the node's collides and the shared one stands
     std::map<Text, std::pair<Text, const CredentialType *>> served;
     const auto serve = [&](const CredentialTypes &types) {
         for (const auto &[name, type] : types) {
@@ -5995,14 +6031,17 @@ Error IServices::checkDeclarations(const ServiceDefinitions &services,
     for (const auto &claim : claims) {
         const auto shared = served.find(claim.service);
         if (shared == served.end()) continue;
-        return APERR(Ec::InvalidParam, "The credential type", claim.type,
-                     "declared by", claim.who, "claims the gRPC service",
-                     claim.service, "which the shared type",
-                     shared->second.first, "in",
-                     shared->second.second->definitionPath,
-                     "serves - a node's type never takes a shared type's "
-                     "service");
+        std::vector<iText> offenders;
+        if (claim.given) offenders.push_back(*claim.given);
+        collide(_ts("The credential type ", claim.type, " declared by ",
+                    claim.who, " claims the gRPC service ", claim.service,
+                    " which the shared type ", shared->second.first, " in ",
+                    shared->second.second->definitionPath,
+                    " serves - a node's type never takes a shared type's "
+                    "service"),
+                _mv(offenders));
     }
+    if (refusal) return APERR(Ec::InvalidParam, *refusal);
 
     // A node that references a type names a shared one: the same walk's
     // or a registered one
@@ -6025,12 +6064,28 @@ Error IServices::checkDeclarations(const ServiceDefinitions &services,
 //-------------------------------------------------------------------------
 /// @details
 ///		Settles the credential types a walk found, once the walk is done,
-///		so the order the files were read in changes nothing: a type two
-///		shared files declare is refused naming both, every shared type is
-///		resolved against the walk's property definitions and the
-///		registered ones, and the nodes' declarations and references are
-///		checked (checkDeclarations). Only when everything holds are the
-///		shared types registered
+///		so the order the files were read in changes nothing, and leaves
+///		out what collides, as settleClaims does for a logical type: one
+///		bad node must not take a shared type, or the engine, down (R306):
+///		- a shared type an earlier load registered (only the engine tests
+///		  load twice) stays, and the walk's declaration of it is left
+///		  out; two declarations of one in the walk itself, with none
+///		  registered, are refused naming both;
+///		- every other shared type is resolved against the walk's
+///		  property definitions and the registered ones;
+///		- a type a node declares that collides with a shared type (by
+///		  name, or by a gRPC service the shared type serves) or with
+///		  another node's (by name) leaves out the node that declares it
+///		  (checkDeclarations): its service definition, with the type, is
+///		  not registered, so the node never loads half-made, and the
+///		  shared type and every other node still load. A collision whose
+///		  offender is registered already (a second load) is refused.
+///		Each one left out is logged (LOG Always, "ERROR: ..."), naming
+///		its file, its service or type, and what it collided with. A
+///		malformed shared type and a node referencing a type no shared
+///		file declares are refused. Only when everything holds are the
+///		shared types registered. A call's custom services are refused on
+///		a collision instead (withCustomServices)
 ///	@param[in,out] scan
 ///		The walk
 //-------------------------------------------------------------------------
@@ -6043,17 +6098,26 @@ Error IServices::settleCredentialTypes(Scan &scan) {
 
     CredentialTypes pending;
     for (const auto &[name, declarations] : scan.types) {
-        // Declared once, by one shared file
-        std::vector<Text> files;
-        for (const auto &declaration : declarations)
-            files.push_back(_ts(declaration.first));
+        // Already registered by an earlier load: the held type stays
         if (const auto registered = m_credentialTypes.find(name);
-            registered != m_credentialTypes.end())
-            files.push_back(_ts(registered->second.definitionPath));
-        if (files.size() > 1)
+            registered != m_credentialTypes.end()) {
+            for (const auto &declaration : declarations)
+                LOG(Always, "ERROR: The credential type", name, "in",
+                    declaration.first, "is left out:", name,
+                    "is already registered from",
+                    registered->second.definitionPath);
+            continue;
+        }
+
+        // Declared once, by one shared file
+        if (declarations.size() > 1) {
+            std::vector<Text> files;
+            for (const auto &declaration : declarations)
+                files.push_back(_ts(declaration.first));
             return APERR(Ec::InvalidParam, "The credential type", name,
                          "is declared by", joinNames(files),
                          "- a shared type is declared once");
+        }
 
         // Resolved
         const auto &[definitionPath, decl] = declarations.front();
@@ -6065,8 +6129,33 @@ Error IServices::settleCredentialTypes(Scan &scan) {
         pending[name] = CredentialType{_mv(*resolved), definitionPath};
     }
 
-    // No node declares a shared type, and no two declare the same one
-    if (auto ccode = checkDeclarations(scan.services, pending)) return ccode;
+    // No node declares a shared type or claims its gRPC service, and no two
+    // declare the same one: each node whose type collides is left out
+    std::vector<Collision> collisions;
+    if (auto ccode = checkDeclarations(scan.services, pending, &collisions))
+        return ccode;
+
+    // Only a second load (the engine tests) can find a registered node
+    // colliding: that is refused, as before
+    for (const auto &collision : collisions)
+        if (collision.offenders.empty())
+            return APERR(Ec::InvalidParam, collision.words);
+
+    // Each offender's file, kept past its removal so a node that collides
+    // twice is logged for both
+    std::map<iText, Path> leftOut;
+    for (const auto &collision : collisions)
+        for (const auto &logicalType : collision.offenders) {
+            if (const auto def = scan.services.find(logicalType);
+                def != scan.services.end()) {
+                leftOut[logicalType] = def->second.definitionPath;
+                scan.services.erase(def);
+            }
+            const auto where = leftOut.find(logicalType);
+            if (where == leftOut.end()) continue;
+            LOG(Always, "ERROR: The service", logicalType, "in", where->second,
+                "is left out:", collision.words);
+        }
 
     for (auto &[name, type] : pending) {
         LOG(Services, "Credential type", name);
@@ -6333,7 +6422,8 @@ void IServices::settleClaims(Scan &scan) {
 ///		the credential types it found (settleCredentialTypes), and only
 ///		then registers what it found: the global property definitions,
 ///		then every service and its factories. A refused directory
-///		registers nothing; a definition settleClaims leaves out is not
+///		registers nothing; a definition settleClaims leaves out, or one
+///		settleCredentialTypes leaves out for its credential type, is not
 ///		registered and the rest still load. init() runs it over the nodes
 ///		tree
 ///	@param[in] path
