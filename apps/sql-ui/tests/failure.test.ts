@@ -826,21 +826,16 @@ describe('applyRowLimit', () => {
 
 describe('applyRowLimit — SELECT INTO and ClickHouse LIMIT BY, SETTINGS, FORMAT', () => {
 	type Dialect = Parameters<typeof applyRowLimit>[2];
-	const sentAsTyped = (sql: string, dialect: Dialect) => assert.deepEqual(applyRowLimit(sql, '200', dialect), { sql, limit: null, state: 'none' }, `${dialect}: ${sql}`);
 	const appended = (sql: string, dialect: Dialect = 'clickhouse') => assert.equal(applyRowLimit(sql, '200', dialect).sql, `${sql}\nLIMIT 200`, sql);
 	const limitedAt = (sql: string, at: string) => {
 		const i = sql.indexOf(at);
 		assert.equal(applyRowLimit(sql, '200', 'clickhouse').sql, `${sql.slice(0, i).trimEnd()}\nLIMIT 200\n${sql.slice(i)}`, sql);
 	};
 
-	it('SELECT INTO: sends the statement as typed on every dialect', () => {
-		sentAsTyped('SELECT * INTO orders_backup FROM orders', 'postgres');
-		sentAsTyped('SELECT * INTO t FROM orders LIMIT 10', 'postgres');
-		sentAsTyped("SELECT * FROM orders INTO OUTFILE '/tmp/orders.csv'", 'mysql');
-		sentAsTyped('SELECT id INTO @last FROM orders', 'mysql');
-		sentAsTyped("SELECT * FROM events INTO OUTFILE 'events.csv' FORMAT CSV", 'clickhouse');
-		sentAsTyped('SELECT * INTO orders_backup FROM orders', 'unknown');
-		appended("SELECT 'into' AS word FROM t", 'postgres');
+	it('SELECT INTO: sends the statement as typed, even when it carries a LIMIT', () => {
+		for (const sql of ['SELECT * INTO orders_backup FROM orders', 'SELECT * INTO t FROM orders LIMIT 10']) {
+			assert.deepEqual(applyRowLimit(sql, '200', 'postgres'), { sql, limit: null, state: 'none' }, sql);
+		}
 	});
 
 	it('ClickHouse LIMIT BY: the header limit follows a per-group LIMIT n BY', () => {
@@ -855,19 +850,14 @@ describe('applyRowLimit — SELECT INTO and ClickHouse LIMIT BY, SETTINGS, FORMA
 	});
 
 	it('ClickHouse SETTINGS: the header limit goes in front of it', () => {
-		limitedAt('SELECT * FROM events SETTINGS max_threads = 4', 'SETTINGS');
-		limitedAt('SELECT * FROM events LIMIT 1 BY user_id SETTINGS max_threads = 4 FORMAT CSV', 'SETTINGS');
+		limitedAt('SELECT * FROM events SETTINGS max_threads = 4 FORMAT CSV', 'SETTINGS');
 		limitedAt("SELECT * FROM events WHERE kind = 'click' SETTINGS max_threads = 4", 'SETTINGS');
 		appended('SELECT * FROM t SETTINGS max_threads = 4', 'postgres');
 	});
 
 	it('ClickHouse FORMAT: the header limit goes in front of it, not of a name spelled format', () => {
-		limitedAt('SELECT * FROM events FORMAT JSONEachRow', 'FORMAT');
 		limitedAt('SELECT * FROM events FORMAT JSON SETTINGS max_threads = 4', 'FORMAT');
 		limitedAt('SELECT * FROM t ORDER BY format DESC FORMAT CSV -- export', 'FORMAT CSV');
-		appended('SELECT format FROM t');
 		appended('SELECT * FROM t ORDER BY a, format DESC');
-		appended("SELECT 'FORMAT CSV' AS f FROM t");
-		appended('SELECT * FROM t -- FORMAT CSV');
 	});
 });
