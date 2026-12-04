@@ -44,9 +44,11 @@ Two httpx clients, both built by the IGlobal and handed in:
 
 The node's hop is to the proxy, so a connection failure the client sees is
 one to the proxy, where nothing was sent. A failure to reach Hotdata itself
-comes back as the proxy's own 502 or 504, which is replayed for GET and
-DELETE only, as a 5xx always was: the proxy does not yet tell a connection
-that was never made from one that broke after bytes went out.
+comes back as the proxy's own 502 or 504, and its code says which: of
+``upstream_unreachable`` and ``upstream_timeout`` nothing reached Hotdata, so
+any method is replayed, as a connection failure always was; after
+``upstream_broken`` or ``upstream_slow`` the request may have, so only GET and
+DELETE are, as for any 5xx.
 
 Retry policy mirrors the vendor SDK (``hotdata/_retry.py``, ``hotdata/query.py``)
 at Hotdata's explicit request. Two tiers:
@@ -71,7 +73,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from ai.egress.client import proxy_refusal
+from ai.egress.client import REFUSAL_REASON_HEADER, REFUSED_HEADER, proxy_refusal
 
 #: Per-request socket timeout, seconds.
 DEFAULT_TIMEOUT_S = 60.0
@@ -103,6 +105,12 @@ _RESOURCE_LOCKED = 'RESOURCE_LOCKED'
 #: States in which GET /v1/results/{id} answers 202 with {status, result_id} and
 #: no data, per the endpoint's status table in https://www.hotdata.dev/openapi.yaml.
 _RESULT_NOT_READY = frozenset({'pending', 'processing'})
+
+#: The egress proxy's codes for a request of which nothing reached the upstream
+#: (a refused connection, DNS, TLS, a refused tunnel, a connect or pool
+#: timeout): safe to replay on any method. Its ``upstream_broken`` and
+#: ``upstream_slow`` mean the request began going out, and are not here.
+_NEVER_SENT_CODES = frozenset({'upstream_unreachable', 'upstream_timeout'})
 
 
 def _creates_a_database(method: str, path: str) -> bool:
@@ -332,7 +340,13 @@ class HotdataClient:
                 continue
 
             if status >= 500:
-                if idempotent and self._sleep_before_retry(None, attempt, deadline):
+                # The proxy's own answer that nothing reached Hotdata (its 502
+                # upstream_unreachable, 504 upstream_timeout) is the old pre-response
+                # connection failure: replayed on any method, under the same budget
+                # and backoff. Its upstream_broken / upstream_slow, and Hotdata's
+                # own 5xx, may have reached the server: GET and DELETE only
+                never_sent = _proxy_code(response) in _NEVER_SENT_CODES
+                if (idempotent or never_sent) and self._sleep_before_retry(None, attempt, deadline):
                     continue
                 raise HotdataError(
                     f'hotdata: {method} {path} failed with HTTP {status}: {_failure_text(response)}',
@@ -853,6 +867,28 @@ def _body_snippet(response: Any, limit: int = 500) -> str:
         return '<unreadable body>'
     text = text.strip()
     return text[:limit] if text else '<empty body>'
+
+
+def _proxy_code(response: Any) -> str:
+    """The egress proxy's own error code on a refusal it marks (``x-rr-proxy: refused``); '' on any other answer.
+
+    Read from the JSON body's ``error`` (the proxy's ``{"error": code,
+    "message": sentence}``), else from ``x-rr-proxy-error: <code>: <sentence>``.
+    Hotdata's own answer never carries the mark, so its 5xx never yields a code.
+    """
+    headers = getattr(response, 'headers', None)
+    if headers is None or headers.get(REFUSED_HEADER) != 'refused':
+        return ''
+    try:
+        body = response.json()
+    except Exception:
+        body = None
+    if isinstance(body, dict) and isinstance(body.get('error'), str) and body['error'].strip():
+        return body['error'].strip()
+    reason = headers.get(REFUSAL_REASON_HEADER)
+    if isinstance(reason, str):
+        return reason.partition(':')[0].strip()
+    return ''
 
 
 def _failure_text(response: Any) -> str:

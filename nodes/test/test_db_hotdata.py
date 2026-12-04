@@ -583,24 +583,63 @@ def test_an_unreachable_proxy_is_named_by_kind_never_by_address():
     assert str(raised.value) == 'hotdata: POST /v1/databases: the egress proxy could not be reached (ConnectError)'
 
 
-def test_a_hotdata_the_proxy_could_not_reach_is_not_replayed_on_post_and_says_why():
-    """The proxy's 502 for an upstream it could not reach is a 5xx: replayed for GET and DELETE only, as before."""
-    unreachable = _Resp(
-        502,
-        {'error': 'upstream_unreachable', 'message': 'hotdata could not be reached: a refused connection'},
-        headers={'x-rr-proxy': 'refused'},
-        text='{"error": "upstream_unreachable"}',
+def _proxy_failure(status, code, sentence='hotdata could not be reached: a refused connection', body=True):
+    """The egress proxy's own 5xx: its mark, its code and sentence in the header, and in the JSON body unless ``body`` is False."""
+    return _Resp(
+        status,
+        {'error': code, 'message': sentence} if body else None,
+        headers={'x-rr-proxy': 'refused', 'x-rr-proxy-error': f'{code}: {sentence}'},
+        text=json.dumps({'error': code, 'message': sentence}) if body else '',
     )
-    c, rec = _client([unreachable, _Resp(200, {'id': 'db-1'})])
+
+
+@pytest.mark.parametrize('status, code', [(502, 'upstream_unreachable'), (504, 'upstream_timeout')])
+@pytest.mark.parametrize('body', [True, False])
+def test_a_post_of_which_nothing_reached_hotdata_is_retried_and_succeeds(monkeypatch, status, code, body):
+    """Item 4: the proxy says nothing reached Hotdata, as a refused connection did before: any method is replayed."""
+    slept = []
+    monkeypatch.setattr(client_mod.time, 'sleep', lambda d: slept.append(d))
+    c, rec = _client([_proxy_failure(status, code, body=body), _Resp(200, {'id': 'db-1'})])
+    assert c.create_database('n', '24h') == {'id': 'db-1'}
+    assert len(rec.calls) == 2 and [call['method'] for call in rec.calls] == ['POST', 'POST']
+    # The same backoff the old connection-failure branch took: one capped, jittered delay
+    assert len(slept) == 1 and client_mod.BASE_BACKOFF_S <= slept[0] <= client_mod.MAX_BACKOFF_S
+
+
+def test_a_post_of_which_nothing_reached_hotdata_stops_at_the_budget_and_says_why():
+    c, rec = _client([_proxy_failure(502, 'upstream_unreachable')])
+    c.retry_budget_s = 0.0
     with pytest.raises(client_mod.HotdataError) as raised:
         c.create_database('n', '24h')
-    assert len(rec.calls) == 1
-    assert raised.value.status_code == 502
+    assert len(rec.calls) == 1 and raised.value.status_code == 502
     assert str(raised.value) == (
         'hotdata: POST /v1/databases failed with HTTP 502: '
         'the egress proxy refused it: hotdata could not be reached: a refused connection'
     )
-    c, rec = _client([unreachable, _Resp(200, {'status': 'succeeded'})])
+
+
+@pytest.mark.parametrize('status, code', [(502, 'upstream_broken'), (504, 'upstream_slow')])
+def test_a_post_that_began_going_out_is_not_retried(status, code):
+    """The request may have reached Hotdata: a POST is raised, never replayed; a GET still is."""
+    c, rec = _client([_proxy_failure(status, code, 'hotdata broke off'), _Resp(200, {'id': 'db-1'})])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.create_database('n', '24h')
+    assert len(rec.calls) == 1 and raised.value.status_code == status
+
+    c, rec = _client([_proxy_failure(status, code, 'hotdata broke off'), _Resp(200, {'status': 'succeeded'})])
+    assert c.get_query_run('run-1') == {'status': 'succeeded'}
+    assert len(rec.calls) == 2
+
+
+def test_hotdatas_own_502_keeps_todays_behaviour():
+    """No proxy mark: Hotdata answered, so its 502 is replayed for GET and DELETE only, whatever its body says."""
+    own = _Resp(502, {'error': 'upstream_unreachable'}, text='bad gateway')
+    c, rec = _client([own, _Resp(200, {'id': 'db-1'})])
+    with pytest.raises(client_mod.HotdataError, match='HTTP 502: bad gateway'):
+        c.create_database('n', '24h')
+    assert len(rec.calls) == 1
+
+    c, rec = _client([own, _Resp(200, {'status': 'succeeded'})])
     assert c.get_query_run('run-1') == {'status': 'succeeded'}
     assert len(rec.calls) == 2
 

@@ -84,7 +84,7 @@ A pipeline started with no connection chosen for the node is refused with `TASK_
   over 12s. Publish latency grows with the number of concurrent publishers; give each agent
   its own table, or its own database, when that matters.
 - Rate limits are dynamic and unpublished; the node honours `Retry-After` and retries shed requests, but a sustained overload surfaces as an error.
-- **A POST whose connection to Hotdata failed is not retried.** The node's requests go to the egress proxy; a failure to reach Hotdata comes back as the proxy's `502` or `504`, which the node replays for `GET` and `DELETE` only, as it does any 5xx. Before the proxy, a connection that was never made was retried on every method; the proxy does not yet say that nothing was sent. A failure to reach the proxy itself is still retried on every method.
+- **A request is retried after a failure to reach Hotdata only when nothing was sent.** The node's requests go to the egress proxy, which answers a failure to reach Hotdata with its own `502` or `504` and a code. `upstream_unreachable` and `upstream_timeout` (a refused connection, DNS, TLS, a connect timeout: nothing reached Hotdata) are retried on every method, `POST` included, within `job_timeout_secs`, as a connection that was never made always was. `upstream_broken` and `upstream_slow` (the request began going out) are retried for `GET` and `DELETE` only, as is Hotdata's own 5xx. A failure to reach the proxy itself is retried on every method.
 - **No redirect is followed.** No Hotdata call is known to redirect; a 3xx answer is raised as an error, where the former `requests` calls followed it.
 - Connections to external warehouses are configured on the Hotdata side, outside RocketRide's view.
 
