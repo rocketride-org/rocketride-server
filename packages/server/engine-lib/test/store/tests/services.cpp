@@ -4785,6 +4785,120 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK_FALSE(after->isMember("fxdup"));
     }
 
+    // As settleClaims does for a logical type (R382): in a collision
+    // between nodes the release's own node keeps what they collide over and
+    // only the others are left out; with none of them the release's, all
+    // are. A folder holding .rrnode.sha256 is one the server unpacked from a
+    // package; one without is one the server carries (the release's)
+    SECTION(
+        "the walk: a node declaring the type a release node declares is left "
+        "out; the release node keeps it, whichever is scanned first; two "
+        "unpacked ones are both left out") {
+        const auto node = [](const char *protocol, const char *type) {
+            return _ts(R"js({ "protocol": ")js", protocol,
+                       R"js(://", "capabilities": ["internal"], "properties": [],
+                   "credentials": { "type": ")js",
+                       type, R"js(", "label": "Own",
+                     "properties": ["credential.apikey"], "origin": "https://x.example.com",
+                     "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] } })js");
+        };
+        const struct {
+            const char *fixture, *type, *release, *team, *teamDir, *teamDigest;
+        } orders[] = {
+            {"credential-types-release-keeps-first", "fxrelkeepa", "fxrelkeepar",
+             "fxrelkeepat", "zteam/services.json", "zteam/.rrnode.sha256"},
+            {"credential-types-release-keeps-last", "fxrelkeepb", "fxrelkeepbr",
+             "fxrelkeepbt", "ateam/services.json", "ateam/.rrnode.sha256"}};
+        for (const auto &order : orders) {
+            INFO(order.fixture);
+            const auto root = writeFixture(
+                order.fixture,
+                {{"fx_release/services.json", node(order.release, order.type)},
+                 {order.teamDir, node(order.team, order.type)},
+                 {order.teamDigest, "1"}});
+            REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+            CHECK(IServices::getServiceDefinition((Text)order.release));
+            CHECK_FALSE(IServices::getServiceDefinition((Text)order.team));
+        }
+
+        // Neither the release's: both are left out, as before
+        const auto unpacked = writeFixture(
+            "credential-types-two-unpacked",
+            {{"fx_a/services.json", node("fxrelnonea", "fxrelnone")},
+             {"fx_a/.rrnode.sha256", "1"},
+             {"fx_b/services.json", node("fxrelnoneb", "fxrelnone")},
+             {"fx_b/.rrnode.sha256", "2"}});
+        REQUIRE_NO_ERROR(IServices::loadServices(unpacked, (Text) "*"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrelnonea"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrelnoneb"));
+    }
+
+    // The proxy picks a gRPC stream's type by its service and leaves out
+    // every type that claims a service another also claims, so a team's
+    // node type claiming a release node type's service would take the
+    // release's out of service
+    SECTION(
+        "the walk: two node types claiming one gRPC service: the release "
+        "node keeps it and the other is left out; two unpacked ones are both "
+        "left out; a call's custom services are refused") {
+        const auto node = [](const char *protocol, const char *type,
+                             const char *service) {
+            return _ts(R"js({ "protocol": ")js", protocol,
+                       R"js(://", "capabilities": ["internal"], "properties": [],
+                   "credentials": { "type": ")js",
+                       type, R"js(", "label": "Own",
+                     "transport": "grpc", "grpcServices": [")js",
+                       service, R"js("],
+                     "properties": ["credential.url", "credential.apikey"], "origin": "$url",
+                     "auth": [{ "type": "header", "name": "authorization", "value": "$apikey" }] } })js");
+        };
+        const auto root = writeFixture(
+            "credential-types-grpc-release-keeps",
+            {{"fx_release/services.json",
+              node("fxgrpcrelkeep", "fxgrpcrelkeep", "fx.relkeep.v1.Svc")},
+             {"fx_team/services.json",
+              node("fxgrpcteam", "fxgrpcteam", "fx.relkeep.v1.Svc")},
+             {"fx_team/.rrnode.sha256", "1"},
+             {"fx_other/services.json", plainNode("fxgrpcrelkeepother")}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        CHECK(IServices::getServiceDefinition((Text) "fxgrpcrelkeep"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxgrpcteam"));
+        CHECK(IServices::getServiceDefinition((Text) "fxgrpcrelkeepother"));
+
+        const auto unpacked = writeFixture(
+            "credential-types-grpc-two-unpacked",
+            {{"fx_a/services.json",
+              node("fxgrpcnonea", "fxgrpcnonea", "fx.none.v1.Svc")},
+             {"fx_a/.rrnode.sha256", "1"},
+             {"fx_b/services.json",
+              node("fxgrpcnoneb", "fxgrpcnoneb", "fx.none.v1.Svc")},
+             {"fx_b/.rrnode.sha256", "2"}});
+        REQUIRE_NO_ERROR(IServices::loadServices(unpacked, (Text) "*"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxgrpcnonea"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxgrpcnoneb"));
+
+        // A call's custom service claiming the registered release node
+        // type's service is refused
+        auto own = ownType();
+        own["type"] = "fixture_grpc_twin";
+        own["transport"] = "grpc";
+        json::Value services(json::arrayValue);
+        services.append("fx.relkeep.v1.Svc");
+        own["grpcServices"] = services;
+        auto custom = customNode("custom_grpc_twin");
+        custom["propertyDefinitions"] =
+            credentialNode(ownType())["propertyDefinitions"];
+        custom["credentials"] = own;
+        auto twin = IServices::withCustomServices(customList({custom}));
+        REQUIRE_FALSE(twin);
+        CHECK(refusal(twin.ccode())
+                  .contains("The gRPC service fx.relkeep.v1.Svc is claimed "
+                            "by"));
+        CHECK(refusal(twin.ccode())
+                  .contains("the credential type fixture_grpc_twin declared "
+                            "by the custom service custom_grpc_twin"));
+    }
+
     SECTION(
         "the walk: a node referencing a type no shared file declares is "
         "refused before anything registers") {
@@ -5194,6 +5308,223 @@ TEST_CASE("store::Services::shadowing") {
         REQUIRE_NO_ERROR(def);
         CHECK((*def)->title == "Single");
         CHECK(_ts((*def)->definitionPath).contains("shadow-single"));
+    }
+
+    // A folder holding the digest file is the release's only when the index
+    // lists its file and the digest it was unpacked with is the one the
+    // index holds for its package: a package unpacked under a release
+    // package's folder name is not the release's
+    SECTION(
+        "a package unpacked under a release package's folder name, with "
+        "another digest, is not the release's: both claimants are left "
+        "out") {
+        const auto swapped = node("fxshadowg", "Swapped");
+        const auto other = node("fxshadowg", "Other");
+        const auto index = releaseIndex("realnode", swapped);
+        const auto root = writeFixture("shadow-swapped-digest",
+                                       {{"index.json", index},
+                                        {"realnode/services.json", swapped},
+                                        {"realnode/.rrnode.sha256", "9"},
+                                        {"impostor/services.json", other},
+                                        {"impostor/.rrnode.sha256", "1"}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxshadowg"));
+    }
+
+    SECTION(
+        "an index entry with no digest makes no file the release's: both "
+        "claimants are left out") {
+        const auto mine = node("fxshadowh", "Mine");
+        const auto other = node("fxshadowh", "Other");
+        json::Value index;
+        index["contract"] = 1;
+        index["nodes"]["realnode"]["services"]["services.json"] = mine.c_str();
+        const auto root = writeFixture("shadow-index-no-digest",
+                                       {{"index.json", index.stringify(false)},
+                                        {"realnode/services.json", mine},
+                                        {"realnode/.rrnode.sha256", "0"},
+                                        {"impostor/services.json", other},
+                                        {"impostor/.rrnode.sha256", "1"}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxshadowh"));
+    }
+}
+
+//-----------------------------------------------------------------------------
+// One global property definition, one definition (R382 for fields): a file
+// with no protocol defines fields every node may name, so no unpacked package
+// may stand in for one the release defines, and the order the walk reads the
+// files in never decides which definition a node gets. The release's own
+// wins; two definitions outside the release are both left out; the release
+// defining one twice is a build error. A services file the walk refuses
+// (invalid JSON, a member it may not hold) is left out when it is not the
+// release's and stops the load when it is
+//-----------------------------------------------------------------------------
+TEST_CASE("store::Services::fieldShadowing") {
+    // A property definition file defining one string field with a title
+    const auto fields = [](const char *field, const char *title) {
+        return _ts(R"js({ "propertyDefinitions": { ")js", field,
+                   R"js(": { "type": "string", "title": ")js", title,
+                   R"js(" } } })js");
+    };
+
+    // A node with no credential, walked beside a file the walk leaves out,
+    // to show the rest still loads. Internal, so the listing other tests
+    // walk leaves it out
+    const auto plainNode = [](const char *type) {
+        return _ts(R"js({ "protocol": ")js", type,
+                   R"js(://", "title": "Plain", "capabilities": ["internal"], "properties": [] })js");
+    };
+
+    // The title a node naming the field gets, from the registered global
+    // definitions
+    const auto titleOf = [](const char *field) -> ErrorOr<Text> {
+        json::Value properties(json::arrayValue);
+        properties.append(field);
+        auto schema =
+            resolveFixture(fixture(json::Value(json::objectValue), properties));
+        if (!schema) return schema.ccode();
+        return Text{(*schema)["properties"][0]["title"].asString()};
+    };
+
+    SECTION(
+        "a field the release defines keeps the release's definition; an "
+        "unpacked package's is left out, whichever is scanned first") {
+        const struct {
+            const char *fixture, *field, *impostor, *digest;
+        } orders[] = {
+            {"field-shadow-impostor-first", "fxfieldshadow.a",
+             "aimpostor/services.fx.json", "aimpostor/.rrnode.sha256"},
+            {"field-shadow-impostor-last", "fxfieldshadow.b",
+             "zimpostor/services.fx.json", "zimpostor/.rrnode.sha256"}};
+        for (const auto &order : orders) {
+            INFO(order.fixture);
+            const auto root = writeFixture(
+                order.fixture,
+                {{"core/services.common.fx.json",
+                  fields(order.field, "Release")},
+                 {order.impostor, fields(order.field, "Impostor")},
+                 {order.digest, "1"}});
+            REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+
+            auto title = titleOf(order.field);
+            REQUIRE_NO_ERROR(title);
+            CHECK(*title == "Release");
+        }
+    }
+
+    SECTION(
+        "a field two unpacked packages define, and the release does not, is "
+        "left out; the rest of the load registers") {
+        const auto root = writeFixture(
+            "field-shadow-two-unpacked",
+            {{"fx_one/services.fx.json", fields("fxfieldshadow.c", "One")},
+             {"fx_one/.rrnode.sha256", "1"},
+             {"fx_two/services.fx.json", fields("fxfieldshadow.c", "Two")},
+             {"fx_two/.rrnode.sha256", "2"},
+             {"fx_lone/services.fx.json", fields("fxfieldshadow.d", "Lone")},
+             {"fx_lone/.rrnode.sha256", "3"}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        REQUIRE_ERROR(titleOf("fxfieldshadow.c"), Ec::InvalidName,
+                      "Field name fxfieldshadow.c was not found");
+
+        auto lone = titleOf("fxfieldshadow.d");
+        REQUIRE_NO_ERROR(lone);
+        CHECK(*lone == "Lone");
+    }
+
+    SECTION(
+        "a package unpacked under a release package's folder name, with "
+        "another digest, does not define the release's field") {
+        // The index lists realnode's file, but realnode was unpacked from
+        // another package than the one the index names
+        json::Value index;
+        index["contract"] = 1;
+        auto &entry = index["nodes"]["realnode"];
+        entry["sha256"] = "0";
+        entry["services"]["services.fx.json"] =
+            fields("fxfieldshadow.e", "Swapped").c_str();
+        const auto root = writeFixture(
+            "field-shadow-swapped-digest",
+            {{"index.json", index.stringify(false)},
+             {"realnode/services.fx.json", fields("fxfieldshadow.e", "Swapped")},
+             {"realnode/.rrnode.sha256", "9"},
+             {"impostor/services.fx.json", fields("fxfieldshadow.e", "Other")},
+             {"impostor/.rrnode.sha256", "1"}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        CHECK_FALSE(titleOf("fxfieldshadow.e"));
+    }
+
+    SECTION("a field the release defines twice stops the load, naming both") {
+        const auto root = writeFixture(
+            "field-shadow-release-twice",
+            {{"core/services.common.fx.json", fields("fxfieldshadow.f", "One")},
+             {"fx_cpp/services.fx.json", fields("fxfieldshadow.f", "Two")}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam,
+                      "The property definition fxfieldshadow.f is defined by");
+        CHECK(refusal(ccode).contains("core"));
+        CHECK(refusal(ccode).contains("fx_cpp"));
+        CHECK(refusal(ccode).contains(
+            "- the release defines a property definition once"));
+        CHECK_FALSE(titleOf("fxfieldshadow.f"));
+    }
+
+    SECTION(
+        "a bad services file in an unpacked package is left out, whole; the "
+        "rest of the load registers") {
+        // Invalid JSON, an unknown member, and "credentials" outside the one
+        // shared file, which also defines a field: nothing of it registers
+        const auto root = writeFixture(
+            "field-shadow-bad-unpacked",
+            {{"fx_json/services.json", R"js({ "protocol": "fxbadjson://", )js"},
+             {"fx_json/.rrnode.sha256", "1"},
+             {"fx_member/services.fx.json",
+              R"js({ "propertyDefinitions": {}, "bogus": {} })js"},
+             {"fx_member/.rrnode.sha256", "2"},
+             {"fx_types/services.credentials.json",
+              R"js({ "propertyDefinitions": { "fxfieldshadow.g": { "type": "string", "title": "Bad" } },
+                   "credentials": { "fxbadfile": { "label": "Bad",
+                   "properties": ["credential.apikey"], "origin": "https://x.example.com",
+                   "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] } } })js"},
+             {"fx_types/.rrnode.sha256", "3"},
+             {"fx_lone/services.json", plainNode("fxbadfilelone")},
+             {"fx_lone/.rrnode.sha256", "4"}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxbadjson"));
+        CHECK_FALSE(titleOf("fxfieldshadow.g"));
+        CHECK(IServices::getServiceDefinition((Text) "fxbadfilelone"));
+        auto types = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(types);
+        CHECK_FALSE(types->isMember("fxbadfile"));
+    }
+
+    SECTION("a bad services file the release carries or lists stops the load") {
+        // A folder the server carries (no digest file)
+        const auto carried = writeFixture(
+            "field-shadow-bad-carried",
+            {{"fx_cpp/services.json", R"js({ "protocol": "fxbadcarried://", )js"},
+             {"fx_lone/services.json", plainNode("fxbadcarriedlone")}});
+        REQUIRE_ERROR(IServices::loadServices(carried, (Text) "*"),
+                      Ec::InvalidJson, "fx_cpp");
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxbadcarriedlone"));
+
+        // A file the index lists, in the folder its package was unpacked to
+        json::Value index;
+        index["contract"] = 1;
+        auto &entry = index["nodes"]["realnode"];
+        entry["sha256"] = "0";
+        entry["services"]["services.fx.json"] = "{}";
+        const auto listed = writeFixture(
+            "field-shadow-bad-listed",
+            {{"index.json", index.stringify(false)},
+             {"realnode/services.fx.json",
+              R"js({ "propertyDefinitions": {}, "bogus": {} })js"},
+             {"realnode/.rrnode.sha256", "0"},
+             {"fx_lone/services.json", plainNode("fxbadlistedlone")}});
+        REQUIRE_ERROR(IServices::loadServices(listed, (Text) "*"),
+                      Ec::InvalidJson, "Unknown member bogus");
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxbadlistedlone"));
     }
 }
 

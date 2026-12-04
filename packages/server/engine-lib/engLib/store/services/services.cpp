@@ -2460,10 +2460,11 @@ static Text checkGrpcLists(const json::Value &decl);
 ///		serves its gRPC address too, "grpcOrigin": checkGrpcLists reads
 ///		its lists, checkGrpcOrigin the rest). That no two types
 ///		claim one service is the proxy's check (its table sees every type),
-///		but a node's type claiming a shared type's service collides
-///		(checkDeclarations, R306), so the start-up scan leaves its node out
-///		and a call's custom services are refused: the proxy cannot tell a
-///		node's type from a shared one, and would leave out both
+///		but a node's type claiming a shared type's service, or another
+///		node's type's, collides (checkDeclarations, R306), so the start-up
+///		scan leaves its node out (between nodes, all but the release's own)
+///		and a call's custom services are refused: the proxy cannot tell
+///		one type from another, and would leave out both
 ///	@param[in] decl
 ///		The type as authored
 //-------------------------------------------------------------------------
@@ -4589,6 +4590,131 @@ Error IServices::declareDefaultUrlMappers() noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Reads the release's index, which the build writes beside the nodes:
+///		<root>/index.json, {"contract", "archive", "nodes": {"<package
+///		folder>": {"sha256", "services": {"<services file name>": "<that
+///		file's text>"}, ...}}}. A missing or unreadable index is read as
+///		an empty one, which names no node: every dev tree and every test
+///		run has none
+///	@param[in] root
+///		The directory the walk started at
+//-------------------------------------------------------------------------
+static json::Value readReleaseIndex(const Path &root) {
+    auto text = file::fetch<TextChr>(root / "index.json");
+    if (!text) return {};
+    auto index = json::parse(*text);
+    if (!index || !index->isObject()) return {};
+    return _mv(*index);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The file the server's unpack writes into every node folder it
+///		unpacks from a package (node_packages.DIGEST_FILE, the package's
+///		digest): a folder without one is a folder the server carries. A
+///		change to one name is a change to both
+//-------------------------------------------------------------------------
+static constexpr const char *UnpackedDigestFile = ".rrnode.sha256";
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is this services file the release's own? It is when its package
+///		folder, the first one under the root, is one the server carries,
+///		or when the release's index lists its file and the folder was
+///		unpacked from the release's own package:
+///		- a folder the server carries holds no UnpackedDigestFile. The
+///		  server's unpack (node_packages.unpack) writes that file into
+///		  every package folder it unpacks, after the package's own files,
+///		  so a package can neither leave it out nor replace it with one of
+///		  its own; it refuses a package holding any file outside its own
+///		  folder; and it never unpacks over a folder that holds none. So no
+///		  unpacked package, a team's included, can make its own folder or
+///		  another read as one the server carries. This is what makes core
+///		  and the C++ nodes the release's own: the index lists only the
+///		  archived nodes;
+///		- the index lists <root>/<package folder>/<file name> for a package
+///		  and services file, the digest the folder's UnpackedDigestFile
+///		  holds (the one its package was unpacked with, which the unpack
+///		  checked against the package's files: node_packages.digest_of,
+///		  whitespace trimmed) is the "sha256" the index holds for that
+///		  package, so a package unpacked under a release package's folder
+///		  name is not the release's; with no digest in the index for it, a
+///		  file is not the release's. And, when a logical type is given,
+///		  the text the index holds for the file declares that logical
+///		  type: its protocol with "://" off, as parseDefinition reads it
+///	@param[in] index
+///		The release's index (readReleaseIndex)
+///	@param[in] root
+///		The directory the walk started at
+///	@param[in] path
+///		The services file
+///	@param[in] logicalType
+///		The logical type the file defines, or nullptr for a property
+///		definition file, or one that could not be read as a definition
+//-------------------------------------------------------------------------
+static bool isReleaseFile(const json::Value &index, const Path &root,
+                          const Path &path, const iText *logicalType) {
+    // Its package folder, the first one under the root, and its file name
+    // below that, joined with '/' as the index keys it
+    if (!path.isChildOf(root, false) || path.count() < root.count() + 2)
+        return false;
+    const auto package = _ts(path.at(root.count()));
+    Text name;
+    for (auto at = root.count() + 1; at < path.count(); ++at)
+        name = name ? _ts(name, "/", path.at(at)) : _ts(path.at(at));
+
+    // In a folder the server carries: no package the server unpacked
+    // leaves its folder without the digest file
+    const auto digestPath = root / package / UnpackedDigestFile;
+    if (!file::exists(digestPath)) return true;
+
+    // Listed by the index
+    if (!index.isObject() || !index.isMember("nodes")) return false;
+    const auto &nodes = index["nodes"];
+    if (!nodes.isObject() || !nodes.isMember(package)) return false;
+    const auto &entry = nodes[package];
+    if (!entry.isObject() || !entry.isMember("services")) return false;
+    const auto &services = entry["services"];
+    if (!services.isObject() || !services.isMember(name)) return false;
+    if (!services[name].isString()) return false;
+
+    // Unpacked from the release's own package: the digest it was unpacked
+    // with is the one the index holds for it
+    if (!entry.isMember("sha256") || !entry["sha256"].isString()) return false;
+    const Text released = entry["sha256"].asString();
+    auto unpacked = file::fetch<TextChr>(digestPath);
+    if (!released || !unpacked) return false;
+    Text digest{unpacked->toTextView()};
+    digest.trim();
+    if (digest != released) return false;
+
+    // And the text listed for it declares the same logical type
+    if (!logicalType) return true;
+    const Text text = services[name].asString();
+    auto listed = json::parse(text);
+    if (!listed || !listed->isObject()) return false;
+    const auto parsed = listed->lookup<iText>("protocol").split(':');
+    return !parsed.empty() && parsed[0] == *logicalType;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is this definition the release's own? isReleaseFile, for the file
+///		it came from and the logical type it defines
+///	@param[in] index
+///		The release's index (readReleaseIndex)
+///	@param[in] root
+///		The directory the walk started at
+///	@param[in] def
+///		The definition, with the file it came from
+//-------------------------------------------------------------------------
+static bool isReleaseDefinition(const json::Value &index, const Path &root,
+                                const IServices::ServiceDefinition &def) {
+    return isReleaseFile(index, root, def.definitionPath, &def.logicalType);
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		The one file that declares the shared credential types, relative
 ///		to the nodes directory a walk starts at
 //-------------------------------------------------------------------------
@@ -4599,14 +4725,17 @@ static constexpr const char *SharedCredentialsFile =
 //-------------------------------------------------------------------------
 /// @details
 ///		Reads a property definition file (one that names no protocol) into
-///		the walk: its propertyDefinitions join the global property name
-///		space and its credential types wait for the walk to end, when they
-///		are settled (settleCredentialTypes). "propertyDefinitions" and
-///		"credentials" are its only members; anything else refuses the
-///		file, so nothing it holds is ever silently ignored. Only
-///		SharedCredentialsFile, under the walk's root, may hold
-///		"credentials": it is the one file a code owner reviews for what a
-///		credential may reach, so a type in any other file is refused
+///		the walk: its propertyDefinitions wait for the walk to end, when
+///		each field's definition is settled (settleFields) into the global
+///		property name space, and so do its credential types
+///		(settleCredentialTypes). "propertyDefinitions" and "credentials"
+///		are its only members; anything else refuses the file, so nothing
+///		it holds is ever silently ignored. Only SharedCredentialsFile,
+///		under the walk's root, may hold "credentials": it is the one file
+///		a code owner reviews for what a credential may reach, so a type in
+///		any other file is refused. The whole file is checked before any of
+///		it joins the walk, so a refused file adds nothing (the walk leaves
+///		a refused file out when it is not the release's)
 ///	@param[in] definition
 ///		The full parsed json definition
 ///	@param[in] definitionPath
@@ -4623,17 +4752,14 @@ Error IServices::readSharedFile(const json::Value &definition,
                          "- it may declare only \"propertyDefinitions\" and "
                          "\"credentials\"");
 
-    if (definition.isMember("propertyDefinitions")) {
-        const auto &fields = definition["propertyDefinitions"];
-        if (!fields.isObject())
-            return APERR(Ec::InvalidJson,
-                         "\"propertyDefinitions\" is not an object in",
-                         definitionPath);
-        for (const auto &field : fields.getMemberNames())
-            scan.fields[field] = fields[field];
-    }
+    const bool hasFields = definition.isMember("propertyDefinitions");
+    if (hasFields && !definition["propertyDefinitions"].isObject())
+        return APERR(Ec::InvalidJson,
+                     "\"propertyDefinitions\" is not an object in",
+                     definitionPath);
 
-    if (definition.isMember("credentials")) {
+    const bool hasTypes = definition.isMember("credentials");
+    if (hasTypes) {
         if (definitionPath !=
             scan.root / SharedCredentialsDir / SharedCredentialsFile)
             return APERR(Ec::InvalidParam, "The property definition file",
@@ -4649,13 +4775,100 @@ Error IServices::readSharedFile(const json::Value &definition,
                          "\"credentials\" is not an object of credential "
                          "types in",
                          definitionPath);
-        for (const auto &name : types.getMemberNames()) {
+        for (const auto &name : types.getMemberNames())
             if (!isTypeName(name))
                 return APERR(Ec::InvalidParam, "The credential type name", name,
                              "in", definitionPath,
                              "is not 1 to 64 lowercase letters, digits or _");
+    }
+
+    // Checked: every field and type joins the walk, each with its file
+    if (hasFields) {
+        const auto &fields = definition["propertyDefinitions"];
+        for (const auto &field : fields.getMemberNames())
+            scan.fieldClaims[field].emplace_back(definitionPath, fields[field]);
+    }
+    if (hasTypes) {
+        const auto &types = definition["credentials"];
+        for (const auto &name : types.getMemberNames())
             scan.types[name].emplace_back(definitionPath, types[name]);
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Settles which definition of each global property definition the
+///		walk found is registered, once the walk is done, as settleClaims
+///		does for a logical type: a node names a field by its name, so a
+///		field has one definition, and the order the files were read in
+///		never decides which. One bad node must not take the engine down,
+///		and no node may stand in for a field the release defines:
+///		- defined once, and not registered yet: kept;
+///		- defined more than once, one definition the release's own (a
+///		  file in a folder the server carries, or one the release's index
+///		  lists: isReleaseFile): the release's is kept and every other is
+///		  left out;
+///		- defined more than once and none of them the release's: every
+///		  one is left out;
+///		- defined more than once by the release itself: refused, naming
+///		  every file (a shipped tree that defines a field twice is a
+///		  build error, as a broken shipped file is);
+///		- already registered by an earlier load (only the engine tests
+///		  load twice): the registered definition stays and every
+///		  newcomer is left out.
+///		A definition left out is logged (LOG Always, "ERROR: ..."), naming
+///		its file and the field, and is not registered
+///	@param[in,out] scan
+///		The walk: its field claims are settled into its fields
+//-------------------------------------------------------------------------
+Error IServices::settleFields(Scan &scan) {
+    for (auto &[field, claimants] : scan.fieldClaims) {
+        // Already registered: the held definition stays
+        if (m_fields.find(field) != m_fields.end()) {
+            for (const auto &claimant : claimants)
+                LOG(Always, "ERROR: The property definition", field, "in",
+                    claimant.first, "is left out:", field,
+                    "is already registered by an earlier load");
+            continue;
         }
+
+        // Defined once
+        if (claimants.size() == 1) {
+            scan.fields[field] = _mv(claimants.front().second);
+            continue;
+        }
+
+        // Defined more than once: the release's own, when exactly one of
+        // them is
+        std::vector<size_t> released;
+        for (size_t at = 0; at < claimants.size(); ++at)
+            if (isReleaseFile(scan.index, scan.root, claimants[at].first,
+                              nullptr))
+                released.push_back(at);
+        std::vector<Text> files;
+        for (const auto &claimant : claimants)
+            files.push_back(_ts(claimant.first));
+        if (released.size() > 1)
+            return APERR(Ec::InvalidParam, "The property definition", field,
+                         "is defined by", joinNames(files),
+                         "- the release defines a property definition once");
+        if (released.size() == 1) {
+            auto &kept = claimants[released.front()];
+            for (const auto &claimant : claimants) {
+                if (&claimant == &kept) continue;
+                LOG(Always, "ERROR: The property definition", field, "in",
+                    claimant.first, "is left out:", field,
+                    "is defined by the release in", kept.first);
+            }
+            scan.fields[field] = _mv(kept.second);
+            continue;
+        }
+
+        // None of them the release's: every one is left out
+        LOG(Always, "ERROR: The property definition", field,
+            "is left out: it is defined by", joinNames(files),
+            "and the release defines none of them");
     }
     return {};
 }
@@ -6249,11 +6462,15 @@ Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
 /// @details
 ///		Finds the credential types a node declares that collide: one a
 ///		shared file declares (the shared file's is the type), one more
-///		than one node declares (neither is the type), and one that claims
-///		a gRPC service a shared type serves (R306: the proxy picks a
+///		than one node declares (neither is the type, unless released says
+///		exactly one of them is the release's: that one keeps it), one that
+///		claims a gRPC service a shared type serves (R306: the proxy picks a
 ///		stream's type by its service and leaves out every type that claims
 ///		one twice, so a node's claim would take the shared type out of
-///		service; the node's type is the one that collides). The given
+///		service; the node's type is the one that collides), and two node
+///		types that claim one gRPC service (for the same reason; neither
+///		keeps it, unless released says exactly one of their nodes is the
+///		release's: that one keeps it). The given
 ///		services are checked with the registered ones they do not replace,
 ///		so a node scanned later, or a custom service, meets every
 ///		declaration already made; only the given ones are a collision's
@@ -6271,10 +6488,16 @@ Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
 ///	@param[out] collisions
 ///		When given, every collision, in the order found, instead of the
 ///		first one's refusal
+///	@param[in] released
+///		When given, the logical types of the given services that are the
+///		release's own (the start-up scan's isReleaseDefinition): in a
+///		collision between nodes only, all of them given ones, the one
+///		release node keeps its type and only the others are offenders
 //-------------------------------------------------------------------------
 Error IServices::checkDeclarations(const ServiceDefinitions &services,
                                    const CredentialTypes &pending,
-                                   std::vector<Collision> *collisions) {
+                                   std::vector<Collision> *collisions,
+                                   const std::set<iText> *released) {
     // Who declares each type a node declares, and the gRPC services each
     // such type claims (read as authored: a malformed list is the type's
     // own check's to refuse, when the node's schema is built). Each
@@ -6282,6 +6505,7 @@ Error IServices::checkDeclarations(const ServiceDefinitions &services,
     // the one a collision names as its offender
     std::map<Text, std::vector<Text>> declared;
     std::map<Text, std::vector<iText>> givenBy;
+    std::map<iText, Text> described;
     struct Claim {
         Text service, type, who;
         std::optional<iText> given;
@@ -6293,7 +6517,10 @@ Error IServices::checkDeclarations(const ServiceDefinitions &services,
         if (!declaresType(block) || !block["type"].isString()) return;
         const Text name{block["type"].asString()};
         declared[name].push_back(describeService(def));
-        if (given) givenBy[name].push_back(def.logicalType);
+        if (given) {
+            givenBy[name].push_back(def.logicalType);
+            described[def.logicalType] = describeService(def);
+        }
         if (!block["grpcServices"].isArray()) return;
         for (const auto &service : block["grpcServices"])
             if (service.isString())
@@ -6315,6 +6542,33 @@ Error IServices::checkDeclarations(const ServiceDefinitions &services,
             refusal = _mv(words);
     };
 
+    // A collision between nodes, every one of them a given one: when
+    // exactly one is the release's own, it keeps what they collide over and
+    // only the others are offenders (the words say which keeps it); else
+    // every given one is. A registered one involved always stays, so the
+    // given ones are its offenders, as before
+    const auto collideNodes = [&](const Text &words,
+                                  std::vector<iText> offenders,
+                                  bool allGiven) {
+        std::optional<iText> kept;
+        if (released && allGiven)
+            for (const auto &logicalType : offenders) {
+                if (!released->count(logicalType)) continue;
+                if (kept) {
+                    kept.reset();
+                    break;
+                }
+                kept = logicalType;
+            }
+        if (!kept) return collide(words, _mv(offenders));
+        offenders.erase(
+            std::remove(offenders.begin(), offenders.end(), *kept),
+            offenders.end());
+        collide(_ts(words, "; the release's own, ", described[*kept],
+                    ", keeps it"),
+                _mv(offenders));
+    };
+
     for (const auto &[name, who] : declared) {
         // A shared type is the shared file's
         const CredentialType *shared = nullptr;
@@ -6332,13 +6586,14 @@ Error IServices::checkDeclarations(const ServiceDefinitions &services,
             continue;
         }
 
-        // A node's own type is that node's alone
+        // A node's own type is that node's alone: the release's own node
+        // keeps it, or no node does
         if (who.size() > 1)
-            collide(_ts("The credential type ", name, " is declared by ",
-                        joinNames(who),
-                        " - a type more than one node uses belongs in the "
-                        "shared file (services.credentials.json)"),
-                    givenBy[name]);
+            collideNodes(_ts("The credential type ", name, " is declared by ",
+                             joinNames(who),
+                             " - a type more than one node uses belongs in "
+                             "the shared file (services.credentials.json)"),
+                         givenBy[name], givenBy[name].size() == who.size());
     }
 
     // A gRPC service a shared type serves is that type's (R306). The proxy
@@ -6370,6 +6625,36 @@ Error IServices::checkDeclarations(const ServiceDefinitions &services,
                     " serves - a node's type never takes a shared type's "
                     "service"),
                 _mv(offenders));
+    }
+
+    // A gRPC service no shared type serves, claimed by two node types: the
+    // proxy would leave out both, so the release's own node keeps it, or
+    // no node does
+    std::map<Text, std::vector<const Claim *>> claimedBy;
+    for (const auto &claim : claims)
+        if (served.find(claim.service) == served.end())
+            claimedBy[claim.service].push_back(&claim);
+    for (const auto &[service, claimants] : claimedBy) {
+        std::set<Text> types, who;
+        std::set<iText> given;
+        bool allGiven = true;
+        for (const auto *claim : claimants) {
+            types.insert(claim->type);
+            who.insert(_ts("the credential type ", claim->type,
+                           " declared by ", claim->who));
+            if (claim->given)
+                given.insert(*claim->given);
+            else
+                allGiven = false;
+        }
+        // One type, or none of the services being checked among them
+        // (registered ones met when they were checked)
+        if (types.size() < 2 || given.empty()) continue;
+        collideNodes(_ts("The gRPC service ", service, " is claimed by ",
+                         joinNames(std::vector<Text>(who.begin(), who.end())),
+                         " - the proxy serves a gRPC service by one "
+                         "credential type only"),
+                     std::vector<iText>(given.begin(), given.end()), allGiven);
     }
     if (refusal) return APERR(Ec::InvalidParam, *refusal);
 
@@ -6405,11 +6690,15 @@ Error IServices::checkDeclarations(const ServiceDefinitions &services,
 ///		  property definitions and the registered ones;
 ///		- a type a node declares that collides with a shared type (by
 ///		  name, or by a gRPC service the shared type serves) or with
-///		  another node's (by name) leaves out the node that declares it
-///		  (checkDeclarations): its service definition, with the type, is
-///		  not registered, so the node never loads half-made, and the
-///		  shared type and every other node still load. A collision whose
-///		  offender is registered already (a second load) is refused.
+///		  another node's (by name, or by a gRPC service both claim) leaves
+///		  out the node that declares it (checkDeclarations): its service
+///		  definition, with the type, is not registered, so the node never
+///		  loads half-made, and the shared type and every other node still
+///		  load. In a collision between nodes the release's own node
+///		  (isReleaseDefinition), when exactly one is, keeps its type and
+///		  only the others are left out; else all of them are. A
+///		  collision whose offender is registered already (a second load)
+///		  is refused.
 ///		Each one left out is logged (LOG Always, "ERROR: ..."), naming
 ///		its file, its service or type, and what it collided with. A
 ///		malformed shared type and a node referencing a type no shared
@@ -6460,9 +6749,16 @@ Error IServices::settleCredentialTypes(Scan &scan) {
     }
 
     // No node declares a shared type or claims its gRPC service, and no two
-    // declare the same one: each node whose type collides is left out
+    // declare the same one or claim one gRPC service: each node whose type
+    // collides is left out, but for the release's own node in a collision
+    // between nodes
+    std::set<iText> released;
+    for (const auto &[logicalType, def] : scan.services)
+        if (isReleaseDefinition(scan.index, scan.root, def))
+            released.insert(logicalType);
     std::vector<Collision> collisions;
-    if (auto ccode = checkDeclarations(scan.services, pending, &collisions))
+    if (auto ccode = checkDeclarations(scan.services, pending, &collisions,
+                                       &released))
         return ccode;
 
     // Only a second load (the engine tests) can find a registered node
@@ -6545,35 +6841,17 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
         auto contents = file::fetch<TextChr>(definitionPath);
         if (!contents) continue;
 
-        // Parse it into json
-        auto serviceJson = json::parse(*contents);
-        if (!serviceJson)
-            return APERR(Ec::InvalidJson, serviceJson.ccode().message(), " in",
-                         definitionPath);
-
-        // A file with no protocol defines global property definitions and
-        // shared credential types - refused if still in the old format, or
-        // if it holds anything else
-        if (!serviceJson->lookup<iText>("protocol")) {
-            if (auto ccode = requireNewFormat(*serviceJson, definitionPath))
+        // A file the walk refuses stops the load when it is the release's
+        // (a broken shipped file is a build error); any other is left out,
+        // whole, with the refusal logged, and the walk goes on: one bad
+        // node must not take the engine down
+        if (auto ccode =
+                scanFile(contents->toTextView(), definitionPath, scan)) {
+            if (isReleaseFile(scan.index, scan.root, definitionPath, nullptr))
                 return ccode;
-
-            LOG(Services, "    Define global fields and credential types");
-            if (auto ccode = readSharedFile(*serviceJson, definitionPath, scan))
-                return ccode;
-            continue;
+            LOG(Always, "ERROR: The services file", definitionPath,
+                "is left out:", ccode.message());
         }
-
-        // Parse it the way a custom service is parsed, then keep it with
-        // every other definition of its logical type: which one registers
-        // is settled once the walk is done (settleClaims), never by the
-        // order the files were read in
-        auto def = parseDefinition(_mv(*serviceJson), definitionPath);
-        if (!def) return def.ccode();
-        if (!*def) continue;
-
-        const auto logicalType = (*def)->logicalType;
-        scan.claims[logicalType].push_back(_mv(**def));
     }
 
     return {};
@@ -6581,90 +6859,48 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Reads the release's index, which the build writes beside the nodes:
-///		<root>/index.json, {"contract", "archive", "nodes": {"<package
-///		folder>": {"sha256", "services": {"<services file name>": "<that
-///		file's text>"}, ...}}}. A missing or unreadable index is read as
-///		an empty one, which names no node: every dev tree and every test
-///		run has none
-///	@param[in] root
-///		The directory the walk started at
+///		Reads one services file into the walk (scanServices): a file with
+///		no protocol is a property definition file (readSharedFile), any
+///		other is a service definition, parsed the way a custom service is
+///		and kept with every other definition of its logical type, so which
+///		one registers is settled once the walk is done (settleClaims),
+///		never by the order the files were read in. Invalid JSON, the old
+///		format, a member a property definition file may not hold, or a
+///		definition parseDefinition refuses is refused, and a refused file
+///		adds nothing to the walk
+///	@param[in] contents
+///		The file's text
+///	@param[in] definitionPath
+///		The file
+///	@param[in,out] scan
+///		The walk
 //-------------------------------------------------------------------------
-static json::Value readReleaseIndex(const Path &root) {
-    auto text = file::fetch<TextChr>(root / "index.json");
-    if (!text) return {};
-    auto index = json::parse(*text);
-    if (!index || !index->isObject()) return {};
-    return _mv(*index);
-}
+Error IServices::scanFile(TextView contents, const Path &definitionPath,
+                          Scan &scan) {
+    // Parse it into json
+    auto serviceJson = json::parse(contents);
+    if (!serviceJson)
+        return APERR(Ec::InvalidJson, serviceJson.ccode().message(), " in",
+                     definitionPath);
 
-//-------------------------------------------------------------------------
-/// @details
-///		The file the server's unpack writes into every node folder it
-///		unpacks from a package (node_packages.DIGEST_FILE, the package's
-///		digest): a folder without one is a folder the server carries. A
-///		change to one name is a change to both
-//-------------------------------------------------------------------------
-static constexpr const char *UnpackedDigestFile = ".rrnode.sha256";
+    // A file with no protocol defines global property definitions and
+    // shared credential types - refused if still in the old format, or
+    // if it holds anything else
+    if (!serviceJson->lookup<iText>("protocol")) {
+        if (auto ccode = requireNewFormat(*serviceJson, definitionPath))
+            return ccode;
 
-//-------------------------------------------------------------------------
-/// @details
-///		Is this definition the release's own? It is when its package
-///		folder, the first one under the root, is one the server carries,
-///		or when the release's index lists its file:
-///		- a folder the server carries holds no UnpackedDigestFile. The
-///		  server's unpack (node_packages.unpack) writes that file into
-///		  every package folder it unpacks, after the package's own files,
-///		  so a package can neither leave it out nor replace it with one of
-///		  its own; it refuses a package holding any file outside its own
-///		  folder; and it never unpacks over a folder that holds none. So no
-///		  unpacked package, a team's included, can make its own folder or
-///		  another read as one the server carries. This is what makes core
-///		  and the C++ nodes the release's own: the index lists only the
-///		  archived nodes;
-///		- the index lists <root>/<package folder>/<file name> for a package
-///		  and services file, and the text the index holds for that file
-///		  declares the same logical type: its protocol with "://" off, as
-///		  parseDefinition reads it
-///	@param[in] index
-///		The release's index (readReleaseIndex)
-///	@param[in] root
-///		The directory the walk started at
-///	@param[in] def
-///		The definition, with the file it came from
-//-------------------------------------------------------------------------
-static bool isReleaseDefinition(const json::Value &index, const Path &root,
-                                const IServices::ServiceDefinition &def) {
-    // Its package folder, the first one under the root, and its file name
-    // below that, joined with '/' as the index keys it
-    const auto &path = def.definitionPath;
-    if (!path.isChildOf(root, false) || path.count() < root.count() + 2)
-        return false;
-    const auto package = _ts(path.at(root.count()));
-    Text name;
-    for (auto at = root.count() + 1; at < path.count(); ++at)
-        name = name ? _ts(name, "/", path.at(at)) : _ts(path.at(at));
+        LOG(Services, "    Define global fields and credential types");
+        return readSharedFile(*serviceJson, definitionPath, scan);
+    }
 
-    // In a folder the server carries: no package the server unpacked
-    // leaves its folder without the digest file
-    if (!file::exists(root / package / UnpackedDigestFile)) return true;
+    auto def = parseDefinition(_mv(*serviceJson), definitionPath);
+    if (!def) return def.ccode();
+    if (!*def) return {};
 
-    // Listed by the index
-    if (!index.isObject() || !index.isMember("nodes")) return false;
-    const auto &nodes = index["nodes"];
-    if (!nodes.isObject() || !nodes.isMember(package)) return false;
-    const auto &entry = nodes[package];
-    if (!entry.isObject() || !entry.isMember("services")) return false;
-    const auto &services = entry["services"];
-    if (!services.isObject() || !services.isMember(name)) return false;
-    if (!services[name].isString()) return false;
-
-    // And the text listed for it declares the same logical type
-    const Text text = services[name].asString();
-    auto listed = json::parse(text);
-    if (!listed || !listed->isObject()) return false;
-    const auto parsed = listed->lookup<iText>("protocol").split(':');
-    return !parsed.empty() && parsed[0] == def.logicalType;
+    const auto logicalType = (*def)->logicalType;
+    scan.claims[logicalType].push_back(_mv(**def));
+    return {};
 }
 
 //-------------------------------------------------------------------------
@@ -6676,7 +6912,8 @@ static bool isReleaseDefinition(const json::Value &index, const Path &root,
 ///		- defined once, and not registered yet: kept;
 ///		- defined more than once: the release's own is kept, the one
 ///		  definition in a folder the server carries or whose file the
-///		  release's index lists (isReleaseDefinition), and every other
+///		  release's index lists, in a folder unpacked from the release's
+///		  own package (isReleaseDefinition), and every other
 ///		  claimant is left out. When none of them is the release's, or
 ///		  more than one is (in a dev tree every folder is one the server
 ///		  carries), every claimant is left out;
@@ -6695,9 +6932,6 @@ static bool isReleaseDefinition(const json::Value &index, const Path &root,
 ///		The walk: its claims are settled into its services
 //-------------------------------------------------------------------------
 void IServices::settleClaims(Scan &scan) {
-    // Read once per load
-    const auto index = readReleaseIndex(scan.root);
-
     for (auto &[logicalType, claimants] : scan.claims) {
         // Already registered: the held definition stays
         if (const auto held = m_services.find(logicalType);
@@ -6720,7 +6954,7 @@ void IServices::settleClaims(Scan &scan) {
         // exactly one of them
         std::vector<size_t> released;
         for (size_t at = 0; at < claimants.size(); ++at)
-            if (isReleaseDefinition(index, scan.root, claimants[at]))
+            if (isReleaseDefinition(scan.index, scan.root, claimants[at]))
                 released.push_back(at);
         if (released.size() == 1) {
             auto &kept = claimants[released.front()];
@@ -6748,14 +6982,16 @@ void IServices::settleClaims(Scan &scan) {
 //-------------------------------------------------------------------------
 /// @details
 ///		Walks one directory of service definitions (scanServices), settles
-///		which definition of each logical type registers (settleClaims) and
-///		the credential types it found (settleCredentialTypes), and only
-///		then registers what it found: the global property definitions,
-///		then every service and its factories. A refused directory
-///		registers nothing; a definition settleClaims leaves out, or one
-///		settleCredentialTypes leaves out for its credential type, is not
-///		registered and the rest still load. init() runs it over the nodes
-///		tree
+///		which definition of each global property definition registers
+///		(settleFields), which definition of each logical type registers
+///		(settleClaims) and the credential types it found
+///		(settleCredentialTypes), and only then registers what it found:
+///		the global property definitions, then every service and its
+///		factories. A refused directory registers nothing; a services file
+///		the walk refuses outside the release, a definition settleFields or
+///		settleClaims leaves out, or one settleCredentialTypes leaves out
+///		for its credential type, is not registered and the rest still
+///		load. init() runs it over the nodes tree
 ///	@param[in] path
 ///		The directory to walk
 ///	@param[in] mask
@@ -6764,7 +7000,9 @@ void IServices::settleClaims(Scan &scan) {
 Error IServices::loadServices(const Path &path, const Text &mask) noexcept {
     Scan scan;
     scan.root = path;
+    scan.index = readReleaseIndex(path);
     if (auto ccode = scanServices(path, mask, scan)) return ccode;
+    if (auto ccode = settleFields(scan)) return ccode;
     settleClaims(scan);
     if (auto ccode = settleCredentialTypes(scan)) return ccode;
 
@@ -6797,8 +7035,22 @@ Error IServices::init() noexcept {
     // Start at the root
     if (auto ccode = loadServices(rootPath, (Text) "*")) return ccode;
 
-    // Update all the fields
-    if (auto ccode = updateDefinitions(m_services)) return ccode;
+    // Update all the fields. A node outside the release whose properties
+    // do not expand (one naming a field the scan left out, say) is left
+    // out, logged, as the scan leaves out its bad files: one bad node must
+    // not take the engine down. The release's own stops the load, as before
+    const auto index = readReleaseIndex(rootPath);
+    for (auto item = m_services.begin(); item != m_services.end();) {
+        auto &def = item->second;
+        if (auto ccode = buildSchema(def)) {
+            if (isReleaseDefinition(index, rootPath, def)) return ccode;
+            LOG(Always, "ERROR: The service", item->first, "in",
+                def.definitionPath, "is left out:", ccode.message());
+            item = m_services.erase(item);
+            continue;
+        }
+        ++item;
+    }
 
     // Declare any mappers that we not specifically registered
     // with the physical endpoint driver

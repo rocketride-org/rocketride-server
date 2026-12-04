@@ -200,15 +200,17 @@ public:
     ///		credential types are settled (the shared ones resolved, a
     ///		reference to an undeclared one refused) and only then is
     ///		anything registered, so a refused directory registers
-    ///		nothing. A logical type more than one definition claims,
-    ///		or one already registered, is settled by settleClaims, and
-    ///		a credential type that collides with another (by name, or
-    ///		by a gRPC service a shared type serves) by
-    ///		settleCredentialTypes: what they leave out is logged and
-    ///		not registered, and the rest still load. init() runs it
-    ///		over the nodes
-    ///		tree; public so a fixture directory can be loaded in a
-    ///		test
+    ///		nothing. A services file it refuses (invalid JSON, a member
+    ///		it may not hold) outside the release is left out, a global
+    ///		property definition more than one file defines is settled
+    ///		by settleFields, a logical type more than one definition
+    ///		claims, or one already registered, by settleClaims, and a
+    ///		credential type that collides with another (by name, or by
+    ///		a gRPC service) by settleCredentialTypes: what they leave
+    ///		out is logged and not registered, and the rest still load;
+    ///		the release's own definition wins. init() runs it over the
+    ///		nodes tree; public so a fixture directory can be loaded in
+    ///		a test
     //-----------------------------------------------------------------
     static Error loadServices(const Path &path, const Text &mask) noexcept;
 
@@ -320,7 +322,9 @@ private:
     ///	@details
     ///		What one directory walk found, registered only once the
     ///		credential types are settled: the global property
-    ///		definitions, the shared credential type declarations (every
+    ///		definitions (every file that defines a field, in
+    ///		fieldClaims, and the one per field settleFields keeps in
+    ///		fields), the shared credential type declarations (every
     ///		file that declares a name, so a second one is named in the
     ///		error) and the service definitions: every definition the
     ///		walk found, by logical type, in claims (each carries its
@@ -328,10 +332,13 @@ private:
     ///		services. root is the directory the walk starts at, which
     ///		the one shared credentials file
     ///		(core/services.credentials.json) and the release's index
-    ///		(index.json) are found under
+    ///		(index.json, read once into index) are found under
     //-----------------------------------------------------------------
     struct Scan {
         Path root;
+        json::Value index;
+        std::map<iText, std::vector<std::pair<Path, json::Value>>>
+            fieldClaims;
         ServiceFields fields;
         std::map<Text, std::vector<std::pair<Path, json::Value>>> types;
         std::map<iText, std::vector<ServiceDefinition>> claims;
@@ -409,13 +416,17 @@ private:
     //-------------------------------------------------------------
     static Error declareDefaultUrlMappers() noexcept;
     static Error scanServices(const Path &path, const Text &mask, Scan &scan);
+    static Error scanFile(TextView contents, const Path &definitionPath,
+                          Scan &scan);
     static void settleClaims(Scan &scan);
+    static Error settleFields(Scan &scan);
     static Error readSharedFile(const json::Value &definition,
                                 const Path &definitionPath, Scan &scan);
     static Error settleCredentialTypes(Scan &scan);
     static Error checkDeclarations(const ServiceDefinitions &services,
                                    const CredentialTypes &pending = {},
-                                   std::vector<Collision> *collisions = nullptr);
+                                   std::vector<Collision> *collisions = nullptr,
+                                   const std::set<iText> *released = nullptr);
     static ErrorOr<json::Value> resolveCredentialType(ServiceContext &context,
                                                       const Text &name,
                                                       const json::Value &decl,
