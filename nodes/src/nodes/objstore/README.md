@@ -112,8 +112,8 @@ old URL into the node's hidden `stateKey`, and at each run the server completes
 it with the access key ID of the node's S3 connection, a plain field of the
 connection. It holds while that connection is for the store the pipe used and
 holds the access key ID the pipe used. When the pipe set no URL, the store is any
-endpoint under `amazonaws.com` or `amazonaws.com.cn` on its default port (443,
-or 80 over http). An endpoint on another port, or in another AWS partition (such
+endpoint under `amazonaws.com` or `amazonaws.com.cn` on port 443 or 80, either
+of which counts as default whatever the scheme. An endpoint on another port, or in another AWS partition (such
 as an ISO region's `s3.us-iso-west-1.c2s.ic.gov`), keys the node by its buckets.
 A connection for another store keys the node by its buckets instead, and it
 scans in full once, as changing the URL did before. A connection with another
