@@ -825,6 +825,11 @@ class CredentialType:
             takes none.
         timeouts: Its own upstream timeouts (``timeouts``); the relay's own
             where it sets none.
+        untrimmed: The fields whose value is kept exactly as given: a
+            multi-line one (``"format": "textarea"``: a PEM key, a service
+            account's JSON) and one declaring ``"trim": false`` (a password).
+            Every other secret value loses its surrounding whitespace
+            (:func:`trimmed_secrets`, R376).
         object_paths: The paths where its provider takes an object's name
             as data after a scope (``objectPaths``, R261): on them the
             scope is judged strictly and the name forwarded untouched
@@ -875,6 +880,7 @@ class CredentialType:
     tls: Optional[TlsFields] = None
     custom_origin_field: str = ''
     timeouts: TypeTimeouts = field(default_factory=TypeTimeouts)
+    untrimmed: FrozenSet[str] = frozenset()
     origin: str = ''
     origin_field: str = ''
     client_base: str = ''
@@ -1100,6 +1106,45 @@ def _pasted_labels(ctype: CredentialType, value: str) -> str:
     return pasted if text != pasted else host
 
 
+#: A field whose value is many lines (a PEM key or certificate, a service account's JSON): kept exactly as given.
+UNTRIMMED_FORMAT = 'textarea'
+
+#: What is taken off either end of a single-line secret's value: spaces, tabs, CR and LF (R376).
+SECRET_BLANKS = ' \t\r\n'
+
+
+def trimmed_secrets(ctype: Optional[CredentialType], secrets: Mapping[str, Any]) -> Dict[str, Any]:
+    """
+    A connection's secret fields with the whitespace around each single-line value taken off (R376).
+
+    A key pasted with a trailing newline or a space worked before its node's
+    conversion, since each node stripped its key; the keyring keeps a value
+    as it is given. So every secret value loses its surrounding spaces,
+    tabs, CRs and LFs, except a field the type keeps exactly (its
+    ``untrimmed``): a multi-line one (``"format": "textarea"``) and one
+    declaring ``"trim": false``, a password, whose whitespace is its own
+    (the database nodes never stripped theirs). The one rule for a save
+    (``rrext_credentials`` create and update) and for a request (the grant a
+    row gives, ``task_identity.grant_for_row``), so a row saved before it
+    works the same with no migration.
+
+    Args:
+        ctype: The connection's type; None (a type the proxy does not serve)
+            trims nothing.
+        secrets: The secret fields by name.
+
+    Returns:
+        The secret fields, each single-line text value trimmed; a value left
+        empty stays empty, for the caller to refuse as any empty one.
+    """
+    if ctype is None:
+        return dict(secrets)
+    return {
+        name: value.strip(SECRET_BLANKS) if isinstance(value, str) and name not in ctype.untrimmed else value
+        for name, value in secrets.items()
+    }
+
+
 def normalize_connection_fields(ctype: CredentialType, fields: Mapping[str, Any]) -> Dict[str, Any]:
     """
     A connection's fields as they are kept: its region one the type offers, its host template's field its labels.
@@ -1179,6 +1224,8 @@ def _field_names(
     where: str,
     required: Optional[Set[str]] = None,
     secret: Optional[Set[str]] = None,
+    untrimmed: Optional[Set[str]] = None,
+    kept: Optional[Set[str]] = None,
 ) -> None:
     """
     Collect the short names of a type's expanded fields that hold a value, as the engine does.
@@ -1194,9 +1241,16 @@ def _field_names(
             (``required: true``) is added as well; None collects none.
         secret: Where the short name of each secret field (``secret: true``)
             is added as well; None collects none.
+        untrimmed: Where the short name of each field whose value is kept
+            exactly (:data:`UNTRIMMED_FORMAT` or ``"trim": false``) is added
+            as well (:func:`trimmed_secrets`); None collects none.
+        kept: Where the short name of each field declaring ``"trim": false``
+            is added as well (a login password must, :func:`_secret_password`);
+            None collects none.
 
     Raises:
-        CredentialTypeError: A field that is not an object, or names nothing.
+        CredentialTypeError: A field that is not an object, or names nothing,
+            or holds a ``trim`` that is not ``false``.
     """
     for prop in properties:
         if not isinstance(prop, Mapping):
@@ -1209,13 +1263,22 @@ def _field_names(
                 required.add(prop['name'])
             if secret is not None and prop.get('secret') is True:
                 secret.add(prop['name'])
+            # Only false says anything: a value's whitespace is its own (a password's)
+            if 'trim' in prop and prop['trim'] is not False:
+                raise CredentialTypeError(
+                    f'{where}: the field {prop["name"]} has a "trim" that is not false: only "trim": false is meaningful'
+                )
+            if untrimmed is not None and (prop.get('trim') is False or prop.get('format') == UNTRIMMED_FORMAT):
+                untrimmed.add(prop['name'])
+            if kept is not None and prop.get('trim') is False:
+                kept.add(prop['name'])
         if isinstance(prop.get('properties'), list):
-            _field_names(prop['properties'], names, where, required, secret)
+            _field_names(prop['properties'], names, where, required, secret, untrimmed, kept)
         branches = prop.get('enum')
         if isinstance(branches, Mapping):
             for branch in branches.values():
                 if isinstance(branch, Mapping) and isinstance(branch.get('properties'), list):
-                    _field_names(branch['properties'], names, where, required, secret)
+                    _field_names(branch['properties'], names, where, required, secret, untrimmed, kept)
 
 
 def _fields(raw: Any, where: str) -> Tuple[Tuple[str, ...], bool, FrozenSet[str]]:
@@ -1878,8 +1941,11 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     if 'tiers' in schema:
         raise CredentialTypeError(f'{where} holds tiers, which only a login type (one with a protocol) takes')
 
-    # Step 2: its fields; one at "scopes" makes it a type with scopes
+    # Step 2: its fields; one at "scopes" makes it a type with scopes; those
+    # whose value is kept exactly (multi-line, or "trim": false, R376)
     fields, scoped, required = _fields(schema.get('properties'), where)
+    untrimmed: Set[str] = set()
+    _field_names(schema['properties'], [], where, untrimmed=untrimmed)
 
     # Step 3: where its credential goes; an optional placement reads no field it requires
     auth = schema.get('auth')
@@ -2091,6 +2157,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         tls=tls,
         custom_origin_field=custom_origin_field,
         timeouts=timeouts,
+        untrimmed=frozenset(untrimmed),
         origin=fixed,
         origin_field=origin_field,
         client_base=client_base,
@@ -2513,35 +2580,47 @@ def _read_login_origin(raw: Any, where: str, fields: Tuple[str, ...]) -> LoginOr
     return LoginOrigin(host, port)
 
 
-def _secret_password(password: Template, where: str, secrets: FrozenSet[str]) -> Template:
+def _secret_password(password: Template, where: str, secrets: FrozenSet[str], kept: FrozenSet[str]) -> Template:
     """
-    A login password's field, refused unless it is a secret one.
+    A login password's field, refused unless it is a secret one that keeps its whitespace.
 
     A connection's secret fields are kept in the keyring; any other field is
     saved in plain text and listed to everyone who sees the connection, so a
-    password read from one would be shown to them. The engine refuses the
-    same type (``services.cpp``, ``checkLoginSecrets``).
+    password read from one would be shown to them. And a password's
+    whitespace is its own (a database takes a password with a leading or
+    trailing space, and the database nodes never stripped theirs), so its
+    field declares ``"trim": false``: a new login type cannot forget it, and
+    no saved password is trimmed (:func:`trimmed_secrets`, R376). The engine
+    refuses the same type (``services.cpp``, ``checkLoginSecrets``).
 
     Args:
         password: The password, one ``$field`` already checked against the type's fields.
         where: What a refusal names.
         secrets: The short names of the type's fields marked ``secret: true``.
+        kept: The short names of its fields declaring ``"trim": false``.
 
     Returns:
         The password, as given.
 
     Raises:
-        CredentialTypeError: Its field is not marked ``secret: true``.
+        CredentialTypeError: Its field is not marked ``secret: true``, or does not declare ``"trim": false``.
     """
     name = password.names[0]
     if name not in secrets:
         raise CredentialTypeError(
             f'{where} reads {name}, a field without "secret": true: a password is read from a secret field only'
         )
+    if name not in kept:
+        raise CredentialTypeError(
+            f'{where} reads {name}, a field without "trim": false: a password keeps its whitespace, '
+            'so its field says so'
+        )
     return password
 
 
-def _read_login(raw: Any, where: str, fields: Tuple[str, ...], secrets: FrozenSet[str]) -> LoginAuth:
+def _read_login(
+    raw: Any, where: str, fields: Tuple[str, ...], secrets: FrozenSet[str], kept: FrozenSet[str]
+) -> LoginAuth:
     """
     A login type's ``auth``: exactly one login placement, ``{"type": "login", "user": V, "password": "$field"}``.
 
@@ -2550,6 +2629,7 @@ def _read_login(raw: Any, where: str, fields: Tuple[str, ...], secrets: FrozenSe
         where: What a refusal names.
         fields: The type's fields' short names.
         secrets: The short names of its fields marked ``secret: true``.
+        kept: The short names of its fields declaring ``"trim": false``.
 
     Returns:
         The user (one ``$field`` or a literal name) and the password (one
@@ -2558,7 +2638,7 @@ def _read_login(raw: Any, where: str, fields: Tuple[str, ...], secrets: FrozenSe
     Raises:
         CredentialTypeError: Anything else: another placement, a second one,
             a key a login placement does not take, a password read from a
-            field that is not secret.
+            field that is not secret or does not keep its whitespace.
     """
     # Step 1: one placement, a login one, holding only its keys; the kind is
     # compared, never looked up, so a list there cannot raise TypeError
@@ -2588,11 +2668,11 @@ def _read_login(raw: Any, where: str, fields: Tuple[str, ...], secrets: FrozenSe
     password = _field_ref(entry.get('password'), f"{where}'s password", fields)
     if password is None:
         raise CredentialTypeError(f"{where}'s password is one $field: a password is never written in a type")
-    return LoginAuth(user, _secret_password(password, f"{where}'s password", secrets))
+    return LoginAuth(user, _secret_password(password, f"{where}'s password", secrets, kept))
 
 
 def _read_tiers(
-    schema: Mapping[str, Any], where: str, fields: Tuple[str, ...], secrets: FrozenSet[str]
+    schema: Mapping[str, Any], where: str, fields: Tuple[str, ...], secrets: FrozenSet[str], kept: FrozenSet[str]
 ) -> Optional[LoginAuth]:
     """
     A login type's read tier: ``tiers`` is ``{"read": {"user": "$field", "password": "$field"}}``.
@@ -2602,6 +2682,7 @@ def _read_tiers(
         where: What a refusal names.
         fields: The type's fields' short names.
         secrets: The short names of its fields marked ``secret: true``.
+        kept: The short names of its fields declaring ``"trim": false``.
 
     Returns:
         The read-only user and password; None when the type has no ``tiers``.
@@ -2632,7 +2713,7 @@ def _read_tiers(
     password = _field_ref(read.get('password'), f"{where}'s password", fields)
     if user is None or password is None:
         raise CredentialTypeError(f"{where}'s user and password are each one $field")
-    return LoginAuth(user, _secret_password(password, f"{where}'s password", secrets))
+    return LoginAuth(user, _secret_password(password, f"{where}'s password", secrets, kept))
 
 
 def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> CredentialType:
@@ -2686,13 +2767,15 @@ def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> Crede
     # Step 3: its fields (the required ones matter only to an optional HTTP placement, which a login type has none of)
     fields, scoped, _required = _fields(schema.get('properties'), where)
     secret: Set[str] = set()
-    _field_names(schema['properties'], [], where, secret=secret)
+    untrimmed: Set[str] = set()
+    kept: Set[str] = set()
+    _field_names(schema['properties'], [], where, secret=secret, untrimmed=untrimmed, kept=kept)
 
     # Step 4: where it logs in, as whom, and as whom to read only; each
-    # password is read from a secret field
+    # password is read from a secret field that keeps its whitespace
     login_origin = _read_login_origin(schema.get('origin'), where, fields)
-    login = _read_login(schema.get('auth'), where, fields, frozenset(secret))
-    read_tier = _read_tiers(schema, where, fields, frozenset(secret))
+    login = _read_login(schema.get('auth'), where, fields, frozenset(secret), frozenset(kept))
+    read_tier = _read_tiers(schema, where, fields, frozenset(secret), frozenset(kept))
 
     # Step 5: its scopes field, at the top of its fields: a connection lists
     # there its tiers (read, write) and the databases it may log in to, so
@@ -2715,6 +2798,7 @@ def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> Crede
         login=login,
         read_tier=read_tier,
         timeouts=_timeouts(schema, where, protocol=protocol),
+        untrimmed=frozenset(untrimmed),
     )
 
 

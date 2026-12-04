@@ -412,6 +412,26 @@ TEST_CASE("store::Services::paramErrors") {
         REQUIRE(tool.ccode().message().contains("must be a boolean"));
     }
 
+    SECTION("a trim other than false (R376)") {
+        // Only false says anything: a secret that keeps its whitespace
+        for (const auto *trim : {"true", "\"false\"", "0", "null"}) {
+            auto schema = resolveFixture(
+                fixture(definitions,
+                        json::parse(_ts(R"([{ "base": "fx.plain", "trim": )",
+                                        trim, " }]"))
+                            .value()));
+            REQUIRE_ERROR(schema, Ec::InvalidParam,
+                          "\"trim\" on property plain in");
+            REQUIRE(schema.ccode().message().contains(
+                "may only be false: only \"trim\": false is meaningful"));
+        }
+
+        // false loads, and rides into the schema for the proxy to read
+        auto kept = resolveFixture(fixture(
+            definitions, R"([{ "base": "fx.plain", "trim": false }])"_json));
+        REQUIRE_NO_ERROR(kept);
+    }
+
     SECTION("tool: true without param: true") {
         auto bare = resolveFixture(fixture(
             definitions, R"([{ "base": "fx.plain", "tool": true }])"_json));
@@ -817,9 +837,10 @@ json::Value credentialNode(const json::Value &block) {
         "fxdb.host": { "type": "string", "title": "Host" },
         "fxdb.port": { "type": "integer", "title": "Port" },
         "fxdb.user": { "type": "string", "title": "User" },
-        "fxdb.password": { "type": "string", "title": "Password", "secret": true },
+        "fxdb.password": { "type": "string", "title": "Password", "secret": true, "trim": false },
         "fxdb.readUser": { "type": "string", "title": "Read-only user" },
-        "fxdb.readPassword": { "type": "string", "title": "Read-only password", "secret": true },
+        "fxdb.readPassword": { "type": "string", "title": "Read-only password", "secret": true, "trim": false },
+        "fxdb.token": { "type": "string", "title": "Token", "secret": true },
         "fxdb.scopes": { "type": "array", "title": "Access and databases",
             "item": { "name": "scope", "type": "string", "title": "Access or database" } },
         "fxdb.limits": { "title": "Limits", "properties": ["fxdb.scopes"] }
@@ -1953,6 +1974,19 @@ TEST_CASE("store::Services::credentialTypes") {
              "has a login placement whose password reads $user, a field "
              "without \"secret\": true - a password is read from a secret "
              "field only"},
+            // ...and from one that keeps its whitespace ("trim": false,
+            // R376): a password's leading or trailing space is its own
+            {R"js({ "properties": ["fxdb.host", "fxdb.port", "fxdb.user", "fxdb.password",
+                                   "fxdb.readUser", "fxdb.readPassword", "fxdb.scopes", "fxdb.token"],
+                    "auth": [{ "type": "login", "user": "$user", "password": "$token" }] })js"_json,
+             "has a login placement whose password reads $token, a field "
+             "without \"trim\": false - a password keeps its whitespace, so "
+             "its field says so"},
+            {R"js({ "properties": ["fxdb.host", "fxdb.port", "fxdb.user", "fxdb.password",
+                                   "fxdb.readUser", "fxdb.readPassword", "fxdb.scopes", "fxdb.token"],
+                    "tiers": { "read": { "user": "$readUser", "password": "$token" } } })js"_json,
+             "has a read tier whose password reads $token, a field without "
+             "\"trim\": false"},
             // Its tiers: a read tier and no other, each value a field
             {R"js({ "tiers": {} })js"_json,
              "has \"tiers\" that are not {\"read\": {\"user\": \"$field\", "
