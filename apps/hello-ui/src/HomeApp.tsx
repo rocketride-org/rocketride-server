@@ -42,7 +42,7 @@
 
 import React, { useMemo, useState, type CSSProperties } from 'react';
 import { getShellApi, AppLayout } from 'shell';
-import type { ShellAppProps, AppManifestEntry, DesktopViewProps } from 'shell';
+import type { ShellAppProps, AppManifestEntry, DesktopViewProps, DesktopFirstUse } from 'shell';
 import { CatalogPicker } from 'shared/components/catalog/CatalogPicker';
 import GitHubStars from './GitHubStars';
 
@@ -72,6 +72,18 @@ const DISCORD_URL = 'https://discord.gg/PMXrtenMsY';
 
 /** This launcher is never an entry of its own catalog. */
 const EXCLUDED = ['rocketride.hello'];
+
+/**
+ * The first visit to this desktop: the guided tour, with stops for this
+ * page's own top bar after the desktop's. No first-use question here: the OSS
+ * server fills a new desktop with everything it has.
+ */
+const FIRST_USE: DesktopFirstUse = {
+	tourStops: [
+		{ id: 'catalog', selector: '[data-rr-tour="catalog"]', title: 'Catalog', text: 'The Catalog is also here in the top bar. It lists every app and agent you can add.' },
+		{ id: 'account', selector: '[data-rr-tour="account"]', title: 'Sign out', text: 'Signs you out of this server.' },
+	],
+};
 
 // =============================================================================
 // STYLES
@@ -378,6 +390,7 @@ const HomeApp: React.FC<ShellAppProps> = ({ identity }) => {
 				    the top bar's own link buttons are (this page's chrome). */}
 				<button
 					type="button"
+					data-rr-tour="catalog"
 					style={page === 'catalog' ? { ...styles.linkBtn, ...styles.linkBtnActive } : styles.linkBtn}
 					aria-pressed={page === 'catalog'}
 					onClick={() => setPage((current) => (current === 'catalog' ? 'desktop' : 'catalog'))}
@@ -402,6 +415,7 @@ const HomeApp: React.FC<ShellAppProps> = ({ identity }) => {
 				{/* Auth button */}
 				{identity ? (
 					<button
+						data-rr-tour="account"
 						style={styles.signOutBtn}
 						onClick={() => cm.emit('shell:logoutRequest', {})}
 					>
@@ -436,6 +450,9 @@ const HomeApp: React.FC<ShellAppProps> = ({ identity }) => {
 						greetingOverride={!identity ? 'Welcome to RocketRide' : undefined}
 						showQuote={!!identity}
 						emptyMessage={identity ? 'No apps or agents on your desktop yet. Add some from the Catalog.' : undefined}
+						// Signed in, the grid ends with the way into the Catalog and the
+						// first visit gets the tour; the signed-out landing grid has neither.
+						{...(identity ? { onAddApps: () => setPage('catalog'), firstUse: FIRST_USE } : {})}
 					/>
 				) : (
 					// Degraded fallback for a pre-v7 host: a minimal name+launch

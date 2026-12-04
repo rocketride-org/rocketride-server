@@ -59,7 +59,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
-from typing import Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import pytest
 
@@ -82,6 +82,7 @@ from ai.egress.login.postgres import (
     GSSENC_REQUEST,
     LOGIN_FAILED,
     MAX_CANCEL_FORWARDS,
+    MAX_ENGINE_CANCEL_FORWARDS,
     MAX_DERIVATIONS,
     MAX_SCRAM_ITERATIONS,
     PRE_PROOF_CUT,
@@ -1341,23 +1342,72 @@ def test_a_database_that_never_closes_a_cancel_is_cut_at_the_login_timeout():
     run(scenario())
 
 
-def test_cancel_forwards_are_bounded_and_one_past_the_budget_is_dropped():
-    # every forward waits for the database to close; past the budget a cancel
-    # is closed at once with nothing forwarded, and a freed place admits the next
+#: Enough engines to fill the terminator's cancel budget at each one's own share, and one more
+_CANCEL_ENGINES = {f'rr-engine-token-{n:02d}' + 'C5k' * 14: f'engine-c{n}' for n in range(5)}
+
+
+async def _hold_cancels(port: int, key: Tuple[int, int], count: int) -> List[Tuple[asyncio.StreamReader, Any]]:
+    """Send ``count`` cancels for one session's key, each left open while the database holds it."""
+    held = []
+    for _ in range(count):
+        reader, cancel = await asyncio.open_connection('127.0.0.1', port)
+        cancel.write(struct.pack('!IIII', 16, CANCEL_REQUEST, *key))
+        held.append((reader, cancel))
+    return held
+
+
+def test_one_engines_cancels_are_bounded_inside_the_budget_and_never_starve_another_engines():
+    # R298: a database that takes cancel connections and never closes them holds its own engine's
+    # places only; one more of that engine's is dropped, and another engine's cancel is still forwarded
     async def scenario():
         hold = asyncio.Event()
-        async with stack(FakePostgres(cancel_hold=hold), login_timeout=10.0) as s:
-            _, writer, messages = await node_login(s.port)
-            key = backend_key(messages)
+        tokens = dict(list(_CANCEL_ENGINES.items())[:2])
+        (token_a, _), (token_b, _) = tokens.items()
+        async with stack(FakePostgres(cancel_hold=hold), login_timeout=10.0, tokens=tokens) as s:
+            _, writer_a, messages_a = await node_login(s.port, token=token_a)
+            _, writer_b, messages_b = await node_login(s.port, token=token_b)
+            held = await _hold_cancels(s.port, backend_key(messages_a), MAX_ENGINE_CANCEL_FORWARDS)
+            await eventually(lambda: len(s.server.cancels) == MAX_ENGINE_CANCEL_FORWARDS)
+
+            # its engine's share is full: its next cancel closes at once and never reaches the database
+            assert await asyncio.wait_for(send_cancel(s.port, backend_key(messages_a)), 2) == b''
+            await asyncio.sleep(0.1)
+            assert len(s.server.cancels) == MAX_ENGINE_CANCEL_FORWARDS
+
+            # the other engine's cancel is forwarded, well inside the budget
+            other = await _hold_cancels(s.port, backend_key(messages_b), 1)
+            await eventually(lambda: len(s.server.cancels) == MAX_ENGINE_CANCEL_FORWARDS + 1)
+
+            # once the database closes them, the first engine forwards again
+            hold.set()
+            for reader, cancel in held + other:
+                assert await read_to_end(reader) == b''
+                cancel.close()
+            assert await send_cancel(s.port, backend_key(messages_a)) == b''
+            await eventually(lambda: len(s.server.cancels) == MAX_ENGINE_CANCEL_FORWARDS + 2)
+            writer_a.close()
+            writer_b.close()
+
+    run(scenario())
+
+
+def test_cancel_forwards_are_bounded_and_one_past_the_budget_is_dropped():
+    # every forward waits for the database to close; with every engine at its share the budget is full, a
+    # cancel past it is closed at once with nothing forwarded (whatever its engine), and a freed place admits the next
+    async def scenario():
+        hold = asyncio.Event()
+        engines = MAX_CANCEL_FORWARDS // MAX_ENGINE_CANCEL_FORWARDS
+        assert len(_CANCEL_ENGINES) > engines
+        async with stack(FakePostgres(cancel_hold=hold), login_timeout=10.0, tokens=_CANCEL_ENGINES) as s:
+            logins = [await node_login(s.port, token=token) for token in _CANCEL_ENGINES]
+            keys = [backend_key(messages) for _, _, messages in logins]
             held = []
-            for _ in range(MAX_CANCEL_FORWARDS):
-                reader, cancel = await asyncio.open_connection('127.0.0.1', s.port)
-                cancel.write(struct.pack('!IIII', 16, CANCEL_REQUEST, *key))
-                held.append((reader, cancel))
+            for key in keys[:engines]:
+                held += await _hold_cancels(s.port, key, MAX_ENGINE_CANCEL_FORWARDS)
             await eventually(lambda: len(s.server.cancels) == MAX_CANCEL_FORWARDS)
 
-            # the budget is full: the next cancel closes at once and never reaches the database
-            assert await asyncio.wait_for(send_cancel(s.port, key), 2) == b''
+            # the budget is full: an engine with no cancel in flight is dropped too
+            assert await asyncio.wait_for(send_cancel(s.port, keys[engines]), 2) == b''
             await asyncio.sleep(0.1)
             assert len(s.server.cancels) == MAX_CANCEL_FORWARDS
 
@@ -1366,9 +1416,10 @@ def test_cancel_forwards_are_bounded_and_one_past_the_budget_is_dropped():
             for reader, cancel in held:
                 assert await read_to_end(reader) == b''
                 cancel.close()
-            assert await send_cancel(s.port, key) == b''
+            assert await send_cancel(s.port, keys[engines]) == b''
             await eventually(lambda: len(s.server.cancels) == MAX_CANCEL_FORWARDS + 1)
-            writer.close()
+            for _, writer, _ in logins:
+                writer.close()
 
     run(scenario())
 

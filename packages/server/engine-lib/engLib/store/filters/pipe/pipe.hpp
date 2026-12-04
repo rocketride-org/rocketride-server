@@ -227,9 +227,27 @@ public:
     ///		The binding generation: bumped by every getPipe() that hands
     ///		this pipe out. Each instance of the chain binds to it on its
     ///		first touch and is ended by putPipe() (plan 4.1 rule 2);
-    ///		0 = never handed out
+    ///		0 = never handed out. Atomic: a node's handle (R325) reads
+    ///		it from any thread
     //-----------------------------------------------------------------
-    uint64_t generation = 0;
+    std::atomic<uint64_t> generation{0};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Set by putPipe() once the binding's endInstance pass is done,
+    ///		cleared by the getPipe() that hands the pipe out again: from
+    ///		then on a node's handle refuses a new call (R325)
+    //-----------------------------------------------------------------
+    std::atomic<bool> closing{false};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Calls a node's handle has made into this pipe's instances and
+    ///		not finished (R325): putPipe() waits for them, a bounded time,
+    ///		before the pipe can serve another binding, so a call another
+    ///		thread started during this binding never lands in the next
+    //-----------------------------------------------------------------
+    std::atomic<int> inflight{0};
 
     //-----------------------------------------------------------------
     /// @details
