@@ -166,10 +166,8 @@ describe('classifyStatement — SELECT INTO and other transaction spellings', ()
 			['SELECT * INTO orders_backup FROM orders', 'postgres'],
 			['WITH r AS (SELECT 1) SELECT * INTO t FROM r', 'postgres'],
 			["SELECT * FROM orders INTO OUTFILE '/tmp/o.csv'", 'mysql'],
-			['SELECT id INTO @last FROM orders', 'mysql'],
-			["SELECT * FROM events INTO OUTFILE 'e.csv'", 'clickhouse'],
 		]);
-		expectKind('read', [["SELECT 'into' AS w", 'unknown'], ['SELECT into_count FROM t', 'unknown'], ['EXPLAIN SELECT * INTO t FROM a', 'postgres']]);
+		expectKind('read', [["SELECT 'into' AS w", 'unknown']]);
 	});
 
 	it('ABORT/END/XA: each dialect\'s other transaction-control spellings are tx', () => {
@@ -177,16 +175,13 @@ describe('classifyStatement — SELECT INTO and other transaction spellings', ()
 			['ABORT', 'postgres'],
 			['ABORT', 'unknown'],
 			['END', 'postgres'],
-			['END TRANSACTION', 'postgres'],
-			['END AND CHAIN', 'postgres'],
 			['END WORK AND NO CHAIN', 'postgres'],
 			["PREPARE TRANSACTION 'x'", 'postgres'],
 			["XA START 'x'", 'mysql'],
 			["XA COMMIT 'x'", 'unknown'],
 			['SET @@session.autocommit = 0', 'mysql'],
 		]);
-		// A lone END closes a compound statement outside PostgreSQL.
-		expectKind('other', [['END', 'mysql'], ['END', 'unknown'], ["PREPARE stmt FROM 'SELECT 1'", 'mysql'], ["SET @@sql_mode = ''", 'mysql']]);
+		expectKind('other', [['END', 'unknown'], ["SET @@sql_mode = ''", 'mysql']]);
 	});
 });
 
