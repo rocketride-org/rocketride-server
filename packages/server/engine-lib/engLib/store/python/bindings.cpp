@@ -304,9 +304,6 @@ struct BoundState {
     uint64_t generation = 0;
     std::string node;
     mutable std::atomic<bool> warned{false};
-    /// The one putPipe() of a pipe getPipe() handed out has claimed it: a
-    /// second, even one racing the first through its teardown, is refused
-    mutable std::atomic<bool> putBack{false};
 
     /// Whether the pipe still holds this binding, for the instance a call
     /// holds (none: the instance is gone)
@@ -1584,25 +1581,42 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // serve another caller, whose binding this would end), or a
                 // raw pipe
                 ServicePipe pipe;
+                uint64_t generation = 0;
                 if (py::isinstance<BoundInstance>(pipeObject)) {
                     const auto &bound =
                         pipeObject.cast<const BoundInstance &>();
                     auto instance = bound.state->instance.lock();
-                    // Claimed once: the teardown below releases the GIL and
-                    // marks the pipe closing only after its endInstance
-                    // pass, so a second put racing the first would otherwise
-                    // pass the check too and end the next binding
-                    if (!bound.state->live(instance.get()) ||
-                        bound.state->putBack.exchange(true))
+                    if (!bound.state->live(instance.get()))
                         throw APERR(Ec::InvalidCommand,
                                     "putPipe: this pipe was already put back; "
                                     "its slot may be serving another call");
                     pipe = instance->pipe;
+                    generation = bound.state->generation;
                 } else if (py::isinstance<IServiceFilterInstance>(pipeObject)) {
                     pipe = pipeObject.cast<IServiceFilterInstance &>().pipe;
+                    if (pipe) generation = pipe->generation.load();
                 } else {
                     throw py::type_error(
                         "putPipe: pipe must be a pipe getPipe returned");
+                }
+
+                // One put per binding, claimed on the pipe, so every handle
+                // of the binding (.pipe and .next hand out more) shares it:
+                // the teardown below releases the GIL and marks the pipe
+                // closing only after its endInstance pass, so a second put
+                // then (from another thread, or a node's endInstance) passes
+                // the check above too and would end the binding again, or
+                // the next one once the slot is handed out. Keyed by the
+                // handle's own generation, never the pipe's current one,
+                // which a later getPipe() may have moved on
+                if (pipe) {
+                    uint64_t claimed = pipe->putGeneration.load();
+                    if (claimed == generation ||
+                        !pipe->putGeneration.compare_exchange_strong(
+                            claimed, generation))
+                        throw APERR(Ec::InvalidCommand,
+                                    "putPipe: this pipe was already put back; "
+                                    "its slot may be serving another call");
                 }
 
                 // Return the pipe to the endpoint for reuse, letting others

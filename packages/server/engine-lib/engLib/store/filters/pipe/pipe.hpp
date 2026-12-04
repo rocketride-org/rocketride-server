@@ -274,6 +274,17 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
+    ///		The binding generation whose one putPipe() a Python caller has
+    ///		claimed, by compare and exchange before the teardown: a second
+    ///		put of that binding, through any handle of it (a getPipe()
+    ///		handle, its .pipe or its .next) and even one racing the first
+    ///		through its endInstance pass, is refused before it touches the
+    ///		pipe. The next getPipe()'s new generation is unclaimed
+    //-----------------------------------------------------------------
+    std::atomic<uint64_t> putGeneration{0};
+
+    //-----------------------------------------------------------------
+    /// @details
     ///		The binding's caller context (plan 5.3): set by the opener
     ///		right after getPipe(), copied into each Python instance of
     ///		the chain when the binder constructs it, cleared by

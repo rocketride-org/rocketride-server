@@ -462,6 +462,59 @@ loader.endLoad()
     assert _case(lines, 'second-write') == 'written'
 
 
+def test_a_second_put_through_another_handle_during_the_teardown_is_refused(tmp_path):
+    """
+    A binding is put back once, whichever of its handles puts it (CodeRabbit on #3710).
+
+    ``first.pipe`` hands out another handle of the same binding. Put back
+    from a node's endInstance, inside the first putPipe's pass (before the
+    pipe is marked closing, so the handle still passes its own check), it
+    used to reach the endpoint a second time and end the binding again. The
+    claim is the binding's, on the pipe: the second put is refused, the first
+    finishes, and the slot serves the next caller.
+    """
+    lines = _server_lines(
+        tmp_path,
+        """
+import nodes.response.IInstance as response
+from rocketlib import getObject
+
+held = {}
+original_end = getattr(response.IInstance, 'endInstance', None)
+
+def end(self):
+    if 'alias' in held:
+        case('put-alias-in-pass', lambda: target.putPipe(held.pop('alias')))
+    if original_end:
+        original_end(self)
+
+response.IInstance.endInstance = end
+loader = engLib.ILoader()
+loader.beginLoad(PIPELINE)
+target = loader.target
+first = target.getPipe('none')
+first.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+first.writeText('first')
+first.close()
+held['alias'] = first.pipe
+print(f'ALIAS {type(held["alias"]).__name__}', flush=True)
+case('put-first', lambda: target.putPipe(first))
+second = target.getPipe('none')
+second.open(getObject(obj={'url': 'discord://1/3', 'name': 'two'}))
+case('second-write', lambda: second.writeText('second'))
+second.close()
+case('put-second', lambda: target.putPipe(second))
+loader.endLoad()
+""",
+        check=True,
+    )
+    assert next(line for line in lines if line.startswith('ALIAS ')) == 'ALIAS IBoundInstance'
+    assert _case(lines, 'put-alias-in-pass').startswith('refused '), _case(lines, 'put-alias-in-pass')
+    assert _case(lines, 'put-first') == 'written'
+    assert _case(lines, 'second-write') == 'written'
+    assert _case(lines, 'put-second') == 'written'
+
+
 # ---------------------------------------------------------------------------
 # The handle carries the instance's API, member for member
 # ---------------------------------------------------------------------------
