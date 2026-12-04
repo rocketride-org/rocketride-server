@@ -142,6 +142,26 @@ def test_a_token_left_as_a_variable_is_dropped():
     assert 'ROCKETRIDE_ASTRA_DB_APPLICATION_TOKEN' not in json.dumps(kept)
 
 
+def test_the_notice_names_the_variable_a_pipes_token_may_have_come_from():
+    """Entry 4 (a): the variable is named beside the endpoint it went with, so its value reaches the connection."""
+    for token in ('${ROCKETRIDE_ASTRA_DB_APPLICATION_TOKEN}', TOKEN):
+        result, _ = _convert({'profile': 'cloud', 'cloud': {'api_endpoint': ENDPOINT, 'application_token': token}})
+
+        assert not result.errors
+        assert any(
+            f'application token for {ENDPOINT} was the variable ROCKETRIDE_ASTRA_DB_APPLICATION_TOKEN' in m
+            for m in _messages(result.warnings)
+        )
+        _no_token_named(result)
+
+
+def test_a_local_pipe_that_kept_the_defaults_is_not_told_of_the_variable():
+    """The local branch's token had no variable, and such a pipe stored no endpoint."""
+    result, _ = _convert({'profile': 'local', 'collection': 'docs'})
+
+    assert not any('ROCKETRIDE_ASTRA_DB_APPLICATION_TOKEN' in m for m in _messages(result.warnings))
+
+
 def test_a_current_pipe_is_left_as_it_is():
     result, kept = _convert({'collection': 'docs', 'score': 0.8})
 

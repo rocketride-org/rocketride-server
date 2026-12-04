@@ -215,6 +215,12 @@
 			{
 				"key": "api_endpoint",
 				"message": "this pipe reached the Astra DB Data API at {value}: choose an Astra DB connection whose URL is that endpoint in Settings > Agent Connections"
+			},
+			// The variable the pipe's token may have come from, named by the endpoint
+			// it went with: a rule on the token itself would name a token stored as is
+			{
+				"key": "api_endpoint",
+				"message": "if this pipe's application token for {value} was the variable ROCKETRIDE_ASTRA_DB_APPLICATION_TOKEN, give its value to that Astra DB connection: the pipe no longer reads the variable"
 			}
 		]
 	}
