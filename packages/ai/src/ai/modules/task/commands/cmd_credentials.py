@@ -153,7 +153,7 @@ from ai.egress.keyring import (
     keyring_backend,
     secret_fields,
 )
-from ai.egress.login.lane import rootcert_problem
+from ai.egress.login.lane import options_problem, rootcert_problem
 from ai.egress.origins import effective_fields, origin_problem
 from ai.egress.rules import target_refusal, usable_target
 from ai.egress.signers import SigningError
@@ -755,6 +755,13 @@ def _check_declared(
     rootcert = (fields or {}).get('sslrootcert')
     if rootcert not in (None, ''):
         problem = rootcert_problem(rootcert)
+        if problem is not None:
+            raise _refuse('fields', problem)
+    # A postgres login's options (libpq's PGOPTIONS): the lane's own check, at
+    # save, so the form says so, not the first login
+    options = (fields or {}).get('options')
+    if options not in (None, ''):
+        problem = options_problem(options)
         if problem is not None:
             raise _refuse('fields', problem)
 

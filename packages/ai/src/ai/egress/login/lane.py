@@ -55,6 +55,7 @@ import asyncio
 import contextlib
 import functools
 import ipaddress
+import re
 import socket
 import ssl
 from dataclasses import dataclass, field
@@ -118,6 +119,12 @@ MAX_ENGINE_WAITERS = 256
 
 #: The largest root certificate a connection may carry (PEM text)
 MAX_ROOTCERT = 64 * 1024
+
+#: The longest options a postgres connection may carry (``options``, libpq's PGOPTIONS), in bytes
+MAX_OPTIONS = 1024
+
+#: A setting's name in a connection's options: a GUC's, a custom one's (``app.mode``) included
+_OPTION_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_.]*')
 
 #: How many revoked engines and forgotten controls the lane remembers, to
 #: refuse a login that was in progress when one of them was cut
@@ -314,6 +321,8 @@ class Upstream:
             or empty: what :meth:`LoginLane.close_row` finds the session by.
         connect_timeout: The type's own connect timeout (``timeouts.connect``),
             or None for the lane's: a database slow to accept.
+        options: A postgres connection's options (``options``, libpq's
+            PGOPTIONS), checked (:func:`options_problem`); empty for none.
     """
 
     protocol: str
@@ -328,6 +337,7 @@ class Upstream:
     control_id: str = ''
     row_id: str = ''
     connect_timeout: Optional[float] = None
+    options: str = ''
 
 
 # =============================================================================
@@ -529,7 +539,8 @@ class LoginLane:
 
         Raises:
             LoginRefused: ``no_login``, ``no_read_user``, ``bad_login``,
-                ``no_origin``, ``bad_origin``, ``bad_destination``, ``bad_sslmode``.
+                ``no_origin``, ``bad_origin``, ``bad_destination``, ``bad_sslmode``,
+                ``bad_options`` (a postgres connection's options, :func:`options_problem`).
         """
         name = ctype.name
         if tier == WRITE_SCOPE:
@@ -572,6 +583,14 @@ class LoginLane:
         # certificate (in this login's context only, never a shared one)
         rootcert = grant.value('sslrootcert') or None
         tls = TlsPolicy.for_upstream(host, addresses, grant.value('sslmode'), self._hosted, rootcert)
+
+        # Step 7: a postgres connection's options, the StartupMessage's options
+        # parameter as libpq sends PGOPTIONS: the owner's only (the node pins its own empty)
+        options = (grant.value('options') or '').strip() if protocol == 'postgres' else ''
+        if options:
+            problem = options_problem(options)
+            if problem is not None:
+                raise LoginRefused('bad_options', problem)
         return Upstream(
             protocol=protocol,
             host=host,
@@ -585,6 +604,7 @@ class LoginLane:
             control_id=grant.control_id,
             row_id=grant.row_id,
             connect_timeout=ctype.timeouts.connect,
+            options=options,
         )
 
     # -------------------------------------------------------------------------
@@ -889,6 +909,88 @@ def rootcert_problem(value: Any) -> Optional[str]:
     return None
 
 
+def _option_words(text: str) -> List[str]:
+    """
+    A connection's options split into words as the server splits them: on spaces, ``\\`` escaping the next character.
+
+    Args:
+        text: The options, control characters already refused.
+
+    Returns:
+        The words, each with its escapes resolved.
+    """
+    words: List[str] = []
+    word: List[str] = []
+    escaped = False
+    for char in text:
+        if escaped:
+            word.append(char)
+            escaped = False
+        elif char == '\\':
+            escaped = True
+        elif char == ' ':
+            if word:
+                words.append(''.join(word))
+                word = []
+        else:
+            word.append(char)
+    if escaped:
+        word.append('\\')
+    if word:
+        words.append(''.join(word))
+    return words
+
+
+def options_problem(value: Any) -> Optional[str]:
+    """
+    What is wrong with a postgres connection's options (``options``, libpq's PGOPTIONS), or None when they are usable.
+
+    The one check, made when a connection is saved (so the form refuses bad
+    options) and again when a login sends them. Options set session settings
+    only: each item is ``-c name=value`` (or ``-cname=value``) or
+    ``--name=value``, separated by spaces, ``\\`` escaping a space in a value,
+    as the server reads PGOPTIONS. Any other server switch is refused.
+    Settings the database itself polices pass: ``role`` and
+    ``session_authorization`` are the database's to grant or refuse, as with
+    PGOPTIONS before. ``replication`` and a ``_pq_.`` protocol extension are
+    StartupMessage parameters of their own, which no ``-c`` item can become
+    (inside options they are GUC names, ``_pq_.x`` a custom one), so none is
+    refused here.
+
+    Args:
+        value: The field's value; empty is none.
+
+    Returns:
+        A sentence naming the field, never its value; None for usable options.
+    """
+    if not isinstance(value, str):
+        return 'options is text'
+    if len(value.encode('utf-8')) > MAX_OPTIONS:
+        return f'options is over {MAX_OPTIONS} bytes'
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        return 'options holds a control character'
+    words = _option_words(value)
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word == '-c':
+            index += 1
+            if index == len(words):
+                return 'options ends with -c and no setting'
+            setting = words[index]
+        elif word.startswith('-c'):
+            setting = word[2:]
+        elif word.startswith('--'):
+            setting = word[2:]
+        else:
+            return 'options holds an item that is not -c name=value or --name=value'
+        name, equals, _ = setting.partition('=')
+        if not equals or not _OPTION_NAME.fullmatch(name):
+            return 'options holds a setting that is not name=value, its name letters, digits, _ and .'
+        index += 1
+    return None
+
+
 def buffered(reader: asyncio.StreamReader) -> int:
     """
     The bytes a stream has read and not yet handed out.
@@ -945,6 +1047,7 @@ __all__: List[str] = [
     'MAX_ENGINE_LOGINS',
     'MAX_ENGINE_WAITERS',
     'MAX_PENDING_LOGINS',
+    'MAX_OPTIONS',
     'MAX_ROOTCERT',
     'PRE_PROOF_TIMEOUT',
     'LOGIN_TIERS',
@@ -959,6 +1062,7 @@ __all__: List[str] = [
     'Upstream',
     'buffered',
     'is_ip_literal',
+    'options_problem',
     'rootcert_problem',
     'is_loopback',
 ]

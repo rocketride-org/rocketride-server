@@ -430,6 +430,7 @@ class FakeLane(LoginLane):
         ports: Optional[Dict[str, int]] = None,
         tokens: Optional[Dict[str, str]] = None,
         on_authorize: Optional[Callable[['FakeLane', EngineRef], Awaitable[None]]] = None,
+        options: str = '',
     ) -> None:
         super().__init__(None, None, allow_private=True, hosted=False, connect_timeout=2.0)  # type: ignore[arg-type]
         self.port = port
@@ -439,6 +440,7 @@ class FakeLane(LoginLane):
         self.ports = ports or {}
         self.tokens = tokens or {TOKEN: ENGINE}
         self.on_authorize = on_authorize
+        self.options = options
         self.logins: List[Tuple[str, str, str, str]] = []
         self.peers: List[Optional[str]] = []
         self.pending_taken = 0
@@ -479,6 +481,7 @@ class FakeLane(LoginLane):
             tls=self.tls,
             engine_id=engine.engine_id,
             control_id=CONTROL_ID,
+            options=self.options,
         )
         return grant, upstream
 
@@ -593,6 +596,33 @@ def test_trust_upstream_logs_in_as_the_connections_user_and_relays():
             writer.close()
             await eventually(lambda: s.lane.open_sessions() == 0 and s.terminator.open_cancels() == 0)
             await eventually(lambda: s.server.ended == 1)
+
+    run(scenario())
+
+
+def test_the_connections_options_go_upstream_in_place_of_the_nodes():
+    # R121 store_postgres item 17: libpq's PGOPTIONS, from the connection's owner; the node pins its own empty
+    options = r'-c search_path=app -c app.label=a\ b'
+
+    async def scenario():
+        async with stack(options=options) as s:
+            _, writer, messages = await node_login(s.port, extra={'options': '', 'application_name': 'node-7'})
+            assert logged_in(messages)
+            assert s.server.startups == [
+                {'user': UPSTREAM_USER, 'database': 'appdb', 'options': options, 'application_name': 'node-7'}
+            ]
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_connection_with_no_options_sends_the_nodes_parameters_as_before():
+    async def scenario():
+        async with stack() as s:
+            _, writer, messages = await node_login(s.port, extra={'options': ''})
+            assert logged_in(messages)
+            assert s.server.startups == [{'user': UPSTREAM_USER, 'database': 'appdb', 'options': ''}]
+            writer.close()
 
     run(scenario())
 

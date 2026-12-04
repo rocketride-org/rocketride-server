@@ -963,7 +963,8 @@ def test_the_shared_login_types_log_in_as_their_user_or_their_read_only_one(name
     assert ctype.protocol == name
     # no HTTP placement and no HTTP origin: the login lane serves it
     assert (ctype.auth, ctype.origin, ctype.origin_field, ctype.client_base, ctype.usage) == ((), '', '', '', '')
-    assert ctype.fields == (*LOGIN_FIELDS, 'scopes') and ctype.scoped
+    # postgres alone takes options (libpq's PGOPTIONS; MySQL has no startup options)
+    assert ctype.fields == (*LOGIN_FIELDS, *(('options',) if name == 'postgres' else ()), 'scopes') and ctype.scoped
     assert (ctype.login_origin.host.names, ctype.login_origin.port.names) == (('host',), ('port',))
     assert (ctype.login.user.names, ctype.login.password.names) == (('user',), ('password',))
     assert (ctype.read_tier.user.names, ctype.read_tier.password.names) == (('readUser',), ('readPassword',))

@@ -191,6 +191,7 @@ def test_the_login_types_come_back_resolved():
         assert kind['origin'] == {'host': '$host', 'port': '$port'}
         assert kind['auth'] == [{'type': 'login', 'user': '$user', 'password': '$password'}]
         assert kind['tiers'] == {'read': {'user': '$readUser', 'password': '$readPassword'}}
+        # postgres alone takes options (libpq's PGOPTIONS; MySQL has no startup options)
         assert [field['path'] for field in kind['properties']] == [
             'host',
             'port',
@@ -200,6 +201,7 @@ def test_the_login_types_come_back_resolved():
             'readPassword',
             'sslmode',
             'sslrootcert',
+            *(['options'] if name == 'postgres' else []),
             'scopes',
         ]
         # None of the HTTP lane's members

@@ -973,8 +973,12 @@ def _startup_message(upstream: Upstream, params: Dict[str, str]) -> bytes:
     """
     The StartupMessage to the database: the node's parameters as the connection's user.
 
+    The connection's options (``Upstream.options``, libpq's PGOPTIONS), when
+    it has any, are sent as the ``options`` parameter in place of the node's
+    (which pins its own empty): they are the connection owner's settings.
+
     Args:
-        upstream: The upstream: its user and database.
+        upstream: The upstream: its user, database and options.
         params: The node's startup parameters.
 
     Returns:
@@ -982,6 +986,8 @@ def _startup_message(upstream: Upstream, params: Dict[str, str]) -> bytes:
     """
     sent = {'user': upstream.user, 'database': upstream.database}
     sent.update((name, value) for name, value in params.items() if name not in _NOT_FORWARDED)
+    if upstream.options:
+        sent['options'] = upstream.options
     body = struct.pack('!I', PROTOCOL_3_0)
     body += b''.join(_wire(name) + b'\x00' + _wire(value) + b'\x00' for name, value in sent.items()) + b'\x00'
     return struct.pack('!I', len(body) + 4) + body

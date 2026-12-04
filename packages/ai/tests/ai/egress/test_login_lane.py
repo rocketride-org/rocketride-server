@@ -183,6 +183,58 @@ async def test_a_read_login_logs_in_as_the_read_only_user_never_the_write_user()
     assert (upstream.user, upstream.password) == ('reader', READ_PASSWORD)
 
 
+async def test_a_postgres_connections_options_ride_to_the_upstream_checked():
+    """R121 store_postgres item 17: libpq's PGOPTIONS, the connection owner's; a role passes (the database decides)."""
+    options = r'-c search_path=app --statement_timeout=30s -c role=reporter -c app.label=a\ b'
+    _, upstream = await _lane(_Identity(fields={'options': f'  {options}  '})).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    assert upstream.options == options
+    # None given: none sent
+    _, plain = await _lane(_Identity()).authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
+    assert plain.options == ''
+
+
+async def test_options_the_server_would_not_read_as_settings_refuse_the_login_never_naming_them():
+    secret_ish = '-B 1024 -c search_path=hidden_schema'
+    with pytest.raises(LoginRefused) as refused:
+        await _lane(_Identity(fields={'options': secret_ish})).authorize(
+            'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+        )
+    assert refused.value.code == 'bad_options'
+    assert 'hidden_schema' not in refused.value.message and '-B' not in refused.value.message
+
+
+@pytest.mark.parametrize(
+    'options, problem',
+    [
+        ('', None),
+        ('-c search_path=app', None),
+        ('-csearch_path=app,public', None),
+        ('--statement_timeout=30s', None),
+        (r'-c app.label=a\ b -c work_mem=64MB', None),
+        # The database polices these, as with PGOPTIONS before
+        ('-c role=reporter -c session_authorization=bob', None),
+        # Not StartupMessage parameters once inside options: a GUC name, a custom one
+        ('-c _pq_.x=1', None),
+        ('-c', 'options ends with -c and no setting'),
+        ('-c search_path', 'options holds a setting that is not name=value, its name letters, digits, _ and .'),
+        ('-c 1st=a', 'options holds a setting that is not name=value, its name letters, digits, _ and .'),
+        ('-c search-path=a', 'options holds a setting that is not name=value, its name letters, digits, _ and .'),
+        ('-B 1024', 'options holds an item that is not -c name=value or --name=value'),
+        ('search_path=app', 'options holds an item that is not -c name=value or --name=value'),
+        ('-c a=b\t-c c=d', 'options holds a control character'),
+        ('-c a=b\x7f', 'options holds a control character'),
+        ('-c x=' + 'é' * 520, 'options is over 1024 bytes'),
+        (7, 'options is text'),
+    ],
+)
+def test_options_problem_takes_settings_only(options, problem):
+    from ai.egress.login.lane import options_problem
+
+    assert options_problem(options) == problem
+
+
 @pytest.mark.parametrize(
     'identity, types, user, database, code',
     [

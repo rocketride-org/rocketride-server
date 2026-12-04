@@ -1682,6 +1682,45 @@ async def test_a_database_connections_bad_root_certificate_is_refused_in_the_for
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    'options, refusal',
+    [
+        ('-B 1024', 'options holds an item that is not -c name=value or --name=value'),
+        ('-c search_path', 'options holds a setting that is not name=value'),
+        ('-c', 'options ends with -c and no setting'),
+        ('-c a=b\n-c c=d', 'options holds a control character'),
+        ('-c x=' + 'y' * 1024, 'options is over 1024 bytes'),
+    ],
+    ids=['another switch', 'no value', 'dangling -c', 'control character', 'too long'],
+)
+async def test_a_postgres_connections_bad_options_are_refused_in_the_form(keyring, monkeypatch, options, refusal):
+    """R121 store_postgres item 17: options the lane would refuse are refused when the connection is saved."""
+    from ....egress.types_fixture import field, login
+
+    schema = login('postgres')
+    schema['properties'] = [*schema['properties'], field('options')]
+    schemas = {'postgres': {**schema, 'type': 'postgres'}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'options': options, 'scopes': ['write']}
+
+    with pytest.raises(TaskError, match=refusal) as refused:
+        await _call(
+            _conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields={'password': APIKEY})
+        )
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+    assert keyring.created == []
+
+    # Options the server takes are kept, a role among them (the database decides whether the user may take it)
+    fields['options'] = (
+        r'-c search_path=app -csearch_path=app,public --statement_timeout=30s -c role=reporter -c app.label=a\ b'
+    )
+    await _call(_conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields={'password': APIKEY}))
+    assert keyring.created[0]['fields']['options'] == fields['options']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     'fields, field, refusal',
     [
         ({'caCertificate': 'not a certificate'}, 'fields.caCertificate', 'caCertificate is not the PEM text'),
