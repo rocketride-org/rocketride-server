@@ -189,21 +189,20 @@ def test_an_aws_pipe_names_a_custom_url_ahead_of_the_public_endpoint():
     assert 'parameters' not in kept
 
 
-def test_the_custom_url_warning_says_an_interface_endpoints_bucket_host_is_not_taken_yet():
-    # R357: the warning never steers into a refusal. An S3 interface endpoint's bucket host is refused at
-    # save as a bucket's own host (AwsSigV4.check_origin); Proxy is fixing the signer. This pins both
-    # halves: when the signer takes the host, the first assert fails, and the warning's clause goes
-    from ai.egress.signers import SigningError
+def test_the_custom_url_warning_steers_to_an_interface_endpoint_the_connection_takes():
+    # R357: the warning never steers into a refusal. An S3 interface endpoint's bucket host is taken as an
+    # S3 connection's endpoint now (AwsSigV4.check_origin, Proxy's b4b21ce24f), so the warning names it as
+    # the endpoint to choose, with no "not taken yet" clause
     from ai.egress.signers.aws_sigv4 import AwsSigV4
 
     url = 'https://bucket.vpce-0123-abcd.s3.us-east-1.vpce.amazonaws.com'
-    with pytest.raises(SigningError, match="a bucket's own host"):
-        AwsSigV4().check_origin(url, {})
+    AwsSigV4().check_origin(url, {})
 
     config = _saved('aws', {'region': 'us-east-1', 'url': url, 'accessKey': 'k', 'secretKey': 's'}, ['b/*'])
     result, _ = _convert('aws', config)
     (message,) = [m for m in _messages(result.warnings) if 'this pipe sent its requests to' in m]
-    assert "is not taken as a connection's endpoint yet: until it is, choose the region's S3 endpoint" in message
+    assert f'choose an S3 connection whose endpoint is {url}' in message
+    assert 'not taken' not in message
 
 
 # -----------------------------------------------------------------------------
