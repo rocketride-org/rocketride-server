@@ -311,7 +311,8 @@ TEST_CASE("PipelineConfig") {
         auto &component = pipeline["components"][4];
         const Text id = component["id"].asString();
         for (const auto *provider :
-             {"outlook-enterprise", "outlook-personal", "outlook"}) {
+             {"outlook-enterprise", "outlook-personal", "outlook",
+              "Outlook-Enterprise", "OUTLOOK"}) {
             INFO(provider);
             component["provider"] = provider;
             REQUIRE_ERROR(

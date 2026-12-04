@@ -344,9 +344,11 @@ Error PipelineConfig::upgradeComponent(json::Value &component,
     // The two test-only Outlook services were removed (and "outlook", the
     // provider a version 0 pipeline upgraded to one of them): a pipeline that
     // still names one is refused here, in words that say so, rather than
-    // as a provider this engine never had
-    if (provider == "outlook" || provider == "outlook-enterprise" ||
-        provider == "outlook-personal")
+    // as a provider this engine never had. A service type is found without
+    // regard to case, so the refusal is too ("Outlook-Enterprise")
+    if (provider == iTextView("outlook") ||
+        provider == iTextView("outlook-enterprise") ||
+        provider == iTextView("outlook-personal"))
         return APERR(Ec::InvalidParam,
                      _ts("Component ", id, " names provider ", provider,
                          ": the Outlook Enterprise and Outlook Personal "
