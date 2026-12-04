@@ -64,7 +64,7 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Opti
 
 import httpx
 
-from .connect import DefaultPolicy, connect_handler, default_checker
+from .connect import TypeConnectPolicy, connect_handler, default_checker
 from .credential_types import CredentialTypes, credential_types
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
 from .grpc_relay import GrpcRelay, upstream_context
@@ -451,7 +451,9 @@ class EgressService:
                 # policy until E8 wires each org's own
                 handler = connect_handler(
                     identity=self._identity,
-                    policy=DefaultPolicy(),
+                    # a label whose connection lists its hosts reaches those only (R295); any
+                    # other request under the default policy until E8 wires each org's own
+                    policy=TypeConnectPolicy(self._identity, self._types),
                     checker=default_checker(self._extra_refused),
                     # the operator's own proxy, as the nodes' libraries honoured it (R368)
                     proxy=proxy,

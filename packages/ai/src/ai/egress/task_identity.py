@@ -63,9 +63,12 @@ from .credential_types import (
     CredentialTypes,
     FieldMissing,
     allowed_scopes,
+    basic_auth_problem,
     check_connection_origin,
     credential_types,
+    held_fields,
     host_labels,
+    one_of_problem,
     trimmed_secrets,
 )
 from .identity import EngineRef, Grant, Identity, IdentityError, ticket
@@ -507,7 +510,9 @@ async def grant_for_row(
     Raises:
         IdentityError: 503 ``keyring_unavailable`` when the keyring cannot be
             read; 403 ``scope_not_granted``, ``saved_origin`` or
-            ``unsupported_credential`` (as :meth:`TaskIdentity.lookup` names them).
+            ``unsupported_credential`` (as :meth:`TaskIdentity.lookup` names
+            them; also a row holding none or two of its type's ``oneOf``
+            groups, or a Basic user holding ``:``, each named, never quoted).
     """
     provider = ctype.name
     backend = keyring_backend()
@@ -557,6 +562,18 @@ async def grant_for_row(
     # newline, is placed as its node placed it, with no migration
     secrets = trimmed_secrets(ctype, secrets)
     fields = _plain_fields(effective_fields(row, ctype))
+
+    # Step 7: what was checked as the row was saved, again on the row as it is: exactly one of
+    # its type's oneOf groups, and a Basic user and password that can be written (a row saved
+    # before the rule, or written past the server, is refused here, never sent half)
+    values = {**fields, **secrets}
+    unwritable = basic_auth_problem(ctype, values)
+    if unwritable is not None:
+        raise IdentityError(403, 'unsupported_credential', unwritable[1])
+    groups = one_of_problem(ctype, held_fields(values))
+    if groups is not None:
+        raise IdentityError(403, 'unsupported_credential', groups)
+
     # The row's id rides with the grant, so the row's deletion or change
     # finds what the proxy kept from it (CachedIdentity.forget_row)
     return Grant(

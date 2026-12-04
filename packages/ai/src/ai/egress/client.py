@@ -193,12 +193,19 @@ class Credential:
         key: The label (``<control>~<account>~<scopes>``). Not a secret.
         verify: The TLS setting for the hop: the process's shared context.
         token: The engine's per-launch token, added to each request by the hooks.
+        connection: The connection the node runs on, by a stable id that is
+            no secret (R377): the same across the connection's edits and key
+            rotations, another for another connection. A node keys its own
+            state by it (a scratch database per connection), never by its
+            label (which names the control) or the provider's URL; empty
+            when the server named none.
     """
 
     url: str
     key: str
     verify: ssl.SSLContext = field(repr=False)
     token: str = field(repr=False)
+    connection: str = ''
 
     def headers(self) -> Dict[str, str]:
         """The headers the hooks add to each request."""
@@ -357,11 +364,13 @@ def credential(endpoints: ProxyEndpoints, account_value: Mapping[str, Any], scop
     url = account_value.get('url')
     if not url:
         raise EgressConfigError("The credential's resolved value names no proxy URL")
+    connection = account_value.get('connection')
     return Credential(
         url=url.replace(LABEL_PLACEHOLDER, str(label)),
         key=str(label),
         verify=shared_ssl_context(endpoints.ca),
         token=endpoints.token,
+        connection=connection if isinstance(connection, str) else '',
     )
 
 

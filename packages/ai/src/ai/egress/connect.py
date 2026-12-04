@@ -38,6 +38,9 @@ key and reads no body. What it does decide:
   policy applies (``public``, ``allowlist`` or ``off``). A request without
   either comes from a library that ignored rocketlib: it reaches only the
   platform hosts (PyPI and its file host for ``depends``, the Hugging Face hub).
+  A label whose node holds a connection of a type that lists ``connect``
+  reaches that type's hosts only, resolved with the connection's own fields
+  (:class:`TypeConnectPolicy`, R295).
 - **Where to.** The destination check (:mod:`ai.egress.destination`): the
   proxy resolves the name itself, refuses anything that is not a public
   address, and connects to an address it resolved, never to the name again.
@@ -59,6 +62,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Iterable, List, Optional, Protocol, Tuple, Union
 from urllib.parse import urlsplit
 
+from .credential_types import CredentialType
 from .destination import DestinationRefused, IPAddress, check_proxy_name, resolve_destination
 from .identity import EngineRef, Identity, IdentityError
 from .label import Label, LabelError, parse_label
@@ -159,6 +163,101 @@ class DefaultPolicy:
         if label is None and not host_matches(host, self.platform_hosts):
             return f'{host} is reachable only through rocketlib (self.server.http), not a bare library call'
         return None
+
+
+#: The one port a tunnel to a type's ``connect`` host opens on: TLS, end to end.
+CONNECT_HOST_PORT = 443
+
+#: The refusals of a grant that say only "this label holds no connection of that type", so the next
+#: type is asked: the control has no such account (``no_account``), or it is another type's
+#: (``wrong_provider``). Any other refusal ends the lookup (fail closed).
+_NOT_THIS_TYPE = frozenset({'no_account', 'wrong_provider'})
+
+
+class TypeConnectPolicy:
+    """
+    Open egress bound to a connection type's own hosts (R295): what a type's ``connect`` lists, and nothing else.
+
+    A node that reaches a provider's second host with no key (SharePoint's
+    pre-authenticated ``@microsoft.graph.downloadUrl`` and upload-session
+    ``uploadUrl``, OneDrive's ``*.files.1drv.com``) opens a labelled tunnel
+    for it. Under :class:`DefaultPolicy` that label reaches any public host;
+    here, when the label's node holds a connection of a type that lists
+    ``connect``, the tunnel reaches only those patterns, resolved with that
+    connection's fields (``$tenant.sharepoint.com`` for its own tenant), on
+    port 443. A request with no label, and a label whose node holds no such
+    connection, are judged by the fallback, unchanged (E8 replaces the latter
+    per org).
+
+    The label's connection is found by asking the identity for its grant of
+    each type that lists ``connect``: a node takes one credential type, so at
+    most one answers, and a refusal saying it holds none of that type asks
+    the next. Any other refusal (the keyring unavailable, a scope beyond the
+    connection, the control released) refuses the tunnel with its words:
+    fail closed, never open egress for a label whose connection could not be
+    read.
+    """
+
+    def __init__(
+        self, identity: Identity, types: Iterable[CredentialType], fallback: Optional[EgressPolicy] = None
+    ) -> None:
+        """
+        Args:
+            identity: Answers a label's grant of a type (the listener's own identity, cached).
+            types: The credential types, iterated afresh at each labelled request (the
+                engine's table, ``credential_types()``, which fills as the engine answers;
+                or a tuple), never a one-shot iterator. Those that list ``connect`` are asked.
+            fallback: The policy for a request with no label, and for a label whose node
+                holds no connection of a type that lists ``connect``; :class:`DefaultPolicy`
+                when None.
+        """
+        self._identity = identity
+        self._types = types
+        self._fallback: EgressPolicy = fallback if fallback is not None else DefaultPolicy()
+
+    async def refusal(self, engine: Optional[EngineRef], label: Optional[Label], host: str, port: int) -> Optional[str]:
+        """
+        Refuse a labelled tunnel its connection's type does not list, else ask the fallback.
+
+        Args:
+            engine: The calling engine, or None for a request with no proof.
+            label: The label asking, or None for a request with no label.
+            host: The destination's name, lowercased.
+            port: The destination's port.
+
+        Returns:
+            A sentence for the user, naming the type and never a field's value; or None.
+        """
+        # Step 1: no label, nothing to bind: the fallback's platform hosts
+        if label is None:
+            return await self._fallback.refusal(engine, label, host, port)
+        # A label always comes with the engine that holds it (the listener checks both); one
+        # without could have no grant read, so it is refused rather than let anywhere
+        if engine is None:
+            return 'A labelled tunnel names no engine, so its connection cannot be read'
+
+        # Step 2: the label's connection among the types that list hosts; one at most answers
+        for ctype in self._types:
+            if not ctype.connect_hosts:
+                continue
+            try:
+                grant = await self._identity.grant(engine, label, ctype.name)
+            except IdentityError as error:
+                if error.code in _NOT_THIS_TYPE:
+                    continue
+                return str(error)
+            if grant is None:
+                continue
+
+            # Step 3: that type's hosts only, resolved with the connection's own fields, on 443
+            if port != CONNECT_HOST_PORT:
+                return f'A {ctype.name} connection opens a tunnel on port {CONNECT_HOST_PORT} only, not {port}'
+            if any(pattern.matches(host, grant.value) for pattern in ctype.connect_hosts):
+                return None
+            return f'{host} is not a host a {ctype.name} connection may reach'
+
+        # Step 4: no connection of a type that lists hosts: the fallback, as before R295
+        return await self._fallback.refusal(engine, label, host, port)
 
 
 def default_checker(extra_refused: Iterable[str] = ()) -> Checker:

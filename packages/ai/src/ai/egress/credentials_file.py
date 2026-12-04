@@ -151,7 +151,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optio
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .keyring import AccountRef, ScopeEdit, secret_fields
+from .keyring import AccountRef, ScopeEdit, connection_id_from, secret_fields
 from .rules import target_refusal, usable_target
 
 if os.name == 'nt':
@@ -1325,6 +1325,23 @@ class FileKeyringBackend:
                 raise AccountInactive(f'The account {row_id} is {account["status"]}, not active')
             key = self._master_key(doc, create=False)
         return self._open(key, account)
+
+    def connection_id(self, row_id: str) -> str:
+        """
+        A stable, non-secret id of an account (R377), from the key file's key (``keyring.connection_id_from``).
+
+        Args:
+            row_id: The account's id.
+
+        Returns:
+            32 lowercase hex digits.
+
+        Raises:
+            CredentialsFileError: The key file cannot be read or is not the file's key.
+        """
+        with self._lock:
+            key = self._master_key(self._current(), create=False)
+        return connection_id_from(key, row_id)
 
     def choice(self, *, org_id: str, owner_kind: str, owner_id: str, pipeline_key: str, node_id: str) -> Optional[str]:
         """

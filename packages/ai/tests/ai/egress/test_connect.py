@@ -40,11 +40,20 @@ import threading
 import pytest
 
 from ai.egress.client import ProxyEndpoints, open_egress_client
-from ai.egress.connect import DefaultPolicy, _forward_head, connect_handler, default_checker, host_matches
+from ai.egress.connect import (
+    DefaultPolicy,
+    TypeConnectPolicy,
+    _forward_head,
+    connect_handler,
+    default_checker,
+    host_matches,
+)
 from ai.egress.core import ProxyCore
 from ai.egress.destination import DestinationRefused
-from ai.egress.identity import EngineRef, IdentityError
+from ai.egress.identity import EngineRef, Grant, IdentityError
 from ai.egress.label import Label, parse_label
+
+from .types_fixture import bearer, connecting, types_of
 
 LABEL = str(Label('0123456789abcdef0123456789abcdef', 'web'))
 NOT_HELD = 'fedcba9876543210fedcba9876543210'
@@ -768,3 +777,220 @@ def test_a_chunked_body_framed_loosely_never_reaches_the_destination_as_a_reques
     # the destination's side is closed mid-body: no answer, or nothing past the head; never the second request
     assert '169.254.169.254' not in seen and 'meta-data' not in seen
     assert 'hello' not in seen or chunks.startswith('5\r\n')
+
+
+# ==== A labelled tunnel bound to its connection type's hosts (R295) =================================
+
+#: The control every typed test label names: one the stand-in's engine holds.
+CONTROL = '0123456789abcdef0123456789abcdef'
+
+#: The tenant each test account's SharePoint-like connection holds.
+_TENANTS = {'sp': 'contoso', 'dotted': 'con.toso', 'empty': ''}
+
+#: The calling engine the stand-in recognises.
+E1 = EngineRef('e1')
+
+
+def _label(account):
+    """A label for the test control and one account: the node whose connection it names."""
+    return Label(CONTROL, account)
+
+
+class _TypedIdentity(_Identity):
+    """
+    A stand-in whose accounts each hold one connection, by the label's account.
+
+    ``sp``, ``dotted`` and ``empty``: a ``sharepoint`` connection with that
+    tenant (:data:`_TENANTS`); ``od``: a ``onedrive`` one, whose other types
+    answer ``wrong_provider``; ``web``: none of a type that lists hosts
+    (``no_account``); ``gone``: no grant at all (None); ``broken``: the
+    keyring does not answer (503).
+    """
+
+    def __init__(self):
+        self.asked = []
+
+    async def grant(self, engine, label, provider):
+        self.asked.append((label.account, provider))
+        account = label.account
+        if account == 'broken':
+            raise IdentityError(503, 'keyring_unavailable', 'The keyring could not be read; try again')
+        if account == 'gone':
+            return None
+        if account == 'od' and provider != 'onedrive':
+            raise IdentityError(403, 'wrong_provider', f'The credential of node {account!r} is not a {provider} one')
+        if (account == 'od' and provider == 'onedrive') or (account in _TENANTS and provider == 'sharepoint'):
+            fields = {'tenant': _TENANTS[account]} if account in _TENANTS else {}
+            return Grant(
+                f'=control/{CONTROL}', account, provider, 'https://graph.microsoft.com', {'apikey': 'k'}, (), fields
+            )
+        raise IdentityError(403, 'no_account', f'Node {account!r} has no {provider} credential open to this control')
+
+
+def _typed_types():
+    """A plain type, a SharePoint-like one bound to its tenant's two hosts, and a OneDrive-like suffix."""
+    return types_of(plain=bearer(), sharepoint=connecting(), onedrive=bearer(connect=['.files.1drv.com']))
+
+
+@pytest.fixture
+def typed():
+    identity = _TypedIdentity()
+    return identity, TypeConnectPolicy(identity, _typed_types())
+
+
+async def test_a_label_whose_connection_lists_hosts_reaches_its_own_tenants_two_on_443(typed):
+    identity, policy = typed
+    for host in ('contoso.sharepoint.com', 'contoso-my.sharepoint.com'):
+        assert await policy.refusal(E1, _label('sp'), host, 443) is None
+    # the plain type lists no hosts, so it is never asked
+    assert ('sp', 'plain') not in identity.asked
+
+
+@pytest.mark.parametrize(
+    'host, port, words',
+    [
+        ('fabrikam.sharepoint.com', 443, 'fabrikam.sharepoint.com is not a host a sharepoint connection may reach'),
+        (
+            'fabrikam-my.sharepoint.com',
+            443,
+            'fabrikam-my.sharepoint.com is not a host a sharepoint connection may reach',
+        ),
+        ('evil.com', 443, 'evil.com is not a host a sharepoint connection may reach'),
+        ('x.contoso.sharepoint.com', 443, 'x.contoso.sharepoint.com is not a host a sharepoint connection may reach'),
+        ('sharepoint.com', 443, 'sharepoint.com is not a host a sharepoint connection may reach'),
+        ('contoso.sharepoint.com', 80, 'A sharepoint connection opens a tunnel on port 443 only, not 80'),
+        ('contoso-my.sharepoint.com', 8443, 'A sharepoint connection opens a tunnel on port 443 only, not 8443'),
+    ],
+)
+async def test_a_label_whose_connection_lists_hosts_is_refused_any_other_host_or_port(typed, host, port, words):
+    _, policy = typed
+    assert await policy.refusal(E1, _label('sp'), host, port) == words
+
+
+@pytest.mark.parametrize('account', ['dotted', 'empty'])
+@pytest.mark.parametrize(
+    'host',
+    [
+        'con.toso.sharepoint.com',
+        'con.toso-my.sharepoint.com',
+        'toso.sharepoint.com',
+        'sharepoint.com',
+        '-my.sharepoint.com',
+    ],
+)
+async def test_a_tenant_field_that_is_not_one_dns_label_matches_nothing(typed, account, host):
+    # A dot in the value would reach another name under the suffix, an empty one the suffix itself
+    _, policy = typed
+    reason = await policy.refusal(E1, _label(account), host, 443)
+    assert reason == f'{host} is not a host a sharepoint connection may reach'
+
+
+async def test_a_suffix_pattern_reaches_the_name_and_every_name_under_it(typed):
+    # od's sharepoint lookup says another type's: the next type that lists hosts is asked
+    identity, policy = typed
+    assert await policy.refusal(E1, _label('od'), 'a.b.files.1drv.com', 443) is None
+    assert identity.asked == [('od', 'sharepoint'), ('od', 'onedrive')]
+    assert await policy.refusal(E1, _label('od'), 'files.1drv.com.evil.com', 443) == (
+        'files.1drv.com.evil.com is not a host a onedrive connection may reach'
+    )
+
+
+@pytest.mark.parametrize('account', ['web', 'gone'])
+async def test_a_label_with_no_connection_that_lists_hosts_keeps_the_default_policy(typed, account):
+    # Open egress for a labelled control, as before R295 (E8 replaces it per org)
+    identity, policy = typed
+    assert await policy.refusal(E1, _label(account), 'example.com', 443) is None
+    assert await policy.refusal(E1, _label(account), 'example.com', 80) is None
+    assert {provider for _, provider in identity.asked} == {'sharepoint', 'onedrive'}
+
+
+async def test_a_request_with_no_label_reaches_only_the_platform_hosts_and_asks_for_no_grant(typed):
+    identity, policy = typed
+    assert await policy.refusal(None, None, 'pypi.org', 443) is None
+    assert await policy.refusal(None, None, 'contoso.sharepoint.com', 443) == (
+        'contoso.sharepoint.com is reachable only through rocketlib (self.server.http), not a bare library call'
+    )
+    assert identity.asked == []
+
+
+async def test_a_lookup_that_fails_refuses_the_tunnel_with_its_words(typed):
+    # Fail closed: a connection that could not be read never falls back to open egress
+    _, policy = typed
+    assert await policy.refusal(E1, _label('broken'), 'example.com', 443) == 'The keyring could not be read; try again'
+
+
+async def test_a_label_with_no_engine_is_refused(typed):
+    _, policy = typed
+    assert await policy.refusal(None, _label('sp'), 'contoso.sharepoint.com', 443) is not None
+
+
+async def test_the_types_are_read_at_each_request_so_a_table_that_fills_later_is_served():
+    # The engine's table fills as the engine answers: the policy keeps the object, never a copy
+    identity = _TypedIdentity()
+    table = []
+    policy = TypeConnectPolicy(identity, table)
+    assert await policy.refusal(E1, _label('sp'), 'evil.com', 443) is None
+    table.extend(_typed_types())
+    assert await policy.refusal(E1, _label('sp'), 'evil.com', 443) is not None
+
+
+@pytest.fixture(scope='module')
+def typed_listener():
+    """A CONNECT listener under TypeConnectPolicy, whose destination check records and refuses every host."""
+    core = ProxyCore(workers=1, name='egress-connect-typed-test')
+    core.start()
+    asked = []
+
+    async def checker(host, port):
+        # past the policy: recorded, then refused here, so no test dials out
+        asked.append((host, port))
+        raise DestinationRefused(f'{host} is not a test host')
+
+    identity = _TypedIdentity()
+    handler = connect_handler(identity=identity, policy=TypeConnectPolicy(identity, _typed_types()), checker=checker)
+    try:
+        yield {'port': core.add_tcp_listener('connect-typed', handler, '127.0.0.1').port, 'asked': asked}
+    finally:
+        core.stop()
+
+
+@pytest.mark.parametrize(
+    'account, target, error',
+    [
+        ('sp', 'contoso.sharepoint.com:443', 'destination_refused'),
+        ('sp', 'contoso-my.sharepoint.com:443', 'destination_refused'),
+        ('sp', 'fabrikam.sharepoint.com:443', 'egress_refused'),
+        ('sp', 'contoso.sharepoint.com:80', 'egress_refused'),
+        ('sp', 'evil.com:443', 'egress_refused'),
+        ('dotted', 'con.toso.sharepoint.com:443', 'egress_refused'),
+        ('empty', 'sharepoint.com:443', 'egress_refused'),
+        ('web', 'example.com:443', 'destination_refused'),
+        ('broken', 'contoso.sharepoint.com:443', 'egress_refused'),
+        (None, 'example.com:443', 'egress_refused'),
+        (None, 'pypi.org:443', 'destination_refused'),
+    ],
+)
+def test_through_the_listener_a_labelled_tunnel_reaches_only_its_connections_hosts(
+    typed_listener, account, target, error
+):
+    # destination_refused: the policy let it through to the destination check; egress_refused: the policy refused
+    label = None if account is None else str(_label(account))
+    token = None if account is None else TOKEN
+    before = len(typed_listener['asked'])
+    status, body = _refusal(typed_listener['port'], _connect(target, label=label, token=token))
+    assert (status, body['error']) == (403, error)
+    assert len(typed_listener['asked']) == before + (error == 'destination_refused')
+
+
+def test_through_the_listener_a_plain_http_request_for_a_connections_host_is_refused(typed_listener):
+    # http:// goes on port 80: a type's hosts are reached on 443 only
+    head = (
+        'GET http://contoso.sharepoint.com/ HTTP/1.1\r\nHost: contoso.sharepoint.com\r\n'
+        f'Proxy-Authorization: Bearer {_label("sp")}\r\nx-rr-engine: {TOKEN}\r\n\r\n'
+    )
+    status, body = _refusal(typed_listener['port'], head)
+    assert (status, body['error'], body['message']) == (
+        403,
+        'egress_refused',
+        'A sharepoint connection opens a tunnel on port 443 only, not 80',
+    )

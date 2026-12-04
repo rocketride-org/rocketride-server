@@ -1584,6 +1584,60 @@ def test_an_unreachable_upstream_is_a_502_from_the_proxy():
 
 
 @pytest.mark.parametrize(
+    'hold, status, code',
+    [(False, 502, 'upstream_broken'), (True, 504, 'upstream_slow')],
+    ids=['closed after the request', 'silent after the request'],
+)
+def test_a_provider_that_took_the_request_is_told_apart_from_one_never_reached(monkeypatch, hold, status, code):
+    """
+    Egres's parity point (db_hotdata): a node retries a POST only when nothing reached the provider.
+
+    upstream_unreachable and upstream_timeout say nothing went out (safe to send again);
+    upstream_broken and upstream_slow say the request had begun to, and may have been acted on.
+    """
+    import threading
+
+    from ai.egress import http_relay as relay_module
+
+    monkeypatch.setattr(relay_module, 'upstream_timeout', lambda ctype: httpx.Timeout(5.0, read=0.5))
+    listener = socket.create_server(('127.0.0.1', 0))
+    release = threading.Event()
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            data = b''
+            while bytes((13, 10, 13, 10)) not in data:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    return
+                data += chunk
+            if hold:
+                release.wait(10)  # the request went out; no answer comes
+
+    threading.Thread(target=serve, daemon=True).start()
+    core = ProxyCore(workers=1)
+    core.start()
+    try:
+
+        async def make_client():
+            return create_upstream_client(http2=False)
+
+        client = core.call(make_client(), 5)
+        app = create_http_app(
+            identity=_Identity(f'http://127.0.0.1:{listener.getsockname()[1]}'), types=TYPES, client=client
+        )
+        port = core.add_http_app('http', app, '127.0.0.1').port
+        response = httpx.get(f'http://127.0.0.1:{port}/h/openai/v1/models', headers=_hooks(), timeout=20)
+        assert (response.status_code, response.json()['error']) == (status, code)
+        core.call(client.aclose(), 5)
+    finally:
+        release.set()
+        core.stop()
+        listener.close()
+
+
+@pytest.mark.parametrize(
     'scheme, reason',
     [
         ('https', 'loopback'),  # TLS, but an address the cloud's proxy must not reach
