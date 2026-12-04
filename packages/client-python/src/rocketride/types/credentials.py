@@ -203,12 +203,17 @@ class CredentialTypeInfo(TypedDict):
         description: A sentence for people.
         fields: Its resolved property definitions, each with its ``name``
             and ``path``; ``secret`` is true on a secret one.
+        sendingFields: The paths of the fields that decide where its key
+            goes, or how safely (its endpoint, region, host, port, TLS): an
+            edit that changes one must send the key again, or ``update``
+            refuses it. Absent from a server before it.
     """
 
     type: str
     label: str
     description: str
     fields: list[dict[str, Any]]
+    sendingFields: NotRequired[list[str]]
 
 
 class ConnectionLevel(TypedDict):

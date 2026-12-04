@@ -200,6 +200,11 @@ export interface CredentialTypeInfo {
 	description: string;
 	/** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
 	fields: Record<string, unknown>[];
+	/**
+	 * The paths of the fields that decide where its key goes, or how safely (its endpoint, region, host, port, TLS):
+	 * an edit that changes one must send the key again, or `update` refuses it. Absent from a server before it.
+	 */
+	sendingFields?: string[];
 }
 
 /** One level, addressed: a team level names its team. */

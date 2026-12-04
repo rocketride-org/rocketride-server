@@ -1413,23 +1413,32 @@ class CredentialsCommands(DAPConn):
             args: None read.
 
         Returns:
-            ``{types: [{type, label, description, fields}]}``, by label:
-            ``fields`` are the type's resolved property definitions (each
-            with its ``name`` and ``path``; ``secret: true`` on a secret
-            one). Only the types the egress proxy serves; where a
-            credential goes and what it may reach (``auth``, ``allow``) is
-            not answered.
+            ``{types: [{type, label, description, fields, sendingFields}]}``,
+            by label: ``fields`` are the type's resolved property definitions
+            (each with its ``name`` and ``path``; ``secret: true`` on a
+            secret one); ``sendingFields`` the paths of those that decide
+            where its key goes, or how safely
+            (``credential_types.sending_fields``), sorted: an edit changing
+            one asks for the key again, as ``update`` refuses it without.
+            Only the types the egress proxy serves; where a credential goes
+            and what it may reach (``auth``, ``allow``, its origin's value)
+            is not answered: the names say which fields, never where.
         """
         self._credentials_caller()
-        types = [
-            {
-                'type': name,
-                'label': str(resolved.get('label') or name),
-                'description': str(resolved.get('description') or ''),
-                'fields': copy.deepcopy(list(resolved.get('properties') or [])),
-            }
-            for name, resolved in _served_types().items()
-        ]
+        proxy_types = credential_types()
+        types = []
+        for name, resolved in _served_types().items():
+            ctype = proxy_types.get(name)
+            types.append(
+                {
+                    'type': name,
+                    'label': str(resolved.get('label') or name),
+                    'description': str(resolved.get('description') or ''),
+                    'fields': copy.deepcopy(list(resolved.get('properties') or [])),
+                    # The one list update's key-again rule reads, so a form asks for the key exactly when it would
+                    'sendingFields': sorted(sending_fields(ctype)) if ctype is not None else [],
+                }
+            )
         return self.build_response(request, body={'types': sorted(types, key=lambda kind: kind['label'].lower())})
 
     async def _credentials_agents(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
