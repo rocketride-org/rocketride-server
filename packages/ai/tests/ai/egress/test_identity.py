@@ -29,7 +29,7 @@ import asyncio
 
 import pytest
 
-from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
+from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError, ticket
 from ai.egress.label import Label
 
 CONTROL = '0123456789abcdef0123456789abcdef'
@@ -73,8 +73,9 @@ class _Clock:
 async def test_a_grant_is_asked_once_and_then_served_from_the_cache():
     inner = _Inner()
     cached = CachedIdentity(inner)
-    assert await cached.grant(ENGINE, LABEL, 'openai') is GRANT
-    assert await cached.grant(ENGINE, LABEL, 'openai') is GRANT
+    first = await cached.grant(ENGINE, LABEL, 'openai')
+    assert first == GRANT
+    assert await cached.grant(ENGINE, LABEL, 'openai') is first
     assert inner.grant_calls == 1
 
 
@@ -85,8 +86,32 @@ async def test_concurrent_first_requests_share_one_real_answer():
     tasks = [asyncio.create_task(cached.grant(ENGINE, LABEL, 'openai')) for _ in range(5)]
     await asyncio.sleep(0)
     inner.gate.set()
-    assert all(r is GRANT for r in await asyncio.gather(*tasks))
+    results = await asyncio.gather(*tasks)
+    assert results[0] == GRANT
+    assert all(r is results[0] for r in results)
     assert inner.grant_calls == 1
+
+
+async def test_a_grant_carries_the_ticket_taken_before_its_lookup_asked():
+    # R339: a token flow tells a grant read before a row's forget by this ticket
+    inner = _Inner()
+    inner.gate = asyncio.Event()
+    cached = CachedIdentity(inner)
+    task = asyncio.create_task(cached.grant(ENGINE, LABEL, 'openai'))
+    await asyncio.sleep(0)
+    during = ticket()  # a forget while the lookup runs takes a later one
+    inner.gate.set()
+    granted = await task
+    assert granted.read < during
+    # the inner identity's own grant is left as it was
+    assert GRANT.read != granted.read
+
+
+def test_a_grant_made_directly_takes_its_ticket_as_it_is_made_and_equality_ignores_it():
+    before = ticket()
+    made = Grant(f'=control/{CONTROL}', 'work', 'openai', 'https://api.openai.com', {'apikey': 'sk-real'})
+    assert made.read > before
+    assert made == GRANT and made.read != GRANT.read
 
 
 async def test_a_waiter_whose_shared_lookup_was_cancelled_is_served_by_a_fresh_lookup():
@@ -105,7 +130,7 @@ async def test_a_waiter_whose_shared_lookup_was_cancelled_is_served_by_a_fresh_l
     owner.cancel()
     await asyncio.sleep(0)
     inner.gate.set()
-    assert await waiter is GRANT
+    assert await waiter == GRANT
     assert inner.grant_calls == 2
     with pytest.raises(asyncio.CancelledError):
         await owner
@@ -141,7 +166,7 @@ async def test_a_waiter_cancelled_itself_is_cancelled_and_the_lookup_serves_the_
     await asyncio.sleep(0)
     waiter.cancel()
     inner.gate.set()
-    assert await owner is GRANT
+    assert await owner == GRANT
     with pytest.raises(asyncio.CancelledError):
         await waiter
     assert inner.grant_calls == 1
@@ -154,7 +179,7 @@ async def test_a_refusal_is_not_cached():
     with pytest.raises(IdentityError):
         await cached.grant(ENGINE, LABEL, 'openai')
     inner.refuse = False
-    assert await cached.grant(ENGINE, LABEL, 'openai') is GRANT
+    assert await cached.grant(ENGINE, LABEL, 'openai') == GRANT
     assert inner.grant_calls == 2
 
 
@@ -274,7 +299,7 @@ async def test_a_grant_fetched_across_a_forget_serves_its_request_but_is_not_kep
     # the revocation lands while the first lookup is still in flight
     cached.forget_control(GRANT.control_id)
     inner.gate.set()
-    assert await task is GRANT
+    assert await task == GRANT
     await cached.grant(ENGINE, LABEL, 'openai')
     assert inner.grant_calls == 2
 

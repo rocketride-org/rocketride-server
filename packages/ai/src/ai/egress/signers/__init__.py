@@ -127,7 +127,13 @@ class Signer:
         return None
 
     def sign(
-        self, method: str, url: httpx.URL, headers: List[Tuple[str, str]], values: Mapping[str, str]
+        self,
+        method: str,
+        url: httpx.URL,
+        headers: List[Tuple[str, str]],
+        values: Mapping[str, str],
+        *,
+        target: Optional[bytes] = None,
     ) -> List[Tuple[str, str]]:
         """
         The headers to send: these, signed with the connection's key for this request.
@@ -141,6 +147,9 @@ class Signer:
             values: The ``sign`` placement's values, rendered: every
                 :attr:`required` one, and those :attr:`optional` ones the
                 connection holds.
+            target: The request line's target as it goes on the wire (the
+                relay sends it verbatim: httpx would resolve a dot segment and
+                escape characters again); None: the URL's own path and query.
 
         Returns:
             The header list to send, with the signature and what it signs with.

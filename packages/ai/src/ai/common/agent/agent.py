@@ -24,7 +24,7 @@ from ai.common.llm_adapter import turn_usage
 
 from ai.common.utils import parse_bool, safe_str
 
-from ._internal.host import AgentContext, AgentHostServices
+from ._internal.host import AgentContext, AgentHostServices, binding_of
 from ._internal.utils import (
     extract_text,
     messages_to_transcript,
@@ -198,6 +198,9 @@ class AgentBase(ABC):
                     pipe_id=iInstance.instance.pipeId if iInstance.instance else 0,
                     framework=self.FRAMEWORK,
                     started_at=started_at,
+                    # Captured here, inside the call: an event a library
+                    # delivers after it returned still reaches this caller
+                    binding=binding_of(iInstance),
                 )
 
                 # And execute
