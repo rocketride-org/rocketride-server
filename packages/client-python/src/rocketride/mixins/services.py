@@ -181,7 +181,9 @@ class ServicesMixin(DAPClient):
         Returns:
             Validation result containing errors and warnings. Both keys
             are ALWAYS lists — a clean pipeline returns them empty, never
-            absent.
+            absent. ``credentials`` (when any node needs a credential) says,
+            per node, whether one is bound for the caller, and if not why
+            (a ``CREDENTIAL_BINDING`` each: a keyring lookup, no secret opened).
 
         Raises:
             ValueError: Not exactly one of ``pipeline`` or ``app``, or an

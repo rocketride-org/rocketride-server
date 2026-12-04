@@ -282,6 +282,13 @@ export interface IUpdateConnectionInput {
 	fields?: Record<string, unknown>;
 	/** Replaced secret fields. */
 	secretFields?: Record<string, string>;
+	/**
+	 * With `scopes` among the fields: what the connection allowed when the form
+	 * loaded it. The server then applies only this save's removals and
+	 * additions to what it holds at the write, so a scope allowed meanwhile
+	 * (a run's "allow") is kept (`rrext_credentials` `update`'s `scopesLoaded`).
+	 */
+	scopesLoaded?: string[];
 }
 
 /** What a test is run against: a saved connection, or one not added yet. */

@@ -95,6 +95,10 @@ export function createShellDesktopAdapter(): DesktopAdapter {
 		getVersionOverride: getAppVersionOverride,
 		applyVersionOverride: applyAppVersionOverride,
 
+		addApp(appId: string): void {
+			const client = ConnectionManager.getInstance().getClient();
+			if (client) void client.call('rrext_app', { subcommand: 'desktop_add', appId }).catch(() => {});
+		},
 		removeApp(appId: string): void {
 			const client = ConnectionManager.getInstance().getClient();
 			// A failed removal leaves the tile; say why rather than drop it
