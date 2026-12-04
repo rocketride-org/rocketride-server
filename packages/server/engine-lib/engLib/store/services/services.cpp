@@ -118,7 +118,7 @@ static constexpr std::array<const char *, 29> TypeKeys{
     "regions",     "hostLabels",   "transport",    "grpcServices",
     "unprefixed",  "grpcMetadata", "objectPaths",  "tls",
     "test",        "testList",     "customOrigin", "scopePatterns",
-    "scopeListing"};
+    "scopeListing", "defaultPort"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1625,7 +1625,7 @@ static constexpr std::array<const char *, 20> HttpOnlyKeys{
     "usage",        "includeUsage", "authorize",     "token",
     "refresh",      "transport",    "grpcServices",  "unprefixed",
     "grpcMetadata", "objectPaths",  "tls",           "test",
-    "testList",     "customOrigin", "scopePatterns", "scopeListing"};
+    "testList",     "customOrigin", "scopePatterns", "scopeListing", "defaultPort"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -2559,6 +2559,47 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
             return "takes its credential in a frame, so it has no "
                    "\"customOrigin\"";
         refs.push_back(Text{custom.asString().substr(1)});
+    }
+
+    // The port a connection's own URL goes to when it names none: one port
+    // for every scheme (Qdrant's 6333), or an object of ports by scheme, a
+    // scheme it does not name keeping its own 443 or 80 (Milvus's
+    // {"http": 19530}). A port is a whole number from 1 to 65535 (a JSON
+    // integer: a real or a bool is none). Only on a type whose origin is a
+    // connection's field ("$field"), never on a frame type; a login type
+    // takes none (HttpOnlyKeys). The same check as the proxy's _default_port,
+    // in the same words and order
+    if (decl.isMember("defaultPort")) {
+        const auto isPort = [](const json::Value &value) {
+            return (value.type() == json::ValueType::intValue &&
+                    value.asInt64() >= 1 && value.asInt64() <= 65535) ||
+                   (value.type() == json::ValueType::uintValue &&
+                    value.asUInt64() >= 1 && value.asUInt64() <= 65535);
+        };
+        const auto &port = decl["defaultPort"];
+        if (port.isObject()) {
+            if (port.empty())
+                return "has a \"defaultPort\" whose schemes are not one or "
+                       "both of http and https";
+            for (const auto &scheme : port.getMemberNames())
+                if (scheme != "http" && scheme != "https")
+                    return "has a \"defaultPort\" whose schemes are not one "
+                           "or both of http and https";
+            for (const auto *scheme : {"http", "https"})
+                if (port.isMember(scheme) && !isPort(port[scheme]))
+                    return _ts("has a \"defaultPort\" whose port for ", scheme,
+                               " is not one from 1 to 65535");
+        } else if (!isPort(port))
+            return "has a \"defaultPort\" that is neither a port from 1 to "
+                   "65535 nor an object of them by scheme";
+        if (frames)
+            return "takes its credential in a frame, so it has no "
+                   "\"defaultPort\"";
+        const auto &origin = decl["origin"];
+        if (!origin.isString() || origin.asString().size() < 2 ||
+            origin.asString()[0] != '$')
+            return "has a \"defaultPort\", which only a type whose origin is "
+                   "a connection's field (\"$field\") takes";
     }
 
     // The named built-ins: a usage parser the proxy runs (an empty one is
