@@ -503,8 +503,10 @@ def store_pattern(address: str) -> str:
     text = address.strip()
     if not text:
         return ''
-    parts = urlsplit(text if '//' in text else f'//{text}')
     try:
+        # A malformed address (an unmatched '[' raises in urlsplit itself, a port that is not
+        # a number in .port) names no store
+        parts = urlsplit(text if '//' in text else f'//{text}')
         host, port = (parts.hostname or '').lower(), parts.port
     except ValueError:
         return ''

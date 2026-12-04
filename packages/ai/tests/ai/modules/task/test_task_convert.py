@@ -1914,6 +1914,8 @@ def _pin(rule, config):
         ('', ''),
         ('http://', ''),
         ('http://host:notaport', ''),
+        ('https://[broken', ''),
+        ('[broken', ''),
     ],
 )
 def test_a_store_address_is_compared_by_its_host_and_an_explicit_port(address, pattern):
