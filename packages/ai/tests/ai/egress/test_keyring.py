@@ -242,10 +242,16 @@ async def test_what_no_live_control_resolved_is_refused_and_the_keyring_is_never
     assert backend.got == [] and backend.read_on == []
 
 
-async def test_another_type_is_refused_before_anything_is_decrypted(backend):
+async def test_another_type_is_refused_as_another_type_before_anything_is_decrypted(backend):
+    # wrong_provider, not None (no_account): the CONNECT lane tells a node of another type
+    # from a label naming no node (R295); a node with no credential is still None (above)
     store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
 
-    assert await store.lookup(CONTROL_ID, 'store_1', 'openai') is None
+    with pytest.raises(IdentityError) as refused:
+        await store.lookup(CONTROL_ID, 'store_1', 'openai')
+
+    assert (refused.value.status, refused.value.code) == (403, 'wrong_provider')
+    assert str(refused.value) == "The credential of node 'store_1' is not a openai one"
     assert backend.got == [] and backend.read_on == []
 
 

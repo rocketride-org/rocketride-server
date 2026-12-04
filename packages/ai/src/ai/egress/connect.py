@@ -40,7 +40,8 @@ key and reads no body. What it does decide:
   platform hosts (PyPI and its file host for ``depends``, the Hugging Face hub).
   A label whose node holds a connection of a type that lists ``connect``
   reaches that type's hosts only, resolved with the connection's own fields
-  (:class:`TypeConnectPolicy`, R295).
+  (:class:`TypeConnectPolicy`, R295); a label whose account part names no
+  connection of its control opens no tunnel at all.
 - **Where to.** The destination check (:mod:`ai.egress.destination`): the
   proxy resolves the name itself, refuses anything that is not a public
   address, and connects to an address it resolved, never to the name again.
@@ -168,10 +169,13 @@ class DefaultPolicy:
 #: The one port a tunnel to a type's ``connect`` host opens on: TLS, end to end.
 CONNECT_HOST_PORT = 443
 
-#: The refusals of a grant that say only "this label holds no connection of that type", so the next
-#: type is asked: the control has no such account (``no_account``), or it is another type's
-#: (``wrong_provider``). Any other refusal ends the lookup (fail closed).
-_NOT_THIS_TYPE = frozenset({'no_account', 'wrong_provider'})
+#: The refusal of a grant that says "this label's node holds a connection, of another type": the
+#: next type is asked. Any other refusal ends the lookup (fail closed), ``no_account`` included.
+_ANOTHER_TYPE = 'wrong_provider'
+
+#: The refusal of a grant that says "this label's node holds no connection of that type open to its
+#: control": the next type is asked, and a label that gets it from any type opens no tunnel.
+_NO_ACCOUNT = 'no_account'
 
 
 class TypeConnectPolicy:
@@ -185,17 +189,29 @@ class TypeConnectPolicy:
     here, when the label's node holds a connection of a type that lists
     ``connect``, the tunnel reaches only those patterns, resolved with that
     connection's fields (``$tenant.sharepoint.com`` for its own tenant), on
-    port 443. A request with no label, and a label whose node holds no such
-    connection, are judged by the fallback, unchanged (E8 replaces the latter
-    per org).
+    port 443. A request with no label, and a label whose node holds a
+    connection of a type that lists no hosts, are judged by the fallback,
+    unchanged (E8 replaces the latter per org).
 
     The label's connection is found by asking the identity for its grant of
     each type that lists ``connect``: a node takes one credential type, so at
-    most one answers, and a refusal saying it holds none of that type asks
-    the next. Any other refusal (the keyring unavailable, a scope beyond the
-    connection, the control released) refuses the tunnel with its words:
-    fail closed, never open egress for a label whose connection could not be
-    read.
+    most one answers, and a refusal saying its node holds another type
+    (``wrong_provider``) asks the next. A label that every such type answers
+    that way names a node whose connection lists no hosts: the fallback.
+
+    A label is the engine's to write, and its account part is whatever the
+    caller puts there, so the lookup is by that part and never trusts it to
+    name a node at all. A label that any type answers ``no_account`` names a
+    node with no connection open to its control (an account part no node of
+    it holds, or a connection gone since the control started) and opens no
+    tunnel: there is no type to bind it to and no connection to resolve that
+    type's patterns with, and no caller of the proxy's own sends such a label
+    (rocketlib's open egress sends none; a node's tunnel sends its own
+    connection's). Under the fallback it would reach any public host, so a
+    label naming an account ``x`` went around the binding (R295). Any other refusal
+    (the keyring unavailable, a scope beyond the connection, the control
+    released) refuses the tunnel with its words: fail closed, never open
+    egress for a label whose connection could not be read.
     """
 
     def __init__(
@@ -208,7 +224,7 @@ class TypeConnectPolicy:
                 engine's table, ``credential_types()``, which fills as the engine answers;
                 or a tuple), never a one-shot iterator. Those that list ``connect`` are asked.
             fallback: The policy for a request with no label, and for a label whose node
-                holds no connection of a type that lists ``connect``; :class:`DefaultPolicy`
+                holds a connection of a type that lists no ``connect``; :class:`DefaultPolicy`
                 when None.
         """
         self._identity = identity
@@ -227,6 +243,8 @@ class TypeConnectPolicy:
 
         Returns:
             A sentence for the user, naming the type and never a field's value; or None.
+            A label whose node holds no connection open to its control is refused, naming
+            the label's account part (which the label carries anyway).
         """
         # Step 1: no label, nothing to bind: the fallback's platform hosts
         if label is None:
@@ -236,17 +254,24 @@ class TypeConnectPolicy:
         if engine is None:
             return 'A labelled tunnel names no engine, so its connection cannot be read'
 
-        # Step 2: the label's connection among the types that list hosts; one at most answers
+        # Step 2: the label's connection among the types that list hosts; one at most answers.
+        # Each type answers that the node holds another type (asks the next), that it holds
+        # none of this one open to the control (remembered: Step 4), or the grant
+        unheld = False
         for ctype in self._types:
             if not ctype.connect_hosts:
                 continue
             try:
                 grant = await self._identity.grant(engine, label, ctype.name)
             except IdentityError as error:
-                if error.code in _NOT_THIS_TYPE:
+                if error.code == _ANOTHER_TYPE:
+                    continue
+                if error.code == _NO_ACCOUNT:
+                    unheld = True
                     continue
                 return str(error)
             if grant is None:
+                unheld = True
                 continue
 
             # Step 3: that type's hosts only, resolved with the connection's own fields, on 443
@@ -256,7 +281,14 @@ class TypeConnectPolicy:
                 return None
             return f'{host} is not a host a {ctype.name} connection may reach'
 
-        # Step 4: no connection of a type that lists hosts: the fallback, as before R295
+        # Step 4: a label naming no connection of its control (an account part the caller made
+        # up, or a connection gone since the start) opens nothing: under the fallback it would
+        # reach any public host, whatever type its control's nodes are bound to
+        if unheld:
+            return f'Node {label.account!r} has no connection open to this control, so its label opens no tunnel'
+
+        # Step 5: a connection of a type that lists no hosts (or no type lists any): the fallback,
+        # as before R295
         return await self._fallback.refusal(engine, label, host, port)
 
 

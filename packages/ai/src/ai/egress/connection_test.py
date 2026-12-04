@@ -48,8 +48,10 @@ connection does not allow, or a tier its scopes do not, is refused with no
 login), then ``upstream_for`` and ``open``, the lane's TLS policy, the
 database's own login (its key derived in the lane's one pool, under the
 lane's gate for a Test's logins) and a host list walked as the terminator
-walks it. It logs in as the connection's user and, when it has one, its
-read-only user (each reported apart), and runs ``SELECT 1`` (on Redis
+walks it. It logs in as the connection's user and its read-only user, each
+tier its scopes allow (each reported apart; a tier they allow that the
+connection cannot serve, a read tier with no read-only user, fails with the
+run's own refusal), and runs ``SELECT 1`` (on Redis
 ``PING``, in each db index the connection lists); on Postgres also
 ``SELECT NULL::vector``, reporting whether pgvector is installed. A
 database fails for lacking pgvector only when the Test runs for a node
@@ -574,8 +576,8 @@ async def _run_login_test(
     deadline = loop.time() + TEST_TOTAL
     results: List[Dict[str, Any]] = []
     for database in databases:
-        # The connection's user, and its read-only user when it has one: each
-        # reported apart, each only where a run could take it
+        # The connection's user, and its read-only user where its type has one: each
+        # reported apart, each tier its scopes allow tested as a run would take it
         tiers = [tier for tier in (WRITE_SCOPE, READ_SCOPE) if tier == WRITE_SCOPE or ctype.read_tier is not None]
         refused_tiers: List[str] = []
         for tier in tiers:
@@ -628,9 +630,9 @@ async def _run_login_test(
                         _gated_probe(lane, probe, upstream, _LOGIN_STATEMENTS[protocol], tried), timeout=budget
                     )
             except LoginRefused as refused:
-                # a connection with no read-only user has no such tier to test
-                if tier == READ_SCOPE and refused.code == 'no_read_user':
-                    continue
+                # Every refusal fails its tier in the run's own words, whatever its code: a
+                # tier the scopes allow is one a run may ask for, so one the connection cannot
+                # serve (no read-only user: no_read_user) is a run refused, never left out
                 results.append(
                     _result(
                         database,

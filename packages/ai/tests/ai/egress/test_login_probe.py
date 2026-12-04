@@ -255,11 +255,11 @@ def _grants(port, fields, protocol='postgres', *, tiers=('write', 'read'), datab
     return grant_for
 
 
-async def _run(database, fields, ctype=None, needs=(), targets=('sales',)):
+async def _run(database, fields, ctype=None, needs=(), targets=('sales',), tiers=('write', 'read')):
     return await run_connection_test(
         ctype or _login_type(),
         targets,
-        grant_for=_grants(database.port, fields),
+        grant_for=_grants(database.port, fields, tiers=tiers),
         client=None,
         lane=TestLane(),
         needs=needs,
@@ -268,11 +268,15 @@ async def _run(database, fields, ctype=None, needs=(), targets=('sales',)):
 
 async def test_each_database_is_tested_as_the_connections_user_and_pgvector_reported():
     database = await PgDatabase(pgvector=False).start()
-    answer = await _run(database, {'user': 'app', 'password': PASSWORD}, targets=('write', 'sales', 'hr'))
-    # the tier names are no database; no read-only user, so no read tier to test
-    assert [(r['scope'], r['tier'], r['ok'], r['pgvector']) for r in answer['results']] == [
+    # the tier names are no database; no read-only user, and its scopes allow no read tier: not tested
+    answer = await _run(
+        database, {'user': 'app', 'password': PASSWORD}, targets=('write', 'sales', 'hr'), tiers=('write',)
+    )
+    assert [(r['scope'], r['tier'], r['ok'], r.get('pgvector', r.get('code'))) for r in answer['results']] == [
         ('sales', 'write', True, False),
+        ('sales', 'read', True, 'tier_not_allowed'),
         ('hr', 'write', True, False),
+        ('hr', 'read', True, 'tier_not_allowed'),
     ]
     assert answer['ok'] is True
     assert (
@@ -282,8 +286,8 @@ async def test_each_database_is_tested_as_the_connections_user_and_pgvector_repo
 
 async def test_a_node_that_needs_pgvector_fails_a_database_without_it():
     database = await PgDatabase(pgvector=False).start()
-    answer = await _run(database, {'user': 'app', 'password': PASSWORD}, needs=(NEED_PGVECTOR,))
-    (result,) = answer['results']
+    answer = await _run(database, {'user': 'app', 'password': PASSWORD}, needs=(NEED_PGVECTOR,), tiers=('write',))
+    result, _not_tested = answer['results']
     assert (result['ok'], result['code'], result['message']) == (
         False,
         'no_pgvector',
@@ -292,7 +296,8 @@ async def test_a_node_that_needs_pgvector_fails_a_database_without_it():
     assert answer['ok'] is False
     # with it installed, the same node passes
     ready = await PgDatabase(pgvector=True).start()
-    assert (await _run(ready, {'user': 'app', 'password': PASSWORD}, needs=(NEED_PGVECTOR,)))['ok'] is True
+    passed = await _run(ready, {'user': 'app', 'password': PASSWORD}, needs=(NEED_PGVECTOR,), tiers=('write',))
+    assert passed['ok'] is True
 
 
 async def test_a_read_only_user_is_tested_apart_and_a_refused_one_fails_the_test():
@@ -344,8 +349,8 @@ async def test_without_a_login_lane_a_database_test_is_not_available():
 
 async def test_a_database_that_refuses_select_1_fails_the_test_naming_its_sqlstate(monkeypatch):
     database = await PgDatabase(deny_select=True).start()
-    answer = await _run(database, {'user': 'app', 'password': PASSWORD})
-    (result,) = answer['results']
+    answer = await _run(database, {'user': 'app', 'password': PASSWORD}, tiers=('write',))
+    result, _not_tested = answer['results']
     assert (result['ok'], result['code']) == (False, '42501') and answer['ok'] is False
     assert result['message'] == "the connection's user logged in, but SELECT 1 failed (SQLSTATE 42501)"
     assert 'secret-user' not in result['message']
@@ -479,6 +484,59 @@ async def test_a_tier_the_connections_scopes_do_not_allow_is_not_logged_in_on():
     (result,) = none['results']
     assert (none['ok'], result['refusal']) == (False, 'no_scope')
     assert [startup[b'user'] for startup in database.startups] == [b'reader']
+
+
+async def test_a_tier_the_scopes_allow_and_the_connection_cannot_serve_fails_the_test_in_the_runs_words():
+    """
+    P1: scopes [sales, read] and no read-only user: every run asking for read is refused, so the Test fails.
+
+    The read tier was dropped (no row) and the write tier, which the scopes do not
+    allow, was reported "not tested", so the Test answered "passed". Its pair:
+    the same connection with a read-only user passes.
+    """
+    database = await PgDatabase().start()
+    fields = {'user': 'app', 'password': PASSWORD}
+    answer = await _run(database, fields, tiers=('read',))
+
+    assert [(r['tier'], r['ok'], r.get('refusal'), r.get('code')) for r in answer['results']] == [
+        ('read', False, 'no_read_user', None),
+        ('write', True, None, 'tier_not_allowed'),
+    ]
+    # The run's own refusal, word for word (LoginLane.upstream_for)
+    assert answer['results'][0]['message'] == 'The postgres connection has no read-only user'
+    assert answer['ok'] is False
+    assert answer['message'] == 'failed: The postgres connection has no read-only user'
+    # Refused before any login, as a run's is
+    assert database.startups == []
+
+    # The pair: with a read-only user the read tier logs in, and the Test passes
+    served = await _run(database, {**fields, 'readUser': 'reader', 'readPassword': 'r-pass'}, tiers=('read',))
+    assert [(r['tier'], r['ok']) for r in served['results']] == [('read', True), ('write', True)]
+    assert served['ok'] is True and served['message'] == 'passed'
+    assert [startup[b'user'] for startup in database.startups] == [b'reader']
+
+
+async def test_any_refusal_of_a_tier_fails_the_test_in_its_own_words_whatever_its_code(monkeypatch):
+    """No closed list of codes: a refusal the lane may add later fails its tier with its words, never dropped."""
+    database = await PgDatabase().start()
+    lane = TestLane()
+
+    async def refusing(ctype, grant, protocol, database_name, taken, *rest, **named):
+        raise LoginRefused('some_future_code', 'The run refuses this in words of its own')
+
+    monkeypatch.setattr(lane, 'upstream_for', refusing)
+    answer = await run_connection_test(
+        _login_type(),
+        ('sales',),
+        grant_for=_grants(database.port, {'user': 'app', 'password': PASSWORD}),
+        client=None,
+        lane=lane,
+    )
+    assert [(r['tier'], r['ok'], r['refusal'], r['message']) for r in answer['results']] == [
+        ('write', False, 'some_future_code', 'The run refuses this in words of its own'),
+        ('read', False, 'some_future_code', 'The run refuses this in words of its own'),
+    ]
+    assert answer['ok'] is False
 
 
 # ==== One door for a Test's login (B3) ======================================================

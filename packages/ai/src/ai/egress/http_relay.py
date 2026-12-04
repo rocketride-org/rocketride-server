@@ -63,7 +63,10 @@ swapped for the connection's real credential. What it guarantees:
   connection name several; a request goes to the connection's current one
   (:class:`CurrentOrigins`) and moves to the next only when that one could
   not be reached or connected to in time, never once any of the request was
-  sent.
+  sent. A request that finds no connection free in this proxy's own pool is
+  answered as before (504 ``upstream_timeout``: nothing was sent, so a node
+  may send it again) and moves nothing: that is the proxy's state, not the
+  origin's.
 - **A request may name its host only where its type says so.** A type with a
   ``hostPattern`` (Pinecone's per-index data plane) lets a request name its
   host in ``x-rr-host``: one of the type's patterns, IDNA-encoded once, sent
@@ -2079,9 +2082,10 @@ def create_http_app(
         # A connection that lists origins (originList) goes on to the next
         # only when this one gave upstream_unreachable or upstream_timeout
         # (or its name did not resolve) before anything was sent: never on
-        # upstream_broken or upstream_slow, which may have been acted on. The
-        # last one's answer is the engine's; the one that answers is the
-        # row's current origin from then on
+        # upstream_broken or upstream_slow, which may have been acted on, and
+        # never on a timeout waiting for this proxy's own pool, which says
+        # nothing of the origin. The last one's answer is the engine's; the
+        # one that answers is the row's current origin from then on
         for attempt, at in enumerate(order):
             if attempt:
                 # The next origin's request: the same rules, placements and TLS, its own Host
@@ -2124,10 +2128,24 @@ def create_http_app(
             except DestinationRefused as error:
                 lease.done()
                 return unreached(_error(403, 'destination_refused', str(error)))
+            # No connection of this proxy's own pool came free in time: a local condition, so the
+            # request is answered here and the row's current origin is left as it is (another
+            # origin would wait on the same pool, and one that answered would stay current). Nothing
+            # went out, so the engine may send it again: answered as before, 504 upstream_timeout, the
+            # code the nodes read as never sent (db_hotdata's _NEVER_SENT_CODES, objstore's base.hpp)
+            except httpx.PoolTimeout:
+                lease.done()
+                return unreached(
+                    _error(
+                        504,
+                        'upstream_timeout',
+                        f'The egress proxy had no connection free for {provider.name} in time; nothing was sent',
+                    )
+                )
             # Whether the request reached the provider decides the code, so a node can tell a
             # request safe to send again (nothing went out) from one that may have been acted on:
             # its own client before the conversion retried a POST only when it never connected
-            except (httpx.ConnectTimeout, httpx.PoolTimeout):
+            except httpx.ConnectTimeout:
                 lease.done()
                 if failover(attempt, 'upstream_timeout'):
                     continue

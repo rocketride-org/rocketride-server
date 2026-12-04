@@ -82,8 +82,9 @@ class _Coordinators(httpx.AsyncBaseTransport):
     """
     Stand-in upstreams, by host: each answers, or fails as a real connection would.
 
-    ``unreachable`` and ``connect_timeout`` / ``pool_timeout`` fail before
-    anything is sent (the body is never read); ``unresolved`` and ``refused``
+    ``unreachable`` and ``connect_timeout`` fail before anything is sent
+    (the body is never read); ``pool_timeout`` is the proxy's own pool with
+    no connection free, before anything is sent; ``unresolved`` and ``refused``
     are the destination check's refusals; ``broken`` and ``slow`` take the
     request (its body read) and then break off or go silent; ``taken`` reads
     the body and then fails to connect, which no real transport does.
@@ -183,7 +184,7 @@ def _send(upstream, *requests, rotation=None, grants=None):
 # ==== Failover: only when nothing went out ===============================================
 
 
-@pytest.mark.parametrize('failure', ['unreachable', 'connect_timeout', 'pool_timeout'])
+@pytest.mark.parametrize('failure', ['unreachable', 'connect_timeout'])
 def test_a_request_goes_on_to_the_next_origin_when_its_current_one_cannot_be_reached(failure):
     upstream = _Coordinators(a=failure)
     (response,), metered, rotation = _send(upstream)
@@ -198,6 +199,38 @@ def test_a_request_goes_on_to_the_next_origin_when_its_current_one_cannot_be_rea
     assert (traffic.status, traffic.origin, traffic.path) == (200, B, '/_api/version')
     assert grant.origin == B and grant.origins == ORIGINS
     assert 'origin=https://b.example.com:8530 ' in traffic.audit() and KEY not in traffic.audit()
+
+
+def test_no_connection_free_in_the_proxys_own_pool_is_answered_never_sent_and_moves_no_origin():
+    # A local condition (R269 item 8): it says nothing of the origin, so no other is tried and
+    # none becomes current. It keeps its old answer, 504 upstream_timeout, which the nodes read
+    # as never sent and retry. Its pair: a connect timeout (above) still fails over
+    upstream = _Coordinators(a='pool_timeout')
+    (response,), metered, rotation = _send(upstream, ('work', 'POST', b'{"query": "RETURN 1"}'))
+
+    assert (response.status_code, response.json()) == (
+        504,
+        {
+            'error': 'upstream_timeout',
+            'message': 'The egress proxy had no connection free for arango in time; nothing was sent',
+        },
+    )
+    assert upstream.tried == ['a.example.com'] and upstream.bodies == []
+    assert len(rotation) == 0 and rotation.order(_grant()) == ORIGINS
+    ((_, traffic),) = metered
+    assert (traffic.status, traffic.origin) == (504, A)
+
+
+def test_no_connection_free_leaves_a_row_on_the_origin_it_was_current_at():
+    # A row already moved to b stays on b: a busy pool neither moves it on nor back
+    rotation = CurrentOrigins()
+    rotation.answered(_grant(), B)
+    upstream = _Coordinators(b='pool_timeout')
+    (response,), _, _ = _send(upstream, rotation=rotation)
+
+    assert (response.status_code, response.json()['error']) == (504, 'upstream_timeout')
+    assert upstream.tried == ['b.example.com']
+    assert rotation.order(_grant()) == (B, C, A)
 
 
 def test_a_name_that_does_not_resolve_is_skipped_as_the_login_lanes_host_list_skips_one():

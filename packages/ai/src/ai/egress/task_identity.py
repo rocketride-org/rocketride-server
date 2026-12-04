@@ -121,7 +121,10 @@ class AccountStore(Protocol):
 
         Raises:
             IdentityError: 403 ``scope_not_granted`` when the label asks for
-                more than the node declares or the connection allows.
+                more than the node declares or the connection allows; 403
+                ``wrong_provider`` when the node holds a credential of another
+                type, so a caller can tell a node of another type from no node
+                (``connect.TypeConnectPolicy``).
         """
         ...
 
@@ -519,12 +522,17 @@ class KeyringAccountStore:
 
         Returns:
             The grant, or None when the control is gone, the node has no
-            credential, the row is of another type, gone or inactive, the
-            type is not one the proxy serves, or no keyring is registered.
+            credential, the row is gone, inactive or moved to another type
+            since the control started, the type is not one the proxy serves,
+            or no keyring is registered.
 
         Raises:
-            IdentityError: 503 ``keyring_unavailable`` when the keyring failed
-                to answer, or the row changed during every read of it: not a
+            IdentityError: 403 ``wrong_provider`` when the control resolved
+                the node a credential of another type, before anything is read
+                or decrypted, so the CONNECT lane tells a node whose connection
+                lists no hosts from a label naming no node
+                (``connect.TypeConnectPolicy``, R295); 503
+                ``keyring_unavailable`` when the keyring failed to answer, or the row changed during every read of it: not a
                 refusal, so the engine may try again; 403
                 ``scope_not_granted`` beyond what the node declares or the
                 connection allows (:func:`granted_scopes`); 403
@@ -542,11 +550,14 @@ class KeyringAccountStore:
             return None
         ref, names, targets = entry
 
-        # Step 2: a key goes only to the type it is, and only to a type the
-        # proxy serves; the label asks only for what the node declares. All
-        # refused before anything is decrypted
+        # Step 2: a key goes only to the type it is (a node of another type is
+        # said to be one, not "no node", so the CONNECT lane can tell the two
+        # apart), and only to a type the proxy serves; the label asks only for
+        # what the node declares. All refused before anything is decrypted
+        if ref.provider != provider:
+            raise IdentityError(403, 'wrong_provider', f'The credential of node {account!r} is not a {provider} one')
         ctype = self._types.get(provider)
-        if ref.provider != provider or ctype is None:
+        if ctype is None:
             return None
         _declared(scopes, names)
 
@@ -1011,7 +1022,8 @@ class TaskIdentity(Identity):
                 label's control; 403 ``no_account`` when there is no account
                 store or it has no such account for the control; 403
                 ``wrong_provider`` when the store's grant is for another
-                provider; any refusal of the store's (``scope_not_granted``
+                provider, or the store says the node's credential is another
+                type's; any refusal of the store's (``scope_not_granted``
                 beyond what the node or its connection allows).
         """
         # Step 1: the engine must hold the label's control now; the store is

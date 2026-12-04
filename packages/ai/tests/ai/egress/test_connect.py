@@ -787,6 +787,17 @@ CONTROL = '0123456789abcdef0123456789abcdef'
 #: The tenant each test account's SharePoint-like connection holds.
 _TENANTS = {'sp': 'contoso', 'dotted': 'con.toso', 'empty': ''}
 
+#: The type of the connection each test account's node holds, as its control resolved it;
+#: ``spgone``'s row is gone since the control started. Any other account names no node.
+_HELD = {
+    'sp': 'sharepoint',
+    'dotted': 'sharepoint',
+    'empty': 'sharepoint',
+    'spgone': 'sharepoint',
+    'od': 'onedrive',
+    'web': 'plain',
+}
+
 #: The calling engine the stand-in recognises.
 E1 = EngineRef('e1')
 
@@ -798,13 +809,16 @@ def _label(account):
 
 class _TypedIdentity(_Identity):
     """
-    A stand-in whose accounts each hold one connection, by the label's account.
+    A stand-in whose accounts each hold one connection, by the label's account, answering as the real store does.
 
     ``sp``, ``dotted`` and ``empty``: a ``sharepoint`` connection with that
-    tenant (:data:`_TENANTS`); ``od``: a ``onedrive`` one, whose other types
-    answer ``wrong_provider``; ``web``: none of a type that lists hosts
-    (``no_account``); ``gone``: no grant at all (None); ``broken``: the
-    keyring does not answer (503).
+    tenant (:data:`_TENANTS`); ``od``: a ``onedrive`` one; ``web``: a
+    ``plain`` one, of a type that lists no hosts. Each answers
+    ``wrong_provider`` for the other types (:data:`_HELD`). ``spgone``: a
+    ``sharepoint`` one whose row is gone since the control started
+    (``no_account`` for its own type). Any other account (``x``) names no
+    node of the control: ``no_account`` for every type. ``gone``: no grant
+    at all (None); ``broken``: the keyring does not answer (503).
     """
 
     def __init__(self):
@@ -817,14 +831,17 @@ class _TypedIdentity(_Identity):
             raise IdentityError(503, 'keyring_unavailable', 'The keyring could not be read; try again')
         if account == 'gone':
             return None
-        if account == 'od' and provider != 'onedrive':
+        held = _HELD.get(account)
+        if held is not None and held != provider:
             raise IdentityError(403, 'wrong_provider', f'The credential of node {account!r} is not a {provider} one')
-        if (account == 'od' and provider == 'onedrive') or (account in _TENANTS and provider == 'sharepoint'):
-            fields = {'tenant': _TENANTS[account]} if account in _TENANTS else {}
-            return Grant(
-                f'=control/{CONTROL}', account, provider, 'https://graph.microsoft.com', {'apikey': 'k'}, (), fields
+        if held is None or account == 'spgone':
+            raise IdentityError(
+                403, 'no_account', f'Node {account!r} has no {provider} credential open to this control'
             )
-        raise IdentityError(403, 'no_account', f'Node {account!r} has no {provider} credential open to this control')
+        fields = {'tenant': _TENANTS[account]} if account in _TENANTS else {}
+        return Grant(
+            f'=control/{CONTROL}', account, provider, 'https://graph.microsoft.com', {'apikey': 'k'}, (), fields
+        )
 
 
 def _typed_types():
@@ -895,12 +912,28 @@ async def test_a_suffix_pattern_reaches_the_name_and_every_name_under_it(typed):
     )
 
 
-@pytest.mark.parametrize('account', ['web', 'gone'])
-async def test_a_label_with_no_connection_that_lists_hosts_keeps_the_default_policy(typed, account):
-    # Open egress for a labelled control, as before R295 (E8 replaces it per org)
+async def test_a_label_whose_connection_lists_no_hosts_keeps_the_default_policy(typed):
+    # Open egress for a labelled control, as before R295 (E8 replaces it per org): web's node
+    # holds a plain connection, so every type that lists hosts says it is another type's.
+    # The pair of the refusal below: a node holding a connection is never "no node"
     identity, policy = typed
-    assert await policy.refusal(E1, _label(account), 'example.com', 443) is None
-    assert await policy.refusal(E1, _label(account), 'example.com', 80) is None
+    assert await policy.refusal(E1, _label('web'), 'example.com', 443) is None
+    assert await policy.refusal(E1, _label('web'), 'example.com', 80) is None
+    assert {provider for _, provider in identity.asked} == {'sharepoint', 'onedrive'}
+
+
+@pytest.mark.parametrize('account', ['x', 'gone', 'spgone'])
+@pytest.mark.parametrize(
+    'host, port', [('evil.example', 443), ('example.com', 80), ('contoso.sharepoint.com', 443), ('pypi.org', 443)]
+)
+async def test_a_label_naming_no_connection_of_its_control_opens_no_tunnel(typed, account, host, port):
+    # The bypass of R295: an account part the caller made up (x), or a connection gone since
+    # the start (spgone), fell to the default policy and reached any public host. Refused
+    # outright: there is no type to bind it to, nor a connection to resolve its patterns with
+    identity, policy = typed
+    assert await policy.refusal(E1, _label(account), host, port) == (
+        f'Node {account!r} has no connection open to this control, so its label opens no tunnel'
+    )
     assert {provider for _, provider in identity.asked} == {'sharepoint', 'onedrive'}
 
 
@@ -965,6 +998,8 @@ def typed_listener():
         ('dotted', 'con.toso.sharepoint.com:443', 'egress_refused'),
         ('empty', 'sharepoint.com:443', 'egress_refused'),
         ('web', 'example.com:443', 'destination_refused'),
+        ('x', 'evil.example:443', 'egress_refused'),
+        ('x', 'contoso.sharepoint.com:443', 'egress_refused'),
         ('broken', 'contoso.sharepoint.com:443', 'egress_refused'),
         (None, 'example.com:443', 'egress_refused'),
         (None, 'pypi.org:443', 'destination_refused'),
@@ -980,6 +1015,19 @@ def test_through_the_listener_a_labelled_tunnel_reaches_only_its_connections_hos
     status, body = _refusal(typed_listener['port'], _connect(target, label=label, token=token))
     assert (status, body['error']) == (403, error)
     assert len(typed_listener['asked']) == before + (error == 'destination_refused')
+
+
+def test_through_the_listener_the_reviewers_connect_with_a_made_up_account_is_refused(typed_listener):
+    # CONNECT evil.example:443 with Proxy-Authorization: Bearer <its own control>~x~: a held
+    # control, an account part naming no node of it. Before the fix it opened (default policy)
+    before = len(typed_listener['asked'])
+    status, body = _refusal(typed_listener['port'], _connect('evil.example:443', label=f'{CONTROL}~x~'))
+    assert (status, body['error'], body['message']) == (
+        403,
+        'egress_refused',
+        "Node 'x' has no connection open to this control, so its label opens no tunnel",
+    )
+    assert len(typed_listener['asked']) == before
 
 
 def test_through_the_listener_a_plain_http_request_for_a_connections_host_is_refused(typed_listener):
