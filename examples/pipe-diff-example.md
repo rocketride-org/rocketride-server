@@ -84,19 +84,16 @@ elided):
 +          "from": "reranker_1"
          },
 
-@@ -113,11 +140,11 @@
+@@ -113,9 +140,9 @@
      {
        "id": "llm_1",
 -      "provider": "llm_openai",
 +      "provider": "llm_anthropic",
        "config": {
 -        "profile": "openai-4o",
--        "openai-4o": {
--          "apikey": "${ROCKETRIDE_OPENAI_KEY}"
+-        "openai-4o": {},
 +        "profile": "claude",
-+        "claude": {
-+          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-         },
++        "claude": {},
          "parameters": {}
        },
 
@@ -140,8 +137,8 @@ Edges
 
 Config
   llm_1
-    + config.claude = {"apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"}
-    - config.openai-4o = {"apikey": "${ROCKETRIDE_OPENAI_KEY}"}
+    + config.claude = {}
+    - config.openai-4o = {}
     ~ config.profile: openai-4o -> claude
   prompt_1
     ~ config.instructions[0]: Answer using only the retrieved context. -> Answer using only the retrieved context. Cite the source document for every claim.
@@ -177,8 +174,8 @@ the CI job below posts on the pull request:
 
 | Node | Field | Change |
 | --- | --- | --- |
-| `llm_1` | `config.claude` | + `{"apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"}` |
-| `llm_1` | `config.openai-4o` | - `{"apikey": "${ROCKETRIDE_OPENAI_KEY}"}` |
+| `llm_1` | `config.claude` | + `{}` |
+| `llm_1` | `config.openai-4o` | - `{}` |
 | `llm_1` | `config.profile` | `openai-4o` → `claude` |
 | `prompt_1` | `config.instructions[0]` | `Answer using only the retrieved context.` → `Answer using only the retrieved context. Cite the source document for every claim.` |
 

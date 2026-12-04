@@ -273,7 +273,7 @@ Some components require control-plane connections: typically an LLM, tools, or m
 {
   "id": "llm_openai_1",
   "provider": "llm_openai",
-  "config": { "profile": "openai-4o", "openai-4o": {"apikey": "${ROCKETRIDE_OPENAI_KEY}"} },
+  "config": { "profile": "openai-4o", "openai-4o": {} },
   "control": [{"classType": "llm", "from": "agent_rocketride_1"}]
 }
 
@@ -371,12 +371,12 @@ Replace `"chat"` with the actual provider name (`"webhook"`, `"dropper"`, etc.).
 
 ### LLM Nodes: Profile-Based
 
-The `profile` field selects the model. API keys nest under the profile key. Include `"parameters": {}`. Read the schema file for available profiles.
+The `profile` field selects the model. The key is not config: the node reaches its provider through a connection, chosen for the node in Settings > Agent Connections (over MCP, `list_integrations` gives the setup steps). A pipeline that still writes an `apikey` has it dropped on conversion, with a warning. Include `"parameters": {}`. Read the schema file for available profiles.
 
 ```json
 "config": {
   "profile": "openai-4o",
-  "openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },
+  "openai-4o": {},
   "parameters": {}
 }
 ```
@@ -437,26 +437,28 @@ Agent config is flat: `instructions` and `max_waves` go directly in `config`, pl
 
 ### Environment Variable Substitution
 
-Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject values from the environment or `.env` file at runtime:
+Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject a non-secret value from the environment or `.env` file at runtime:
 
 ```json
 "config": {
-  "profile": "openai-4o",
-  "openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }
+  "instructions": ["${ROCKETRIDE_SUPPORT_PROMPT}"],
+  "parameters": {}
 }
 ```
+
+`ROCKETRIDE_*` values are configuration, never secrets. An API key or password is a connection (Settings > Agent Connections), not a variable, and a field a credential scope reads (such as Qdrant's `collection`) must be written in.
 
 **When creating a pipeline with environment variables, you MUST also:**
 
 1. **Update `.env`** in the project with all injected variables and their values so the pipeline can run immediately:
 
    ```env
-   ROCKETRIDE_OPENAI_KEY=sk-...
+   ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
    ```
 
-2. **Update `.env.example`** with the same variable names but placeholder values. Unlike `.env` — which holds the real key and must stay gitignored — this file is safe to commit so other developers know what to configure:
+2. **Update `.env.example`** with the same variable names and placeholder values, so other developers know what to configure:
    ```env
-   ROCKETRIDE_OPENAI_KEY=your-openai-api-key-here
+   ROCKETRIDE_SUPPORT_PROMPT=Your system prompt here
    ```
 
 Only variables prefixed with `ROCKETRIDE_` are substituted. Unknown variables are left unchanged.

@@ -114,8 +114,9 @@ them and another naming the region (or DashScope endpoint) the pipe used, so cho
 connection whose URL is that region. A `base_url` off DashScope's three compatible-mode
 endpoints was a server of the pipe's own: that pipe is refused with "this node now reaches
 only DashScope's API; for your own server use the OpenAI-compatible node with an
-OpenAI-compatible connection", and moves to `llm_openai_api` with an OpenAI-compatible
-connection to that server.
+OpenAI-compatible connection". The refused pipe is left exactly as it was saved;
+nothing moves it. To keep using that server, replace the node in the pipe with
+`llm_openai_api` and give it an OpenAI-compatible connection to that server.
 
 ## Notes
 
