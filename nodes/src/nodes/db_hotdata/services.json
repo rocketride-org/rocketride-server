@@ -196,6 +196,14 @@
 			{
 				"key": "api_url",
 				"message": "this pipe reached Hotdata at {value}: choose a Hotdata connection whose Custom endpoint is that address in Settings > Agent Connections"
+			},
+			// Entry 4 (a): the variables the key came from, by name. Keyed on the
+			// workspace, which every old pipe stores, since a rule on the key itself
+			// would quote a key the pipe held as written; names both spellings, the
+			// field's marker and the one the example and the test block use
+			{
+				"key": "workspace_id",
+				"message": "this pipe's Hotdata API key is the Hotdata connection's now: if the pipe took it from ${ROCKETRIDE_DB_HOTDATA_APIKEY} or ${ROCKETRIDE_DB_HOTDATA_KEY}, put that key in the connection for the workspace {value}"
 			}
 		]
 	}

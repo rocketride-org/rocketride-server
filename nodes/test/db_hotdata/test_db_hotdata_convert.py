@@ -121,3 +121,31 @@ def test_a_literal_key_is_never_named(config):
     result, converted = _convert(config)
 
     assert _KEY not in json.dumps([result.warnings, result.errors, converted])
+
+
+#: Entry 4 (a): the notice naming the variables the key came from, both spellings, for one workspace.
+_KEY_VARIABLES = (
+    "this pipe's Hotdata API key is the Hotdata connection's now: if the pipe took it from "
+    '${ROCKETRIDE_DB_HOTDATA_APIKEY} or ${ROCKETRIDE_DB_HOTDATA_KEY}, put that key in the connection for the '
+    'workspace {workspace}'
+)
+
+
+@pytest.mark.parametrize(
+    'config, workspace',
+    [
+        # The example: the key from ${ROCKETRIDE_DB_HOTDATA_KEY}, the workspace from its own variable
+        (_EXAMPLE, '${ROCKETRIDE_DB_HOTDATA_WORKSPACE_ID}'),
+        # A current pipe whose key the field's own marker supplied
+        ({'apikey': '${ROCKETRIDE_DB_HOTDATA_APIKEY}', 'workspace_id': 'ws-1'}, 'ws-1'),
+        # A literal key: the variables are named, the key never is
+        ({'profile': 'default', 'default': {'apikey': _KEY, 'workspace_id': 'ws-2'}}, 'ws-2'),
+    ],
+)
+def test_the_convert_names_both_variables_the_key_may_have_come_from(config, workspace):
+    result, _ = _convert(json.loads(json.dumps(config)))
+
+    assert not result.errors
+    # replace, not format: the message's ${...} would read as format fields
+    assert _KEY_VARIABLES.replace('{workspace}', workspace) in _messages(result.warnings)
+    assert _KEY not in json.dumps(result.warnings)
