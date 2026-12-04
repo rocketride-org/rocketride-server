@@ -46,7 +46,7 @@ import { foldProjectDeployRuns } from './sidebar/taskFold';
 import type { TaskLifecycleEvent } from './sidebar/taskFold';
 import type { TaskStatus, ViewState } from './types';
 import { PIPELINE_PARTITION } from './types';
-import type { TaskEventMessage, TaskEventSession, TaskTimeline } from './panels/development/hooks/useTaskEvents';
+import type { TaskEventMessage, TaskEventSession, TaskShowItem, TaskTimeline } from './panels/development/hooks/useTaskEvents';
 import { DeploymentRecordPanel, TeamDeploymentRecordPanel } from './panels/deploy';
 import type { DeploySnapshot } from './panels/deploy';
 import { sourceKindIn } from './panels/deploy/sourceKind';
@@ -651,6 +651,12 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 		cm.emitOp('client.log.openStream', { sessionId, projectId: projectIdRef.current, source, ...(teamId ? { teamId } : {}) });
 		const call = <T,>(method: 'seek' | 'getStatus' | 'getTrace', args: unknown[]): Promise<T> => cm.request('client.log.streamCall', { sessionId, method, args } as never, { timeoutMs: REQUEST_TIMEOUT_MS }) as Promise<T>;
 		return {
+			show: (pos, speed, cb) => {
+				offEvents?.();
+				offEvents = cm.handle(`log.event.${sessionId}`, (item) => cb(item as TaskShowItem));
+				// Resolves once the position is reached and delivery started
+				return cm.request('client.log.streamShow', { sessionId, pos, speed } as never, { timeoutMs: REQUEST_TIMEOUT_MS }) as Promise<void>;
+			},
 			seek: (pos) => call<void>('seek', [pos]),
 			getStatus: () => call<Record<string, unknown> | null>('getStatus', []),
 			getTrace: (traceId) => call<{ events: TaskEventMessage[] }>('getTrace', [traceId]),

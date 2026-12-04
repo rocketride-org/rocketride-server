@@ -273,3 +273,40 @@ test('a closed view stops accepting events', () => {
 	view.ingestLive(evt('apaevt_flow'));
 	assert.equal(store.size, 0);
 });
+
+// --- show: the one call -------------------------------------------------------
+
+test('show delivers one snapshot of the position, then the later events and arrivals', async () => {
+	const session = createLiveEventSession();
+	const early = evt('apaevt_status_update', { objects: 1 });
+	const middle = evt('apaevt_flow');
+	const later = evt('apaevt_status_update', { objects: 7 });
+	for (const message of [early, middle, later]) session.ingestLive(message);
+
+	const items: Array<{ snapshot?: { position: number; status: Record<string, unknown> | null }; event?: TaskEventMessage }> = [];
+	await session.show(Number(middle.body.eventTime), 0, (item) => items.push(item));
+
+	// The snapshot first: the status in force at the position
+	assert.equal(items[0].snapshot?.status?.objects, 1);
+	assert.equal(items[0].snapshot?.position, Number(middle.body.eventTime));
+	// Then what the view holds from the position on, and whatever arrives after
+	const arrival = evt('apaevt_flow');
+	session.ingestLive(arrival);
+	assert.deepEqual(
+		items.slice(1).map((item) => item.event),
+		[middle, later, arrival],
+	);
+	assert.equal(items.filter((item) => item.snapshot).length, 1);
+});
+
+test('show on a view that has observed nothing gives a null status and then the arrivals', async () => {
+	const session = createLiveEventSession();
+	const items: Array<{ snapshot?: { status: Record<string, unknown> | null }; event?: TaskEventMessage }> = [];
+	await session.show('live', 0, (item) => items.push(item));
+	assert.equal(items.length, 1);
+	assert.equal(items[0].snapshot?.status, null);
+
+	const arrival = evt('apaevt_flow');
+	session.ingestLive(arrival);
+	assert.deepEqual(items[1].event, arrival);
+});

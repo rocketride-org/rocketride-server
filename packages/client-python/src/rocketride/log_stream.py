@@ -37,6 +37,15 @@ past position AUTO-PINS on catching the wall clock — replay flows into
 live with no seam. Live is not a separate mode: it is the position
 pinned to now.
 
+THE ONE CALL: ``show(pos, speed, cb)`` is the whole protocol in one verb,
+"show this time, and play forward". It delivers one snapshot of the state
+at the position, then every later event, whether or not a log exists
+there: a stream that never logged, a position between two runs and a
+server not reachable yet all simply deliver nothing until there is
+something. The session hears its own stream's live events from the
+client, so a host routes nothing in (``ingest_live`` remains for hosts
+whose transport cannot give the session the client's events).
+
 Usage:
     session = client.log.open_event_stream('proj-1', 'chat_1', 'dev')
     await session.seek('live')
@@ -59,6 +68,7 @@ from ._log_codec import SegmentDecoder, normalize_stamps
 from .types.log import (
     LogEvent,
     LogPlayItem,
+    LogShowItem,
     LogTraceDetail,
     LogTraceSummary,
     LogTracesResult,
@@ -89,6 +99,10 @@ _MAX_TRACES = 50
 
 # Events delivered between event-loop yields when playing at speed 0.
 _FLAT_OUT_BATCH = 250
+
+# How long show() waits before trying again to reach a position it could
+# not read (the server is not reachable yet), in seconds.
+_SHOW_RETRY_S = 1.0
 
 # Live-bucket split trigger (approx serialized bytes retained): crossing it
 # reloads the catalog and SPLITS the bucket — events provably covered by a
@@ -212,6 +226,71 @@ class LogEventStream:
         self._monitor_registered = False
         self._closed = False
 
+        # Monotonic show() generation: a newer show retires an older one's
+        # retries and deliveries.
+        self._show_epoch = 0
+        # The pending retry of a show() whose position could not be read yet.
+        self._retry_task: Optional[asyncio.Task] = None
+        # show() keeps delivering past the end of the recording: where play()
+        # pauses when a completed stream runs out, a shown stream goes live
+        # there, so the next arrival (a new run) is delivered as it lands. It
+        # stays set through pause() and a positionless play() (a resume), and
+        # is dropped by a play() that names a position.
+        self._keep_watching = False
+        # The session hears its own stream's live events from the client, so
+        # no host has to route them in (a stub client without the hook is
+        # fed through ingest_live, as before).
+        subscribe = getattr(client, 'subscribe_events', None)
+        self._unsubscribe: Optional[Callable[[], None]] = subscribe(self._hear) if callable(subscribe) else None
+
+    def _hear(self, message: Dict[str, Any]) -> None:
+        """
+        Take one of the client's events when it is this stream's.
+
+        The connection carries every subscription's events, so the body must
+        name this stream: its project and source, and its continuum (a team
+        or org stream is that audience's deploy run; a teamless stream is the
+        caller's own run, dev unless ``run_kind`` says deploy). A pinned
+        stream takes only its version's pinned run, and an unpinned one never
+        a pinned run's. ``ingest_live`` then drops what carries no continuum
+        stamp and what it already holds.
+
+        Args:
+            message: An event message as the client received it.
+        """
+        body = message.get('body') if isinstance(message, dict) else None
+        if self._closed or not isinstance(body, dict) or not isinstance(message.get('event'), str):
+            return
+        project = body.get('project_id', body.get('projectId'))
+        if project != self._project_id or body.get('source') != self._source:
+            return
+
+        # The continuum, as _ensure_monitor subscribes it
+        owner = self._owner or ''
+        if owner.startswith(('=org/', '=team/')):
+            scope = owner
+        elif owner:
+            scope = ''
+        else:
+            scope = self._team_id
+        if scope:
+            if body.get('runKind') != 'deploy' or body.get('audience') != scope:
+                return
+        elif (body.get('runKind') == 'deploy') != (self._run_kind == 'deploy'):
+            return
+
+        # A pinned run's stream is its own: the rung's published-version run
+        # carries a version too, but never `pinned` (a server that predates
+        # the stamps sends neither, and the monitor's scope decides alone)
+        if self._version is not None:
+            if body.get('version') is not None and (
+                body.get('version') != self._version or body.get('pinned') is not True
+            ):
+                return
+        elif body.get('pinned') is True:
+            return
+        self.ingest_live({'type': 'event', 'event': message['event'], 'body': body})
+
     # =========================================================================
     # TIMELINE
     # =========================================================================
@@ -253,7 +332,6 @@ class LogEventStream:
         """
         if self._monitor_registered:
             return
-        self._monitor_registered = True
         try:
             # The stream's scope rides the registration — a team stream
             # subscribes the TEAM's run; a teamless stream the caller's own
@@ -283,6 +361,11 @@ class LogEventStream:
             if self._version is not None:
                 args['version'] = self._version
             await self._client.call('rrext_monitor', **args)
+            # Registered only once the server took it: a call that failed
+            # (no connection yet) is made again by the next seek, so a
+            # show() that started before the connection still gets its
+            # live events
+            self._monitor_registered = True
         except Exception:
             pass
 
@@ -548,8 +631,109 @@ class LogEventStream:
             cb: Receives ``{'event': ...}`` items.
         """
         self._assert_open()
+        # A play() takes the transport from any show() still reaching its
+        # position: that show's retries stop. With a position it is the
+        # seed-then-stream protocol again (it pauses where a completed
+        # recording ends); without one it resumes what was being
+        # delivered, a shown stream included.
+        self._show_epoch += 1
+        self._stop_retry()
         if pos is not None:
+            self._keep_watching = False
             await self.seek(pos)
+        self._start_delivery(speed, cb)
+
+    async def show(self, pos: LogPosition, speed: float, cb: Callable[[LogShowItem], None]) -> None:
+        """
+        Show this time, and play forward: the whole protocol in one call.
+
+        Positions the session at ``pos``, delivers ONE snapshot of the state
+        there (``{'snapshot': {'position', 'status'}}``), then every later
+        event (``{'event': ...}``) in order, paced by ``speed``, rolling into
+        live when it catches the wall clock. It works whether or not a log
+        exists at the position:
+
+        - a stream that has never logged, or a position before its first
+          run, gives a snapshot with a None status and then the first run's
+          events when one starts;
+        - a position between two runs gives the state the earlier run ended
+          in, then the next run's events when the playback clock reaches
+          them;
+        - where ``play()`` pauses at the end of a completed recording, a
+          shown stream goes live there, and the next run is delivered as it
+          starts;
+        - a server that cannot be reached yet is tried again every second,
+          and the snapshot arrives once it answers. Nothing is delivered
+          before the snapshot; live events that arrive meanwhile are kept,
+          and those after the position are delivered after it, in order.
+
+        A later ``show()`` (or ``play()``, ``pause()``,
+        ``close_event_stream()``) replaces this one: nothing of it reaches
+        its callback afterwards.
+
+        Args:
+            pos: Epoch seconds, or 'live' for now.
+            speed: 0 = as fast as possible; 0.25/1/10 = time-scaled.
+            cb: Receives one ``{'snapshot': ...}``, then ``{'event': ...}`` items.
+        """
+        self._assert_open()
+        self._show_epoch += 1
+        epoch = self._show_epoch
+        # Retire what was being delivered, so nothing of it reaches the new callback
+        self._stop_retry()
+        self._stop_pump()
+        self._playing = False
+        await self._show_from(epoch, pos, speed, cb)
+
+    async def _show_from(self, epoch: int, pos: LogPosition, speed: float, cb: Callable[[LogShowItem], None]) -> None:
+        """
+        One attempt of a show(): reach the position, deliver its snapshot and start delivery; on failure, try again later.
+
+        Args:
+            epoch: The show generation this attempt belongs to.
+            pos: The position to show.
+            speed: The playback speed.
+            cb: The show callback.
+        """
+        try:
+            await self.seek(pos)
+            if epoch != self._show_epoch or self._closed:
+                return
+            status = await self.get_status()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # The position could not be read (the server is not reachable
+            # yet): nothing is delivered, arrivals are kept, and the attempt
+            # repeats
+            if epoch != self._show_epoch or self._closed:
+                return
+
+            async def retry() -> None:
+                """Wait, then make the next attempt of the same show."""
+                await asyncio.sleep(_SHOW_RETRY_S)
+                self._retry_task = None
+                await self._show_from(epoch, pos, speed, cb)
+
+            self._retry_task = asyncio.get_running_loop().create_task(retry())
+            return
+        if epoch != self._show_epoch or self._closed:
+            return
+        cb({'snapshot': {'position': self.position(), 'status': status}})
+        # The snapshot handler may have replaced this show (a re-show, a close)
+        if epoch != self._show_epoch or self._closed:
+            return
+        self._keep_watching = True
+        self._start_delivery(speed, cb)
+
+    def _start_delivery(self, speed: float, cb: Callable[[Any], None]) -> None:
+        """
+        Start THE delivery loop at the current position, retiring any other.
+
+        Args:
+            speed: The playback speed.
+            cb: Receives the ``{'event': ...}`` items.
+        """
         self._speed = speed
         self._callback = cb
         self._playing = True
@@ -560,6 +744,9 @@ class LogEventStream:
 
     def pause(self) -> None:
         """Freeze the position (unpins live; a later play resumes here)."""
+        # A pending show() retry would start delivery again: it is dropped too
+        self._show_epoch += 1
+        self._stop_retry()
         self._base_pos = self.position()
         self._pinned = False
         self._playing = False
@@ -611,6 +798,11 @@ class LogEventStream:
 
     def close_event_stream(self) -> None:
         """Dispose the session (stops playback, clears caches)."""
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
+        self._show_epoch += 1
+        self._stop_retry()
         self._playing = False
         self._stop_pump()
         self._cache.clear()
@@ -664,9 +856,12 @@ class LogEventStream:
                 # The history walk ran out of buckets. A still-writing
                 # stream means we caught the wall clock: flip to LIVE MODE —
                 # from here arrivals deliver directly in ingest_live. A
-                # completed stream simply ran out of disc: pause at the end.
+                # completed stream simply ran out of disc: play() pauses at
+                # the end, while a SHOWN stream (show()) goes live there
+                # too: nothing recorded is left before now, so whatever
+                # comes next (a new run) is an arrival, delivered as it lands.
                 await self._refresh_timeline()
-                if self._timeline is not None and self._timeline.get('completed') is False:
+                if self._keep_watching or (self._timeline is not None and self._timeline.get('completed') is False):
                     self._pinned = True
                     self._base_pos = time.time()
                     # Drain arrivals that landed in the live bucket during
@@ -934,6 +1129,12 @@ class LogEventStream:
             if seq > last:
                 last = seq
         return last
+
+    def _stop_retry(self) -> None:
+        """Drop a pending show() retry."""
+        if self._retry_task is not None and not self._retry_task.done():
+            self._retry_task.cancel()
+        self._retry_task = None
 
     def _stop_pump(self) -> None:
         """Cancel the delivery task if one is running."""

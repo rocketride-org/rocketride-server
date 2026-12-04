@@ -1,0 +1,343 @@
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+/**
+ * LogEventStream.show() — "show this time, and play forward". No server required.
+ *
+ * The DVR session runs against a HARNESS client: canned chapters and segment
+ * text stand in for the server's log reads, and `push()` stands in for the
+ * connection's live events. Covered: the one snapshot then the later events,
+ * in order; a stream that never logged; a position before the first run; a
+ * shown stream going live where its recording ends (where play() pauses); a
+ * server that is not reachable yet; a later show replacing an earlier one;
+ * and which of the connection's events a session takes as its own stream's.
+ */
+
+import { describe, it, expect } from '@jest/globals';
+import { LogEventStream } from '../src/client/log-stream';
+import type { RocketRideClient } from '../src/client';
+import type { LogChaptersResult, LogShowItem, LogStreamRef } from '../src/client/types/log';
+
+// =============================================================================
+// HARNESS
+// =============================================================================
+
+type Listener = (message: { event?: unknown; body?: unknown }) => void;
+
+/** What the session needs of a client, served from memory. */
+class HarnessClient {
+	/** The chapters read's answer. */
+	timeline: LogChaptersResult = { chapters: [], segments: [], horizonSeq: 0, completed: true };
+	/** Raw JSONL per segment id (ASCII, so characters are bytes). */
+	segments = new Map<number, string>();
+	/** While true every log read fails, as before a connection exists. */
+	unreachable = false;
+	listeners = new Set<Listener>();
+	monitors: unknown[] = [];
+
+	log = {
+		chapters: async (): Promise<LogChaptersResult> => {
+			if (this.unreachable) throw new Error('Not connected to server');
+			return JSON.parse(JSON.stringify(this.timeline)) as LogChaptersResult;
+		},
+		segment: async (_stream: LogStreamRef, id: number, params?: { offset?: number }) => {
+			if (this.unreachable) throw new Error('Not connected to server');
+			const text = this.segments.get(id) ?? '';
+			const offset = params?.offset ?? 0;
+			return { segment: id, offset, data: text.slice(offset), size: text.length, nextOffset: null, final: true };
+		},
+	};
+
+	addMonitor = async (key: unknown): Promise<void> => {
+		this.monitors.push(key);
+	};
+
+	removeMonitor = async (): Promise<void> => undefined;
+
+	subscribeEvents(listener: Listener): () => void {
+		this.listeners.add(listener);
+		return () => {
+			this.listeners.delete(listener);
+		};
+	}
+
+	/** One event arriving on the connection. */
+	push(event: string, body: Record<string, unknown>): void {
+		for (const listener of [...this.listeners]) listener({ event, body });
+	}
+}
+
+const STREAM: LogStreamRef = { projectId: 'myPipe', source: 'dropper_1' };
+
+/** A run that began 100 seconds ago: the times below are offsets from it. */
+const BASE = Date.now() / 1000 - 100;
+
+/** One recorded event line. */
+function line(event: string, seq: number, at: number, extra: Record<string, unknown> = {}): string {
+	return JSON.stringify({ type: 'event', event, body: { project_id: 'myPipe', source: 'dropper_1', runKind: 'dev', eventTime: BASE + at, logSeq: seq, ...extra } });
+}
+
+/** A client holding ONE finished run: seq 1..6, a status at seq 1, 3 and 5 (done 0, 1, 2). */
+function recordedRun(): HarnessClient {
+	const client = new HarnessClient();
+	client.segments.set(
+		0,
+		[
+			JSON.stringify({ type: 'keyframe', ver: 2, status: {}, byPipe: {}, openFrames: [], closedRecent: [], console: { lines: [], truncated: false } }),
+			line('apaevt_status_update', 1, 0, { completedCount: 0 }),
+			line('output', 2, 1, { output: 'started\n' }),
+			line('apaevt_status_update', 3, 2, { completedCount: 1 }),
+			line('output', 4, 3, { output: 'one done\n' }),
+			line('apaevt_status_update', 5, 4, { completedCount: 2 }),
+			line('output', 6, 5, { output: 'two done\n' }),
+		].join('\n') + '\n',
+	);
+	client.timeline = {
+		chapters: [{ beginTime: BASE, beginSeq: 1, endTime: BASE + 5, outcome: 'ok' }] as LogChaptersResult['chapters'],
+		segments: [{ id: 0, seq: 1, startTime: BASE, endTime: BASE + 5, chapterStart: true }],
+		horizonSeq: 0,
+		completed: true,
+	};
+	return client;
+}
+
+/** A session over the harness, with everything its show() delivers. */
+function open(client: HarnessClient, stream: LogStreamRef = STREAM): { session: LogEventStream; items: LogShowItem[]; seqs: () => number[]; snapshots: () => LogShowItem[] } {
+	const session = new LogEventStream(client as unknown as RocketRideClient, stream);
+	const items: LogShowItem[] = [];
+	return {
+		session,
+		items,
+		seqs: () => items.filter((item) => item.event).map((item) => item.event!.body.logSeq),
+		snapshots: () => items.filter((item) => item.snapshot),
+	};
+}
+
+/** Let the delivery loop run (it yields to the event loop between reads). */
+const settle = (ms = 30): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A live event of the dev stream, stamped now. */
+function live(seq: number, extra: Record<string, unknown> = {}): Record<string, unknown> {
+	return { project_id: 'myPipe', source: 'dropper_1', runKind: 'dev', eventTime: Date.now() / 1000, logSeq: seq, ...extra };
+}
+
+// =============================================================================
+// THE ONE CALL
+// =============================================================================
+
+describe('LogEventStream.show', () => {
+	it('delivers one snapshot of the position, then every later event in order', async () => {
+		const { session, items, seqs, snapshots } = open(recordedRun());
+		await session.show(BASE + 2.5, 0, (item) => items.push(item));
+		await settle();
+
+		// The snapshot comes first and is the state at the position: the status at seq 3
+		expect(items[0].snapshot).toBeDefined();
+		expect(snapshots()).toHaveLength(1);
+		expect(items[0].snapshot!.position).toBeCloseTo(BASE + 2.5, 3);
+		expect(items[0].snapshot!.status).toMatchObject({ completedCount: 1 });
+		// Then only what came after it, in order, once each
+		expect(seqs()).toEqual([4, 5, 6]);
+		session.closeEventStream();
+	});
+
+	it('shows a stream that never logged: a null status, then the first run as it arrives', async () => {
+		const client = new HarnessClient();
+		const { session, items, seqs } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		expect(items).toHaveLength(1);
+		expect(items[0].snapshot!.status).toBeNull();
+
+		client.push('apaevt_task', live(1, { action: 'begin' }));
+		client.push('apaevt_status_update', live(2, { completedCount: 0 }));
+		expect(seqs()).toEqual([1, 2]);
+		session.closeEventStream();
+	});
+
+	it('shows a position before the first run: a null status, then the whole run', async () => {
+		const { session, items, seqs } = open(recordedRun());
+		await session.show(BASE - 50, 0, (item) => items.push(item));
+		await settle();
+		expect(items[0].snapshot!.status).toBeNull();
+		expect(seqs()).toEqual([1, 2, 3, 4, 5, 6]);
+		session.closeEventStream();
+	});
+
+	it('goes live where a finished recording ends, so the next run is delivered', async () => {
+		const client = recordedRun();
+		const { session, items, seqs } = open(client);
+		await session.show(BASE + 4.5, 0, (item) => items.push(item));
+		await settle();
+		expect(seqs()).toEqual([6]);
+
+		// The next run starts: its events arrive on the connection
+		client.push('apaevt_task', live(7, { action: 'begin' }));
+		client.push('output', live(8, { output: 'second run\n' }));
+		expect(seqs()).toEqual([6, 7, 8]);
+		session.closeEventStream();
+	});
+
+	it('keeps trying while the server cannot be reached, and delivers nothing before the snapshot', async () => {
+		const client = recordedRun();
+		client.unreachable = true;
+		const { session, items, seqs } = open(client);
+		await session.show(BASE + 2.5, 0, (item) => items.push(item));
+		// An arrival while the position is still unread is kept, not delivered
+		client.push('output', live(7, { output: 'while offline\n' }));
+		await settle();
+		expect(items).toHaveLength(0);
+
+		client.unreachable = false;
+		await settle(1_300);
+		expect(items[0].snapshot!.status).toMatchObject({ completedCount: 1 });
+		expect(seqs()).toEqual([4, 5, 6, 7]);
+		session.closeEventStream();
+	});
+
+	it('is replaced by a later show: the earlier callback hears nothing more', async () => {
+		const client = recordedRun();
+		const { session } = open(client);
+		const first: LogShowItem[] = [];
+		const second: LogShowItem[] = [];
+		await session.show(BASE + 4.5, 0, (item) => first.push(item));
+		await settle();
+		const heardByFirst = first.length;
+
+		await session.show(BASE - 50, 0, (item) => second.push(item));
+		await settle();
+		client.push('output', live(7, { output: 'after the re-show\n' }));
+
+		expect(first).toHaveLength(heardByFirst);
+		expect(second[0].snapshot!.status).toBeNull();
+		expect(second.filter((item) => item.event).map((item) => item.event!.body.logSeq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+		session.closeEventStream();
+	});
+
+	it('stops at pause(), resumes with play(), and ends at closeEventStream()', async () => {
+		const client = recordedRun();
+		const { session, items, seqs } = open(client);
+		await session.show(BASE + 4.5, 0, (item) => items.push(item));
+		await settle();
+
+		session.pause();
+		client.push('output', live(7, { output: 'while paused\n' }));
+		expect(seqs()).toEqual([6]);
+
+		// A positionless play() resumes the shown stream where it stopped
+		await session.play(undefined, 0, (item) => items.push(item));
+		await settle();
+		expect(seqs()).toEqual([6, 7]);
+		client.push('output', live(8, { output: 'live again\n' }));
+		expect(seqs()).toEqual([6, 7, 8]);
+
+		session.closeEventStream();
+		expect(client.listeners.size).toBe(0);
+		client.push('output', live(9, { output: 'after close\n' }));
+		expect(seqs()).toEqual([6, 7, 8]);
+	});
+});
+
+// =============================================================================
+// play() KEEPS ITS CONTRACT
+// =============================================================================
+
+describe('LogEventStream.play', () => {
+	it('still pauses where a finished recording ends', async () => {
+		const client = recordedRun();
+		const session = new LogEventStream(client as unknown as RocketRideClient, STREAM);
+		const got: number[] = [];
+		await session.play(BASE - 50, 0, (item) => got.push(item.event.body.logSeq));
+		await settle();
+		expect(got).toEqual([1, 2, 3, 4, 5, 6]);
+
+		client.push('output', live(7, { output: 'a later run\n' }));
+		expect(got).toEqual([1, 2, 3, 4, 5, 6]);
+		session.closeEventStream();
+	});
+});
+
+// =============================================================================
+// WHICH OF THE CONNECTION'S EVENTS ARE THIS STREAM'S
+// =============================================================================
+
+describe('LogEventStream live events', () => {
+	/** Show a never-logged stream live and return what it takes of the pushed bodies. */
+	async function taken(stream: LogStreamRef, bodies: Array<Record<string, unknown>>): Promise<number[]> {
+		const client = new HarnessClient();
+		const { session, items, seqs } = open(client, stream);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		for (const body of bodies) client.push('output', body);
+		const result = seqs();
+		session.closeEventStream();
+		return result;
+	}
+
+	it("takes its own project and source's dev events, and nothing else's", async () => {
+		const seqs = await taken(STREAM, [
+			live(1),
+			live(2, { project_id: 'otherPipe' }),
+			live(3, { source: 'chat_1' }),
+			live(4, { runKind: 'deploy', audience: '=team/t1' }),
+			live(5, { version: 3, pinned: true }),
+			{ project_id: 'myPipe', source: 'dropper_1', runKind: 'dev' },
+			live(6),
+		]);
+		// The unstamped body (no eventTime/logSeq) is not a continuum event
+		expect(seqs).toEqual([1, 6]);
+	});
+
+	it("a team stream takes that audience's deploy events only", async () => {
+		const seqs = await taken({ ...STREAM, teamId: '=team/t1' }, [
+			live(1),
+			live(2, { runKind: 'deploy', audience: '=team/t1' }),
+			live(3, { runKind: 'deploy', audience: '=team/t2' }),
+			live(4, { runKind: 'deploy', audience: '=team/t1' }),
+		]);
+		expect(seqs).toEqual([2, 4]);
+	});
+
+	it("a pinned stream takes its version's pinned run only", async () => {
+		const seqs = await taken({ ...STREAM, teamId: '=team/t1', version: 3 }, [
+			live(1, { runKind: 'deploy', audience: '=team/t1', version: 3, pinned: true }),
+			live(2, { runKind: 'deploy', audience: '=team/t1', version: 3 }),
+			live(3, { runKind: 'deploy', audience: '=team/t1', version: 4, pinned: true }),
+			live(4, { runKind: 'deploy', audience: '=team/t1', version: 3, pinned: true }),
+		]);
+		expect(seqs).toEqual([1, 4]);
+	});
+
+	it('a host feed of the same events (ingestLive) delivers nothing twice', async () => {
+		const client = new HarnessClient();
+		const { session, items, seqs } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		const body = live(1);
+		client.push('output', body);
+		session.ingestLive({ type: 'event', event: 'output', body: body as never });
+		expect(seqs()).toEqual([1]);
+		session.closeEventStream();
+	});
+});

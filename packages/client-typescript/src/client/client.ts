@@ -569,6 +569,8 @@ export class RocketRideClient extends DAPClient {
 	private _wsPath?: string;
 	private _env: Record<string, string>;
 	private _callerOnEvent?: EventCallback;
+	/** The SDK's own listeners for server events (DVR sessions), heard before the caller's `onEvent`. */
+	private _eventSubscribers = new Set<(message: DAPMessage) => void>();
 	private _callerOnConnected?: ConnectCallback;
 	private _callerOnDisconnected?: DisconnectCallback;
 	private _callerOnConnectError?: ConnectErrorCallback;
@@ -2591,6 +2593,22 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
+	 * Hear every server event this client receives, beside the caller's own
+	 * `onEvent`. For the SDK's own sessions: a `LogEventStream` takes its
+	 * stream's live events from here, so a host never has to route them in.
+	 *
+	 * @param listener - Called synchronously with each event message, in arrival order.
+	 * @returns A function that removes the listener.
+	 * @internal
+	 */
+	subscribeEvents(listener: (message: DAPMessage) => void): () => void {
+		this._eventSubscribers.add(listener);
+		return () => {
+			this._eventSubscribers.delete(listener);
+		};
+	}
+
+	/**
 	 * Handle incoming events from the RocketRide server.
 	 */
 	async onEvent(message: DAPMessage): Promise<void> {
@@ -2632,6 +2650,17 @@ export class RocketRideClient extends DAPClient {
 		}
 
 		if (!this._isCurrentEventTransportEpoch(eventEpoch)) return;
+
+		// The SDK's own sessions hear the event first (a LogEventStream
+		// delivers its stream's live events itself). A listener's failure
+		// never reaches the connection or the other listeners.
+		for (const listener of [...this._eventSubscribers]) {
+			try {
+				listener(message);
+			} catch (error) {
+				this.debugMessage(`Error in an event subscriber for ${eventType} (seq ${seqNum}): ${error}`);
+			}
+		}
 
 		// Call user-provided event handler if available
 		if (this._callerOnEvent) {

@@ -862,6 +862,21 @@ console.log(stream.position()); // epoch seconds; rides the wall clock when live
 stream.closeEventStream();      // dispose (stops playback, releases the monitor)
 ```
 
+**The one call: `show(pos, speed, cb)`.** "Show this time, and play forward": it does `seek`, the status seed and `play` for you. `cb` receives exactly one `{ snapshot: { position, status } }` first (the state at `pos`), then `{ event }` items in order, rolling into live. Use it for any view that follows a stream:
+
+```typescript
+await stream.show('live', 0, (item) => {       // or an epoch-seconds number
+	if (item.snapshot) render(item.snapshot.status);   // once, first; status is null when nothing is logged there
+	else append(item.event);                           // every later event, in order
+});
+```
+
+- It works whether or not a log exists at `pos`: a stream that never logged, or a position before the first run, gives a `null` status and then the first run's events when one starts.
+- Where `play()` pauses at the end of a finished recording, a shown stream goes live there, so the next run is delivered as it starts.
+- A server that cannot be reached yet is retried every second; nothing is delivered before the snapshot.
+- A later `show()`, `play(pos, ...)`, `pause()` or `closeEventStream()` replaces it. `play(undefined, speed, cb)` after a `pause()` resumes it.
+- The session takes its own stream's live events from the client, so you route nothing in. `ingestLive(event)` is only for a host whose transport cannot hand the session the client's events; duplicates are dropped.
+
 ---
 
 ## 8. Events & Monitoring

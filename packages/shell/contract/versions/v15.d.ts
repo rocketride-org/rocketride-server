@@ -23,10 +23,10 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-03T21:35:46.717Z
-// Source commit: 234ec93a9306e03e5d58f9e7b37fc830cf8d3bd9
+// Generated:     2026-12-04T18:06:45.814Z
+// Source commit: fbb89f534d6c6749b46cf6606984b3418c52f383
 // Generator:     dts-bundle-generator@9.5.1
-// Produced by:   ./builder shell:freeze
+// Produced by:   ./builder shell:remint
 // =============================================================================
 
 // ===== BEGIN FROZEN BUNDLE — do not edit =====
@@ -2712,6 +2712,33 @@ export interface LogPlayItem {
 }
 /** The `play()` callback. */
 export type LogPlayCallback = (item: LogPlayItem) => void;
+/**
+ * The state of a stream as of one position: what a view shows for that
+ * moment before any later event arrives.
+ */
+export interface LogSnapshot {
+    /** The position shown (epoch seconds; the wall clock for `'live'`). */
+    position: number;
+    /**
+     * The full task-status snapshot at the position. Null when the stream
+     * holds none there: it has never logged, or the position is before the
+     * first status of the first run.
+     */
+    status: Record<string, unknown> | null;
+}
+/**
+ * Items delivered to the `show()` callback: exactly ONE snapshot first (the
+ * state at the position shown), then every later event in order.
+ */
+export type LogShowItem = {
+    snapshot: LogSnapshot;
+    event?: undefined;
+} | {
+    event: LogEvent;
+    snapshot?: undefined;
+};
+/** The `show()` callback. */
+export type LogShowCallback = (item: LogShowItem) => void;
 /** Options for `client.log.segment()`. */
 export interface LogSegmentParams {
     /** Byte offset to continue from (0 = segment start). */
@@ -6625,6 +6652,35 @@ export declare class LogEventStream {
      * @param cb - Receives `{ event }` items.
      */
     play(pos: LogPosition | undefined, speed: number, cb: LogPlayCallback): Promise<void>;
+    /**
+     * Show this time, and play forward: the whole protocol in one call.
+     *
+     * Positions the session at `pos`, delivers ONE snapshot of the state there
+     * (`{ snapshot }`), then every later event (`{ event }`) in order, paced by
+     * `speed`, rolling into live when it catches the wall clock. It works
+     * whether or not a log exists at the position:
+     *
+     * - a stream that has never logged, or a position before its first run,
+     *   gives a snapshot with a null status and then the first run's events
+     *   when one starts;
+     * - a position between two runs gives the state the earlier run ended
+     *   in, then the next run's events when the playback clock reaches them;
+     * - where `play()` pauses at the end of a completed recording, a shown
+     *   stream goes live there, and the next run is delivered as it starts;
+     * - a server that cannot be reached yet is tried again every second,
+     *   and the snapshot arrives once it answers. Nothing is delivered
+     *   before the snapshot, and live events that arrive meanwhile are kept
+     *   and delivered after it, in order.
+     *
+     * A later `show()` (or `play()`, `pause()`, `closeEventStream()`)
+     * replaces this one: nothing of it reaches its callback afterwards.
+     *
+     * @param pos - Epoch seconds, or 'live' for now.
+     * @param speed - 0 = as fast as possible; 0.25/1/10 = time-scaled.
+     * @param cb - Receives one `{ snapshot }`, then `{ event }` items.
+     * @returns When the position was reached and delivery started, or the first attempt failed and a retry is pending.
+     */
+    show(pos: LogPosition, speed: number, cb: LogShowCallback): Promise<void>;
     /** Freeze the position (unpins live; a later play resumes from here). */
     pause(): void;
     /**
@@ -7604,6 +7660,16 @@ export declare class RocketRideClient extends DAPClient {
         question: Question;
         onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
     }): Promise<PIPELINE_RESULT>;
+    /**
+     * Hear every server event this client receives, beside the caller's own
+     * `onEvent`. For the SDK's own sessions: a `LogEventStream` takes its
+     * stream's live events from here, so a host never has to route them in.
+     *
+     * @param listener - Called synchronously with each event message, in arrival order.
+     * @returns A function that removes the listener.
+     * @internal
+     */
+    subscribeEvents(listener: (message: DAPMessage) => void): () => void;
     /**
      * Handle incoming events from the RocketRide server.
      */
@@ -13489,6 +13555,15 @@ export interface ClientOpMap extends ShellOpMap {
     "client.log.streamPlay": ShellOpSpec<{
         sessionId: string;
         pos: number | "live" | null;
+        speed: number;
+    }, void>;
+    /** "Show this time, and play forward" (the SDK's `LogEventStream.show`):
+     *  ONE `{ snapshot }` item, then `{ event }` items, on the realm's
+     *  `log.event.<sessionId>` op. Resolves once the position is reached and
+     *  delivery started (or a retry is pending), NOT at stream completion. */
+    "client.log.streamShow": ShellOpSpec<{
+        sessionId: string;
+        pos: number | "live";
         speed: number;
     }, void>;
     "client.log.streamPause": ShellOpSpec<{

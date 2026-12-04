@@ -36,6 +36,15 @@
  * fast as possible, 1 = real time, 10 = 10×). Playing from a past position
  * AUTO-PINS on catching the wall clock — replay flows into live with no
  * seam. Live is not a separate mode: it is the position pinned to now.
+ *
+ * THE ONE CALL: `show(pos, speed, cb)` is the whole protocol in one verb —
+ * "show this time, and play forward". It delivers one snapshot of the
+ * state at the position, then every later event, whether or not a log
+ * exists there: a stream that never logged, a position between two runs
+ * and a server not reachable yet all simply deliver nothing until there is
+ * something. The session hears its own stream's live events from the
+ * client, so a host routes nothing in (`ingestLive` remains for hosts
+ * whose transport cannot give the session the client's events).
  */
 
 import type { MonitorKey, RocketRideClient } from './client.js';
@@ -44,6 +53,7 @@ import type {
 	LogEvent,
 	LogPlayCallback,
 	LogPosition,
+	LogShowCallback,
 	LogStreamRef,
 	LogTraceDetail,
 	LogTraceSummary,
@@ -75,6 +85,9 @@ const MAX_TRACES = 50;
 
 /** Batch size between event-loop yields when playing at speed 0. */
 const FLAT_OUT_BATCH = 250;
+
+/** How long `show()` waits before trying again to reach a position it could not read (the server is not reachable yet). */
+const SHOW_RETRY_MS = 1_000;
 
 /**
  * Live-bucket split trigger (approx serialized bytes retained): crossing it
@@ -152,11 +165,30 @@ export class LogEventStream {
 	private pumpEpoch = 0;
 	private closed = false;
 
+	/** Monotonic `show()` generation: a newer show retires an older one's retries and deliveries. */
+	private showEpoch = 0;
+	/** The pending retry of a `show()` whose position could not be read yet. */
+	private retryTimer: ReturnType<typeof setTimeout> | null = null;
+	/**
+	 * `show()` keeps delivering past the end of the recording: where `play()`
+	 * pauses when a completed stream runs out, a shown stream goes live
+	 * there, so the next arrival (a new run) is delivered as it lands. It
+	 * stays set through `pause()` and a positionless `play()` (a resume), and
+	 * is dropped by a `play()` that names a position.
+	 */
+	private keepWatching = false;
+	/** Removes this session's listener for the client's events. */
+	private unsubscribe: (() => void) | null = null;
+
 	/** @param client - Owning client. @param stream - Identity tuple. */
 	constructor(
 		private client: RocketRideClient,
 		private stream: LogStreamRef,
 	) {
+		// The session hears its own stream's live events from the client, so
+		// no host has to route them in. Registered before the monitor below,
+		// so nothing the registration brings is missed.
+		this.unsubscribe = this.client.subscribeEvents?.((message) => this.hear(message)) ?? null;
 		// The session owns its monitor registration: streaming needs
 		// essentially every event class, and consumers should not have to
 		// know that. Refcounted server-side, so it coexists with any host
@@ -193,6 +225,45 @@ export class LogEventStream {
 			...(!scope && runKind === 'deploy' ? { runKind } : {}),
 			...(version !== undefined ? { version } : {}),
 		};
+	}
+
+	/**
+	 * Take one of the client's events when it is this stream's.
+	 *
+	 * The connection carries every subscription's events, so the body must
+	 * name this stream: its project and source, and its continuum (a team or
+	 * org stream is that audience's deploy run; a teamless stream is the
+	 * caller's own run, dev unless `runKind` says deploy). A pinned stream
+	 * takes only its version's events, and an unpinned one never a pinned
+	 * run's. `ingestLive` then drops what carries no continuum stamp and
+	 * what it already holds.
+	 *
+	 * @param message - An event message as the client received it.
+	 */
+	private hear(message: { event?: unknown; body?: unknown }): void {
+		const body = message.body as Record<string, unknown> | undefined;
+		if (this.closed || !body || typeof body !== 'object' || typeof message.event !== 'string') return;
+		const { projectId, source, teamId, runKind, owner, version } = this.stream;
+		if ((body.project_id ?? body.projectId) !== projectId || body.source !== source) return;
+
+		// The continuum, as monitorScope() subscribes it
+		const userOwned = Boolean(owner) && !owner!.startsWith('=org/') && !owner!.startsWith('=team/');
+		const scope = userOwned ? '' : owner || teamId;
+		if (scope) {
+			if (body.runKind !== 'deploy' || body.audience !== scope) return;
+		} else if ((body.runKind === 'deploy') !== (runKind === 'deploy')) {
+			return;
+		}
+
+		// A pinned run's stream is its own: the rung's published-version run
+		// carries a version too, but never `pinned` (a server that predates
+		// the stamps sends neither, and the monitor's scope decides alone)
+		if (version !== undefined) {
+			if (body.version !== undefined && (body.version !== version || body.pinned !== true)) return;
+		} else if (body.pinned === true) {
+			return;
+		}
+		this.ingestLive({ type: 'event', event: message.event, body } as LogEvent);
 	}
 
 	// =========================================================================
@@ -453,7 +524,98 @@ export class LogEventStream {
 	 */
 	async play(pos: LogPosition | undefined, speed: number, cb: LogPlayCallback): Promise<void> {
 		this.assertOpen();
-		if (pos !== undefined) await this.seek(pos);
+		// A play() takes the transport from any show() still reaching its
+		// position: that show's retries stop. With a position it is the
+		// seed-then-stream protocol again (it pauses where a completed
+		// recording ends); without one it resumes what was being delivered,
+		// a shown stream included.
+		this.showEpoch += 1;
+		this.stopRetry();
+		if (pos !== undefined) {
+			this.keepWatching = false;
+			await this.seek(pos);
+		}
+		this.startDelivery(speed, cb);
+	}
+
+	/**
+	 * Show this time, and play forward: the whole protocol in one call.
+	 *
+	 * Positions the session at `pos`, delivers ONE snapshot of the state there
+	 * (`{ snapshot }`), then every later event (`{ event }`) in order, paced by
+	 * `speed`, rolling into live when it catches the wall clock. It works
+	 * whether or not a log exists at the position:
+	 *
+	 * - a stream that has never logged, or a position before its first run,
+	 *   gives a snapshot with a null status and then the first run's events
+	 *   when one starts;
+	 * - a position between two runs gives the state the earlier run ended
+	 *   in, then the next run's events when the playback clock reaches them;
+	 * - where `play()` pauses at the end of a completed recording, a shown
+	 *   stream goes live there, and the next run is delivered as it starts;
+	 * - a server that cannot be reached yet is tried again every second,
+	 *   and the snapshot arrives once it answers. Nothing is delivered
+	 *   before the snapshot, and live events that arrive meanwhile are kept
+	 *   and delivered after it, in order.
+	 *
+	 * A later `show()` (or `play()`, `pause()`, `closeEventStream()`)
+	 * replaces this one: nothing of it reaches its callback afterwards.
+	 *
+	 * @param pos - Epoch seconds, or 'live' for now.
+	 * @param speed - 0 = as fast as possible; 0.25/1/10 = time-scaled.
+	 * @param cb - Receives one `{ snapshot }`, then `{ event }` items.
+	 * @returns When the position was reached and delivery started, or the first attempt failed and a retry is pending.
+	 */
+	async show(pos: LogPosition, speed: number, cb: LogShowCallback): Promise<void> {
+		this.assertOpen();
+		const epoch = ++this.showEpoch;
+		// Retire what was being delivered, so nothing of it reaches the new callback
+		this.stopRetry();
+		this.stopTimer();
+		this.playing = false;
+		this.pumpEpoch += 1;
+		await this.showFrom(epoch, pos, speed, cb);
+	}
+
+	/**
+	 * One attempt of a `show()`: reach the position, deliver its snapshot and start delivery; on failure, try again later.
+	 *
+	 * @param epoch - The show generation this attempt belongs to.
+	 * @param pos - The position to show.
+	 * @param speed - The playback speed.
+	 * @param cb - The show callback.
+	 */
+	private async showFrom(epoch: number, pos: LogPosition, speed: number, cb: LogShowCallback): Promise<void> {
+		let status: Record<string, unknown> | null;
+		try {
+			await this.seek(pos);
+			if (epoch !== this.showEpoch || this.closed) return;
+			status = await this.getStatus();
+		} catch {
+			// The position could not be read (the server is not reachable yet):
+			// nothing is delivered, arrivals are kept, and the attempt repeats
+			if (epoch !== this.showEpoch || this.closed) return;
+			this.retryTimer = setTimeout(() => {
+				this.retryTimer = null;
+				void this.showFrom(epoch, pos, speed, cb);
+			}, SHOW_RETRY_MS);
+			return;
+		}
+		if (epoch !== this.showEpoch || this.closed) return;
+		cb({ snapshot: { position: this.position(), status } });
+		// The snapshot handler may have replaced this show (a re-show, a close)
+		if (epoch !== this.showEpoch || this.closed) return;
+		this.keepWatching = true;
+		this.startDelivery(speed, cb);
+	}
+
+	/**
+	 * Start THE delivery loop at the current position, retiring any other.
+	 *
+	 * @param speed - The playback speed.
+	 * @param cb - Receives the `{ event }` items.
+	 */
+	private startDelivery(speed: number, cb: LogPlayCallback): void {
 		this.speed = speed;
 		this.callback = cb;
 		this.playing = true;
@@ -466,6 +628,9 @@ export class LogEventStream {
 
 	/** Freeze the position (unpins live; a later play resumes from here). */
 	pause(): void {
+		// A pending show() retry would start delivery again: it is dropped too
+		this.showEpoch += 1;
+		this.stopRetry();
 		this.basePos = this.position();
 		this.pinned = false;
 		this.playing = false;
@@ -514,6 +679,10 @@ export class LogEventStream {
 		// must match the constructor's registration exactly, scope included,
 		// so both go through monitorScope().
 		void this.client.removeMonitor(this.monitorScope(), ['all']).catch(() => undefined);
+		this.unsubscribe?.();
+		this.unsubscribe = null;
+		this.showEpoch += 1;
+		this.stopRetry();
 		this.playing = false;
 		this.stopTimer();
 		this.cache.clear();
@@ -571,10 +740,13 @@ export class LogEventStream {
 				// The history walk ran out of buckets. A still-writing stream
 				// means we caught the wall clock: flip to LIVE MODE — from
 				// here arrivals deliver directly in ingestLive. A completed
-				// stream simply ran out of disc: pause at the end.
+				// stream simply ran out of disc: play() pauses at the end,
+				// while a SHOWN stream (show()) goes live there too — nothing
+				// recorded is left before now, so whatever comes next (a new
+				// run) is an arrival, delivered as it lands.
 				await this.refreshTimeline();
 				if (epoch !== this.pumpEpoch || !this.playing || this.closed) return;
-				if (this.timeline?.completed === false) {
+				if (this.timeline?.completed === false || this.keepWatching) {
 					this.pinned = true;
 					this.basePos = Date.now() / 1000;
 					// Drain arrivals that landed in the live bucket during the
@@ -839,6 +1011,14 @@ export class LogEventStream {
 			if (ev.body.logSeq > last) last = ev.body.logSeq;
 		}
 		return last;
+	}
+
+	/** Drop a pending show() retry. */
+	private stopRetry(): void {
+		if (this.retryTimer !== null) {
+			clearTimeout(this.retryTimer);
+			this.retryTimer = null;
+		}
 	}
 
 	private stopTimer(): void {

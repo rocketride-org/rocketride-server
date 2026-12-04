@@ -1,0 +1,376 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""LogEventStream.show(): "show this time, and play forward". No server required.
+
+The DVR session runs against a HARNESS client: canned chapters and segment
+text stand in for the server's log reads, and ``push()`` stands in for the
+connection's live events. The cases are the TypeScript client's
+(``tests/log-stream-show.test.ts``), one for one: the one snapshot then the
+later events, in order; a stream that never logged; a position before the
+first run; a shown stream going live where its recording ends (where play()
+pauses); a server that is not reachable yet; a later show replacing an
+earlier one; and which of the connection's events a session takes as its own
+stream's.
+"""
+
+import asyncio
+import copy
+import json
+import time
+
+from rocketride.log_stream import LogEventStream
+
+PROJECT, SOURCE = 'myPipe', 'dropper_1'
+
+#: A run that began 100 seconds ago: the times below are offsets from it.
+BASE = time.time() - 100
+
+
+class _HarnessLog:
+    """The two log reads the session makes, served from memory."""
+
+    def __init__(self, owner):
+        self._owner = owner
+
+    async def chapters(self, project_id, source, **scope):
+        if self._owner.unreachable:
+            raise ConnectionError('Not connected to server')
+        return copy.deepcopy(self._owner.timeline)
+
+    async def segment(self, project_id, source, segment, *, offset=0, **scope):
+        if self._owner.unreachable:
+            raise ConnectionError('Not connected to server')
+        text = self._owner.segments.get(segment, '')
+        return {
+            'segment': segment,
+            'offset': offset,
+            'data': text[offset:],
+            'size': len(text),
+            'nextOffset': None,
+            'final': True,
+        }
+
+
+class HarnessClient:
+    """What the session needs of a client, served from memory."""
+
+    def __init__(self):
+        #: The chapters read's answer.
+        self.timeline = {'chapters': [], 'segments': [], 'horizonSeq': 0, 'completed': True}
+        #: Raw JSONL per segment id (ASCII, so characters are bytes).
+        self.segments = {}
+        #: While True every server call fails, as before a connection exists.
+        self.unreachable = False
+        self.listeners = []
+        self.monitors = []
+        self.log = _HarnessLog(self)
+
+    async def call(self, command, **args):
+        if self.unreachable:
+            raise ConnectionError('Not connected to server')
+        self.monitors.append((command, args))
+        return {}
+
+    def subscribe_events(self, listener):
+        self.listeners.append(listener)
+        return lambda: self.listeners.remove(listener) if listener in self.listeners else None
+
+    def push(self, event, body):
+        """One event arriving on the connection."""
+        for listener in list(self.listeners):
+            listener({'type': 'event', 'event': event, 'body': body})
+
+
+def _line(event, seq, at, **extra):
+    """One recorded event line."""
+    body = {'project_id': PROJECT, 'source': SOURCE, 'runKind': 'dev', 'eventTime': BASE + at, 'logSeq': seq, **extra}
+    return json.dumps({'type': 'event', 'event': event, 'body': body})
+
+
+def _recorded_run():
+    """A client holding ONE finished run: seq 1..6, a status at seq 1, 3 and 5 (done 0, 1, 2)."""
+    client = HarnessClient()
+    keyframe = {'type': 'keyframe', 'ver': 2, 'status': {}, 'byPipe': {}, 'openFrames': [], 'closedRecent': []}
+    lines = [
+        json.dumps(keyframe),
+        _line('apaevt_status_update', 1, 0, completedCount=0),
+        _line('output', 2, 1, output='started\n'),
+        _line('apaevt_status_update', 3, 2, completedCount=1),
+        _line('output', 4, 3, output='one done\n'),
+        _line('apaevt_status_update', 5, 4, completedCount=2),
+        _line('output', 6, 5, output='two done\n'),
+    ]
+    client.segments[0] = '\n'.join(lines) + '\n'
+    client.timeline = {
+        'chapters': [{'beginTime': BASE, 'beginSeq': 1, 'endTime': BASE + 5, 'outcome': 'ok'}],
+        'segments': [{'id': 0, 'seq': 1, 'startTime': BASE, 'endTime': BASE + 5, 'chapterStart': True}],
+        'horizonSeq': 0,
+        'completed': True,
+    }
+    return client
+
+
+def _live(seq, **extra):
+    """A live event body of the dev stream, stamped now."""
+    return {'project_id': PROJECT, 'source': SOURCE, 'runKind': 'dev', 'eventTime': time.time(), 'logSeq': seq, **extra}
+
+
+def _seqs(items):
+    """The seqs of the events delivered, in delivery order."""
+    return [item['event']['body']['logSeq'] for item in items if 'event' in item]
+
+
+async def _settle(seconds=0.05):
+    """Let the delivery task run."""
+    await asyncio.sleep(seconds)
+
+
+# =============================================================================
+# THE ONE CALL
+# =============================================================================
+
+
+def test_show_delivers_one_snapshot_of_the_position_then_every_later_event_in_order():
+    async def body():
+        session, items = LogEventStream(_recorded_run(), PROJECT, SOURCE), []
+        await session.show(BASE + 2.5, 0, items.append)
+        await _settle()
+        # The snapshot comes first and is the state at the position: the status at seq 3
+        assert abs(items[0]['snapshot']['position'] - (BASE + 2.5)) < 0.001
+        assert items[0]['snapshot']['status']['completedCount'] == 1
+        assert len([item for item in items if 'snapshot' in item]) == 1
+        # Then only what came after it, in order, once each
+        assert _seqs(items) == [4, 5, 6]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_show_of_a_stream_that_never_logged_gives_a_null_status_then_the_first_run_as_it_arrives():
+    async def body():
+        client = HarnessClient()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        await session.show('live', 0, items.append)
+        await _settle()
+        assert len(items) == 1 and items[0]['snapshot']['status'] is None
+
+        client.push('apaevt_task', _live(1, action='begin'))
+        client.push('apaevt_status_update', _live(2, completedCount=0))
+        assert _seqs(items) == [1, 2]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_show_of_a_position_before_the_first_run_gives_a_null_status_then_the_whole_run():
+    async def body():
+        session, items = LogEventStream(_recorded_run(), PROJECT, SOURCE), []
+        await session.show(BASE - 50, 0, items.append)
+        await _settle()
+        assert items[0]['snapshot']['status'] is None
+        assert _seqs(items) == [1, 2, 3, 4, 5, 6]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_show_goes_live_where_a_finished_recording_ends_so_the_next_run_is_delivered():
+    async def body():
+        client = _recorded_run()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        await session.show(BASE + 4.5, 0, items.append)
+        await _settle()
+        assert _seqs(items) == [6]
+
+        # The next run starts: its events arrive on the connection
+        client.push('apaevt_task', _live(7, action='begin'))
+        client.push('output', _live(8, output='second run\n'))
+        assert _seqs(items) == [6, 7, 8]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_show_keeps_trying_while_the_server_cannot_be_reached_and_delivers_nothing_before_the_snapshot():
+    async def body():
+        client = _recorded_run()
+        client.unreachable = True
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        await session.show(BASE + 2.5, 0, items.append)
+        # An arrival while the position is still unread is kept, not delivered
+        client.push('output', _live(7, output='while offline\n'))
+        await _settle()
+        assert items == []
+
+        client.unreachable = False
+        await _settle(1.3)
+        assert items[0]['snapshot']['status']['completedCount'] == 1
+        assert _seqs(items) == [4, 5, 6, 7]
+        # The monitor the first attempt could not register was registered by the retry
+        assert [command for command, _ in client.monitors] == ['rrext_monitor']
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_later_show_replaces_an_earlier_one():
+    async def body():
+        client = _recorded_run()
+        session, first, second = LogEventStream(client, PROJECT, SOURCE), [], []
+        await session.show(BASE + 4.5, 0, first.append)
+        await _settle()
+        heard_by_first = len(first)
+
+        await session.show(BASE - 50, 0, second.append)
+        await _settle()
+        client.push('output', _live(7, output='after the re-show\n'))
+
+        assert len(first) == heard_by_first
+        assert second[0]['snapshot']['status'] is None
+        assert _seqs(second) == [1, 2, 3, 4, 5, 6, 7]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_show_stops_at_pause_resumes_with_play_and_ends_at_close():
+    async def body():
+        client = _recorded_run()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        await session.show(BASE + 4.5, 0, items.append)
+        await _settle()
+
+        session.pause()
+        client.push('output', _live(7, output='while paused\n'))
+        assert _seqs(items) == [6]
+
+        # A positionless play() resumes the shown stream where it stopped
+        await session.play(None, 0, items.append)
+        await _settle()
+        assert _seqs(items) == [6, 7]
+        client.push('output', _live(8, output='live again\n'))
+        assert _seqs(items) == [6, 7, 8]
+
+        session.close_event_stream()
+        assert client.listeners == []
+        client.push('output', _live(9, output='after close\n'))
+        assert _seqs(items) == [6, 7, 8]
+
+    asyncio.run(body())
+
+
+# =============================================================================
+# play() KEEPS ITS CONTRACT
+# =============================================================================
+
+
+def test_play_still_pauses_where_a_finished_recording_ends():
+    async def body():
+        client = _recorded_run()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        await session.play(BASE - 50, 0, items.append)
+        await _settle()
+        assert _seqs(items) == [1, 2, 3, 4, 5, 6]
+
+        client.push('output', _live(7, output='a later run\n'))
+        assert _seqs(items) == [1, 2, 3, 4, 5, 6]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+# =============================================================================
+# WHICH OF THE CONNECTION'S EVENTS ARE THIS STREAM'S
+# =============================================================================
+
+
+def _taken(bodies, **scope):
+    """Show a never-logged stream live and return the seqs it takes of the pushed bodies."""
+
+    async def body():
+        client = HarnessClient()
+        session, items = LogEventStream(client, PROJECT, SOURCE, **scope), []
+        await session.show('live', 0, items.append)
+        await _settle()
+        for pushed in bodies:
+            client.push('output', pushed)
+        session.close_event_stream()
+        return _seqs(items)
+
+    return asyncio.run(body())
+
+
+def test_a_dev_stream_takes_its_own_project_and_sources_dev_events_and_nothing_elses():
+    unstamped = {'project_id': PROJECT, 'source': SOURCE, 'runKind': 'dev'}
+    assert _taken(
+        [
+            _live(1),
+            _live(2, project_id='otherPipe'),
+            _live(3, source='chat_1'),
+            _live(4, runKind='deploy', audience='=team/t1'),
+            _live(5, version=3, pinned=True),
+            # No eventTime/logSeq: not a continuum event
+            unstamped,
+            _live(6),
+        ]
+    ) == [1, 6]
+
+
+def test_a_team_stream_takes_that_audiences_deploy_events_only():
+    assert _taken(
+        [
+            _live(1),
+            _live(2, runKind='deploy', audience='=team/t1'),
+            _live(3, runKind='deploy', audience='=team/t2'),
+            _live(4, runKind='deploy', audience='=team/t1'),
+        ],
+        team_id='=team/t1',
+    ) == [2, 4]
+
+
+def test_a_pinned_stream_takes_its_versions_pinned_run_only():
+    assert _taken(
+        [
+            _live(1, runKind='deploy', audience='=team/t1', version=3, pinned=True),
+            _live(2, runKind='deploy', audience='=team/t1', version=3),
+            _live(3, runKind='deploy', audience='=team/t1', version=4, pinned=True),
+            _live(4, runKind='deploy', audience='=team/t1', version=3, pinned=True),
+        ],
+        team_id='=team/t1',
+        version=3,
+    ) == [1, 4]
+
+
+def test_a_host_feed_of_the_same_events_delivers_nothing_twice():
+    async def body():
+        client = HarnessClient()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        await session.show('live', 0, items.append)
+        await _settle()
+        arrival = _live(1)
+        client.push('output', arrival)
+        session.ingest_live({'type': 'event', 'event': 'output', 'body': arrival})
+        assert _seqs(items) == [1]
+        session.close_event_stream()
+
+    asyncio.run(body())

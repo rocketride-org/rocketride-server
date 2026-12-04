@@ -675,8 +675,19 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 		return store;
 	}, []);
 
-	/** Render the stacked SourcePanels for one continuum. */
-	const renderSections = (runKind: 'dev' | 'deploy'): ReactNode => (sources.length > 0 ? sources.map((src) => <SourcePanel key={`${projectId}.${src.id}.${runKind}`} source={src} runKind={runKind} projectId={projectId} liveEvents={runKind === 'dev' ? (liveBySource.get(src.id) ?? []) : []} openSession={openEventStream ? () => openEventStream({ source: src.id, runKind }) : () => liveStore(`${src.id}.${runKind}.${projectId}`).open()} fetchTimeline={fetchTimeline ? () => fetchTimeline({ source: src.id, runKind }) : null} liveTaskStatus={runKind === 'dev' ? statusMap[src.id] : undefined} liveRunActive={runKind === 'dev' && runningBySource ? isSourceRunning(runningBySource, src.id) : undefined} componentNames={componentNames} isSubscribed={isSubscribed} isReadonly={isReadonly} serverHost={serverHost} onCreateEndpointKey={onCreateEndpointKey} onOpenTool={onOpenTool} onPipelineAction={isReadonly ? undefined : handlePipelineAction} onOpenLink={handleOpenLink} params={exampleParams} lanes={src.lanes} />) : <div style={commonStyles.empty}>No source components found</div>);
+	/**
+	 * Render the stacked SourcePanels for one continuum.
+	 *
+	 * The key carries the KIND of session the panel is bound to. A panel opens
+	 * its session once, and the editor's first render always reads
+	 * disconnected (no `openEventStream` yet), so a panel mounted then opens
+	 * the live-only store, which holds no recorded history. Without the kind
+	 * in the key it kept that store for good: the Log, the report card and
+	 * every seek saw only what arrived after the mount. With it, the panel is
+	 * rebuilt on the real DVR stream the moment the host provides one (and
+	 * on the live store again if the connection drops).
+	 */
+	const renderSections = (runKind: 'dev' | 'deploy'): ReactNode => (sources.length > 0 ? sources.map((src) => <SourcePanel key={`${projectId}.${src.id}.${runKind}.${openEventStream ? 'stream' : 'live'}`} source={src} runKind={runKind} projectId={projectId} liveEvents={runKind === 'dev' ? (liveBySource.get(src.id) ?? []) : []} openSession={openEventStream ? () => openEventStream({ source: src.id, runKind }) : () => liveStore(`${src.id}.${runKind}.${projectId}`).open()} fetchTimeline={fetchTimeline ? () => fetchTimeline({ source: src.id, runKind }) : null} liveTaskStatus={runKind === 'dev' ? statusMap[src.id] : undefined} liveRunActive={runKind === 'dev' && runningBySource ? isSourceRunning(runningBySource, src.id) : undefined} componentNames={componentNames} isSubscribed={isSubscribed} isReadonly={isReadonly} serverHost={serverHost} onCreateEndpointKey={onCreateEndpointKey} onOpenTool={onOpenTool} onPipelineAction={isReadonly ? undefined : handlePipelineAction} onOpenLink={handleOpenLink} params={exampleParams} lanes={src.lanes} />) : <div style={commonStyles.empty}>No source components found</div>);
 
 	const panels = {
 		design: {

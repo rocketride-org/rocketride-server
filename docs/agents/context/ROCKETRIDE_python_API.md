@@ -814,6 +814,17 @@ session.close_event_stream()
 - `pause() -> None` — freeze the position (unpins live; a later `play()` resumes here).
 - `ingest_live(msg) -> None` — feed one live event from your own monitor subscription into the session (the session also registers its own monitors on `seek()`; use this when your host owns the event routing). Non-stamped events are ignored.
 - `close_event_stream() -> None` — dispose the session (stops playback, clears caches). The session is unusable afterwards.
+- `async show(pos: LogPosition, speed: float, cb: Callable) -> None` — **the one call**, "show this time, and play forward": it does `seek`, the status seed and `play` for you. `cb` receives exactly one `{'snapshot': {'position', 'status'}}` first (the state at `pos`; `status` is `None` when nothing is logged there), then `{'event': ...}` items in order, rolling into live. It works whether or not a log exists at `pos` (a stream that never logged gives a `None` status, then the first run's events when one starts); where `play()` pauses at the end of a finished recording, a shown stream goes live there; a server that cannot be reached yet is retried every second, and nothing is delivered before the snapshot. A later `show()`, `play(pos, ...)`, `pause()` or `close_event_stream()` replaces it; `play(None, speed, cb)` after a `pause()` resumes it. The session takes its own stream's live events from the client, so `ingest_live` is only for a host whose transport cannot hand them over.
+
+```python
+def on_item(item):
+    if 'snapshot' in item:
+        render(item['snapshot']['status'])   # once, first
+    else:
+        append(item['event'])                # every later event, in order
+
+await session.show('live', 0, on_item)       # or an epoch-seconds float
+```
 
 ## 8. Events & Monitoring
 

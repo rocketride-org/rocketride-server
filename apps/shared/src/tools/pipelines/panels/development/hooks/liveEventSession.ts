@@ -47,7 +47,7 @@
  * real `openEventStream` for DVR.
  */
 
-import type { TaskEventMessage, TaskEventSession } from './useTaskEvents';
+import type { TaskEventMessage, TaskEventSession, TaskShowItem } from './useTaskEvents';
 
 /**
  * Retained live events. Past this the oldest fifth is dropped in one splice,
@@ -182,6 +182,21 @@ export function createLiveEventStore(): LiveEventStore {
 			 */
 			async play(pos: number | 'live' | undefined, _speed: number, cb: Sink): Promise<void> {
 				if (pos !== undefined) await session.seek(pos);
+				sink = cb;
+				drain();
+			},
+
+			/**
+			 * Show a position and play forward, over what this view has observed:
+			 * one snapshot of the status at the position, then the retained events
+			 * after it and every later arrival. The same contract as the
+			 * server-backed session's `show`, without recorded history.
+			 */
+			async show(pos: number | 'live', _speed: number, cb: (item: TaskShowItem) => void): Promise<void> {
+				sink = null;
+				await session.seek(pos);
+				const status = await session.getStatus();
+				cb({ snapshot: { position: pos === 'live' ? Date.now() / 1000 : pos, status } });
 				sink = cb;
 				drain();
 			},
