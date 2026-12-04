@@ -40,6 +40,10 @@ using ScanAddObject = std::function<Error(Entry &)>;
 // Max retries
 static const unsigned short int SHAREPOINT_MAX_RETRIES = 10;
 
+// The most result pages a lookup follows (@odata.nextLink): a service that
+// kept handing out next links would otherwise hold the scan forever
+static const size_t SHAREPOINT_MAX_PAGES = 10000;
+
 // SiteName Position
 static const unsigned short int SITENAME_POS = 0;
 
