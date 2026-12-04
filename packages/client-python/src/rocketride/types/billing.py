@@ -36,9 +36,9 @@ Types Defined:
     PromoRedemption: Result of redeeming a credit-grant code.
 """
 
-from typing import Literal, TypedDict
+from typing import Literal
 
-from typing_extensions import NotRequired
+from typing_extensions import NotRequired, TypedDict
 
 
 # =============================================================================

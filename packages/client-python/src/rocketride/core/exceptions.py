@@ -50,10 +50,10 @@ Usage:
         # Handle any other RocketRide errors
 """
 
-from typing import Any, Dict, List, Optional, Tuple, TypedDict
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-from typing_extensions import NotRequired
+from typing_extensions import NotRequired, TypedDict
 
 #: The Settings section of the Agent Connections group's landing: where a
 #: ``TASK_AUTH_REQUIRED`` refusal sends a person when it names no agent. The
