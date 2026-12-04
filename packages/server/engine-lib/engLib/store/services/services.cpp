@@ -1904,11 +1904,36 @@ static Text checkLoginTiers(const json::Value &tiers,
 
 //-------------------------------------------------------------------------
 /// @details
+///		Each login protocol's whole-login budget, in seconds: the proxy's
+///		LOGIN_BUDGETS (packages/ai/src/ai/egress/credential_types.py), its
+///		terminators' LOGIN_TIMEOUT; a change to one is a change to both.
+///		A protocol with no terminator yet has none
+//-------------------------------------------------------------------------
+static constexpr std::array<std::pair<const char *, double>, 3> LoginBudgets{
+    {{"postgres", 120.0}, {"mysql", 30.0}, {"mariadb", 30.0}}};
+
+//-------------------------------------------------------------------------
+/// @details
+///		A number of seconds as the proxy's refusals write one (Python's
+///		f'{value:g}', which is C's %g: six significant digits, no trailing
+///		zeros), so 60 is "60" and 1.5 is "1.5"
+///	@param[in] value
+///		The number
+//-------------------------------------------------------------------------
+static Text secondsText(double value) {
+    char text[32];
+    snprintf(text, sizeof(text), "%g", value);
+    return Text{text};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a type's "timeouts": {"connect": seconds, "read": seconds},
-///		either or both. "connect" is 1 to 600, "read" 1 to 86400 and an HTTP
-///		type's only (a gRPC call carries its own deadline, and a login
-///		connection has none). The same check as the proxy's _timeouts
-///		(credential_types.py), in the same words
+///		either or both. "connect" is 1 to 600, and on a login type under
+///		its protocol's whole-login budget (LoginBudgets); "read" 1 to 86400
+///		and an HTTP type's only (a gRPC call carries its own deadline, and
+///		a login connection has none). The same check as the proxy's
+///		_timeouts (credential_types.py), in the same words
 ///	@param[in] decl
 ///		The type as authored
 //-------------------------------------------------------------------------
@@ -1940,6 +1965,20 @@ static Text checkTimeouts(const json::Value &decl) {
         return "has a \"timeouts\" read, which only an HTTP type takes: a "
                "gRPC call carries its own deadline, and a login connection "
                "has none";
+
+    // Each address a login dials gets the less of its connect and what is
+    // left of the whole login: a connect at or past the budget would let one
+    // dead address use it all, and no other host be tried. A protocol with
+    // no budget (no terminator yet) is refused elsewhere
+    if (timeouts.isMember("connect") && decl["protocol"].isString())
+        for (const auto &[protocol, budget] : LoginBudgets)
+            if (decl["protocol"].asString() == protocol &&
+                connect.asDouble() >= budget)
+                return _ts("has a \"timeouts\" connect of ",
+                           secondsText(connect.asDouble()),
+                           " seconds, which a ", protocol,
+                           " login cannot wait: its whole login has ",
+                           secondsText(budget), " seconds");
     return {};
 }
 
@@ -2500,6 +2539,32 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
             if (auto wrong = checkRules(decl[key], key == std::string{"allow"},
                                         ruleRefs))
                 return _ts("has an \"", key, "\" list that ", wrong);
+
+    // A scoped Test (R374): a test whose path names $scope is run for each
+    // target a connection grants, and only an allow rule whose url names
+    // $scopes ties a request to those targets - without one, the type's
+    // rules could let its test reach a target the connection does not
+    // grant. checkTypeTest has placed every "$" of a path as a whole $scope
+    // segment, so any "$scope" found is one. The same check as the proxy's
+    // parse_type (credential_types.py), in the same words; whether the
+    // rules then refuse the test for a target not granted is the proxy's
+    // alone, the engine having no rule evaluator
+    for (const auto *key : {"test", "testList"}) {
+        const auto &test = decl[key];
+        if (!test.isObject() || !test["path"].isString() ||
+            test["path"].asString().find("$scope") == std::string::npos)
+            continue;
+        bool scopesRule = false;
+        for (const auto &rule : decl["allow"])
+            if (rule["url"].isString() &&
+                rule["url"].asString().find("$scopes") != std::string::npos)
+                scopesRule = true;
+        if (!scopesRule)
+            return _ts("has a scoped \"", key,
+                       "\" but no \"allow\" rule whose url names $scopes, so "
+                       "its test could reach a target the connection does "
+                       "not grant");
+    }
     if (decl.isMember("bodyTargets"))
         if (auto wrong = checkBodyTargets(decl["bodyTargets"]))
             return _ts("has a \"bodyTargets\" list that ", wrong);

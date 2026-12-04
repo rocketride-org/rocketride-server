@@ -1253,9 +1253,13 @@ TEST_CASE("store::Services::credentialTypes") {
             const auto name = one["name"].asString();
             INFO(name);
             auto type = ownType();
-            // The proxy's half judges a test against rules: here they
-            // allow everything, as the table's types do
-            type["allow"] = json::parse(R"js([{ "url": "^/" }])js").value();
+            // The proxy's half judges a test against rules: here they let
+            // every table path through for the target it is run for, and
+            // name $scopes, as a scoped test's type must (R374) - the
+            // proxy's TABLE_ALLOW (test_credential_types.py)
+            type["allow"] = json::parse(R"js([{ "url": "^/($scopes)(/|$)" },
+                                              { "url": "^/c/($scopes)(/|$)" }])js")
+                                .value();
             type.removeMember("deny");
             if (one["transport"].asString() == "grpc") {
                 type["transport"] = "grpc";
@@ -3192,6 +3196,142 @@ TEST_CASE("store::Services::credentialTypes") {
             resolveDefinition(credentialNode(loginRead)), Ec::InvalidParam,
             "has a \"timeouts\" read, which only an HTTP type takes: a gRPC "
             "call carries its own deadline, and a login connection has none");
+    }
+
+    SECTION(
+        "a login type's connect timeout is under its login budget, in the "
+        "proxy's words") {
+        // Each address a login dials gets the less of its connect and what
+        // is left of the whole login, so a connect at or past the budget
+        // would let one dead address use it all. The proxy's
+        // LOGIN_TIMEOUTS_TAKEN and LOGIN_TIMEOUTS_REFUSED
+        // (test_credential_types.py) are the same lists, each a protocol set
+        // on the fixture login type with its connect, and its _timeouts
+        // refuses each in these words (budgets: postgres 120, mysql and
+        // mariadb 30, its LOGIN_BUDGETS)
+        const auto speaking = [](const char *protocol, double connect) {
+            auto type = loginType();
+            type["protocol"] = protocol;
+            type["timeouts"]["connect"] = connect;
+            return type;
+        };
+        const std::vector<std::pair<const char *, double>> taken{
+            {"postgres", 60}, {"postgres", 119}, {"mysql", 29},
+            {"mariadb", 1.5}};
+        for (const auto &[protocol, connect] : taken) {
+            INFO(protocol << " " << connect);
+            REQUIRE_NO_ERROR(
+                resolveDefinition(credentialNode(speaking(protocol, connect))));
+        }
+
+        struct LoginCase {
+            const char *protocol;
+            double connect;
+            const char *refusal;
+        };
+        const LoginCase refused[] = {
+            {"postgres", 120,
+             "has a \"timeouts\" connect of 120 seconds, which a postgres "
+             "login cannot wait: its whole login has 120 seconds"},
+            {"postgres", 600,
+             "has a \"timeouts\" connect of 600 seconds, which a postgres "
+             "login cannot wait: its whole login has 120 seconds"},
+            {"mysql", 30,
+             "has a \"timeouts\" connect of 30 seconds, which a mysql login "
+             "cannot wait: its whole login has 30 seconds"},
+            {"mariadb", 45,
+             "has a \"timeouts\" connect of 45 seconds, which a mariadb "
+             "login cannot wait: its whole login has 30 seconds"},
+        };
+        for (const auto &one : refused) {
+            INFO(one.protocol << " " << one.connect);
+            REQUIRE_ERROR(
+                resolveDefinition(credentialNode(
+                    speaking(one.protocol, one.connect))),
+                Ec::InvalidParam, one.refusal);
+        }
+
+        // A protocol with no terminator yet has no budget: its connect is
+        // checked for its range alone
+        REQUIRE_NO_ERROR(
+            resolveDefinition(credentialNode(speaking("redis", 600))));
+    }
+
+    SECTION(
+        "a scoped test needs an allow rule naming $scopes, in the proxy's "
+        "words") {
+        // R374: a test whose path names $scope is run for each target a
+        // connection grants, so the type needs an allow rule whose url names
+        // $scopes. The proxy's SCOPED_TEST_TAKEN and SCOPED_TEST_REFUSED
+        // (test_credential_types.py) are the same lists, each row's members
+        // set on the fixture type (url, apikey secret, scopes; its rule on
+        // ^/c/($scopes)), a member set to null left out, and its parse_type
+        // refuses each in these words. Whether the rules then refuse the
+        // test for a target not granted is the proxy's alone
+        const auto apply = [](const json::Value &members) {
+            auto type = ownType();
+            for (const auto &name : members.getMemberNames()) {
+                if (members[name].isNull())
+                    type.removeMember(name);
+                else
+                    type[name] = members[name];
+            }
+            return type;
+        };
+        const std::vector<json::Value> taken{
+            R"js({"test": {"method": "GET", "path": "/c/$scope"}})js"_json,
+            R"js({"allow": [{"url": "^/($scopes)/?$", "method": ["HEAD"]}],
+                  "test": {"method": "HEAD", "path": "/$scope", "expect": [200]}})js"_json,
+            R"js({"allow": [{"url": "^/health$"},
+                            {"url": "^/c/($scopes)(/|$)", "method": ["POST"]}],
+                  "test": {"method": "POST", "path": "/c/$scope/query"}})js"_json,
+            R"js({"allow": [{"url": "^/c/($scopes)(/|$)"},
+                            {"url": "^/c$", "method": ["GET"]}],
+                  "test": {"method": "GET", "path": "/c/$scope"},
+                  "testList": {"method": "GET", "path": "/c"}})js"_json,
+        };
+        for (const auto &members : taken) {
+            INFO(members.toStyledString());
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(apply(members))));
+        }
+
+        const std::string refusal =
+            "has a scoped \"test\" but no \"allow\" rule whose url names "
+            "$scopes, so its test could reach a target the connection does "
+            "not grant";
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js({"allow": [{"url": "^/"}],
+                   "test": {"method": "GET", "path": "/$scope"}})js"_json,
+             refusal},
+            {R"js({"allow": [{"url": "^/c/[^/]+$", "method": ["GET"]}],
+                   "test": {"method": "GET", "path": "/c/$scope"}})js"_json,
+             refusal},
+            {R"js({"allow": [{"url": "^/c/"}],
+                   "deny": [{"url": "^/c/($scopes)/admin"}],
+                   "test": {"method": "GET",
+                            "path": "/c/$scope?restype=container"}})js"_json,
+             refusal},
+            {R"js({"allow": null,
+                   "test": {"method": "GET", "path": "/c/$scope"}})js"_json,
+             refusal},
+        };
+        for (const auto &[members, words] : refused) {
+            INFO(members.toStyledString());
+            REQUIRE_ERROR(resolveDefinition(credentialNode(apply(members))),
+                          Ec::InvalidParam, words.c_str());
+        }
+
+        // The engine's own: a testList naming $scope is refused in the same
+        // words for "testList" (the proxy refuses it first, as a listing
+        // that names $scope)
+        REQUIRE_ERROR(
+            resolveDefinition(credentialNode(apply(
+                R"js({"allow": [{"url": "^/c/"}],
+                      "testList": {"method": "GET", "path": "/c/$scope"}})js"_json))),
+            Ec::InvalidParam,
+            "has a scoped \"testList\" but no \"allow\" rule whose url names "
+            "$scopes, so its test could reach a target the connection does "
+            "not grant");
     }
 
     SECTION("every shared type's rules pass the checks") {

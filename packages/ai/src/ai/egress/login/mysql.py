@@ -124,6 +124,7 @@ import struct
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from ..credential_types import LOGIN_BUDGETS
 from ..identity import EngineRef
 from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered, is_loopback, login_budget
 
@@ -234,7 +235,7 @@ _SHA2_SCRAMBLE_LENGTH = 32
 MAX_LOGIN_PACKET = 128 * 1024
 
 #: Seconds from the greeting to the node's OK, both hops included
-LOGIN_TIMEOUT = 30.0
+LOGIN_TIMEOUT = LOGIN_BUDGETS['mysql']
 
 #: The node's errors: a login refused, a handshake the lane does not speak,
 #: and a login that timed out waiting for one of its engine's places ("too

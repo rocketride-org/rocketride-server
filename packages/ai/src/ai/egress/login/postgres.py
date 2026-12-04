@@ -144,6 +144,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple, Union
 
+from ..credential_types import LOGIN_BUDGETS
 from ..identity import EngineRef
 from .lane import (
     MAX_DERIVATIONS,
@@ -183,8 +184,9 @@ MAX_PASSWORD = 4096
 #: The longest message the database may send before ReadyForQuery, in bytes
 MAX_LOGIN_MESSAGE = 1 << 20
 
-#: Seconds from the node's connection to ReadyForQuery (Postgres's authentication_timeout)
-LOGIN_TIMEOUT = 60.0
+#: Seconds from the node's connection to ReadyForQuery: its whole-login budget (LOGIN_BUDGETS), two
+#: of its type's 60 s addresses, since libpq and psycopg set no whole-login limit at all
+LOGIN_TIMEOUT = LOGIN_BUDGETS['postgres']
 
 #: What the node is told when the database refuses the login (D6); the database's own text names the real user
 LOGIN_FAILED = "the database refused the connection's login"
