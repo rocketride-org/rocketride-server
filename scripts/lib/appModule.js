@@ -233,6 +233,8 @@ function createAppModule({ name, description, appRoot, dev = false }) {
 				run: async (ctx, task) => {
 					await removeDir(buildDir);
 					await removeDir(serverStaticDir);
+					// The pipes registerApp copies beside the bundle (R303)
+					await removeDir(`${serverStaticDir}.source`);
 					await removeDir(path.join(appRoot, 'dist'));
 					await setState(buildHashKey, null);
 					task.output = `Cleaned ${name}`;
