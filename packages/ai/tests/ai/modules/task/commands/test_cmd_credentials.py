@@ -38,6 +38,7 @@ with a fake keyring, then once with the OSS file keyring.
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import json
 from datetime import datetime, timedelta, timezone
@@ -3859,3 +3860,108 @@ async def test_a_test_run_for_a_node_carries_what_it_needs_and_a_node_of_another
         with pytest.raises(TaskError) as refused:
             await _call(conn, 'test', credentialId='own', node=node)
         assert refused.value.field == 'node'
+
+
+# =============================================================================
+# A SECRET'S SURROUNDING WHITESPACE (R376)
+# =============================================================================
+
+#: A control a lookup is made for, as a run's label names one.
+_TRIM_CONTROL = '=control/' + 'b' * 32
+
+
+def _lookup(ring, row_id, node_id, provider, targets=()):
+    """The grant a run's request gets for a row: the one place a secret is placed from."""
+    ref = ring.get(row_id)
+    store = KeyringAccountStore(lambda control_id, node: (ref, (), tuple(targets)) if node == node_id else None)
+    return store.lookup(_TRIM_CONTROL, node_id, provider)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pasted', [APIKEY + '\n', ' ' + APIKEY + ' ', '\t' + APIKEY + '\r\n'])
+async def test_a_key_pasted_with_whitespace_is_saved_and_placed_without_it_on_an_http_type(file_keyring, pasted):
+    """Qdrant (HTTP): its node stripped its key; the connection's is saved and sent trimmed."""
+    conn = _conn()
+    fields = {'url': 'https://q.example.com', 'scopes': ['docs']}
+    created = await _call(conn, 'create', **_create_args(fields=fields, secretFields={'apikey': pasted}))
+
+    assert secret_fields(file_keyring.secret(created['id'])) == {'apikey': APIKEY}
+    grant = await _lookup(file_keyring, created['id'], 'qdrant_1', 'qdrant', ('docs',))
+    assert render_auth(credential_types().get('qdrant'), grant).headers == (('api-key', APIKEY),)
+
+    # An update trims as a create does
+    await _call(conn, 'update', credentialId=created['id'], secretFields={'apikey': ROTATED + '\n'})
+    assert secret_fields(file_keyring.secret(created['id'])) == {'apikey': ROTATED}
+
+
+@pytest.mark.asyncio
+async def test_a_key_pasted_with_a_trailing_newline_is_placed_without_it_on_a_grpc_type(file_keyring):
+    """Milvus (gRPC): the key the relay writes into the call's metadata has no newline."""
+    conn = _conn()
+    created = await _call(
+        conn,
+        'create',
+        **_create_args(type='milvus', fields={'url': 'https://m.example.com'}, secretFields={'apikey': APIKEY + '\n'}),
+    )
+
+    assert secret_fields(file_keyring.secret(created['id'])) == {'apikey': APIKEY}
+    grant = await _lookup(file_keyring, created['id'], 'milvus_1', 'milvus')
+    (header,) = render_auth(credential_types().get('milvus'), grant).headers
+    assert header == ('authorization', base64.b64encode(APIKEY.encode('ascii')).decode('ascii'))
+
+
+@pytest.mark.asyncio
+async def test_a_login_password_keeps_its_whitespace_saved_and_placed(file_keyring):
+    """A database password's leading or trailing space is its own: the database nodes never stripped it."""
+    conn = _conn()
+    fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'scopes': ['write', 'sales']}
+    spaced = ' ' + PASSWORD + ' \n'
+    created = await _call(
+        conn, 'create', **_create_args(type='postgres', fields=fields, secretFields={'password': spaced})
+    )
+
+    assert secret_fields(file_keyring.secret(created['id'])) == {'password': spaced}
+    grant = await _lookup(file_keyring, created['id'], 'db_1', 'postgres', ('sales',))
+    assert grant.secrets['password'] == spaced
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('blank', [' ', '\n', ' \t\r\n'])
+async def test_a_key_of_whitespace_alone_is_refused_as_an_empty_one(file_keyring, blank):
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'create', **_create_args(secretFields={'apikey': blank}))
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
+    assert file_keyring.list(org_id=ORG) == []
+
+
+@pytest.mark.asyncio
+async def test_a_row_saved_untrimmed_before_the_rule_is_placed_trimmed_its_pem_and_password_untouched(file_keyring):
+    """No migration: a row the keyring kept as pasted is placed as its node placed it; a multi-line value as given."""
+    pem = '-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n'
+    old_key = file_keyring.create(
+        ORG,
+        'user',
+        USER,
+        'qdrant',
+        'old-vectors',
+        json.dumps({'apikey': APIKEY + '\r\n'}),
+        fields={'url': 'https://q.example.com'},
+        scopes=['docs'],
+    )
+    old_db = file_keyring.create(
+        ORG,
+        'user',
+        USER,
+        'postgres',
+        'old-db',
+        json.dumps({'password': PASSWORD + ' ', 'sslkey': pem}),
+        fields={'host': 'db.example.com', 'port': 5432, 'user': 'app'},
+        scopes=['write', 'sales'],
+    )
+
+    grant = await _lookup(file_keyring, old_key.id, 'qdrant_1', 'qdrant', ('docs',))
+    assert render_auth(credential_types().get('qdrant'), grant).headers == (('api-key', APIKEY),)
+    grant = await _lookup(file_keyring, old_db.id, 'db_1', 'postgres', ('sales',))
+    assert grant.secrets['password'] == PASSWORD + ' ' and grant.secrets['sslkey'] == pem
+    # the row itself is left as it was: nothing is written back
+    assert secret_fields(file_keyring.secret(old_key.id)) == {'apikey': APIKEY + '\r\n'}

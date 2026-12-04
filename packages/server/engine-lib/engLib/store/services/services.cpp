@@ -2828,12 +2828,37 @@ static void collectSecretNames(const json::Value &properties,
 
 //-------------------------------------------------------------------------
 /// @details
+///		The short names of a credential type's expanded fields that keep
+///		their whitespace ("trim": false, R376), found where
+///		collectFieldNames finds its fields
+//-------------------------------------------------------------------------
+static void collectKeptNames(const json::Value &properties,
+                             std::vector<Text> &names) noexcept {
+    for (const auto &property : properties) {
+        if (property.isMember("path") && property["trim"].isBool() &&
+            !property["trim"].asBool())
+            names.push_back(property.lookup<Text>("name"));
+        if (property.isMember("properties") && property["properties"].isArray())
+            collectKeptNames(property["properties"], names);
+        if (property.isMember("enum") && property["enum"].isObject())
+            for (const auto &branch : property["enum"].getMemberNames()) {
+                const auto &fields = property["enum"][branch]["properties"];
+                if (fields.isArray()) collectKeptNames(fields, names);
+            }
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		A login type's password, and its read tier's, are each read from a
-///		field marked "secret": true. A connection's secret fields are kept
-///		in the keyring; any other is saved in plain text and listed to
-///		everyone who sees the connection, so a password read from one would
-///		be shown to them. The same rule as the proxy's
-///		(credential_types.py, _secret_password)
+///		field marked "secret": true that declares "trim": false. A
+///		connection's secret fields are kept in the keyring; any other is
+///		saved in plain text and listed to everyone who sees the connection,
+///		so a password read from one would be shown to them. And a
+///		password's whitespace is its own (a database takes a password with a
+///		leading or trailing space), so a new login type cannot forget to
+///		keep it (R376). The same rule as the proxy's (credential_types.py,
+///		_secret_password)
 ///	@param[in] decl
 ///		The login type as authored, its auth and tiers already read by
 ///		checkLoginType
@@ -2844,15 +2869,21 @@ static Text checkLoginSecrets(const json::Value &decl,
                               const json::Value &fields) {
     std::vector<Text> secret;
     collectSecretNames(fields, secret);
+    std::vector<Text> kept;
+    collectKeptNames(fields, kept);
     const auto check = [&](const json::Value &password,
                            const char *whose) -> Text {
         std::vector<Text> reads;
         if (!readsField(password, reads)) return {};
-        if (std::find(secret.begin(), secret.end(), reads[0]) != secret.end())
-            return {};
-        return _ts("has ", whose, " whose password reads $", reads[0],
-                   ", a field without \"secret\": true - a password is read "
-                   "from a secret field only");
+        if (std::find(secret.begin(), secret.end(), reads[0]) == secret.end())
+            return _ts("has ", whose, " whose password reads $", reads[0],
+                       ", a field without \"secret\": true - a password is "
+                       "read from a secret field only");
+        if (std::find(kept.begin(), kept.end(), reads[0]) == kept.end())
+            return _ts("has ", whose, " whose password reads $", reads[0],
+                       ", a field without \"trim\": false - a password keeps "
+                       "its whitespace, so its field says so");
+        return {};
     };
     if (auto wrong = check(decl["auth"][0]["password"], "a login placement"))
         return wrong;
@@ -3125,6 +3156,15 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			"readonly" and "required" may also be present and are passed
 //			through to the final schema as-is - the UI decides how to
 //			render them.
+//
+//			"trim": false keeps a secret value's surrounding whitespace
+//			(R376): a credential type's secret is otherwise trimmed of the
+//			spaces, tabs, CRs and LFs around it when it is saved and when it
+//			is placed, unless it is multi-line ("format": "textarea"). Only
+//			false is meaningful; any other value is a load error. A login
+//			type's password fields must declare it (checkLoginSecrets): a
+//			password's whitespace is its own. The same rule as the proxy's
+//			(credential_types.py, _field_names and _secret_password)
 //
 //			"param": true is the one flag the parser itself acts on: the
 //			property becomes a pipeline parameter (a caller may override
@@ -4278,6 +4318,15 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
                          !field.isMember("enum");
     if (!isGroup && field.isMember("name"))
         field["path"] = joinPath(context.pathPrefix, field.lookup<Text>("name"));
+
+    // "trim" says only false: a secret that keeps its whitespace (R376); any
+    // other value would read as a rule it is not, so it is a load error
+    if (field.isMember("trim") &&
+        !(field["trim"].isBool() && !field["trim"].asBool()))
+        return APERR(Ec::InvalidParam, "\"trim\" on property",
+                     field.lookup<Text>("name"), "in",
+                     context.def.definitionPath,
+                     "may only be false: only \"trim\": false is meaningful");
 
     // A "secret" or "readonly" leaf is registered by its path, so the
     // stored config's encrypt/decrypt (endpoint.config.cpp) knows which

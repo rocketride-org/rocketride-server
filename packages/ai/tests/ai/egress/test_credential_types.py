@@ -56,6 +56,7 @@ from ai.egress.credential_types import (
     normalize_connection_fields,
     parse_type,
     scope_pattern_refusal,
+    trimmed_secrets,
 )
 
 from .types_fixture import (
@@ -1424,6 +1425,71 @@ def _without_secret(name):
 def test_a_login_password_is_read_from_a_secret_field_only(plain, change, match):
     # a field without secret: true is saved in plain text and listed with the connection
     _refused(login(properties=_without_secret(plain), **change), name='acme_db', match=match)
+
+
+# ==== A secret's surrounding whitespace (R376) ==========================================
+
+
+def _keeping(name, trim):
+    """The login type's fields, with ``name``'s ``trim`` member removed (None) or set to ``trim``."""
+    properties = [field(each) for each in LOGIN_FIELDS] + [scopes_field()]
+    for prop in properties:
+        if prop['name'] == name:
+            prop.pop('trim', None)
+            if trim is not None:
+                prop['trim'] = trim
+    return properties
+
+
+@pytest.mark.parametrize(
+    'name, match',
+    [
+        ('password', 'auth entry 1\'s password reads password, a field without "trim": false'),
+        ('readPassword', 'the read tier\'s password reads readPassword, a field without "trim": false'),
+    ],
+)
+def test_a_login_password_keeps_its_whitespace_by_declaration(name, match):
+    # a new login type cannot forget it: a password's leading or trailing space is its own
+    _refused(login(properties=_keeping(name, None)), name='acme_db', match=match)
+
+
+@pytest.mark.parametrize('trim', [True, 'false', 0, None, []])
+def test_only_trim_false_is_meaningful(trim):
+    properties = [field('url'), {**field('apikey'), 'trim': trim}]
+    _refused(bearer(properties=properties), match='a "trim" that is not false: only "trim": false is meaningful')
+
+
+def test_a_types_untrimmed_fields_are_its_multi_line_ones_and_those_keeping_their_whitespace():
+    properties = [
+        field('url'),
+        field('apikey'),
+        {**field('password'), 'trim': False},
+        {**field('serviceAccountKey'), 'format': 'textarea'},
+    ]
+    ctype = parse_type('acme', bearer(properties=properties))
+    assert ctype.untrimmed == frozenset({'password', 'serviceAccountKey'})
+    # a login type's passwords keep theirs
+    assert parse_type('acme_db', login()).untrimmed == frozenset({'password', 'readPassword'})
+
+
+def test_a_single_line_secret_loses_the_whitespace_around_it_and_no_other_does():
+    properties = [
+        field('url'),
+        field('apikey'),
+        {**field('password'), 'trim': False},
+        {**field('serviceAccountKey'), 'format': 'textarea'},
+    ]
+    ctype = parse_type('acme', bearer(properties=properties))
+    pem = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n'
+    secrets = {'apikey': ' \tsk-live\r\n', 'password': ' pass word ', 'serviceAccountKey': pem}
+
+    assert trimmed_secrets(ctype, secrets) == {'apikey': 'sk-live', 'password': ' pass word ', 'serviceAccountKey': pem}
+    # only spaces, tabs, CRs and LFs: a value's own other characters stay
+    assert trimmed_secrets(ctype, {'apikey': ' sk '}) == {'apikey': ' sk '}
+    # one left empty stays empty, for the save to refuse as any empty one
+    assert trimmed_secrets(ctype, {'apikey': ' \n'}) == {'apikey': ''}
+    # a type the proxy does not serve trims nothing
+    assert trimmed_secrets(None, {'apikey': ' k '}) == {'apikey': ' k '}
 
 
 def test_a_login_password_in_a_secret_field_inside_a_group_is_read():

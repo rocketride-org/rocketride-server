@@ -143,6 +143,7 @@ from ai.egress.credential_types import (
     normalize_connection_fields,
     scope_pattern_refusal,
     tls_field_problem,
+    trimmed_secrets,
 )
 from ai.egress.keyring import (
     AccountRef,
@@ -1795,6 +1796,10 @@ class CredentialsCommands(DAPConn):
         secrets = args.get('secretFields')
         if secrets is None:
             secrets = {}
+        # Each single-line secret without the whitespace around it, as its node
+        # stripped its key (R376); one left empty is refused as an empty one is
+        if isinstance(secrets, dict):
+            secrets = trimmed_secrets(credential_types().get(kind), secrets)
         sealed = _sealed_secret(secrets)
 
         # Step 2: a field is secret or not, never both; each is one the type
@@ -2002,6 +2007,11 @@ class CredentialsCommands(DAPConn):
         # one not given is kept. A scoped type's scopes are the row's, not a field
         # kept is what list showed: a row saved before regions shows its saved origin's region or labels
         ctype = credential_types().get(row.provider)
+        # Each single-line secret without the whitespace around it, now its type
+        # is known (R376); one left empty is refused as an empty one is
+        if isinstance(secrets, dict):
+            secrets = trimmed_secrets(ctype, secrets)
+            changes['secret'] = _sealed_secret(secrets)
         normalized = _check_declared(
             row.provider,
             changes.get('fields'),

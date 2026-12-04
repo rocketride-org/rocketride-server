@@ -60,6 +60,10 @@ SECRET_FIELDS = frozenset(
     {'apikey', 'token', 'signing', 'password', 'readPassword', 'clientSecret', 'serviceAccountKey'}
 )
 
+#: The secret fields that keep their whitespace (``"trim": false``), as the shipped
+#: database passwords declare it, which a login type's passwords must (R376).
+KEPT_FIELDS = frozenset({'password', 'readPassword'})
+
 #: A login type's fields, as the shared database fields name them (its scopes field aside).
 LOGIN_FIELDS = ('host', 'port', 'user', 'password', 'readUser', 'readPassword', 'sslmode', 'sslrootcert')
 
@@ -86,10 +90,12 @@ def types_of(**schemas: Dict[str, Any]) -> CredentialTypes:
 
 
 def field(name: str, kind: str = 'string') -> Dict[str, Any]:
-    """One expanded field, as the engine resolves a property definition: secret when its name is one."""
+    """One expanded field, as the engine resolves a property definition: secret when its name is one, kept whitespace and all for a password."""
     expanded: Dict[str, Any] = {'name': name, 'path': name, 'type': kind, 'title': name}
     if name in SECRET_FIELDS:
         expanded['secret'] = True
+    if name in KEPT_FIELDS:
+        expanded['trim'] = False
     return expanded
 
 

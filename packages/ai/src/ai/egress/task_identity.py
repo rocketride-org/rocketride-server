@@ -66,6 +66,7 @@ from .credential_types import (
     check_connection_origin,
     credential_types,
     host_labels,
+    trimmed_secrets,
 )
 from .identity import EngineRef, Grant, Identity, IdentityError, ticket
 from .keyring import AccountRef, KeyringBackend, keyring_backend, secret_fields
@@ -551,6 +552,10 @@ async def grant_for_row(
         raise IdentityError(
             403, 'unsupported_credential', f'The {provider} credential is not stored as the proxy reads it'
         )
+    # Each single-line secret without the whitespace around it (R376), as a
+    # save makes it now: a row saved before, its key pasted with a trailing
+    # newline, is placed as its node placed it, with no migration
+    secrets = trimmed_secrets(ctype, secrets)
     fields = _plain_fields(effective_fields(row, ctype))
     # The row's id rides with the grant, so the row's deletion or change
     # finds what the proxy kept from it (CachedIdentity.forget_row)
