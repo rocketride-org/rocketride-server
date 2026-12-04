@@ -118,7 +118,14 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
 - `attachPrefs(api, owner)` names whose prefs `api` reads; under a new owner
   the store drops what it holds instead of merging it into the new file. The
   bridge passes the workspace's per-user `updatePrefs` and stays detached
-  while a new user's workspace loads.
+  while a new user's workspace loads. A VS Code dev-tool frame has no
+  workspace, so its store keeps the earlier user's entries until its next
+  write. That write drops the ones already saved; a run still in the 300 ms
+  batch when the new user's bag arrives is written to the new user's file.
+- When two realms write one key (a dev-tool frame and the full app), each
+  write re-reads the stored bag and keeps the entries the other realm added
+  or removed since this store last read or wrote it, including across a
+  detach. Only a realm that flipped a switch writes the switch map.
 - Before each write, `history/trim.ts` collapses repeats, bounds text and
   errors, caps the count (pins go last) and keeps the bag within budget.
 
