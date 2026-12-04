@@ -42,6 +42,7 @@ import { useSqlEnv } from '../sqlEnv';
 import type { AlterOp, ColumnSpec } from '../sql/ddl';
 import { FK_ACTIONS, describeOp, generateAlterStatements, generateCreateTable } from '../sql/ddl';
 import { ALLOW_EXECUTE_OFF_TEXT, DATABASE_SAID_LABEL, GENERIC_ERROR_TEXT, describeFailure } from '../sql/failure';
+import { clearExecuteOff, executeGate, gatedControl, learnExecuteOff, useExecuteGate } from '../sql/executeGate';
 import type { NamedForeignKey } from '../sql/introspect';
 import { fetchForeignKeyNames } from '../sql/introspect';
 import { DatabaseIcon } from '../icons';
@@ -372,7 +373,6 @@ function describeApplyFailure(failure: NonNullable<PendingApply['failure']>): { 
 	// database had said it.
 	const notice = describeFailure(message);
 	parts.push(notice.generic ? GENERIC_ERROR_TEXT : notice.headline);
-	if (notice.allowExecuteOff) parts.push(ALLOW_EXECUTE_OFF_TEXT);
 
 	const notRun = total - failedAt;
 	if (notRun === 1) parts.push(`Statement ${total} was not run.`);
@@ -442,6 +442,7 @@ function effectiveColumns(base: SqlSchemaColumn[], pk: string[], ops: AlterOp[])
 export const TableDesignView: React.FC<TableDesignViewProps> = ({ endpoint, table }) => {
 	const env = useSqlEnv();
 	const snapshot = useSchema(endpoint.key);
+	const gate = useExecuteGate(endpoint.key);
 	const createMode = table === null;
 
 	// ── Designer state ───────────────────────────────────────────────────────
@@ -580,7 +581,7 @@ export const TableDesignView: React.FC<TableDesignViewProps> = ({ endpoint, tabl
 	 * the snapshot the refresh produced.
 	 */
 	const apply = useCallback(async (): Promise<void> => {
-		if (!env.ready || statements.length === 0) return;
+		if (!env.ready || statements.length === 0 || executeGate(endpoint.key).off) return;
 		const total = statements.length;
 		setApplying(true);
 		setApplyOutcome(null);
@@ -605,6 +606,7 @@ export const TableDesignView: React.FC<TableDesignViewProps> = ({ endpoint, tabl
 			setPendingApply({ at: Date.now(), failure: null });
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
+			learnExecuteOff(endpoint.key, message);
 			if (done > 0) {
 				// Drop the committed prefix so the remaining plan matches what
 				// is actually left to run, then re-reflect the mutated schema.
@@ -706,7 +708,7 @@ export const TableDesignView: React.FC<TableDesignViewProps> = ({ endpoint, tabl
 						<Button
 							variant="primary"
 							onClick={() => setConfirmOpen(true)}
-							disabled={pendingCount === 0 || applying || !env.ready}
+							{...gatedControl(gate, pendingCount === 0 || applying || !env.ready)}
 						>
 							{applying ? 'Applying...' : 'Apply'}
 						</Button>
@@ -715,6 +717,16 @@ export const TableDesignView: React.FC<TableDesignViewProps> = ({ endpoint, tabl
 			/>
 
 			<div style={styles.body}>
+				{gate.off && (
+					<div style={styles.cardGap}>
+						<Banner variant="warning">
+							{ALLOW_EXECUTE_OFF_TEXT}{' '}
+							<Button variant="ghost" small title="Allow statements again; the next one shows whether execute is still off" onClick={() => clearExecuteOff(endpoint.key)}>
+								Try again
+							</Button>
+						</Banner>
+					</div>
+				)}
 				{applyOutcome && (
 					<div style={styles.cardGap}>
 						<Banner variant={applyOutcome.variant}>
