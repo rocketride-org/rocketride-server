@@ -605,7 +605,8 @@ def test_a_forged_binding_reaches_nothing(probe):
     )[0]
 
     # A binding the server never admitted is nobody's; engine-level work on an
-    # engine no single control holds is nobody's either
-    for result in report:
+    # engine that does not drive itself is refused before any control is named (R7 review A2)
+    for result in report[:2]:
         assert 'DoorError' in _refusal(result) and 'belongs to no control' in result['error']
+    assert 'DoorError' in _refusal(report[2]) and 'names no binding' in report[2]['error']
     assert server.state._scopes == {} and _on_disk(server) == []

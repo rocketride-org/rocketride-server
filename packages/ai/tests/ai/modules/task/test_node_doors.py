@@ -112,17 +112,20 @@ ORG_RUN = _control(rung='org', owner_kind='org', teamId='', userId='', caller_id
 class _Engine:
     """The engine a request came from: its id, its streams, and the server's record of its bindings."""
 
-    def __init__(self, bindings, engine_id=7):
+    def __init__(self, bindings, engine_id=7, self_driven=None):
         """
         Record the bindings.
 
         Args:
             bindings: ``{correlationId: (control, caller)}``; ``''`` is engine-level work.
             engine_id: This launch's id.
+            self_driven: Whether the engine drives itself (a listener, a scan); by default, whether
+                ``bindings`` names engine-level work.
         """
         self.engine_id = engine_id
         self.streams = ChannelStreams()
         self._bindings = bindings
+        self.self_driven = ('' in bindings) if self_driven is None else self_driven
 
     def binding_control(self, correlation_id):
         """The binding's control, or None."""
@@ -277,8 +280,32 @@ async def test_an_unowned_binding_is_refused(state):
     engine = _Engine({'c1': (PLAY, ALICE)})
     with pytest.raises(RuntimeError, match='belongs to no control'):
         await _ask(engine, 'state.get', correlationId='c2', key='k')
+    # A self-driven engine whose engine-level work has no one holder to name
+    engine = _Engine({'c1': (PLAY, ALICE)}, self_driven=True)
     with pytest.raises(RuntimeError, match='belongs to no control'):
         await _ask(engine, 'state.get', key='k')
+
+
+@pytest.mark.parametrize('cid', [None, '', 0])
+async def test_engine_level_work_on_an_engine_that_does_not_drive_itself_is_refused(state, files, cid):
+    # R7 review A2 in self.state and self.files (failing first; on the v3 tip too): on a private engine one
+    # control holds, binding_control('') names that control and binding_caller('') is None, so a request with
+    # no correlationId reached the holder's scope with no caller, through its rung. test_engine_level_work_
+    # reaches_its_rung is the pair: a self-driven engine's engine-level work is served
+    engine = _Engine({'': (PLAY, None), 'c1': (PLAY, ALICE)}, self_driven=False)
+    arguments = {} if cid is None else {'correlationId': cid}
+    for command, extra in (
+        ('state.put', {'key': 'k', 'value': 1}),
+        ('state.get', {'key': 'k'}),
+        ('fs_put_json', {'path': 'x.json', 'value': 1}),
+        ('fs_open', {'path': 'x.txt', 'mode': 'w'}),
+    ):
+        with pytest.raises(RuntimeError, match=f'{command}: this request names no binding'):
+            await _ask(engine, command, **arguments, **extra)
+    assert list(state._values) == [] and _on_disk(files) == []
+    # The same engine serves its bindings
+    await _ask(engine, 'state.put', correlationId='c1', key='k', value=1)
+    assert await state.get(_key('=user/alice', 'k')) == '1'
 
 
 async def test_get_delete_incr_and_absent_values(state):
