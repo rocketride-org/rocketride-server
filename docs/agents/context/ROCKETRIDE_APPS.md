@@ -1115,10 +1115,6 @@ useEffect(() => {
 }, [client, isConnected, attempt]);
 ```
 
-A build without that `.pipe` rule reports `Cannot resolve` for the import.
-In that build, export the pipeline object from a `.ts` module in the app
-folder and import that instead; every build links `.ts` modules.
-
 ### Your app id: `appId`
 
 Every `use()` and every spec `submit()` your app makes carries the app's own id
@@ -1455,10 +1451,11 @@ fixed closing time because pipeline data requests extend it. The pieces:
 - **Identity without drift** — import the `.pipe` for its `project_id` (the
   scaffold's build treats `.pipe` as JSON) and address the service as
   `{ projectId, source, teamId }`. The import is identity only — the app
-  never calls `use()` on it. Listing the pipeline folder under
-  `appManifest.include` packs the definition with the app as provenance.
-  Where the build has no `.pipe` rule or the packer skips `include`, keep
-  the `project_id` as a constant in a `.ts` module inside the app folder.
+  never calls `use()` on it. A Node SDK deploy (`addApp`) packs the
+  pipeline folder with the app as provenance when `appManifest.include`
+  lists it. The App Builder's deploy packs only the app folder and skips
+  `include`; there, keep the `project_id` as a constant in a `.ts` module
+  inside the app folder.
 - **Store the team NAME in settings, resolve the id at runtime** — names
   are portable across environments; a team GUID baked into a settings
   default dies on any other server. Resolve through the identity payload:

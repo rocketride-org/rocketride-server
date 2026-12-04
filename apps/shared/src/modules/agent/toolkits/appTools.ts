@@ -84,7 +84,7 @@ const INSTRUCTIONS = `## Apps
 - The app's preview rebuilds from your saves, and the user may be watching it.
 - Make a new app with create_app, not by writing its files, because the scaffold sets up the manifest and the build.
 - Publish only when the user asks you to, because it puts the app in front of other people. publish_app asks the user first; if they say no, don't retry, ask what they want instead.
-- If deploy_app says the organization has no developer name, tell the user an org admin must claim one, because you can't.`;
+- If deploy_app says the organization has no developer id, tell the user an org admin must claim one, because you can't.`;
 
 /** What the model reads about `deploy_app`: when to use it, when not to, one example. */
 const DEPLOY_DESCRIPTION = `Upload the app as its next version and wait for the server build, then say whether the build is OK or return its errors.
@@ -98,7 +98,7 @@ Don't use it:
 - to put the version in front of people: use publish_app once the build is OK;
 - again after it reports a build failure, until you've fixed the source, because each call adds a version.
 
-The user is asked first; if they say no, don't retry, ask what they want instead. It refuses when the app has uncommitted changes (the user commits them first) and when the organization hasn't claimed a developer name (an org admin does that).
+The user is asked first; if they say no, don't retry, ask what they want instead. It refuses when the app has uncommitted changes (the user commits them first) and when the organization hasn't claimed a developer id (an org admin does that).
 
 Example: deploy_app { "app": "daybook-ui", "message": "Add the search box" } returns "Deployed v4; server build OK."`;
 
@@ -107,7 +107,7 @@ const PUBLISH_DESCRIPTION = `Put a deployed version of an app in front of people
 
 Use it:
 - when the user asks for the app to be available to themselves, to a team, or to everyone;
-- target "me" for the user alone, "team" with team set to a team's name or id, and "public" for everyone.
+- target "me" for the user alone, "team" with team set to a team's name, and "public" for everyone.
 
 Don't use it:
 - before deploy_app: there must be a version whose server build is OK;
@@ -324,7 +324,7 @@ export class AppToolkit extends AgentToolkit {
 		const target = textArg(args, 'target') as Target;
 		if (!TARGETS.includes(target)) throw new Error("target must be 'me', 'team' or 'public'.");
 		const team = textArg(args, 'team');
-		if (target === 'team' && !team) throw new Error("team is required when target is 'team'. Pass the team's name or id.");
+		if (target === 'team' && !team) throw new Error("team is required when target is 'team'. Pass the team's name.");
 		const requested = numberArg(args, 'version', true);
 		if (requested !== undefined && requested < 1) throw new Error('version must be a whole number, 1 or more. Leave it out for the newest built version.');
 		const client = requireClient(this.client);
@@ -438,7 +438,7 @@ export class AppToolkit extends AgentToolkit {
 					properties: {
 						app: { type: 'string', description: "The app's folder name, manifest id or name; list_workspace shows them" },
 						target: { type: 'string', enum: [...TARGETS], description: "'me' for the user alone, 'team' for a team (set team), 'public' for everyone (goes through review)" },
-						team: { type: 'string', description: "The team's name or id; required when target is 'team'" },
+						team: { type: 'string', description: "The team's name; required when target is 'team'" },
 						version: { type: 'integer', minimum: 1, description: 'Registry version to publish (default: the newest whose server build is OK)' },
 					},
 					required: ['app', 'target'],

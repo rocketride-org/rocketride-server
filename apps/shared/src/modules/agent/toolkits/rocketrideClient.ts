@@ -97,7 +97,7 @@ const DESCRIPTION = `Call one RocketRide client method and return its result as 
 
 - method: the method as ROCKETRIDE_typescript_API.md names it, for example "validate", "use", "getTaskStatus", "deploy.add" or "log.read".
 - params: its arguments in order; leave it out when there are none.
-- For use, validate and deploy.add, pass a workspace pipeline as {"filepath": "pipelines/<name>.pipe"}.
+- For use, submit, restart, validate and deploy.add, pass a workspace pipeline as {"filepath": "pipelines/<name>.pipe"}.
 - Methods that hand out credentials, the raw call and request, and the fs* store methods are refused; the error says what to use instead.
 - Secret values in results show as [redacted], and long results are cut.
 

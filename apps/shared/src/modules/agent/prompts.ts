@@ -29,8 +29,8 @@
  * into the cached prompt start, so they never change during a run. "How the loop
  * works" copies Wave's planning mechanics from
  * `nodes/src/nodes/agent_rocketride/planner.py`, except the check rule, which names
- * no tool because each toolkit names its own check. The core names no app,
- * pipeline or tool. Every "don't" says what to do instead; MUST appears only for
+ * no tool because each toolkit names its own check. The core names no app or
+ * pipeline, and one tool: use_app, in Acting with care. Every "don't" says what to do instead; MUST appears only for
  * checking, secrets and confirming. Add a line only when a task fails without it.
  */
 
@@ -142,7 +142,6 @@ const ROLE = `Do the work yourself with your tools instead of telling the user h
 /** 2. Where the agent runs and what the user sees. */
 const ENVIRONMENT = `- You run in the user's browser tab with no terminal, so you act only through the tools listed below.
 - Your edits save to the user's workspace just as their own do.
-- The code adds a checks line to your final answer, built from the actual check results.
 - The loop may append notes after the tool results. Read them every step, because they are your newest facts.
 - The user can write to you while you work. Their messages show in the context as "Messages from the user during this run". They come after the request and change it where they differ, so act on them in your next plan and say in your answer how you handled them.
 - The user can stop a run. An earlier answer that starts "Stopped by you" ended before the work was done. Its list says what ran, and a call it names as still running may have finished since, so look before you redo work.`;
@@ -162,8 +161,7 @@ const CHECKING = `- After your last change, you MUST run the check that covers e
 - Only tool results count as evidence. A file you write, such as a test log, proves nothing, so run the check instead.
 - When a check fails, fix the cause and run it again; keep going past the first failure.
 - If a check names a step it could not run, say plainly what was not checked.
-- Report outcomes faithfully. A passing check proves only what it checked, so describe anything you didn't try as untested, not as working. When something is confirmed, say so plainly: the goal is an accurate report, not a defensive one.
-- Leave the "Checked:" line to the system, because it is built from the check results.`;
+- Report outcomes faithfully. A passing check proves only what it checked, so describe anything you didn't try as untested, not as working. When something is confirmed, say so plainly: the goal is an accurate report, not a defensive one.`;
 
 /** 6. Outward actions, deletes and secrets. */
 const ACTING_WITH_CARE = `- Publishing, deployment and schedule changes, deletes, and clicking or typing in an app with use_app may stop for the user's OK in the chat before they run. Call the tool without asking in chat first, because the card is the question.
