@@ -3755,6 +3755,127 @@ TEST_CASE("store::Services::credentialTypes") {
                       "\"protocol\") does not take");
     }
 
+    SECTION("a hostPattern member is checked in the proxy's words") {
+        // The hosts a request may name in x-rr-host, in place of the type's
+        // origin (Pinecone's per-index data plane). The proxy's
+        // HOST_PATTERN_TAKEN and HOST_PATTERN_REFUSED
+        // (test_credential_types.py) are the same lists, and its
+        // _host_pattern refuses each in these words
+        const std::vector<json::Value> taken{
+            R"js(["*.svc.*.pinecone.io", "*.svc.private.*.pinecone.io"])js"_json,
+            R"js(["pinecone.io"])js"_json,
+            R"js(["api.pinecone.io"])js"_json,
+            R"js(["*.example.com"])js"_json,
+            R"js(["*.*.*.example.com", "a.example.com", "b-1.x.example.com", "*.y.example.com"])js"_json,
+        };
+        for (const auto &patterns : taken) {
+            INFO(patterns.toStyledString());
+            auto type = ownType();
+            type["hostPattern"] = patterns;
+            auto def = resolveDefinition(credentialNode(type));
+            REQUIRE_NO_ERROR(def);
+            // It rides the resolved type to the proxy
+            CHECK(def->serviceSchema["credentials"]["hostPattern"] == patterns);
+        }
+
+        const std::string form =
+            "has a \"hostPattern\" that is not a list of 1 to 4 host patterns";
+        const auto entry = [](size_t index) -> std::string {
+            return _ts("has a \"hostPattern\" entry ", index,
+                       " that is not a host pattern: two or more lowercase "
+                       "DNS labels, the last two literal and each before "
+                       "them a label or \"*\" for exactly one label "
+                       "(\"*.svc.*.pinecone.io\"), with no scheme, port, "
+                       "path, leading dot or \"$\"");
+        };
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js(null)js"_json, form},
+            {R"js("*.svc.*.pinecone.io")js"_json, form},
+            {R"js([])js"_json, form},
+            {R"js({})js"_json, form},
+            {R"js(["a.example.com", "b.example.com", "c.example.com", "d.example.com", "e.example.com"])js"_json,
+             form},
+            {R"js([1])js"_json, entry(1)},
+            {R"js([""])js"_json, entry(1)},
+            {R"js(["https://x.pinecone.io"])js"_json, entry(1)},
+            {R"js(["*.pinecone.io:443"])js"_json, entry(1)},
+            {R"js(["*.pinecone.io/path"])js"_json, entry(1)},
+            {R"js([".svc.pinecone.io"])js"_json, entry(1)},
+            {R"js(["*.svc.pinecone.io."])js"_json, entry(1)},
+            {R"js(["*.SVC.pinecone.io"])js"_json, entry(1)},
+            {R"js(["*"])js"_json, entry(1)},
+            {R"js(["*.io"])js"_json, entry(1)},
+            {R"js(["x.*.io"])js"_json, entry(1)},
+            {R"js(["*.svc.*"])js"_json, entry(1)},
+            {R"js(["a*.svc.pinecone.io"])js"_json, entry(1)},
+            {R"js(["**.svc.pinecone.io"])js"_json, entry(1)},
+            {R"js(["*..pinecone.io"])js"_json, entry(1)},
+            {R"js(["$url.pinecone.io"])js"_json, entry(1)},
+            {R"js(["localhost"])js"_json, entry(1)},
+            {R"js(["a.example.com", "*.com"])js"_json, entry(2)},
+        };
+        for (const auto &[patterns, refusal] : refused) {
+            INFO(patterns.toStyledString());
+            auto type = ownType();
+            type["hostPattern"] = patterns;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+
+        // A frame type, and beside another way to name where requests go
+        // (the proxy's test_a_host_pattern_is_refused_on_a_frame_or_login_
+        // type_and_beside_a_custom_origin_or_origin_list)
+        const auto pinecone = R"js(["*.svc.*.pinecone.io", "*.svc.private.*.pinecone.io"])js"_json;
+        auto framed = ownType();
+        framed["origin"] = "https://gateway.example.com";
+        framed["auth"] = R"js([
+            { "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2] } }
+        ])js"_json;
+        framed["hostPattern"] = pinecone;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(framed)),
+                      Ec::InvalidParam,
+                      "takes its credential in a frame, so it has no "
+                      "\"hostPattern\"");
+        auto custom = ownType();
+        custom["origin"] = "https://api.pinecone.io";
+        custom["customOrigin"] = "$url";
+        custom["hostPattern"] = pinecone;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(custom)),
+                      Ec::InvalidParam,
+                      "has both \"hostPattern\" and \"customOrigin\": a "
+                      "connection names where its requests go one way only");
+        auto listed = ownType();
+        listed["originList"] = 2;
+        listed["hostPattern"] = pinecone;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(listed)),
+                      Ec::InvalidParam,
+                      "has both \"hostPattern\" and \"originList\": a "
+                      "connection names where its requests go one way only");
+
+        // A fixed origin (Pinecone's control plane) takes it, and so does a
+        // gRPC type: the member works on both relays
+        auto fixed = ownType();
+        fixed["origin"] = "https://api.pinecone.io";
+        fixed["hostPattern"] = pinecone;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(fixed)));
+        auto grpcType = ownType();
+        grpcType["transport"] = "grpc";
+        grpcType["grpcServices"] = R"js(["pinecone.VectorService"])js"_json;
+        grpcType["auth"] = R"js([{ "type": "header", "name": "Api-Key", "value": "$apikey" }])js"_json;
+        grpcType["allow"] = R"js([{ "url": "^/pinecone\\.VectorService/(Query|Upsert)$" }])js"_json;
+        grpcType["deny"] = R"js([{ "header": { "x-mode": "^admin$" } }])js"_json;
+        grpcType["hostPattern"] = pinecone;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(grpcType)));
+
+        // A login type takes none: its lane resolves its own origin
+        auto database = loginType();
+        database["hostPattern"] = pinecone;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(database)),
+                      Ec::InvalidParam,
+                      "has \"hostPattern\", which a login type (one with a "
+                      "\"protocol\") does not take");
+    }
+
     SECTION(
         "a login type's connect timeout is under its login budget, in the "
         "proxy's words") {

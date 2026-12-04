@@ -110,7 +110,7 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 35> TypeKeys{
+static constexpr std::array<const char *, 36> TypeKeys{
     "label",        "description",  "properties",    "origin",
     "auth",         "allow",        "deny",          "bodyTargets",
     "usage",        "includeUsage", "clientBase",    "authorize",
@@ -119,7 +119,7 @@ static constexpr std::array<const char *, 35> TypeKeys{
     "unprefixed",   "grpcMetadata", "objectPaths",   "tls",
     "test",         "testList",     "customOrigin",  "scopePatterns",
     "scopeListing", "defaultPort",  "originList",    "timeouts",
-    "oneOf",        "connect",      "checks"};
+    "oneOf",        "connect",      "checks",        "hostPattern"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -966,6 +966,85 @@ static Text checkConnect(const json::Value &connect, std::vector<Text> &refs) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The most host patterns a type's "hostPattern" lists
+//-------------------------------------------------------------------------
+static constexpr size_t MaxHostPatterns = 4;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is text a "hostPattern" entry? Two or more lowercase DNS labels,
+///		at most 253 characters, the last two literal and each before them
+///		a label or "*" (a wildcard for exactly one label): R295's host
+///		grammar with a wildcard label in place of a field. No leading or
+///		trailing dot, no "$". The same form as the proxy's _HOST_PATTERN
+///		(credential_types.py)
+///	@param[in] pattern
+///		The pattern as authored
+//-------------------------------------------------------------------------
+static bool isHostPattern(const std::string &pattern) {
+    if (pattern.empty() || pattern.size() > MaxConnectHost) return false;
+    std::vector<std::string> labels;
+    for (size_t start = 0;;) {
+        const auto end = std::min(pattern.find('.', start), pattern.size());
+        labels.push_back(pattern.substr(start, end - start));
+        if (end == pattern.size()) break;
+        start = end + 1;
+    }
+    if (labels.size() < 2) return false;
+    for (size_t at = 0; at < labels.size(); ++at) {
+        const bool literal = at + 2 >= labels.size();
+        if (!literal && labels[at] == "*") continue;
+        if (!isDnsLabels(labels[at], 1)) return false;
+    }
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Checks a type's "hostPattern": the hosts a request may name in
+///		x-rr-host (an HTTP header, or gRPC metadata) to be sent there in
+///		place of the type's origin (Pinecone's per-index data plane), 1 to
+///		MaxHostPatterns patterns (isHostPattern). Never on a frame type
+///		(its socket opens to its fixed origin), nor beside a
+///		"customOrigin" or an "originList" (one way to name where requests
+///		go); a login type takes none (HttpOnlyKeys). The same check as the
+///		proxy's _host_pattern (credential_types.py), in the same words and
+///		order
+///	@param[in] decl
+///		The type as authored
+///	@param[in] frames
+///		Whether it takes its credential in a frame
+//-------------------------------------------------------------------------
+static Text checkHostPattern(const json::Value &decl, bool frames) {
+    if (!decl.isMember("hostPattern")) return {};
+    const auto &patterns = decl["hostPattern"];
+    if (!patterns.isArray() || patterns.empty() ||
+        patterns.size() > MaxHostPatterns)
+        return _ts("has a \"hostPattern\" that is not a list of 1 to ",
+                   MaxHostPatterns, " host patterns");
+    size_t index = 0;
+    for (const auto &entry : patterns) {
+        ++index;
+        if (!entry.isString() || !isHostPattern(entry.asString()))
+            return _ts(
+                "has a \"hostPattern\" entry ", index,
+                " that is not a host pattern: two or more lowercase DNS "
+                "labels, the last two literal and each before them a label "
+                "or \"*\" for exactly one label (\"*.svc.*.pinecone.io\"), "
+                "with no scheme, port, path, leading dot or \"$\"");
+    }
+    if (frames)
+        return "takes its credential in a frame, so it has no \"hostPattern\"";
+    for (const auto *other : {"customOrigin", "originList"})
+        if (decl.isMember(other))
+            return _ts("has both \"hostPattern\" and \"", other,
+                       "\": a connection names where its requests go one way "
+                       "only");
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a type's "origin": a fixed https://host[:port] (plain http
 ///		on loopback only, for a local server or a test's stand-in), one
 ///		"$field" whose value the connection holds, or a host template
@@ -1102,7 +1181,7 @@ static Text checkPattern(const json::Value &value, std::vector<Text> &refs) {
 ///		proxy's _RESERVED_HEADERS (packages/ai/src/ai/egress/
 ///		credential_types.py); a change to one is a change to both
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 12> ProxyHeaders{
+static constexpr std::array<const char *, 13> ProxyHeaders{
     "host",
     "connection",
     "content-length",
@@ -1114,7 +1193,8 @@ static constexpr std::array<const char *, 12> ProxyHeaders{
     "proxy-authorization",
     "proxy-connection",
     egress::CredentialHeader,
-    egress::EngineHeader};
+    egress::EngineHeader,
+    egress::HostHeader};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1751,13 +1831,13 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 24> HttpOnlyKeys{
+static constexpr std::array<const char *, 25> HttpOnlyKeys{
     "allow",        "deny",         "bodyTargets",   "clientBase",
     "usage",        "includeUsage", "authorize",     "token",
     "refresh",      "transport",    "grpcServices",  "unprefixed",
     "grpcMetadata", "objectPaths",  "tls",           "test",
     "testList",     "customOrigin", "scopePatterns", "scopeListing", "defaultPort",
-    "originList",   "oneOf",        "connect"};
+    "originList",   "oneOf",        "connect",       "hostPattern"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -3115,6 +3195,10 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
     // proxy's relay fails over among (python-arango's endpoint list)
     if (auto wrong = checkOriginList(decl, frames > 0)) return wrong;
 
+    // The hosts a request may name in x-rr-host, in place of the type's
+    // origin (Pinecone's per-index data plane)
+    if (auto wrong = checkHostPattern(decl, frames > 0)) return wrong;
+
     // The node's own scopes ride along; the server reads them
     if (inNode && decl.isMember("scopes") && !decl["scopes"].isArray())
         return "has \"scopes\" that are not a list";
@@ -3971,6 +4055,18 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			suffix of two or more labels. No scheme, port, path or "*". The
 //			proxy matches a field's value only when it is one DNS label, on
 //			port 443 only. A login type takes none.
+//		"hostPattern" (optional):
+//			["*.svc.*.pinecone.io", "*.svc.private.*.pinecone.io"]: 1 to 4
+//			hosts a request may name in x-rr-host (an HTTP header or gRPC
+//			metadata) to be sent there in place of the type's origin
+//			(Pinecone's per-index data plane, beside its fixed control
+//			plane): two or more lowercase DNS labels, the last two literal,
+//			each before them a label or "*", a wildcard for exactly one
+//			label. The proxy IDNA-encodes the named host once, matches it
+//			label by label and sends to https://<host> on 443 under its
+//			destination check; a type without one refuses the header. Not
+//			on a frame or login type, nor beside "customOrigin" or
+//			"originList" (checkHostPattern).
 //		"checks" (optional):
 //			{"<secret field>": "<check>"}: one or more of the type's secret
 //			fields, each naming one of SecretChecks (arangodb-jwt), a check

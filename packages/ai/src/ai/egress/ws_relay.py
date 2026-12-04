@@ -98,7 +98,7 @@ from .http_relay import (
     render_auth,
 )
 from .identity import EngineRef, Grant, Identity, IdentityError
-from .label import LabelError, parse_label
+from .label import HOST_HEADER, LabelError, parse_label
 from .rules import SCOPES, Rule, RuleSet
 
 _log = logging.getLogger(__name__)
@@ -380,6 +380,11 @@ def install_websocket_relay(
         # A gRPC type is served by the gRPC listener only
         if provider.transport != 'http':
             await websocket.close(code=POLICY_VIOLATION, reason='unsupported_credential_type')
+            return
+        # A socket opens at its type's own origin: a host named for the HTTP or gRPC relay
+        # (x-rr-host, a type's hostPattern) is refused here, never ignored
+        if HOST_HEADER in websocket.headers:
+            await websocket.close(code=POLICY_VIOLATION, reason='host_not_allowed')
             return
 
         # Step 2: the path, taken raw as the HTTP lane takes it, and never the

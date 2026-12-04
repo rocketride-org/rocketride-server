@@ -778,6 +778,17 @@ def test_a_database_login_type_is_refused_at_the_handshake(stack):
     assert refused.value.response.status_code == 403
 
 
+def test_a_handshake_naming_a_host_is_refused_never_ignored(stack):
+    # x-rr-host (a type's hostPattern) is the HTTP and gRPC relays' to read: a socket
+    # opens at its type's own origin, so a handshake naming a host is refused before accept
+    headers = {**_hooks(), 'x-rr-host': 'idx-1.svc.us-east1-gcp.pinecone.io'}
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(f'{stack["proxy"]}/ws/realtime/v1/realtime', client, headers=headers) as ws:
+                ws.receive_text()
+    assert refused.value.response.status_code == 403
+
+
 # a path outside the deny rule, and one inside its prefix naming a target the grant does not hold
 @pytest.mark.parametrize('path', ['/open/docs', '/blocked/other'])
 def test_a_frame_grant_whose_targets_no_deny_rule_names_gets_its_key(stack, path):

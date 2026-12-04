@@ -64,6 +64,13 @@ swapped for the connection's real credential. What it guarantees:
   (:class:`CurrentOrigins`) and moves to the next only when that one could
   not be reached or connected to in time, never once any of the request was
   sent.
+- **A request may name its host only where its type says so.** A type with a
+  ``hostPattern`` (Pinecone's per-index data plane) lets a request name its
+  host in ``x-rr-host``: one of the type's patterns, IDNA-encoded once, sent
+  to ``https://<host>`` on 443 under the usual roots, the destination check
+  and the type's own rules and placements (:func:`requested_host`). A type
+  with none refuses a request that names one, and the header never goes
+  upstream.
 
 OAuth refresh and re-signing are added with E3 (plan §15).
 """
@@ -108,7 +115,14 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from .credential_types import ConnectionFieldError, CredentialType, CredentialTypes, FieldMissing, pem_problem
+from .credential_types import (
+    ConnectionFieldError,
+    CredentialType,
+    CredentialTypes,
+    FieldMissing,
+    pattern_host,
+    pem_problem,
+)
 from .destination import (
     DestinationRefused,
     NameUnresolved,
@@ -123,7 +137,7 @@ from .identity import EngineRef, Grant, Identity, IdentityError
 # CREDENTIAL_HEADER and ENGINE_HEADER live beside the label (so the engine's
 # client names them without importing this module); this module still offers
 # them under its own name, as its readers import them from here
-from .label import CREDENTIAL_HEADER, ENGINE_HEADER, LabelError, parse_label
+from .label import CREDENTIAL_HEADER, ENGINE_HEADER, HOST_HEADER, LabelError, parse_label
 from .listing import LISTINGS, MAX_LISTING, Listing, ListingError, filter_listing
 from .rules import (
     PATH_SAFE,
@@ -173,8 +187,9 @@ HOP_BY_HOP = frozenset(
     }
 )
 
-#: Request headers that carry a credential or the proxy's own proof; never sent upstream.
-CREDENTIAL_SHAPED = frozenset({'authorization', 'x-api-key', 'api-key', CREDENTIAL_HEADER, ENGINE_HEADER})
+#: Request headers that carry a credential, the proxy's own proof, or the host a request names for
+#: the proxy (``x-rr-host``, read by :func:`requested_host`); never sent upstream, on any relay.
+CREDENTIAL_SHAPED = frozenset({'authorization', 'x-api-key', 'api-key', CREDENTIAL_HEADER, ENGINE_HEADER, HOST_HEADER})
 
 #: Methods that carry no body unless the engine said it sends one.
 _BODYLESS = frozenset({'GET', 'HEAD', 'DELETE', 'OPTIONS'})
@@ -449,6 +464,51 @@ class Refused(Exception):
         super().__init__(message)
         self.status = status
         self.code = code
+
+
+def requested_host(ctype: CredentialType, named: Sequence[str]) -> Optional[str]:
+    """
+    The host a request names in ``x-rr-host`` (HTTP header or gRPC metadata), judged by its type's ``hostPattern``.
+
+    The one judgement both relays make. A type with no ``hostPattern``
+    refuses a request that names a host, never ignores it; one that does
+    sends the request to ``https://<host>`` (443) when one of its patterns
+    matches the encoded host (``credential_types.pattern_host``), and the
+    refusal of one that does not names the type's patterns, never the
+    request's value.
+
+    Args:
+        ctype: The request's type.
+        named: Every value the request carries for the header, in order.
+
+    Returns:
+        The host as it is sent to (IDNA-encoded, lower case); None when the
+        request names none, and it goes to the type's own origin.
+
+    Raises:
+        Refused: 403 ``host_not_allowed``: the type takes no named host, the
+            header is given twice, or the host matches none of its patterns.
+    """
+    if not named:
+        return None
+    if not ctype.host_patterns:
+        raise Refused(
+            403,
+            'host_not_allowed',
+            f'The {ctype.name} credential is sent to its own origin only: its type declares no hostPattern '
+            f'for {HOST_HEADER} to name a host of',
+        )
+    if len(named) > 1:
+        raise Refused(403, 'host_not_allowed', f'The request names its host in {HOST_HEADER} more than once')
+    host = pattern_host(ctype, named[0])
+    if host is None:
+        patterns = ', '.join(pattern.text for pattern in ctype.host_patterns)
+        raise Refused(
+            403,
+            'host_not_allowed',
+            f'The {ctype.name} credential is sent only to a host its hostPattern names: {patterns}',
+        )
+    return host
 
 
 @dataclass(frozen=True)
@@ -1340,6 +1400,19 @@ class TlsClients:
         self._held[client] = self._held.get(client, 0) + 1
         return TlsLease(client, self)
 
+    def shared(self) -> TlsLease:
+        """
+        A lease on the shared client: certificates checked against the usual roots, whatever a connection's TLS says.
+
+        A host a request names (``hostPattern``) is a provider's public host:
+        a connection's own CA or verify switch is for its store's own
+        endpoint, never for it.
+
+        Returns:
+            The lease, which gives nothing back when done.
+        """
+        return TlsLease(self._shared, None)
+
     def _client_for(self, ctype: CredentialType, grant: Grant) -> httpx.AsyncClient:
         """The shared client, or the kept (or newly built) one for the connection's CA or check off."""
         if ctype.tls is None:
@@ -1719,6 +1792,16 @@ def create_http_app(
         """
         signing = provider.signing
 
+        # The host the request names (hostPattern): judged against its type's
+        # patterns, then its one origin, https on 443; never on a type without
+        # them. The header itself never goes upstream (CREDENTIAL_SHAPED)
+        try:
+            named = requested_host(provider, request.headers.getlist(HOST_HEADER))
+        except Refused as refused:
+            return _error(refused.status, refused.code, str(refused))
+        if named is not None:
+            grant = replace(grant, origin=f'https://{named}', origins=(f'https://{named}',))
+
         # The origins this request may go to, in the order tried: its one,
         # or (originList) its row's current one, then each other once
         # (CurrentOrigins). It is built for the first; another is tried only
@@ -2014,9 +2097,10 @@ def create_http_app(
             except SigningError as error:
                 return _error(400, 'unsigned_request', f'The {provider.name} request cannot be signed: {error}')
             # The client for the connection's TLS: the shared one, or its CA's or with the check off (O7),
-            # held by this request until its response is closed (release), so no eviction cuts it
+            # held by this request until its response is closed (release), so no eviction cuts it. A host
+            # the request named (hostPattern) is checked against the usual roots only
             try:
-                lease = tls_clients.lease(provider, grant)
+                lease = tls_clients.lease(provider, grant) if named is None else tls_clients.shared()
             except Refused as refused:
                 return _error(refused.status, refused.code, str(refused))
             upstream_client = lease.client

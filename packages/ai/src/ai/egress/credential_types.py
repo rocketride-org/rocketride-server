@@ -140,6 +140,23 @@ A resolved type holds, as the engine hands it over:
   provider's second host its node reaches with no key (SharePoint's
   pre-authenticated download and upload URLs) is reached so, bound to the
   connection's own tenant.
+- ``hostPattern``: the hosts a request may name in ``x-rr-host``
+  (:data:`~ai.egress.label.HOST_HEADER`, HTTP header or gRPC metadata) to be
+  sent there in place of the type's origin: 1 to 4 patterns of two or more
+  lowercase DNS labels, the last two literal, each before them a label or
+  ``*``, a wildcard for exactly one DNS label (never a dot, never empty):
+  Pinecone's per-index data plane, ``*.svc.*.pinecone.io`` and
+  ``*.svc.private.*.pinecone.io``, beside its fixed control plane. A request
+  that names none goes to the type's origin. The named host is IDNA-encoded
+  once, lowercased, then matched label by label (:func:`pattern_host`); it is
+  reached at ``https://<host>`` on 443 only, its certificate verified against
+  the usual roots (never a connection's own CA or verify switch), under the
+  destination check every host is under, with the type's own rules and
+  placements. On either relay; not on a frame or login type, nor beside a
+  ``customOrigin`` or an ``originList``. A plain-http emulator on localhost
+  (Pinecone Local) has no route: a named host is reached over TLS on 443
+  only, and a type with a ``hostPattern`` takes no ``customOrigin`` to point
+  its connections anywhere else.
 
 A login type (plan §18 R75) is one with a ``protocol``: the database wire
 protocol its connections speak (``postgres``, ``mysql``, ``mariadb``,
@@ -272,6 +289,8 @@ SCHEMA_KEYS = frozenset(
         'connect',
         # The named checks made of a secret field's value when a connection is saved
         'checks',
+        # The hosts a request may name in x-rr-host, in place of the type's origin
+        'hostPattern',
     }
 )
 
@@ -451,6 +470,7 @@ _HTTP_ONLY_KEYS = frozenset(
         'originList',
         'oneOf',
         'connect',
+        'hostPattern',
     }
 )
 
@@ -474,6 +494,8 @@ _RESERVED_HEADERS = frozenset(
         'proxy-connection',
         'x-rr-credential',
         'x-rr-engine',
+        # The host a request names for a type with a hostPattern: the proxy's to read, never sent on
+        'x-rr-host',
     }
 )
 
@@ -523,6 +545,27 @@ _CONNECT_ENTRY = (
     '"$tenant-my.sharepoint.com"), with no scheme, port, path or "*"'
 )
 _CONNECT_SECRET = 'has a "connect" that reads ${field}, a field with "secret": true - a host is read from a plain field'
+
+#: A ``hostPattern`` entry: two or more lowercase DNS labels, the last two literal, each before them
+#: a label or ``*`` (one wildcard label); no leading dot, no ``$``.
+_HOST_PATTERN = re.compile(r'(?:(?:\*|' + _DNS_LABEL + r')\.)*' + _DNS_LABEL + r'\.' + _DNS_LABEL)
+
+#: What a ``hostPattern`` wildcard matches: exactly one DNS label, never a dot and never empty.
+_WILD_LABEL = re.compile(r'[a-z0-9-]{1,63}')
+
+#: The most host patterns a type's ``hostPattern`` lists.
+MAX_HOST_PATTERNS = 4
+
+#: Why a type's ``hostPattern`` is not one the proxy can judge a request's host by: the words the
+#: engine's parser (services.cpp, checkHostPattern) writes too.
+_HOST_PATTERN_FORM = f'has a "hostPattern" that is not a list of 1 to {MAX_HOST_PATTERNS} host patterns'
+_HOST_PATTERN_ENTRY = (
+    'has a "hostPattern" entry {index} that is not a host pattern: two or more lowercase DNS labels, '
+    'the last two literal and each before them a label or "*" for exactly one label '
+    '("*.svc.*.pinecone.io"), with no scheme, port, path, leading dot or "$"'
+)
+_HOST_PATTERN_FRAME = 'takes its credential in a frame, so it has no "hostPattern"'
+_HOST_PATTERN_BESIDE = 'has both "hostPattern" and "{other}": a connection names where its requests go one way only'
 
 
 class CredentialTypeError(ValueError):
@@ -1045,6 +1088,38 @@ class ConnectHost:
         return len(resolved) <= MAX_HOST and host == resolved
 
 
+@dataclass(frozen=True)
+class HostPattern:
+    """
+    One pattern of a type's ``hostPattern``: a host a request may name in ``x-rr-host``.
+
+    Attributes:
+        text: The pattern as declared (``*.svc.*.pinecone.io``).
+        labels: Its labels, left to right, ``*`` for a wildcard label.
+    """
+
+    text: str
+    labels: Tuple[str, ...]
+
+    def matches(self, host: str) -> bool:
+        """
+        Whether a host is this pattern: as many labels, each literal one equal, each wildcard exactly one DNS label.
+
+        Args:
+            host: The host as :func:`pattern_host` encoded it: ASCII, lower case, no trailing dot.
+
+        Returns:
+            True when it is.
+        """
+        got = host.split('.')
+        if len(got) != len(self.labels):
+            return False
+        return all(
+            _WILD_LABEL.fullmatch(label) is not None if want == '*' else label == want
+            for want, label in zip(self.labels, got)
+        )
+
+
 #: The longest connect timeout a type may set, in seconds.
 MAX_CONNECT_TIMEOUT = 600
 
@@ -1215,6 +1290,10 @@ class CredentialType:
         checks: Each secret field a check is made of when a connection is
             saved, with the check's name (``checks``, :data:`SECRET_CHECKS`),
             by field; empty when it names none.
+        host_patterns: The hosts a request may name in ``x-rr-host`` to go
+            there in place of the type's origin (``hostPattern``,
+            :func:`pattern_host`); empty when the type takes none, and a
+            request naming one is refused.
     """
 
     name: str
@@ -1253,6 +1332,7 @@ class CredentialType:
     one_of: Tuple[Tuple[str, ...], ...] = ()
     connect_hosts: Tuple[ConnectHost, ...] = ()
     checks: Tuple[Tuple[str, str], ...] = ()
+    host_patterns: Tuple[HostPattern, ...] = ()
 
     def region(self, region_id: Any) -> Optional[Region]:
         """
@@ -2118,6 +2198,95 @@ def _connect(schema: Mapping[str, Any], where: str, fields: Tuple[str, ...]) -> 
         if pattern.field in sealed:
             raise CredentialTypeError(f'{where} {_CONNECT_SECRET.format(field=pattern.field)}')
     return tuple(hosts)
+
+
+def _host_pattern(schema: Mapping[str, Any], where: str, placements: Tuple[Placement, ...]) -> Tuple[HostPattern, ...]:
+    """
+    A type's ``hostPattern``: the hosts a request may name in ``x-rr-host`` to go there in place of its origin.
+
+    1 to :data:`MAX_HOST_PATTERNS` patterns, each two or more lowercase DNS
+    labels, at most 253 characters, the last two literal and each before
+    them a label or ``*`` (a wildcard for exactly one label): R295's host
+    grammar with a wildcard label in place of a field. A scheme, a port, a
+    path, a leading or trailing dot, an upper-case letter, a ``$`` or a
+    ``*`` inside a label is none. Not on a frame type (its socket opens to
+    its fixed origin), nor beside a ``customOrigin`` or an ``originList``
+    (one way to name where requests go). A login type takes none
+    (``_HTTP_ONLY_KEYS``). The same check as the engine's (services.cpp,
+    checkHostPattern), in the same words and order.
+
+    Args:
+        schema: The type as the engine resolved it.
+        where: What a refusal names.
+        placements: Its placements.
+
+    Returns:
+        The patterns, in declaration order; empty when the type has no ``hostPattern``.
+
+    Raises:
+        CredentialTypeError: Not a list of 1 to 4, an entry that is not a
+            pattern, a frame type, or beside a ``customOrigin`` or an ``originList``.
+    """
+    # Present is checked, as the engine checks it: a null is no list, never "none"
+    if 'hostPattern' not in schema:
+        return ()
+    raw = schema['hostPattern']
+    if not isinstance(raw, list) or not raw or len(raw) > MAX_HOST_PATTERNS:
+        raise CredentialTypeError(f'{where} {_HOST_PATTERN_FORM}')
+    patterns: List[HostPattern] = []
+    for index, text in enumerate(raw):
+        if not isinstance(text, str) or len(text) > MAX_HOST or not _HOST_PATTERN.fullmatch(text):
+            raise CredentialTypeError(f'{where} {_HOST_PATTERN_ENTRY.format(index=index + 1)}')
+        patterns.append(HostPattern(text, tuple(text.split('.'))))
+    if any(p.kind == 'frame' for p in placements):
+        raise CredentialTypeError(f'{where} {_HOST_PATTERN_FRAME}')
+    for other in ('customOrigin', 'originList'):
+        if other in schema:
+            raise CredentialTypeError(f'{where} {_HOST_PATTERN_BESIDE.format(other=other)}')
+    return tuple(patterns)
+
+
+#: What a host named in ``x-rr-host`` may not hold before it is encoded: a port's ``:``, a path,
+#: a query, user information, an IPv6 literal's brackets, an escape or a backslash.
+_NOT_IN_HOST = frozenset(':/?#@[]%\\')
+
+
+def pattern_host(ctype: CredentialType, text: Any) -> Optional[str]:
+    """
+    The host a request names in ``x-rr-host``, as the relay sends to it, when one of its type's ``hostPattern`` matches.
+
+    The text must be a host name alone: no port, path, user information or
+    trailing dot, no space or control, and not an address literal. It is
+    IDNA-encoded once and lowercased, as ``destination.host_name`` encodes
+    a name (nameprep may rewrite a character: the encoded form is what is
+    matched and what is sent, so a look-alike, a Cyrillic letter in
+    ``pinecone``, matches nothing), then matched label by label
+    (:meth:`HostPattern.matches`).
+
+    Args:
+        ctype: The request's type.
+        text: The header's value.
+
+    Returns:
+        The encoded host; None when it is not a host name, does not encode,
+        or matches none of the type's patterns (or the type has none).
+    """
+    if not ctype.host_patterns or not isinstance(text, str) or not text or len(text) > MAX_HOST:
+        return None
+    if text.endswith('.') or any(c in _NOT_IN_HOST or c.isspace() or ord(c) < 0x20 or c == '\x7f' for c in text):
+        return None
+    try:
+        ipaddress.ip_address(text)
+        return None
+    except ValueError:
+        pass
+    try:
+        host = text.encode('idna').decode('ascii').lower()
+    except UnicodeError:
+        return None
+    if len(host) > MAX_HOST or not any(pattern.matches(host) for pattern in ctype.host_patterns):
+        return None
+    return host
 
 
 def scope_pattern_refusal(ctype: 'CredentialType', targets: Iterable[str], field: str) -> Optional[str]:
@@ -3049,6 +3218,9 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     # Step 8f2: how many origins a connection's origin field may hold, which the relay fails over among
     origin_list = _origin_list(schema, where, origin_field, placements)
 
+    # Step 8f3: the hosts a request may name in x-rr-host, in place of the type's origin
+    host_patterns = _host_pattern(schema, where, placements)
+
     # Step 8g: its own upstream timeouts, where its provider is slower than the relay's defaults
     timeouts = _timeouts(schema, where, protocol=None)
 
@@ -3141,6 +3313,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         one_of=one_of,
         connect_hosts=connect_hosts,
         checks=checks,
+        host_patterns=host_patterns,
     )
 
     # Step 10: each test judged by the very function a live request is, so a test

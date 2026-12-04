@@ -72,6 +72,10 @@ CREDENTIAL_HEADER = 'x-rr-credential'
 #: The header the base classes' hooks carry the engine's per-launch token in.
 ENGINE_HEADER = 'x-rr-engine'
 
+#: The header (or gRPC metadata) a request names its host in, for a type with a ``hostPattern``
+#: (Pinecone's per-index data plane): the proxy's to read, never sent upstream.
+HOST_HEADER = 'x-rr-host'
+
 _CONTROL = re.compile(r'[0-9a-f]{32}')
 _ACCOUNT = re.compile(r'[A-Za-z0-9_-]{1,64}')
 _SCOPE = re.compile(r'[a-z0-9_]{1,64}')

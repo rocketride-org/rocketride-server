@@ -59,6 +59,7 @@ from ai.egress.credential_types import (
     normalize_connection_fields,
     one_of_problem,
     parse_type,
+    pattern_host,
     scope_pattern_refusal,
     trimmed_secrets,
 )
@@ -3228,6 +3229,152 @@ def test_a_connect_host_name_and_suffix_match_as_platform_hosts_do():
     assert name.matches('files.1drv.com', nothing) and not name.matches('a.files.1drv.com', nothing)
     assert dotted.matches('files.1drv.com', nothing) and dotted.matches('a.b.files.1drv.com', nothing)
     assert not dotted.matches('evilfiles.1drv.com', nothing) and not dotted.matches('files.1drv.com.evil', nothing)
+
+
+# ==== The hosts a request may name (hostPattern, Pinecone's data plane) =================
+
+#: Forms of ``hostPattern`` both parsers take on an HTTP type (url, apikey; its origin ``$url``). The
+#: engine's test "a hostPattern member is checked in the proxy's words" reads the same lists.
+HOST_PATTERN_TAKEN = [
+    ['*.svc.*.pinecone.io', '*.svc.private.*.pinecone.io'],
+    ['pinecone.io'],
+    ['api.pinecone.io'],
+    ['*.example.com'],
+    ['*.*.*.example.com', 'a.example.com', 'b-1.x.example.com', '*.y.example.com'],
+]
+
+#: The words both refuse a ``hostPattern`` that is not a list of 1 to 4 with.
+HOST_PATTERN_FORM = 'has a "hostPattern" that is not a list of 1 to 4 host patterns'
+
+
+def _host_pattern_entry(index):
+    """The words both refuse a ``hostPattern`` entry with, naming it by its place from 1."""
+    return (
+        f'has a "hostPattern" entry {index} that is not a host pattern: two or more lowercase DNS labels, '
+        'the last two literal and each before them a label or "*" for exactly one label '
+        '("*.svc.*.pinecone.io"), with no scheme, port, path, leading dot or "$"'
+    )
+
+
+#: Forms both refuse on that type, and the refusal each gets.
+HOST_PATTERN_REFUSED = [
+    (None, HOST_PATTERN_FORM),
+    ('*.svc.*.pinecone.io', HOST_PATTERN_FORM),
+    ([], HOST_PATTERN_FORM),
+    ({}, HOST_PATTERN_FORM),
+    (['a.example.com', 'b.example.com', 'c.example.com', 'd.example.com', 'e.example.com'], HOST_PATTERN_FORM),
+    ([1], _host_pattern_entry(1)),
+    ([''], _host_pattern_entry(1)),
+    (['https://x.pinecone.io'], _host_pattern_entry(1)),
+    (['*.pinecone.io:443'], _host_pattern_entry(1)),
+    (['*.pinecone.io/path'], _host_pattern_entry(1)),
+    (['.svc.pinecone.io'], _host_pattern_entry(1)),
+    (['*.svc.pinecone.io.'], _host_pattern_entry(1)),
+    (['*.SVC.pinecone.io'], _host_pattern_entry(1)),
+    (['*'], _host_pattern_entry(1)),
+    (['*.io'], _host_pattern_entry(1)),
+    (['x.*.io'], _host_pattern_entry(1)),
+    (['*.svc.*'], _host_pattern_entry(1)),
+    (['a*.svc.pinecone.io'], _host_pattern_entry(1)),
+    (['**.svc.pinecone.io'], _host_pattern_entry(1)),
+    (['*..pinecone.io'], _host_pattern_entry(1)),
+    (['$url.pinecone.io'], _host_pattern_entry(1)),
+    (['localhost'], _host_pattern_entry(1)),
+    (['a.example.com', '*.com'], _host_pattern_entry(2)),
+]
+
+#: The refusals of a frame type's hostPattern, and of one beside another way to name where requests go.
+HOST_PATTERN_FRAME = 'takes its credential in a frame, so it has no "hostPattern"'
+HOST_PATTERN_BESIDE = 'has both "hostPattern" and "{other}": a connection names where its requests go one way only'
+
+#: The two patterns of Pinecone's data plane, as its type would declare them.
+PINECONE_PATTERNS = ['*.svc.*.pinecone.io', '*.svc.private.*.pinecone.io']
+
+
+@pytest.mark.parametrize('patterns', HOST_PATTERN_TAKEN)
+def test_a_host_pattern_both_parsers_take_is_read(patterns):
+    read = parse_type('acme', bearer(hostPattern=patterns)).host_patterns
+    assert tuple(pattern.text for pattern in read) == tuple(patterns)
+
+
+@pytest.mark.parametrize('patterns, refusal', HOST_PATTERN_REFUSED)
+def test_a_host_pattern_both_parsers_refuse_is_refused_in_the_engines_words(patterns, refusal):
+    assert refusal in str(_refused(bearer(hostPattern=patterns)))
+
+
+def test_a_host_pattern_is_refused_on_a_frame_or_login_type_and_beside_a_custom_origin_or_origin_list():
+    frame = [{'type': 'frame', 'pointer': '/d/token', 'when': {'/op': [2]}, 'value': '$apikey'}]
+    framed = kind(frame, 'https://gateway.example.com', names=('apikey',), hostPattern=PINECONE_PATTERNS)
+    assert HOST_PATTERN_FRAME in str(_refused(framed))
+    beside_custom = bearer('https://api.pinecone.io', names=('url', 'apikey'), customOrigin='$url')
+    assert HOST_PATTERN_BESIDE.format(other='customOrigin') in str(
+        _refused({**beside_custom, 'hostPattern': PINECONE_PATTERNS})
+    )
+    assert HOST_PATTERN_BESIDE.format(other='originList') in str(
+        _refused(bearer(originList=2, hostPattern=PINECONE_PATTERNS))
+    )
+    _refused(login(hostPattern=PINECONE_PATTERNS), name='acme_db', match='holds hostPattern, which a login type')
+
+
+def test_a_host_pattern_is_taken_on_a_fixed_origin_and_on_a_grpc_type_and_none_by_default():
+    # Pinecone: its control plane fixed, its data plane named per request; and a gRPC type the same
+    fixed = parse_type('pinecone', bearer('https://api.pinecone.io', hostPattern=PINECONE_PATTERNS))
+    assert [p.text for p in fixed.host_patterns] == PINECONE_PATTERNS and fixed.origin == 'https://api.pinecone.io'
+    assert len(parse_type('acme', _grpc(hostPattern=PINECONE_PATTERNS)).host_patterns) == 2
+    assert parse_type('acme', bearer()).host_patterns == ()
+
+
+#: Hosts a request may name for Pinecone's patterns, and the host each is sent to.
+PATTERN_HOSTS_TAKEN = [
+    ('idx-abc123.svc.us-east1-gcp.pinecone.io', 'idx-abc123.svc.us-east1-gcp.pinecone.io'),
+    ('idx-abc123.svc.private.us-east-1.pinecone.io', 'idx-abc123.svc.private.us-east-1.pinecone.io'),
+    # hosts fold case: a mixed-case name is the same host, sent lower case
+    ('A.SVC.US.PINECONE.IO', 'a.svc.us.pinecone.io'),
+]
+
+#: Hosts a request may not name for those patterns: look-alikes, and what is no host name.
+PATTERN_HOSTS_REFUSED = [
+    'svc.us.pinecone.io.evil.example',
+    'a.svc.us.pinecone.io.',
+    'x..svc.us.pinecone.io',
+    'evil.example/.svc.us.pinecone.io',
+    'a.svc.us.pinecone.io:443',
+    'a.svc.us.pinecone.io:8443',
+    '93.184.216.34',
+    '[::1]',
+    '::1',
+    # a Cyrillic "о" in pinecone: IDNA encodes it as another label (xn--...), matching nothing
+    'a.svc.us.pinecоne.io',
+    # a wildcard matches one label only: never two, never none
+    'a.b.svc.us.pinecone.io',
+    'svc.us.pinecone.io',
+    'a.svc.us.eu.pinecone.io',
+    'a.svc.us.pinecone.io.evil',
+    'a_b.svc.us.pinecone.io',
+    'user@a.svc.us.pinecone.io',
+    'a.svc.us.pinecone.io ',
+    'a.svc.us.pinecone.io\r\nx',
+    'a.svc.us.api.pinecone.io',
+    '',
+    None,
+    7,
+]
+
+
+@pytest.mark.parametrize('named, sent', PATTERN_HOSTS_TAKEN)
+def test_a_host_matching_a_pattern_is_taken_as_its_encoded_lower_case_name(named, sent):
+    ctype = parse_type('pinecone', bearer('https://api.pinecone.io', hostPattern=PINECONE_PATTERNS))
+    assert pattern_host(ctype, named) == sent
+
+
+@pytest.mark.parametrize('named', PATTERN_HOSTS_REFUSED)
+def test_a_look_alike_or_a_host_that_is_not_one_matches_no_pattern(named):
+    ctype = parse_type('pinecone', bearer('https://api.pinecone.io', hostPattern=PINECONE_PATTERNS))
+    assert pattern_host(ctype, named) is None
+
+
+def test_a_type_with_no_host_pattern_takes_no_host():
+    assert pattern_host(parse_type('acme', bearer()), 'a.svc.us.pinecone.io') is None
 
 
 # ==== A Basic credential, and a type a connection holds one way of (graph_arango) ====

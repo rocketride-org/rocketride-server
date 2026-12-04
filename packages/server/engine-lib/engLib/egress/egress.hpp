@@ -154,6 +154,11 @@ inline constexpr char CredentialHeader[] = "x-rr-credential";
 /// listener, carries the engine's token in (ai.egress.http_relay.ENGINE_HEADER)
 inline constexpr char EngineHeader[] = "x-rr-engine";
 
+/// The header (or gRPC metadata) a request to the proxy names its host in,
+/// for a type with a "hostPattern" (ai.egress.label.HOST_HEADER): the
+/// proxy's to read, which no placement may write
+inline constexpr char HostHeader[] = "x-rr-host";
+
 /// Install this process's proxy from the task file, once per process: the
 /// first task decides, so a later task (an Exec job) neither clears nor
 /// replaces it, nor installs one the first task did not have. Exported, as

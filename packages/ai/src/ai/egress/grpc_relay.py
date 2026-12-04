@@ -43,8 +43,16 @@ TLS (ALPN ``h2``) with a context of its own. Each stream is relayed:
   ``x-rr-engine``. The slot is never logged.
 - **The request** goes upstream with ``:authority`` and ``:scheme`` from the
   connection's origin, every credential-shaped header and the type's slots
-  dropped, and the connection's key in those slots; the type's rules judge
-  it first (``POST`` and the method's path, the metadata sent, no query).
+  dropped, and the connection's key in those slots (each header placement
+  written as metadata, its name lower-cased as HTTP/2 requires: Pinecone's
+  ``Api-Key`` goes as ``api-key``); the type's rules judge it first
+  (``POST`` and the method's path, the metadata sent, no query).
+- **Its host** is the connection's origin, or, for a type with a
+  ``hostPattern``, the host the call names in ``x-rr-host`` metadata, judged
+  as the HTTP relay judges one (``http_relay.requested_host``) and reached
+  over TLS on 443 with the relay's own context (never a connection's CA); a
+  type with none refuses a call that names one. The metadata never goes
+  upstream.
 - **Its body** streams both ways as it comes, frame by frame. Flow control is
   coupled: data from one side is acknowledged only once the other side has
   taken it, so nothing is buffered beyond the windows.
@@ -112,11 +120,12 @@ from .http_relay import (
     check_request,
     header_values_in,
     render_auth,
+    requested_host,
     secret_texts,
     unreachable_cause,
 )
 from .identity import EngineRef, Grant, Identity, IdentityError
-from .label import LabelError, parse_label
+from .label import HOST_HEADER, LabelError, parse_label
 from .trust import OperatorRoots, grpc_context
 from .upstream_proxy import UpstreamProxy, UpstreamProxyError, bypasses, through_proxy, tunnel_streams, tunnels_by_name
 
@@ -1127,6 +1136,17 @@ class _Stream:
         if grant.row_id and relay.cut_rows.get(grant.row_id, -1) > since:
             raise _Refusal(UNAVAILABLE, f'The {provider.name} connection changed while the call was checked')
 
+        # Step 4b: the host the call names (hostPattern), judged as the HTTP relay
+        # judges one: then its one origin, TLS on 443; refused on a type without one
+        try:
+            named = requested_host(
+                provider, [value.decode('latin-1') for key, value in headers if key == HOST_HEADER.encode('ascii')]
+            )
+        except Refused as refused:
+            raise _refusal_of(refused.status, str(refused)) from None
+        if named is not None:
+            grant = replace(grant, origin=f'https://{named}', origins=(f'https://{named}',))
+
         # Step 5: a token trade, after the rules pass with a stand-in, so a refused call mints nothing
         if provider.token_flow is not None:
             stand_in = replace(grant, secrets={**grant.secrets, **{n: 'minted' for n in provider.token_flow.provides}})
@@ -1140,9 +1160,10 @@ class _Stream:
             grant = replace(grant, secrets={**grant.secrets, **minted})
 
         # Step 6: the request as it goes upstream, refused when the rules do not let it through;
-        # the TLS context its connection's CA asks for (a CA that is not PEM refused here, before sending)
+        # the TLS context its connection's CA asks for (a CA that is not PEM refused here, before
+        # sending), or for a host the call named, the relay's own
         upstream_headers, origin = self._prepare(provider, grant, path)
-        tls_key, context = relay.context_for(provider, grant)
+        tls_key, context = relay.context_for(provider, grant) if named is None else ('', relay.context)
 
         # Step 7: the upstream connection and stream; from here the stream is sent on and metered
         self.grant = grant
@@ -1207,7 +1228,8 @@ class _Stream:
         if hooked:
             return hooked, header_token
         for placement in provider.placements('header'):
-            text = placement.slot_text(first(placement.name.encode()))
+            # metadata names arrive lower-cased (HTTP/2), whatever case the type declares its slot in
+            text = placement.slot_text(first(placement.name.lower().encode()))
             if not text:
                 continue
             label_text, sep, slot_token = text.partition(':')
@@ -1296,8 +1318,10 @@ class _Stream:
         # type's slots or a credential, whatever the type lists; then the key
         forwarded = _PROTOCOL_METADATA | {name.encode('latin-1') for name in provider.grpc_metadata}
         drop = {name.encode('latin-1') for name in (HOP_BY_HOP | CREDENTIAL_SHAPED)}
-        drop |= {p.name.encode('latin-1') for p in provider.placements('header')}
+        drop |= {p.name.lower().encode('latin-1') for p in provider.placements('header')}
         kept = [(k, v) for k, v in self.headers if k in forwarded and k not in drop]
+        # Each header placement written as metadata, its name lower-cased: HTTP/2 carries no
+        # upper-case name (Pinecone's Api-Key goes as api-key)
         sent = [
             (b':method', b'POST'),
             (b':scheme', parts.scheme.encode('ascii')),
@@ -1305,7 +1329,7 @@ class _Stream:
             (b':path', path.encode('latin-1')),
             *kept,
             (b'te', b'trailers'),
-            *((name.encode('latin-1'), value.encode('latin-1')) for name, value in rendered.headers),
+            *((name.lower().encode('latin-1'), value.encode('latin-1')) for name, value in rendered.headers),
         ]
 
         # Step 4: the rules, on the method's path and the metadata as sent
