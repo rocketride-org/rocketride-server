@@ -34,7 +34,8 @@ before the types existed, ported, and the types added since (``s3``,
 answer, so it cannot drift from the shared file. Outside the engine, tests
 that need the engine's types patch ``load_credential_types`` to read it
 (:func:`use_fixture_types`). :func:`kind` builds a type of the same shape for
-one test, and :func:`login` a login type.
+one test, :func:`login` a login type, and :func:`arangoish` one with a Basic
+placement beside a bearer one, kept apart by its ``oneOf``.
 """
 
 from __future__ import annotations
@@ -232,6 +233,37 @@ def templated(origin: str = 'https://$company.example.com', **extra: Any) -> Dic
     schema = kind(BEARER, origin, names=('apikey',), **extra)
     schema['properties'].insert(0, {**field('company'), 'default': 'api'})
     return schema
+
+
+#: The fields of a type serving python-arango's two ways in (graph_arango's, once converted):
+#: its server, a Basic user and its password (secret), and a JWT (secret). The engine's test
+#: "a basic placement and a oneOf are checked in the proxy's words" declares the same.
+ARANGO_FIELDS = ('url', 'user', 'password', 'token')
+
+#: python-arango's Basic mode (requests' HTTPBasicAuth): written when the connection holds a user.
+ARANGO_BASIC = {
+    'type': 'header',
+    'name': 'authorization',
+    'basic': {'user': '$user', 'password': '$password'},
+    'optional': True,
+}
+
+#: python-arango's JWT mode: written when the connection holds a token.
+ARANGO_BEARER = {'type': 'header', 'name': 'authorization', 'value': 'bearer $token', 'optional': True}
+
+
+def arangoish(auth: Any = None, **extra: Any) -> Dict[str, Any]:
+    """
+    A type serving both of python-arango's ways in on one header, a connection holding one: ``oneOf`` user or token.
+
+    Args:
+        auth: Its placements; :data:`ARANGO_BASIC` and :data:`ARANGO_BEARER` by default.
+        **extra: Members to set; one set to None is left out (``oneOf=None``: no oneOf).
+    """
+    placements = copy.deepcopy(auth if auth is not None else [ARANGO_BASIC, ARANGO_BEARER])
+    schema = kind(placements, names=ARANGO_FIELDS, oneOf=[['user'], ['token']])
+    schema.update(extra)
+    return {key: value for key, value in schema.items() if value is not None}
 
 
 def use_fixture_types(monkeypatch: Any) -> CredentialTypes:

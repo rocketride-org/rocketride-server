@@ -50,7 +50,7 @@ from ai.egress.keyring import AccountRef, keyring_backend, secret_fields, set_ke
 from ai.egress.service import EgressService
 from ai.egress.task_identity import KeyringAccountStore
 
-from .types_fixture import bearer, kind, types_of
+from .types_fixture import arangoish, bearer, kind, types_of
 
 CONTROL = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{CONTROL}'
@@ -534,6 +534,62 @@ async def test_a_secret_the_proxy_cannot_place_is_refused_naming_the_type_and_ne
     assert 'qdrant' in str(refused.value)
     assert SECRET not in str(refused.value) and 'apikey' not in str(refused.value)
     assert refused.value.__cause__ is None and refused.value.__context__ is None
+
+
+#: A type a connection holds a Basic user or a JWT of, never both (oneOf user or token).
+ARANGO_TYPES = types_of(arangoish=arangoish())
+
+
+def _arango_store(backend, fields, secrets):
+    """A store over one arangoish row holding the given fields and secrets, for node graph_1."""
+    row = _row('row-a', provider='arangoish', origin='', scopes=(), fields=fields)
+    backend.rows['row-a'] = row
+    backend.secrets['row-a'] = json.dumps(secrets)
+    return KeyringAccountStore(
+        lambda control_id, node_id: (row, (), ()) if node_id == 'graph_1' else None, types=ARANGO_TYPES
+    )
+
+
+async def test_a_row_holding_one_way_in_is_granted(backend):
+    store = _arango_store(backend, {'url': 'https://arango.example.com', 'user': 'root'}, {'password': SECRET})
+
+    grant = await store.lookup(CONTROL_ID, 'graph_1', 'arangoish')
+
+    assert (grant.value('user'), grant.value('password'), grant.value('token')) == ('root', SECRET, None)
+
+
+@pytest.mark.parametrize(
+    'fields, secrets, said',
+    [
+        (
+            {'url': 'https://arango.example.com', 'user': 'root'},
+            {'password': SECRET, 'token': 'jwt-REAL-token'},
+            'The arangoish connection holds user and token together: a connection holds exactly one of user or token',
+        ),
+        (
+            {'url': 'https://arango.example.com', 'user': ''},
+            {'password': SECRET},
+            'The arangoish connection holds none of user or token: a connection holds exactly one of them',
+        ),
+        (
+            {'url': 'https://arango.example.com', 'user': 'ro:ot'},
+            {'password': SECRET},
+            'The arangoish connection\'s user holds a ":", which the user of a Basic credential cannot hold',
+        ),
+    ],
+    ids=['both groups', 'neither group', 'user holding a colon'],
+)
+async def test_a_row_its_placements_could_never_write_is_refused_as_its_grant_is_built(backend, fields, secrets, said):
+    # A row saved before the rule, or written past the server's checks, is refused here and never sent half
+    store = _arango_store(backend, fields, secrets)
+
+    with pytest.raises(IdentityError) as refused:
+        await store.lookup(CONTROL_ID, 'graph_1', 'arangoish')
+
+    assert (refused.value.status, refused.value.code) == (403, 'unsupported_credential')
+    assert str(refused.value) == said
+    assert SECRET not in str(refused.value) and 'jwt-REAL-token' not in str(refused.value)
+    assert 'ro:ot' not in str(refused.value)
 
 
 # ==== The sealed form =================================================================

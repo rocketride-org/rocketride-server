@@ -137,10 +137,13 @@ from ai.account.models import home_team, team_order
 from ai.common.dap import DAPConn, TransportBase
 from ai.egress.credential_types import (
     ConnectionFieldError,
+    basic_auth_problem,
     credential_types,
     custom_origin_problem,
+    held_fields,
     load_credential_types,
     normalize_connection_fields,
+    one_of_problem,
     scope_pattern_refusal,
     tls_field_problem,
 )
@@ -840,6 +843,37 @@ def _signed_origin_problem(ctype: Any, fields: Mapping[str, Any]) -> Optional[st
     except SigningError as error:
         return str(error)
     return None
+
+
+def _check_auth_fields(kind: str, fields: Mapping[str, Any], secrets: Mapping[str, Any], held: Iterable[str]) -> None:
+    """
+    Refuse a connection its type's placements could never write: a Basic user it cannot, or not exactly one ``oneOf`` group.
+
+    The proxy makes the same checks as it builds the grant
+    (``task_identity.grant_for_row``); here the form says so as it saves.
+
+    Args:
+        kind: The credential type.
+        fields: The non-secret fields this save gives, by path.
+        secrets: The secret fields this save gives, by path.
+        held: The names of every field the connection will hold, kept ones
+            included: a secret kept is held (the keyring keeps no empty one).
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT``, as ``fields.<path>`` or
+            ``secretFields`` for a Basic user holding ``:`` (or a user or
+            password outside Latin-1), as ``fields`` for a connection holding
+            none or two of the type's ``oneOf`` groups; naming the fields, never a value.
+    """
+    ctype = credential_types().get(kind)
+    if ctype is None:
+        return
+    found = basic_auth_problem(ctype, {**fields, **secrets})
+    if found is not None:
+        raise _refuse('secretFields' if found[0] in secrets else f'fields.{found[0]}', found[1])
+    problem = one_of_problem(ctype, held)
+    if problem is not None:
+        raise _refuse('fields', problem)
 
 
 async def _check_flow_secret(kind: str, secrets: Optional[Mapping[str, Any]]) -> None:
@@ -1768,8 +1802,10 @@ class CredentialsCommands(DAPConn):
             TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
                 well formed, a field that is both secret and not, a type the
                 proxy does not serve, a field the type does not declare under
-                that path and kind, a required field left out, or an
-                argument the keyring refuses (a name taken among them).
+                that path and kind, a required field left out, a Basic user
+                holding ":" or none or two of the type's ``oneOf`` groups
+                (:func:`_check_auth_fields`), or an argument the keyring
+                refuses (a name taken among them).
             PermissionError: The caller has no home team (``team`` with no
                 ``teamId``), may not add a connection at that level (the
                 account's refusal; a team that is not of their session reads
@@ -1802,6 +1838,8 @@ class CredentialsCommands(DAPConn):
         # type's scopes are the row's, not a field
         _apart(fields, secrets)
         fields = _check_declared(kind, fields, secrets)
+        # A Basic user its placement can write, and exactly one of its type's oneOf groups
+        _check_auth_fields(kind, fields or {}, secrets, held_fields({**(fields or {}), **secrets}))
         fields, scopes = _split_scopes(kind, fields)
 
         # Step 3: whose it becomes: the caller, a team of their session or their org
@@ -1956,8 +1994,10 @@ class CredentialsCommands(DAPConn):
                 given, else those it keeps, against the secret fields given,
                 else those it keeps (whose names alone are read, so
                 ``fields`` without ``secretFields`` is refused for a
-                credential not active), or an argument the keyring refuses
-                (a new name taken among them).
+                credential not active), a Basic user holding ":" or none or
+                two of the type's ``oneOf`` groups as the credential would be
+                (:func:`_check_auth_fields`), or an argument the keyring
+                refuses (a new name taken among them).
             PermissionError: :data:`NOT_YOURS_TO_CHANGE`, also when the
                 session changed while the request ran; nothing changes.
             RuntimeError: The keyring cannot manage credentials.
@@ -2027,6 +2067,10 @@ class CredentialsCommands(DAPConn):
             plain = changes['fields'] if 'fields' in changes else (row.fields or {})
             secret_names = secrets if secrets is not None else await _secret_names(backend, row)
             _apart(plain, secret_names, 'fields' if 'fields' in changes else 'secretFields')
+            # A Basic user its placement can write (of the values this save gives), and exactly one
+            # of its type's oneOf groups as the connection will be: a kept secret is a held one
+            held = held_fields(plain) | (held_fields(secrets) if secrets is not None else frozenset(secret_names))
+            _check_auth_fields(row.provider, changes.get('fields') or {}, secrets or {}, held)
 
         # Step 4: the role was checked before that read: changed only while the session is still the caller's
         if not self._credentials_acts_for(caller):

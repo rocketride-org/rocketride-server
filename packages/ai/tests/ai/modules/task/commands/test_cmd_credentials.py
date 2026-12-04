@@ -1820,6 +1820,99 @@ async def test_a_custom_endpoint_that_is_no_url_is_refused_in_the_form_and_one_t
     assert keyring.created[0]['fields']['customEndpoint'] == good['customEndpoint']
 
 
+def _serve_arangoish(monkeypatch) -> None:
+    """Make the arangoish type (a Basic user or a JWT, oneOf user or token) the one the server serves."""
+    from ....egress.types_fixture import arangoish
+
+    schemas = {'arangoish': {**arangoish(), 'type': 'arangoish'}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+
+
+#: An ArangoDB server the arangoish connections below name.
+ARANGO_URL = 'https://arango.example.com:8529'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'fields, secrets, field, said',
+    [
+        (
+            {'url': ARANGO_URL, 'user': 'ro:ot'},
+            {'password': PASSWORD},
+            'fields.user',
+            'The arangoish connection\'s user holds a ":", which the user of a Basic credential cannot hold',
+        ),
+        (
+            {'url': ARANGO_URL, 'user': 'root'},
+            {'password': PASSWORD, 'token': APIKEY},
+            'fields',
+            'The arangoish connection holds user and token together: a connection holds exactly one of user or token',
+        ),
+        (
+            {'url': ARANGO_URL},
+            {'password': PASSWORD},
+            'fields',
+            'The arangoish connection holds none of user or token: a connection holds exactly one of them',
+        ),
+    ],
+    ids=['user holding a colon', 'both groups', 'neither group'],
+)
+async def test_a_connection_its_placements_could_never_write_is_refused_in_the_form(
+    keyring, monkeypatch, fields, secrets, field, said
+):
+    """A Basic user holding ":", and a connection holding none or two of its type's oneOf groups, are refused as saved."""
+    _serve_arangoish(monkeypatch)
+
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'create', **_create_args(type='arangoish', fields=fields, secretFields=secrets))
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+    assert said in str(refused.value)
+    _no_secret(str(refused.value))
+    assert 'ro:ot' not in str(refused.value)
+    assert keyring.created == []
+
+
+@pytest.mark.asyncio
+async def test_a_connection_holding_one_way_in_is_kept_and_an_update_keeps_it_to_one(keyring, monkeypatch):
+    """A Basic user (its password empty or not) or a JWT is kept; an update that would hold both, or neither, is refused."""
+    _serve_arangoish(monkeypatch)
+    conn = _conn()
+
+    # Each way in alone is kept: a user with no password (python-arango's empty one), a user and password, a JWT
+    for fields, secrets in (
+        ({'url': ARANGO_URL, 'user': 'root'}, {}),
+        ({'url': ARANGO_URL, 'user': 'root'}, {'password': PASSWORD}),
+        ({'url': ARANGO_URL}, {'token': APIKEY}),
+    ):
+        await _call(conn, 'create', **_create_args(type='arangoish', fields=fields, secretFields=secrets))
+    assert [row['fields'] for row in keyring.created] == [
+        {'url': ARANGO_URL, 'user': 'root'},
+        {'url': ARANGO_URL, 'user': 'root'},
+        {'url': ARANGO_URL},
+    ]
+
+    # A token beside the user it keeps: both groups. Its fields without the user, the password it
+    # keeps (read by name only): neither. A new user holding ":": refused, naming the field
+    for arguments, field, said in (
+        ({'secretFields': {'token': ROTATED}}, 'fields', 'holds user and token together'),
+        ({'fields': {'url': ARANGO_URL}}, 'fields', 'holds none of user or token'),
+        ({'fields': {'url': ARANGO_URL, 'user': 'ro:ot'}}, 'fields.user', 'user holds a ":"'),
+    ):
+        with pytest.raises(TaskError) as refused:
+            await _call(conn, 'update', credentialId='new-2', **arguments)
+        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+        assert said in str(refused.value)
+        _no_secret(str(refused.value))
+    assert keyring.updated == []
+
+    # Moving from the user to a JWT in one update, the user's field and the secrets replaced together, is kept
+    await _call(conn, 'update', credentialId='new-2', fields={'url': ARANGO_URL}, secretFields={'token': ROTATED})
+    assert keyring.rows['new-2'].fields == {'url': ARANGO_URL}
+    assert secret_fields(keyring.secrets['new-2']) == {'token': ROTATED}
+
+
 @pytest.mark.asyncio
 async def test_update_takes_only_declared_fields_and_keeps_what_it_does_not_send(keyring):
     conn = _conn()

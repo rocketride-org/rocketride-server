@@ -48,21 +48,30 @@ from ai.egress.credential_types import (
     Region,
     Template,
     allowed_scopes,
+    basic_auth_problem,
     check_connection_origin,
     credential_types,
     forget_credential_types,
+    held_fields,
     host_labels,
     load_credential_types,
     normalize_connection_fields,
+    one_of_problem,
     parse_type,
     scope_pattern_refusal,
 )
+from ai.egress.http_relay import Refused, label_and_path, render_auth, secret_texts
+from ai.egress.identity import Grant
+from ai.egress.label import Label
 
 from .types_fixture import (
+    ARANGO_BASIC,
+    ARANGO_BEARER,
     BEARER,
     LOGIN,
     LOGIN_FIELDS,
     REGIONS,
+    arangoish,
     bearer,
     field,
     fixture_schemas,
@@ -2771,3 +2780,340 @@ def test_the_shipped_slow_providers_wait_as_their_nodes_clients_did():
     assert shipped['reducto'] == (None, 3600) and shipped['twelvelabs'] == (None, 600)
     assert shipped['apify'] == (None, 3600) and shipped['firecrawl'] == (None, 3600)
     assert shipped['openai'] == (None, None)
+
+
+# ==== A Basic credential, and a type a connection holds one way of (graph_arango) ====
+
+#: The Basic member every row below varies: the arangoish type's user and password.
+_USER_PASSWORD = {'user': '$user', 'password': '$password'}
+
+#: ``basic`` placements both parsers take, each the only placement of the arangoish type (no
+#: oneOf). The engine's test "a basic placement and a oneOf are checked in the proxy's words"
+#: reads the same lists.
+BASIC_TAKEN = [
+    {'type': 'header', 'name': 'authorization', 'basic': _USER_PASSWORD},
+    {'type': 'header', 'name': 'Authorization', 'basic': _USER_PASSWORD, 'optional': True},
+    # The user may be read from a secret field as well; the password always is
+    {'type': 'header', 'name': 'x-basic', 'basic': {'user': '$token', 'password': '$password'}},
+]
+
+#: Those both refuse, and the words each is refused in.
+BASIC_REFUSED = [
+    (
+        {'type': 'query', 'name': 'auth', 'basic': _USER_PASSWORD},
+        'has a "basic", which only a header placement takes',
+    ),
+    (
+        {'type': 'url', 'value': '/db$user', 'basic': _USER_PASSWORD},
+        'has a "basic", which only a header placement takes',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'value': 'Basic $user', 'basic': _USER_PASSWORD},
+        'has a "basic" beside a "value" or an "encoding": a basic placement writes its value itself',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'encoding': 'base64', 'basic': _USER_PASSWORD},
+        'has a "basic" beside a "value" or an "encoding": a basic placement writes its value itself',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'basic': '$user:$password'},
+        'has a "basic" that is not {"user": "$field", "password": "$field"}',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'basic': {'user': '$user'}},
+        'has a "basic" that is not {"user": "$field", "password": "$field"}',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'basic': {**_USER_PASSWORD, 'realm': 'arango'}},
+        'has a "basic" that is not {"user": "$field", "password": "$field"}',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'basic': {'user': 'root', 'password': '$password'}},
+        'has a "basic" that is not {"user": "$field", "password": "$field"}',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'basic': {'user': '$user', 'password': '$user$x'}},
+        'has a "basic" that is not {"user": "$field", "password": "$field"}',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'basic': {'user': '$nope', 'password': '$password'}},
+        'reads $nope, which is none of its fields',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'basic': {'user': '$user', 'password': '$url'}},
+        'has a "basic" whose password reads $url, a field without "secret": true - '
+        'a password is read from a secret field only',
+    ),
+]
+
+
+@pytest.mark.parametrize('entry', BASIC_TAKEN)
+def test_a_basic_placement_both_parsers_take_is_read(entry):
+    (placement,) = parse_type('arangoish', arangoish([entry], oneOf=None)).auth
+    assert (placement.kind, placement.name, placement.value, placement.encoding) == (
+        'header',
+        entry['name'].lower(),
+        None,
+        '',
+    )
+    assert placement.basic.names == (entry['basic']['user'][1:], 'password')
+    assert placement.optional is entry.get('optional', False)
+
+
+@pytest.mark.parametrize('entry, refusal', BASIC_REFUSED)
+def test_a_basic_placement_both_parsers_refuse_is_refused_in_the_engines_words(entry, refusal):
+    assert refusal in str(_refused(arangoish([entry], oneOf=None), name='arangoish'))
+
+
+def test_an_optional_basic_placement_reads_no_field_the_type_requires():
+    schema = arangoish([ARANGO_BASIC], oneOf=None)
+    schema['properties'][1] = {**schema['properties'][1], 'required': True}
+    assert 'is optional, but its value reads user, which the type requires' in str(_refused(schema, name='arangoish'))
+
+
+#: ``oneOf`` members both parsers take on the arangoish type (its two optional placements on
+#: ``authorization``, the Basic one gated by user, the bearer one by token). The engine's test
+#: reads the same lists.
+ONE_OF_TAKEN = [
+    [['user'], ['token']],
+    [['token'], ['user']],
+    [['user'], ['token'], ['url']],
+]
+
+#: ``oneOf`` members both refuse on it, and the words each is refused in.
+ONE_OF_REFUSED = [
+    ([], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    ([['user']], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    ({'user': ['token']}, 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    ('user', 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    ([['user'], []], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    ([['user'], 'token'], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    ([['user'], [7]], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    ([['user'], ['']], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    (
+        [['user'], ['token', 'user']],
+        'has a "oneOf" that is not a list of two or more groups of its fields, no field in two',
+    ),
+    (
+        [['user', 'user'], ['token']],
+        'has a "oneOf" that is not a list of two or more groups of its fields, no field in two',
+    ),
+    ([['user'], ['token'], ['nope']], 'reads $nope, which is none of its fields'),
+]
+
+
+@pytest.mark.parametrize('one_of', ONE_OF_TAKEN)
+def test_a_one_of_both_parsers_take_is_read(one_of):
+    ctype = parse_type('arangoish', arangoish(oneOf=one_of))
+    assert ctype.one_of == tuple(tuple(group) for group in one_of)
+    # Each placement on the shared header reads its slot strictly
+    assert [placement.shared for placement in ctype.auth] == [True, True]
+
+
+@pytest.mark.parametrize('one_of, refusal', ONE_OF_REFUSED)
+def test_a_one_of_both_parsers_refuse_is_refused_in_the_engines_words(one_of, refusal):
+    assert refusal in str(_refused(arangoish(oneOf=one_of), name='arangoish'))
+
+
+def test_a_one_of_naming_a_field_the_type_requires_is_refused_in_the_engines_words():
+    # A bearer placement alone, so no optional placement reads the required user first
+    schema = arangoish([{'type': 'header', 'name': 'authorization', 'value': 'bearer $token'}])
+    schema['properties'][1] = {**schema['properties'][1], 'required': True}
+    assert 'has a "oneOf" that names $user, a field the type requires - a connection holds one group or another' in str(
+        _refused(schema, name='arangoish')
+    )
+
+
+def test_a_login_type_takes_no_one_of():
+    refused = str(_refused(login(oneOf=[['user'], ['password']]), name='acme_db'))
+    assert 'holds oneOf, which a login type does not take' in refused
+
+
+#: Placements on one header both parsers take on the arangoish type (members set on it; one
+#: set to None left out). The engine's test reads the same lists.
+SHARED_HEADER_TAKEN = [
+    {'auth': [ARANGO_BASIC, ARANGO_BEARER]},
+    {'auth': [ARANGO_BEARER, {**ARANGO_BASIC, 'name': 'Authorization'}]},
+]
+
+#: Those both refuse, and the words each is refused in: two placements a connection could write together.
+SHARED_HEADER_REFUSED = [
+    # Not both optional
+    ({'auth': [{**ARANGO_BASIC, 'optional': False}, ARANGO_BEARER]}, 'authorization'),
+    ({'auth': [ARANGO_BASIC, {**ARANGO_BEARER, 'optional': False}]}, 'authorization'),
+    # No oneOf to keep them apart
+    ({'auth': [ARANGO_BASIC, ARANGO_BEARER], 'oneOf': None}, 'authorization'),
+    # Gated by the same group
+    ({'auth': [ARANGO_BASIC, ARANGO_BASIC]}, 'authorization'),
+    ({'auth': [ARANGO_BEARER, {**ARANGO_BEARER, 'value': 'Bearer $token'}]}, 'authorization'),
+    # One gated by no group: written whatever group the connection holds
+    ({'auth': [ARANGO_BASIC, {**ARANGO_BEARER, 'value': 'bearer $url'}]}, 'authorization'),
+    # A group not every field of which the placement reads
+    ({'auth': [ARANGO_BASIC, ARANGO_BEARER], 'oneOf': [['user', 'password'], ['token']]}, 'authorization'),
+    # Names compared without case
+    (
+        {
+            'auth': [
+                {'type': 'header', 'name': 'X-Token', 'value': '$token'},
+                {'type': 'header', 'name': 'x-token', 'value': '$user'},
+            ]
+        },
+        'x-token',
+    ),
+]
+
+
+@pytest.mark.parametrize('members', SHARED_HEADER_TAKEN)
+def test_placements_on_one_header_both_parsers_take_are_read(members):
+    ctype = parse_type('arangoish', arangoish(**members))
+    assert [(placement.name, placement.shared) for placement in ctype.auth] == [
+        ('authorization', True),
+        ('authorization', True),
+    ]
+
+
+@pytest.mark.parametrize('members, name', SHARED_HEADER_REFUSED)
+def test_placements_on_one_header_both_parsers_refuse_are_refused_in_the_engines_words(members, name):
+    refusal = (
+        f'has two auth entries that write the header "{name}": two may share a header only when both '
+        'are optional and each reads every field of a different "oneOf" group'
+    )
+    assert refusal in str(_refused(arangoish(**members), name='arangoish'))
+
+
+def test_a_header_one_placement_writes_is_not_shared():
+    ctype = parse_type('arangoish', arangoish([ARANGO_BASIC, {**ARANGO_BEARER, 'name': 'x-token'}]))
+    assert [placement.shared for placement in ctype.auth] == [False, False]
+
+
+def _arango(**values):
+    """The arangoish type's two placements, and a field lookup over the values given."""
+    ctype = parse_type('arangoish', arangoish())
+    return ctype, *ctype.auth, values.get
+
+
+def test_a_basic_placement_writes_what_requests_sends():
+    _ctype, basic, _bearer, _ = _arango()
+    written = {
+        ('root', 'openSesame'): 'Basic cm9vdDpvcGVuU2VzYW1l',
+        # An empty password is a password, as requests writes it
+        ('root', ''): 'Basic cm9vdDo=',
+        # Latin-1, as requests encodes a str: not UTF-8 (am9zw6k6cMOkc3M=)
+        ('josé', 'päss'): 'Basic am9z6Tpw5HNz',
+    }
+    for (user, password), header in written.items():
+        assert basic.write({'user': user, 'password': password}.get) == header
+    # A password the connection does not hold at all (the keyring keeps no empty secret) is empty
+    assert basic.write({'user': 'root'}.get) == 'Basic cm9vdDo='
+
+    # The very header requests' HTTPBasicAuth would send
+    requests_auth = pytest.importorskip('requests.auth')
+    for user, password in written:
+        assert basic.write({'user': user, 'password': password}.get) == requests_auth._basic_auth_str(user, password)
+
+
+def test_a_basic_placement_refuses_a_user_it_cannot_write_naming_the_field_never_the_value():
+    _ctype, basic, _bearer, _ = _arango()
+    with pytest.raises(FieldMissing):
+        basic.write({'password': 'pw'}.get)
+    with pytest.raises(FieldMissing):
+        basic.write({'user': '', 'password': 'pw'}.get)
+    for held, field_name, said in (
+        ({'user': 'ro:ot', 'password': 'pw'}, 'user', 'user holds a ":"'),
+        ({'user': 'r€ot', 'password': 'pw'}, 'user', 'user holds a character outside Latin-1'),
+        ({'user': 'root', 'password': 'p€ss'}, 'password', 'password holds a character outside Latin-1'),
+    ):
+        with pytest.raises(ConnectionFieldError) as refused:
+            basic.write(held.get)
+        assert refused.value.field == field_name and said in str(refused.value)
+        assert held['user'] not in str(refused.value) and held['password'] not in str(refused.value)
+
+
+def test_an_optional_basic_placement_is_left_out_for_an_empty_user_only():
+    _ctype, basic, bearer_placement, _ = _arango()
+    for held in ({}, {'user': ''}, {'user': '', 'password': 'pw'}, {'token': 'jwt'}):
+        assert basic.left_out(held.get), held
+    for held in ({'user': 'root'}, {'user': 'root', 'password': ''}, {'user': 'root', 'password': 'pw'}):
+        assert not basic.left_out(held.get), held
+    # The bearer one is left out for an empty token, as any optional placement is
+    assert bearer_placement.left_out({'user': 'root'}.get)
+    assert not bearer_placement.left_out({'token': 'jwt'}.get)
+
+
+def test_the_relay_writes_the_one_placement_a_connection_holds_on_the_shared_header():
+    ctype, *_ = _arango()
+    origin = 'https://arango.example:8529'
+
+    basic = render_auth(ctype, Grant('c', 'n', 'arangoish', origin, {'password': 'openSesame'}, (), {'user': 'root'}))
+    assert basic.headers == (('authorization', 'Basic cm9vdDpvcGVuU2VzYW1l'),)
+    no_password = render_auth(ctype, Grant('c', 'n', 'arangoish', origin, {}, (), {'user': 'root'}))
+    assert no_password.headers == (('authorization', 'Basic cm9vdDo='),)
+    jwt = render_auth(ctype, Grant('c', 'n', 'arangoish', origin, {'token': 'eyJ.jwt'}, (), {'user': ''}))
+    assert jwt.headers == (('authorization', 'bearer eyJ.jwt'),)
+
+    # A user holding ":" is refused as the request is placed, naming the field, never the value
+    with pytest.raises(Refused) as refused:
+        render_auth(ctype, Grant('c', 'n', 'arangoish', origin, {'password': 'pw'}, (), {'user': 'ro:ot'}))
+    assert (refused.value.status, refused.value.code) == (403, 'unsupported_credential')
+    assert 'ro:ot' not in str(refused.value) and "arangoish connection's user holds" in str(refused.value)
+
+
+def test_a_basic_credential_in_base64_is_kept_out_of_the_response_headers():
+    ctype, *_ = _arango()
+    grant = Grant('c', 'n', 'arangoish', 'https://a.example', {'password': 'openSesame'}, (), {'user': 'root'})
+    assert 'cm9vdDpvcGVuU2VzYW1l' in secret_texts(grant, ctype).anywhere
+
+
+LABEL_TEXT = str(Label('0123456789abcdef0123456789abcdef', 'graph_1'))
+
+
+@pytest.mark.parametrize(
+    'slot, found',
+    [
+        # A client with no hook writes the label as the user and an empty password
+        ('Basic ' + base64.b64encode(f'{LABEL_TEXT}:'.encode('latin-1')).decode('ascii'), LABEL_TEXT),
+        ('basic ' + base64.b64encode(f'{LABEL_TEXT}:'.encode('latin-1')).decode('ascii'), LABEL_TEXT),
+        # Whatever it puts after the first ":" is no part of the label
+        ('Basic ' + base64.b64encode(f'{LABEL_TEXT}:x:y'.encode('latin-1')).decode('ascii'), LABEL_TEXT),
+        # Base64 that is not strict, no ":", an empty user, another scheme: no label
+        ('Basic !!not-base64!!', None),
+        ('Basic ' + base64.b64encode(LABEL_TEXT.encode('latin-1')).decode('ascii'), None),
+        ('Basic ' + base64.b64encode(b':pw').decode('ascii'), None),
+        (f'bearer {LABEL_TEXT}', None),
+        ('Basic', None),
+        (None, None),
+    ],
+)
+def test_a_basic_slot_holds_the_label_as_its_user(slot, found):
+    _ctype, basic, _bearer, _ = _arango()
+    assert basic.slot_text(slot) == found
+
+
+def test_the_shared_header_finds_the_label_in_whichever_placement_the_client_wrote():
+    ctype, _basic, bearer_placement, _ = _arango()
+    basic_slot = 'Basic ' + base64.b64encode(f'{LABEL_TEXT}:'.encode('latin-1')).decode('ascii')
+    for slot in (basic_slot, f'bearer {LABEL_TEXT}', f'Bearer {LABEL_TEXT}'):
+        label, path = label_and_path(ctype, {'authorization': slot}.get, {}.get, '/_api/version')
+        assert (label, path) == (LABEL_TEXT, '/_api/version'), slot
+    # On a shared header the bearer placement reads its own slot only: a Basic one is not its label
+    assert bearer_placement.slot_text(basic_slot) is None
+
+
+def test_a_connection_holds_exactly_one_one_of_group_and_a_basic_user_it_can_write():
+    ctype, *_ = _arango()
+    assert one_of_problem(ctype, held_fields({'url': 'u', 'user': 'root', 'password': 'pw'})) is None
+    assert one_of_problem(ctype, held_fields({'url': 'u', 'token': 'jwt'})) is None
+    assert one_of_problem(ctype, held_fields({'url': 'u', 'user': 'root', 'token': 'jwt'})) == (
+        'The arangoish connection holds user and token together: a connection holds exactly one of user or token'
+    )
+    assert one_of_problem(ctype, held_fields({'url': 'u', 'user': '', 'password': 'pw'})) == (
+        'The arangoish connection holds none of user or token: a connection holds exactly one of them'
+    )
+    assert basic_auth_problem(ctype, {'user': 'root', 'password': ''}) is None
+    assert basic_auth_problem(ctype, {'user': 'ro:ot'}) == (
+        'user',
+        'The arangoish connection\'s user holds a ":", which the user of a Basic credential cannot hold',
+    )
+    # A type with no oneOf and no Basic placement has nothing to say
+    plain = parse_type('acme', bearer())
+    assert one_of_problem(plain, ()) is None and basic_auth_problem(plain, {'apikey': 'a:b'}) is None

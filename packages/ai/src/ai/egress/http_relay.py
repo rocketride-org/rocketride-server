@@ -101,7 +101,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from .credential_types import CredentialType, CredentialTypes, FieldMissing, pem_problem
+from .credential_types import ConnectionFieldError, CredentialType, CredentialTypes, FieldMissing, pem_problem
 from .destination import DestinationRefused, Resolver, check_proxy_name, is_private, resolve_destination
 from .flows import FlowError
 from .identity import EngineRef, Grant, Identity, IdentityError
@@ -464,9 +464,12 @@ def label_and_path(
 
     The hooks' ``x-rr-credential`` comes first; a client with no hook carries
     the label in the type's own slot: a header or query parameter, read
-    without the value's literal text (``Bearer``), or the path where a url
-    placement puts the key (``/bot<label>/...``). That path slot is taken out
-    whichever way the label came, so the key is never written beside it.
+    without the value's literal text (``Bearer``), the user of a Basic
+    credential (``Basic base64(<label>:)``), or the path where a url
+    placement puts the key (``/bot<label>/...``). On a header two placements
+    share, each reads the slot only when its own literal text is there. That
+    path slot is taken out whichever way the label came, so the key is never
+    written beside it.
 
     Args:
         ctype: The credential type.
@@ -768,6 +771,8 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
     connection leaves out or empty is left out whole: a keyless connection
     sends no ``Authorization`` at all, never a bare ``Bearer``. The engine's
     own header in that slot is dropped all the same (:func:`_upstream_headers`).
+    A Basic placement writes ``Basic base64(user:password)`` as requests does,
+    left out (when optional) for an empty user; an empty password is written.
 
     Args:
         ctype: The credential type.
@@ -780,7 +785,8 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
         Refused: 403 ``credential_incomplete`` for a field the connection
             does not hold that a placement other than an optional one
             names (named, never a value), 403 ``unsupported_credential``
-            for a value no header can carry.
+            for a value no header can carry (a Basic user holding ``:``, a
+            Basic user or password outside Latin-1 among them).
     """
     headers: List[Tuple[str, str]] = []
     query: List[Tuple[str, str]] = []
@@ -800,8 +806,8 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
                         if name in placement.signer.required:
                             raise
             elif placement.kind == 'header':
-                # base64 is ASCII, so an encoded value always passes the check below
-                value = placement.encode(placement.value.render(grant.value))
+                # base64 is ASCII (an encoded value, a Basic credential), so it always passes the check below
+                value = placement.write(grant.value)
                 if _HEADER_UNSAFE.search(value):
                     raise Refused(
                         403, 'unsupported_credential', f'The {ctype.name} connection holds a value no header can carry'
@@ -815,6 +821,9 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
         raise Refused(
             403, 'credential_incomplete', f'The {ctype.name} connection has no {missing.name} field'
         ) from None
+    except ConnectionFieldError as unwritable:
+        # A Basic user holding ":", or a user or password outside Latin-1: named, never quoted
+        raise Refused(403, 'unsupported_credential', f"The {ctype.name} connection's {unwritable}") from None
     return Rendered(tuple(headers), tuple(query), prefix, tuple(signed))
 
 
@@ -860,7 +869,8 @@ def secret_texts(grant: Grant, ctype: Optional[CredentialType] = None) -> Secret
 
     With the type, a header placement that base64-encodes a value with text
     around the secret (``"Bearer $apikey"``) adds the encoded rendered value
-    too: its base64 is not the base64 of the secret alone.
+    too: its base64 is not the base64 of the secret alone. So does a Basic
+    placement reading a secret field (``Basic base64(user:password)``).
 
     Args:
         grant: The grant.
@@ -889,16 +899,19 @@ def secret_texts(grant: Grant, ctype: Optional[CredentialType] = None) -> Secret
             base64.b64encode(value.encode('utf-8', 'surrogatepass')).decode('ascii'),
         }
         (anywhere if len(value) >= _LEAK_MIN else whole).update(forms)
-    # Each base64 header placement that reads a secret field, as it is written
+    # Each base64 header placement (an encoded value, a Basic credential) that reads a secret field, as it is written
     for placement in ctype.auth if ctype is not None else ():
-        if placement.kind != 'header' or placement.encoding != 'base64' or placement.value is None:
+        if placement.kind != 'header' or (placement.encoding != 'base64' and placement.basic is None):
             continue
-        if not set(placement.value.names) & set(grant.secrets):
+        if not set(placement.reads) & set(grant.secrets):
             continue
         try:
-            encoded = placement.encode(placement.value.render(grant.value))
-        except FieldMissing:
+            encoded = placement.write(grant.value)
+        except (FieldMissing, ConnectionFieldError):
             continue
+        # A Basic credential's base64 alone: found inside an echoed "Basic ..." as well
+        if placement.basic is not None:
+            encoded = encoded.partition(' ')[2]
         if encoded:
             (anywhere if len(encoded) >= _LEAK_MIN else whole).add(encoded)
     return SecretTexts(frozenset(anywhere), frozenset(whole))

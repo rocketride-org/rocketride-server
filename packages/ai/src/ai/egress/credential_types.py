@@ -151,6 +151,18 @@ host template (the login lane resolves its origin itself), and holds instead:
   header placements only.
 - A header placement's ``encoding``: ``base64`` writes the rendered value's
   UTF-8 bytes in base64 (Milvus's ``authorization``).
+- A header placement's ``basic``: ``{"user": "$field", "password": "$field"}``
+  in place of ``value`` (and of ``encoding``): it writes ``Basic `` and the
+  base64 of ``user:password`` encoded Latin-1, exactly as requests'
+  ``HTTPBasicAuth`` writes it. The password's field is a secret one and may
+  be empty; a user never holds ``:``. Optional, it is left out when the
+  user's field is empty (an empty password does not leave it out).
+- ``oneOf``: two or more groups of the type's fields, no field in two
+  (``[["user"], ["token"]]``): a connection holds exactly one group, every
+  field of it non-empty (checked as it is saved and as its grant is built).
+  Two header placements may write the same header only when both are
+  optional and each reads every field of a different group, so no
+  connection ever writes both (ArangoDB's Basic user or its JWT).
 """
 
 from __future__ import annotations
@@ -161,6 +173,7 @@ import re
 import ssl
 import threading
 from dataclasses import dataclass, field, replace
+from itertools import combinations
 from types import MappingProxyType
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit
@@ -224,6 +237,8 @@ SCHEMA_KEYS = frozenset(
         'scopeListing',
         'defaultPort',
         'timeouts',
+        # The groups of fields a connection holds exactly one of
+        'oneOf',
     }
 )
 
@@ -295,6 +310,23 @@ TRANSPORTS = ('http', 'grpc')
 #: rendered text's UTF-8 bytes in base64 (Milvus's ``authorization``).
 ENCODINGS = ('base64',)
 
+#: Why a header placement's ``basic``, or a type's ``oneOf``, is not one the proxy can write:
+#: the words the engine's parser (services.cpp: checkAuth, checkOneOf, checkSharedHeaders)
+#: writes too.
+_BASIC_FORM = 'has a "basic" that is not {"user": "$field", "password": "$field"}'
+_BASIC_BESIDE = 'has a "basic" beside a "value" or an "encoding": a basic placement writes its value itself'
+_BASIC_HEADER_ONLY = 'has a "basic", which only a header placement takes'
+_ONE_OF_FORM = 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'
+_SHARED_HEADER = (
+    'has two auth entries that write the header "{name}": two may share a header only when both '
+    'are optional and each reads every field of a different "oneOf" group'
+)
+
+#: Why a connection's Basic user or password cannot be written (requests' ``_basic_auth_str``
+#: encodes both Latin-1, and the first ":" ends the user), naming the field, never its value.
+_BASIC_COLON = '{field} holds a ":", which the user of a Basic credential cannot hold'
+_BASIC_LATIN1 = '{field} holds a character outside Latin-1, which a Basic credential cannot carry'
+
 #: A gRPC service's full name, as ``:path`` carries it: dotted identifiers
 #: (``milvus.proto.milvus.MilvusService``).
 _GRPC_SERVICE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*')
@@ -307,7 +339,7 @@ _CREDENTIAL_METADATA = frozenset({'authorization', 'x-api-key', 'api-key', 'prox
 
 #: The keys each kind of placement holds.
 PLACEMENT_KEYS: Mapping[str, FrozenSet[str]] = {
-    'header': frozenset({'type', 'name', 'value', 'optional', 'encoding'}),
+    'header': frozenset({'type', 'name', 'value', 'optional', 'encoding', 'basic'}),
     'query': frozenset({'type', 'name', 'value', 'optional'}),
     'url': frozenset({'type', 'value'}),
     'frame': frozenset({'type', 'pointer', 'when', 'value'}),
@@ -370,6 +402,7 @@ _HTTP_ONLY_KEYS = frozenset(
         'scopePatterns',
         'scopeListing',
         'defaultPort',
+        'oneOf',
     }
 )
 
@@ -528,7 +561,7 @@ class Template:
             parts.append(literal)
         return ''.join(parts)
 
-    def label_in(self, text: Optional[str]) -> Optional[str]:
+    def label_in(self, text: Optional[str], strict: bool = False) -> Optional[str]:
         """
         The label a client with no hook sent where this value's one field goes.
 
@@ -537,18 +570,125 @@ class Template:
 
         Args:
             text: What the request carries in the placement's slot.
+            strict: The literal text must be there: the slot is one another
+                placement writes too (``bearer $token`` beside a ``basic``),
+                so text without it is the other's.
 
         Returns:
-            The label's text, or None when the slot is empty or the value names more than one field.
+            The label's text, or None when the slot is empty, the value names
+            more than one field, or (strict) the literal text is not there.
         """
         if text is None or len(self.names) != 1:
             return None
         prefix, suffix = self.literals
         if prefix and text[: len(prefix)].lower() == prefix.lower():
             text = text[len(prefix) :]
+        elif prefix and strict:
+            return None
         if suffix and text[-len(suffix) :].lower() == suffix.lower():
             text = text[: -len(suffix)]
+        elif suffix and strict:
+            return None
         return text.strip() or None
+
+
+#: The scheme a Basic credential's header value starts with (RFC 7617), compared without case.
+_BASIC_SCHEME = 'basic '
+
+
+@dataclass(frozen=True)
+class BasicAuth:
+    """
+    A header placement's ``basic``: the user and password it writes as ``Basic base64(user ":" password)``.
+
+    Written as requests' ``_basic_auth_str`` writes it (python-arango's
+    ``HTTPBasicAuth``): each encoded Latin-1, joined by ``:``, in base64.
+
+    Attributes:
+        user: The user: one ``$field``.
+        password: The password: one ``$field``, a secret one; empty or missing is an empty password.
+    """
+
+    user: Template
+    password: Template
+
+    @property
+    def names(self) -> Tuple[str, str]:
+        """The user's field and the password's, by short name."""
+        return self.user.names[0], self.password.names[0]
+
+    def check(self, value_of: Callable[[str], Optional[str]]) -> None:
+        """
+        Refuse a user or password that cannot be written: a user holding ``:``, either outside Latin-1.
+
+        Args:
+            value_of: A field's value by short name, or None when the connection has none.
+
+        Raises:
+            ConnectionFieldError: Naming the field, never its value.
+        """
+        user_field, password_field = self.names
+        for name in (user_field, password_field):
+            value = value_of(name)
+            if not isinstance(value, str):
+                continue
+            # The first ":" ends the user (RFC 7617): a user holding one would be read as another
+            if name == user_field and ':' in value:
+                raise ConnectionFieldError(name, _BASIC_COLON.format(field=name))
+            try:
+                value.encode('latin-1')
+            except UnicodeEncodeError:
+                raise ConnectionFieldError(name, _BASIC_LATIN1.format(field=name)) from None
+
+    def render(self, value_of: Callable[[str], Optional[str]]) -> str:
+        """
+        The header's value: ``Basic `` and the base64 of ``user:password``, each encoded Latin-1.
+
+        Args:
+            value_of: A field's value by short name, or None when the connection has none.
+
+        Returns:
+            The value, ASCII.
+
+        Raises:
+            FieldMissing: The connection holds no user (or an empty one); an
+                empty or missing password is written empty, as requests writes it.
+            ConnectionFieldError: A user or password that cannot be written (:meth:`check`).
+        """
+        user_field, password_field = self.names
+        user = value_of(user_field)
+        if not user:
+            raise FieldMissing(user_field)
+        self.check(value_of)
+        password = value_of(password_field) or ''
+        joined = user.encode('latin-1') + b':' + password.encode('latin-1')
+        return 'Basic ' + base64.b64encode(joined).decode('ascii')
+
+    def label_in(self, text: Optional[str]) -> Optional[str]:
+        """
+        The label a client with no hook sent as the user: ``Basic base64(<label>:)``.
+
+        Args:
+            text: What the request carries in the placement's header.
+
+        Returns:
+            The user's part, stripped, of strict base64 of Latin-1 text after
+            ``Basic `` (any case), split at its first ``:``; None for anything
+            else: another scheme, base64 that is not, no ``:``, an empty user.
+        """
+        if text is None:
+            return None
+        text = text.strip()
+        if text[: len(_BASIC_SCHEME)].lower() != _BASIC_SCHEME:
+            return None
+        try:
+            decoded = base64.b64decode(text[len(_BASIC_SCHEME) :].strip(), validate=True).decode('latin-1')
+        except ValueError:
+            return None
+        user, sep, _password = decoded.partition(':')
+        if not sep:
+            return None
+        return user.strip() or None
 
 
 @dataclass(frozen=True)
@@ -572,6 +712,12 @@ class Placement:
         encoding: For ``header``, how the rendered value is written: ``''``
             as it is, ``base64`` as its UTF-8 bytes in base64 (applied after
             the :meth:`left_out` skip, so a left-out value is never encoded).
+        basic: For ``header``, the user and password it writes as a Basic
+            credential in place of a value; None for a placement with a value.
+        shared: For ``header``, another placement writes the same header
+            (each optional, a ``oneOf`` keeping them apart): a client's
+            label is read from the slot only when its literal text is there
+            (:meth:`slot_text`).
     """
 
     kind: str
@@ -583,10 +729,28 @@ class Placement:
     values: Tuple[Tuple[str, Template], ...] = ()
     optional: bool = False
     encoding: str = ''
+    basic: Optional[BasicAuth] = None
+    shared: bool = False
+
+    @property
+    def reads(self) -> Tuple[str, ...]:
+        """The fields what it writes reads, by short name: its value's, or its Basic user's and password's."""
+        if self.basic is not None:
+            return self.basic.names
+        return self.value.names if self.value is not None else ()
+
+    @property
+    def gate(self) -> FrozenSet[str]:
+        """The fields an optional one is left out when one of is empty: its value's, or its Basic user alone."""
+        if self.basic is not None:
+            return frozenset(self.basic.names[:1])
+        return frozenset(self.value.names) if self.value is not None else frozenset()
 
     def left_out(self, value_of: Callable[[str], Optional[str]]) -> bool:
         """
         Whether an optional placement is left out for a connection: a field its value names is missing or empty.
+
+        A Basic one is left out when its user is: an empty password is a password.
 
         Args:
             value_of: A field's value by short name, or None when the connection has none.
@@ -597,7 +761,26 @@ class Placement:
             ``Bearer``); False for every other, which is written, or refused
             for a missing field.
         """
-        return self.optional and self.value is not None and not all(value_of(name) for name in self.value.names)
+        gate = self.gate
+        return self.optional and bool(gate) and not all(value_of(name) for name in gate)
+
+    def write(self, value_of: Callable[[str], Optional[str]]) -> str:
+        """
+        A header placement's value as the slot carries it, with the connection's fields written in.
+
+        Args:
+            value_of: A field's value by short name, or None when the connection has none.
+
+        Returns:
+            The Basic credential (:meth:`BasicAuth.render`), or the rendered value as :meth:`encode` writes it.
+
+        Raises:
+            FieldMissing: A field the connection does not hold.
+            ConnectionFieldError: A Basic user or password that cannot be written.
+        """
+        if self.basic is not None:
+            return self.basic.render(value_of)
+        return self.encode(self.value.render(value_of))
 
     def encode(self, text: str) -> str:
         """
@@ -621,18 +804,24 @@ class Placement:
             text: The slot's value as the request carries it.
 
         Returns:
-            The text where the key would go (:meth:`Template.label_in`), or
+            The text where the key would go (:meth:`Template.label_in`; for
+            a Basic one, the user's part, :meth:`BasicAuth.label_in`), or
             None when the slot is empty, does not decode as strict base64 of
-            UTF-8 text, or the value names more than one field.
+            UTF-8 text, or the value names more than one field. On a shared
+            header the value's literal text must be there.
         """
-        if text is None or self.value is None:
+        if text is None:
+            return None
+        if self.basic is not None:
+            return self.basic.label_in(text)
+        if self.value is None:
             return None
         if self.encoding == 'base64':
             try:
                 text = base64.b64decode(text.strip(), validate=True).decode('utf-8')
             except (ValueError, UnicodeDecodeError):
                 return None
-        return self.value.label_in(text)
+        return self.value.label_in(text, strict=self.shared)
 
     def split_path(self, path: str) -> Optional[Tuple[str, str]]:
         """
@@ -887,6 +1076,8 @@ class CredentialType:
         test_list: The listing request its Test sends when a connection's
             scope is a pattern or every target (``testList``), which no single
             target could stand for; None when it has none.
+        one_of: The groups of fields a connection holds exactly one of
+            (``oneOf``), each by short name; empty when it has none.
     """
 
     name: str
@@ -920,6 +1111,7 @@ class CredentialType:
     grpc_metadata: Tuple[str, ...] = ()
     test: Optional[TypeTest] = None
     test_list: Optional[TypeTest] = None
+    one_of: Tuple[Tuple[str, ...], ...] = ()
 
     def region(self, region_id: Any) -> Optional[Region]:
         """
@@ -1639,6 +1831,81 @@ def tls_field_problem(ctype: 'CredentialType', fields: Mapping[str, Any]) -> Opt
     return None
 
 
+def held_fields(values: Mapping[str, Any]) -> FrozenSet[str]:
+    """
+    The fields a connection holds: those with a value that is not empty.
+
+    Args:
+        values: Its fields, plain and secret, by short name.
+
+    Returns:
+        The names of those holding something other than None, ``''``, ``[]`` or ``{}``.
+    """
+    return frozenset(str(name) for name, value in values.items() if value not in (None, '', [], {}))
+
+
+def _group_words(groups: Iterable[Tuple[str, ...]]) -> str:
+    """``oneOf`` groups for people: ``user or token``; a group of several fields in parentheses."""
+    return ' or '.join(group[0] if len(group) == 1 else f'({" and ".join(group)})' for group in groups)
+
+
+def one_of_problem(ctype: 'CredentialType', held: Iterable[str]) -> Optional[str]:
+    """
+    Why a connection does not hold exactly one of its type's ``oneOf`` groups, as a sentence; None when it does.
+
+    The one check, made when a connection is saved (``cmd_credentials``) and
+    again when its grant is built (``task_identity.grant_for_row``). A group
+    is held when every field of it is (:func:`held_fields`).
+
+    Args:
+        ctype: The connection's type.
+        held: The names of the fields the connection holds.
+
+    Returns:
+        ``The arangodb connection holds user and token together: a connection
+        holds exactly one of user or token``, or ``... holds none of user or
+        token: ...``; names its fields, never a value. None for a type with
+        no ``oneOf``.
+    """
+    if not ctype.one_of:
+        return None
+    names = set(held)
+    found = [group for group in ctype.one_of if all(name in names for name in group)]
+    every = _group_words(ctype.one_of)
+    if not found:
+        return f'The {ctype.name} connection holds none of {every}: a connection holds exactly one of them'
+    if len(found) > 1:
+        together = ' and '.join(_group_words([group]) for group in found)
+        return f'The {ctype.name} connection holds {together} together: a connection holds exactly one of {every}'
+    return None
+
+
+def basic_auth_problem(ctype: 'CredentialType', values: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
+    """
+    Why a connection's Basic user or password cannot be written: the field and a sentence; None when it can.
+
+    The one check, made when a connection is saved (on the values given) and
+    again when its grant is built and its placement written.
+
+    Args:
+        ctype: The connection's type.
+        values: Its fields, plain and secret, by short name.
+
+    Returns:
+        ``(field, sentence)`` for a user holding ``:`` or a user or password
+        outside Latin-1 (:meth:`BasicAuth.check`), naming the field, never
+        its value; None otherwise, or for a type with no ``basic`` placement.
+    """
+    for placement in ctype.auth:
+        if placement.basic is None:
+            continue
+        try:
+            placement.basic.check(values.get)
+        except ConnectionFieldError as error:
+            return error.field, f"The {ctype.name} connection's {error}"
+    return None
+
+
 def _builtin(schema: Mapping[str, Any], key: str, where: str, known: FrozenSet[str], what: str) -> str:
     """
     A named built-in the type relies on (an OAuth flow), refused unless the proxy runs it.
@@ -1680,7 +1947,58 @@ def _when(raw: Any, where: str) -> Tuple[Tuple[str, Tuple[Any, ...]], ...]:
     return tuple(pairs)
 
 
-def _placement(raw: Any, where: str, fields: Tuple[str, ...], required: FrozenSet[str] = frozenset()) -> Placement:
+def _basic(raw: Mapping[str, Any], where: str, fields: Tuple[str, ...], secret: FrozenSet[str]) -> BasicAuth:
+    """
+    A header placement's ``basic``: ``{"user": "$field", "password": "$field"}``, in place of its value.
+
+    The same check as the engine's (services.cpp, checkAuth and
+    checkBasicPasswords), in the same words.
+
+    Args:
+        raw: The entry, a header placement holding ``basic``.
+        where: What a refusal names.
+        fields: The type's fields' short names.
+        secret: The short names of its fields marked ``secret: true``.
+
+    Returns:
+        The user and password.
+
+    Raises:
+        CredentialTypeError: ``basic`` beside a value or an encoding; not
+            exactly a user and a password each one ``$field``; a field the
+            type does not have; a password read from a field that is not secret.
+    """
+    if 'value' in raw or 'encoding' in raw:
+        raise CredentialTypeError(f'{where} {_BASIC_BESIDE}')
+    basic = raw['basic']
+    if not isinstance(basic, Mapping) or set(basic) != {'user', 'password'}:
+        raise CredentialTypeError(f'{where} {_BASIC_FORM}')
+    parts = []
+    for key in ('user', 'password'):
+        text = basic[key]
+        if not isinstance(text, str) or not _ORIGIN_FIELD.fullmatch(text):
+            raise CredentialTypeError(f'{where} {_BASIC_FORM}')
+        parts.append(Template.parse(text, f"{where}'s basic {key}"))
+    user, password = parts
+    for template in parts:
+        if template.names[0] not in fields:
+            raise CredentialTypeError(f'{where} reads ${template.names[0]}, which is none of its fields')
+    # A password is kept in the keyring, never in a plain field listed to everyone who sees the connection
+    if password.names[0] not in secret:
+        raise CredentialTypeError(
+            f'{where} has a "basic" whose password reads ${password.names[0]}, a field without "secret": true - '
+            'a password is read from a secret field only'
+        )
+    return BasicAuth(user, password)
+
+
+def _placement(
+    raw: Any,
+    where: str,
+    fields: Tuple[str, ...],
+    required: FrozenSet[str] = frozenset(),
+    secret: FrozenSet[str] = frozenset(),
+) -> Placement:
     """
     Read one ``auth`` entry.
 
@@ -1690,6 +2008,8 @@ def _placement(raw: Any, where: str, fields: Tuple[str, ...], required: FrozenSe
         fields: The type's fields' short names: the only names a value may read.
         required: The short names of the fields the type requires: none of
             them may be read by an optional placement.
+        secret: The short names of its fields marked ``secret: true``: a
+            ``basic`` password's field is one.
 
     Returns:
         The placement.
@@ -1697,16 +2017,20 @@ def _placement(raw: Any, where: str, fields: Tuple[str, ...], required: FrozenSe
     Raises:
         CredentialTypeError: An entry the proxy cannot apply: ``optional``
             on a placement that is not a ``header`` or ``query``, not true
-            or false, or on one that reads a field the type requires, among
-            the rest.
+            or false, or on one that reads a field the type requires; a
+            ``basic`` that is not a header's, or not one the proxy can write
+            (:func:`_basic`), among the rest.
     """
     # Step 1: an object of a known kind, holding only that kind's keys; the
-    # kind is text before the lookup, which a list would make raise TypeError
+    # kind is text before the lookup, which a list would make raise TypeError.
+    # A Basic credential is a header's alone, said in the engine's words
     if not isinstance(raw, Mapping):
         raise CredentialTypeError(f'{where} is an object')
     kind = raw.get('type')
     if not isinstance(kind, str) or kind not in PLACEMENT_KEYS:
         raise CredentialTypeError(f'{where} is of type {", ".join(sorted(PLACEMENT_KEYS))}, not {kind!r}')
+    if 'basic' in raw and kind != 'header':
+        raise CredentialTypeError(f'{where} {_BASIC_HEADER_ONLY}')
     unknown = sorted(str(key) for key in raw if key not in PLACEMENT_KEYS[kind])
     if unknown:
         raise CredentialTypeError(f'{where} holds {", ".join(unknown)}, which a {kind} placement does not take')
@@ -1738,11 +2062,15 @@ def _placement(raw: Any, where: str, fields: Tuple[str, ...], required: FrozenSe
             values.append((key, template))
         return Placement(kind, signer=signer, values=tuple(values))
 
-    # Step 3: the value, reading only the type's fields, then where it goes
-    value = Template.parse(raw.get('value'), f"{where}'s value")
-    unknown = sorted(set(value.names) - set(fields))
-    if unknown:
-        raise CredentialTypeError(f"{where}'s value reads {', '.join(unknown)}, which is no field of the type")
+    # Step 3: the value (or a header's Basic user and password), reading only the type's fields, then where it goes
+    basic = _basic(raw, where, fields, secret) if 'basic' in raw else None
+    value = None
+    if basic is None:
+        value = Template.parse(raw.get('value'), f"{where}'s value")
+        unknown = sorted(set(value.names) - set(fields))
+        if unknown:
+            raise CredentialTypeError(f"{where}'s value reads {', '.join(unknown)}, which is no field of the type")
+    reads = basic.names if basic is not None else value.names
     if kind in ('header', 'query'):
         # Optional: left out whole when a field it reads is missing or empty,
         # so it reads none the type requires. Said outright, never inferred
@@ -1750,7 +2078,7 @@ def _placement(raw: Any, where: str, fields: Tuple[str, ...], required: FrozenSe
         optional = raw.get('optional', False)
         if not isinstance(optional, bool):
             raise CredentialTypeError(f"{where}'s optional is true or false")
-        demanded = sorted(set(value.names) & required) if optional else []
+        demanded = sorted(set(reads) & required) if optional else []
         if demanded:
             raise CredentialTypeError(
                 f'{where} is optional, but its value reads {", ".join(demanded)}, which the type requires'
@@ -1771,7 +2099,7 @@ def _placement(raw: Any, where: str, fields: Tuple[str, ...], required: FrozenSe
             encoding = raw.get('encoding', '')
             if 'encoding' in raw and encoding not in ENCODINGS:
                 raise CredentialTypeError(f'{where} has the encoding {encoding!r}, not {", ".join(ENCODINGS)}')
-        return Placement(kind, value, name=name, optional=optional, encoding=encoding)
+        return Placement(kind, value, name=name, optional=optional, encoding=encoding, basic=basic)
     if kind == 'url':
         if not value.text.startswith('/') or any(c in value.text for c in '?#'):
             raise CredentialTypeError(f'{where}\'s value is a path prefix starting with "/", such as "/bot$token"')
@@ -1803,6 +2131,103 @@ def _fields_named(properties: Any, name: str, found: List[Mapping[str, Any]]) ->
             for branch in branches.values():
                 if isinstance(branch, Mapping) and isinstance(branch.get('properties'), list):
                     _fields_named(branch['properties'], name, found)
+
+
+def _one_of(
+    schema: Mapping[str, Any], where: str, fields: Tuple[str, ...], required: FrozenSet[str]
+) -> Tuple[Tuple[str, ...], ...]:
+    """
+    A type's ``oneOf``: two or more groups of its fields, a connection holding exactly one.
+
+    The same check as the engine's (services.cpp, checkOneOf and
+    resolveCredentialType), in the same words.
+
+    Args:
+        schema: The type as the engine resolved it.
+        where: What a refusal names.
+        fields: Its fields' short names.
+        required: The short names of the fields it requires.
+
+    Returns:
+        The groups, each its fields' short names in order; empty when the type has no ``oneOf``.
+
+    Raises:
+        CredentialTypeError: Not a list of two or more non-empty lists of
+            names, a field in two groups (or twice in one), a field the type
+            does not have, or one it requires (every connection holds it).
+    """
+    if 'oneOf' not in schema:
+        return ()
+    raw = schema['oneOf']
+    form = CredentialTypeError(f'{where} {_ONE_OF_FORM}')
+    if not isinstance(raw, list) or len(raw) < 2:
+        raise form
+    groups: List[Tuple[str, ...]] = []
+    seen: Set[str] = set()
+    for group in raw:
+        if not isinstance(group, list) or not group:
+            raise form
+        for name in group:
+            if not isinstance(name, str) or not name or name in seen:
+                raise form
+            seen.add(name)
+        groups.append(tuple(group))
+    for group in groups:
+        for name in group:
+            if name not in fields:
+                raise CredentialTypeError(f'{where} reads ${name}, which is none of its fields')
+    for group in groups:
+        for name in group:
+            if name in required:
+                raise CredentialTypeError(
+                    f'{where} has a "oneOf" that names ${name}, a field the type requires - '
+                    'a connection holds one group or another'
+                )
+    return tuple(groups)
+
+
+def _shared_headers(
+    placements: Tuple[Placement, ...], one_of: Tuple[Tuple[str, ...], ...], where: str
+) -> Tuple[Placement, ...]:
+    """
+    Refuse two placements writing one header unless no connection can write both, and mark the ones that share.
+
+    Two may share a header only when both are optional and each reads every
+    field of a different ``oneOf`` group (:attr:`Placement.gate`): a
+    connection writing one holds that one's group, and holds exactly one,
+    so never both (ArangoDB's Basic user beside its ``bearer $token``). The
+    same check as the engine's (services.cpp, checkSharedHeaders), in the
+    same words.
+
+    Args:
+        placements: The type's placements, read.
+        one_of: Its ``oneOf`` groups.
+        where: What a refusal names.
+
+    Returns:
+        The placements, each one on a shared header marked ``shared``.
+
+    Raises:
+        CredentialTypeError: Two placements on one header that a connection could write together.
+    """
+    by_name: Dict[str, List[int]] = {}
+    for index, placement in enumerate(placements):
+        if placement.kind == 'header':
+            by_name.setdefault(placement.name, []).append(index)
+
+    def groups_of(placement: Placement) -> List[Tuple[str, ...]]:
+        """The groups whose every field the placement's gate reads."""
+        return [group for group in one_of if set(group) <= placement.gate]
+
+    shared: Set[int] = set()
+    for name, indexes in by_name.items():
+        for first, second in combinations(indexes, 2):
+            one, two = placements[first], placements[second]
+            apart = any(a != b for a in groups_of(one) for b in groups_of(two))
+            if not (one.optional and two.optional and apart):
+                raise CredentialTypeError(f'{where} {_SHARED_HEADER.format(name=name)}')
+            shared.update((first, second))
+    return tuple(replace(p, shared=True) if index in shared else p for index, p in enumerate(placements))
 
 
 def _regions(schema: Mapping[str, Any], where: str, placements: Tuple[Placement, ...]) -> Tuple[Region, ...]:
@@ -1989,12 +2414,16 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     # Step 2: its fields; one at "scopes" makes it a type with scopes
     fields, scoped, required = _fields(schema.get('properties'), where)
 
-    # Step 3: where its credential goes; an optional placement reads no field it requires
+    # Step 3: where its credential goes; an optional placement reads no field it requires,
+    # and a Basic password is read from a secret field
     auth = schema.get('auth')
     if not isinstance(auth, list) or not auth:
         raise CredentialTypeError(f'{where}: auth lists where the credential goes')
+    sealed_fields: Set[str] = set()
+    _field_names(schema.get('properties'), [], where, secret=sealed_fields)
     placements = tuple(
-        _placement(entry, f'{where}: auth entry {index + 1}', fields, required) for index, entry in enumerate(auth)
+        _placement(entry, f'{where}: auth entry {index + 1}', fields, required, frozenset(sealed_fields))
+        for index, entry in enumerate(auth)
     )
     frames = [p for p in placements if p.kind == 'frame']
     if frames and len(frames) != len(placements):
@@ -2003,6 +2432,11 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         raise CredentialTypeError(f'{where}: auth holds one url placement at most')
     if any(p.kind == 'sign' for p in placements) and len(placements) != 1:
         raise CredentialTypeError(f'{where}: a type whose requests are signed takes its credential nowhere else')
+
+    # Step 3b: the groups of fields a connection holds exactly one of, and the headers two
+    # placements write, each kept apart by them
+    one_of = _one_of(schema, where, fields, required)
+    placements = _shared_headers(placements, one_of, where)
 
     # Step 4: its origin, fixed or a connection's field; a frame socket opens before any grant, so it is fixed.
     # A type may instead offer regions, or build its host from a field (a host template)
@@ -2163,9 +2597,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         minted_at = {
             (placement.kind, placement.name.lower())
             for placement in placements
-            if placement.kind in ('header', 'query')
-            and placement.value is not None
-            and set(placement.value.names) & token_flow.provides
+            if placement.kind in ('header', 'query') and set(placement.reads) & token_flow.provides
         }
         clash = sorted(f'{kind} {name}' for kind, name in minted_at & judged)
         if clash:
@@ -2230,6 +2662,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         grpc_services=grpc_services,
         grpc_metadata=grpc_metadata,
         unprefixed=unprefixed,
+        one_of=one_of,
     )
 
     # Step 10: each test judged by the very function a live request is, so a test

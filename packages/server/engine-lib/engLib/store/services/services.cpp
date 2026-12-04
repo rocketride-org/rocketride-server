@@ -110,7 +110,7 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 31> TypeKeys{
+static constexpr std::array<const char *, 32> TypeKeys{
     "label",        "description",  "properties",    "origin",
     "auth",         "allow",        "deny",          "bodyTargets",
     "usage",        "includeUsage", "clientBase",    "authorize",
@@ -118,7 +118,8 @@ static constexpr std::array<const char *, 31> TypeKeys{
     "regions",      "hostLabels",   "transport",     "grpcServices",
     "unprefixed",   "grpcMetadata", "objectPaths",   "tls",
     "test",         "testList",     "customOrigin",  "scopePatterns",
-    "scopeListing", "defaultPort",  "timeouts"};
+    "scopeListing", "defaultPort",  "timeouts",
+    "oneOf"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1168,6 +1169,9 @@ static Text checkRegionsAndTemplate(const json::Value &decl) {
     return {};
 }
 
+// A value that is exactly one "$field" (defined with the login type's checks)
+static bool readsField(const json::Value &value, std::vector<Text> &refs);
+
 //-------------------------------------------------------------------------
 /// @details
 ///		Reads one "auth" entry: where the proxy puts the credential.
@@ -1182,7 +1186,12 @@ static Text checkRegionsAndTemplate(const json::Value &decl) {
 ///		"optional" (a header or a query parameter only) leaves the whole
 ///		placement out when a field it reads is missing or empty; which
 ///		fields it may read is checked once they are expanded
-///		(checkOptionalPlacements)
+///		(checkOptionalPlacements). A header may hold "basic":
+///		{"user": "$field", "password": "$field"} in place of a value (and
+///		of an encoding), written "Basic " and the base64 of user ":"
+///		password; its password's field is a secret one
+///		(checkBasicPasswords). The same words as the proxy's _placement
+///		and _basic (credential_types.py)
 ///	@param[in] entry
 ///		The entry
 ///	@param[out] refs
@@ -1193,10 +1202,14 @@ static Text checkAuth(const json::Value &entry, std::vector<Text> &refs) {
         return "is not an object with a \"type\"";
     const std::string type = entry["type"].asString();
 
+    // A Basic credential is a header's alone
+    if (entry.isMember("basic") && type != "header")
+        return "has a \"basic\", which only a header placement takes";
+
     // The members each placement takes
     std::vector<std::string> members;
     if (type == "header")
-        members = {"type", "name", "value", "optional", "encoding"};
+        members = {"type", "name", "value", "optional", "encoding", "basic"};
     else if (type == "query")
         members = {"type", "name", "value", "optional"};
     else if (type == "url")
@@ -1239,6 +1252,28 @@ static Text checkAuth(const json::Value &entry, std::vector<Text> &refs) {
     if (type == "header" && entry.isMember("encoding") &&
         (!entry["encoding"].isString() || entry["encoding"].asString() != "base64"))
         return "has an \"encoding\" that is not \"base64\"";
+
+    // A Basic credential in place of a value: a user and a password, each
+    // one "$field", written by the proxy as requests' HTTPBasicAuth writes
+    // them
+    if (entry.isMember("basic")) {
+        if (entry.isMember("value") || entry.isMember("encoding"))
+            return "has a \"basic\" beside a \"value\" or an \"encoding\": a "
+                   "basic placement writes its value itself";
+        const auto &basic = entry["basic"];
+        const char *form =
+            "has a \"basic\" that is not {\"user\": \"$field\", "
+            "\"password\": \"$field\"}";
+        if (!basic.isObject() || basic.size() != 2 || !basic.isMember("user") ||
+            !basic.isMember("password"))
+            return form;
+        std::vector<Text> reads;
+        if (!readsField(basic["user"], reads) ||
+            !readsField(basic["password"], reads))
+            return form;
+        refs.insert(refs.end(), reads.begin(), reads.end());
+        return {};
+    }
 
     // A frame: the pointer the value goes to, and the frames it goes into
     if (type == "frame") {
@@ -1620,12 +1655,13 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 21> HttpOnlyKeys{
+static constexpr std::array<const char *, 22> HttpOnlyKeys{
     "allow",        "deny",         "bodyTargets",   "clientBase",
     "usage",        "includeUsage", "authorize",     "token",
     "refresh",      "transport",    "grpcServices",  "unprefixed",
     "grpcMetadata", "objectPaths",  "tls",           "test",
-    "testList",     "customOrigin", "scopePatterns", "scopeListing", "defaultPort"};
+    "testList",     "customOrigin", "scopePatterns", "scopeListing", "defaultPort",
+    "oneOf"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -2417,6 +2453,114 @@ static Text checkTypeTest(const json::Value &test, bool grpc) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Reads a type's "oneOf": two or more groups of its fields, of which
+///		a connection holds exactly one (every field of it non-empty).
+///			[["user"], ["token"]]
+///		Each group is a non-empty list of field names, no field in two
+///		(nor twice in one). The names are collected into refs for the
+///		check once the type's fields are expanded, where none may be one
+///		the type requires (resolveCredentialType). The same check as the
+///		proxy's _one_of (credential_types.py), in the same words
+///	@param[in] oneOf
+///		The member as authored
+///	@param[out] groups
+///		The groups, each its fields' short names
+///	@param[out] refs
+///		The fields it names
+//-------------------------------------------------------------------------
+static Text checkOneOf(const json::Value &oneOf,
+                       std::vector<std::vector<Text>> &groups,
+                       std::vector<Text> &refs) {
+    const char *form =
+        "has a \"oneOf\" that is not a list of two or more groups of its "
+        "fields, no field in two";
+    if (!oneOf.isArray() || oneOf.size() < 2) return form;
+    std::vector<Text> seen;
+    for (const auto &group : oneOf) {
+        if (!group.isArray() || group.empty()) return form;
+        std::vector<Text> names;
+        for (const auto &name : group) {
+            if (!name.isString() || name.asString().empty()) return form;
+            const Text field{name.asString()};
+            if (std::find(seen.begin(), seen.end(), field) != seen.end())
+                return form;
+            seen.push_back(field);
+            names.push_back(field);
+        }
+        groups.push_back(_mv(names));
+    }
+    refs.insert(refs.end(), seen.begin(), seen.end());
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Two header placements may write the same header only when no
+///		connection can write both: both optional, and each reading every
+///		field of a different "oneOf" group (a connection writing one holds
+///		that one's group, and holds exactly one). An optional placement is
+///		left out when a field its value reads is empty, or a "basic" one's
+///		user. The same check as the proxy's _shared_headers
+///		(credential_types.py), in the same words
+///	@param[in] auth
+///		The type's auth entries, each already read by checkAuth
+///	@param[in] groups
+///		Its "oneOf" groups; none without one
+//-------------------------------------------------------------------------
+static Text checkSharedHeaders(const json::Value &auth,
+                               const std::vector<std::vector<Text>> &groups) {
+    struct Header {
+        std::string name;
+        bool optional;
+        std::vector<size_t> groups;
+    };
+    std::vector<Header> headers;
+    for (const auto &entry : auth) {
+        if (entry["type"].asString() != "header") continue;
+        std::string name = entry["name"].asString();
+        for (auto &c : name)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+
+        // The fields an empty one of leaves it out, and the groups whose
+        // every field is among them
+        std::vector<Text> gate;
+        if (entry.isMember("basic"))
+            (void)readsField(entry["basic"]["user"], gate);
+        else
+            (void)checkTemplate(entry["value"], gate);
+        std::vector<size_t> held;
+        for (size_t at = 0; at < groups.size(); ++at) {
+            bool all = true;
+            for (const auto &field : groups[at])
+                if (std::find(gate.begin(), gate.end(), field) == gate.end())
+                    all = false;
+            if (all) held.push_back(at);
+        }
+        const bool optional =
+            entry["optional"].isBool() && entry["optional"].asBool();
+        headers.push_back({_mv(name), optional, _mv(held)});
+    }
+    for (size_t one = 0; one < headers.size(); ++one)
+        for (size_t two = one + 1; two < headers.size(); ++two) {
+            const auto &first = headers[one];
+            const auto &second = headers[two];
+            if (first.name != second.name) continue;
+            bool apart = false;
+            for (const auto a : first.groups)
+                for (const auto b : second.groups)
+                    if (a != b) apart = true;
+            if (!first.optional || !second.optional || !apart)
+                return _ts("has two auth entries that write the header \"",
+                           first.name,
+                           "\": two may share a header only when both are "
+                           "optional and each reads every field of a "
+                           "different \"oneOf\" group");
+        }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a credential type's schema as authored - everything but its
 ///		fields, which expand once every property definition is known -
 ///		collecting the "$name" references of its origin and auth
@@ -2534,6 +2678,13 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
     if (frames && decl["origin"].asString().rfind("$", 0) == 0)
         return "takes its credential in a frame, so its origin is a fixed "
                "https://host[:port], not a \"$field\"";
+
+    // The groups of fields a connection holds exactly one of, and the
+    // headers two placements write, each kept apart by them
+    std::vector<std::vector<Text>> groups;
+    if (decl.isMember("oneOf"))
+        if (auto wrong = checkOneOf(decl["oneOf"], groups, refs)) return wrong;
+    if (auto wrong = checkSharedHeaders(auth, groups)) return wrong;
 
     // What regions and a host template take beside them
     if (auto wrong = checkRegionsAndTemplate(decl)) return wrong;
@@ -2881,14 +3032,48 @@ static Text checkOptionalPlacements(const json::Value &decl,
     for (const auto &entry : decl["auth"]) {
         if (!entry["optional"].isBool() || !entry["optional"].asBool())
             continue;
+        // A value's fields, or a "basic" one's user and password
         std::vector<Text> reads;
-        (void)checkTemplate(entry["value"], reads);
+        if (entry.isMember("basic")) {
+            (void)readsField(entry["basic"]["user"], reads);
+            (void)readsField(entry["basic"]["password"], reads);
+        } else
+            (void)checkTemplate(entry["value"], reads);
         for (const auto &ref : reads)
             if (std::find(required.begin(), required.end(), ref) !=
                 required.end())
                 return _ts("has an optional auth entry that reads $", ref,
                            ", a field the type requires - an optional "
                            "placement reads only fields it does not");
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A "basic" placement's password is read from a field marked
+///		"secret": true, as a login type's is: any other field is saved in
+///		plain text and listed to everyone who sees the connection. The
+///		same rule as the proxy's (credential_types.py, _basic), in the
+///		same words
+///	@param[in] decl
+///		The type as authored, its auth entries already read by checkAuth
+///	@param[in] fields
+///		Its expanded fields
+//-------------------------------------------------------------------------
+static Text checkBasicPasswords(const json::Value &decl,
+                                const json::Value &fields) {
+    std::vector<Text> secret;
+    collectSecretNames(fields, secret);
+    for (const auto &entry : decl["auth"]) {
+        if (!entry.isMember("basic")) continue;
+        std::vector<Text> reads;
+        if (!readsField(entry["basic"]["password"], reads)) continue;
+        if (std::find(secret.begin(), secret.end(), reads[0]) != secret.end())
+            continue;
+        return _ts("has a \"basic\" whose password reads $", reads[0],
+                   ", a field without \"secret\": true - a password is read "
+                   "from a secret field only");
     }
     return {};
 }
@@ -3327,7 +3512,21 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			and nowhere else. A header or query placement that says
 //			"optional": true is left out whole when a field it reads is
 //			missing or empty (a keyless local server's connection); it
-//			reads only fields the type does not require.
+//			reads only fields the type does not require. A header
+//			placement may hold "basic": {"user": "$field", "password":
+//			"$field"} in place of "value" and "encoding": the proxy writes
+//			"Basic " and the base64 of user ":" password, each Latin-1, as
+//			requests' HTTPBasicAuth does. Its password's field is a secret
+//			one and may be empty; optional, it is left out when the user's
+//			field is empty. Two header placements write the same header
+//			only when both are optional and each reads every field of a
+//			different "oneOf" group.
+//		"oneOf" (optional):
+//			[["user"], ["token"]]: two or more groups of the type's fields,
+//			none in two and none one the type requires. A connection holds
+//			exactly one group (every field of it non-empty); the server
+//			checks it as a connection is saved and the proxy as its grant
+//			is built. An HTTP or gRPC type's only.
 //		"allow", "deny" (optional):
 //			[{"url": <path regex>, "method": <METHOD> | [...],
 //			  "header": {<name>: <regex>}}], each rule naming at least one.
@@ -4413,6 +4612,26 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
     // An optional placement reads none the type requires
     if (auto wrong = checkOptionalPlacements(decl, *fields))
         return refuse(wrong);
+
+    // A Basic password is read from a secret field only
+    if (!decl.isMember("protocol"))
+        if (auto wrong = checkBasicPasswords(decl, *fields))
+            return refuse(wrong);
+
+    // A "oneOf" group's fields are ones a connection may leave empty: a
+    // field the type requires is held by every connection
+    if (decl.isMember("oneOf")) {
+        std::vector<Text> required;
+        collectRequiredNames(*fields, required);
+        for (const auto &group : decl["oneOf"])
+            for (const auto &name : group)
+                if (std::find(required.begin(), required.end(),
+                              Text{name.asString()}) != required.end())
+                    return refuse(_ts(
+                        "has a \"oneOf\" that names $", name.asString(),
+                        ", a field the type requires - a connection holds "
+                        "one group or another"));
+    }
 
     // A login type's passwords are read from secret fields only
     if (decl.isMember("protocol"))
