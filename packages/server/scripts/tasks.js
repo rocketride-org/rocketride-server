@@ -1254,64 +1254,77 @@ function makeSetupTestDepsAction() {
 
 function makeCopyTestDataAction() {
 	return {
-		run: async (ctx, task) => {
-			await mkdir(DIST_DIR);
-
-			// Test data is now in PROJECT_ROOT/testdata, organized by type
-			const testdataDir = path.join(PROJECT_ROOT, 'testdata');
-			const destDatasets = path.join(DIST_DIR, 'datasets');
-			await mkdir(destDatasets);
-
-			// Sync from each subdirectory (images, documents, audio, video, text, misc, ...)
-			// to flatten into a single datasets folder for C++ tests
-			const stats = {};
-			const subdirs = ['images', 'documents', 'audio', 'video', 'text', 'misc', 'contracts'];
-			for (const subdir of subdirs) {
-				const src = path.join(testdataDir, subdir);
-				if (await exists(src)) {
-					await syncDir(src, destDatasets, { mirror: false }, stats);
-				}
-			}
-			task.output = formatSyncStats(stats);
-
-			// Copy cacert.pem on Linux
-			if (isLinux()) {
-				const cacert = path.join(SERVER_DIR, 'engine-core', '3rdparty', 'cacert.pem');
-				if (await exists(cacert)) {
-					await copyFile(cacert, path.join(DIST_DIR, 'cacert.pem'));
-				}
-			}
-
-			// A multi-config generator writes into a per-configuration
-			// subdirectory, so each binary is looked for both ways
-			const testExes = [
-				{
-					name: getExecName('aptest'),
-					dir: path.join(BUILD_ROOT, 'engine-core', 'test'),
-				},
-				{
-					name: getExecName('engtest'),
-					dir: path.join(BUILD_ROOT, 'engine-lib', 'test'),
-				},
-				{
-					name: getExecName('nodetest'),
-					dir: path.join(BUILD_ROOT, 'engine-mod', 'test'),
-				},
-			];
-
-			for (const test of testExes) {
-				for (const src of [path.join(test.dir, 'Release', test.name), path.join(test.dir, test.name)]) {
-					if (await exists(src)) {
-						await copyFile(src, path.join(DIST_DIR, test.name));
-						break;
-					}
-				}
-			}
-
-			// Staged for this invocation: the run actions after it stage nothing more
-			ctx._testDataStaged = Promise.resolve();
+		// One copy per builder invocation (R317). Its promise is published before
+		// the copy's first await, so a run action, or this action asked for again,
+		// starting while the copy is in flight joins it: no copy ever starts while
+		// another is rewriting the binaries a run is about to execute
+		run: (ctx, task) => {
+			if (!ctx._testDataStaged) ctx._testDataStaged = copyTestData(task);
+			return ctx._testDataStaged;
 		},
 	};
+}
+
+/**
+ * Copy the test data and the test binaries into dist (server:copy-test-data).
+ *
+ * Called once per invocation, through makeCopyTestDataAction.
+ *
+ * @param {object} task - The calling task, for its output.
+ */
+async function copyTestData(task) {
+	await mkdir(DIST_DIR);
+
+	// Test data is now in PROJECT_ROOT/testdata, organized by type
+	const testdataDir = path.join(PROJECT_ROOT, 'testdata');
+	const destDatasets = path.join(DIST_DIR, 'datasets');
+	await mkdir(destDatasets);
+
+	// Sync from each subdirectory (images, documents, audio, video, text, misc, ...)
+	// to flatten into a single datasets folder for C++ tests
+	const stats = {};
+	const subdirs = ['images', 'documents', 'audio', 'video', 'text', 'misc', 'contracts'];
+	for (const subdir of subdirs) {
+		const src = path.join(testdataDir, subdir);
+		if (await exists(src)) {
+			await syncDir(src, destDatasets, { mirror: false }, stats);
+		}
+	}
+	task.output = formatSyncStats(stats);
+
+	// Copy cacert.pem on Linux
+	if (isLinux()) {
+		const cacert = path.join(SERVER_DIR, 'engine-core', '3rdparty', 'cacert.pem');
+		if (await exists(cacert)) {
+			await copyFile(cacert, path.join(DIST_DIR, 'cacert.pem'));
+		}
+	}
+
+	// A multi-config generator writes into a per-configuration
+	// subdirectory, so each binary is looked for both ways
+	const testExes = [
+		{
+			name: getExecName('aptest'),
+			dir: path.join(BUILD_ROOT, 'engine-core', 'test'),
+		},
+		{
+			name: getExecName('engtest'),
+			dir: path.join(BUILD_ROOT, 'engine-lib', 'test'),
+		},
+		{
+			name: getExecName('nodetest'),
+			dir: path.join(BUILD_ROOT, 'engine-mod', 'test'),
+		},
+	];
+
+	for (const test of testExes) {
+		for (const src of [path.join(test.dir, 'Release', test.name), path.join(test.dir, test.name)]) {
+			if (await exists(src)) {
+				await copyFile(src, path.join(DIST_DIR, test.name));
+				break;
+			}
+		}
+	}
 }
 
 /**
@@ -1326,8 +1339,8 @@ function makeCopyTestDataAction() {
  * @param {object} task - The calling task, for its output.
  */
 async function stageTestData(ctx, task) {
-	if (!ctx._testDataStaged) ctx._testDataStaged = makeCopyTestDataAction().run(ctx, task);
-	await ctx._testDataStaged;
+	// The action publishes the one copy's promise itself: in flight or done, this joins it
+	await makeCopyTestDataAction().run(ctx, task);
 }
 
 function makeRunAptestAction(options = {}) {
