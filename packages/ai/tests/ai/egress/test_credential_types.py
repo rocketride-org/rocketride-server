@@ -114,8 +114,9 @@ PORTED = {
 LOGIN_TYPES = {'postgres', 'mysql', 'mariadb'}
 
 #: The types added since: object stores signed at the proxy, Microsoft Graph and Cloud Storage
-#: through a token trade, Milvus over the gRPC relay, and HydraDB's API key (graph_hydradb, R121).
-ADDED = {'s3', 'azure_blob', 'microsoft', 'milvus', 'google_storage', 'hydradb'}
+#: through a token trade, Milvus over the gRPC relay, HydraDB's API key (graph_hydradb, R121) and Astra DB's
+#: Data API (R121).
+ADDED = {'s3', 'azure_blob', 'microsoft', 'milvus', 'google_storage', 'hydradb', 'astra'}
 
 #: The API-key types added for the egress proxy's tools (R290): search, scraping, data, documents, video, calls, apps.
 API_KEY_TOOLS = {'exa', 'tavily', 'crustdata', 'firecrawl', 'apify', 'reducto', 'twelvelabs', 'bland', 'v0'}
