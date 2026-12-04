@@ -160,7 +160,7 @@ from rocketlib import warning
 from .. import services_catalog
 from ..address import validate_segment
 from ..task_credentials import MAX_PIPELINE_KEY, SHORT_NAME, declared_names, is_dev_key
-from ..types import TaskError
+from ..types import TaskError, session_standing
 
 if TYPE_CHECKING:
     from ..task_server import TaskServer
@@ -261,6 +261,8 @@ class _Caller:
         user_name: How the person is shown (their display name, else their id).
         org_name: How the org is shown (its name, else its id).
         teams: The session's teams, ``(id, name)``, in the person's team order (home first).
+        standing: Who the session is and what it may do (``session_standing``),
+            so a refresh that takes a right away is a change (R324).
     """
 
     org_id: str
@@ -269,6 +271,7 @@ class _Caller:
     user_name: str
     org_name: str
     teams: Tuple[Tuple[str, str], ...] = ()
+    standing: Tuple[Any, ...] = ()
 
     def team_name(self, team_id: str) -> str:
         """How one of the session's teams is shown: its name, else its id."""
@@ -1194,29 +1197,38 @@ class CredentialsCommands(DAPConn):
             user_name=str(getattr(info, 'displayName', '') or '') or user_id,
             org_name=str(org.get('name') or '') or org_id,
             teams=tuple((team, names.get(team) or team) for team in team_order(info)),
+            standing=session_standing(info),
         )
 
     def _credentials_acts_for(self, caller: _Caller) -> bool:
         """
-        Whether the connection's session is still the caller's: the same person, org and home team.
+        Whether the connection's session is still the caller's: the same person, org and home team, with the same rights.
 
         A connection may sign in again, or out, while a request waits
         (``task_conn`` replaces ``_account_info``), and the role check reads
         the session, so a request goes on past a role check, and on to a
         change, only while this holds. A refresh of the same person's
-        session (their roles now) still holds.
+        session with the same rights still holds; one that took a right
+        away (a team or org permission, a platform permission, a narrower
+        key scope: ``session_standing``) does not, so a change the role
+        check passed under the old rights is not made under the new (R324).
 
         Args:
             caller: Who the request began for.
 
         Returns:
-            True while the session is theirs.
+            True while the session is theirs, with the rights it began with.
         """
         try:
             now = self._credentials_caller()
         except PermissionError:
             return False
-        return (now.org_id, now.user_id, now.team_id) == (caller.org_id, caller.user_id, caller.team_id)
+        return (now.org_id, now.user_id, now.team_id, now.standing) == (
+            caller.org_id,
+            caller.user_id,
+            caller.team_id,
+            caller.standing,
+        )
 
     async def _credentials_reach(self, caller: _Caller) -> _Reach:
         """
