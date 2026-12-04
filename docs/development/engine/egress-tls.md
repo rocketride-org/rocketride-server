@@ -28,8 +28,9 @@ trusts that CA:
 The bundle is trusted **beside** the usual roots, never instead of them, so a public service keeps
 verifying.
 
-If the path does not exist or holds no certificate, the server does not start, and its log names the
-variable and the path.
+If the path does not exist or holds no certificate (a file, or a directory with none in it), the server does
+not start, and its log names the variable and the path. The bundle is read once, when the server starts: a
+bundle you replace later takes effect at the next restart, and removing it meanwhile breaks nothing.
 
 ### Names honoured from before
 

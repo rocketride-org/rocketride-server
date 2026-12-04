@@ -159,9 +159,40 @@ def test_a_stale_legacy_bundle_is_a_loud_error_and_the_service_starts_without_it
 
 def test_every_name_set_is_read_once_and_a_directory_is_a_directory(pki, tmp_path):
     ca, _ = pki
-    roots = operator_roots({OPERATOR_BUNDLE: str(ca), 'AWS_CA_BUNDLE': str(ca), 'SSL_CERT_DIR': str(tmp_path)})
-    assert roots == OperatorRoots((str(ca),), (str(tmp_path),))
+    folder = tmp_path / 'certs'
+    folder.mkdir()
+    (folder / 'corp.pem').write_bytes(ca.read_bytes())
+    roots = operator_roots({OPERATOR_BUNDLE: str(ca), 'AWS_CA_BUNDLE': str(ca), 'SSL_CERT_DIR': str(folder)})
+    assert roots == OperatorRoots((str(ca),), (str(folder),))
     assert operator_roots({}) == OperatorRoots()
+
+
+def test_a_bundle_rotated_or_removed_after_the_start_changes_nothing(pki, tmp_path):
+    """Review item 9: read once at the start; a context built after the file is gone still trusts its CA, no error."""
+    ca, leaf = pki
+    copy = tmp_path / 'rotated.pem'
+    copy.write_bytes(ca.read_bytes())
+    folder = tmp_path / 'dir'
+    folder.mkdir()
+    (folder / 'a.pem').write_bytes(ca.read_bytes())
+    for roots in (operator_roots({OPERATOR_BUNDLE: str(copy)}), operator_roots({OPERATOR_BUNDLE: str(folder)})):
+        copy.unlink(missing_ok=True)
+        (folder / 'a.pem').unlink(missing_ok=True)
+        assert _verifies(http_context(roots), leaf), 'HTTP relay'
+        assert _verifies(grpc_context(roots), leaf), 'gRPC relay'
+        assert _verifies(verified_context(roots), leaf), 'login lane'
+
+
+def test_a_directory_with_no_certificate_is_refused_as_a_file_is(tmp_path, caplog):
+    """Review item 9: a directory is checked for a usable certificate under the same fatal-or-loud rule."""
+    empty = tmp_path / 'empty'
+    empty.mkdir()
+    (empty / 'README').write_text('no certificate here')
+    with pytest.raises(OperatorBundleError, match='holds no certificate the proxy can load'):
+        operator_roots({OPERATOR_BUNDLE: str(empty)})
+    with caplog.at_level(logging.ERROR, logger='ai.egress.trust'):
+        assert operator_roots({'SSL_CERT_DIR': str(empty)}) == OperatorRoots()
+    assert any('SSL_CERT_DIR' in record.getMessage() for record in caplog.records)
 
 
 # ==== What each relay trusts ==========================================================

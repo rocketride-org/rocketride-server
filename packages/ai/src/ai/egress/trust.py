@@ -44,9 +44,11 @@ miss a root:
 - beside those, a connection's own CA (its type's ``tls.ca`` field), on that
   connection's requests only.
 
-The bundles are read once, at the service's start (:func:`operator_roots`). A
-path in :data:`OPERATOR_BUNDLE` that does not load stops the start, naming the
-variable and the path; one in a legacy name is logged as an error and left
+The bundles are read once, at the service's start (:func:`operator_roots`),
+their certificates kept in memory and added to each context from there: a file
+rotated or removed later changes nothing until the next start, and no request
+fails for it. A path in :data:`OPERATOR_BUNDLE` that does not load (a file or a
+directory holding no certificate) stops the start, naming the variable and the path; one in a legacy name is logged as an error and left
 out, since a stale variable a deployment never relied on (an
 ``AWS_CA_BUNDLE`` where no S3 is used) did nothing before either.
 """
@@ -55,9 +57,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import ssl
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Mapping, Optional, Sequence, Tuple
 
 import httpx
@@ -80,6 +83,10 @@ LEGACY_BUNDLES = (
 )
 
 
+#: One PEM certificate in a bundle's text.
+_PEM_CERTIFICATE = re.compile(r'-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----')
+
+
 class OperatorBundleError(Exception):
     """The operator's bundle (:data:`OPERATOR_BUNDLE`) names a path that does not load: the service does not start."""
 
@@ -91,33 +98,72 @@ class OperatorRoots:
 
     Attributes:
         files: PEM files, in the order read, each once.
-        directories: Directories of hashed certificates (OpenSSL's ``capath``), each once.
+        directories: Directories of certificates (OpenSSL's ``capath``), each once.
+        pem: Their certificates, read once when this is built (at the
+            service's start): what every context is given, so none reads
+            the disk again.
     """
 
     files: Tuple[str, ...] = ()
     directories: Tuple[str, ...] = ()
+    pem: str = field(default='', compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """Read the bundles' certificates once."""
+        if not self.pem and (self.files or self.directories):
+            found = [*(_certificates(path) for path in self.files), *(_certificates(path) for path in self.directories)]
+            object.__setattr__(self, 'pem', '\n'.join(text for text in found if text))
 
     def add_to(self, context: ssl.SSLContext) -> None:
         """
         Trust these beside whatever the context trusts already: a root is only added, never removed.
 
+        From the certificates read at the start, never the disk: a bundle
+        rotated or removed since changes nothing until the next start.
+
         Args:
             context: The context.
         """
-        for path in self.files:
-            context.load_verify_locations(cafile=path)
-        for path in self.directories:
-            context.load_verify_locations(capath=path)
+        if self.pem:
+            context.load_verify_locations(cadata=self.pem)
+
+
+def _certificates(path: str) -> str:
+    """
+    The PEM certificates a bundle holds: a file's, or every file's in a directory; ``''`` for none.
+
+    Args:
+        path: A PEM file or a directory of them.
+
+    Returns:
+        The certificates' PEM text, one after another.
+    """
+    names = sorted(os.path.join(path, name) for name in os.listdir(path)) if os.path.isdir(path) else [path]
+    found = []
+    for name in names:
+        if not os.path.isfile(name):
+            continue
+        try:
+            with open(name, encoding='ascii', errors='ignore') as handle:
+                found.extend(_PEM_CERTIFICATE.findall(handle.read(_MAX_BUNDLE)))
+        except OSError:
+            continue
+    return '\n'.join(found)
+
+
+#: The most of one bundle file read: far beyond any CA bundle (certifi's is about 300 KB).
+_MAX_BUNDLE = 16 * 1024 * 1024
 
 
 def _load_problem(path: str) -> Optional[str]:
-    """Why a bundle's path cannot be trusted, as a phrase; None when it loads."""
-    if os.path.isdir(path):
-        return None
-    if not os.path.isfile(path):
+    """Why a bundle's path cannot be trusted, as a phrase; None when it loads: a file or a directory alike."""
+    if not os.path.isdir(path) and not os.path.isfile(path):
         return 'does not exist'
     try:
-        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cafile=path)
+        pem = _certificates(path)
+        if not pem:
+            raise ValueError('no certificate')
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=pem)
     except (ssl.SSLError, OSError, ValueError):
         return 'holds no certificate the proxy can load'
     return None
