@@ -85,10 +85,14 @@ class TranslatedQuery:
 
 
 def _dollar_quote(body: str) -> str:
-    """Wrap ``body`` in a dollar-quote tag guaranteed absent from it."""
+    """Wrap ``body`` in a dollar-quote tag that cannot close before its end.
+
+    Postgres closes the quote at the first occurrence of the tag, which can
+    start inside the body and end in the closing tag's leading ``$``.
+    """
     tag = '$rr_cypher$'
     counter = 0
-    while tag in body:
+    while tag in body + '$':
         counter += 1
         tag = f'$rr_cypher{counter}$'
     return f'{tag}{body}{tag}'
