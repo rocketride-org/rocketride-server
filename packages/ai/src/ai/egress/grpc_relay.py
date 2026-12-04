@@ -118,6 +118,7 @@ from .http_relay import (
 from .identity import EngineRef, Grant, Identity, IdentityError
 from .label import LabelError, parse_label
 from .trust import OperatorRoots, grpc_context
+from .upstream_proxy import UpstreamProxy, UpstreamProxyError, bypasses, through_proxy, tunnel_streams
 
 _log = logging.getLogger(__name__)
 
@@ -443,6 +444,7 @@ class GrpcRelay:
         context: Optional[ssl.SSLContext] = None,
         loopback_only: bool = True,
         roots: Optional[OperatorRoots] = None,
+        proxy: Optional[UpstreamProxy] = None,
     ) -> None:
         """
         Args:
@@ -463,6 +465,8 @@ class GrpcRelay:
                 engine's token, so it never crosses a network.
             roots: The operator's CA bundles (``trust.operator_roots``), which
                 a connection's own CA context trusts beside its CA; none when None.
+            proxy: The operator's outbound proxy (``upstream_proxy.proxy_settings``):
+                a checked address is reached through it with CONNECT (R368); None goes direct.
         """
         self.identity = identity
         self.types = types
@@ -472,6 +476,7 @@ class GrpcRelay:
         self.extra_refused = tuple(extra_refused)
         self.resolver = resolver
         self.roots = roots or OperatorRoots()
+        self.proxy = proxy
         self.context = context or upstream_context(roots=self.roots)
         # A connection's own CA (its type's tls.ca), a context each, by its PEM's digest
         self.ca_contexts: 'collections.OrderedDict[str, ssl.SSLContext]' = collections.OrderedDict()
@@ -1541,6 +1546,22 @@ class _Upstream:
         parts = urlsplit(self.origin)
         host, secure = parts.hostname or '', parts.scheme == 'https'
         port = parts.port or (443 if secure else 80)
+        proxy = relay.proxy
+
+        # Step 0 (R368, Rod's decision b): where only the operator's proxy resolves
+        # public names, its opt-in tunnels a TLS connection by name, unchecked here
+        if proxy is not None and proxy.by_name and secure:
+            try:
+                ipaddress.ip_address(host)
+                literal = True
+            except ValueError:
+                literal = False
+            if not literal and not bypasses(proxy, host, port):
+                through_proxy(proxy, host, port, None)
+                self.reader, self.writer = await tunnel_streams(proxy, host, port, None, relay.roots)
+                await self._tls_in_tunnel(host)
+                await self._speak_h2(host)
+                return
 
         # Step 1: resolve and check on the worker pool (resolution blocks)
         loop = asyncio.get_running_loop()
@@ -1557,21 +1578,38 @@ class _Upstream:
         if not secure and not all(is_private(address) for address in addresses):
             raise DestinationRefused(f'The proxy sends a key to a public address over TLS only, not to http://{host}')
 
-        # Step 2: connect to a checked address, never to the name again
+        # Step 2: connect to a checked address, never to the name again: direct, or
+        # through the operator's proxy with CONNECT to that very address (R368)
         failure: Optional[BaseException] = None
         for address in addresses:
+            tunnelled = through_proxy(proxy, host, port, address)
             try:
-                self.reader, self.writer = await asyncio.open_connection(
-                    str(address),
-                    port,
-                    ssl=self.context if secure else None,
-                    server_hostname=host if secure else None,
-                )
+                if tunnelled:
+                    self.reader, self.writer = await tunnel_streams(proxy, str(address), port, None, relay.roots)
+                    if secure:
+                        await self._tls_in_tunnel(host)
+                else:
+                    self.reader, self.writer = await asyncio.open_connection(
+                        str(address),
+                        port,
+                        ssl=self.context if secure else None,
+                        server_hostname=host if secure else None,
+                    )
                 break
+            except UpstreamProxyError:
+                raise
             except (OSError, ssl.SSLError) as error:
                 failure = error
         if self.writer is None:
             raise failure or OSError(f'{host} has no address to connect to')
+        await self._speak_h2(host, secure)
+
+    async def _tls_in_tunnel(self, host: str) -> None:
+        """TLS to the provider inside the proxy's tunnel, naming and verifying its host as a direct connection does."""
+        await self.writer.start_tls(self.context, server_hostname=host)
+
+    async def _speak_h2(self, host: str, secure: bool = True) -> None:
+        """Check the provider chose h2, then speak HTTP/2 with the relay's limits and start the read loop."""
         if secure:
             ssl_object = self.writer.get_extra_info('ssl_object')
             if ssl_object is None or ssl_object.selected_alpn_protocol() != 'h2':
@@ -1582,7 +1620,7 @@ class _Upstream:
         self.h2.initiate_connection()
         _local_settings(self.h2, streams=MAX_STREAMS)
         self.flush()
-        self._task = loop.create_task(self._read())
+        self._task = asyncio.get_running_loop().create_task(self._read())
 
     async def _read(self) -> None:
         """Dispatch the provider's frames to their streams until the connection ends."""

@@ -71,6 +71,7 @@ from .identity import CachedIdentity
 from .label import Label
 from .login.lane import SERVED_PROTOCOLS, LoginLane
 from .trust import http_context, operator_roots
+from .upstream_proxy import proxy_settings
 from .target import TargetGuard
 from .task_identity import AccountStore, Holds, TaskIdentity
 from .ws_relay import SocketCuts, install_websocket_relay
@@ -350,6 +351,9 @@ class EgressService:
                 raise ProxyCoreError('The egress service is already started')
             # The operator's CA bundles, read once: every upstream context trusts them beside its own roots
             roots = operator_roots()
+            # The operator's outbound proxy (R368), read once: every upstream connection goes through it,
+            # on a hosted server too (Rod's decision a, upstream_proxy.HONOURED_WHEN_HOSTED)
+            proxy = proxy_settings()
             core = self._core = ProxyCore(workers=self._workers, name='egress')
             _raise_open_files()
 
@@ -365,7 +369,12 @@ class EgressService:
                     # each its own context (httpcore sets its ALPN on the context as it connects)
                     return (
                         create_upstream_client(
-                            public_only=True, allow_private=private, extra_refused=refused, verify=http_context(roots)
+                            public_only=True,
+                            allow_private=private,
+                            extra_refused=refused,
+                            verify=http_context(roots),
+                            proxy=proxy,
+                            roots=roots,
                         ),
                         create_upstream_client(
                             http2=False,
@@ -373,6 +382,8 @@ class EgressService:
                             allow_private=private,
                             extra_refused=refused,
                             verify=http_context(roots),
+                            proxy=proxy,
+                            roots=roots,
                         ),
                     )
 
@@ -398,6 +409,8 @@ class EgressService:
                         allow_private=self._allow_private,
                         extra_refused=self._extra_refused,
                         verify=verify,
+                        proxy=proxy,
+                        roots=roots,
                     )
 
                 # Kept, so a connection's Test uses the same clients (R344 group 4b)
@@ -438,6 +451,7 @@ class EgressService:
                         # the system's roots and the operator's bundles; a connection's CA beside them
                         context=upstream_context(roots=roots),
                         roots=roots,
+                        proxy=proxy,
                     )
                     grpc_port['grpc'] = core.add_tcp_listener(
                         'grpc',
@@ -784,6 +798,7 @@ class EgressService:
                     resolver=served.resolver,
                     context=served.context,
                     roots=served.roots,
+                    proxy=served.proxy,
                 )
 
         pending = asyncio.run_coroutine_threadsafe(

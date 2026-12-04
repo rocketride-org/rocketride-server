@@ -70,6 +70,7 @@ import contextvars
 import json
 import logging
 import hashlib
+import ipaddress
 import re
 import socket
 import ssl
@@ -124,6 +125,14 @@ from .rules import (
 )
 from .signers import SigningError
 from .trust import OperatorRoots, http_context
+from .upstream_proxy import (
+    ProxyTunnelError,
+    UpstreamProxy,
+    UpstreamProxyError,
+    bypasses,
+    through_proxy,
+    tunnel_httpcore,
+)
 from .usage import MAX_JSON, Usage, add_stream_usage, make_tap
 
 _log = logging.getLogger(__name__)
@@ -1345,6 +1354,10 @@ def unreachable_cause(error: BaseException) -> str:
     while current is not None and len(seen) < 8:
         seen.append(current)
         current = current.__cause__ or current.__context__
+    # The operator's proxy (R368): its own words, naming it as scheme://host:port only
+    for item in seen:
+        if isinstance(item, (UpstreamProxyError, ProxyTunnelError)):
+            return str(item)
     for item in seen:
         if isinstance(item, ssl.SSLCertVerificationError):
             text = f'{item.verify_message or ""} {item}'.lower()
@@ -1919,6 +1932,15 @@ def create_http_app(
     return app
 
 
+def _is_address(host: str) -> bool:
+    """Whether a URL's host is an address literal (``10.0.0.5``, ``::1``), which is never tunnelled by name."""
+    try:
+        ipaddress.ip_address(host.strip('[]'))
+    except ValueError:
+        return False
+    return True
+
+
 class _PublicBackend(httpcore.AsyncNetworkBackend):
     """
     Opens upstream connections to public addresses only, and to the very address it checked.
@@ -1942,6 +1964,8 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
         resolver: Resolver = socket.getaddrinfo,
         inner: Optional[httpcore.AsyncNetworkBackend] = None,
         allow_private: bool = False,
+        proxy: Optional[UpstreamProxy] = None,
+        roots: Optional[OperatorRoots] = None,
     ) -> None:
         """
         Args:
@@ -1950,11 +1974,16 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
             inner: The backend that opens the connection; httpcore's anyio one by default.
             allow_private: Let loopback and the private ranges through (never
                 link-local or a metadata address).
+            proxy: The operator's outbound proxy (``upstream_proxy.proxy_settings``):
+                a checked address is reached through it (R368); None goes direct.
+            roots: The operator's CA bundles, for an ``https://`` proxy.
         """
         self._refused = tuple(extra_refused)
         self._resolver = resolver
         self._inner = inner or httpcore.AnyIOBackend()
         self._allow_private = allow_private
+        self._proxy = proxy
+        self._roots = roots or OperatorRoots()
 
     async def connect_tcp(
         self,
@@ -1986,6 +2015,24 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
                 or the last address tried did not answer within what remained.
             httpcore.ConnectError: No address answered.
         """
+        # Step 0 (R368, Rod's decision b): where only the operator's proxy
+        # resolves public names, its opt-in sends a TLS connection's CONNECT
+        # by name, with no local resolution or check (the proxy then decides
+        # where the key goes); cleartext is still resolved here, private only
+        proxy = self._proxy
+        if (
+            proxy is not None
+            and proxy.by_name
+            and _SCHEME.get() not in ('http', 'ws')
+            and not _is_address(host)
+            and not bypasses(proxy, host, port)
+        ):
+            try:
+                through_proxy(proxy, host, port, None)
+            except UpstreamProxyError as error:
+                raise ProxyTunnelError(str(error)) from None
+            return await tunnel_httpcore(proxy, self._inner, host, port, timeout, self._roots, socket_options)
+
         # Step 1: resolve and check, on the proxy's worker pool (resolution
         # blocks). The connect timeout bounds the lookup as well: httpcore sets
         # no deadline of its own around this call, so a stalled resolver would
@@ -2014,10 +2061,19 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
         if _SCHEME.get() in ('http', 'ws') and not all(is_private(address) for address in addresses):
             raise DestinationRefused(f'The proxy sends a key to a public address over TLS only, not to http://{host}')
 
-        # Step 3: connect to a checked address, never to the name again
+        # Step 3: connect to a checked address, never to the name again: direct,
+        # or through the operator's proxy with CONNECT to that very address (R368)
         failure: Optional[Exception] = None
         for address in addresses:
             try:
+                tunnelled = through_proxy(proxy, host, port, address)
+            except UpstreamProxyError as error:
+                raise ProxyTunnelError(str(error)) from None
+            try:
+                if tunnelled:
+                    return await tunnel_httpcore(
+                        proxy, self._inner, str(address), port, remaining, self._roots, socket_options
+                    )
                 return await self._inner.connect_tcp(
                     str(address), port, timeout=remaining, local_address=local_address, socket_options=socket_options
                 )
@@ -2052,6 +2108,8 @@ class _PublicTransport(httpx.AsyncHTTPTransport):
         limits: httpx.Limits,
         extra_refused: Iterable[str],
         allow_private: bool = False,
+        proxy: Optional[UpstreamProxy] = None,
+        roots: Optional[OperatorRoots] = None,
     ) -> None:
         """
         Args:
@@ -2061,6 +2119,8 @@ class _PublicTransport(httpx.AsyncHTTPTransport):
             extra_refused: The cluster's pod and service ranges, refused as well.
             allow_private: Let loopback and the private ranges through, plain
                 http included; never link-local or a metadata address.
+            proxy: The operator's outbound proxy (R368), or None.
+            roots: The operator's CA bundles, for an ``https://`` proxy.
         """
         super().__init__(verify=verify, http2=http2, limits=limits, trust_env=False)
         self._allow_private = allow_private
@@ -2073,7 +2133,7 @@ class _PublicTransport(httpx.AsyncHTTPTransport):
             keepalive_expiry=limits.keepalive_expiry,
             http1=True,
             http2=http2,
-            network_backend=_PublicBackend(extra_refused, allow_private=allow_private),
+            network_backend=_PublicBackend(extra_refused, allow_private=allow_private, proxy=proxy, roots=roots),
         )
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -2104,6 +2164,8 @@ def create_upstream_client(
     public_only: bool = False,
     extra_refused: Iterable[str] = (),
     allow_private: bool = False,
+    proxy: Optional[UpstreamProxy] = None,
+    roots: Optional[OperatorRoots] = None,
 ) -> httpx.AsyncClient:
     """
     The client the relay sends upstream with, one per proxy.
@@ -2125,6 +2187,10 @@ def create_upstream_client(
             a Qdrant on the LAN): where the workspace's doors allow its
             connections its own network. Link-local and metadata addresses
             are refused all the same, and plain http to a public address.
+        proxy: With ``public_only``, the operator's outbound proxy
+            (``upstream_proxy.proxy_settings``): each checked address is
+            reached through it with CONNECT (R368); None goes direct.
+        roots: With ``proxy``, the operator's CA bundles, for an ``https://`` proxy.
 
     Returns:
         The client.
@@ -2136,7 +2202,13 @@ def create_upstream_client(
     limits = httpx.Limits(max_connections=None, max_keepalive_connections=200, keepalive_expiry=60.0)
     transport = (
         _PublicTransport(
-            http2=http2, verify=verify, limits=limits, extra_refused=extra_refused, allow_private=allow_private
+            http2=http2,
+            verify=verify,
+            limits=limits,
+            extra_refused=extra_refused,
+            allow_private=allow_private,
+            proxy=proxy,
+            roots=roots,
         )
         if public_only
         else None

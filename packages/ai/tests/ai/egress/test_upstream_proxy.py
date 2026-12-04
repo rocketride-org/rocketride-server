@@ -1,0 +1,451 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+The operator's outbound proxy (R368): HTTPS_PROXY and NO_PROXY, honoured by both relays.
+
+A stand-in CONNECT proxy on this machine records each tunnel asked of it and
+forwards it to a local server, whatever address it was asked for: so a test
+sees exactly what the relay asks the proxy, and that TLS to the provider runs
+inside the tunnel, naming the provider's host. The provider's name resolves
+(through a stand-in resolver) to a public address, since a private one goes
+direct (Rod's decision c, upstream_proxy.PRIVATE_GOES_DIRECT).
+"""
+
+import asyncio
+import datetime
+import ipaddress
+import logging
+import ssl
+import tempfile
+import threading
+from pathlib import Path
+
+import grpc
+import httpx
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+from ai.egress import http_relay
+from ai.egress.http_relay import create_upstream_client, unreachable_cause
+from ai.egress.trust import OperatorRoots, http_context
+from ai.egress.upstream_proxy import (
+    PRIVATE_GOES_DIRECT,
+    UpstreamProxy,
+    UpstreamProxyError,
+    bypasses,
+    connect_request,
+    proxy_settings,
+    through_proxy,
+    tunnel_answer,
+)
+
+#: A global address the provider's name resolves to (never connected to: the stand-in proxy goes to the local server).
+PUBLIC = '93.184.216.34'
+
+
+def _proxy(**fields) -> UpstreamProxy:
+    base = dict(variable='HTTPS_PROXY', scheme='http', host='127.0.0.1', port=3128)
+    base.update(fields)
+    return UpstreamProxy(**base)
+
+
+# ==== Reading the environment ===========================================================
+
+
+def test_https_proxy_is_read_lower_case_first_then_all_proxy():
+    assert proxy_settings({}) is None
+    assert proxy_settings({'HTTPS_PROXY': 'http://upper:1', 'https_proxy': 'http://lower:2'}).host == 'lower'
+    assert proxy_settings({'ALL_PROXY': 'http://all:3'}).host == 'all'
+    assert proxy_settings({'HTTPS_PROXY': 'http://first:1', 'ALL_PROXY': 'http://all:3'}).host == 'first'
+    # HTTP_PROXY is not read: nothing reaches a provider in cleartext through a proxy
+    assert proxy_settings({'HTTP_PROXY': 'http://plain:8080'}) is None
+
+
+def test_a_proxy_url_is_read_as_requests_reads_one():
+    proxy = proxy_settings({'HTTPS_PROXY': 'proxy.corp'})
+    assert (proxy.scheme, proxy.host, proxy.port, proxy.authorization) == ('http', 'proxy.corp', 80, None)
+    assert proxy_settings({'HTTPS_PROXY': 'https://proxy.corp'}).port == 443
+    secret = proxy_settings({'HTTPS_PROXY': 'http://me%40corp:p%3Ass@proxy.corp:3128'})
+    assert secret.authorization == 'Basic bWVAY29ycDpwOnNz'  # me@corp:p:ss
+    # its display, its repr: never the user part
+    assert secret.display == 'http://proxy.corp:3128' and 'p:ss' not in repr(secret) and 'me' not in secret.display
+    assert proxy_settings({'HTTPS_PROXY': 'http://[fd00::1]:3128'}).display == 'http://[fd00::1]:3128'
+
+
+def test_no_proxy_and_the_by_name_opt_in_are_read():
+    proxy = proxy_settings({'HTTPS_PROXY': 'http://p:1', 'no_proxy': ' .Corp.Example , 10.0.0.0/8,', 'NO_PROXY': 'x'})
+    assert proxy.no_proxy == ('.corp.example', '10.0.0.0/8') and proxy.by_name is False
+    assert proxy_settings({'HTTPS_PROXY': 'http://p:1', 'RR_EGRESS_PROXY_RESOLVES': 'true'}).by_name is True
+
+
+@pytest.mark.parametrize(
+    'value, problem',
+    [
+        ('socks5://p:1080', 'the proxy in HTTPS_PROXY is socks5, which is not supported'),
+        ('http://:3128', 'the proxy in HTTPS_PROXY names no host'),
+    ],
+)
+def test_a_proxy_the_relays_cannot_use_is_an_error_line_and_its_destinations_are_refused(caplog, value, problem):
+    with caplog.at_level(logging.ERROR, logger='ai.egress.upstream_proxy'):
+        proxy = proxy_settings({'HTTPS_PROXY': value})
+    assert proxy.problem == problem and problem in caplog.text
+    # never sent around the proxy the operator asked for
+    with pytest.raises(UpstreamProxyError, match=problem):
+        through_proxy(proxy, 'api.example.com', 443, ipaddress.ip_address(PUBLIC))
+    # ... though NO_PROXY's and private destinations still go direct
+    assert through_proxy(proxy, 'api.example.com', 443, ipaddress.ip_address('10.1.2.3')) is False
+
+
+# ==== NO_PROXY, as requests reads it ====================================================
+
+
+@pytest.mark.parametrize(
+    'entry, host, port, address, direct',
+    [
+        ('*', 'anything.example', 443, PUBLIC, True),
+        ('example.com', 'example.com', 443, PUBLIC, True),
+        ('example.com', 'api.example.com', 443, PUBLIC, True),
+        ('.example.com', 'api.example.com', 443, PUBLIC, True),
+        ('example.com', 'notexample.com', 443, PUBLIC, False),
+        ('example.com:8443', 'example.com', 8443, PUBLIC, True),
+        ('example.com:8443', 'example.com', 443, PUBLIC, False),
+        ('93.184.216.0/24', 'api.example.com', 443, PUBLIC, True),
+        ('198.51.100.0/24', 'api.example.com', 443, PUBLIC, False),
+        ('2001:db8::/32', 'v6.example.com', 443, '2001:db8::5', True),
+        (PUBLIC, 'api.example.com', 443, PUBLIC, True),
+        ('[2001:db8::5]:443', 'v6.example.com', 443, '2001:db8::5', True),
+        ('API.EXAMPLE.COM', 'api.example.com', 443, PUBLIC, True),
+    ],
+)
+def test_no_proxy_matches_by_name_suffix_port_address_and_block(entry, host, port, address, direct):
+    assert bypasses(_proxy(no_proxy=(entry.lower(),)), host, port, ipaddress.ip_address(address)) is direct
+
+
+def test_a_private_or_loopback_destination_always_goes_direct():
+    # Rod's decision (c): a key for a LAN host does not leave the network
+    assert PRIVATE_GOES_DIRECT is True
+    for address in ('10.0.0.5', '192.168.1.9', '127.0.0.1', '::1', 'fd00::7'):
+        assert through_proxy(_proxy(), 'lan.example', 443, ipaddress.ip_address(address)) is False
+    assert through_proxy(_proxy(), 'api.example.com', 443, ipaddress.ip_address(PUBLIC)) is True
+    assert through_proxy(None, 'api.example.com', 443, ipaddress.ip_address(PUBLIC)) is False
+
+
+# ==== CONNECT ===========================================================================
+
+
+def test_connect_names_the_checked_address_and_carries_the_proxys_credentials_only_there():
+    proxy = _proxy(authorization='Basic dTpw')
+    assert connect_request(proxy, PUBLIC, 443) == (
+        f'CONNECT {PUBLIC}:443 HTTP/1.1\r\nHost: {PUBLIC}:443\r\nProxy-Authorization: Basic dTpw\r\n\r\n'.encode()
+    )
+    assert connect_request(_proxy(), '2001:db8::5', 443).startswith(b'CONNECT [2001:db8::5]:443 HTTP/1.1\r\n')
+    # by name (Rod's decision b), an IDN as its ASCII form
+    assert connect_request(_proxy(), 'bücher.example', 443).startswith(b'CONNECT xn--bcher-kva.example:443 ')
+
+
+@pytest.mark.parametrize(
+    'answer, refusal',
+    [
+        (b'HTTP/1.1 200 Connection established\r\n\r\n', None),
+        (b'HTTP/1.0 200 OK\r\nVia: x\r\n\r\n', None),
+        (
+            b'HTTP/1.1 407 Proxy Authentication Required\r\n\r\n',
+            'refused the tunnel: 407 Proxy Authentication Required',
+        ),
+        (b'HTTP/1.1 403 Forbidden\r\n\r\n', 'refused the tunnel: 403 Forbidden'),
+        (b'SSH-2.0-OpenSSH\r\n\r\n', 'answered the tunnel with no HTTP status'),
+    ],
+)
+def test_the_proxys_answer_opens_the_tunnel_or_is_named(answer, refusal):
+    if refusal is None:
+        tunnel_answer(_proxy(), answer)
+        return
+    with pytest.raises(UpstreamProxyError, match=refusal) as refused:
+        tunnel_answer(_proxy(), answer)
+    assert str(refused.value).startswith('the proxy at http://127.0.0.1:3128 ')
+
+
+# ==== Through a stand-in proxy ==========================================================
+
+
+def _pki(folder: Path, name: str):
+    """A CA, and a certificate for ``name`` it signed: (CA path, leaf PEM-with-key path)."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'proxy test CA')])
+    ca = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), critical=True)
+        .sign(ca_key, hashes.SHA256())
+    )
+    key = ec.generate_private_key(ec.SECP256R1())
+    leaf = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
+        .issuer_name(ca_name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    ca_path, leaf_path = folder / 'ca.pem', folder / 'leaf.pem'
+    ca_path.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    leaf_path.write_bytes(
+        leaf.public_bytes(serialization.Encoding.PEM)
+        + key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    return ca_path, leaf_path
+
+
+class _Background:
+    """An asyncio loop of its own on a thread, for servers the tests' clients reach."""
+
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
+        self.thread.start()
+
+    def run(self, coroutine):
+        return asyncio.run_coroutine_threadsafe(coroutine, self.loop).result(10)
+
+    def stop(self):
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(5)
+
+
+class _ConnectProxy:
+    """A CONNECT proxy that records each request's head and forwards the tunnel to ``forward``, whatever it was asked."""
+
+    def __init__(self, background, forward_port, answer=b'HTTP/1.1 200 Connection established\r\n\r\n'):
+        self.background = background
+        self.forward_port = forward_port
+        self.answer = answer
+        self.heads = []
+        self.server = background.run(asyncio.start_server(self._handle, '127.0.0.1', 0))
+        self.port = self.server.sockets[0].getsockname()[1]
+
+    async def _handle(self, reader, writer):
+        head = await reader.readuntil(b'\r\n\r\n')
+        self.heads.append(head.decode('latin-1'))
+        writer.write(self.answer)
+        await writer.drain()
+        if not self.answer.split(b' ', 2)[1].startswith(b'2'):
+            writer.close()
+            return
+        up_reader, up_writer = await asyncio.open_connection('127.0.0.1', self.forward_port)
+
+        async def pump(source, sink):
+            try:
+                while data := await source.read(65536):
+                    sink.write(data)
+                    await sink.drain()
+            except (ConnectionError, OSError):
+                pass
+            finally:
+                sink.close()
+
+        await asyncio.gather(pump(reader, up_writer), pump(up_reader, writer))
+
+
+class _TlsHttpServer:
+    """An HTTPS server for ``name``: answers 200 "ok" and records each request's head."""
+
+    def __init__(self, background, leaf):
+        context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        context.load_cert_chain(leaf)
+        context.set_alpn_protocols(['http/1.1'])
+        self.heads = []
+        self.server = background.run(asyncio.start_server(self._handle, '127.0.0.1', 0, ssl=context))
+        self.port = self.server.sockets[0].getsockname()[1]
+
+    async def _handle(self, reader, writer):
+        try:
+            head = await reader.readuntil(b'\r\n\r\n')
+        except (asyncio.IncompleteReadError, ConnectionError):
+            writer.close()
+            return
+        self.heads.append(head.decode('latin-1'))
+        writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok')
+        await writer.drain()
+        writer.close()
+
+
+@pytest.fixture
+def world(monkeypatch, tmp_path):
+    """A provider at store.example.com (resolving to a public address), its CA, and a loop for servers."""
+    ca, leaf = _pki(tmp_path, 'store.example.com')
+    background = _Background()
+    resolved = []
+
+    def resolve(host, port, **_kwargs):
+        resolved.append(host)
+        return [ipaddress.ip_address(PUBLIC)]
+
+    monkeypatch.setattr(http_relay, 'resolve_destination', resolve)
+    try:
+        yield {'ca': ca, 'leaf': leaf, 'background': background, 'resolved': resolved}
+    finally:
+        background.stop()
+
+
+def _get(world, proxy, port):
+    """One GET to the provider through the HTTP relay's upstream client and the proxy."""
+    context = http_context(OperatorRoots((str(world['ca']),)))
+
+    async def go():
+        async with create_upstream_client(public_only=True, verify=context, proxy=proxy, http2=False) as client:
+            return await client.get(f'https://store.example.com:{port}/x')
+
+    return asyncio.run(go())
+
+
+def test_the_http_relay_tunnels_to_the_checked_address_and_verifies_the_providers_name(world):
+    provider = _TlsHttpServer(world['background'], world['leaf'])
+    stand_in = _ConnectProxy(world['background'], provider.port)
+    proxy = _proxy(port=stand_in.port, authorization='Basic dTpzZWNyZXQ=')
+    response = _get(world, proxy, provider.port)
+    assert response.status_code == 200 and response.text == 'ok'
+    (head,) = stand_in.heads
+    # the checked address, never the name: a name the proxy's DNS would point elsewhere is never reached
+    assert head.startswith(f'CONNECT {PUBLIC}:{provider.port} HTTP/1.1\r\n') and 'store.example.com' not in head
+    assert 'Proxy-Authorization: Basic dTpzZWNyZXQ=' in head
+    # the credentials ride on the CONNECT only, never on the request inside the tunnel
+    (request,) = provider.heads
+    assert 'proxy-authorization' not in request.lower() and 'Host: store.example.com' in request
+
+
+def test_a_proxy_that_refuses_the_tunnel_is_named_and_nothing_goes_around_it(world):
+    provider = _TlsHttpServer(world['background'], world['leaf'])
+    stand_in = _ConnectProxy(
+        world['background'], provider.port, answer=b'HTTP/1.1 407 Proxy Authentication Required\r\n\r\n'
+    )
+    proxy = _proxy(port=stand_in.port, authorization='Basic dTpzZWNyZXQ=')
+    with pytest.raises(httpx.ConnectError) as refused:
+        _get(world, proxy, provider.port)
+    cause = unreachable_cause(refused.value)
+    assert (
+        cause == f'the proxy at http://127.0.0.1:{stand_in.port} refused the tunnel: 407 Proxy Authentication Required'
+    )
+    assert provider.heads == [] and 'secret' not in cause and 'dTpzZWNyZXQ' not in cause
+
+
+def test_a_proxy_that_does_not_answer_is_named(world):
+    closed = _proxy(port=1)
+    with pytest.raises(httpx.ConnectError) as refused:
+        _get(world, closed, 443)
+    assert unreachable_cause(refused.value) == 'the proxy at http://127.0.0.1:1 did not answer'
+
+
+def test_a_socks_proxy_refuses_the_request_never_sends_it_direct(world):
+    socks = _proxy(scheme='socks5', port=1080, problem='the proxy in HTTPS_PROXY is socks5, which is not supported')
+    with pytest.raises(httpx.ConnectError) as refused:
+        _get(world, socks, 443)
+    assert unreachable_cause(refused.value) == 'the proxy in HTTPS_PROXY is socks5, which is not supported'
+
+
+def test_by_name_the_tunnel_names_the_host_and_nothing_is_resolved_here(world):
+    # Rod's decision (b): only the proxy resolves public names on this network
+    provider = _TlsHttpServer(world['background'], world['leaf'])
+    stand_in = _ConnectProxy(world['background'], provider.port)
+    response = _get(world, _proxy(port=stand_in.port, by_name=True), provider.port)
+    assert response.status_code == 200
+    assert stand_in.heads[0].startswith(f'CONNECT store.example.com:{provider.port} HTTP/1.1\r\n')
+    assert world['resolved'] == []
+
+
+def test_the_grpc_relay_tunnels_to_the_checked_address(tmp_path):
+    from concurrent import futures
+
+    from ai.egress.core import ProxyCore
+    from ai.egress.grpc_relay import GrpcRelay, upstream_context
+    from ai.egress.identity import EngineRef, Grant
+    from ai.egress.label import Label
+
+    from .types_fixture import kind, types_of
+
+    ca, leaf = _pki(tmp_path, 'milvus.example.com')
+    pem = leaf.read_bytes()
+    cert_pem = pem.split(b'-----END CERTIFICATE-----')[0] + b'-----END CERTIFICATE-----\n'
+    key_pem = pem[len(cert_pem) - 1 :].lstrip()
+
+    def unary(request, context):
+        return b'echo:' + request
+
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=2))
+    handler = grpc.method_handlers_generic_handler('pkg.Echo', {'Unary': grpc.unary_unary_rpc_method_handler(unary)})
+    server.add_generic_rpc_handlers((handler,))
+    provider_port = server.add_secure_port('127.0.0.1:0', grpc.ssl_server_credentials([(key_pem, cert_pem)]))
+    server.start()
+    background = _Background()
+    core = ProxyCore(workers=1, name='egress-proxy-tunnel-test')
+    core.start()
+    try:
+        stand_in = _ConnectProxy(background, provider_port)
+        origin = f'https://milvus.example.com:{provider_port}'
+
+        class Identity:
+            async def engine_for(self, token, peer):
+                return EngineRef('e1')
+
+            async def grant(self, engine, label, provider):
+                return Grant(label.control_id, label.account, provider, origin, {'apikey': 'k'}, targets=())
+
+            async def admits(self, engine, label):
+                return None
+
+        bearer = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
+        relay = GrpcRelay(
+            identity=Identity(),
+            types=types_of(echo=kind(bearer, transport='grpc', grpcServices=['pkg.Echo'])),
+            context=upstream_context(ca=str(ca)),
+            resolver=lambda host, port, *args, **kwargs: [(2, 1, 6, '', (PUBLIC, port))],
+            proxy=_proxy(port=stand_in.port),
+        )
+        port = core.add_tcp_listener('grpc-tunnel', relay.handle, '127.0.0.1').port
+        label = str(Label('0123456789abcdef0123456789abcdef', 'store'))
+        with grpc.insecure_channel(f'127.0.0.1:{port}') as channel:
+            call = channel.unary_unary('/pkg.Echo/Unary')
+            assert (
+                call(b'hi', metadata=(('x-rr-credential', label), ('x-rr-engine', 'token')), timeout=20) == b'echo:hi'
+            )
+        assert stand_in.heads[0].startswith(f'CONNECT {PUBLIC}:{provider_port} HTTP/1.1\r\n')
+        assert 'milvus.example.com' not in stand_in.heads[0]
+    finally:
+        core.stop()
+        background.stop()
+        server.stop(0)
+        _ = tempfile  # the CA files live in tmp_path
