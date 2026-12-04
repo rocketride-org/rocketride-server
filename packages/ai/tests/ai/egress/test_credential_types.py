@@ -712,6 +712,54 @@ def test_a_scope_patterns_member_both_parsers_refuse_is_refused_in_the_engines_w
     assert refusal in str(_refused(_scoped_type(**members)))
 
 
+#: Members of that type both parsers take for ``scopeListing``; the engine's "a scopeListing member is
+#: checked in the proxy's words" reads the same lists.
+SCOPE_LISTING_TAKEN = [
+    {'scopePatterns': True, 'objectPaths': ['/c/{scope}/{object*}'], 'scopeListing': 's3-list-buckets'},
+    {'scopePatterns': True, 'objectPaths': ['/c/{scope}/{object*}'], 'scopeListing': 'azure-list-containers'},
+    {'scopeListing': ''},
+]
+
+#: Members both refuse on that type, and the refusal each gets.
+SCOPE_LISTING_REFUSED = [
+    (
+        {'scopePatterns': True, 'objectPaths': ['/c/{scope}/{object*}'], 'scopeListing': 'gcs-list-buckets'},
+        'has a "scopeListing" that names no listing the proxy filters (s3-list-buckets or azure-list-containers)',
+    ),
+    (
+        {'scopePatterns': True, 'objectPaths': ['/c/{scope}/{object*}'], 'scopeListing': True},
+        'has a "scopeListing" that names no listing the proxy filters (s3-list-buckets or azure-list-containers)',
+    ),
+    (
+        {'scopeListing': 's3-list-buckets'},
+        'has "scopeListing" but no "scopePatterns": a listing is filtered to the connection\'s patterns',
+    ),
+    (
+        {'scopePatterns': False, 'scopeListing': 's3-list-buckets'},
+        'has "scopeListing" but no "scopePatterns": a listing is filtered to the connection\'s patterns',
+    ),
+]
+
+
+@pytest.mark.parametrize('members', SCOPE_LISTING_TAKEN)
+def test_a_scope_listing_member_both_parsers_take_is_read(members):
+    assert parse_type('acme', _scoped_type(**members)).scope_listing == members['scopeListing']
+
+
+@pytest.mark.parametrize('members, refusal', SCOPE_LISTING_REFUSED)
+def test_a_scope_listing_member_both_parsers_refuse_is_refused_in_the_engines_words(members, refusal):
+    assert refusal in str(_refused(_scoped_type(**members)))
+
+
+def test_a_grpc_type_takes_no_scope_listing():
+    assert 'has the transport grpc, which has no "scopeListing"' in str(_refused(_grpc(scopeListing='')))
+
+
+def test_the_shipped_stores_name_their_listings():
+    listings = {ctype.name: ctype.scope_listing for ctype in fixture_types() if ctype.scope_listing}
+    assert listings == {'s3': 's3-list-buckets', 'azure_blob': 'azure-list-containers'}
+
+
 def test_a_grpc_type_takes_no_scope_patterns():
     assert 'has the transport grpc, which has no "scopePatterns"' in str(_refused(_grpc(scopePatterns=False)))
 
