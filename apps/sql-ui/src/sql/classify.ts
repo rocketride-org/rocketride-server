@@ -107,11 +107,15 @@ const TX_POSTGRES_END = /^end(?:\s+(?:work|transaction))?(?:\s+and\s+(?:no\s+)?c
 /** MySQL's XA statements and `SET @@[scope.]autocommit`. */
 const TX_MYSQL = /^(?:xa\s+(?:start|begin|end|prepare|commit|rollback|recover)\b|set\s+@@(?:(?:session|global|local)\.)?autocommit\b)/i;
 
+/** `EXPLAIN` and MySQL's synonyms for it, `DESCRIBE` and `DESC`. */
+const EXPLAIN_LEADER = /^(?:explain|describe|desc)\b/i;
+
 /**
  * The `EXPLAIN` prefix: the keyword, an optional parenthesised option list, and
- * any bare option words before the statement being explained.
+ * any bare option words before the statement being explained. A `DESCRIBE`
+ * that carries no ANALYZE (a table, or a plan only) stays a read.
  */
-const EXPLAIN_PREFIX = /^explain\s*(?:\([^)]*\)\s*)?(?:(?:analyz[se]|verbose|extended|partitions|costs|buffers|settings|summary|timing|wal|format\s*=?\s*\w+)\s+)*/i;
+const EXPLAIN_PREFIX = /^(?:explain|describe|desc)\s*(?:\([^)]*\)\s*)?(?:(?:analy[sz]e|verbose|extended|partitions|costs|buffers|settings|summary|timing|wal|format\s*=?\s*\w+)\s+)*/i;
 
 /**
  * Data-modifying keywords that can appear inside a CTE chain.
@@ -252,11 +256,11 @@ export function classifyStatement(sql: string, dialect: SqlDialect = 'unknown'):
 	if (!head) return 'other';
 
 	// EXPLAIN: read, UNLESS it is an ANALYZE form, which runs the statement.
-	if (/^explain\b/i.test(head)) {
+	if (EXPLAIN_LEADER.test(head)) {
 		const prefix = EXPLAIN_PREFIX.exec(head)?.[0] ?? 'explain';
 		const inner = head.slice(prefix.length).trim();
 		if (!/\banaly[sz]e\b/i.test(prefix)) return 'read';
-		if (!inner || /^explain\b/i.test(inner)) return 'read';
+		if (!inner || EXPLAIN_LEADER.test(inner)) return 'read';
 		return classifyStatement(inner, dialect);
 	}
 
@@ -335,11 +339,11 @@ export function patternCheck(sql: string, dialect: SqlDialect = 'unknown'): Patt
 	// commits on its own, so the prefix is peeled exactly as
 	// `classifyStatement` peels it and the check is made on what would really
 	// run. A plain EXPLAIN runs nothing and is never a finding.
-	if (/^explain\b/i.test(head)) {
+	if (EXPLAIN_LEADER.test(head)) {
 		const prefix = EXPLAIN_PREFIX.exec(head)?.[0] ?? 'explain';
 		if (!/\banaly[sz]e\b/i.test(prefix)) return null;
 		const inner = head.slice(prefix.length).trim();
-		if (!inner || /^explain\b/i.test(inner)) return null;
+		if (!inner || EXPLAIN_LEADER.test(inner)) return null;
 		return patternCheck(inner, dialect);
 	}
 
