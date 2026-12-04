@@ -482,8 +482,10 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
         bound->resetRequestState();
 
         // A new binding: every instance of the chain is constructed again
-        // on its first touch under this generation (plan 4.1 rule 2)
+        // on its first touch under this generation (plan 4.1 rule 2); a
+        // node's handle of it may call in again (R325)
         ++bound->generation;
+        bound->closing = false;
     };
 
     // Find a pipe
@@ -618,6 +620,26 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
         engine::python::LockPython lock;
 
         pipe->caller = {};
+    }
+
+    // A call a node's handle started on another thread during this binding
+    // (a worker, a library's callback) finishes before the pipe can serve
+    // another binding (R325): new calls are refused from here, and those in
+    // flight are waited for. Bounded: a call that cannot finish meanwhile
+    // (one waiting on this thread) is let be, and reported
+    pipe->closing = true;
+    _block() {
+        const auto until =
+            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (pipe->inflight.load() > 0) {
+            if (std::chrono::steady_clock::now() >= until) {
+                LOG(Always, "putPipe: a call into the pipe's instances from "
+                            "another thread did not finish in 5 seconds; the "
+                            "pipe is given back with it still running");
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
     }
 
     // Release this pipe

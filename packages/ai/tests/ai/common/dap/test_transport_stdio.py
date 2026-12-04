@@ -13,6 +13,7 @@ Each test asserts the **dispatched event payload**, not the internal regex.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 
 import pytest
@@ -694,6 +695,95 @@ async def test_read_stream_skips_oversized_line_and_keeps_going():
     assert any(e.get('event') == 'apaevt_status_state' for e in stub.events), (
         f'message after the oversized line was not processed: {stub.events!r}'
     )
+
+
+class _Exiting:
+    """A process that exits right behind its exit line, the operating system reporting it a moment later."""
+
+    def __init__(self, returncode, delay):
+        """Exit with ``returncode``, reported ``delay`` seconds after the wait starts."""
+        self.returncode = None
+        self._code = returncode
+        self._delay = delay
+
+    async def wait(self):
+        """The exit, as the operating system reports it after the delay."""
+        await asyncio.sleep(self._delay)
+        self.returncode = self._code
+        return self._code
+
+
+class _Ordered(_Stub):
+    """The stub, keeping events and disconnects in the one order they happened."""
+
+    def __init__(self):
+        """Empty logs."""
+        super().__init__()
+        self.order: list = []
+
+    async def _transport_receive(self, message):
+        """Log the event, in order."""
+        self.events.append(message)
+        self.order.append(('event', message.get('event')))
+
+    async def _transport_disconnected(self, reason='', has_error=False):
+        """Log the disconnect, in order."""
+        self.disconnects.append({'reason': reason, 'has_error': has_error})
+        self.order.append(('disconnect', reason))
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_stdout_waits_for_its_exit_line_to_be_judged():
+    """
+    A crash frame, then at once the end of the stream: the run ends with the frame's crash, never the signal alone (R348).
+
+    On Linux the engine abort()s right behind its crash frame, so the end of
+    stdout followed the line before its judge heard the exit, and the run ended
+    with no exit event (the caller saw "SIGABRT (code 6)").
+    """
+    stream = asyncio.StreamReader()
+    stream.feed_data(b'>EXIT*Crash*Application received system signal: SIGSEGV*signal.cpp:97\n')
+    stream.feed_eof()
+    stub = _Ordered()
+    stub._process = _Exiting(-6, 0.2)
+
+    await TransportStdio._read_stream(stub, stream, 'stdout')
+
+    # The exit, with the frame's text, before the end of the stream ended the run
+    exits = [e for e in stub.events if e.get('event') == 'apaevt_exit']
+    assert [e['body'] for e in exits] == [
+        {'exitCode': -6, 'message': 'Application received system signal: SIGSEGV', 'crash': True}
+    ]
+    first_disconnect = next(i for i, (kind, _) in enumerate(stub.order) if kind == 'disconnect')
+    assert stub.order.index(('event', 'apaevt_exit')) < first_disconnect
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_reader_does_not_wait_for_an_exit_line_to_be_judged():
+    """
+    disconnect() cancels the reader before it terminates the process: the reader ends at once, the judge left running.
+
+    A process that printed an exit line and kept running would otherwise hold
+    an explicit stop for the judge's whole bound (R348, CodeRabbit on #3703).
+    """
+    stream = asyncio.StreamReader()
+    stream.feed_data(b'>EXIT*0*a claim*place\n')
+    stub = _Ordered()
+    stub._process = _Exiting(0, 60)  # still running
+    reader = asyncio.ensure_future(TransportStdio._read_stream(stub, stream, 'stdout'))
+    try:
+        while stub._exit_judging is None:
+            await asyncio.sleep(0.01)
+        started = asyncio.get_running_loop().time()
+        reader.cancel()
+        await asyncio.wait_for(reader, 2)
+        assert asyncio.get_running_loop().time() - started < 1.0
+        assert not stub._exit_judging.done()
+        assert [kind for kind, _ in stub.order].count('disconnect') == 1
+    finally:
+        stub._exit_judging.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await stub._exit_judging
 
 
 # ---------------------------------------------------------------------------

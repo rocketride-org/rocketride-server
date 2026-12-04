@@ -37,6 +37,15 @@ class IPythonInstanceBase;
 
 //-------------------------------------------------------------------------
 /// @details
+///		The `instance` a node's IInstance holds for its binding (R325,
+///		bindings.cpp): the slot's filter instance, usable only while the
+///		pipe still holds the binding of the given generation
+//-------------------------------------------------------------------------
+py::object makeBoundInstance(IServiceFilterInstance *instance,
+                             uint64_t generation);
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Defines flags for optional API pipe methods, indicating whether
 ///     the method is implemented by the underlying python node or not.
 ///		Flush and Closing are two names of one hook, the flush pass: a

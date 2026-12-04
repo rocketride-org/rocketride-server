@@ -123,3 +123,16 @@ def test_the_error_packet_carries_the_fields(monkeypatch):
     assert packet['success'] is False and packet['code'] == TaskError.AUTH_REQUIRED
     assert packet['missing'] == MISSING and packet['pipelineKey'] == 'acme.docBrain'
     assert _query(packet['authUrl'])['settings'] == 'agent-connections:agent:acme.docBrain'
+
+
+def test_an_invalid_argument_names_its_field_on_the_wire_never_a_value():
+    # R307: a form shows the refusal at the argument it names (a taken name, the scopes given)
+    conn = TaskConn.__new__(TaskConn)
+    refused = TaskError(TaskError.INVALID_ARGUMENT, 'The keyring does not keep the name given', field='name')
+
+    packet = conn.build_exception({'seq': 3, 'command': 'rrext_credentials'}, refused)
+
+    assert packet['code'] == TaskError.INVALID_ARGUMENT and packet['field'] == 'name'
+    # one with no field carries none; another code's field stays on the exception
+    assert 'field' not in conn.build_exception({'seq': 4}, TaskError(TaskError.INVALID_ARGUMENT, 'bad'))
+    assert 'field' not in conn.build_exception({'seq': 5}, TaskError(TaskError.SOURCE_REQUIRED, 'x', field='y'))

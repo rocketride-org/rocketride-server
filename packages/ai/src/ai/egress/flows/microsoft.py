@@ -92,6 +92,9 @@ _TENANT_DOMAIN = re.compile(
 #: The longest tenant domain taken.
 _TENANT_MAX = 256
 
+#: The connection's client secret: the one field the flow reads from its secret fields.
+SECRET_FIELD = 'clientSecret'
+
 #: The endpoint's error codes that refuse the app's credentials: a wrong or
 #: expired secret, an app deleted or not in the tenant. A person must fix them.
 _REFUSALS = frozenset({'invalid_client', 'unauthorized_client', 'invalid_grant'})
@@ -108,11 +111,13 @@ class MicrosoftClientCredentials(CachedTokenFlow):
     Attributes:
         name: ``microsoft-client-credentials``.
         required: ``tenantId``, ``clientId`` and ``clientSecret``.
+        secret: ``clientSecret``.
         provides: ``accessToken``.
     """
 
     name = 'microsoft-client-credentials'
-    required = frozenset({'tenantId', 'clientId', 'clientSecret'})
+    required = frozenset({'tenantId', 'clientId', SECRET_FIELD})
+    secret = frozenset({SECRET_FIELD})
     provides = frozenset({'accessToken'})
     issuer = 'Microsoft'
     secret_noun = 'app credentials'
@@ -130,14 +135,26 @@ class MicrosoftClientCredentials(CachedTokenFlow):
 
         Raises:
             FlowError: 403 ``credential_incomplete`` naming a field the
-                connection does not hold (or holds empty), 403
-                ``unsupported_credential`` for a tenant that is neither a
-                GUID nor a domain name. Never a value.
+                connection does not hold (or holds empty), the client
+                secret named as a secret field to save again when the
+                connection holds none (a row kept with it among its plain
+                fields is never read); 403 ``unsupported_credential`` for a
+                tenant that is neither a GUID nor a domain name. Never a value.
         """
-        # Step 1: every field, in a fixed order, so the one named is always the same
+        # Step 1: every field, in a fixed order, so the one named is always the same.
+        # The client secret from the secret fields only: the type declares it
+        # secret (the loader refuses one that does not), so a value among the
+        # plain fields is one no save through the server kept, and is not used
         values = []
-        for name in ('tenantId', 'clientId', 'clientSecret'):
-            value = grant.value(name)
+        for name in ('tenantId', 'clientId', SECRET_FIELD):
+            value = grant.secrets.get(name) if name == SECRET_FIELD else grant.value(name)
+            if name == SECRET_FIELD and (not isinstance(value, str) or not value):
+                raise FlowError(
+                    403,
+                    'credential_incomplete',
+                    f'The {grant.provider} connection has no secret {name} field: save the connection again '
+                    f'with its client secret',
+                )
             if not isinstance(value, str) or not value:
                 raise FlowError(403, 'credential_incomplete', f'The {grant.provider} connection has no {name} field')
             values.append(value)

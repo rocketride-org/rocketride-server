@@ -45,12 +45,33 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Callable, Dict, Mapping, Optional, Protocol, Tuple
 
 from .label import Label
+
+
+#: The proxy's one sequence of reads and forgets: what tells whether a grant was read before a keyring row's forget
+_TICKETS = itertools.count(1)
+
+
+def ticket() -> int:
+    """
+    The next number in the process's one sequence of grant reads and row forgets.
+
+    A logical clock, not a time: a number taken later is always larger, so
+    a grant whose read took a smaller number than its row's forget was read
+    before the forget (:meth:`ai.egress.flows.TokenFlow.forget_row`). Taking
+    one needs no lock: ``itertools.count`` hands each caller its own number
+    in one step, from any thread.
+
+    Returns:
+        A number larger than every one taken before it.
+    """
+    return next(_TICKETS)
 
 
 class IdentityError(Exception):
@@ -108,6 +129,10 @@ class Grant:
         row_id: The keyring row the grant was read from, or empty when it
             came from none: what a deleted or changed row's withdrawal
             (:meth:`CachedIdentity.forget_row`) finds its grants by.
+        read: The :func:`ticket` taken as the grant's read began: by
+            :meth:`CachedIdentity.grant` before it asks, else as the grant
+            is made. A token flow keeps nothing for a grant whose row was
+            forgotten after it (R339).
     """
 
     control_id: str
@@ -120,6 +145,7 @@ class Grant:
     fields: Mapping[str, str] = field(default_factory=dict, hash=False)
     targets: Tuple[str, ...] = ()
     row_id: str = field(default='', hash=False)
+    read: int = field(default_factory=ticket, hash=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         """Freeze the fields and secrets, so a grant the cache shares cannot change under a request."""
@@ -366,12 +392,15 @@ class CachedIdentity:
                 return await self.grant(engine, label, provider)
 
         # Step 3: ask once; share the answer (or the refusal) with the waiters,
-        # and keep only a grant
+        # and keep only a grant. The grant carries the ticket taken before it
+        # was asked for, so a token flow knows it as read before any row
+        # forget that came while it was asked, waited on or held (R339)
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[key] = future
         epoch = self._epoch
+        read = ticket()
         try:
-            granted = await self._inner.grant(engine, label, provider)
+            granted = replace(await self._inner.grant(engine, label, provider), read=read)
         except asyncio.CancelledError:
             # This request was cancelled, not the lookup's answer: the waiters
             # see a cancelled lookup and ask afresh (Step 2), never this error
