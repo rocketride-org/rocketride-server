@@ -110,6 +110,7 @@ def _install_stubs() -> None:
     rocketlib.tool_function = lambda **kwargs: lambda f: f
     rocketlib.debug = lambda *a, **kw: None
     rocketlib.error = lambda *a, **kw: None
+    rocketlib.monitorUser = lambda *a, **kw: None
     rocketlib.warning = lambda *a, **kw: None
     rocketlib_types = types.ModuleType('rocketlib.types')
     rocketlib_types.IInvokeLLM = types.SimpleNamespace(Ask=lambda **kw: kw)

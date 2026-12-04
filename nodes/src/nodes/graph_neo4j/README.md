@@ -196,6 +196,14 @@ temporal values use their ISO representation. For raw execution, `affected_rows`
 counts created or deleted nodes and relationships, changed properties, and
 label changes reported by the Neo4j result summary.
 
+### Explore button
+
+When the node starts, it publishes an `open-tool` status note naming
+`rocketride.graph` (Graph Explorer) once per control, so the running node
+shows an **Explore** button on the canvas. Graph Explorer is not installed
+yet: until it lands, the button opens a tab with no app behind it. A note
+that cannot be published is logged at debug level and does not stop the node.
+
 ## Upstream docs
 
 - [Neo4j Python driver documentation](https://neo4j.com/docs/python-manual/)
