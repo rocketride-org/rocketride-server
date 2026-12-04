@@ -44,14 +44,17 @@ import pytest
 
 from ai.account.base import OutOfCreditsError
 from ai.account.models import RequestContext
+from ai.account.store import Store
 from ai.modules.task import caller_stamp
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.task_conn import TaskConn
 from ai.modules.task.task_control import DeploymentRef, is_control_id
 from ai.modules.task.task_engine import TaskEngine
+from ai.modules.task.task_server import Resolution
 from ai.modules.task.types import TaskError
 
 from .. import test_task_engine_sharing as sharing
+from ..test_task_conn import _make_conn
 from ..test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish, _server, _start
 
 # The sharing module's fixtures, under their own names
@@ -1052,3 +1055,157 @@ async def test_an_engine_error_after_another_person_signed_in_is_not_passed_on(
     with pytest.raises(SessionChanged) as refused:
         await _frame(conn, subcommand='write', pipeId=slot, data=b'x')
     assert 'invoice' not in str(refused.value)
+
+
+# =============================================================================
+# R324: A SESSION'S PIPES END WITH IT WHEN ANOTHER PRINCIPAL REPLACES IT
+# =============================================================================
+#
+# These run the REAL TaskConn auth and deauth through its dispatch, so the
+# session ends exactly as on the wire (TaskConn._end_session). A pipe's record
+# lives on the caller's control, not on the socket: when another principal, or
+# no one, holds the connection after the session, the pipes the connection
+# opened are retired then and there. A refresh of the same person's token with
+# the same rights is the same principal and closes nothing.
+
+
+@pytest.fixture
+def session_end(monkeypatch) -> List[str]:
+    """The bindings ended, by correlation id; the process Store's handle close (the session end's await) stubbed."""
+    ended: List[str] = []
+    monkeypatch.setattr(TaskEngine, 'end_binding', lambda self, correlation_id: ended.append(correlation_id))
+    monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(close_all_handles=AsyncMock())))
+    return ended
+
+
+def _session_data_conn(ts, control, connection_id: int = 1):
+    """A real TaskConn (its auth, deauth and session end) whose data frames land on ``control``, as ``_data_conn``'s do."""
+    conn = _make_conn(connection_id=connection_id, account_info=_caller(), server=ts)
+    conn.get_control = MagicMock(return_value=control)
+    conn.verify_team_permission = lambda team_id, perm: None
+    ts.resolve_target = AsyncMock(return_value=Resolution(None, control, None, False))
+    return conn
+
+
+async def _signs_in(conn, info) -> None:
+    """A second `auth` on ``conn`` that hydrates to ``info``, through the real dispatch."""
+    conn._server._server.authenticate_credential = AsyncMock(return_value=info)
+    await TaskConn.on_receive(conn, {'type': 'request', 'command': 'auth', 'seq': 9, 'arguments': {'auth': 'rr_next'}})
+
+
+async def _two_connections_with_a_pipe_each(ts):
+    """One control, two connections of its caller, each with a pipe open on it: (control, mine, my slot, other slot)."""
+    control = await _start(ts, _pipeline())
+    mine = _session_data_conn(ts, control, connection_id=1)
+    other = _session_data_conn(ts, control, connection_id=2)
+    my_slot = await _opened(ts, mine)
+    other_slot = await _opened(ts, other)
+    return control, mine, my_slot, other_slot
+
+
+@pytest.mark.asyncio
+async def test_a_replacing_auth_by_another_person_closes_the_sessions_pipes_and_no_other_connections(
+    catalog, engines, engine_log, session_end
+):
+    """The first session's pipe is retired as not completed, its tree released with the billing it was claimed with
+    and its binding ended; the other connection's pipe stays. Before this change both pipes stayed open.
+    """
+    ts = _server()
+    control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
+    record = control.open_pipes[my_slot][0]
+    kept = control.open_pipes[other_slot][0]
+    failed = control.stats.failedCount
+
+    await _signs_in(mine, _caller('user-b', org='org-2', developer_id='other'))
+
+    assert mine._account_info.userId == 'user-b'
+    assert my_slot not in control.open_pipes and other_slot in control.open_pipes
+    assert session_end == [record.correlation_id]
+    assert control.stats.failedCount == failed + 1
+    # The opener's control pays for what the pipe did: its tree lingers for the grace with its own owner
+    owner = ts.trace_owners.owner(record.trace_id)
+    assert owner.late and owner.control_key == control.key and owner.billing == control.billing
+    assert ts.trace_owners.opened_by(1) == []
+    assert [trace_id for trace_id, _ in ts.trace_owners.opened_by(2)] == [kept.trace_id]
+    # Closed on the server's side: nothing is sent to the engine, whose idle reaper takes the slot
+    assert [entry['subcommand'] for entry in engine_log] == ['open', 'open']
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_of_the_same_persons_token_closes_no_pipe(catalog, engines, engine_log, session_end):
+    """The same person with the same rights is the same principal: a long stream goes on across the refresh.
+    (Holds before this change too; it pins that only another principal closes the pipes.)
+    """
+    ts = _server()
+    control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
+    epoch, failed = mine._session_epoch, control.stats.failedCount
+
+    await _signs_in(mine, _caller())
+
+    assert mine._session_epoch == epoch + 1
+    assert my_slot in control.open_pipes and other_slot in control.open_pipes
+    assert session_end == []
+    assert control.stats.failedCount == failed
+
+
+@pytest.mark.asyncio
+async def test_a_deauth_closes_the_sessions_pipes(catalog, engines, engine_log, session_end):
+    """No one holds the connection after a deauth: the pipes it opened end with the session, the other connection's
+    stay. Before this change they stayed open.
+    """
+    ts = _server()
+    control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
+    record = control.open_pipes[my_slot][0]
+
+    await TaskConn.on_receive(mine, {'type': 'request', 'command': 'deauth', 'seq': 9, 'arguments': {}})
+
+    assert mine._authenticated is False
+    assert my_slot not in control.open_pipes and other_slot in control.open_pipes
+    assert session_end == [record.correlation_id]
+
+
+@pytest.mark.asyncio
+async def test_an_open_answered_while_the_session_ends_is_closed_once_the_next_person_is_in(
+    catalog, engines, engine_log, session_end, monkeypatch
+):
+    """A frame already in flight when the replacing auth began answers while the session's end awaits (its
+    file-store close): its pipe is recorded after the first sweep, and the sweep after the new identity is
+    installed closes it too. Before that second sweep it stayed open, its id known only to the previous person.
+    """
+    ts = _server()
+    control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
+    late = {}
+
+    async def an_open_lands_meanwhile(connection_id):
+        late['slot'] = await _opened(ts, mine)
+
+    monkeypatch.setattr(
+        Store, 'instance', staticmethod(lambda: SimpleNamespace(close_all_handles=an_open_lands_meanwhile))
+    )
+
+    await _signs_in(mine, _caller('user-b', org='org-2', developer_id='other'))
+
+    assert mine._account_info.userId == 'user-b'
+    assert late['slot'] not in control.open_pipes
+    assert my_slot not in control.open_pipes and other_slot in control.open_pipes
+    assert ts.trace_owners.opened_by(1) == []
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_keeps_the_sessions_file_handles_and_another_person_closes_them(
+    catalog, engines, engine_log, session_end, monkeypatch
+):
+    """The file-store handles follow the pipes' rule: a same-person refresh keeps them, so a store read goes on
+    across it; another person closes them. Before this change a refresh closed them too.
+    """
+    close = AsyncMock()
+    monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(close_all_handles=close)))
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    mine = _session_data_conn(ts, control)
+
+    await _signs_in(mine, _caller())
+    close.assert_not_awaited()
+
+    await _signs_in(mine, _caller('user-b', org='org-2', developer_id='other'))
+    close.assert_awaited_once_with(1)

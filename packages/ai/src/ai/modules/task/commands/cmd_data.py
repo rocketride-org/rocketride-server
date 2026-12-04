@@ -689,6 +689,41 @@ class DataCommands(DAPConn):
         self._claim(control, trace_id)
         self._server.trace_owners.release(trace_id)
 
+    def _close_session_pipes(self) -> None:
+        """
+        Close every data pipe this connection opened: its session ended, or another principal replaced it (R324).
+
+        A pipe's record lives on the caller's control, not on the socket, so
+        one left open would outlive the session that opened it, with its id
+        known only to that session. The pipes are found from the request
+        trees this connection opened (``TraceOwners.opened_by``), never by a
+        walk of the registry, and each record goes through ``_retire``, the
+        close path every pipe ends by: retired as a binding that did not
+        complete, its tree released with the billing it was claimed with (the
+        session that opened it pays for what it did), and its binding ended,
+        so its nodes reach no state or files after it. A record the engine
+        gave no tree (an engine before traceIds) has no owner entry and is
+        left to the engine's idle reaper, as the engine's slot of every pipe
+        closed here is: nothing is sent to an engine.
+
+        Synchronous: ``TaskConn._end_session`` calls it before its first
+        await, so no frame of the ending session interleaves with it.
+        """
+        # Step 1: the live trees this connection opened, read once (each retire releases one)
+        for trace_id, owner in self._server.trace_owners.opened_by(self._connection_id):
+            control = self._server._task_control.get(owner.control_key)
+            if control is None:
+                continue
+
+            # Step 2: the tree's record on its control, retired as not completed
+            records = [record for held in control.open_pipes.values() for record in held if record.trace_id == trace_id]
+            for record in records:
+                self._retire(control, record, False)
+
+            # Step 3: a control a restart moved off an engine lets it go once its last pipe there is gone
+            if records:
+                self._server.settle_drains_soon(control)
+
     async def _require_credit(self, control: 'TaskControl') -> None:
         """
         Refuse a request on a control whose paying unit is out of credit (plan 0 S9).

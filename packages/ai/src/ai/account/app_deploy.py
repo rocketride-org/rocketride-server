@@ -280,11 +280,18 @@ class _Session:
             The error response: nothing was changed (send it again), the
             change was made (read it), or a read's answer was withheld.
         """
+        from ai.modules.task.types import note_refusal
+
         if self.made:
-            return self._conn.build_error(request, _APP_DONE_SESSION_CHANGED)
-        if self.mutating:
-            return self._conn.build_error(request, _APP_SESSION_CHANGED)
-        return self._conn.build_error(request, _APP_READ_SESSION_CHANGED)
+            message = _APP_DONE_SESSION_CHANGED
+        elif self.mutating:
+            message = _APP_SESSION_CHANGED
+        else:
+            message = _APP_READ_SESSION_CHANGED
+        # The dispatch's own check (TaskConn._call_method) keeps this refusal, which says what stands,
+        # rather than putting its general one in its place: returned, it is not seen as a refusal otherwise
+        note_refusal(message)
+        return self._conn.build_error(request, message)
 
     def build_error(self, request: Dict[str, Any], message: str) -> Dict[str, Any]:
         """The connection's error response (it carries no identity)."""

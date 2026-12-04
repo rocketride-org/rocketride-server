@@ -45,8 +45,10 @@ and ensuring consistent event handling across the distributed system.
 """
 
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from enum import Enum
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import quote, urlencode
 
 from ai.constants import CONST_TASK_CANCELLED_CODE
@@ -363,6 +365,49 @@ def require_session(conn: Any, epoch: int, message: str) -> None:
     """
     if getattr(conn, '_session_epoch', 0) != epoch:
         raise SessionChanged(message)
+
+
+#: The session refusals the handler of the request being dispatched answered with itself (R324): the
+#: dispatch (``TaskConn._call_method``) keeps them rather than putting its own refusal in their place
+_HANDLER_REFUSALS: ContextVar[Optional[List[str]]] = ContextVar('session_handler_refusals', default=None)
+
+
+@contextmanager
+def handler_refusals() -> Iterator[List[str]]:
+    """
+    Collect the session refusals one dispatch's handler answers with itself (R324).
+
+    A ContextVar, not a connection attribute: one connection dispatches
+    requests concurrently, and each dispatch sees only its own handler's
+    refusals.
+
+    Yields:
+        The refusal messages ``note_refusal`` recorded while the block ran.
+    """
+    refusals: List[str] = []
+    token = _HANDLER_REFUSALS.set(refusals)
+    try:
+        yield refusals
+    finally:
+        _HANDLER_REFUSALS.reset(token)
+
+
+def note_refusal(message: str) -> None:
+    """
+    Record that the handler being dispatched answered with its own session refusal (R324).
+
+    A raised ``SessionChanged`` is recorded where it becomes the error
+    response (``TaskConn.build_exception``). A handler that returns its
+    refusal as an error response instead (``app_deploy._Session.refused``:
+    the SaaS wrapper would hide a raised one behind a ref) records it here
+    itself. Outside a dispatch this does nothing.
+
+    Args:
+        message: The refusal the handler answered with.
+    """
+    refusals = _HANDLER_REFUSALS.get()
+    if refusals is not None:
+        refusals.append(message)
 
 
 def connections_url(pipeline_key: Optional[str] = None) -> Optional[str]:
