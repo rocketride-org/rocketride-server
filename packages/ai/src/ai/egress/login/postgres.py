@@ -144,7 +144,7 @@ from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple, Union
 
 from ..identity import EngineRef
-from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered, is_loopback
+from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered, host_order, is_loopback
 
 _log = logging.getLogger(__name__)
 
@@ -596,37 +596,31 @@ class PostgresTerminator:
         # not answer, or breaks off before the login, is skipped; a login the
         # database refuses (class 28) ends the try, as libpq's does; a server
         # that is not what targetSessionAttrs asks for is closed and the next
-        # tried. prefer-standby tries for a standby first, then for any
-        candidates = (upstream, *upstream.alternates)
-        passes = (
-            ('standby', 'any')
-            if upstream.target_session_attrs == 'prefer-standby'
-            else (upstream.target_session_attrs,)
-        )
+        # tried. prefer-standby tries for a standby first, then for any (host_order)
+        single = not upstream.alternates
         skipped: Optional[Exception] = None
         # One host taking any server: the node hears AuthenticationOk as soon as
         # the database's login is done, as before host lists; otherwise only
         # once a server is chosen, so nothing reaches the node from one given up on
-        announce = len(candidates) == 1 and upstream.target_session_attrs == 'any'
-        for wanted in passes:
-            for candidate in candidates:
-                try:
-                    messages = await self._login_on(session, candidate, params, since, wanted, announce)
-                except (LoginRefused, _Fail, OSError, asyncio.IncompleteReadError) as error:
-                    if not _try_next_host(error) or len(candidates) == 1:
-                        raise
-                    skipped = error
-                    self._drop_upstream(session)
-                    continue
-                if messages is None:
-                    # It answered, but is not the server asked for
-                    self._drop_upstream(session)
-                    continue
-                # Step 3: the node is in; the database's messages up to ReadyForQuery
-                if not announce:
-                    writer.write(_message(b'R', struct.pack('!i', AUTH_OK)))
-                await self._deliver(session, messages)
-                return
+        announce = single and upstream.target_session_attrs == 'any'
+        for wanted, candidate in host_order(upstream):
+            try:
+                messages = await self._login_on(session, candidate, params, since, wanted, announce)
+            except (LoginRefused, _Fail, OSError, asyncio.IncompleteReadError) as error:
+                if single or not try_next_host(error):
+                    raise
+                skipped = error
+                self._drop_upstream(session)
+                continue
+            if messages is None:
+                # It answered, but is not the server asked for
+                self._drop_upstream(session)
+                continue
+            # Step 3: the node is in; the database's messages up to ReadyForQuery
+            if not announce:
+                writer.write(_message(b'R', struct.pack('!i', AUTH_OK)))
+            await self._deliver(session, messages)
+            return
         if skipped is not None and upstream.target_session_attrs == 'any':
             raise LoginRefused('upstream_unreachable', 'No host of the connection answers')
         raise LoginRefused(
@@ -680,7 +674,7 @@ class PostgresTerminator:
             session.writer.write(_message(b'R', struct.pack('!i', AUTH_OK)))
 
         messages = await self._startup_messages(session)
-        if wanted == 'any' or await _session_suits(up_reader, up_writer, messages, wanted, upstream, session.secrets):
+        if wanted == 'any' or await session_suits(up_reader, up_writer, messages, wanted, upstream, session.secrets):
             return messages
         return None
 
@@ -1078,7 +1072,7 @@ async def _authenticate(
 _NEXT_HOST_REFUSALS = frozenset({'upstream_unreachable', 'tls_required', 'tls_failed'})
 
 
-def _try_next_host(error: BaseException) -> bool:
+def try_next_host(error: BaseException) -> bool:
     """
     Whether a failure on one host of a host list sends the login on to the next, as libpq's does.
 
@@ -1113,7 +1107,7 @@ _SUITS_QUERY = {
 }
 
 
-async def _session_suits(
+async def session_suits(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
     messages: List[Tuple[bytes, bytes]],
@@ -1771,4 +1765,6 @@ __all__: List[str] = [
     'SCRAM_TOO_COSTLY',
     'SSL_REQUEST',
     'PostgresTerminator',
+    'session_suits',
+    'try_next_host',
 ]

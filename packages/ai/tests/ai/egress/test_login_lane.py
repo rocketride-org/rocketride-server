@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import ipaddress
 import socket
 import ssl
@@ -38,7 +39,7 @@ import pytest
 from ai.egress.credential_types import Template, TypeTimeouts
 from ai.egress.identity import EngineRef, Grant, IdentityError
 from ai.egress.label import Label
-from ai.egress.login.lane import LoginLane, LoginRefused, TlsPolicy, Upstream
+from ai.egress.login.lane import LoginLane, LoginRefused, TlsPolicy, Upstream, host_order
 
 CONTROL = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{CONTROL}'
@@ -1018,3 +1019,31 @@ async def test_a_target_session_attrs_that_libpq_does_not_name_refuses_the_login
     with pytest.raises(LoginRefused) as refused:
         await _lane(identity).authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
     assert refused.value.code == 'bad_target_session_attrs' and 'master' not in refused.value.message
+
+
+@pytest.mark.parametrize(
+    'attrs, expected',
+    [
+        ('any', [('any', 'db1'), ('any', 'db2'), ('any', 'db3')]),
+        ('read-write', [('read-write', 'db1'), ('read-write', 'db2'), ('read-write', 'db3')]),
+        (
+            'prefer-standby',
+            [
+                ('standby', 'db1'),
+                ('standby', 'db2'),
+                ('standby', 'db3'),
+                ('any', 'db1'),
+                ('any', 'db2'),
+                ('any', 'db3'),
+            ],
+        ),
+    ],
+)
+def test_host_order_walks_the_hosts_as_written_once_per_pass(attrs, expected):
+    def host(name):
+        return Upstream('postgres', name, 5432, (), 'u', 'p')
+
+    first = dataclasses.replace(host('db1'), target_session_attrs=attrs, alternates=(host('db2'), host('db3')))
+    assert [(wanted, upstream.host) for wanted, upstream in host_order(first)] == expected
+    # One host is one try per pass
+    assert [upstream.host for _, upstream in host_order(host('db1'))] == ['db1']

@@ -1277,6 +1277,33 @@ def is_ip_literal(host: str) -> bool:
     return True
 
 
+def host_order(upstream: Upstream) -> Iterator[Tuple[str, Upstream]]:
+    """
+    A host list's tries in libpq's order: each pass's server kind, then each host in order.
+
+    The one order every walk of a host list follows (the postgres
+    terminator's login, a connection's Test): the hosts as written, once per
+    pass; prefer-standby makes two passes, a standby first, then any server.
+    Whether a failure moves on to the next try is the protocol's to say
+    (``postgres.try_next_host``).
+
+    Args:
+        upstream: A login's upstream: its first host, its others in
+            ``alternates``, and its ``target_session_attrs``.
+
+    Yields:
+        ``(wanted, host)``: the server kind this try asks for (``any``,
+        ``read-write``, ``read-only``, ``primary`` or ``standby``) and the
+        host's own upstream.
+    """
+    candidates = (upstream, *upstream.alternates)
+    attrs = upstream.target_session_attrs
+    passes = ('standby', 'any') if attrs == 'prefer-standby' else (attrs,)
+    for wanted in passes:
+        for candidate in candidates:
+            yield wanted, candidate
+
+
 __all__: List[str] = [
     'CONNECT_TIMEOUT',
     'MAX_ENGINE_LOGINS',
@@ -1301,6 +1328,7 @@ __all__: List[str] = [
     'buffered',
     'client_cert_of',
     'client_cert_problem',
+    'host_order',
     'is_ip_literal',
     'load_client_cert',
     'options_problem',
