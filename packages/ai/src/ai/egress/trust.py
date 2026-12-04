@@ -27,9 +27,13 @@ What the egress proxy's relays trust when they reach a provider over TLS (O7, R3
 Every TLS context a relay uses toward a provider is built here, so none can
 miss a root:
 
-- the relay's usual roots: certifi's bundle for the HTTP relay (as httpx gives
-  it), the system store for the gRPC relay (as ``ssl.create_default_context``
-  gives it), unchanged;
+- the relay's usual roots, as before R365: certifi's bundle for the HTTP
+  relay (as httpx gives it, the environment never read); the system store for
+  the gRPC relay and the login lane (:func:`verified_context`), loaded where
+  the system installs it (OpenSSL's built-in default paths, and on Windows
+  its CA and ROOT stores), never where ``SSL_CERT_FILE`` or ``SSL_CERT_DIR``
+  point OpenSSL instead: those are bundles of the operator's, added beside
+  it, so one holding a corporate CA alone never removes the public roots;
 - beside them, the operator's own bundle: a deployment behind a private CA
   sets it once for every connection. Its documented name is
   :data:`OPERATOR_BUNDLE`; the names the libraries the nodes used before their
@@ -52,6 +56,7 @@ from __future__ import annotations
 import logging
 import os
 import ssl
+import sys
 from dataclasses import dataclass
 from typing import Mapping, Optional, Sequence, Tuple
 
@@ -176,13 +181,45 @@ def http_context(roots: OperatorRoots, ca_pem: str = '', verify: bool = True) ->
     return context
 
 
+def system_roots(context: ssl.SSLContext) -> None:
+    """
+    Load the system's trusted roots where the system installs them, whatever the environment says.
+
+    ``ssl.create_default_context`` loads OpenSSL's default paths, which
+    ``SSL_CERT_FILE`` and ``SSL_CERT_DIR`` REPLACE on Linux and macOS: one
+    naming a corporate CA alone left a context with no public root (Egres's
+    review of R365, item 4). Here the paths OpenSSL was built with
+    (``openssl_cafile``, ``openssl_capath``) are loaded, never the
+    environment's, and on Windows the CA and ROOT stores, as CPython reads
+    them for server authentication. The environment's bundles are the
+    operator's (:data:`LEGACY_BUNDLES`), added beside these.
+
+    Args:
+        context: The context to load them into.
+    """
+    paths = ssl.get_default_verify_paths()
+    if paths.openssl_cafile and os.path.isfile(paths.openssl_cafile):
+        context.load_verify_locations(cafile=paths.openssl_cafile)
+    if paths.openssl_capath and os.path.isdir(paths.openssl_capath):
+        context.load_verify_locations(capath=paths.openssl_capath)
+    if sys.platform == 'win32':
+        for store in ('CA', 'ROOT'):
+            certificates = bytearray()
+            for certificate, encoding, trust in ssl.enum_certificates(store):
+                if encoding == 'x509_asn' and (trust is True or ssl.Purpose.SERVER_AUTH.oid in trust):
+                    certificates.extend(certificate)
+            if certificates:
+                context.load_verify_locations(cadata=bytes(certificates))
+
+
 def verified_context(roots: OperatorRoots) -> ssl.SSLContext:
     """
     The base of every context but the HTTP relay's: the system's roots, the operator's beside them, the certificate and its name checked.
 
     The gRPC relay's (:func:`grpc_context`) and the login lane's
     (``login.lane``, which loosens it per sslmode) start here, so both trust
-    what the operator's bundle adds.
+    what the operator's bundle adds, and neither loses the system's roots to
+    an environment variable (:func:`system_roots`).
 
     Args:
         roots: The operator's bundles.
@@ -190,7 +227,8 @@ def verified_context(roots: OperatorRoots) -> ssl.SSLContext:
     Returns:
         A new context.
     """
-    context = ssl.create_default_context()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    system_roots(context)
     roots.add_to(context)
     return context
 

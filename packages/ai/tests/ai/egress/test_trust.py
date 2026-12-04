@@ -198,6 +198,28 @@ def test_a_bundle_never_removes_a_root(pki, tmp_path, name):
     assert _verifies(grpc_context(roots, ca_pem=other_ca.read_text()), other_leaf)
 
 
+def test_the_environment_never_replaces_the_system_roots(pki, monkeypatch):
+    """
+    SSL_CERT_FILE naming one CA leaves the gRPC relay's and the lane's system roots as they were (review item 4).
+
+    ssl.create_default_context reads OpenSSL's default paths, which
+    SSL_CERT_FILE REPLACES on Linux and macOS (the public roots lost) and
+    adds to on Windows; the base here reads neither, so the set is the same
+    with the variable as without it on every platform, and the variable's
+    CA comes in as the operator's bundle, beside it. The Linux run shows the
+    replacement this guards against.
+    """
+    ca, _ = pki
+    for name in ('SSL_CERT_FILE', 'SSL_CERT_DIR', 'ssl_cert_file'):
+        monkeypatch.delenv(name, raising=False)
+    before = {c['subject'] for c in verified_context(OperatorRoots()).get_ca_certs()}
+    monkeypatch.setenv('SSL_CERT_FILE', str(ca))
+    assert {c['subject'] for c in verified_context(OperatorRoots()).get_ca_certs()} == before
+    # read as the operator's bundle (R365's legacy name), it is added beside them
+    added = {c['subject'] for c in verified_context(operator_roots({'SSL_CERT_FILE': str(ca)})).get_ca_certs()}
+    assert before < added and len(added) == len(before) + 1
+
+
 def test_a_connection_with_the_check_off_trusts_nothing_and_checks_nothing(pki):
     _, leaf = pki
     context = http_context(OperatorRoots(), verify=False)

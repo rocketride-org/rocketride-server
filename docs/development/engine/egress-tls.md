@@ -12,6 +12,10 @@ certificate. This page says what the proxy trusts, and how to make it trust a pr
 - **Database logins** (PostgreSQL, MySQL) with `sslmode` `verify-ca` or `verify-full`: the operating system's
   trusted roots, and a connection's own `sslrootcert` beside them.
 
+The operating system's roots are read where the system installs them. `SSL_CERT_FILE` and `SSL_CERT_DIR` never
+replace them (as they would for a program using OpenSSL's defaults on Linux): they are read as bundles of yours,
+added beside them (see below).
+
 ## A private CA for the whole deployment
 
 A deployment whose services sit behind a private CA sets one variable on the server, and every connection
