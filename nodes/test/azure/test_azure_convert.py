@@ -122,6 +122,16 @@ def test_a_saved_pipe_keeps_its_account_as_the_label_and_derives_its_containers(
     assert not any('a2V5' in message for message in messages)
 
 
+def test_a_pipe_that_read_the_accounts_system_containers_keeps_them(node):
+    # R344 group 6: $root, $web and $logs are containers a connection allows by name, as before E5
+    config = {**SAVED, 'include': ['$web/site/*', '$root/readme.txt', '$logs/blob']}
+    result, kept = _convert(node, config)
+
+    assert not result.errors, result.errors
+    assert kept['containers'] == ['$logs', '$root', '$web']
+    assert CONTAINERS.format('$logs, $root, $web') in _messages(result.warnings)
+
+
 def test_a_sovereign_suffix_is_named_so_its_connection_is_made_for_it(node):
     config = {**SAVED, 'parameters': {**SAVED['parameters'], 'endpointSuffix': 'blob.core.chinacloudapi.cn'}}
     result, kept = _convert(node, config)

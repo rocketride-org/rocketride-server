@@ -131,6 +131,16 @@ test('the scopes field and what a connection allows stay one list', async () => 
 	assert.deepEqual([allowed.grants, allowed.fields.scopes], [['docs', 'tickets', 'invoices'], ['docs', 'tickets', 'invoices']]);
 });
 
+test('a form save with what it loaded keeps a scope allowed since and drops only its own removal (R254)', async () => {
+	const api = createMemoryAgentConnectionsApi({ ...seedFor('admin'), types: SCOPED_TYPES });
+	const scoped = await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'docs-vectors', fields: { url: 'https://q:6333', scopes: ['docs', 'payroll'] }, secretFields: QDRANT_KEY });
+	// The form loaded docs and payroll; a run's allow adds invoices after that
+	await api.allowAccess(scoped.id, ['invoices']);
+	// The form saves docs and reports: payroll removed, reports added; invoices stays
+	const saved = await api.updateConnection(scoped.id, { fields: { url: 'https://q:6333', scopes: ['docs', 'reports'] }, scopesLoaded: ['docs', 'payroll'] });
+	assert.deepEqual([saved.grants, saved.fields.scopes], [['docs', 'invoices', 'reports'], ['docs', 'invoices', 'reports']]);
+});
+
 test('a connection seeded with a problem is listed with it until it is deleted', async () => {
 	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
 	const api = createMemoryAgentConnectionsApi({ ...seedFor('admin'), connections: [...CONNECTIONS.filter((connection) => connection.id !== 'c4'), { ...CONNECTIONS.find((connection) => connection.id === 'c4')!, problem }] });
