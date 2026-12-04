@@ -1,0 +1,1103 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+Tests for ai.egress.login.redis: the Redis terminator, over real sockets.
+
+The terminator runs against a fake lane (a LoginLane whose engine and grant
+answers are the test's, its admit, open, track and close_engine the real
+ones) and an in-test fake Redis that speaks RESP2 and RESP3: AUTH as an ACL
+user or with the password alone, a server before 6.0 that takes the password
+alone, HELLO, TLS when given a context, and a few commands (PING, SELECT,
+SET, GET, SLOW: a reply that takes its time, CLIENT REPLY).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import datetime
+import ipaddress
+import logging
+import ssl
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional, Tuple
+
+import pytest
+
+from ai.egress.connection_test import run_connection_test
+from ai.egress.credential_types import Template, TypeTimeouts
+from ai.egress.identity import EngineRef, Grant
+from ai.egress.label import Label
+from ai.egress.login import redis as redis_login
+from ai.egress.login.lane import (
+    LoginLane,
+    LoginRefused,
+    TlsPolicy,
+    Upstream,
+    redis_login_database,
+    redis_sslmode,
+)
+from ai.egress.login.redis import (
+    AUTH_AFTER_LOGIN,
+    BUSY,
+    INLINE,
+    NEEDS_USER,
+    NOT_LOCAL,
+    RESET_REFUSED,
+    SELECT_FIRST,
+    UPSTREAM_REFUSALS,
+    RedisTerminator,
+    _Replies,
+)
+
+TOKEN = 'rr-engine-token-' + 'R3d' * 14
+ENGINE = 'engine-1'
+UPSTREAM_USER = 'realuser_writer'
+UPSTREAM_PASSWORD = 'upstream-Pa55word-' + 'K9z' * 6
+CONTROL = '0123456789abcdef0123456789abcdef'
+CONTROL_ID = f'=control/{CONTROL}'
+LOGIN_USER = 'redis/' + str(Label(CONTROL, 'tool_redis_1', ('write',)))
+
+# =============================================================================
+# THE WIRE, AS A TEST SPEAKS IT
+# =============================================================================
+
+
+class Err(str):
+    """An error reply's text."""
+
+
+def command(*args: Any) -> bytes:
+    """A command as a RESP array of bulk strings."""
+    parts = [arg if isinstance(arg, bytes) else str(arg).encode() for arg in args]
+    return b'*%d\r\n' % len(parts) + b''.join(b'$%d\r\n%s\r\n' % (len(part), part) for part in parts)
+
+
+async def frame(reader: asyncio.StreamReader) -> Any:
+    """One reply: a str for +, Err for -, int, bytes or None for a bulk, a list, a dict for a RESP3 map."""
+    line = await asyncio.wait_for(reader.readuntil(b'\r\n'), 5)
+    kind, body = line[:1], line[1:-2]
+    if kind == b'+':
+        return body.decode()
+    if kind == b'-':
+        return Err(body.decode())
+    if kind == b':':
+        return int(body)
+    if kind == b'_':
+        return None
+    if kind == b'$':
+        size = int(body)
+        return None if size < 0 else (await asyncio.wait_for(reader.readexactly(size + 2), 5))[:-2]
+    if kind == b'*':
+        return [await frame(reader) for _ in range(int(body))]
+    if kind == b'%':
+        found = {}
+        for _ in range(int(body)):
+            key = await frame(reader)
+            found[key] = await frame(reader)
+        return found
+    raise AssertionError(f'not a reply: {line!r}')
+
+
+async def closed(reader: asyncio.StreamReader) -> bool:
+    """True when the stream ends with nothing more on it; a reset counts as closed."""
+    try:
+        return await asyncio.wait_for(reader.read(), 5) == b''
+    except (ConnectionError, OSError):
+        return True
+
+
+async def read_command(reader: asyncio.StreamReader) -> List[bytes]:
+    """One command as a server reads it (the fake's side)."""
+    line = await reader.readuntil(b'\r\n')
+    assert line[:1] == b'*', f'the fake was sent {line!r}'
+    args = []
+    for _ in range(int(line[1:-2])):
+        size = int((await reader.readuntil(b'\r\n'))[1:-2])
+        args.append((await reader.readexactly(size + 2))[:-2])
+    return args
+
+
+def run(coro):
+    return asyncio.run(asyncio.wait_for(coro, 30))
+
+
+# =============================================================================
+# A FAKE REDIS
+# =============================================================================
+
+
+class FakeRedis:
+    """
+    A Redis for one test: its user and password, its version, its TLS, and what it saw.
+
+    ``user`` empty is a server with ``requirepass`` only (AUTH with the
+    password alone, or the user ``default``); ``user`` and ``password`` both
+    empty, a server that asks for no login. ``old`` is a server before 6.0:
+    AUTH with two arguments is ``wrong number of arguments``. ``refusal``, when
+    given, is the error line every AUTH and HELLO is answered with.
+    """
+
+    def __init__(
+        self,
+        *,
+        user: str = UPSTREAM_USER,
+        password: str = UPSTREAM_PASSWORD,
+        old: bool = False,
+        tls: Optional[ssl.SSLContext] = None,
+        refusal: Optional[bytes] = None,
+    ) -> None:
+        self.user = user.encode()
+        self.password = password.encode()
+        self.old = old
+        self.tls = tls
+        self.refusal = refusal
+        self.auths: List[List[bytes]] = []
+        self.hellos: List[List[bytes]] = []
+        self.commands: List[List[bytes]] = []
+        self.tls_sessions = 0
+        self.data: Dict[Tuple[bytes, bytes], bytes] = {}
+        self.port = 0
+        self._server: Optional[asyncio.base_events.Server] = None
+
+    async def start(self) -> 'FakeRedis':
+        self._server = await asyncio.start_server(self._handle, '127.0.0.1', 0, ssl=self.tls)
+        self.port = self._server.sockets[0].getsockname()[1]
+        return self
+
+    def close(self) -> None:
+        if self._server is not None:
+            self._server.close()
+
+    def _accepts(self, given: List[bytes]) -> bool:
+        if len(given) == 1:
+            return self.user in (b'', b'default') and given[0] == self.password
+        return len(given) == 2 and given[0] == (self.user or b'default') and given[1] == self.password
+
+    @staticmethod
+    def _hello(proto: int) -> bytes:
+        if proto == 3:
+            return b'%3\r\n+server\r\n+redis\r\n+proto\r\n:3\r\n+id\r\n:7\r\n'
+        return b'*6\r\n$6\r\nserver\r\n$5\r\nredis\r\n$5\r\nproto\r\n:2\r\n$2\r\nid\r\n:7\r\n'
+
+    async def _handle(self, reader, writer) -> None:
+        if writer.get_extra_info('ssl_object') is not None:
+            self.tls_sessions += 1
+        authed = not self.user and not self.password
+        db, replying = b'0', True
+        try:
+            while True:
+                args = await read_command(reader)
+                name = args[0].upper()
+                out: Optional[bytes] = None
+                if name == b'AUTH':
+                    self.auths.append(args[1:])
+                    if self.refusal is not None:
+                        out = self.refusal
+                    elif len(args) == 3 and self.old:
+                        out = b"-ERR wrong number of arguments for 'auth' command\r\n"
+                    elif self._accepts(args[1:]):
+                        authed, out = True, b'+OK\r\n'
+                    else:
+                        out = b'-WRONGPASS invalid username-password pair or user is disabled.\r\n'
+                elif name == b'HELLO':
+                    self.hellos.append(args[1:])
+                    given = args[3:5] if len(args) >= 5 and args[2].upper() == b'AUTH' else None
+                    if self.refusal is not None:
+                        out = self.refusal
+                    elif given is not None and not self._accepts(given):
+                        out = b'-WRONGPASS invalid username-password pair or user is disabled.\r\n'
+                    elif given is None and not authed:
+                        out = b'-NOAUTH HELLO must be called with the client already authenticated\r\n'
+                    else:
+                        authed, out = True, self._hello(int(args[1]))
+                elif not authed:
+                    out = b'-NOAUTH Authentication required.\r\n'
+                else:
+                    self.commands.append(args)
+                    if name == b'PING':
+                        out = b'+PONG\r\n'
+                    elif name == b'SELECT':
+                        db, out = args[1], b'+OK\r\n'
+                    elif name == b'SET':
+                        self.data[(db, args[1])], out = args[2], b'+OK\r\n'
+                    elif name == b'GET':
+                        value = self.data.get((db, args[1]))
+                        out = b'$-1\r\n' if value is None else b'$%d\r\n%s\r\n' % (len(value), value)
+                    elif name == b'SLOW':
+                        await asyncio.sleep(0.3)
+                        out = b'+DONE\r\n'
+                    elif name == b'CLIENT' and args[1].upper() == b'REPLY':
+                        replying = args[2].upper() == b'ON'
+                        out = b'+OK\r\n'
+                    elif name == b'QUIT':
+                        writer.write(b'+OK\r\n')
+                        await writer.drain()
+                        return
+                    else:
+                        out = b'-ERR unknown command\r\n'
+                if out is not None and replying:
+                    writer.write(out)
+                    await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError, OSError):
+            pass
+        finally:
+            writer.close()
+
+
+# =============================================================================
+# THE LANE AND THE STACK
+# =============================================================================
+
+
+class FakeLane(LoginLane):
+    """The test's engine and grant answers; the real admit, open, epoch, track, close and login slots."""
+
+    def __init__(
+        self,
+        port: int,
+        *,
+        user: str = UPSTREAM_USER,
+        password: str = UPSTREAM_PASSWORD,
+        targets: Tuple[str, ...] = ('0', '3'),
+        tls: Optional[TlsPolicy] = None,
+        refusal: Optional[Exception] = None,
+    ) -> None:
+        super().__init__(None, None, allow_private=True, hosted=False, connect_timeout=2.0)  # type: ignore[arg-type]
+        self.port = port
+        self.user = user
+        self.password = password
+        self.targets = targets
+        self.tls = tls or TlsPolicy('disable')
+        self.refusal = refusal
+        self.logins: List[Tuple[str, str, str, str]] = []
+        self.pending_taken = 0
+
+    def pending_login(self, writer):
+        self.pending_taken += 1
+        return super().pending_login(writer)
+
+    async def engine_by_token(self, token, peer):
+        if token != TOKEN:
+            raise LoginRefused('unknown_engine', 'The calling engine is not one of this server')
+        return EngineRef(ENGINE)
+
+    async def authorize(self, protocol, user, database, engine):
+        self.logins.append((protocol, user, database, engine.engine_id))
+        if self.refusal is not None:
+            raise self.refusal
+        grant = Grant(
+            control_id=CONTROL_ID,
+            account='tool_redis_1',
+            provider='redis',
+            origin=f'redis://127.0.0.1:{self.port}',
+            secrets={'password': self.password},
+            scopes=('write',),
+            targets=self.targets,
+        )
+        # the lane's own choice of db for a redis login, then its own admit
+        database = redis_login_database(grant.targets, database)
+        self.admit(grant, database)
+        upstream = Upstream(
+            protocol='redis',
+            host='localhost',
+            port=self.port,
+            addresses=(ipaddress.ip_address('127.0.0.1'),),
+            user=self.user,
+            password=self.password,
+            database=database,
+            tls=self.tls,
+            engine_id=engine.engine_id,
+            control_id=CONTROL_ID,
+        )
+        return grant, upstream
+
+
+@contextlib.asynccontextmanager
+async def stack(server: Optional[FakeRedis] = None, *, refusal_drain: float = 2.0, **lane_options):
+    server = await (server or FakeRedis()).start()
+    lane = FakeLane(server.port, **lane_options)
+    terminator = RedisTerminator(lane, login_timeout=5.0, pre_proof_timeout=5.0, refusal_drain=refusal_drain)
+    listener = await asyncio.start_server(terminator.handle, '127.0.0.1', 0)
+    try:
+        yield SimpleNamespace(server=server, lane=lane, port=listener.sockets[0].getsockname()[1])
+    finally:
+        listener.close()
+        server.close()
+
+
+async def node(port: int, *first: bytes) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """A node's connection, with its first commands sent."""
+    reader, writer = await asyncio.open_connection('127.0.0.1', port)
+    if first:
+        writer.write(b''.join(first))
+        await writer.drain()
+    return reader, writer
+
+
+async def logged_in(port: int) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """A node logged in with AUTH, as redis-py logs in under RESP2."""
+    reader, writer = await node(port, command('AUTH', LOGIN_USER, TOKEN))
+    assert await frame(reader) == 'OK'
+    return reader, writer
+
+
+# =============================================================================
+# THE LOGIN
+# =============================================================================
+
+
+def test_auth_logs_in_as_the_connections_user_and_a_command_is_relayed():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await logged_in(s.port)
+            assert s.lane.logins == [('redis', LOGIN_USER, '0', ENGINE)]
+            assert s.server.auths == [[UPSTREAM_USER.encode(), UPSTREAM_PASSWORD.encode()]]
+            writer.write(command('SET', 'k', 'v') + command('GET', 'k'))
+            assert [await frame(reader), await frame(reader)] == ['OK', b'v']
+            assert s.server.commands == [[b'SET', b'k', b'v'], [b'GET', b'k']]
+            assert s.lane.open_sessions() == 2
+            writer.close()
+
+    run(scenario())
+
+
+def test_hello_3_with_auth_is_negotiated_upstream_and_its_map_relayed():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await node(s.port, command('HELLO', 3, 'AUTH', LOGIN_USER, TOKEN, 'SETNAME', 'node-7'))
+            answer = await frame(reader)
+            assert answer['proto'] == 3 and answer['server'] == 'redis'
+            assert s.server.hellos == [
+                [b'3', b'AUTH', UPSTREAM_USER.encode(), UPSTREAM_PASSWORD.encode(), b'SETNAME', b'node-7']
+            ]
+            writer.write(command('PING'))
+            assert await frame(reader) == 'PONG'
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_command_before_auth_is_answered_noauth_and_the_login_still_awaited():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await node(s.port, command('PING'), command('HELLO', 3))
+            assert await frame(reader) == 'NOAUTH Authentication required.'
+            assert (await frame(reader)).startswith('NOAUTH HELLO must be called')
+            writer.write(command('AUTH', LOGIN_USER, TOKEN))
+            assert await frame(reader) == 'OK'
+            # nothing sent before the login reached the database
+            assert s.server.commands == [] and s.lane.logins == [('redis', LOGIN_USER, '0', ENGINE)]
+            writer.close()
+
+    run(scenario())
+
+
+def test_auth_with_the_password_alone_is_refused_wrongpass_saying_a_username_is_needed():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await node(s.port, command('AUTH', TOKEN))
+            answer = await frame(reader)
+            assert isinstance(answer, Err) and answer == f'WRONGPASS {NEEDS_USER}'
+            assert 'username' in answer and TOKEN not in answer
+            assert await closed(reader)
+            assert s.lane.logins == [] and s.server.auths == []
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_wrong_token_is_refused_wrongpass_before_any_grant():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await node(s.port, command('AUTH', LOGIN_USER, 'not-the-token'))
+            assert await frame(reader) == 'WRONGPASS The calling engine is not one of this server'
+            assert await closed(reader)
+            assert s.lane.logins == [] and s.server.auths == []
+            writer.close()
+
+    run(scenario())
+
+
+def test_an_inline_command_before_auth_is_refused():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await node(s.port, b'AUTH user pass\r\n')
+            assert await frame(reader) == f'ERR {INLINE}'
+            assert await closed(reader)
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_command_before_auth_past_redis_own_limits_is_refused():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await node(s.port, command('AUTH', LOGIN_USER, 'x' * (17 * 1024)))
+            assert (await frame(reader)).startswith('ERR a command before AUTH is larger')
+            assert await closed(reader)
+            writer.close()
+
+    run(scenario())
+
+
+def test_the_databases_refusal_reaches_the_node_in_the_lanes_words_never_its_own(caplog):
+    caplog.set_level(logging.INFO, logger='ai.egress.login.redis')
+    # a server whose error names the real user and repeats the password, as an "unknown command" error does
+    refusal = f'-WRONGPASS bad password {UPSTREAM_PASSWORD} for {UPSTREAM_USER}\r\n'.encode()
+
+    async def scenario():
+        async with stack(FakeRedis(refusal=refusal)) as s:
+            reader, writer = await node(s.port, command('AUTH', LOGIN_USER, TOKEN))
+            answer = await frame(reader)
+            assert answer == f'WRONGPASS {UPSTREAM_REFUSALS["WRONGPASS"]}'
+            assert UPSTREAM_USER not in answer and UPSTREAM_PASSWORD not in answer
+            assert await closed(reader)
+            writer.close()
+
+    run(scenario())
+    # the database's words go to the server log, the password blanked; the token and the label never
+    assert 'bad password [redacted]' in caplog.text
+    assert UPSTREAM_PASSWORD not in caplog.text and TOKEN not in caplog.text and LOGIN_USER not in caplog.text
+
+
+def test_an_error_code_the_lane_does_not_name_is_err_with_its_fixed_words():
+    async def scenario():
+        async with stack(FakeRedis(refusal=b'-WEIRD something about realuser_writer\r\n')) as s:
+            reader, writer = await node(s.port, command('AUTH', LOGIN_USER, TOKEN))
+            assert await frame(reader) == "ERR the database refused the connection's login"
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_server_before_6_is_asked_again_with_the_password_alone():
+    async def scenario():
+        async with stack(FakeRedis(user='', old=True), user='') as s:
+            await logged_in(s.port)
+            # a connection with no user sends the password alone at once
+            assert s.server.auths == [[UPSTREAM_PASSWORD.encode()]]
+        async with stack(FakeRedis(user='', old=True)) as s:
+            await logged_in(s.port)
+            assert s.server.auths == [
+                [UPSTREAM_USER.encode(), UPSTREAM_PASSWORD.encode()],
+                [UPSTREAM_PASSWORD.encode()],
+            ]
+
+    run(scenario())
+
+
+def test_a_database_with_no_login_gets_no_auth():
+    async def scenario():
+        async with stack(FakeRedis(user='', password=''), user='', password='') as s:
+            reader, writer = await logged_in(s.port)
+            writer.write(command('PING'))
+            assert await frame(reader) == 'PONG'
+            assert s.server.auths == []
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_grant_without_db_0_logs_in_and_its_select_to_a_granted_db_is_relayed():
+    # The login is admitted for the grant's first db; it stays on db 0 until the node selects
+    async def scenario():
+        async with stack(targets=('3',)) as s:
+            reader, writer = await logged_in(s.port)
+            assert s.lane.logins == [('redis', LOGIN_USER, '0', ENGINE)]
+            # redis-py's order after AUTH: CLIENT SETINFO (twice), then SELECT n
+            writer.write(
+                command('CLIENT', 'SETINFO', 'LIB-NAME', 'redis-py')
+                + command('CLIENT', 'SETINFO', 'LIB-VER', '7.4.1')
+                + command('SELECT', 3)
+                + command('SET', 'k', 'v')
+                + command('GET', 'k')
+            )
+            answers = [await frame(reader) for _ in range(5)]
+            assert answers[2:] == ['OK', 'OK', b'v']
+            assert [args[0] for args in s.server.commands] == [b'CLIENT', b'CLIENT', b'SELECT', b'SET', b'GET']
+            assert s.server.data == {(b'3', b'k'): b'v'}
+            writer.close()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize(
+    'first, words',
+    [
+        (command('GET', 'k'), SELECT_FIRST),
+        (command('PING'), SELECT_FIRST),
+        (command('CLIENT', 'LIST'), SELECT_FIRST),
+        (command('SELECT', 'a', 'b'), SELECT_FIRST),
+        (command('SELECT', 5), 'the connection does not allow database 5: the session ends'),
+        (command('SELECT', 0), 'the connection does not allow database 0: the session ends'),
+    ],
+)
+def test_a_grant_without_db_0_must_select_a_granted_db_before_anything_that_reaches_one(first, words):
+    async def scenario():
+        async with stack(targets=('3',)) as s:
+            reader, writer = await logged_in(s.port)
+            writer.write(first)
+            assert await frame(reader) == f'ERR {words}'
+            assert await closed(reader)
+            assert s.server.commands == []
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_refusal_before_the_owed_select_comes_after_the_replies_owed():
+    async def scenario():
+        async with stack(targets=('3',)) as s:
+            reader, writer = await logged_in(s.port)
+            writer.write(command('CLIENT', 'SETNAME', 'node-7') + command('GET', 'k'))
+            assert await frame(reader) == 'ERR unknown command'
+            assert await frame(reader) == f'ERR {SELECT_FIRST}'
+            assert await closed(reader)
+            assert s.server.commands == [[b'CLIENT', b'SETNAME', b'node-7']]
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_grant_that_lists_no_db_is_refused_at_login():
+    async def scenario():
+        async with stack(targets=()) as s:
+            reader, writer = await node(s.port, command('AUTH', LOGIN_USER, TOKEN))
+            assert await frame(reader) == "NOPERM The connection does not allow the database '0'"
+            assert s.server.auths == []
+            writer.close()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize(
+    'targets, chosen',
+    [(('0', '3'), '0'), (('3', '0'), '0'), (('3', '5'), '3'), (('sales', '7'), '7'), ((), '0'), (('sales',), '0')],
+)
+def test_a_redis_login_is_admitted_for_db_0_else_the_grants_first_db_index(targets, chosen):
+    assert redis_login_database(targets, '0') == chosen
+
+
+@pytest.mark.parametrize(
+    'code, error',
+    [('not_held', 'NOPERM'), ('bad_user', 'WRONGPASS'), ('bad_destination', 'ERR'), ('upstream_unreachable', 'ERR')],
+)
+def test_lane_refusals_reach_the_node_under_their_code(code, error):
+    async def scenario():
+        async with stack(refusal=LoginRefused(code, 'the lane says no')) as s:
+            reader, writer = await node(s.port, command('AUTH', LOGIN_USER, TOKEN))
+            assert await frame(reader) == f'{error} the lane says no'
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_busy_engine_is_told_as_redis_says_it_has_no_clients_left():
+    async def scenario():
+        async with stack(refusal=LoginRefused('busy', 'This engine has too many logins waiting')) as s:
+            reader, writer = await node(s.port, command('AUTH', LOGIN_USER, TOKEN))
+            assert await frame(reader) == f'ERR {BUSY}'
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_connection_from_another_machine_is_refused_before_anything_is_read():
+    class RemoteWriter:
+        transport = None
+
+        def __init__(self) -> None:
+            self.written: List[bytes] = []
+
+        def get_extra_info(self, name: str) -> Any:
+            return ('203.0.113.9', 50000) if name == 'peername' else None
+
+        def write(self, data: bytes) -> None:
+            self.written.append(data)
+
+        def close(self) -> None:
+            pass
+
+    async def scenario():
+        lane = FakeLane(1)
+        writer = RemoteWriter()
+        await RedisTerminator(lane).handle(None, writer)  # type: ignore[arg-type]
+        assert writer.written == [f'-ERR {NOT_LOCAL}\r\n'.encode()]
+        assert lane.pending_taken == 0 and lane.logins == []
+
+    run(scenario())
+
+
+# =============================================================================
+# AFTER THE LOGIN
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    'sent',
+    [command('AUTH', 'other', 'secret'), command('HELLO', 3, 'AUTH', 'other', 'secret'), command('auth', 'secret')],
+)
+def test_another_login_after_the_login_is_refused_and_never_relayed(sent):
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await logged_in(s.port)
+            writer.write(sent)
+            assert await frame(reader) == f'ERR {AUTH_AFTER_LOGIN}'
+            assert await closed(reader)
+            assert len(s.server.auths) == 1 and s.server.hellos == [] and s.server.commands == []
+            writer.close()
+
+    run(scenario())
+
+
+def test_select_to_a_granted_db_is_relayed_and_to_any_other_refused():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await logged_in(s.port)
+            writer.write(command('SELECT', 3))
+            assert await frame(reader) == 'OK'
+            writer.write(command('SELECT', 5))
+            assert await frame(reader) == 'ERR the connection does not allow database 5: the session ends'
+            assert await closed(reader)
+            assert s.server.commands == [[b'SELECT', b'3']]
+            writer.close()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize(
+    'sent',
+    [
+        command('SELECT', '03'),
+        command('SELECT', '+3'),
+        command('MOVE', 'k', 5),
+        command('SWAPDB', 0, 5),
+        command('COPY', 'a', 'b', 'DB', 5, 'REPLACE'),
+    ],
+)
+def test_a_command_that_reaches_a_db_not_granted_is_refused(sent):
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await logged_in(s.port)
+            writer.write(sent)
+            answer = await frame(reader)
+            assert answer.startswith('ERR the connection does not allow') and answer.endswith('the session ends')
+            assert await closed(reader)
+            assert s.server.commands == []
+            writer.close()
+
+    run(scenario())
+
+
+def test_move_and_copy_to_a_granted_db_are_relayed():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await logged_in(s.port)
+            writer.write(command('MOVE', 'k', 3) + command('COPY', 'a', 'b', 'db', 3))
+            assert [await frame(reader), await frame(reader)] == ['ERR unknown command', 'ERR unknown command']
+            assert [args[0] for args in s.server.commands] == [b'MOVE', b'COPY']
+            writer.close()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize(
+    'sent, words',
+    [
+        (command('MIGRATE', 'evil.example.com', 6379, 'k', 0, 1000, 'AUTH', 'x'), 'MIGRATE makes the database'),
+        (command('REPLICAOF', 'evil.example.com', 6379), 'REPLICAOF makes the database'),
+        (command('SLAVEOF', 'evil.example.com', 6379), 'SLAVEOF makes the database'),
+        (command('CLUSTER', 'MEET', '10.0.0.1', 6379), 'CLUSTER MEET makes the database'),
+        (command('RESET'), RESET_REFUSED),
+        (command('FLUSHALL'), 'FLUSHALL reaches every database'),
+        (command('PSYNC', '?', -1), 'PSYNC reaches every database'),
+    ],
+)
+def test_commands_the_lane_never_relays_end_the_session(sent, words):
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await logged_in(s.port)
+            writer.write(sent)
+            assert (await frame(reader)).startswith(f'ERR {words}')
+            assert await closed(reader)
+            assert s.server.commands == []
+            writer.close()
+
+    run(scenario())
+
+
+def test_an_inline_command_after_the_login_is_refused():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await logged_in(s.port)
+            writer.write(b'PING\r\n')
+            assert await frame(reader) == f'ERR {INLINE}'
+            assert await closed(reader)
+            assert s.server.commands == []
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_refusal_after_pipelined_commands_comes_after_their_replies():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await logged_in(s.port)
+            # SLOW answers after 0.3 s: the refusal must not be read as its reply, or as GET's
+            writer.write(command('SLOW') + command('GET', 'missing') + command('SELECT', 9))
+            assert await frame(reader) == 'DONE'
+            assert await frame(reader) is None
+            assert await frame(reader) == 'ERR the connection does not allow database 9: the session ends'
+            assert await closed(reader)
+            assert [args[0] for args in s.server.commands] == [b'SLOW', b'GET']
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_refusal_where_replies_cannot_be_counted_closes_without_a_word():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await logged_in(s.port)
+            # CLIENT REPLY OFF: the database answers nothing more, so no error can be placed in order
+            writer.write(command('CLIENT', 'REPLY', 'OFF') + command('SELECT', 9))
+            assert await closed(reader)
+            assert s.server.commands == [[b'CLIENT', b'REPLY', b'OFF']]
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_large_value_streams_through_unchanged():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await logged_in(s.port)
+            value = bytes(range(256)) * 2048 + b'\r\n*1\r\n$4\r\nAUTH\r\n'
+            writer.write(command('SET', 'big', value) + command('GET', 'big'))
+            assert await frame(reader) == 'OK'
+            assert await frame(reader) == value
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_revoked_engine_cuts_the_session():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await logged_in(s.port)
+            assert s.lane.open_sessions() == 2
+            s.lane.close_engine(ENGINE)
+            assert await closed(reader)
+            assert s.lane.open_sessions() == 0
+            writer.close()
+
+    run(scenario())
+
+
+# =============================================================================
+# TLS TO THE DATABASE
+# =============================================================================
+
+
+@pytest.fixture(scope='module')
+def certificate(tmp_path_factory):
+    """A self-signed CA certificate for localhost and 127.0.0.1, and its key."""
+    pytest.importorskip('cryptography')
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost')])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName('localhost'), x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]),
+            critical=False,
+        )
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    directory = tmp_path_factory.mktemp('redis-tls')
+    cert_path, key_path = directory / 'cert.pem', directory / 'key.pem'
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    return str(cert_path), str(key_path)
+
+
+def server_context(certificate) -> ssl.SSLContext:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*certificate)
+    return context
+
+
+def lane_policy(certificate, hostname: str = 'localhost') -> TlsPolicy:
+    """The policy the lane builds for a redis connection with tls on and the test CA as its sslrootcert."""
+    with open(certificate[0], encoding='ascii') as handle:
+        rootcert = handle.read()
+    mode = redis_sslmode('true', 'redis')
+    return TlsPolicy.for_upstream(hostname, (ipaddress.ip_address('127.0.0.1'),), mode, False, rootcert)
+
+
+def test_tls_on_wraps_the_hop_before_any_byte_and_checks_the_certificate(certificate):
+    async def scenario():
+        policy = lane_policy(certificate)
+        assert policy.mode == 'verify-full'
+        async with stack(FakeRedis(tls=server_context(certificate)), tls=policy) as s:
+            reader, writer = await logged_in(s.port)
+            writer.write(command('PING'))
+            assert await frame(reader) == 'PONG'
+            assert s.server.tls_sessions == 1
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_certificate_for_another_name_is_refused(certificate):
+    async def scenario():
+        policy = lane_policy(certificate, 'db.example.com')
+        async with stack(FakeRedis(tls=server_context(certificate)), tls=policy) as s:
+            reader, writer = await node(s.port, command('AUTH', LOGIN_USER, TOKEN))
+            answer = await frame(reader)
+            assert answer.startswith('ERR The TLS to the database failed')
+            assert s.server.auths == []
+            writer.close()
+
+    run(scenario())
+
+
+# =============================================================================
+# THE LANE'S REDIS RULES
+# =============================================================================
+
+
+def _redis_type(read_tier: bool = True) -> Any:
+    login = SimpleNamespace(user=Template.parse('$user', 'user'), password=Template.parse('$password', 'password'))
+    read = SimpleNamespace(
+        user=Template.parse('$readUser', 'readUser'), password=Template.parse('$readPassword', 'readPassword')
+    )
+    return SimpleNamespace(
+        name='redis', protocol='redis', login=login, read_tier=read if read_tier else None, timeouts=TypeTimeouts()
+    )
+
+
+class ResolvingLane(LoginLane):
+    """The real upstream_for and open, every name resolving to this machine."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            None,
+            None,
+            allow_private=True,
+            hosted=False,
+            resolver=lambda host, port, *a, **k: [(2, 1, 6, '', ('127.0.0.1', port))],
+        )  # type: ignore[arg-type]
+
+
+def _grant(fields: Dict[str, str], port: int = 6379, targets: Tuple[str, ...] = ('0',), tier: str = 'write') -> Grant:
+    return Grant(
+        CONTROL_ID,
+        'tool_redis_1',
+        'redis',
+        f'redis://127.0.0.1:{port}',
+        {},
+        scopes=(tier,),
+        fields=fields,
+        targets=targets,
+    )
+
+
+@pytest.mark.parametrize('tls, mode', [(None, 'disable'), ('false', 'disable'), ('true', 'verify-full')])
+def test_a_redis_connection_may_have_no_user_and_its_tls_is_its_flag(tls, mode):
+    async def scenario():
+        fields = {'password': 'p'} if tls is None else {'password': 'p', 'tls': tls}
+        upstream = await ResolvingLane().upstream_for(_redis_type(), _grant(fields), 'redis', '0', 'write')
+        assert (upstream.user, upstream.tls.mode, upstream.database) == ('', mode, '0')
+
+    run(scenario())
+
+
+def test_a_redis_tls_that_is_no_flag_and_a_client_certificate_without_tls_are_refused():
+    async def scenario():
+        lane = ResolvingLane()
+        with pytest.raises(LoginRefused) as refused:
+            await lane.upstream_for(_redis_type(), _grant({'tls': 'require'}), 'redis', '0', 'write')
+        assert refused.value.code == 'bad_tls'
+        with pytest.raises(LoginRefused) as refused:
+            await lane.upstream_for(
+                _redis_type(), _grant({'tls': 'false', 'sslcert': 'C', 'sslkey': 'K'}), 'redis', '0', 'write'
+            )
+        assert refused.value.code == 'bad_tls' and 'client certificate' in refused.value.message
+
+    run(scenario())
+
+
+def test_a_redis_read_tier_still_needs_its_own_user():
+    async def scenario():
+        with pytest.raises(LoginRefused) as refused:
+            await ResolvingLane().upstream_for(
+                _redis_type(), _grant({'password': 'p'}, tier='read'), 'redis', '0', 'read'
+            )
+        assert refused.value.code == 'no_read_user'
+
+    run(scenario())
+
+
+def test_the_service_serves_redis_with_this_terminator():
+    from ai.egress import service
+
+    assert 'redis' in service.LISTENERS
+    assert isinstance(service._terminator('redis', FakeLane(1)), RedisTerminator)
+
+
+# =============================================================================
+# THE REPLY COUNT
+# =============================================================================
+
+
+def test_the_reply_count_follows_resp3_byte_by_byte():
+    replies = _Replies()
+    replies.sent = 2
+    stream = (
+        # a push: no reply
+        b'>3\r\n$7\r\nmessage\r\n$1\r\nc\r\n$1\r\nx\r\n'
+        # an attribute, then the reply it annotates
+        + b'|1\r\n+key\r\n+val\r\n+OK\r\n'
+        # a map holding an array holding a null bulk
+        + b'%1\r\n+a\r\n*2\r\n:1\r\n$-1\r\n'
+    )
+    for index in range(len(stream)):
+        replies.feed(stream[index : index + 1])
+        assert replies.replies <= 2
+    assert replies.replies == 2 and replies.settled()
+
+
+def test_more_replies_than_commands_stops_the_count():
+    replies = _Replies()
+    replies.sent = 1
+    replies.feed(b'+OK\r\n+OK\r\n')
+    assert not replies.counted and not replies.settled()
+
+
+# =============================================================================
+# A CONNECTION'S TEST
+# =============================================================================
+
+
+async def _open(upstream):
+    return await asyncio.open_connection('127.0.0.1', upstream.port)
+
+
+#: The lane's door a probe uses, without a lane
+_DIRECT = SimpleNamespace(open=_open)
+
+
+def _upstream(port: int, database: str = '0', password: str = UPSTREAM_PASSWORD) -> Upstream:
+    return Upstream('redis', '127.0.0.1', port, (ipaddress.ip_address('127.0.0.1'),), UPSTREAM_USER, password, database)
+
+
+def test_the_probe_logs_in_selects_its_db_and_pings():
+    async def scenario():
+        first, second = await FakeRedis().start(), await FakeRedis().start()
+        try:
+            assert await redis_login.probe(_DIRECT, _upstream(first.port), [b'PING']) == [None]
+            assert first.auths == [[UPSTREAM_USER.encode(), UPSTREAM_PASSWORD.encode()]]
+            assert first.commands[0] == [b'PING']
+            # a db other than 0 is selected before the commands run
+            assert await redis_login.probe(_DIRECT, _upstream(second.port, '3'), [b'PING', b'NOPE']) == [None, 'ERR']
+            assert second.commands[:3] == [[b'SELECT', b'3'], [b'PING'], [b'NOPE']]
+        finally:
+            first.close()
+            second.close()
+
+    run(scenario())
+
+
+def test_a_refused_probe_login_is_named_in_the_lanes_words():
+    async def scenario():
+        server = await FakeRedis().start()
+        try:
+            with pytest.raises(LoginRefused) as refused:
+                await redis_login.probe(_DIRECT, _upstream(server.port, password='wrong'), [b'PING'])
+            assert refused.value.code == 'login_refused'
+            assert refused.value.message == f'{UPSTREAM_REFUSALS["WRONGPASS"]} (WRONGPASS)'
+        finally:
+            server.close()
+
+    run(scenario())
+
+
+def test_a_redis_connections_test_pings_each_db_it_lists():
+    async def scenario():
+        server = await FakeRedis().start()
+
+        async def grant_for(database, tier=None):
+            fields = {'user': UPSTREAM_USER, 'password': UPSTREAM_PASSWORD}
+            return _grant(fields, server.port, targets=(database,), tier=tier or 'write')
+
+        try:
+            answer = await run_connection_test(
+                _redis_type(read_tier=False),
+                ['write', '0', '3'],
+                grant_for=grant_for,
+                client=None,
+                lane=ResolvingLane(),
+            )
+        finally:
+            server.close()
+        assert [(r['scope'], r['tier'], r['ok']) for r in answer['results']] == [
+            ('0', 'write', True),
+            ('3', 'write', True),
+        ]
+        assert answer['results'][0]['message'] == "the connection's user logged in and ran PING"
+        assert [b'SELECT', b'3'] in server.commands
+
+    run(scenario())

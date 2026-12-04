@@ -80,6 +80,7 @@ from .types_fixture import (
     fixture_types,
     kind,
     login,
+    redis_login,
     scopes_field,
     region_field,
     regional,
@@ -1162,7 +1163,8 @@ def test_a_login_types_members_on_an_http_type_are_refused():
 # ==== A login type ========================================================================
 
 
-@pytest.mark.parametrize('name', sorted(LOGIN_PROTOCOLS))
+# The shared file has no redis type yet (it comes with the Redis nodes' conversion): its cases are below
+@pytest.mark.parametrize('name', sorted(LOGIN_PROTOCOLS - {'redis'}))
 def test_the_shared_login_types_log_in_as_their_user_or_their_read_only_one(name):
     ctype = fixture_types().get(name)
     assert ctype.protocol == name
@@ -1267,7 +1269,8 @@ def test_a_scopes_field_that_is_not_a_list_of_names_is_refused(scopes):
 
 @pytest.mark.parametrize('protocol', sorted(LOGIN_PROTOCOLS))
 def test_each_protocol_the_login_lane_serves_is_read(protocol):
-    assert parse_type('acme_db', login(protocol)).protocol == protocol
+    schema = redis_login() if protocol == 'redis' else login(protocol)
+    assert parse_type('acme_db', schema).protocol == protocol
 
 
 @pytest.mark.parametrize('protocol', sorted(UNBUILT_PROTOCOLS))
@@ -1279,6 +1282,58 @@ def test_a_protocol_the_engine_knows_and_the_proxy_has_no_terminator_for_is_refu
 @pytest.mark.parametrize('protocol', ['oracle', 'Postgres', 5, None, ['postgres']])
 def test_a_protocol_no_one_knows_is_refused(protocol):
     _refused({**login(), 'protocol': protocol}, name='acme_db', match='no login protocol')
+
+
+# ==== A redis login type ==================================================================
+
+
+def test_a_redis_type_logs_in_as_its_user_with_its_tls_flag_and_its_read_tier():
+    ctype = parse_type('acme_redis', redis_login())
+    assert ctype.protocol == 'redis' and ctype.scoped
+    assert 'tls' in ctype.fields and 'sslmode' not in ctype.fields
+    assert (ctype.login.user.names, ctype.login.password.names) == (('user',), ('password',))
+    assert (ctype.read_tier.user.names, ctype.read_tier.password.names) == (('readUser',), ('readPassword',))
+
+
+def test_redis_is_served_and_no_longer_waits_for_its_lane():
+    assert 'redis' in LOGIN_PROTOCOLS and 'redis' not in UNBUILT_PROTOCOLS
+
+
+def test_a_redis_type_with_an_sslmode_field_is_refused_its_tls_is_the_flag():
+    properties = [field(name) for name in LOGIN_FIELDS] + [scopes_field()]
+    error = _refused(redis_login(properties=properties), name='acme_redis')
+    assert 'whose TLS is its boolean tls field (rediss): it takes no sslmode field' in str(error)
+    # the other login types keep their sslmode
+    assert parse_type('acme_db', login('postgres')).protocol == 'postgres'
+
+
+@pytest.mark.parametrize(
+    'tls',
+    [
+        {'name': 'tls', 'path': 'tls', 'type': 'string', 'title': 'tls'},
+        {'name': 'tls', 'path': 'tls', 'type': 'boolean', 'title': 'tls', 'secret': True},
+    ],
+)
+def test_a_redis_tls_field_that_is_not_a_plain_boolean_is_refused(tls):
+    properties = [field(name) for name in ('host', 'port', 'user', 'password', 'readUser', 'readPassword')]
+    error = _refused(redis_login(properties=properties + [tls, scopes_field()]), name='acme_redis')
+    assert "has a tls field that is not a plain boolean: a redis type's TLS is on or off" in str(error)
+
+
+def test_a_redis_type_needs_no_tls_field_and_no_read_tier():
+    properties = [field(name) for name in ('host', 'port', 'user', 'password')] + [scopes_field()]
+    assert parse_type('acme_redis', redis_login(properties=properties, tiers=None)).read_tier is None
+
+
+@pytest.mark.parametrize('connect, taken', [(29, True), (30, False)])
+def test_a_redis_connect_timeout_is_under_its_30_second_budget(connect, taken):
+    schema = redis_login(timeouts={'connect': connect})
+    if taken:
+        assert parse_type('acme_redis', schema).timeouts.connect == connect
+    else:
+        assert 'which a redis login cannot wait: its whole login has 30 seconds' in str(
+            _refused(schema, name='acme_redis')
+        )
 
 
 def test_without_a_protocol_its_tiers_are_an_http_types_which_takes_none():
@@ -1568,10 +1623,10 @@ def test_a_login_type_without_a_scopes_field_at_its_top_could_never_log_in_and_i
 
 def test_a_login_type_the_proxy_cannot_serve_is_left_out_with_its_reason_and_the_rest_load():
     schemas = fixture_schemas()
-    schemas['redis_db'] = login('redis')
+    schemas['mongo_db'] = login('mongo')
     schemas['bad_db'] = login(auth=_login_entry(password='hunter2'))
     table = CredentialTypes.from_mapping(schemas)
-    assert 'redis_db' not in table and 'does not have yet' in table.refusal('redis_db')
+    assert 'mongo_db' not in table and 'does not have yet' in table.refusal('mongo_db')
     assert 'bad_db' not in table and 'password' in table.refusal('bad_db')
     assert all(name in table for name in fixture_schemas())
 
@@ -2879,10 +2934,11 @@ def test_a_login_connect_timeout_at_or_past_its_budget_is_refused_in_the_engines
 
 
 def test_the_login_budgets_are_the_terminators_whole_login_bounds():
-    from ai.egress.login import mysql, postgres
+    from ai.egress.login import mysql, postgres, redis
 
     assert set(LOGIN_BUDGETS) == LOGIN_PROTOCOLS
     assert (postgres.LOGIN_TIMEOUT, mysql.LOGIN_TIMEOUT) == (LOGIN_BUDGETS['postgres'], LOGIN_BUDGETS['mysql'])
+    assert redis.LOGIN_TIMEOUT == LOGIN_BUDGETS['redis'] == 30
 
 
 def test_the_shipped_slow_providers_wait_as_their_nodes_clients_did():

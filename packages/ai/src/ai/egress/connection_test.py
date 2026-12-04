@@ -39,7 +39,7 @@ what its form holds (a ``grant_for`` of the caller's, never written to the
 keyring). The rules, the placement, the signing and the destination check
 all run as for an engine.
 
-A login type (a database: postgres, mysql, mariadb) takes no ``test``
+A login type (a database: postgres, mysql, mariadb, redis) takes no ``test``
 member: its Test is the protocol's own (:func:`_run_login_test`, postgres
 item 14 and the old database nodes' save-time probe). For each database
 the connection lists it logs in through the login lane's own code, exactly
@@ -49,10 +49,11 @@ login), then ``upstream_for`` and ``open``, the lane's TLS policy, the
 database's own login (its key derived in the lane's one pool, under the
 lane's gate for a Test's logins) and a host list walked as the terminator
 walks it. It logs in as the connection's user and, when it has one, its
-read-only user (each reported apart), and runs ``SELECT 1``;
-on Postgres also ``SELECT NULL::vector``, reporting whether pgvector is
-installed. A database fails for lacking pgvector only when the Test runs
-for a node that needs it (``needs``). The answer names the lane's fixed
+read-only user (each reported apart), and runs ``SELECT 1`` (on Redis
+``PING``, in each db index the connection lists); on Postgres also
+``SELECT NULL::vector``, reporting whether pgvector is installed. A
+database fails for lacking pgvector only when the Test runs for a node
+that needs it (``needs``). The answer names the lane's fixed
 words and SQLSTATEs, never the database's own message.
 
 Bounded: :data:`TEST_TIMEOUT` seconds per request (a database's login: a
@@ -83,6 +84,7 @@ from .identity import EngineRef, Grant, Identity, IdentityError
 from .label import Label
 from .login import mysql as mysql_login
 from .login import postgres as postgres_login
+from .login import redis as redis_login
 from .login.lane import LOGIN_TIERS, READ_SCOPE, WRITE_SCOPE, LoginLane, LoginRefused, login_budget
 from .task_identity import grant_for_row
 
@@ -114,7 +116,11 @@ _LOGIN_STATEMENTS = {
     'postgres': (b'SELECT 1', b'SELECT NULL::vector'),
     'mysql': (b'SELECT 1',),
     'mariadb': (b'SELECT 1',),
+    'redis': (b'PING',),
 }
+
+#: What a protocol's first statement is called in a Test's answer, and what names its failure
+_LOGIN_CHECKS = {'redis': ('PING', 'error')}
 
 #: Each protocol's login budget, a run's (its terminator's LOGIN_TIMEOUT): a Test's walk of one tier has
 #: as long, within TEST_TOTAL, so it reaches every host a run's login would
@@ -122,10 +128,16 @@ _LOGIN_BUDGETS = {
     'postgres': postgres_login.LOGIN_TIMEOUT,
     'mysql': mysql_login.LOGIN_TIMEOUT,
     'mariadb': mysql_login.LOGIN_TIMEOUT,
+    'redis': redis_login.LOGIN_TIMEOUT,
 }
 
 #: Each protocol's probe: logs in as a run does and runs the statements (``login.postgres.probe``, ``login.mysql.probe``).
-_LOGIN_PROBES = {'postgres': postgres_login.probe, 'mysql': mysql_login.probe, 'mariadb': mysql_login.probe}
+_LOGIN_PROBES = {
+    'postgres': postgres_login.probe,
+    'mysql': mysql_login.probe,
+    'mariadb': mysql_login.probe,
+    'redis': redis_login.probe,
+}
 
 #: The SQLSTATE ``SELECT NULL::vector`` fails with where the vector type does not exist: pgvector is not installed.
 UNDEFINED_OBJECT = '42704'
@@ -584,16 +596,17 @@ def _login_result(
     who = 'the read-only user' if tier == READ_SCOPE else "the connection's user"
     if answered is not None:
         who = f'{who}, on {answered},'
+    check, failure = _LOGIN_CHECKS.get(protocol, ('SELECT 1', 'SQLSTATE'))
     if states[0] is not None:
         return _result(
             database,
             tier=tier,
             ok=False,
             code=states[0],
-            message=f'{who} logged in, but SELECT 1 failed (SQLSTATE {states[0]})',
+            message=f'{who} logged in, but {check} failed ({failure} {states[0]})',
         )
     if protocol != 'postgres':
-        return _result(database, tier=tier, ok=True, message=f'{who} logged in and ran SELECT 1')
+        return _result(database, tier=tier, ok=True, message=f'{who} logged in and ran {check}')
     # pgvector: a fact reported always; a failure only for a node that needs it
     vector = states[1]
     installed = vector is None

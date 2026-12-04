@@ -502,9 +502,9 @@ def test_a_configured_port_is_used_as_is():
 
 
 def test_a_port_for_a_listener_the_service_does_not_open_is_refused():
-    # redis is a login-lane protocol the proxy has no terminator for yet
-    with pytest.raises(ValueError, match='redis'):
-        EgressService(holds=lambda engine, control: False, ports={'redis': 7481})
+    # bolt is a login-lane protocol the proxy has no terminator for yet
+    with pytest.raises(ValueError, match='bolt'):
+        EgressService(holds=lambda engine, control: False, ports={'bolt': 7481})
 
 
 def test_a_login_lane_listener_takes_a_configured_port():

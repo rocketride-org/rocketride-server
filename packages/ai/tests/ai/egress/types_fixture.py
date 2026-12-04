@@ -34,8 +34,9 @@ before the types existed, ported, and the types added since (``s3``,
 answer, so it cannot drift from the shared file. Outside the engine, tests
 that need the engine's types patch ``load_credential_types`` to read it
 (:func:`use_fixture_types`). :func:`kind` builds a type of the same shape for
-one test, :func:`login` a login type, :func:`arangoish` one with a Basic
-placement beside a bearer one, kept apart by its ``oneOf``, and
+one test, :func:`login` a login type (:func:`redis_login` a redis one),
+:func:`arangoish` one with a Basic placement beside a bearer one, kept apart
+by its ``oneOf``, and
 :func:`connecting` one whose labelled tunnels reach its ``connect`` hosts only.
 """
 
@@ -191,6 +192,21 @@ def login(protocol: str = 'postgres', **extra: Any) -> Dict[str, Any]:
     }
     schema.update(extra)
     return {key: value for key, value in schema.items() if value is not None}
+
+
+#: A redis login type's fields: its TLS is the boolean ``tls`` flag (rediss), never an sslmode.
+REDIS_FIELDS = ('host', 'port', 'user', 'password', 'readUser', 'readPassword', 'tls', 'sslrootcert')
+
+
+def redis_login(**extra: Any) -> Dict[str, Any]:
+    """
+    A resolved redis login type: :func:`login`'s, its ``tls`` a boolean flag and no ``sslmode``.
+
+    Args:
+        **extra: Members to set; one set to None is left out.
+    """
+    properties = [field(name, 'boolean' if name == 'tls' else 'string') for name in REDIS_FIELDS]
+    return login('redis', **{'properties': properties + [scopes_field()], **extra})
 
 
 #: Two regions, the first the default, each with a base path.

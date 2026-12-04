@@ -134,7 +134,9 @@ A resolved type holds, as the engine hands it over:
   connection's own tenant.
 
 A login type (plan §18 R75) is one with a ``protocol``: the database wire
-protocol its connections speak (``postgres``, ``mysql``, ``mariadb``). The
+protocol its connections speak (``postgres``, ``mysql``, ``mariadb``,
+``redis``; a redis type's TLS is its boolean ``tls`` field, never an
+``sslmode``, and its targets are db indexes, ``"0"``, ``"1"`` ...). The
 login lane (:mod:`ai.egress.login`) serves it, not the HTTP relays: a node's
 own driver logs in to the proxy, which logs in to the database and relays the
 bytes. It reads no request, so it takes none of the HTTP members above
@@ -371,7 +373,7 @@ OAUTH_FLOWS: FrozenSet[str] = frozenset()
 
 
 #: The login protocols the proxy has a terminator for (:mod:`ai.egress.login`).
-LOGIN_PROTOCOLS: FrozenSet[str] = frozenset({'postgres', 'mysql', 'mariadb'})
+LOGIN_PROTOCOLS: FrozenSet[str] = frozenset({'postgres', 'mysql', 'mariadb', 'redis'})
 
 #: Each login protocol's whole-login bound, in seconds: the terminators' ``LOGIN_TIMEOUT``
 #: (:mod:`ai.egress.login`), read from here, and the engine's (services.cpp,
@@ -380,12 +382,18 @@ LOGIN_PROTOCOLS: FrozenSet[str] = frozenset({'postgres', 'mysql', 'mariadb'})
 #: one dead address use the whole login and no other host be tried (:func:`_timeouts`
 #: refuses one). Postgres has 120: two of its type's 60-second addresses (a dead first
 #: host, then a second), where libpq and psycopg set no whole-login limit at all.
-#: MariaDB's drivers speak the MySQL terminator's protocol, and so share its bound.
-LOGIN_BUDGETS: Dict[str, float] = {'postgres': 120.0, 'mysql': 30.0, 'mariadb': 30.0}
+#: MariaDB's drivers speak the MySQL terminator's protocol, and so share its bound. Redis
+#: has MySQL's 30: one node (redis-py sets no whole-login limit either).
+LOGIN_BUDGETS: Dict[str, float] = {'postgres': 120.0, 'mysql': 30.0, 'mariadb': 30.0, 'redis': 30.0}
 
 #: The login protocols the engine knows of that the proxy has no terminator
 #: for yet (plan §18 R75), so a type that speaks one is refused, saying which.
-UNBUILT_PROTOCOLS: FrozenSet[str] = frozenset({'clickhouse', 'redis', 'bolt', 'mongo', 'iggy'})
+UNBUILT_PROTOCOLS: FrozenSet[str] = frozenset({'clickhouse', 'bolt', 'mongo', 'iggy'})
+
+#: A redis type's TLS: the plain boolean field of this name (rediss), which the
+#: login lane reads as on or off (``login.lane.redis_sslmode``). A redis type
+#: takes no ``sslmode`` field, which the lane would never read.
+REDIS_TLS_FIELD = 'tls'
 
 #: The keys a login placement holds, and a tier.
 LOGIN_KEYS: FrozenSet[str] = frozenset({'type', 'user', 'password'})
@@ -3427,6 +3435,37 @@ def _read_tiers(
     return LoginAuth(user, _secret_password(password, f"{where}'s password", secrets, kept))
 
 
+def _redis_tls_field(properties: Any, where: str) -> None:
+    """
+    Check a redis type's TLS field: its plain boolean ``tls`` flag (:data:`REDIS_TLS_FIELD`), and no ``sslmode``.
+
+    Redis's TLS is direct (rediss), on or off: the login lane reads the flag
+    (``login.lane.redis_sslmode``), on as ``verify-full``. An ``sslmode``
+    field would be shown on the connection's form and never read, so a
+    connection's owner could pick verify-full and get plain text. The same
+    check as the engine's (services.cpp), in the same words.
+
+    Args:
+        properties: The type's expanded fields, already read by :func:`_fields`.
+        where: What a refusal names.
+
+    Raises:
+        CredentialTypeError: An ``sslmode`` field, or a ``tls`` field that is
+            not ``"type": "boolean"`` or is secret.
+    """
+    found: List[Mapping[str, Any]] = []
+    _fields_named(properties, 'sslmode', found)
+    if found:
+        raise CredentialTypeError(
+            f'{where} speaks redis, whose TLS is its boolean {REDIS_TLS_FIELD} field (rediss): it takes no sslmode field'
+        )
+    _fields_named(properties, REDIS_TLS_FIELD, found)
+    if any(prop.get('type') != 'boolean' or prop.get('secret') is True for prop in found):
+        raise CredentialTypeError(
+            f"{where} has a {REDIS_TLS_FIELD} field that is not a plain boolean: a redis type's TLS is on or off"
+        )
+
+
 def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> CredentialType:
     """
     Read a login type's schema: one whose ``protocol`` names the database wire protocol its connections speak.
@@ -3481,6 +3520,10 @@ def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> Crede
     untrimmed: Set[str] = set()
     kept: Set[str] = set()
     _field_names(schema['properties'], [], where, secret=secret, untrimmed=untrimmed, kept=kept)
+
+    # Step 3b: a redis type's TLS is its boolean tls flag, never an sslmode the lane would not read
+    if protocol == 'redis':
+        _redis_tls_field(schema['properties'], where)
 
     # Step 4: where it logs in, as whom, and as whom to read only; each
     # password is read from a secret field that keeps its whitespace

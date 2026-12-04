@@ -81,7 +81,7 @@ from .ws_relay import SocketCuts, install_websocket_relay
 
 #: The listeners this service opens; a configured port is used as is, else the system picks one.
 #: The gRPC listener (E4) opens only when a served type's transport is grpc, and
-#: a login-lane listener (postgres, mysql, mariadb) only when a served type speaks its protocol.
+#: a login-lane listener (postgres, mysql, mariadb, redis) only when a served type speaks its protocol.
 LISTENERS = ('http', 'connect', 'grpc', *SERVED_PROTOCOLS)
 
 #: Seconds a grant or an engine's recognition is kept (plan Â§2: a decrypted key
@@ -185,6 +185,10 @@ def _terminator(protocol: str, lane: LoginLane) -> Any:
         from .login.postgres import PostgresTerminator
 
         return PostgresTerminator(lane)
+    if protocol == 'redis':
+        from .login.redis import RedisTerminator
+
+        return RedisTerminator(lane)
     from .login.mysql import MySqlTerminator
 
     return MySqlTerminator(lane, flavor=protocol)

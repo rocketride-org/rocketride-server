@@ -24,11 +24,11 @@
 """
 What every login-lane protocol shares: the login's checks, the upstream it names, TLS, and open sessions.
 
-A terminator (:mod:`.postgres`, :mod:`.mysql`) speaks its protocol on both
-sides; this module answers its questions, in order:
+A terminator (:mod:`.postgres`, :mod:`.mysql`, :mod:`.redis`) speaks its
+protocol on both sides; this module answers its questions, in order:
 
-1. Which engine is this? :meth:`LoginLane.engine_by_token` (Postgres: the
-   driver sends the per-launch token as a cleartext password over loopback)
+1. Which engine is this? :meth:`LoginLane.engine_by_token` (Postgres and
+   Redis: the driver sends the per-launch token as a cleartext password over loopback)
    or :meth:`LoginLane.engine_by_check` (MySQL: a ``caching_sha2_password``
    scramble, checked against each engine's stored SHA-256 of its token).
 2. What may it log in to? :meth:`LoginLane.authorize` splits the login user
@@ -78,7 +78,18 @@ from ..trust import OperatorRoots, verified_context
 # =============================================================================
 
 #: The protocols this proxy has a terminator for; the engine's grammar names more
-SERVED_PROTOCOLS = ('postgres', 'mysql', 'mariadb')
+SERVED_PROTOCOLS = ('postgres', 'mysql', 'mariadb', 'redis')
+
+#: The protocols whose connection may have no user: Redis's legacy ``requirepass``
+#: (``AUTH <password>``), or no login at all. A read tier still names its user (R75)
+USERLESS_PROTOCOLS = ('redis',)
+
+#: A redis connection's TLS is its ``tls`` flag (rediss), direct TLS with no
+#: negotiation: on is ``verify-full``, off ``disable``; never another sslmode
+REDIS_TLS_MODES = {'true': 'verify-full', 'false': 'disable', '': 'disable'}
+
+#: A redis db index as Redis reads one (no sign, no leading zero)
+_DB_INDEX = re.compile(r'0|[1-9][0-9]{0,18}')
 
 #: libpq's sslmode values, the credential's ``sslmode`` field (default ``prefer``)
 SSLMODES = ('disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full')
@@ -465,13 +476,14 @@ class Upstream:
     The database one login reaches, and how.
 
     Attributes:
-        protocol: The listener's protocol (``postgres``, ``mysql``, ``mariadb``).
+        protocol: The listener's protocol (``postgres``, ``mysql``, ``mariadb``, ``redis``).
         host: The connection's host, as written.
         port: The connection's port.
         addresses: The addresses the destination check let through, in order.
-        user: The database user the proxy logs in as: the connection's, or its read-only one.
+        user: The database user the proxy logs in as: the connection's, or its
+            read-only one; empty for a redis connection with no user.
         password: That user's password. Never printed.
-        database: The database the driver named.
+        database: The database the driver named (on redis a db index).
         tls: The TLS policy for the hop.
         engine_id: The engine the session belongs to.
         control_id: The control the label names (``=control/<hex>``).
@@ -674,7 +686,12 @@ class LoginLane:
         except IdentityError as error:
             raise LoginRefused(error.code, str(error)) from None
 
-        # Steps 3 and 4: the database the connection allows, and the tier (admit)
+        # Steps 3 and 4: the database the connection allows, and the tier (admit).
+        # A redis login names no db (every session starts in db 0): a grant
+        # without "0" is admitted for its first db index, and the terminator
+        # then takes a SELECT to a granted db before any command that reaches one
+        if protocol == 'redis':
+            database = redis_login_database(grant.targets, database)
         tier = self.admit(grant, database)
         upstream = await self.upstream_for(ctype, grant, protocol, database, tier, engine_id=engine.engine_id)
         return grant, upstream
@@ -703,7 +720,10 @@ class LoginLane:
         # a node declares its database as a target, and a connection that
         # allows none reaches none. Postgres fixes it for the connection; on
         # MySQL this holds at login only (a later USE is SQL, which the lane
-        # does not parse: the database user's own grants are the boundary)
+        # does not parse: the database user's own grants are the boundary).
+        # On Redis the database is a db index ("0" at login, else the grant's
+        # first: redis_login_database); the terminator checks each later
+        # SELECT against the same targets
         if database in LOGIN_TIERS:
             raise LoginRefused('tier_name_database', LOGIN_TIER_REFUSAL)
         if not database or database not in grant.targets:
@@ -765,7 +785,8 @@ class LoginLane:
                 the destination check refuses, a host list's naming the
                 field only), ``upstream_unreachable`` (no host of a list
                 resolves), ``bad_sslmode``, ``bad_sslcert``, ``bad_options``
-                (:func:`options_problem`), ``bad_target_session_attrs``.
+                (:func:`options_problem`), ``bad_target_session_attrs``;
+                ``bad_tls`` for a redis connection (:func:`redis_sslmode`).
         """
         name = ctype.name
         if tier == WRITE_SCOPE:
@@ -783,7 +804,11 @@ class LoginLane:
             login_password = login_tier.password.render(grant.value) if login_tier is not None else ''
         except FieldMissing:
             login_password = ''
-        if not login_user:
+        # A Redis connection's own user may be empty (requirepass, or no login:
+        # its terminator then sends AUTH with the password alone, or none); a
+        # read-only user never, or a read login would be the default user's
+        userless = tier == WRITE_SCOPE and protocol in USERLESS_PROTOCOLS
+        if not login_user and not userless:
             what = 'read-only user' if missing == 'no_read_user' else 'user'
             raise LoginRefused(missing, f'The {name} connection has no {what}')
         # A NUL ends a field in both wire protocols: in the user it would start
@@ -836,7 +861,7 @@ class LoginLane:
         # contexts only, never a shared one)
         rootcert = grant.value('sslrootcert') or None
         client = client_cert_of(grant.value)
-        sslmode = grant.value('sslmode')
+        sslmode = redis_sslmode(grant.value('tls'), name, client) if protocol == 'redis' else grant.value('sslmode')
         policies = [
             TlsPolicy.for_upstream(host, addresses, sslmode, self._hosted, rootcert, client, self._roots)
             for host, _, addresses in resolved
@@ -1207,6 +1232,57 @@ def client_cert_of(value_of: Callable[[str], Optional[str]]) -> Optional[ClientC
     return ClientCert(cert, key, value_of('sslpassword') or '')
 
 
+def redis_login_database(targets: Iterable[str], asked: str) -> str:
+    """
+    The db a redis login is admitted for: the one asked (``"0"``) when the grant lists it, else its first db index.
+
+    A grant that lists no db index keeps the one asked, which
+    :meth:`LoginLane.admit` then refuses (``database_not_allowed``).
+
+    Args:
+        targets: The grant's targets.
+        asked: The db the login asks for (the terminator's ``"0"``).
+
+    Returns:
+        The db index to admit and to name in the upstream.
+    """
+    listed = tuple(targets)
+    if asked in listed:
+        return asked
+    return next((target for target in listed if isinstance(target, str) and _DB_INDEX.fullmatch(target)), asked)
+
+
+def redis_sslmode(tls: Optional[str], name: str, client: Optional[ClientCert] = None) -> str:
+    """
+    The sslmode a redis connection's ``tls`` flag stands for (:data:`REDIS_TLS_MODES`).
+
+    Redis's TLS is direct (``rediss``), with nothing to negotiate, so only two
+    modes exist: on, the certificate and its name checked (``verify-full``,
+    redis-py's ``ssl_cert_reqs='required'`` with ``ssl_check_hostname``); off,
+    plain (``disable``). A hosted server still makes a public upstream
+    ``verify-full`` (:meth:`TlsPolicy.for_upstream`).
+
+    Args:
+        tls: The connection's ``tls`` field (``"true"`` or ``"false"``, as a
+            plain flag is kept), or None when it has none (off).
+        name: The type's name, for a refusal.
+        client: The connection's client certificate, or None.
+
+    Returns:
+        ``verify-full`` or ``disable``.
+
+    Raises:
+        LoginRefused: ``bad_tls`` for a value that is no flag, or a client
+            certificate with TLS off.
+    """
+    mode = REDIS_TLS_MODES.get((tls or '').strip().lower())
+    if mode is None:
+        raise LoginRefused('bad_tls', f"The {name} connection's tls is not true or false")
+    if client is not None and mode == 'disable':
+        raise LoginRefused('bad_tls', f"A client certificate needs TLS: the {name} connection's tls is off")
+    return mode
+
+
 def client_cert_problem(cert: Any, key: Any, password: Any = '') -> Optional[str]:
     """
     What is wrong with a client certificate and its key, or None when they load together: the save-time check.
@@ -1428,9 +1504,11 @@ __all__: List[str] = [
     'LOGIN_TIERS',
     'LOGIN_TIER_REFUSAL',
     'READ_SCOPE',
+    'REDIS_TLS_MODES',
     'SERVED_PROTOCOLS',
     'SSLMODES',
     'TARGET_SESSION_ATTRS',
+    'USERLESS_PROTOCOLS',
     'WRITE_SCOPE',
     'LoginLane',
     'LoginRefused',
@@ -1444,6 +1522,8 @@ __all__: List[str] = [
     'is_ip_literal',
     'load_client_cert',
     'options_problem',
+    'redis_login_database',
+    'redis_sslmode',
     'rootcert_problem',
     'is_loopback',
     'login_budget',
