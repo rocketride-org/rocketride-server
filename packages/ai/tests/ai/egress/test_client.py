@@ -463,8 +463,8 @@ def test_a_redirect_on_the_proxy_keeps_both_headers(origins, client_kind):
 
 
 def test_a_client_built_as_a_base_class_would_reaches_the_provider_with_the_real_key(monkeypatch):
-    # HTTPS_PROXY in the engine points at the CONNECT listener; a client aimed
-    # at the proxy itself must ignore it
+    # The engine's HTTPS_PROXY names some proxy (the server's own, inherited, today;
+    # the CONNECT listener after R77); a client aimed at the proxy itself must ignore it
     monkeypatch.setenv('HTTPS_PROXY', 'http://127.0.0.1:9')
     monkeypatch.setenv('HTTP_PROXY', 'http://127.0.0.1:9')
 

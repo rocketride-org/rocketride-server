@@ -223,6 +223,7 @@ SCHEMA_KEYS = frozenset(
         'scopePatterns',
         'scopeListing',
         'defaultPort',
+        'timeouts',
     }
 )
 
@@ -242,6 +243,10 @@ TEST_SAMPLE_SCOPE = 'rr-test-scope'
 #: The unlike targets a scoped test is judged for at load: a refusal one of them escapes
 #: depends on the target, and is left to the live relay (:func:`_judge_test`).
 TEST_SAMPLE_SCOPES = (TEST_SAMPLE_SCOPE, 'a', 'z9', 'Sample.Target_0')
+
+#: The one target granted when a scoped test for :data:`TEST_SAMPLE_SCOPE` is judged with
+#: another target granted in its place (R374): the type's rules must refuse that request.
+TEST_OTHER_SCOPE = 'rr-other-scope'
 
 #: A gRPC test's method: ``/package.Service/Method``.
 _GRPC_METHOD = re.compile(r'^/[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+/[A-Za-z_][A-Za-z0-9_]*$')
@@ -321,6 +326,16 @@ OAUTH_FLOWS: FrozenSet[str] = frozenset()
 
 #: The login protocols the proxy has a terminator for (:mod:`ai.egress.login`).
 LOGIN_PROTOCOLS: FrozenSet[str] = frozenset({'postgres', 'mysql', 'mariadb'})
+
+#: Each login protocol's whole-login bound, in seconds: the terminators' ``LOGIN_TIMEOUT``
+#: (:mod:`ai.egress.login`), read from here, and the engine's (services.cpp,
+#: checkTimeouts) written beside it. Each address a login dials gets the less of its
+#: connect timeout and what is left of this, so a type's connect at or past it would let
+#: one dead address use the whole login and no other host be tried (:func:`_timeouts`
+#: refuses one). Postgres has 120: two of its type's 60-second addresses (a dead first
+#: host, then a second), where libpq and psycopg set no whole-login limit at all.
+#: MariaDB's drivers speak the MySQL terminator's protocol, and so share its bound.
+LOGIN_BUDGETS: Dict[str, float] = {'postgres': 120.0, 'mysql': 30.0, 'mariadb': 30.0}
 
 #: The login protocols the engine knows of that the proxy has no terminator
 #: for yet (plan §18 R75), so a type that speaks one is refused, saying which.
@@ -719,6 +734,31 @@ class HostTemplate:
     default: str = ''
 
 
+#: The longest connect timeout a type may set, in seconds.
+MAX_CONNECT_TIMEOUT = 600
+
+#: The longest read timeout a type may set, in seconds: a day, so no call holds a connection forever.
+MAX_READ_TIMEOUT = 86400
+
+
+@dataclass(frozen=True)
+class TypeTimeouts:
+    """
+    A type's own upstream timeouts (``timeouts``), in seconds; None keeps the relay's own.
+
+    Attributes:
+        connect: How long the relay waits to reach the provider (the HTTP and
+            gRPC relays, and the login lane): a cluster slow to accept a
+            connection, as the node's client waited before its conversion.
+        read: How long the HTTP relay waits between bytes of an answer (and
+            for a request's body to go out): a provider that works for long
+            before answering (a parse, a video's analysis). An HTTP type's only.
+    """
+
+    connect: Optional[float] = None
+    read: Optional[float] = None
+
+
 @dataclass(frozen=True)
 class TlsFields:
     """
@@ -805,6 +845,8 @@ class CredentialType:
             none, by scheme (``defaultPort``): ``(('http', 19530),)``; a
             scheme it does not name keeps its own 443 or 80. Empty when the
             type takes none (:meth:`default_port_for`).
+        timeouts: Its own upstream timeouts (``timeouts``); the relay's own
+            where it sets none.
         object_paths: The paths where its provider takes an object's name
             as data after a scope (``objectPaths``, R261): on them the
             scope is judged strictly and the name forwarded untouched
@@ -856,6 +898,7 @@ class CredentialType:
     custom_origin_field: str = ''
     scope_listing: str = ''
     default_port: Tuple[Tuple[str, int], ...] = ()
+    timeouts: TypeTimeouts = field(default_factory=TypeTimeouts)
     origin: str = ''
     origin_field: str = ''
     client_base: str = ''
@@ -1265,7 +1308,7 @@ def _tls(
     roots; ``verify`` a boolean field that, false, turns the certificate
     check off: only on a type whose requests are signed, since the key never
     travels (only a signature), where any other type's secret would go to
-    whoever answers. Both are plain fields, listed and shown, and two: one
+    whoever answers. A grpc type takes the CA alone (R365): it never signs. Both are plain fields, listed and shown, and two: one
     field cannot be both a CA's text and a switch. The same check
     as the engine's (services.cpp, checkTypeShape and checkTlsFields), in
     the same words.
@@ -1322,6 +1365,60 @@ def _tls(
                 'a CA and the verify switch are plain fields'
             )
     return TlsFields(names.get('ca', ''), names.get('verify', ''))
+
+
+def _timeouts(schema: Mapping[str, Any], where: str, *, protocol: Optional[str]) -> TypeTimeouts:
+    """
+    A type's ``timeouts``: ``{"connect": seconds, "read": seconds}``, either or both.
+
+    ``connect`` 1 to :data:`MAX_CONNECT_TIMEOUT`, and on a login type under
+    its protocol's whole-login budget (:data:`LOGIN_BUDGETS`); ``read`` 1 to
+    :data:`MAX_READ_TIMEOUT`, on an HTTP type only (a gRPC call carries its
+    own deadline, and a login connection has none). The same check as the
+    engine's (services.cpp, checkTimeouts), in the same words.
+
+    Args:
+        schema: The type as the engine resolved it.
+        where: What a refusal names.
+        protocol: A login type's protocol; None for an HTTP or gRPC type.
+
+    Returns:
+        The timeouts; none set when the type has no ``timeouts``.
+
+    Raises:
+        CredentialTypeError: Another form, a value that is not a number of
+            seconds in its range (a boolean is none), ``read`` on a gRPC or a
+            login type, or a login type's ``connect`` at or past its budget.
+    """
+    login = protocol is not None
+    if 'timeouts' not in schema:
+        return TypeTimeouts()
+    raw = schema['timeouts']
+    if not isinstance(raw, Mapping) or not raw or any(key not in ('connect', 'read') for key in raw):
+        raise CredentialTypeError(f'{where} has a "timeouts" that is not {{"connect": seconds, "read": seconds}}')
+    values: Dict[str, float] = {}
+    for key, cap in (('connect', MAX_CONNECT_TIMEOUT), ('read', MAX_READ_TIMEOUT)):
+        if key not in raw:
+            continue
+        value = raw[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= cap:
+            raise CredentialTypeError(f'{where} has a "timeouts" {key} that is not a number of seconds from 1 to {cap}')
+        values[key] = float(value)
+    if 'read' in values and (login or schema.get('transport') == 'grpc'):
+        raise CredentialTypeError(
+            f'{where} has a "timeouts" read, which only an HTTP type takes: '
+            'a gRPC call carries its own deadline, and a login connection has none'
+        )
+    # Each address a login dials gets the less of its connect and what is left of the whole
+    # login: a connect at or past the budget would let one dead address use it all, and no
+    # other host be tried. A protocol with no budget (no terminator yet) is refused elsewhere
+    budget = LOGIN_BUDGETS.get(protocol) if protocol is not None else None
+    if budget is not None and values.get('connect', 0.0) >= budget:
+        raise CredentialTypeError(
+            f'{where} has a "timeouts" connect of {values["connect"]:g} seconds, which a {protocol} login '
+            f'cannot wait: its whole login has {budget:g} seconds'
+        )
+    return TypeTimeouts(**values)
 
 
 def _custom_origin(
@@ -2047,6 +2144,9 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     # Step 8f: the port a connection's own URL goes to when it names none
     default_port = _default_port(schema, where, origin_field, placements)
 
+    # Step 8g: its own upstream timeouts, where its provider is slower than the relay's defaults
+    timeouts = _timeouts(schema, where, protocol=None)
+
     # Step 9: what its rules judge is what the relay holds when it judges: a
     # request is judged before a token is minted (with a stand-in where the
     # minted fields go, so a refused request mints nothing) and before it is
@@ -2090,6 +2190,18 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     if test_list is not None and not scoped:
         raise CredentialTypeError(f'{where}: testList lists what a scope names, but the type has no {name}.scopes')
 
+    # Step 9b (R374): a scoped test is run for each target a connection grants, and only an
+    # allow rule whose url names $scopes ties a request to those targets: without one, the
+    # type's rules could let its test reach a target the connection does not grant. Before
+    # the test is judged (Step 10), so both parsers refuse such a type in these same words
+    # (services.cpp, checkTypeShape)
+    for key, read in (('test', test), ('testList', test_list)):
+        if read is not None and read.scoped and not any(rule.url and SCOPES in rule.url for rule in allow or ()):
+            raise CredentialTypeError(
+                f'{where} has a scoped "{key}" but no "allow" rule whose url names {SCOPES}, '
+                'so its test could reach a target the connection does not grant'
+            )
+
     ctype = CredentialType(
         name=name,
         auth=placements,
@@ -2102,6 +2214,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         custom_origin_field=custom_origin_field,
         scope_listing=scope_listing,
         default_port=default_port,
+        timeouts=timeouts,
         origin=fixed,
         origin_field=origin_field,
         client_base=client_base,
@@ -2275,6 +2388,12 @@ def _judge_test(ctype: CredentialType, test: Optional[TypeTest], where: str, jud
     depends on the credential. The live relay decides both, per request. A
     gRPC test names a service the type serves.
 
+    A scoped test must also be refused for a target the connection does not
+    grant (R374): judged for :data:`TEST_SAMPLE_SCOPE` with no target granted,
+    and with only :data:`TEST_OTHER_SCOPE` granted, on the rules as they are
+    and with the conditions on what the credential writes set aside, a
+    request any of those lets through refuses the type.
+
     Args:
         ctype: The type, as parsed.
         test: Its test or listing test; None for none.
@@ -2282,8 +2401,9 @@ def _judge_test(ctype: CredentialType, test: Optional[TypeTest], where: str, jud
         judged: ``(kind, name)`` of every header and query parameter the type's rules judge.
 
     Raises:
-        CredentialTypeError: The type's rules refuse the request, or a gRPC
-            test names a service the type does not serve.
+        CredentialTypeError: The type's rules refuse the request, let a
+            scoped one through for a target not granted, or a gRPC test
+            names a service the type does not serve.
     """
     if test is None:
         return
@@ -2298,18 +2418,52 @@ def _judge_test(ctype: CredentialType, test: Optional[TypeTest], where: str, jud
     headers = [*test.headers, *([('content-type', test.content_type)] if test.content_type else [])]
     method = 'POST' if test.grpc else test.method
 
-    def refusal(judged_type: CredentialType, scope: Optional[str]) -> Optional[Any]:
-        """The relay's refusal of the test as sent for one target (None: unscoped), or None when it passes."""
+    def refusal(
+        judged_type: CredentialType, scope: Optional[str], granted: Optional[Tuple[str, ...]] = None
+    ) -> Optional[Any]:
+        """
+        The relay's refusal of the test as sent for one target (None: unscoped), or None when it passes.
+
+        The grant is that target alone, or none for an unscoped test; ``granted``,
+        when given, names the targets granted in its place (R374).
+        """
         if test.grpc:
             path, query = test.grpc, ''
         else:
             path, _, query = test.target(scope or '').partition('?')
-        targets = (scope,) if scope is not None else ()
+        if granted is None:
+            granted = (scope,) if scope is not None else ()
         try:
-            check_request(judged_type, targets, method, path, header_values_in(headers), query)
+            check_request(judged_type, granted, method, path, header_values_in(headers), query)
         except Refused as refused:
             return refused
         return None
+
+    # The type's rules with every condition on what the credential writes (its headers and
+    # query parameters, absent until a connection is there) set aside, when any rule has one;
+    # None when none does
+    headers_written = {placement.name.lower() for placement in ctype.placements('header')}
+    query_written = {placement.name.lower() for placement in ctype.placements('query')}
+    loosened: Optional[CredentialType] = None
+    if any(
+        (kind == 'header' and name in headers_written) or (kind == 'query' and name in query_written)
+        for kind, name in judged
+    ):
+        loosened = replace(ctype, rules=_without_credential(ctype.rules, headers_written, query_written))
+
+    # R374: a scoped test is sent only for a target the connection grants, so the type's own
+    # rules must refuse it for a target granted none (no target, or only another one). Judged
+    # first, before any verdict below lets the type through, on the rules as they are and,
+    # where they judge what the credential writes, with those conditions set aside as well:
+    # a live request carries the credential, so a rule that needs it may let one through there
+    if test.scoped:
+        for judged_type in (ctype,) if loosened is None else (ctype, loosened):
+            for granted in ((), (TEST_OTHER_SCOPE,)):
+                if refusal(judged_type, TEST_SAMPLE_SCOPE, granted) is None:
+                    raise CredentialTypeError(
+                        f"{where}: the type's own rules let its test reach a target the connection "
+                        f'does not grant ({method} {test.path})'
+                    )
 
     # A scoped test is judged for several unlike targets, any of which a connection may
     # list: a refusal some target escapes depends on the target (a deny on a name, say),
@@ -2325,15 +2479,8 @@ def _judge_test(ctype: CredentialType, test: Optional[TypeTest], where: str, jud
     # dropped, a deny rule holding one left out), a test some target then passes was
     # refused over the credential alone: the live relay decides it, and the type is not
     # refused here (CodeRabbit on #3705)
-    headers_written = {placement.name.lower() for placement in ctype.placements('header')}
-    query_written = {placement.name.lower() for placement in ctype.placements('query')}
-    if any(
-        (kind == 'header' and name in headers_written) or (kind == 'query' and name in query_written)
-        for kind, name in judged
-    ):
-        loosened = replace(ctype, rules=_without_credential(ctype.rules, headers_written, query_written))
-        if not all(refusal(loosened, scope) for scope in scopes):
-            return
+    if loosened is not None and not all(refusal(loosened, scope) for scope in scopes):
+        return
 
     raise CredentialTypeError(
         f"{where}: the type's own rules refuse its test, {method} {test.grpc or test.path} ({refused[0].code})"
@@ -2691,6 +2838,7 @@ def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> Crede
         login_origin=login_origin,
         login=login,
         read_tier=read_tier,
+        timeouts=_timeouts(schema, where, protocol=protocol),
     )
 
 
@@ -2753,8 +2901,7 @@ def _transport(
         raise CredentialTypeError(f'{where}: a grpc type has no bodyTargets (its bodies are protobuf)')
     if 'objectPaths' in schema:
         raise CredentialTypeError(f'{where}: a grpc type has no objectPaths (its paths are fixed methods)')
-    if 'tls' in schema:
-        raise CredentialTypeError(f'{where} has the transport grpc, which has no "tls"')
+    # A grpc type's "tls" is a CA only (R365): "verify" is refused by _tls, since a grpc type never signs
     if 'customOrigin' in schema:
         raise CredentialTypeError(f'{where} has the transport grpc, which has no "customOrigin"')
     if 'scopePatterns' in schema:

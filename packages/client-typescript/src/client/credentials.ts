@@ -127,10 +127,11 @@ export class CredentialsApi {
 	 *
 	 * @param credentialId - An active connection of one of the person's levels.
 	 * @param scopes - The targets to test (a node's own); omitted, the connection's own. A pattern among them runs the type's listing test.
+	 * @param node - The component the Test runs for (`store_postgres`): a database lacking what it needs (`needs`, pgvector) fails.
 	 * @returns Whether the provider accepted it, and why not, per target; `available: false` when its type has no test.
 	 */
-	async test(credentialId: string, scopes?: string[]): Promise<CredentialTestResult> {
-		return this.client.call<CredentialTestResult>('rrext_credentials', { subcommand: 'test', credentialId, ...(scopes ? { scopes } : {}) });
+	async test(credentialId: string, scopes?: string[], node?: string): Promise<CredentialTestResult> {
+		return this.client.call<CredentialTestResult>('rrext_credentials', { subcommand: 'test', credentialId, ...(scopes ? { scopes } : {}), ...(node ? { node } : {}) });
 	}
 
 	// =========================================================================

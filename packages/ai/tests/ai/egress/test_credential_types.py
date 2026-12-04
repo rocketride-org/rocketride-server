@@ -34,6 +34,7 @@ import pytest
 
 from ai.egress import credential_types as module
 from ai.egress.credential_types import (
+    LOGIN_BUDGETS,
     LOGIN_PROTOCOLS,
     UNBUILT_PROTOCOLS,
     ConnectionFieldError,
@@ -1112,7 +1113,11 @@ def test_the_shared_login_types_log_in_as_their_user_or_their_read_only_one(name
     assert ctype.protocol == name
     # no HTTP placement and no HTTP origin: the login lane serves it
     assert (ctype.auth, ctype.origin, ctype.origin_field, ctype.client_base, ctype.usage) == ((), '', '', '', '')
-    assert ctype.fields == (*LOGIN_FIELDS, 'scopes') and ctype.scoped
+    # The client certificate on every login type (R121 item 6); options and the target session on postgres alone (items 17, 10)
+    client = ('sslcert', 'sslkey', 'sslpassword')
+    postgres_only = ('options', 'targetSessionAttrs') if name == 'postgres' else ()
+    assert ctype.fields == (*LOGIN_FIELDS, *client, *postgres_only, 'scopes')
+    assert ctype.scoped
     assert (ctype.login_origin.host.names, ctype.login_origin.port.names) == (('host',), ('port',))
     assert (ctype.login.user.names, ctype.login.password.names) == (('user',), ('password',))
     assert (ctype.read_tier.user.names, ctype.read_tier.password.names) == (('readUser',), ('readPassword',))
@@ -2393,8 +2398,9 @@ def test_a_test_the_types_own_deny_covers_is_refused_at_load():
 
 
 def test_a_test_is_judged_by_the_live_requests_own_function_its_deny_readings_included():
-    # Proxy's review: check_request, so a deny a decoded reading (R337) catches refuses the test at load
-    allow = [{'url': '^/'}]
+    # Proxy's review: check_request, so a deny a decoded reading (R337) catches refuses the test at load.
+    # Its allow rule names $scopes, as a scoped test's type must (R374)
+    allow = [{'url': '^/($scopes)(/|$)'}]
     deny = [{'url': '^/[^/]+/admin(/|$)'}]
     _refused(
         kind(BEARER, scoped=True, allow=allow, deny=deny, test={'method': 'GET', 'path': '/$scope/%61dmin'}),
@@ -2422,6 +2428,10 @@ TYPE_TEST_CASES = json.loads(
 )
 
 
+#: The rules of the table's HTTP type: a granted target as the path's first or second segment.
+TABLE_ALLOW = [{'url': '^/($scopes)(/|$)'}, {'url': '^/c/($scopes)(/|$)'}]
+
+
 def test_the_reasons_are_the_shared_tables_word_for_word():
     assert module.TEST_REASONS == TYPE_TEST_CASES['reasons']
 
@@ -2433,7 +2443,9 @@ def test_a_test_is_taken_or_refused_as_the_shared_case_table_says(case):
         schema = _grpc(test=case['test'])
         schema['grpcServices'] = ['p.S', 'milvus.proto.milvus.MilvusService']
     else:
-        schema = kind(BEARER, scoped=True, allow=[{'url': '^/'}], test=case['test'])
+        # Rules that let every table path through for the target it is run for, and nothing for
+        # one not granted (R374): the engine's half sets the same two
+        schema = kind(BEARER, scoped=True, allow=copy.deepcopy(TABLE_ALLOW), test=case['test'])
     if case['refused'] is None:
         parse_type('store', schema)
         return
@@ -2519,3 +2531,243 @@ def test_a_listing_test_names_no_target_and_only_a_scoped_type_has_one():
     _refused(bearer(testList=listing), match='testList lists what a scope names')
     # ... and a scoped type's own test names its target
     _refused(_scoped(test={'method': 'HEAD', 'path': '/'}), name='store', match=r"a scoped type's test names \$scope")
+
+
+# ==== A scoped test reaches only a target the connection grants (R374) =================
+
+#: Members set on the scoped type (url, apikey, scopes; its rule on ``/c/($scopes)``) that both
+#: parsers take: each scoped test has an allow rule whose url names $scopes. A member set to None
+#: is left out. The engine's test "a scoped test needs an allow rule naming $scopes, in the proxy's
+#: words" reads the same lists.
+SCOPED_TEST_TAKEN = [
+    {'test': {'method': 'GET', 'path': '/c/$scope'}},
+    {
+        'allow': [{'url': '^/($scopes)/?$', 'method': ['HEAD']}],
+        'test': {'method': 'HEAD', 'path': '/$scope', 'expect': [200]},
+    },
+    {
+        'allow': [{'url': '^/health$'}, {'url': '^/c/($scopes)(/|$)', 'method': ['POST']}],
+        'test': {'method': 'POST', 'path': '/c/$scope/query'},
+    },
+    {
+        'allow': [{'url': '^/c/($scopes)(/|$)'}, {'url': '^/c$', 'method': ['GET']}],
+        'test': {'method': 'GET', 'path': '/c/$scope'},
+        'testList': {'method': 'GET', 'path': '/c'},
+    },
+]
+
+#: The words both refuse a scoped test with when no allow rule's url names $scopes.
+SCOPED_TEST_REFUSAL = (
+    'has a scoped "test" but no "allow" rule whose url names $scopes, '
+    'so its test could reach a target the connection does not grant'
+)
+
+#: Members both refuse on that type, each in :data:`SCOPED_TEST_REFUSAL`'s words: a rule that lets
+#: any path through, one that lets any target's, a $scopes in a deny rule only, and no allow list.
+#: (A testList naming $scope is refused by the engine in these words for "testList"; the proxy
+#: refuses it first, as a listing that names $scope, so it is no shared case.)
+SCOPED_TEST_REFUSED = [
+    ({'allow': [{'url': '^/'}], 'test': {'method': 'GET', 'path': '/$scope'}}, SCOPED_TEST_REFUSAL),
+    (
+        {'allow': [{'url': '^/c/[^/]+$', 'method': ['GET']}], 'test': {'method': 'GET', 'path': '/c/$scope'}},
+        SCOPED_TEST_REFUSAL,
+    ),
+    (
+        {
+            'allow': [{'url': '^/c/'}],
+            'deny': [{'url': '^/c/($scopes)/admin'}],
+            'test': {'method': 'GET', 'path': '/c/$scope?restype=container'},
+        },
+        SCOPED_TEST_REFUSAL,
+    ),
+    ({'allow': None, 'test': {'method': 'GET', 'path': '/c/$scope'}}, SCOPED_TEST_REFUSAL),
+]
+
+
+def _scoped_test_type(members):
+    """The scoped type with the given members set, one set to None left out."""
+    schema = _scoped_type()
+    schema.update(copy.deepcopy(members))
+    return {key: value for key, value in schema.items() if value is not None}
+
+
+@pytest.mark.parametrize('members', SCOPED_TEST_TAKEN)
+def test_a_scoped_test_both_parsers_take_names_its_targets_in_an_allow_rule(members):
+    assert parse_type('acme', _scoped_test_type(members)).test.scoped
+
+
+@pytest.mark.parametrize('members, refusal', SCOPED_TEST_REFUSED)
+def test_a_scoped_test_with_no_allow_rule_naming_scopes_is_refused_in_the_engines_words(members, refusal):
+    assert refusal in str(_refused(_scoped_test_type(members)))
+
+
+#: The words the proxy alone refuses a type with whose rules let its scoped test reach a target
+#: not granted (judged with none granted, and with only another granted).
+UNGRANTED = "the type's own rules let its test reach a target the connection does not grant"
+
+
+@pytest.mark.parametrize(
+    'allow',
+    [
+        [{'url': '^/($scopes)/?$'}, {'url': '^/'}],
+        [{'url': '^/($scopes)/?$'}, {'url': '^/[^/]+$', 'method': ['HEAD']}],
+    ],
+    ids=['any path', 'any one segment'],
+)
+def test_a_scoped_test_a_rule_lets_through_for_a_target_not_granted_is_refused(allow):
+    # R374: a $scopes rule is there, so the shape check passes; another rule still lets
+    # HEAD /rr-test-scope through with no target granted, or with only another one
+    refused = _refused(_head_scope(allow), name='store')
+    assert f'{UNGRANTED} (HEAD /$scope)' in str(refused)
+
+
+def test_a_scoped_test_whose_rules_name_no_targets_is_refused_before_it_is_judged():
+    # Rules that let any path through and name $scopes nowhere: the shape check (both parsers'
+    # words) refuses the type before its test is judged
+    refused = str(_refused(_head_scope([{'url': '^/'}]), name='store'))
+    assert SCOPED_TEST_REFUSAL in refused and UNGRANTED not in refused
+
+
+def test_a_rule_on_the_credential_does_not_hide_a_target_not_granted():
+    # The Bearer value is absent at load, so the rule on it refuses the ungranted request there;
+    # a live request carries it, so the rule is judged with that condition set aside too
+    allow = [{'url': '^/', 'header': {'authorization': '^Bearer .+$'}}, {'url': '^/($scopes)/?$'}]
+    assert f'{UNGRANTED} (HEAD /$scope)' in str(_refused(_head_scope(allow), name='store'))
+
+
+def test_a_scoped_test_its_rules_tie_to_the_granted_targets_is_taken():
+    for allow in (
+        [{'url': '^/($scopes)/?$', 'method': ['HEAD', 'GET']}],
+        [{'url': '^/($scopes)/?$'}, {'url': '^/$', 'method': ['GET'], 'query': {'comp': '^list$'}}],
+    ):
+        assert parse_type('store', _head_scope(allow)).test.target('alpha') == '/alpha'
+
+
+def _head_scope(allow):
+    """A scoped store type with the given allow rules, its test HEAD on the target."""
+    return kind(BEARER, scoped=True, allow=allow, test={'method': 'HEAD', 'path': '/$scope'})
+
+
+def test_the_shipped_scoped_tests_reach_only_granted_targets():
+    # s3 and azure_blob: each test names $scope and their rules refuse it for a target not granted
+    shipped = fixture_types()
+    for name in ('s3', 'azure_blob'):
+        assert shipped.get(name).test.scoped, name
+
+
+def test_a_grpc_type_names_a_ca_and_never_turns_the_check_off():
+    # R365: a Milvus behind a private CA; a grpc type never signs, so its check stays on
+    ctype = parse_type('milvusish', _grpc(tls={'ca': '$url'}))
+    assert (ctype.tls.ca, ctype.tls.verify) == ('url', '')
+    refused = str(_refused(_grpc(tls={'verify': '$url'})))
+    assert 'has a "tls" verify, which only a type whose requests are signed may name' in refused
+
+
+def test_the_shipped_milvus_reads_its_ca_and_has_no_verify_switch():
+    milvus = fixture_types().get('milvus')
+    assert (milvus.tls.ca, milvus.tls.verify) == ('caCertificate', '')
+
+
+# ==== A type's own timeouts (milvus 13, postgres 16; reducto, twelvelabs, apify, firecrawl) ====
+
+#: Forms of ``timeouts`` both parsers take on an HTTP type. The engine's test "a timeouts member is
+#: checked in the proxy's words" reads the same lists.
+TIMEOUTS_TAKEN = [
+    {'connect': 60},
+    {'read': 3600},
+    {'connect': 1, 'read': 86400},
+    {'connect': 600, 'read': 1.5},
+]
+
+#: Forms both refuse on that type, and the refusal each gets.
+TIMEOUTS_REFUSED = [
+    ({}, 'has a "timeouts" that is not {"connect": seconds, "read": seconds}'),
+    ([], 'has a "timeouts" that is not {"connect": seconds, "read": seconds}'),
+    ({'write': 10}, 'has a "timeouts" that is not {"connect": seconds, "read": seconds}'),
+    ({'connect': 0}, 'has a "timeouts" connect that is not a number of seconds from 1 to 600'),
+    ({'connect': 601}, 'has a "timeouts" connect that is not a number of seconds from 1 to 600'),
+    ({'connect': '60'}, 'has a "timeouts" connect that is not a number of seconds from 1 to 600'),
+    ({'connect': True}, 'has a "timeouts" connect that is not a number of seconds from 1 to 600'),
+    ({'read': 0.5}, 'has a "timeouts" read that is not a number of seconds from 1 to 86400'),
+    ({'read': 86401}, 'has a "timeouts" read that is not a number of seconds from 1 to 86400'),
+]
+
+
+@pytest.mark.parametrize('timeouts', TIMEOUTS_TAKEN)
+def test_a_timeouts_form_both_parsers_take_is_read(timeouts):
+    read = parse_type('acme', bearer(timeouts=timeouts)).timeouts
+    assert (read.connect, read.read) == (timeouts.get('connect'), timeouts.get('read'))
+
+
+@pytest.mark.parametrize('timeouts, refusal', TIMEOUTS_REFUSED)
+def test_a_timeouts_form_both_parsers_refuse_is_refused_in_the_engines_words(timeouts, refusal):
+    assert refusal in str(_refused(bearer(timeouts=timeouts)))
+
+
+def test_a_read_timeout_is_an_http_types_only_and_a_type_without_one_keeps_the_relays():
+    read_refusal = (
+        'has a "timeouts" read, which only an HTTP type takes: '
+        'a gRPC call carries its own deadline, and a login connection has none'
+    )
+    assert parse_type('milvusish', _grpc(timeouts={'connect': 60})).timeouts.connect == 60
+    assert read_refusal in str(_refused(_grpc(timeouts={'read': 60})))
+    assert parse_type('pg', login(timeouts={'connect': 60})).timeouts.connect == 60
+    assert read_refusal in str(_refused(login(timeouts={'read': 60})))
+    assert (parse_type('acme', bearer()).timeouts.connect, parse_type('acme', bearer()).timeouts.read) == (None, None)
+
+
+#: A login type's ``(protocol, connect)`` both parsers take: a connect under its protocol's
+#: whole-login budget (LOGIN_BUDGETS: postgres 120, mysql and mariadb 30). The engine's test
+#: "a login type's connect timeout is under its login budget, in the proxy's words" reads the
+#: same lists.
+LOGIN_TIMEOUTS_TAKEN = [('postgres', 60), ('postgres', 119), ('mysql', 29), ('mariadb', 1.5)]
+
+#: Those both refuse, and the refusal each gets: a connect at or past the budget would let one
+#: dead address use the whole login, and no other host be tried.
+LOGIN_TIMEOUTS_REFUSED = [
+    (
+        'postgres',
+        120,
+        'has a "timeouts" connect of 120 seconds, which a postgres login cannot wait: its whole login has 120 seconds',
+    ),
+    (
+        'postgres',
+        600,
+        'has a "timeouts" connect of 600 seconds, which a postgres login cannot wait: its whole login has 120 seconds',
+    ),
+    (
+        'mysql',
+        30,
+        'has a "timeouts" connect of 30 seconds, which a mysql login cannot wait: its whole login has 30 seconds',
+    ),
+    (
+        'mariadb',
+        45,
+        'has a "timeouts" connect of 45 seconds, which a mariadb login cannot wait: its whole login has 30 seconds',
+    ),
+]
+
+
+@pytest.mark.parametrize('protocol, connect', LOGIN_TIMEOUTS_TAKEN)
+def test_a_login_connect_timeout_under_its_budget_is_read(protocol, connect):
+    assert parse_type('acme_db', login(protocol, timeouts={'connect': connect})).timeouts.connect == connect
+
+
+@pytest.mark.parametrize('protocol, connect, refusal', LOGIN_TIMEOUTS_REFUSED)
+def test_a_login_connect_timeout_at_or_past_its_budget_is_refused_in_the_engines_words(protocol, connect, refusal):
+    assert refusal in str(_refused(login(protocol, timeouts={'connect': connect}), name='acme_db'))
+
+
+def test_the_login_budgets_are_the_terminators_whole_login_bounds():
+    from ai.egress.login import mysql, postgres
+
+    assert set(LOGIN_BUDGETS) == LOGIN_PROTOCOLS
+    assert (postgres.LOGIN_TIMEOUT, mysql.LOGIN_TIMEOUT) == (LOGIN_BUDGETS['postgres'], LOGIN_BUDGETS['mysql'])
+
+
+def test_the_shipped_slow_providers_wait_as_their_nodes_clients_did():
+    shipped = {ctype.name: (ctype.timeouts.connect, ctype.timeouts.read) for ctype in fixture_types()}
+    assert shipped['milvus'] == (60, None) and shipped['postgres'] == (60, None)
+    assert shipped['reducto'] == (None, 3600) and shipped['twelvelabs'] == (None, 600)
+    assert shipped['apify'] == (None, 3600) and shipped['firecrawl'] == (None, 3600)
+    assert shipped['openai'] == (None, None)

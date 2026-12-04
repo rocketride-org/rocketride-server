@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import dataclasses
 import datetime
 import gc
 import hashlib
@@ -220,6 +221,8 @@ class FakePostgres:
         iterations: int = 4096,
         scram_error: str = 'invalid-proof',
         cancel_hold: Optional[asyncio.Event] = None,
+        status: Optional[Dict[str, str]] = None,
+        answers: Optional[Dict[str, str]] = None,
     ) -> None:
         self.auth = auth
         self.iterations = iterations
@@ -240,6 +243,10 @@ class FakePostgres:
         self.ended = 0
         self.port = 0
         self._server: Optional[asyncio.base_events.Server] = None
+        # Extra ParameterStatus after the login (in_hot_standby ...), and one-row answers to queries
+        self.status = status or {}
+        self.answers = answers or {}
+        self.queries: List[str] = []
 
     async def start(self) -> 'FakePostgres':
         self._server = await asyncio.start_server(self._handle, '127.0.0.1', 0)
@@ -305,9 +312,26 @@ class FakePostgres:
             return
         writer.write(message(b'S', b'server_version\x0016.4\x00'))
         writer.write(message(b'S', b'session_authorization\x00' + UPSTREAM_USER.encode() + b'\x00'))
+        for name, value in self.status.items():
+            writer.write(message(b'S', name.encode() + b'\x00' + value.encode() + b'\x00'))
         writer.write(message(b'K', struct.pack('!II', *self.key)))
         writer.write(message(b'Z', b'I'))
         await writer.drain()
+
+        # A query it was given an answer for (a host list's check): one row, then ReadyForQuery
+        if self.answers:
+            kind = await reader.readexactly(1)
+            length = struct.unpack('!I', await reader.readexactly(4))[0]
+            body = await reader.readexactly(length - 4)
+            sql = body.rstrip(b'\x00').decode()
+            self.queries.append(sql)
+            value = self.answers[sql].encode()
+            assert kind == b'Q'
+            writer.write(message(b'T', struct.pack('!h', 1) + b'v\x00' + struct.pack('!ihihih', 0, 0, 25, -1, -1, 0)))
+            writer.write(message(b'D', struct.pack('!hi', 1, len(value)) + value))
+            writer.write(message(b'C', b'SHOW\x00'))
+            writer.write(message(b'Z', b'I'))
+            await writer.drain()
 
         # ready: whatever arrives goes back as it came
         while True:
@@ -432,6 +456,9 @@ class FakeLane(LoginLane):
         ports: Optional[Dict[str, int]] = None,
         tokens: Optional[Dict[str, str]] = None,
         on_authorize: Optional[Callable[['FakeLane', EngineRef], Awaitable[None]]] = None,
+        options: str = '',
+        alternates: Tuple[int, ...] = (),
+        attrs: str = 'any',
     ) -> None:
         super().__init__(None, None, allow_private=True, hosted=False, connect_timeout=2.0)  # type: ignore[arg-type]
         self.port = port
@@ -441,6 +468,10 @@ class FakeLane(LoginLane):
         self.ports = ports or {}
         self.tokens = tokens or {TOKEN: ENGINE}
         self.on_authorize = on_authorize
+        self.options = options
+        # A host list: the other hosts' ports, in order, and libpq's target_session_attrs
+        self.alternates = alternates
+        self.attrs = attrs
         self.logins: List[Tuple[str, str, str, str]] = []
         self.peers: List[Optional[str]] = []
         self.pending_taken = 0
@@ -481,8 +512,11 @@ class FakeLane(LoginLane):
             tls=self.tls,
             engine_id=engine.engine_id,
             control_id=CONTROL_ID,
+            options=self.options,
+            target_session_attrs=self.attrs,
         )
-        return grant, upstream
+        hosts = tuple(dataclasses.replace(upstream, port=other) for other in self.alternates)
+        return grant, dataclasses.replace(upstream, alternates=hosts)
 
 
 @contextlib.asynccontextmanager
@@ -595,6 +629,33 @@ def test_trust_upstream_logs_in_as_the_connections_user_and_relays():
             writer.close()
             await eventually(lambda: s.lane.open_sessions() == 0 and s.terminator.open_cancels() == 0)
             await eventually(lambda: s.server.ended == 1)
+
+    run(scenario())
+
+
+def test_the_connections_options_go_upstream_in_place_of_the_nodes():
+    # R121 store_postgres item 17: libpq's PGOPTIONS, from the connection's owner; the node pins its own empty
+    options = r'-c search_path=app -c app.label=a\ b'
+
+    async def scenario():
+        async with stack(options=options) as s:
+            _, writer, messages = await node_login(s.port, extra={'options': '', 'application_name': 'node-7'})
+            assert logged_in(messages)
+            assert s.server.startups == [
+                {'user': UPSTREAM_USER, 'database': 'appdb', 'options': options, 'application_name': 'node-7'}
+            ]
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_connection_with_no_options_sends_the_nodes_parameters_as_before():
+    async def scenario():
+        async with stack() as s:
+            _, writer, messages = await node_login(s.port, extra={'options': ''})
+            assert logged_in(messages)
+            assert s.server.startups == [{'user': UPSTREAM_USER, 'database': 'appdb', 'options': ''}]
+            writer.close()
 
     run(scenario())
 
@@ -2274,5 +2335,117 @@ def test_a_login_cut_from_the_pending_pool_while_proving_goes_no_further():
         finally:
             listener.close()
             db.close()
+
+    run(scenario())
+
+
+# ==== A host list (R121 store_postgres item 10: libpq's host list and target_session_attrs) ====
+
+#: What a PostgreSQL 14+ primary and standby report at startup
+PRIMARY = {'in_hot_standby': 'off', 'default_transaction_read_only': 'off'}
+STANDBY = {'in_hot_standby': 'on', 'default_transaction_read_only': 'off'}
+
+
+async def _dead_port() -> int:
+    """A port nothing listens on."""
+    server = await asyncio.start_server(lambda r, w: None, '127.0.0.1', 0)
+    port = server.sockets[0].getsockname()[1]
+    server.close()
+    await server.wait_closed()
+    return port
+
+
+def test_a_host_that_does_not_answer_is_skipped_and_the_next_logs_in():
+    async def scenario():
+        second = await FakePostgres(key=(2, 2)).start()
+        try:
+            async with stack(FakePostgres(), alternates=(second.port,)) as s:
+                # The first host the lane names is the stack's own server: stop it, so it does not answer
+                s.server.close()
+                s.lane.port = await _dead_port()
+                _, writer, messages = await node_login(s.port)
+                assert logged_in(messages)
+                assert second.startups and not s.server.startups
+                writer.close()
+        finally:
+            second.close()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize('first_answers', [{}, {'SHOW transaction_read_only': 'on'}], ids=['reported', 'asked'])
+def test_read_write_closes_a_standby_and_logs_in_on_the_primary(first_answers):
+    async def scenario():
+        first_status = {} if first_answers else STANDBY
+        second_status = {} if first_answers else PRIMARY
+        second_answers = {'SHOW transaction_read_only': 'off'} if first_answers else {}
+        second = await FakePostgres(key=(2, 2), status=second_status, answers=second_answers).start()
+        try:
+            first = FakePostgres(key=(1, 1), status=first_status, answers=first_answers)
+            async with stack(first, alternates=(second.port,), attrs='read-write') as s:
+                _, writer, messages = await node_login(s.port)
+                assert logged_in(messages)
+                # Both were logged in to; only the primary's session is the node's
+                assert s.server.startups and second.startups
+                if first_answers:
+                    assert s.server.queries == ['SHOW transaction_read_only']
+                    assert second.queries == ['SHOW transaction_read_only']
+                # The node got nothing of the standby's session: one AuthenticationOk, one ReadyForQuery
+                assert [kind for kind, _ in messages].count(b'R') == 1
+                assert [kind for kind, _ in messages].count(b'Z') == 1
+                writer.close()
+        finally:
+            second.close()
+
+    run(scenario())
+
+
+def test_a_login_the_first_host_refuses_ends_the_try_as_libpq_does():
+    async def scenario():
+        second = await FakePostgres().start()
+        try:
+            async with stack(FakePostgres('refuse'), alternates=(second.port,)) as s:
+                _, writer, messages = await node_login(s.port)
+                assert error_of(messages)['C'] == '28P01'
+                assert second.startups == []
+                writer.close()
+        finally:
+            second.close()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize('standby_second', [True, False], ids=['a standby answers', 'none does'])
+def test_prefer_standby_takes_a_standby_else_any(standby_second):
+    async def scenario():
+        second = await FakePostgres(key=(2, 2), status=STANDBY if standby_second else PRIMARY).start()
+        try:
+            async with stack(
+                FakePostgres(key=(1, 1), status=PRIMARY), alternates=(second.port,), attrs='prefer-standby'
+            ) as s:
+                _, writer, messages = await node_login(s.port)
+                assert logged_in(messages)
+                assert s.terminator.open_cancels() == 1
+                # A standby when one answers; else, on the second pass, the first host
+                route = next(iter(s.terminator._cancels.values()))
+                assert route.target.port == (second.port if standby_second else s.server.port)
+                writer.close()
+        finally:
+            second.close()
+
+    run(scenario())
+
+
+def test_no_host_of_the_kind_asked_for_refuses_the_login():
+    async def scenario():
+        second = await FakePostgres(status=STANDBY).start()
+        try:
+            async with stack(FakePostgres(status=STANDBY), alternates=(second.port,), attrs='primary') as s:
+                _, writer, messages = await node_login(s.port)
+                assert not logged_in(messages) and error_of(messages)
+                assert 'primary' in error_of(messages)['M']
+                writer.close()
+        finally:
+            second.close()
 
     run(scenario())

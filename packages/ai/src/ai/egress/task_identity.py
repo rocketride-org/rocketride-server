@@ -581,19 +581,27 @@ def _login_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
     Where a login connection logs in: ``<protocol>://<host>:<port>`` from its host and port.
 
     The login lane's branch of :func:`_origin`: a login type's origin is an
-    object of two values, each a field of the connection or a literal.
+    object of two values, each a field of the connection or a literal. A
+    postgres connection's host may list several, comma-separated, each with
+    its own ``:port`` or the port field's (libpq's host list, R121 item 10):
+    the origin then names every host in order,
+    ``postgres://db1:5432,db2:5433``, which grants, approvals and usage
+    carry as they are. An approval keys on the connection and its scopes,
+    never its hosts: the connection's owner edits them freely, one or many.
 
     Args:
         ctype: The connection's login type.
         fields: The connection's plain fields.
 
     Returns:
-        The origin, an IPv6 host in brackets.
+        The origin, each IPv6 host in brackets.
 
     Raises:
         IdentityError: 403 ``no_origin`` when the host or port is empty or
-            missing, ``bad_origin`` when the host is no host name or address
-            or the port is not 1 to 65535; each names the field, never what it holds.
+            missing, ``bad_origin`` when a host is no host name or address,
+            a port is not 1 to 65535, a mysql or mariadb host holds several,
+            or a list names more than :data:`MAX_LOGIN_HOSTS`; each names
+            the field, never what it holds.
     """
     # Step 1: the two values, each rendered from the connection's fields
     where = ctype.login_origin
@@ -607,29 +615,100 @@ def _login_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
             403, 'no_origin', f'The {ctype.name} connection has no host and port, so there is nowhere to log in'
         )
 
-    # Step 2: a bare host (an IPv6 literal may come bracketed, and only an IPv6 literal) and a port in range
-    bracketed = host.startswith('[') and host.endswith(']')
-    bare = host[1:-1] if bracketed else host
-    # A number field may come back as 5432.0 (a JSON number read as a float): whole ones only
+    # Step 2: the port field, a whole number in range (a number field may come
+    # back as 5432.0, a JSON number read as a float: whole ones only)
+    not_address = IdentityError(403, 'bad_origin', f"The {ctype.name} connection's host and port are not an address")
+    port = _whole_port(port_text)
+    if port is None:
+        raise not_address
+
+    # Step 3: the host, or a postgres connection's host list (as libpq reads
+    # one): up to MAX_LOGIN_HOSTS, each with its own :port or the port field's
+    items = [item.strip() for item in host.split(',')]
+    if len(items) > 1 and ctype.protocol != 'postgres':
+        raise IdentityError(
+            403, 'bad_origin', f"The {ctype.name} connection's host holds several: a host list is PostgreSQL's only"
+        )
+    if len(items) > MAX_LOGIN_HOSTS:
+        raise IdentityError(
+            403, 'bad_origin', f"The {ctype.name} connection's host lists more than {MAX_LOGIN_HOSTS} hosts"
+        )
+    addresses = []
+    for item in items:
+        address = _login_address(item, port)
+        if address is None:
+            raise not_address
+        addresses.append(address)
+    return f'{ctype.protocol}://{",".join(addresses)}'
+
+
+#: The most hosts a postgres connection's host list may name
+MAX_LOGIN_HOSTS = 8
+
+
+def _whole_port(text: str) -> Optional[int]:
+    """
+    A port written as text: a whole number from 1 to 65535 (``5432`` or ``5432.0``).
+
+    Args:
+        text: The text.
+
+    Returns:
+        The port; None for anything else.
+    """
     try:
-        port = int(port_text)
+        port = int(text)
     except ValueError:
         try:
-            number = float(port_text)
+            number = float(text)
         except ValueError:
-            number = 0.0
-        port = int(number) if number.is_integer() else 0
-    if _BAD_HOST.search(bare) or not 1 <= port <= 65535:
-        raise IdentityError(403, 'bad_origin', f"The {ctype.name} connection's host and port are not an address")
-    if bracketed or ':' in bare:
+            return None
+        if not number.is_integer():
+            return None
+        port = int(number)
+    return port if 1 <= port <= 65535 else None
+
+
+def _login_address(item: str, default_port: int) -> Optional[str]:
+    """
+    One host of a login connection as ``<host>:<port>``, an IPv6 host in brackets.
+
+    Read as written: ``[v6]`` or ``[v6]:port``, ``host:port``, a bare IPv6
+    literal (two colons or more, no port), or a host name or IPv4 address.
+
+    Args:
+        item: One host, trimmed.
+        default_port: The port field's, for a host that names none.
+
+    Returns:
+        The address; None when it is no host name or address, or its port is not one.
+    """
+    port_text = ''
+    if item.startswith('['):
+        close = item.find(']')
+        if close < 0:
+            return None
+        bare, rest = item[1:close], item[close + 1 :]
+        if rest:
+            if not rest.startswith(':'):
+                return None
+            port_text = rest[1:]
+        ipv6 = True
+    elif item.count(':') == 1:
+        bare, port_text = item.split(':')
+        ipv6 = False
+    else:
+        bare, ipv6 = item, ':' in item
+    port = _whole_port(port_text) if port_text else default_port
+    if not bare or port is None or _BAD_HOST.search(bare):
+        return None
+    if ipv6:
         try:
             ipaddress.IPv6Address(bare)
         except ValueError:
-            raise IdentityError(
-                403, 'bad_origin', f"The {ctype.name} connection's host and port are not an address"
-            ) from None
+            return None
         bare = f'[{bare}]'
-    return f'{ctype.protocol}://{bare}:{port}'
+    return f'{bare}:{port}'
 
 
 def _digest(token: str) -> bytes:

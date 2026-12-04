@@ -1436,15 +1436,27 @@ async def test_create_refuses_a_malformed_form_without_quoting_a_secret(keyring,
 
 
 @pytest.mark.asyncio
-async def test_a_credential_with_several_secret_fields_is_refused_before_any_keyring_holds_it(keyring):
-    # The proxy places one key per request and refuses such a credential at every one
-    args = _create_args(secretFields={'apikey': APIKEY, 'password': PASSWORD})
+async def test_a_credential_holds_every_secret_field_its_type_declares_and_no_other(keyring, monkeypatch):
+    """A database connection with a read-only user holds two secrets; a field the type does not declare is refused."""
+    from ....egress.types_fixture import login
 
-    with pytest.raises(TaskError, match='multi-field secrets are not supported by the proxy yet') as refused:
-        await _call(_conn(), 'create', **args)
+    schemas = {'postgres': {**login('postgres'), 'type': 'postgres'}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'readUser': 'reader', 'scopes': ['read', 'write']}
 
+    # Both passwords, sealed together and kept
+    secrets = {'password': PASSWORD, 'readPassword': APIKEY}
+    await _call(_conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields=secrets))
+    assert json.loads(keyring.created[0]['secret']) == secrets
+
+    # A secret field the type does not have is still refused, naming it, never its value
+    stray = {'password': PASSWORD, 'apikey': APIKEY}
+    with pytest.raises(TaskError, match='secretFields names apikey') as refused:
+        await _call(_conn(), 'create', **_create_args(type='postgres', name='other', fields=fields, secretFields=stray))
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
-    assert keyring.created == []
+    assert len(keyring.created) == 1
     _no_secret(str(refused.value))
 
 
@@ -1679,6 +1691,74 @@ async def test_a_database_connections_bad_root_certificate_is_refused_in_the_for
     fields['sslrootcert'] = _pem_root()
     await _call(_conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields={'password': APIKEY}))
     assert keyring.created[0]['fields']['sslrootcert'] == fields['sslrootcert']
+
+
+@pytest.mark.asyncio
+async def test_a_database_connections_client_certificate_is_loaded_with_its_key_in_the_form(keyring, monkeypatch):
+    """R121 store_postgres item 6: a certificate and key that would not load together are refused when saved."""
+    from ....egress.test_login_lane import _client_pair
+    from ....egress.types_fixture import field, login
+
+    schema = login('postgres')
+    secret = [{**field(name), 'secret': True} for name in ('sslkey', 'sslpassword')]
+    schema['properties'] = [*schema['properties'], field('sslcert'), *secret]
+    schemas = {'postgres': {**schema, 'type': 'postgres'}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    cert, key = _client_pair(password='right')
+    fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'sslcert': cert, 'scopes': ['write']}
+
+    # An encrypted key given no password, and another certificate's key: refused, naming neither text
+    for secrets in ({'password': APIKEY, 'sslkey': key}, {'password': APIKEY, 'sslkey': _client_pair()[1]}):
+        with pytest.raises(TaskError, match='sslcert and sslkey do not load') as refused:
+            await _call(_conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields=secrets))
+        assert refused.value.field == 'secretFields' and 'PRIVATE KEY' not in str(refused.value)
+    assert keyring.created == []
+
+    # The pair with its password is kept
+    secrets = {'password': APIKEY, 'sslkey': key, 'sslpassword': 'right'}
+    await _call(_conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields=secrets))
+    assert keyring.created[0]['fields']['sslcert'] == cert
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'options, refusal',
+    [
+        ('-B 1024', 'options holds an item that is not -c name=value or --name=value'),
+        ('-c search_path', 'options holds a setting that is not name=value'),
+        ('-c', 'options ends with -c and no setting'),
+        ('-c a=b\n-c c=d', 'options holds a control character'),
+        ('-c x=' + 'y' * 1024, 'options is over 1024 bytes'),
+    ],
+    ids=['another switch', 'no value', 'dangling -c', 'control character', 'too long'],
+)
+async def test_a_postgres_connections_bad_options_are_refused_in_the_form(keyring, monkeypatch, options, refusal):
+    """R121 store_postgres item 17: options the lane would refuse are refused when the connection is saved."""
+    from ....egress.types_fixture import field, login
+
+    schema = login('postgres')
+    schema['properties'] = [*schema['properties'], field('options')]
+    schemas = {'postgres': {**schema, 'type': 'postgres'}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'options': options, 'scopes': ['write']}
+
+    with pytest.raises(TaskError, match=refusal) as refused:
+        await _call(
+            _conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields={'password': APIKEY})
+        )
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+    assert keyring.created == []
+
+    # Options the server takes are kept, a role among them (the database decides whether the user may take it)
+    fields['options'] = (
+        r'-c search_path=app -csearch_path=app,public --statement_timeout=30s -c role=reporter -c app.label=a\ b'
+    )
+    await _call(_conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields={'password': APIKEY}))
+    assert keyring.created[0]['fields']['options'] == fields['options']
 
 
 @pytest.mark.asyncio
@@ -2214,8 +2294,9 @@ class _Tester:
     def _egress(self) -> '_Tester':
         return self
 
-    async def test_connection(self, provider, row_id, targets=(), *, listing=False, audit=None, release=None):
+    async def test_connection(self, provider, row_id, targets=(), *, listing=False, audit=None, release=None, needs=()):
         self.calls.append((provider, row_id, list(targets), listing))
+        self.needs = list(needs)
         audit('connection test: HEAD /alpha 200')
         try:
             if self.release is not None:
@@ -2743,7 +2824,7 @@ async def test_a_disabled_credential_keeps_its_choices_and_takes_no_new_one_unti
         ({'status': 'gone'}, 'status'),
         ({'secretFields': {'apikey': ''}}, 'secretFields'),
         ({'secretFields': APIKEY}, 'secretFields'),
-        ({'secretFields': {'apikey': APIKEY, 'password': PASSWORD}}, 'secretFields'),
+        ({'secretFields': {'apikey': APIKEY, 'password': 7}}, 'secretFields'),
         ({'fields': {'apikey': 'x'}, 'secretFields': {'apikey': APIKEY}}, 'fields'),
         ({'credentialId': '', 'status': 'disabled'}, 'credentialId'),
         ({'credentialId': None, 'status': 'disabled'}, 'credentialId'),
@@ -3724,3 +3805,57 @@ async def test_a_buckets_pattern_is_kept_and_one_that_is_not_a_pattern_is_refuse
         **_create_args(type='s3', fields={**base, 'scopes': ['logs-*', '*']}, secretFields={'secretAccessKey': APIKEY}),
     )
     assert keyring.created[0]['scopes'] == ('logs-*', '*')
+
+
+@pytest.mark.asyncio
+async def test_a_login_type_is_tested_though_it_declares_no_test(keyring, monkeypatch):
+    # postgres item 14: a login type's Test is the protocol's own (a login and SELECT 1 per database)
+    async def no_services():
+        return {'services': {}}
+
+    monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', no_services)
+    login = SimpleNamespace(test=None, test_list=None, protocol='postgres')
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: SimpleNamespace(get=lambda name: login))
+    keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], scopes=('write', 'sales'))
+    server = _Tester()
+    conn, _said = _tester_conn(server)
+
+    answer = await _call(conn, 'test', credentialId='own')
+
+    assert answer['available'] is True and server.calls == [('qdrant', 'own', ['write', 'sales'], False)]
+    # a type with neither a test nor a protocol still has none
+    plain = SimpleNamespace(test=None, test_list=None, protocol=None)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: SimpleNamespace(get=lambda name: plain))
+    assert (await _call(conn, 'test', credentialId='own'))['available'] is False
+
+
+@pytest.mark.asyncio
+async def test_a_test_run_for_a_node_carries_what_it_needs_and_a_node_of_another_type_is_refused(keyring, monkeypatch):
+    # store_postgres needs pgvector: a Test run for it fails a database without it
+    async def services():
+        return {
+            'services': {
+                'store_like': {'credentials': {'type': 'qdrant', 'needs': ['pgvector']}},
+                'other_like': {'credentials': {'type': 'openai'}},
+            }
+        }
+
+    monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', services)
+    probe = SimpleNamespace(method='HEAD')
+    monkeypatch.setattr(
+        cmd_credentials,
+        'credential_types',
+        lambda: SimpleNamespace(get=lambda name: SimpleNamespace(test=probe, test_list=probe)),
+    )
+    server = _Tester()
+    conn, _said = _tester_conn(server)
+
+    await _call(conn, 'test', credentialId='own', scopes=['alpha'], node='store_like')
+    assert server.needs == ['pgvector']
+    await _call(conn, 'test', credentialId='own', scopes=['alpha'])
+    assert server.needs == []
+
+    for node in ('other_like', 'missing', 'Not A Name'):
+        with pytest.raises(TaskError) as refused:
+            await _call(conn, 'test', credentialId='own', node=node)
+        assert refused.value.field == 'node'

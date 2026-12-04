@@ -153,7 +153,7 @@ from ai.egress.keyring import (
     keyring_backend,
     secret_fields,
 )
-from ai.egress.login.lane import rootcert_problem
+from ai.egress.login.lane import client_cert_problem, options_problem, rootcert_problem
 from ai.egress.origins import effective_fields, origin_problem
 from ai.egress.rules import target_refusal, usable_target
 from ai.egress.signers import SigningError
@@ -161,7 +161,7 @@ from rocketlib import warning
 
 from .. import services_catalog
 from ..address import validate_segment
-from ..task_credentials import MAX_PIPELINE_KEY, SHORT_NAME, declared_names, is_dev_key
+from ..task_credentials import KNOWN_NEEDS, MAX_PIPELINE_KEY, SHORT_NAME, declared_names, is_dev_key
 from ..types import TaskError, session_standing
 
 if TYPE_CHECKING:
@@ -588,21 +588,19 @@ def _sealed_secret(value: Any) -> str:
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT``, not an object of non-empty text
-            values, or more than one; the message never says which value or
-            what it was.
+            values; the message never says which value or what it was.
+
+    A credential's secret may hold several fields: a database login's
+    password beside its read-only user's (``readPassword``), an S3 key's
+    session token, a client key's password. The proxy reads every secret
+    field a row holds (``task_identity``, ``keyring.secret_fields``); which
+    fields a type takes, and which it requires, is checked by
+    :func:`_check_declared`.
     """
     sealed = json.dumps(value) if isinstance(value, dict) else ''
     if secret_fields(sealed) is None:
         raise _refuse(
             'secretFields', "secretFields is an object of the credential's secret fields, each non-empty text"
-        )
-
-    # The proxy places one key per request, so a credential with several
-    # would be kept and then refused at every request: refused here, before
-    # any keyring holds it
-    if len(value) > 1:
-        raise _refuse(
-            'secretFields', 'secretFields has one field: multi-field secrets are not supported by the proxy yet'
         )
     return sealed
 
@@ -762,6 +760,21 @@ def _check_declared(
         problem = rootcert_problem(rootcert)
         if problem is not None:
             raise _refuse('fields', problem)
+    # A postgres login's options (libpq's PGOPTIONS): the lane's own check, at
+    # save, so the form says so, not the first login
+    options = (fields or {}).get('options')
+    if options not in (None, ''):
+        problem = options_problem(options)
+        if problem is not None:
+            raise _refuse('fields', problem)
+    # A database login's client certificate and key: loaded together as a login
+    # would, refused here so the form says so. Checked when this call carries
+    # both (an update that sends one keeps the other, and the login checks the pair)
+    cert, key = (fields or {}).get('sslcert'), (secrets or {}).get('sslkey')
+    if cert not in (None, '') and key not in (None, ''):
+        problem = client_cert_problem(cert, key, (secrets or {}).get('sslpassword') or '')
+        if problem is not None:
+            raise _refuse('secretFields', problem)
 
     # A region the type offers; a host template's field as its labels, from what a person pasted.
     # On an update, a field resent with the value the connection holds is kept as it is
@@ -1651,11 +1664,16 @@ class CredentialsCommands(DAPConn):
         named = args.get('scopes')
         if named is not None and (not isinstance(named, list) or not all(isinstance(s, str) and s for s in named)):
             raise _refuse('scopes', 'scopes is a list of the target names to test, each non-empty text')
+        node = args.get('node')
+        if node is not None and (not isinstance(node, str) or not SHORT_NAME.fullmatch(node)):
+            raise _refuse('node', 'node is the component a Test runs for, as its services file names it')
 
         # A type that declares no test has none: not a failure, which a person
         # would read as a bad credential
         ctype = credential_types().get(row.provider)
-        if ctype is None or (ctype.test is None and ctype.test_list is None):
+        # a login type's Test is the protocol's own (a login and SELECT 1 per database)
+        login = bool(getattr(ctype, 'protocol', None))
+        if ctype is None or (ctype.test is None and ctype.test_list is None and not login):
             return self.build_response(
                 request,
                 body={'ok': False, 'available': False, 'message': f'Testing is not available for {row.provider} yet'},
@@ -1683,6 +1701,16 @@ class CredentialsCommands(DAPConn):
             targets = [scope for scope in row.scopes if isinstance(scope, str) and scope not in names]
         listing = any(_PATTERN.search(target) for target in targets)
 
+        # Run for a node: what it needs of its database (its "needs"), which fails a
+        # database lacking it; the node must take this connection's type
+        needs: List[str] = []
+        if node is not None:
+            catalog = (await services_catalog.get_definitions()).get('services') or {}
+            block = (catalog.get(node) or {}).get('credentials') if isinstance(catalog.get(node), dict) else None
+            if not isinstance(block, dict) or block.get('type') != row.provider:
+                raise _refuse('node', f'node names no component that takes a {row.provider} connection')
+            needs = [need for need in block.get('needs') or [] if need in KNOWN_NEEDS]
+
         # The lookups awaited: the Test sends the stored key only while the session is still the caller's
         if not self._credentials_acts_for(caller):
             raise PermissionError(TEST_SESSION_CHANGED)
@@ -1704,6 +1732,7 @@ class CredentialsCommands(DAPConn):
             [] if listing else targets,
             listing=listing,
             audit=lambda line: self.debug_message(f'[egress] {line}'),
+            **({'needs': needs} if needs else {}),
             release=lambda: _TESTING.discard(row_id),
         )
         return self.build_response(request, body=answer)
@@ -1726,8 +1755,8 @@ class CredentialsCommands(DAPConn):
                 scopes, ``scopes`` among them is what the connection
                 allows); ``secretFields`` (the secret fields by path, every
                 required one included, each non-empty text, sealed together
-                as one JSON object; one field at most for now, the one key
-                the proxy places; omitted or ``{}`` seals ``{}``, which only
+                as one JSON object, as many as the type declares (the proxy
+                reads every one); omitted or ``{}`` seals ``{}``, which only
                 a type requiring no secret field takes: a keyless local
                 server's).
 

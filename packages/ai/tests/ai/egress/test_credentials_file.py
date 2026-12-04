@@ -1022,19 +1022,21 @@ def test_a_secret_utf8_cannot_carry_is_refused_before_the_key_file_is_made(ring,
     assert not os.path.exists(ring.key_path)
 
 
-def test_a_secret_with_several_fields_is_never_stored_while_the_proxy_places_one(ring, path):
-    # The proxy refuses such a secret at every request (unsupported_credential), so create and update refuse it first
-    several = json.dumps({'apikey': KEY, 'signing': KEY})
-    with pytest.raises(CredentialsInvalid, match='multi-field secrets are not supported by the proxy yet') as caught:
-        ring.create(ORG, 'user', USER, 'openai', 'work', several)
-    assert caught.value.field == 'secret' and KEY not in str(caught.value)
-    assert not os.path.exists(path)
+def test_a_secret_with_several_fields_is_stored_and_read_back_whole(ring, path):
+    # A database login's password and its read-only user's; an S3 key's session token: one secret, every field
+    several = json.dumps({'password': KEY, 'readPassword': 'read-' + KEY})
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'work', several)
+    assert ring.secret(stored.id) == several
 
-    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
-    with pytest.raises(CredentialsInvalid, match='multi-field secrets are not supported by the proxy yet') as caught:
-        ring.update(stored.id, org_id=ORG, secret=several)
+    s3 = ring.create(ORG, 'user', USER, 's3', 'work', SECRET)
+    token = json.dumps({'secretAccessKey': KEY, 'sessionToken': 'token-' + KEY})
+    ring.update(s3.id, org_id=ORG, secret=token)
+    assert ring.secret(s3.id) == token
+
+    # The form is still checked: one JSON object of non-empty text, whatever the count
+    with pytest.raises(CredentialsInvalid) as caught:
+        ring.create(ORG, 'user', USER, 'postgres', 'work2', json.dumps({'password': KEY, 'readPassword': ''}))
     assert caught.value.field == 'secret' and KEY not in str(caught.value)
-    assert ring.secret(stored.id) == SECRET
 
 
 def test_update_refuses_an_unknown_status(ring):

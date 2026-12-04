@@ -2450,3 +2450,27 @@ def test_a_declaration_carries_whether_its_type_takes_patterns():
     schemas = {'buckets': {'properties': [scopes]}}
     decl = credential_decl(service, schema, CredentialTypes([_buckets_type()]), schemas=schemas)
     assert decl.patterns is True
+
+
+# ==== What a node needs of its database ("needs", postgres item 14) ==================
+
+
+def test_a_nodes_declared_need_of_its_database_is_read_and_one_its_type_cannot_meet_refused():
+    from ai.egress.credential_types import CredentialTypes, parse_type
+
+    from ...egress.types_fixture import login
+
+    postgres = parse_type('postgres', login())
+    service = {'credentials': {'type': 'postgres', 'scopes': ['write', {'field': 'database'}], 'needs': ['pgvector']}}
+    schema = {'properties': [{'name': 'database', 'path': 'database', 'type': 'string'}]}
+    decl = credential_decl(service, schema, CredentialTypes([postgres]), schemas={'postgres': login()})
+    assert decl.needs == ('pgvector',)
+    # none declared: none needed
+    assert credential_decl(SERVICE, SCHEMA).needs == ()
+
+    # pgvector is a postgres connection's: a qdrant node cannot need it
+    with pytest.raises(ValueError, match='names pgvector, which only a postgres connection has, not a qdrant one'):
+        credential_decl(_breaking(needs=['pgvector']), SCHEMA)
+    for needs in ('pgvector', ['pgvector', 'pgvector'], ['postgis'], [7]):
+        with pytest.raises(ValueError, match='is a list of what the node needs of its database, each once: pgvector'):
+            credential_decl(_breaking(needs=needs), SCHEMA)

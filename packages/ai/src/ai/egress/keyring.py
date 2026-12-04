@@ -476,9 +476,9 @@ class KeyringAdmin(Protocol):
             secret: Every secret field of the credential as one JSON
                 object's text: the form :func:`secret_fields` reads, ``{}``
                 for a connection whose type's key is optional and left
-                empty. One field at most for now: the proxy places one key
-                per request, so a store refuses a secret with several rather
-                than keep one no request can use.
+                empty. It may hold several fields (a login's password and its
+                read-only user's, an S3 session token): the proxy reads every
+                one.
             origin: The upstream origin it names, or ``''``; the proxy reads
                 a type's origin field instead.
             fields: Its non-secret fields.
