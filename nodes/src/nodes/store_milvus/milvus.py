@@ -31,6 +31,7 @@
 # ------------------------------------------------------------------------------
 # We now have real requirements, so load them before we start
 # loading our driver
+import base64
 import os
 from depends import depends  # type: ignore
 
@@ -70,6 +71,60 @@ READ_CONSISTENCY = 'Session'
 # markActive change, a control row a Session read did not find, and all reads of a collection
 # configured as Strong. A Strong read waits for the server's next time tick (about 0.4 s).
 STRONG_CONSISTENCY = 'Strong'
+
+# What stands in a connect error's text where the slot's label or engine token was
+SCRUBBED = '<scrubbed>'
+
+
+def connect_failure(error: BaseException, credential: Credential) -> str:
+    """
+    The words of a failed connect through the egress proxy: its kind, its status and its text, the slot scrubbed.
+
+    pymilvus wraps a failed connect in its own ``MilvusException`` ("Fail
+    connecting to server ..."), with the gRPC error that says why in its
+    chain: that ``RpcError`` is preferred, its status code and details. With
+    none in the chain, pymilvus's own code and message are used. Either can
+    quote the connection settings, the token among them, and the token here
+    is the slot value (the node's label and the engine's token), so every
+    form of it (the whole value, each part, and the base64 pymilvus sends) is
+    replaced before the text is shown. What is left names the cause: the
+    proxy's own refusal (``UNAUTHENTICATED``, ``PERMISSION_DENIED`` or
+    ``UNAVAILABLE`` with a text that names the type, never a value), or
+    Milvus's answer.
+
+    Args:
+        error: What the connect raised.
+        credential: The node's connection at the egress proxy.
+
+    Returns:
+        ``Failed to connect to Milvus through the egress proxy (<kind> <status>): <text>``.
+    """
+    # Step 1: the gRPC error in the chain (a status code and details), else pymilvus's own
+    status, text = None, ''
+    seen, depth = error, 0
+    while seen is not None and depth < 10:
+        code, details = getattr(seen, 'code', None), getattr(seen, 'details', None)
+        if callable(code) and callable(details):
+            try:
+                status, text = getattr(code(), 'name', None), details()
+            except Exception:
+                status, text = None, ''
+            break
+        seen, depth = seen.__cause__ or seen.__context__, depth + 1
+    if not status and not text:
+        code = getattr(error, 'code', None)
+        status = None if callable(code) else getattr(code, 'name', code)
+        text = getattr(error, 'message', None)
+    text = text if isinstance(text, str) and text else str(error)
+
+    # Step 3: every form of the slot value out of it, longest first
+    slot = grpc_slot_value(credential)
+    secrets = {slot, credential.key, credential.token, base64.b64encode(slot.encode('utf-8')).decode('ascii')}
+    for secret in sorted((s for s in secrets if isinstance(s, str) and s), key=len, reverse=True):
+        text = text.replace(secret, SCRUBBED)
+
+    kind = type(error).__name__ if status in (None, '') else f'{type(error).__name__} {status}'
+    return f'Failed to connect to Milvus through the egress proxy ({kind}): {text.strip()}'
 
 
 def _escape_milvus_str(value: object) -> str:
@@ -163,10 +218,10 @@ class Store(DocumentStoreBase):
             )
         except Exception as e:
             self.client = None
-            # By its kind only, never its text, and not chained: pymilvus's own
-            # error can quote its connection settings, the token among them,
-            # which here carries the label and the engine's token
-            raise Exception(f'Failed to connect to Milvus through the egress proxy ({type(e).__name__})') from None
+            # Its kind, status and text, the slot scrubbed (connect_failure), and
+            # not chained: pymilvus's own error can quote its connection settings,
+            # the token among them, which here carries the label and the engine's token
+            raise Exception(connect_failure(e, credential)) from None
 
         return
 
