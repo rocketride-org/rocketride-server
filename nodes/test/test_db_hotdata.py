@@ -9,7 +9,9 @@ Covers the REST client's retry policy, the lock-guarded ephemeral-database
 lifecycle, and the get_schema / execute tool surface. Every dependency on the
 engine runtime or the network is stubbed into sys.modules before import and
 popped afterwards, so nothing leaks into other nodes' tests under a full
-`builder nodes:test-full` run.
+`builder nodes:test-full` run. The egress proxy's client helpers
+(``ai.egress``) are the real ones, and so is httpx: the node's two httpx
+clients are stood in for by recorders that replay a queued list of outcomes.
 """
 
 from __future__ import annotations
@@ -24,7 +26,12 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
+
+import ai.egress
+import ai.egress.client
+import ai.egress.label
 
 # ---------------------------------------------------------------------------
 # Stubs
@@ -118,22 +125,6 @@ class _StubAnswer:
         self.answer = text
 
 
-class _RequestException(Exception):
-    pass
-
-
-class _ConnectionError(_RequestException):
-    pass
-
-
-class _ConnectTimeout(_ConnectionError):
-    pass
-
-
-class _ReadTimeout(_RequestException):
-    pass
-
-
 class _StubInstanceBase:
     """Stand-in for IInstanceBase: the call's ``settings`` and the node's ``state``, as a test sets them."""
 
@@ -190,16 +181,6 @@ def _build_import_stubs() -> dict:
     rocketlib.error = lambda *_a, **_k: None
     rocketlib.OPEN_MODE = SimpleNamespace(CONFIG='config')
 
-    requests = types.ModuleType('requests')
-    requests.exceptions = SimpleNamespace(
-        RequestException=_RequestException,
-        ConnectionError=_ConnectionError,
-        ConnectTimeout=_ConnectTimeout,
-        ReadTimeout=_ReadTimeout,
-        Timeout=_ReadTimeout,
-    )
-    requests.request = lambda *_a, **_k: None  # replaced per-test
-
     rocketlib_types = types.ModuleType('rocketlib.types')
     rocketlib_types.IInvokeLLM = SimpleNamespace(Ask=lambda question=None: SimpleNamespace(question=question))
     rocketlib.types = rocketlib_types
@@ -219,12 +200,15 @@ def _build_import_stubs() -> dict:
     return {
         'rocketlib': rocketlib,
         'rocketlib.types': rocketlib_types,
-        'requests': requests,
         'ai': ai_pkg,
         'ai.common': ai_common,
         'ai.common.utils': ai_utils,
         'ai.common.config': ai_config,
         'ai.common.schema': ai_schema,
+        # The real egress helpers (proxy_refusal, http_client, parse_label), under the stub package
+        'ai.egress': ai.egress,
+        'ai.egress.client': ai.egress.client,
+        'ai.egress.label': ai.egress.label,
     }
 
 
@@ -240,7 +224,7 @@ def _load_modules():
     stubs = _build_import_stubs()
     # Force the stubs in, remembering whatever was there. Installing only when a
     # name is absent works in isolation but not under `builder nodes:test`, where
-    # the real rocketlib/ai.common/requests are already imported by other nodes'
+    # the real rocketlib/ai.common are already imported by other nodes'
     # tests - the module under test would then bind the real objects and every
     # assertion about captured warnings or normalize_tool_input would fail.
     saved = {name: sys.modules.get(name) for name in stubs}
@@ -262,7 +246,7 @@ def _load_modules():
             loaded.append(dotted)
             spec.loader.exec_module(module)
             mods[short] = module
-        return mods, stubs['requests']
+        return mods
     finally:
         for name in loaded:
             sys.modules.pop(name, None)
@@ -274,7 +258,7 @@ def _load_modules():
                 sys.modules[name] = original
 
 
-_MODS, _REQUESTS_STUB = _load_modules()
+_MODS = _load_modules()
 client_mod = _MODS['hotdata_client']
 schema_mod = _MODS['hotdata_schema']
 iglobal_mod = _MODS['IGlobal']
@@ -298,18 +282,26 @@ class _Resp:
 
 
 class _Recorder:
-    """Stands in for requests.request, replaying a queued list of outcomes."""
+    """Stands in for the node's two httpx clients' ``request``, replaying a queued list of outcomes.
+
+    Each call records which client sent it (``via``: ``api`` or ``uploads``),
+    so a test can tell a call to Hotdata's API from an upload's PUT.
+    """
 
     def __init__(self, outcomes):
         self.outcomes = list(outcomes)
         self.calls = []
 
-    def __call__(self, method, url, **kw):
-        self.calls.append({'method': method, 'url': url, **kw})
+    def __call__(self, method, url, via='api', **kw):
+        self.calls.append({'method': method, 'url': url, 'via': via, **kw})
         outcome = self.outcomes.pop(0) if self.outcomes else _Resp()
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome
+
+    def client(self, via):
+        """A stand-in httpx client whose ``request`` records here as ``via``."""
+        return SimpleNamespace(request=lambda method, url, **kw: self(method, url, via=via, **kw))
 
 
 class _ArrivalLock:
@@ -352,8 +344,7 @@ def _clean(monkeypatch):
 
 def _client(outcomes):
     recorder = _Recorder(outcomes)
-    client_mod.requests.request = recorder
-    c = client_mod.HotdataClient(apikey='sk-secret-key', workspace_id='ws-1', retry_budget_s=30.0)
+    c = client_mod.HotdataClient(http=recorder.client('api'), uploads=recorder.client('uploads'), retry_budget_s=30.0)
     return c, recorder
 
 
@@ -374,8 +365,6 @@ def _global(**overrides):
     """An IGlobal as beginGlobal leaves it, plus the test's call settings and one caller's state beside it."""
     g = iglobal_mod.IGlobal()
     g.client = SimpleNamespace()
-    g.apikey = 'sk-secret-key'
-    g.workspace_id = 'ws-1'
     g.database_id = ''
     g.attached = False
     g.ttl = '24h'
@@ -423,21 +412,22 @@ def _instance(glb, state=None):
 # ---------------------------------------------------------------------------
 
 
-def test_request_carries_auth_workspace_and_timeout():
+def test_request_goes_to_the_connections_path_with_no_key_or_workspace_and_its_timeout():
+    """The key and the workspace are the connection's: the proxy writes both, so the node sends neither."""
     c, rec = _client([_Resp(200, {'ok': True})])
     c.get_query_run('run-1')
     call = rec.calls[0]
-    assert call['method'] == 'GET'
-    assert call['url'] == 'https://api.hotdata.dev/v1/query-runs/run-1'
-    assert call['headers']['Authorization'] == 'Bearer sk-secret-key'
-    assert call['headers']['X-Workspace-Id'] == 'ws-1'
+    assert (call['method'], call['url'], call['via']) == ('GET', '/v1/query-runs/run-1', 'api')
+    assert not {'authorization', 'x-workspace-id'} & {name.lower() for name in call['headers']}
+    assert call['headers'] == {'Accept': 'application/json'}
     assert call['timeout'] == client_mod.DEFAULT_TIMEOUT_S
 
 
-def test_base_url_override_strips_trailing_slash():
-    client_mod.requests.request = _Recorder([_Resp(200, {})])
-    c = client_mod.HotdataClient('k', 'w', base_url='https://alt.example.com/')
-    assert c.base_url == 'https://alt.example.com'
+def test_a_view_with_its_own_budget_shares_the_controls_clients():
+    c, _ = _client([])
+    view = c.with_retry_budget(7.0)
+    assert (view.http, view.uploads, view.timeout, view.retry_budget_s) == (c.http, c.uploads, c.timeout, 7.0)
+    assert c.retry_budget_s == 30.0
 
 
 # ---------------------------------------------------------------------------
@@ -468,16 +458,27 @@ def test_429_budget_exhaustion_raises_overloaded(monkeypatch):
 
 
 def test_post_read_timeout_is_not_replayed():
-    c, rec = _client([_ReadTimeout('read timed out'), _Resp(200, {'id': 'db-1'})])
+    c, rec = _client([httpx.ReadTimeout('read timed out'), _Resp(200, {'id': 'db-1'})])
     with pytest.raises(client_mod.HotdataError):
         c.create_database('n', '24h')
     assert len(rec.calls) == 1, 'a POST that may have reached the server must not be replayed'
 
 
 def test_get_read_timeout_is_retried():
-    c, rec = _client([_ReadTimeout('read timed out'), _Resp(200, {'status': 'succeeded'})])
+    c, rec = _client([httpx.ReadTimeout('read timed out'), _Resp(200, {'status': 'succeeded'})])
     assert c.get_query_run('run-1') == {'status': 'succeeded'}
     assert len(rec.calls) == 2
+
+
+@pytest.mark.parametrize(
+    'failure', [httpx.ReadError('reset'), httpx.WriteTimeout('slow'), httpx.RemoteProtocolError('cut')]
+)
+def test_a_post_that_may_have_been_sent_is_not_replayed(failure):
+    """A transport failure after bytes went out may have reached Hotdata: a POST is raised, never replayed."""
+    c, rec = _client([failure, _Resp(200, {'id': 'db-1'})])
+    with pytest.raises(client_mod.HotdataError, match=type(failure).__name__):
+        c.create_database('n', '24h')
+    assert len(rec.calls) == 1
 
 
 def _locked(message='another operation is already running for conn:x:main:t; retry shortly'):
@@ -563,10 +564,72 @@ def test_error_code_reads_both_body_shapes():
     assert client_mod._error_code(_Resp(409, 'not json')) == ''
 
 
-def test_pre_response_connection_error_is_retried_on_post():
-    c, rec = _client([_ConnectTimeout('never left'), _Resp(200, {'id': 'db-1'})])
+@pytest.mark.parametrize(
+    'failure', [httpx.ConnectTimeout('never left'), httpx.ConnectError('refused'), httpx.PoolTimeout('no slot')]
+)
+def test_pre_response_connection_error_is_retried_on_post(failure):
+    """A request that never reached the proxy was never sent: any method is replayed."""
+    c, rec = _client([failure, _Resp(200, {'id': 'db-1'})])
     assert c.create_database('n', '24h') == {'id': 'db-1'}
     assert len(rec.calls) == 2
+
+
+def test_an_unreachable_proxy_is_named_by_kind_never_by_address():
+    c, _ = _client([httpx.ConnectError('[Errno 111] Connection refused to 127.0.0.1:7480')])
+    # No budget: the first failure is the last
+    c.retry_budget_s = 0.0
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.create_database('n', '24h')
+    assert str(raised.value) == 'hotdata: POST /v1/databases: the egress proxy could not be reached (ConnectError)'
+
+
+def test_a_hotdata_the_proxy_could_not_reach_is_not_replayed_on_post_and_says_why():
+    """The proxy's 502 for an upstream it could not reach is a 5xx: replayed for GET and DELETE only, as before."""
+    unreachable = _Resp(
+        502,
+        {'error': 'upstream_unreachable', 'message': 'hotdata could not be reached: a refused connection'},
+        headers={'x-rr-proxy': 'refused'},
+        text='{"error": "upstream_unreachable"}',
+    )
+    c, rec = _client([unreachable, _Resp(200, {'id': 'db-1'})])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.create_database('n', '24h')
+    assert len(rec.calls) == 1
+    assert raised.value.status_code == 502
+    assert str(raised.value) == (
+        'hotdata: POST /v1/databases failed with HTTP 502: '
+        'the egress proxy refused it: hotdata could not be reached: a refused connection'
+    )
+    c, rec = _client([unreachable, _Resp(200, {'status': 'succeeded'})])
+    assert c.get_query_run('run-1') == {'status': 'succeeded'}
+    assert len(rec.calls) == 2
+
+
+def test_a_refusal_by_the_proxy_is_said_in_its_words_and_never_as_hotdatas():
+    refused = _Resp(
+        403,
+        {'error': 'request_not_allowed', 'message': 'The hotdata credential does not allow this request'},
+        headers={'x-rr-proxy': 'refused'},
+        text='{"error": "request_not_allowed"}',
+    )
+    c, rec = _client([refused, _Resp(200, {})])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.get_job('job-1')
+    assert len(rec.calls) == 1
+    assert str(raised.value) == (
+        'hotdata: GET /v1/jobs/job-1 failed with HTTP 403: '
+        'the egress proxy refused it: The hotdata credential does not allow this request'
+    )
+    # Not a statement failure: no run id, so the SQL is never regenerated for it
+    assert raised.value.query_run_id == '' and raised.value.error_code == ''
+
+
+@pytest.mark.parametrize('status', [301, 302, 307])
+def test_a_redirect_is_an_error_never_an_empty_answer(status):
+    c, rec = _client([_Resp(status, headers={'location': 'https://elsewhere.example/x'})])
+    with pytest.raises(client_mod.HotdataError, match=f'redirect \\(HTTP {status}\\)') as raised:
+        c.get_query_run('run-1')
+    assert raised.value.status_code == status and len(rec.calls) == 1
 
 
 def test_post_5xx_is_not_retried():
@@ -796,7 +859,7 @@ def test_nothing_of_a_caller_is_left_on_the_global():
     assert not any(isinstance(value, dict) and value.get('id', '').startswith('db-') for value in vars(g).values())
 
 
-def test_end_global_deletes_no_callers_database_and_clears_secrets():
+def test_end_global_deletes_no_callers_database_and_drops_the_client():
     """A caller's scratch database outlives the IGlobal: its own TTL deletes it."""
     deleted = []
     g = _global()
@@ -806,26 +869,87 @@ def test_end_global_deletes_no_callers_database_and_clears_secrets():
     _instance(g)._database()
     g.endGlobal()
     assert deleted == [] and g.client is None
-    assert g.apikey == '' and g.workspace_id == ''
     assert g.node_state.get(_database_key(g)) == {'id': 'db-1'}
 
 
-def test_different_settings_keep_different_databases(monkeypatch):
-    """A caller's database is named by the account and lifetime, so different settings never share one."""
-    monkeypatch.setattr(iglobal_mod, 'HotdataClient', lambda **_kw: SimpleNamespace())
+#: The control and node the begun IGlobals' connection names: its label, not a secret.
+_CONTROL = '0123456789abcdef0123456789abcdef'
 
-    def begun(**cfg):
-        """An IGlobal after beginGlobal over ``cfg``."""
-        g = type('_Global', (iglobal_mod.IGlobal,), {'config': None})()
-        g.config = SimpleNamespace(
-            **{'apikey': 'k', 'workspace_id': 'ws', 'database_id': '', 'ttl': '24h', 'api_url': '', **cfg}
+
+class _Server:
+    """``self.server`` for a node with a Hotdata connection: its credential, and the open-egress clients asked for."""
+
+    def __init__(self):
+        self.opened = []
+        self.closed = []
+
+    def credential(self):
+        """The connection at the proxy, as the gateway builds it: the proxy's URL, the label and the engine's token."""
+        label = ai.egress.label.Label(_CONTROL, 'db_hotdata_1')
+        return ai.egress.client.Credential(
+            url='http://127.0.0.1:7480/h/hotdata',
+            key=str(label),
+            verify=ai.egress.client.shared_ssl_context(),
+            token='engine-token-for-tests',
         )
-        g.beginGlobal()
-        return g
 
-    assert begun().area == begun().area
-    assert begun().area != begun(ttl='1h').area and begun().area != begun(workspace_id='ws-2').area
-    assert begun(database_id='db-x').attached is True and begun().attached is False
+    def http(self, account=None, scopes=(), **kwargs):
+        """An open-egress client (no account): records what it was asked for."""
+        self.opened.append((account, kwargs))
+        return SimpleNamespace(close=lambda: self.closed.append('uploads'))
+
+
+def _begun(**cfg):
+    """An IGlobal after beginGlobal over ``cfg``, on a Hotdata connection at a stand-in proxy."""
+    g = type('_Global', (iglobal_mod.IGlobal,), {'config': None, 'server': None})()
+    g.config = SimpleNamespace(**{'database_id': '', 'ttl': '24h', **cfg})
+    g.server = _Server()
+    g.beginGlobal()
+    return g
+
+
+def test_begin_global_builds_the_api_client_at_the_connections_url_and_a_labelled_upload_client():
+    g = _begun()
+    try:
+        api = g.client.http
+        # The Hotdata API at the proxy, with the hook that adds the label and the engine's token
+        assert str(api.base_url) == 'http://127.0.0.1:7480/h/hotdata/'
+        assert isinstance(api.auth, ai.egress.client.EgressAuth)
+        # The uploads go out by open egress under the control's label, so the org's policy applies
+        ((account, kwargs),) = g.server.opened
+        assert account is None
+        assert kwargs == {'label': ai.egress.label.Label(_CONTROL, 'db_hotdata_1')}
+        assert g.client.uploads is not api
+    finally:
+        g.endGlobal()
+
+
+def test_end_global_closes_both_clients():
+    g = _begun()
+    api = g.client.http
+    g.endGlobal()
+    assert g.client is None and api.is_closed and g.server.closed == ['uploads']
+
+
+def test_different_lifetimes_keep_different_databases():
+    """A caller's database is named by its lifetime, so different lifetimes never share one."""
+    day, again, hour, attached = _begun(), _begun(), _begun(ttl='1h'), _begun(database_id='db-x')
+    try:
+        assert day.area == again.area and day.area != hour.area
+        assert attached.attached is True and day.attached is False
+    finally:
+        for g in (day, again, hour, attached):
+            g.endGlobal()
+
+
+def test_the_node_holds_no_key_and_no_workspace():
+    """Neither the IGlobal nor the client keeps a key, a workspace or an endpoint: they are the connection's."""
+    g = _begun()
+    try:
+        for owner in (g, g.client):
+            assert not {'apikey', 'workspace_id', 'api_url', 'base_url'} & set(vars(owner))
+    finally:
+        g.endGlobal()
 
 
 def test_the_node_passes_its_lints():
@@ -837,14 +961,17 @@ def test_the_node_passes_its_lints():
     assert [str(finding) for finding in lint.lint_node(_NODE_DIR)] == []
 
 
-def test_secrets_never_reach_the_logs():
-    g = _global()
-    g.client = SimpleNamespace(create_database=lambda **_kw: {'id': 'db-1'})
+def test_the_labels_and_the_engines_token_never_reach_the_logs():
+    g = _begun()
+    # The connection's own clients are not needed here: closed, and a fake creates the database
+    g.endGlobal()
+    g.client = SimpleNamespace(create_database=lambda **_kw: {'id': 'db-1'}, http=None, uploads=None)
+    g.node_state, g.call = _FakeState(), dict(_CALL_DEFAULTS)
     _instance(g)._database()
     g.endGlobal()
     joined = ' '.join(_WARNING_CALLS + _DEBUG_CALLS)
-    assert 'sk-secret-key' not in joined
-    assert 'ws-1' not in joined
+    assert _CONTROL not in joined
+    assert 'engine-token-for-tests' not in joined
 
 
 # ---------------------------------------------------------------------------
@@ -1165,12 +1292,53 @@ def test_upload_bytes_single_mode_puts_without_bearer_and_finalizes():
     put = rec.calls[1]
     assert put['method'] == 'PUT'
     assert put['url'] == 'https://storage.example/put'
+    # By open egress, never through the API client: no key could be written into it
+    assert put['via'] == 'uploads'
     assert 'Authorization' not in put['headers'], 'presigned PUT must not carry our bearer token'
-    assert put['data'] == b'[{"a":1}]'
+    assert put['content'] == b'[{"a":1}]'
 
     finalize = rec.calls[2]
-    assert finalize['url'].endswith('/v1/uploads/up-1/finalize')
+    assert (finalize['url'], finalize['via']) == ('/v1/uploads/up-1/finalize', 'api')
     assert finalize['headers']['X-Upload-Finalize-Token'] == 'tok-1'
+    assert [call['via'] for call in rec.calls] == ['api', 'uploads', 'api']
+
+
+def _slot(url='https://bucket.storage.example/obj?X-Amz-Signature=sig-secret'):
+    """An upload slot answer: one presigned URL, whose query is its signature."""
+    return _Resp(201, {'upload_id': 'up-1', 'finalize_token': 'tok-1', 'mode': 'single', 'url': url, 'headers': {}})
+
+
+def test_an_upload_the_open_egress_policy_refuses_names_the_storage_host_and_is_not_retried():
+    """Policy off, or allowlist without the storage host: the CONNECT is refused, and a replay changes nothing."""
+    c, rec = _client([_slot(), httpx.ProxyError('403 Forbidden'), _Resp(200)])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.upload_bytes(b'{"a":1}\n', 't.ndjson')
+    assert len(rec.calls) == 2, 'refused once, never retried and never finalized'
+    text = str(raised.value)
+    assert text.startswith('hotdata: upload PUT to bucket.storage.example refused by the egress proxy (403 Forbidden)')
+    assert 'open-egress policy must allow that storage host' in text
+    # The URL's query is its signature: never in an error
+    assert 'sig-secret' not in text and 'X-Amz-Signature' not in text
+
+
+@pytest.mark.parametrize('failure', [httpx.ConnectTimeout('slow'), httpx.ReadError('reset')])
+def test_an_upload_put_is_retried_after_a_transport_failure_and_names_only_its_host(failure):
+    c, rec = _client([_slot(), failure, _Resp(200), _Resp(200, {'status': 'ready'})])
+    assert c.upload_bytes(b'{"a":1}\n', 't.ndjson') == 'up-1'
+    assert [call['via'] for call in rec.calls] == ['api', 'uploads', 'uploads', 'api']
+
+    c, rec = _client([_slot(), failure])
+    c.retry_budget_s = 0.0
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.upload_bytes(b'{"a":1}\n', 't.ndjson')
+    assert str(raised.value) == f'hotdata: upload PUT to bucket.storage.example failed ({type(failure).__name__})'
+
+
+def test_an_upload_answered_with_a_redirect_is_an_error_and_is_never_finalized():
+    c, rec = _client([_slot(), _Resp(307, headers={'location': 'https://elsewhere.example/'}), _Resp(200)])
+    with pytest.raises(client_mod.HotdataError, match=r'redirect \(HTTP 307\)'):
+        c.upload_bytes(b'{"a":1}\n', 't.ndjson')
+    assert len(rec.calls) == 2
 
 
 def test_upload_slot_missing_token_raises():
