@@ -3093,6 +3093,85 @@ TEST_CASE("store::Services::credentialTypes") {
         }
     }
 
+    SECTION("a timeouts member is checked in the proxy's words") {
+        // A type's own upstream timeouts. The proxy's TIMEOUTS_TAKEN and
+        // TIMEOUTS_REFUSED (test_credential_types.py) are the same lists, and
+        // its _timeouts refuses each in these words
+        const std::vector<json::Value> taken{
+            R"js({"connect": 60})js"_json,
+            R"js({"read": 3600})js"_json,
+            R"js({"connect": 1, "read": 86400})js"_json,
+            R"js({"connect": 600, "read": 1.5})js"_json,
+        };
+        for (const auto &timeouts : taken) {
+            INFO(timeouts.toStyledString());
+            auto type = ownType();
+            type["timeouts"] = timeouts;
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js({})js"_json,
+             "has a \"timeouts\" that is not {\"connect\": seconds, \"read\": "
+             "seconds}"},
+            {R"js([])js"_json,
+             "has a \"timeouts\" that is not {\"connect\": seconds, \"read\": "
+             "seconds}"},
+            {R"js({"write": 10})js"_json,
+             "has a \"timeouts\" that is not {\"connect\": seconds, \"read\": "
+             "seconds}"},
+            {R"js({"connect": 0})js"_json,
+             "has a \"timeouts\" connect that is not a number of seconds from "
+             "1 to 600"},
+            {R"js({"connect": 601})js"_json,
+             "has a \"timeouts\" connect that is not a number of seconds from "
+             "1 to 600"},
+            {R"js({"connect": "60"})js"_json,
+             "has a \"timeouts\" connect that is not a number of seconds from "
+             "1 to 600"},
+            {R"js({"connect": true})js"_json,
+             "has a \"timeouts\" connect that is not a number of seconds from "
+             "1 to 600"},
+            {R"js({"read": 0.5})js"_json,
+             "has a \"timeouts\" read that is not a number of seconds from 1 "
+             "to 86400"},
+            {R"js({"read": 86401})js"_json,
+             "has a \"timeouts\" read that is not a number of seconds from 1 "
+             "to 86400"},
+        };
+        for (const auto &[timeouts, refusal] : refused) {
+            INFO(timeouts.toStyledString());
+            auto type = ownType();
+            type["timeouts"] = timeouts;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+
+        // A read timeout is an HTTP type's only; a login type takes a connect
+        // one
+        auto grpcRead = ownType();
+        grpcRead["transport"] = "grpc";
+        grpcRead["grpcServices"] = R"js(["pkg.Service"])js"_json;
+        grpcRead["auth"] =
+            R"js([{ "type": "header", "name": "authorization", "value": "$apikey" }])js"_json;
+        grpcRead["allow"] = R"js([{ "url": "^/pkg\\.Service/Get$" }])js"_json;
+        grpcRead["deny"] = R"js([])js"_json;
+        grpcRead["timeouts"] = R"js({ "read": 60 })js"_json;
+        REQUIRE_ERROR(
+            resolveDefinition(credentialNode(grpcRead)), Ec::InvalidParam,
+            "has a \"timeouts\" read, which only an HTTP type takes: a gRPC "
+            "call carries its own deadline, and a login connection has none");
+        auto loginConnect = loginType();
+        loginConnect["timeouts"] = R"js({ "connect": 60 })js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(loginConnect)));
+        auto loginRead = loginType();
+        loginRead["timeouts"] = R"js({ "read": 60 })js"_json;
+        REQUIRE_ERROR(
+            resolveDefinition(credentialNode(loginRead)), Ec::InvalidParam,
+            "has a \"timeouts\" read, which only an HTTP type takes: a gRPC "
+            "call carries its own deadline, and a login connection has none");
+    }
+
     SECTION("every shared type's rules pass the checks") {
         // Each type's allow, deny and bodyTargets on a type with scopes
         size_t checked = 0;

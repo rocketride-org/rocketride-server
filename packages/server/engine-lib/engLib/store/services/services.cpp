@@ -110,13 +110,13 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 28> TypeKeys{
-    "label",      "description",  "properties",   "origin",    "auth",
-    "allow",      "deny",         "bodyTargets",  "usage",     "includeUsage",
-    "clientBase", "authorize",    "token",        "refresh",   "protocol",
-    "tiers",      "regions",      "hostLabels",   "transport", "grpcServices",
-    "unprefixed", "grpcMetadata", "objectPaths",  "tls",       "test",
-    "testList",   "customOrigin", "scopePatterns"};
+static constexpr std::array<const char *, 29> TypeKeys{
+    "label",      "description",  "properties",    "origin",    "auth",
+    "allow",      "deny",         "bodyTargets",   "usage",     "includeUsage",
+    "clientBase", "authorize",    "token",         "refresh",   "protocol",
+    "tiers",      "regions",      "hostLabels",    "transport", "grpcServices",
+    "unprefixed", "grpcMetadata", "objectPaths",   "tls",       "test",
+    "testList",   "customOrigin", "scopePatterns", "timeouts"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1904,6 +1904,47 @@ static Text checkLoginTiers(const json::Value &tiers,
 
 //-------------------------------------------------------------------------
 /// @details
+///		Reads a type's "timeouts": {"connect": seconds, "read": seconds},
+///		either or both. "connect" is 1 to 600, "read" 1 to 86400 and an HTTP
+///		type's only (a gRPC call carries its own deadline, and a login
+///		connection has none). The same check as the proxy's _timeouts
+///		(credential_types.py), in the same words
+///	@param[in] decl
+///		The type as authored
+//-------------------------------------------------------------------------
+static Text checkTimeouts(const json::Value &decl) {
+    if (!decl.isMember("timeouts")) return {};
+    const auto &timeouts = decl["timeouts"];
+    if (!timeouts.isObject() || timeouts.empty())
+        return "has a \"timeouts\" that is not {\"connect\": seconds, "
+               "\"read\": seconds}";
+    for (const auto &member : timeouts.getMemberNames())
+        if (member != "connect" && member != "read")
+            return "has a \"timeouts\" that is not {\"connect\": seconds, "
+                   "\"read\": seconds}";
+    const auto &connect = timeouts["connect"];
+    if (timeouts.isMember("connect") &&
+        (connect.isBool() || !connect.isNumeric() || connect.asDouble() < 1.0 ||
+         connect.asDouble() > 600.0))
+        return "has a \"timeouts\" connect that is not a number of seconds "
+               "from 1 to 600";
+    const auto &read = timeouts["read"];
+    if (timeouts.isMember("read") &&
+        (read.isBool() || !read.isNumeric() || read.asDouble() < 1.0 ||
+         read.asDouble() > 86400.0))
+        return "has a \"timeouts\" read that is not a number of seconds from "
+               "1 to 86400";
+    const bool grpc =
+        decl["transport"].isString() && decl["transport"].asString() == "grpc";
+    if (timeouts.isMember("read") && (decl.isMember("protocol") || grpc))
+        return "has a \"timeouts\" read, which only an HTTP type takes: a "
+               "gRPC call carries its own deadline, and a login connection "
+               "has none";
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads the rest of a login type's schema - one whose "protocol"
 ///		names a database wire protocol - once checkTypeShape has read what
 ///		every type shares (its members, label, description and
@@ -1943,6 +1984,9 @@ static Text checkLoginType(const json::Value &decl, bool inNode,
     if (auto wrong = checkLoginAuth(decl["auth"], refs)) return wrong;
     if (decl.isMember("tiers"))
         if (auto wrong = checkLoginTiers(decl["tiers"], refs)) return wrong;
+
+    // Its own connect timeout, where its database is slow to accept
+    if (auto wrong = checkTimeouts(decl)) return wrong;
 
     // The node's own scopes ride along; the server reads them
     if (inNode && decl.isMember("scopes") && !decl["scopes"].isArray())
@@ -2521,6 +2565,10 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
                    "are signed may name: any other would send its secret to "
                    "whoever answers";
     }
+
+    // Its own upstream timeouts, where its provider is slower than the
+    // relay's defaults
+    if (auto wrong = checkTimeouts(decl)) return wrong;
 
     // A field where a connection may name its own origin (a self-hosted
     // endpoint, an emulator): "$field", a plain field of the type (collected
@@ -3159,6 +3207,10 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			never hold *, ?, [ or ] (buckets, containers): a connection's or a
 //			node's target may then be a pattern (logs-*, *, [ab]*). The proxy
 //			reads them; the engine checks the member.
+//		"timeouts" (optional):
+//			{"connect": seconds, "read": seconds}: the proxy's own wait to reach
+//			the provider (1-600), and between an answer's bytes (1-86400, an
+//			HTTP type's only), where the provider is slower than its defaults.
 //		"objectPaths" (optional):
 //			["/{scope}/{object*}", "/storage/v1/b/{scope}/o/{object}", ...]:
 //			1 to 8 paths where the provider takes an object's name as data

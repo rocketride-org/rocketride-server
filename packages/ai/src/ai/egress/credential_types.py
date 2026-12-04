@@ -210,6 +210,7 @@ SCHEMA_KEYS = frozenset(
         'testList',
         'customOrigin',
         'scopePatterns',
+        'timeouts',
     }
 )
 
@@ -704,6 +705,31 @@ class HostTemplate:
     default: str = ''
 
 
+#: The longest connect timeout a type may set, in seconds.
+MAX_CONNECT_TIMEOUT = 600
+
+#: The longest read timeout a type may set, in seconds: a day, so no call holds a connection forever.
+MAX_READ_TIMEOUT = 86400
+
+
+@dataclass(frozen=True)
+class TypeTimeouts:
+    """
+    A type's own upstream timeouts (``timeouts``), in seconds; None keeps the relay's own.
+
+    Attributes:
+        connect: How long the relay waits to reach the provider (the HTTP and
+            gRPC relays, and the login lane): a cluster slow to accept a
+            connection, as the node's client waited before its conversion.
+        read: How long the HTTP relay waits between bytes of an answer (and
+            for a request's body to go out): a provider that works for long
+            before answering (a parse, a video's analysis). An HTTP type's only.
+    """
+
+    connect: Optional[float] = None
+    read: Optional[float] = None
+
+
 @dataclass(frozen=True)
 class TlsFields:
     """
@@ -783,6 +809,8 @@ class CredentialType:
         custom_origin_field: The optional plain field where a connection may
             name its own origin (``customOrigin``); ``''`` when the type
             takes none.
+        timeouts: Its own upstream timeouts (``timeouts``); the relay's own
+            where it sets none.
         object_paths: The paths where its provider takes an object's name
             as data after a scope (``objectPaths``, R261): on them the
             scope is judged strictly and the name forwarded untouched
@@ -832,6 +860,7 @@ class CredentialType:
     object_paths: Tuple[ObjectPath, ...] = ()
     tls: Optional[TlsFields] = None
     custom_origin_field: str = ''
+    timeouts: TypeTimeouts = field(default_factory=TypeTimeouts)
     origin: str = ''
     origin_field: str = ''
     client_base: str = ''
@@ -1286,6 +1315,48 @@ def _tls(
                 'a CA and the verify switch are plain fields'
             )
     return TlsFields(names.get('ca', ''), names.get('verify', ''))
+
+
+def _timeouts(schema: Mapping[str, Any], where: str, *, login: bool) -> TypeTimeouts:
+    """
+    A type's ``timeouts``: ``{"connect": seconds, "read": seconds}``, either or both.
+
+    ``connect`` 1 to :data:`MAX_CONNECT_TIMEOUT`; ``read`` 1 to
+    :data:`MAX_READ_TIMEOUT`, on an HTTP type only (a gRPC call carries its
+    own deadline, and a login connection has none). The same check as the
+    engine's (services.cpp, checkTimeouts), in the same words.
+
+    Args:
+        schema: The type as the engine resolved it.
+        where: What a refusal names.
+        login: A login type (one with a protocol).
+
+    Returns:
+        The timeouts; none set when the type has no ``timeouts``.
+
+    Raises:
+        CredentialTypeError: Another form, a value that is not a number of
+            seconds in its range (a boolean is none), or ``read`` on a gRPC or a login type.
+    """
+    if 'timeouts' not in schema:
+        return TypeTimeouts()
+    raw = schema['timeouts']
+    if not isinstance(raw, Mapping) or not raw or any(key not in ('connect', 'read') for key in raw):
+        raise CredentialTypeError(f'{where} has a "timeouts" that is not {{"connect": seconds, "read": seconds}}')
+    values: Dict[str, float] = {}
+    for key, cap in (('connect', MAX_CONNECT_TIMEOUT), ('read', MAX_READ_TIMEOUT)):
+        if key not in raw:
+            continue
+        value = raw[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= cap:
+            raise CredentialTypeError(f'{where} has a "timeouts" {key} that is not a number of seconds from 1 to {cap}')
+        values[key] = float(value)
+    if 'read' in values and (login or schema.get('transport') == 'grpc'):
+        raise CredentialTypeError(
+            f'{where} has a "timeouts" read, which only an HTTP type takes: '
+            'a gRPC call carries its own deadline, and a login connection has none'
+        )
+    return TypeTimeouts(**values)
 
 
 def _custom_origin(
@@ -1925,6 +1996,9 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     # Step 8e: a field where a connection may name its own origin (a self-hosted endpoint, an emulator)
     custom_origin_field = _custom_origin(schema, where, fields, placements)
 
+    # Step 8f: its own upstream timeouts, where its provider is slower than the relay's defaults
+    timeouts = _timeouts(schema, where, login=False)
+
     # Step 9: what its rules judge is what the relay holds when it judges: a
     # request is judged before a token is minted (with a stand-in where the
     # minted fields go, so a refused request mints nothing) and before it is
@@ -1978,6 +2052,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         object_paths=object_paths,
         tls=tls,
         custom_origin_field=custom_origin_field,
+        timeouts=timeouts,
         origin=fixed,
         origin_field=origin_field,
         client_base=client_base,
@@ -2567,6 +2642,7 @@ def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> Crede
         login_origin=login_origin,
         login=login,
         read_tier=read_tier,
+        timeouts=_timeouts(schema, where, login=True),
     )
 
 

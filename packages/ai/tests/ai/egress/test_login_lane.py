@@ -30,11 +30,12 @@ import contextlib
 import ipaddress
 import socket
 import ssl
+import time
 from types import SimpleNamespace
 
 import pytest
 
-from ai.egress.credential_types import Template
+from ai.egress.credential_types import Template, TypeTimeouts
 from ai.egress.identity import EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 from ai.egress.login.lane import LoginLane, LoginRefused, TlsPolicy, Upstream
@@ -50,13 +51,19 @@ def _label(*scopes):
     return str(Label.for_control(CONTROL_ID, 'db_node', scopes))
 
 
-def _ctype(name='postgres', protocol='postgres', read_tier=True):
+def _ctype(name='postgres', protocol='postgres', read_tier=True, timeouts=None):
     """A stand-in login type as the parser builds it."""
     login = SimpleNamespace(user=Template.parse('$user', 'user'), password=Template.parse('$password', 'password'))
     read = SimpleNamespace(
         user=Template.parse('$readUser', 'readUser'), password=Template.parse('$readPassword', 'readPassword')
     )
-    return SimpleNamespace(name=name, protocol=protocol, login=login, read_tier=read if read_tier else None)
+    return SimpleNamespace(
+        name=name,
+        protocol=protocol,
+        login=login,
+        read_tier=read if read_tier else None,
+        timeouts=timeouts or TypeTimeouts(),
+    )
 
 
 class _Types:
@@ -637,3 +644,35 @@ async def test_an_engines_queue_is_capped_so_its_logins_cannot_pile_up_sockets()
     release.set()
     await asyncio.wait_for(asyncio.gather(*held), 5)
     assert lane._engine_gates == {}
+
+
+# ==== A login type's own connect timeout (postgres 16) ===============================
+
+
+async def test_a_login_types_own_connect_timeout_rides_on_its_upstream():
+    identity = _Identity(targets=('sales',))
+    _, upstream = await _lane(identity, _Types(_ctype(timeouts=TypeTimeouts(connect=60)))).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    assert upstream.connect_timeout == 60
+    _, plain = await _lane(_Identity(targets=('sales',))).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    assert plain.connect_timeout is None
+
+
+async def test_open_waits_the_types_own_connect_timeout_not_the_lanes(monkeypatch):
+    # an address that never answers: refused at the upstream's 0.2 s, never the lane's 10 s
+    from ai.egress.login import lane as module
+
+    async def never(*args, **kwargs):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(module.asyncio, 'open_connection', never)
+    upstream = Upstream(
+        'postgres', 'db.example', 5432, (ipaddress.ip_address('10.0.0.5'),), 'app', 'x', connect_timeout=0.2
+    )
+    started = time.monotonic()
+    with pytest.raises(LoginRefused) as refused:
+        await _lane().open(upstream)
+    assert refused.value.code == 'upstream_unreachable' and time.monotonic() - started < 2

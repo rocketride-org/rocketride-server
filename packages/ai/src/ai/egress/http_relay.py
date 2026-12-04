@@ -341,6 +341,31 @@ Meter = Callable[[Grant, Traffic], None]
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=300.0, pool=30.0)
 
 
+def upstream_timeout(ctype: CredentialType) -> httpx.Timeout:
+    """
+    The timeouts a type's requests go upstream with: its own (``timeouts``), else the relay's :data:`DEFAULT_TIMEOUT`.
+
+    A type's read timeout covers a body going out too (a large upload), so
+    the write timeout is the longer of the two.
+
+    Args:
+        ctype: The credential type.
+
+    Returns:
+        The timeouts.
+    """
+    own = ctype.timeouts
+    if own.connect is None and own.read is None:
+        return DEFAULT_TIMEOUT
+    read = own.read or DEFAULT_TIMEOUT.read
+    return httpx.Timeout(
+        connect=own.connect or DEFAULT_TIMEOUT.connect,
+        read=read,
+        write=max(read, DEFAULT_TIMEOUT.write),
+        pool=DEFAULT_TIMEOUT.pool,
+    )
+
+
 #: The header a refusal names its code and sentence in as well, for a client
 #: that reads no body (a HEAD's answer has none): ``<code>: <sentence>``.
 REFUSAL_HEADER = 'x-rr-proxy-error'
@@ -1755,8 +1780,14 @@ def create_http_app(
         # (R261); a failure to reach the upstream is the proxy's to report,
         # and still metered and audited: part of the body may have gone out
         try:
+            # the type's own timeouts, where its provider is slower than the relay's defaults
             upstream = upstream_client.build_request(
-                request.method, url, headers=wire, content=content, extensions={'target': target}
+                request.method,
+                url,
+                headers=wire,
+                content=content,
+                extensions={'target': target},
+                timeout=upstream_timeout(provider),
             )
             response = await upstream_client.send(upstream, stream=True)
         except DestinationRefused as error:

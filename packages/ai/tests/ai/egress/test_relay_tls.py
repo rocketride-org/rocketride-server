@@ -497,3 +497,61 @@ def test_a_cause_names_no_host_and_a_bare_transport_error_still_says_something()
     assert 'secret.example.com' not in cause
     assert unreachable_cause(httpx.ReadError('boom')) == 'the connection broke'
     assert unreachable_cause(httpx.RemoteProtocolError('bad')) == 'it broke the HTTP protocol'
+
+
+# ==== A type's own timeouts (reducto, twelvelabs, apify, firecrawl) ===================
+
+
+def _timed_relay(schema, store):
+    """One GET through the relay with ``schema`` as azure_blob's type, to a stand-in store; the engine's response."""
+
+    class Identity:
+        async def engine_for(self, token, peer):
+            return EngineRef('e-tls')
+
+        async def grant(self, engine, label, name):
+            origin = 'https://store.example.com'
+            fields = {'endpoint': origin, 'account': ACCOUNT}
+            return Grant(
+                label.control_id, label.account, name, origin, {'accountKey': KEY}, fields=fields, targets=('photos',)
+            )
+
+    async def go():
+        hooks = {'x-rr-credential': str(Label(CONTROL, 'n1')), 'x-rr-engine': ENGINE, 'x-ms-version': VERSION}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(store)) as client:
+            app = create_http_app(identity=Identity(), types=types_of(azure_blob=schema), client=client)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url='http://proxy.test'
+            ) as engine:
+                return await engine.get('/h/azure_blob/photos/a.txt', headers=hooks)
+
+    return asyncio.run(go())
+
+
+def test_a_types_own_timeouts_ride_on_its_requests_and_a_type_without_keeps_the_relays():
+    seen = []
+
+    def store(request):
+        seen.append(request.extensions['timeout'])
+        return httpx.Response(200, stream=httpx.ByteStream(b'blob'))
+
+    slow = {**fixture_schemas()['azure_blob'], 'timeouts': {'connect': 60, 'read': 3600}}
+    assert _timed_relay(slow, store).status_code == 200
+    assert seen[-1] == {'connect': 60.0, 'read': 3600.0, 'write': 3600.0, 'pool': 30.0}
+    assert _timed_relay(fixture_schemas()['azure_blob'], store).status_code == 200
+    assert seen[-1] == {'connect': 10.0, 'read': 300.0, 'write': 300.0, 'pool': 30.0}
+
+
+def test_an_answer_cut_mid_stream_is_an_error_at_the_engine_never_a_short_body():
+    # reducto's parse came back EMPTY when its answer was cut: a cut is an error, never an ending
+    class Cut(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'<partial'
+            raise httpx.ReadTimeout('the provider went silent')
+
+    def store(request):
+        return httpx.Response(200, headers={'content-length': '64'}, stream=Cut())
+
+    with pytest.raises(Exception) as cut:
+        _timed_relay(fixture_schemas()['azure_blob'], store)
+    assert not isinstance(cut.value, AssertionError)

@@ -1594,3 +1594,28 @@ def test_one_origin_reached_with_two_cas_never_shares_a_tls_session(core, tls_fi
         assert refused.value.code() == grpc.StatusCode.UNAVAILABLE and tls.calls == 1
     finally:
         tls.server.stop(0)
+
+
+def test_a_types_own_connect_timeout_bounds_its_upstream_connect(core):
+    # A provider that accepts TCP and never answers TLS: refused at the type's 1 s, not the relay's 10 s
+    background = asyncio.new_event_loop()
+    thread = threading.Thread(target=background.run_forever, daemon=True)
+    thread.start()
+
+    async def never_answers(reader, writer):
+        await asyncio.sleep(60)
+
+    server = asyncio.run_coroutine_threadsafe(asyncio.start_server(never_answers, '127.0.0.1', 0), background).result(5)
+    try:
+        origin = f'https://127.0.0.1:{server.sockets[0].getsockname()[1]}'
+        bearer = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
+        types = types_of(echo=kind(bearer, transport='grpc', grpcServices=['pkg.Echo'], timeouts={'connect': 1}))
+        relay = GrpcRelay(identity=_Identity(origin), types=types, allow_private=True)
+        started = time.monotonic()
+        code, details = _refusal(_listen(core, relay))
+        assert code == grpc.StatusCode.UNAVAILABLE and 'could not be reached in time' in details
+        assert time.monotonic() - started < 6
+    finally:
+        background.call_soon_threadsafe(server.close)
+        background.call_soon_threadsafe(background.stop)
+        thread.join(5)

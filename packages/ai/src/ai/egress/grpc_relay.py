@@ -1142,7 +1142,9 @@ class _Stream:
             # A connection that stops taking streams (a provider's GOAWAY) before
             # this call sent anything leaves it to a replacement, once
             for attempt in range(2):
-                self.up = await asyncio.wait_for(self.down.upstream_for(origin, tls_key, context), CONNECT_TIMEOUT)
+                # the type's own connect timeout, where its cluster is slow to accept
+                connect_wait = provider.timeouts.connect or CONNECT_TIMEOUT
+                self.up = await asyncio.wait_for(self.down.upstream_for(origin, tls_key, context), connect_wait)
                 try:
                     self.up_id = await self.up.open_stream(upstream_headers)
                     break

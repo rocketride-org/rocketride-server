@@ -312,6 +312,8 @@ class Upstream:
         control_id: The control the label names (``=control/<hex>``).
         row_id: The keyring row the grant was read from (``Grant.row_id``),
             or empty: what :meth:`LoginLane.close_row` finds the session by.
+        connect_timeout: The type's own connect timeout (``timeouts.connect``),
+            or None for the lane's: a database slow to accept.
     """
 
     protocol: str
@@ -325,6 +327,7 @@ class Upstream:
     engine_id: str = ''
     control_id: str = ''
     row_id: str = ''
+    connect_timeout: Optional[float] = None
 
 
 # =============================================================================
@@ -547,6 +550,7 @@ class LoginLane:
             engine_id=engine.engine_id,
             control_id=grant.control_id,
             row_id=grant.row_id,
+            connect_timeout=ctype.timeouts.connect,
         )
 
     # -------------------------------------------------------------------------
@@ -571,8 +575,10 @@ class LoginLane:
         """
         for address in upstream.addresses:
             try:
+                # the type's own connect timeout, where its database is slow to accept
                 return await asyncio.wait_for(
-                    asyncio.open_connection(str(address), upstream.port), timeout=self._connect_timeout
+                    asyncio.open_connection(str(address), upstream.port),
+                    timeout=upstream.connect_timeout or self._connect_timeout,
                 )
             except (OSError, asyncio.TimeoutError):
                 continue

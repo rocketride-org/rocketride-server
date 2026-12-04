@@ -2383,3 +2383,59 @@ def test_a_grpc_type_names_a_ca_and_never_turns_the_check_off():
 def test_the_shipped_milvus_reads_its_ca_and_has_no_verify_switch():
     milvus = fixture_types().get('milvus')
     assert (milvus.tls.ca, milvus.tls.verify) == ('caCertificate', '')
+
+
+# ==== A type's own timeouts (milvus 13, postgres 16; reducto, twelvelabs, apify, firecrawl) ====
+
+#: Forms of ``timeouts`` both parsers take on an HTTP type. The engine's test "a timeouts member is
+#: checked in the proxy's words" reads the same lists.
+TIMEOUTS_TAKEN = [
+    {'connect': 60},
+    {'read': 3600},
+    {'connect': 1, 'read': 86400},
+    {'connect': 600, 'read': 1.5},
+]
+
+#: Forms both refuse on that type, and the refusal each gets.
+TIMEOUTS_REFUSED = [
+    ({}, 'has a "timeouts" that is not {"connect": seconds, "read": seconds}'),
+    ([], 'has a "timeouts" that is not {"connect": seconds, "read": seconds}'),
+    ({'write': 10}, 'has a "timeouts" that is not {"connect": seconds, "read": seconds}'),
+    ({'connect': 0}, 'has a "timeouts" connect that is not a number of seconds from 1 to 600'),
+    ({'connect': 601}, 'has a "timeouts" connect that is not a number of seconds from 1 to 600'),
+    ({'connect': '60'}, 'has a "timeouts" connect that is not a number of seconds from 1 to 600'),
+    ({'connect': True}, 'has a "timeouts" connect that is not a number of seconds from 1 to 600'),
+    ({'read': 0.5}, 'has a "timeouts" read that is not a number of seconds from 1 to 86400'),
+    ({'read': 86401}, 'has a "timeouts" read that is not a number of seconds from 1 to 86400'),
+]
+
+
+@pytest.mark.parametrize('timeouts', TIMEOUTS_TAKEN)
+def test_a_timeouts_form_both_parsers_take_is_read(timeouts):
+    read = parse_type('acme', bearer(timeouts=timeouts)).timeouts
+    assert (read.connect, read.read) == (timeouts.get('connect'), timeouts.get('read'))
+
+
+@pytest.mark.parametrize('timeouts, refusal', TIMEOUTS_REFUSED)
+def test_a_timeouts_form_both_parsers_refuse_is_refused_in_the_engines_words(timeouts, refusal):
+    assert refusal in str(_refused(bearer(timeouts=timeouts)))
+
+
+def test_a_read_timeout_is_an_http_types_only_and_a_type_without_one_keeps_the_relays():
+    read_refusal = (
+        'has a "timeouts" read, which only an HTTP type takes: '
+        'a gRPC call carries its own deadline, and a login connection has none'
+    )
+    assert parse_type('milvusish', _grpc(timeouts={'connect': 60})).timeouts.connect == 60
+    assert read_refusal in str(_refused(_grpc(timeouts={'read': 60})))
+    assert parse_type('pg', login(timeouts={'connect': 60})).timeouts.connect == 60
+    assert read_refusal in str(_refused(login(timeouts={'read': 60})))
+    assert (parse_type('acme', bearer()).timeouts.connect, parse_type('acme', bearer()).timeouts.read) == (None, None)
+
+
+def test_the_shipped_slow_providers_wait_as_their_nodes_clients_did():
+    shipped = {ctype.name: (ctype.timeouts.connect, ctype.timeouts.read) for ctype in fixture_types()}
+    assert shipped['milvus'] == (60, None) and shipped['postgres'] == (60, None)
+    assert shipped['reducto'] == (None, 3600) and shipped['twelvelabs'] == (None, 600)
+    assert shipped['apify'] == (None, 3600) and shipped['firecrawl'] == (None, 3600)
+    assert shipped['openai'] == (None, None)
