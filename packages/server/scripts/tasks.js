@@ -78,6 +78,7 @@ const {
 const { runCompilerSetup } = require('../../../scripts/compiler');
 const cmake = require('../../../scripts/lib/cmake');
 const vcpkg = require('../../vcpkg/scripts/tasks');
+const { parseNmSymbols, multiarchLibDir, realCompiler } = require('./runtime-libs');
 
 // Paths
 const PACKAGES_DIR = path.join(PROJECT_ROOT, 'packages');
@@ -408,13 +409,10 @@ async function compilerRuntimeDirs() {
 	}
 	let tool = '';
 	for (const candidate of candidates) {
-		try {
-			// /usr/bin/clang++ or /usr/local/bin/clang++ is a link to the real one
-			tool = fs.realpathSync(candidate);
-			break;
-		} catch {
-			// Not there: the next candidate
-		}
+		// /usr/bin/clang++ or /usr/local/bin/clang++ is a link to the real one, and
+		// /usr/lib/ccache/clang++ is ccache's: the real compiler is the next on the PATH
+		tool = realCompiler(candidate);
+		if (tool) break;
 	}
 	if (!tool) return [];
 	const prefix = path.dirname(path.dirname(tool));
@@ -443,8 +441,10 @@ async function copyClangRuntimeLibs() {
 			if (await exists(src)) await stageRuntimeLib(src, path.join(destLib, name));
 		}
 		if (!(await exists(path.join(destLib, 'libunwind.so.1')))) {
-			const multiarch = '/usr/lib/x86_64-linux-gnu';
-			const systemUnwinds = [path.join(multiarch, 'libunwind.so.1'), path.join(multiarch, 'libunwind.so.8')];
+			const multiarch = multiarchLibDir(process.arch);
+			const systemUnwinds = multiarch
+				? [path.join(multiarch, 'libunwind.so.1'), path.join(multiarch, 'libunwind.so.8')]
+				: [];
 			for (const unwind of systemUnwinds) {
 				if (await exists(unwind)) {
 					await stageRuntimeLib(unwind, path.join(destLib, 'libunwind.so.1'));
@@ -468,10 +468,10 @@ async function copyClangRuntimeLibs() {
 				await stageRuntimeLib(libcppabi, path.join(DIST_DIR, 'lib', 'libc++abi.so.1'));
 			}
 
+			const multiarch = multiarchLibDir(process.arch);
 			const unwindPaths = [
 				path.join(llvmLib, 'libunwind.so.1'),
-				'/usr/lib/x86_64-linux-gnu/libunwind.so.1',
-				'/usr/lib/x86_64-linux-gnu/libunwind.so.8',
+				...(multiarch ? [path.join(multiarch, 'libunwind.so.1'), path.join(multiarch, 'libunwind.so.8')] : []),
 			];
 
 			for (const unwindPath of unwindPaths) {
@@ -485,10 +485,10 @@ async function copyClangRuntimeLibs() {
 		}
 	}
 
-	const systemLib = '/usr/lib/x86_64-linux-gnu';
-	const systemLibcpp = path.join(systemLib, 'libc++.so.1');
+	const systemLib = multiarchLibDir(process.arch);
+	const systemLibcpp = systemLib ? path.join(systemLib, 'libc++.so.1') : '';
 
-	if (await exists(systemLibcpp)) {
+	if (systemLibcpp && (await exists(systemLibcpp))) {
 		await stageRuntimeLib(systemLibcpp, path.join(destLib, 'libc++.so.1'));
 
 		const systemLibcppabi = path.join(systemLib, 'libc++abi.so.1');
@@ -879,13 +879,8 @@ async function dynamicSymbols(nm, file, undefinedOnly) {
 	const { promisify } = require('util');
 	const args = ['-D', undefinedOnly ? '--undefined-only' : '--defined-only', file];
 	const { stdout } = await promisify(execFile)(nm, args, { maxBuffer: 256 * 1024 * 1024 });
-	const names = new Set();
-	for (const line of stdout.split('\n')) {
-		const fields = line.trim().split(/\s+/);
-		const name = fields[fields.length - 1];
-		if (name && name !== 'U' && name !== 'w') names.add(name.split('@')[0]);
-	}
-	return names;
+	// A weak import (w, v) is one the loader leaves unresolved without failing: never required
+	return parseNmSymbols(stdout, undefinedOnly);
 }
 
 // A post-stage check, the real guard against a mismatched C++ runtime (version
@@ -921,7 +916,17 @@ async function checkRuntimeLibs() {
 			break;
 		}
 	}
-	if (!nm) throw new Error(`No nm runs here (tried ${nmCandidates.join(', ')}): the C++ runtime cannot be checked`);
+	// A downloaded engine is the release's, checked where it was built; its host need not have
+	// binutils, so a missing nm or ldd skips the check there with a note, never fails the build
+	const downloaded = !!(await getState('server.downloadHash'));
+	if (!nm) {
+		const reason = `No nm runs here (tried ${nmCandidates.join(', ')}): the C++ runtime cannot be checked`;
+		if (downloaded) {
+			const note = `Skipped on a downloaded engine: ${reason} (install binutils to check it)`;
+			return { checked: false, reason: note };
+		}
+		throw new Error(reason);
+	}
 
 	// The runtime the loader takes: the engine's RUNPATH is $ORIGIN:$ORIGIN/lib,
 	// so a copy beside the engine wins over the one in lib/
@@ -957,7 +962,9 @@ async function checkRuntimeLibs() {
 			if (!runtimeNames.includes(path.basename(lib)) && !lib.startsWith(DIST_DIR)) systemLibs.push(lib);
 		}
 	} catch (error) {
-		throw new Error(`Cannot list the engine's system libraries with ldd: ${error.message}`);
+		const reason = `Cannot list the engine's system libraries with ldd: ${error.message}`;
+		if (downloaded) return { checked: false, reason: `Skipped on a downloaded engine: ${reason}` };
+		throw new Error(reason);
 	}
 	const defined = new Set();
 	for (const file of [...runtime, ...importers, ...systemLibs]) {

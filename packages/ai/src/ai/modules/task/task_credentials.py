@@ -1882,7 +1882,7 @@ def _plain_field(type_name: str, name: str) -> bool:
     return bool(found) and not any(prop.get('secret') is True for prop in found)
 
 
-def fill_state_key(pin: Any, account: AccountRef) -> Optional[str]:
+def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     """
     The old endpoint key a converted store node runs with, from its pin and its run's connection (O14/A9).
 
@@ -1906,19 +1906,32 @@ def fill_state_key(pin: Any, account: AccountRef) -> Optional[str]:
     other field (:data:`_STATE_FIELDS`), or a field the type declares
     ``"secret": true``, is never filled, and the pin then gives no key.
 
+    The pin itself must be one the conversion makes (:func:`~.task_convert.converter_pin`
+    against the node's own ``legacy.stateKey`` rule): it sits in the node's
+    config, which a pipe's author can write, and the key it fills names an
+    entry of the key store every caller of the server shares. A pin of the
+    author's own making (another store's key, store patterns wider than the
+    key's own store) gives no key, and a log line says so.
+
     Args:
         pin: The node's stored pin: ``{"key": template, "store": [patterns]}``.
         account: The keyring row the node runs on (its non-secret fields only).
+        rule: The node's ``legacy.stateKey`` rule (``task_convert.state_key_rule``).
 
     Returns:
-        The key, or None when the pin is malformed, the connection is for
-        another store, or a placeholder names a field that is not the access
+        The key, or None when the pin is malformed or not one the conversion
+        makes, the connection is for another store, or a placeholder names a field that is not the access
         key ID, or is secret, unknown or empty.
     """
     if not isinstance(pin, Mapping):
         return None
     template, patterns = pin.get('key'), pin.get('store')
     if not isinstance(template, str) or not template or not isinstance(patterns, list):
+        return None
+    from .task_convert import converter_pin
+
+    if not converter_pin(rule, pin):
+        warning('A stored endpoint key pin is not one the conversion makes; the node keys by its connection')
         return None
 
     # Step 1: the store the key belongs to, judged by where the proxy sends the connection's

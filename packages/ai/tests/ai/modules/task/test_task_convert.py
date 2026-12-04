@@ -2003,6 +2003,34 @@ def test_no_pin_is_made_from_what_the_old_node_could_not_have_keyed_by(rule, con
     assert _pin(rule, config) is None
 
 
+def test_a_pin_the_old_values_cannot_make_is_noted_never_dropped_silently():
+    """An old url set from a variable gives no key: the conversion says so, so the full rescan is not a surprise."""
+    worker = task_convert._Component('store_1', 'objstore', {}, {'stateKey': S3_RULE})
+    converted, notes = task_convert._pinned({}, worker, {'parameters': {'url': '${ROCKETRIDE_S3_URL}'}})
+    assert 'stateKey' not in converted
+    assert len(notes) == 1
+    assert 'parameters.url' in notes[0] and 'scans its store in full once' in notes[0]
+    # A pin it can make is noted by nothing
+    converted, notes = task_convert._pinned({}, worker, {'parameters': {'url': 'https://minio.lan/'}})
+    assert converted['stateKey']['store'] == ['minio.lan'] and notes == []
+    # A config with no old key at all (the old node never ran) is noted by nothing either
+    azure = task_convert._Component('store_1', 'azure', {}, {'stateKey': AZURE_RULE})
+    converted, notes = task_convert._pinned({}, azure, {'parameters': {}})
+    assert 'stateKey' not in converted and notes == []
+
+
+def test_a_converted_pipeline_says_which_node_lost_its_endpoint_key():
+    raw = {**RAW, 'legacy': {**LEGACY, 'stateKey': S3_RULE}}
+
+    def with_rule(provider):
+        return (SCHEMA, raw) if provider == 'chunker' else lookup(provider)
+
+    result = convert_pipeline(pipe({'parameters': {'url': '${ROCKETRIDE_S3_URL}'}}), with_rule)
+    assert 'stateKey' not in config_of(result)
+    noted = [w for w in result.warnings if 'parameters.url' in w['message']]
+    assert noted and noted[0]['id'] == 'chunker_1'
+
+
 def test_the_well_formed_check_names_a_bad_state_key_rule():
     service = {'credentials': {'type': 's3'}}
     problems = _state_key_rule_problems(

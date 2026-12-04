@@ -1353,7 +1353,7 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
     from types import SimpleNamespace
 
     from ai.egress.keyring import AccountRef
-    from ai.modules.task import task_credentials
+    from ai.modules.task import task_convert, task_credentials
     from ai.modules.task.task_control import TaskControl
 
     monkeypatch.setattr(
@@ -1367,6 +1367,10 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
                 ]
             }
         },
+    )
+    # The pin is checked against the node's own rule, looked up by its provider
+    monkeypatch.setattr(
+        task_convert, 'state_key_rule', lambda provider: S3_STATE_RULE if provider == 'objstore' else None
     )
     pin = {'key': 'http://127.0.0.1:9000/{=accessKeyId}', 'store': ['127.0.0.1:9000']}
 
@@ -1387,7 +1391,7 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
             'moved_1': NodeCredential(connection('http://127.0.0.1:9001'), NodeScopes((), ('photos',)), {'url': 'x'}),
         }
     )
-    components = [{'id': 'same_1'}, {'id': 'moved_1'}, {'id': 'plain_1'}]
+    components = [{'id': i, 'provider': 'objstore'} for i in ('same_1', 'moved_1', 'plain_1')]
     entries = [{'buckets': ['photos'], 'stateKey': dict(pin)} for _ in components]
 
     TaskControl._with_credentials(control, entries, components)
@@ -1428,13 +1432,88 @@ def test_a_pin_follows_the_endpoint_the_proxy_routes_to_and_fills_the_access_key
 
     # Saved with its endpoint in a field and no origin of its own: the proxy sends it there, so the pin holds
     fresh = connection('', endpoint='http://127.0.0.1:9000', accessKeyId='minio-id')
-    assert fill_state_key(pin, fresh) == 'http://127.0.0.1:9000/minio-id'
+    assert fill_state_key(pin, fresh, S3_STATE_RULE) == 'http://127.0.0.1:9000/minio-id'
     # The endpoint field wins over a saved origin, as at the proxy: another store, no key
     moved = connection('http://127.0.0.1:9000', endpoint='http://127.0.0.1:9001', accessKeyId='minio-id')
-    assert fill_state_key(pin, moved) is None
+    assert fill_state_key(pin, moved, S3_STATE_RULE) is None
     # A pin naming any field but the access key ID gives no key, even a plain one the connection holds
     other = {'key': 'http://127.0.0.1:9000/{=region}', 'store': ['127.0.0.1:9000']}
-    assert fill_state_key(other, connection('', endpoint='http://127.0.0.1:9000', region='us-east-1')) is None
+    assert (
+        fill_state_key(other, connection('', endpoint='http://127.0.0.1:9000', region='us-east-1'), S3_STATE_RULE)
+        is None
+    )
+
+
+S3_STATE_RULE = {
+    'key': '{parameters.url}/{=accessKeyId}',
+    'store': '{parameters.url}',
+    'storeWhenEmpty': ['.amazonaws.com', '.amazonaws.com.cn'],
+}
+
+
+def test_a_pin_is_filled_only_when_it_is_one_the_conversion_makes(monkeypatch):
+    """
+    A hand-written pin cannot pick another store's key while reading its own.
+
+    The key store's entries are shared by every caller of the server, so the pin must be exactly what the node's own
+    rule makes from some old url, its store derived from that url.
+    """
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_credentials import fill_state_key
+
+    monkeypatch.setattr(
+        task_credentials,
+        'load_credential_types',
+        lambda: {
+            's3': {
+                'properties': [
+                    {'name': 'endpoint', 'path': 'endpoint'},
+                    {'name': 'accessKeyId', 'path': 'accessKeyId'},
+                    {'name': 'secretAccessKey', 'path': 'secretAccessKey', 'secret': True},
+                ]
+            }
+        },
+    )
+    aws = AccountRef(
+        row_id='r',
+        scope='user',
+        provider='s3',
+        name='Store',
+        origin='',
+        fields={'endpoint': 'https://s3.us-east-1.amazonaws.com', 'accessKeyId': 'AKIAMINE'},
+        scopes=(),
+    )
+    # The conversion's own pins hold: no url (AWS), and a url
+    assert (
+        fill_state_key({'key': '/{=accessKeyId}', 'store': ['.amazonaws.com', '.amazonaws.com.cn']}, aws, S3_STATE_RULE)
+        == '/AKIAMINE'
+    )
+    minio = AccountRef(
+        row_id='r',
+        scope='user',
+        provider='s3',
+        name='Store',
+        origin='',
+        fields={'endpoint': 'https://minio.lan', 'accessKeyId': 'AKIAMINE'},
+        scopes=(),
+    )
+    pin = {'key': 'https://minio.lan//{=accessKeyId}', 'store': ['minio.lan']}
+    assert fill_state_key(pin, minio, S3_STATE_RULE) == 'https://minio.lan//AKIAMINE'
+
+    # Forged: another store's key, or a fixed access key, with patterns that match this connection
+    for forged in (
+        {'key': 'https://other-store//AKIAOTHER', 'store': ['.com']},
+        {'key': 'https://other-store//{=accessKeyId}', 'store': ['.amazonaws.com']},
+        {'key': 'https://other-store//{=accessKeyId}', 'store': ['other-store', '.amazonaws.com']},
+        {'key': '/AKIAOTHER', 'store': ['.amazonaws.com', '.amazonaws.com.cn']},
+        {'key': '/{=accessKeyId}', 'store': ['.com']},
+    ):
+        assert fill_state_key(forged, aws, S3_STATE_RULE) is None, forged
+    # A node with no rule (an unknown provider, or one that never pinned) fills nothing
+    assert (
+        fill_state_key({'key': '/{=accessKeyId}', 'store': ['.amazonaws.com', '.amazonaws.com.cn']}, aws, None) is None
+    )
 
 
 #: A secure parameter's value once the deployment secret decrypts it: what no task file may ever hold.

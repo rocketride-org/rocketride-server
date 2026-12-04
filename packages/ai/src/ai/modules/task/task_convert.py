@@ -891,6 +891,48 @@ class _Component:
             patterns = [entry.lower() for entry in fallback]
         return {'key': key, 'store': patterns}
 
+    def state_key_unread(self, config: Mapping[str, Any]) -> Optional[str]:
+        """
+        Why no old endpoint key could be kept for a config the old node did run with, or None.
+
+        A value the key or store template reads that holds a brace (an
+        environment reference such as ``${ROCKETRIDE_S3_URL}``, which the
+        conversion cannot resolve) makes no pin (:func:`_state_template`).
+        The node then keys by its connection: one full scan, and every object
+        under a new URL. That is said, never left silent. The variable is
+        resolved only by a run, and the key it would have made is gone by
+        then: the pin is never made later.
+
+        Args:
+            config: The stored (old) config.
+
+        Returns:
+            The notice, naming the path; None when the node has no rule, the
+            old node never ran (a required value is missing), or every value
+            the templates read is readable.
+        """
+        rule = self.legacy.get('stateKey')
+        if not isinstance(rule, dict) or set(rule) - STATE_KEY_RULE_MEMBERS:
+            return None
+        required = rule.get('requires', [])
+        if not isinstance(required, list) or any(
+            not isinstance(_get_path(config, path), str) or not _get_path(config, path) for path in required
+        ):
+            return None
+        for template in (rule.get('key'), rule.get('store')):
+            if not isinstance(template, str):
+                continue
+            for match in _STATE_PLACEHOLDER.finditer(template):
+                if match.group(1):
+                    continue
+                value = _get_path(config, match.group(2))
+                if isinstance(value, str) and ('{' in value or '}' in value):
+                    return (
+                        f'its old endpoint key was not kept: {match.group(2)} is set from a variable the conversion '
+                        'cannot read, so the node scans its store in full once and its objects get new URLs'
+                    )
+        return None
+
     # ---- scope from paths ---------------------------------------------------
 
     def scope_from_paths(self, config: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[str], List[str]]:
@@ -1431,6 +1473,84 @@ class _Component:
 
 
 # ============================================================================
+# A stored pin, checked at a run (O14/A9)
+# ============================================================================
+
+
+def state_key_rule(provider: Any) -> Optional[Dict[str, Any]]:
+    """
+    The ``legacy.stateKey`` rule of a node's service, or None (no provider, no rule, or a node the server cannot read).
+
+    Args:
+        provider: The component's provider.
+
+    Returns:
+        The rule as the services file declares it.
+    """
+    if not isinstance(provider, str) or not provider:
+        return None
+    try:
+        _schema, raw = default_schema_lookup(provider)
+    except Exception:
+        return None
+    legacy = raw.get('legacy') if isinstance(raw, dict) else None
+    rule = legacy.get('stateKey') if isinstance(legacy, dict) else None
+    return rule if isinstance(rule, dict) else None
+
+
+def converter_pin(rule: Any, pin: Any) -> bool:
+    """
+    Whether a stored pin is exactly one this rule's conversion makes, for some old config (O14/A9).
+
+    A pin sits in the node's config, which a pipe's author can write. The
+    engine keys the node's delta state by it, in a key store every caller of
+    the server shares (``kvsfile://data/keystore.json``, keyed by the
+    node's type and this key), so a pin of the author's own making could name
+    another store's key while matching the author's own connection. Only the
+    conversion's own pins are taken: the key is parsed back through the
+    rule's key template (each ``{path}`` a brace-free value, each
+    ``{=field}`` as written), and the rule's own ``state_key`` over those
+    values must give this very key and these very store patterns.
+
+    Args:
+        rule: The node's ``legacy.stateKey`` rule (:func:`state_key_rule`).
+        pin: The stored pin: ``{"key": template, "store": [patterns]}``.
+
+    Returns:
+        True only for a pin the rule makes; False for anything else, a
+        missing rule included.
+    """
+    if not isinstance(rule, dict) or not isinstance(pin, Mapping):
+        return False
+    template, key, store = rule.get('key'), pin.get('key'), pin.get('store')
+    if not isinstance(template, str) or not isinstance(key, str) or not isinstance(store, list):
+        return False
+    paths: List[str] = []
+    pattern, at = '', 0
+    for match in _STATE_PLACEHOLDER.finditer(template):
+        pattern += re.escape(template[at : match.start()])
+        if match.group(1):
+            pattern += re.escape(match.group(0))
+        else:
+            pattern += f'(?P<v{len(paths)}>[^{{}}]*)'
+            paths.append(match.group(2))
+        at = match.end()
+    pattern += re.escape(template[at:])
+    found = re.fullmatch(pattern, key)
+    if found is None:
+        return False
+    config: Dict[str, Any] = {}
+    for index, path in enumerate(paths):
+        value = found.group(f'v{index}')
+        known = _get_path(config, path)
+        if known is not None and known != value:
+            return False
+        _set_path(config, path, value)
+    made = _Component('pin', 'pin', {}, {'stateKey': rule}).state_key(config)
+    return made == {'key': key, 'store': store}
+
+
+# ============================================================================
 # The pipeline
 # ============================================================================
 
@@ -1442,7 +1562,9 @@ def _note(entries: List[Dict[str, Any]], component_id: Optional[str], message: s
     entries.append(entry)
 
 
-def _pinned(converted: Dict[str, Any], worker: _Component, stored: Mapping[str, Any]) -> Dict[str, Any]:
+def _pinned(
+    converted: Dict[str, Any], worker: _Component, stored: Mapping[str, Any]
+) -> Tuple[Dict[str, Any], List[str]]:
     """
     A converted config with the old endpoint key its node kept (``_Component.state_key``), when it has one.
 
@@ -1456,13 +1578,19 @@ def _pinned(converted: Dict[str, Any], worker: _Component, stored: Mapping[str, 
         stored: The config as saved, which the old node ran with.
 
     Returns:
-        ``converted``.
+        ``(converted, notes)``: the notes say why a node that had an old key
+        keeps none (:meth:`_Component.state_key_unread`).
     """
+    notes: List[str] = []
     if STATE_KEY_FIELD not in converted:
         pin = worker.state_key(stored)
         if pin is not None:
             converted[STATE_KEY_FIELD] = pin
-    return converted
+        else:
+            unread = worker.state_key_unread(stored)
+            if unread is not None:
+                notes.append(unread)
+    return converted, notes
 
 
 def _settle(
@@ -1621,7 +1749,8 @@ def convert_pipeline(
                 f'removed {", ".join(gone)}, which {provider} no longer takes; the rest of its config is kept as written',
                 *notices,
             ]
-            _settle(result, component, component_id, worker, _pinned(kept, worker, config), messages)
+            kept, pin_notes = _pinned(kept, worker, config)
+            _settle(result, component, component_id, worker, kept, [*messages, *pin_notes])
             continue
         if not worker.is_old_shape(config):
             # Current: only a scope read from its paths can change it. Its warn notices are
@@ -1635,9 +1764,8 @@ def convert_pipeline(
             for message in worker.errors:
                 _note(result.errors, component_id, message)
             continue
-        _settle(
-            result, component, component_id, worker, _pinned(converted, worker, config), [*worker.warnings, *notices]
-        )
+        converted, pin_notes = _pinned(converted, worker, config)
+        _settle(result, component, component_id, worker, converted, [*worker.warnings, *notices, *pin_notes])
 
     # The names: filled in a converted pipeline, reported otherwise
     if pipeline_nameless:

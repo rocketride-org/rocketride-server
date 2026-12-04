@@ -1457,9 +1457,14 @@ class TaskControl:
                 entry = entries[index] = {}
             entry[CREDENTIAL_KEY] = copy.deepcopy(credential.value)
             # Deferred: task_credentials reads the egress types, which this module's importers need not load
+            from .task_convert import state_key_rule
             from .task_credentials import fill_state_key
 
-            key = fill_state_key(pin, credential.account) if pin is not None else None
+            key = (
+                fill_state_key(pin, credential.account, state_key_rule(component.get('provider')))
+                if pin is not None
+                else None
+            )
             if key is not None:
                 entry[STATE_KEY_FIELD] = key
         return entries
