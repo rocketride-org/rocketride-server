@@ -1553,6 +1553,35 @@ def test_a_public_only_connection_opens_to_the_address_it_checked():
     assert connections.hosts == ['93.184.216.34']
 
 
+def test_a_names_addresses_share_one_connect_timeout_never_each_the_whole_of_it():
+    """A3: three dead addresses take the connect timeout once, each given what is left of it."""
+    import time
+
+    class Dead(httpcore.AsyncNetworkBackend):
+        def __init__(self):
+            self.timeouts = []
+
+        async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            self.timeouts.append(timeout)
+            await asyncio.sleep(timeout)
+            raise httpcore.ConnectTimeout(f'{host} did not answer')
+
+    def resolve(host, port, type=0):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port))
+            for address in ('93.184.216.34', '93.184.216.35', '93.184.216.36')
+        ]
+
+    dead = Dead()
+    backend = _PublicBackend(resolver=resolve, inner=dead)
+    started = time.monotonic()
+    with pytest.raises(httpcore.ConnectTimeout):
+        asyncio.run(backend.connect_tcp('provider.example', 443, timeout=0.6))
+    assert time.monotonic() - started < 1.2
+    # each address given what was left: never the whole timeout again
+    assert dead.timeouts[0] <= 0.6 and all(later < earlier for earlier, later in zip(dead.timeouts, dead.timeouts[1:]))
+
+
 def test_a_public_only_connection_to_a_private_answer_is_never_opened():
     resolve, _ = _resolver('169.254.169.254')
     connections = _Connections()

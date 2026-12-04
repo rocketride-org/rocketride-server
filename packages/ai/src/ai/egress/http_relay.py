@@ -2133,8 +2133,15 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
 
         # Step 3: connect to a checked address, never to the name again: direct,
         # or through the operator's proxy with CONNECT to that very address (R368)
+        # Each address gets what is left of the one connect timeout, not the whole of it
+        # again (A3): n dead addresses take the timeout, never n times it, as httpcore's own
+        # backend bounds every address of a name within one timeout
         failure: Optional[Exception] = None
         for address in addresses:
+            if timeout is not None:
+                remaining = timeout - (loop.time() - started)
+                if remaining <= 0:
+                    raise failure or httpcore.ConnectTimeout(f'{host} could not be reached within the connect timeout')
             try:
                 tunnelled = through_proxy(proxy, host, port, address)
             except UpstreamProxyError as error:
