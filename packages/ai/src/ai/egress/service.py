@@ -62,14 +62,16 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Opti
 
 import httpx
 
-from .connect import DefaultPolicy, connect_handler, default_checker
+from .connect import TypeConnectPolicy, connect_handler, default_checker
 from .credential_types import CredentialTypes, credential_types
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
-from .grpc_relay import GrpcRelay
+from .grpc_relay import GrpcRelay, upstream_context
 from .http_relay import Meter, TlsClients, create_http_app, create_upstream_client
 from .identity import CachedIdentity
 from .label import Label
 from .login.lane import SERVED_PROTOCOLS, LoginLane
+from .trust import http_context, operator_roots
+from .upstream_proxy import proxy_settings
 from .target import TargetGuard
 from .task_identity import AccountStore, Holds, TaskIdentity
 from .ws_relay import SocketCuts, install_websocket_relay
@@ -340,11 +342,18 @@ class EgressService:
         Raises:
             ProxyCoreError: Already started, or a listener could not start; on
                 a failure everything already started is stopped again.
+            OperatorBundleError: RR_EGRESS_CA_BUNDLE names a path that does not
+                load (``trust.operator_roots``); nothing is started.
         """
         with self._lifecycle:
             # Step 1: one start per service
             if self._core is not None:
                 raise ProxyCoreError('The egress service is already started')
+            # The operator's CA bundles, read once: every upstream context trusts them beside its own roots
+            roots = operator_roots()
+            # The operator's outbound proxy (R368), read once: every upstream connection goes through it,
+            # on a hosted server too (Rod's decision a, upstream_proxy.HONOURED_WHEN_HOSTED)
+            proxy = proxy_settings()
             core = self._core = ProxyCore(workers=self._workers, name='egress')
             _raise_open_files()
 
@@ -357,10 +366,24 @@ class EgressService:
                 # address it connects to: a connection may name its own origin
                 async def make_clients() -> Tuple[httpx.AsyncClient, httpx.AsyncClient]:
                     private, refused = self._allow_private, self._extra_refused
+                    # each its own context (httpcore sets its ALPN on the context as it connects)
                     return (
-                        create_upstream_client(public_only=True, allow_private=private, extra_refused=refused),
                         create_upstream_client(
-                            http2=False, public_only=True, allow_private=private, extra_refused=refused
+                            public_only=True,
+                            allow_private=private,
+                            extra_refused=refused,
+                            verify=http_context(roots),
+                            proxy=proxy,
+                            roots=roots,
+                        ),
+                        create_upstream_client(
+                            http2=False,
+                            public_only=True,
+                            allow_private=private,
+                            extra_refused=refused,
+                            verify=http_context(roots),
+                            proxy=proxy,
+                            roots=roots,
                         ),
                     )
 
@@ -386,10 +409,12 @@ class EgressService:
                         allow_private=self._allow_private,
                         extra_refused=self._extra_refused,
                         verify=verify,
+                        proxy=proxy,
+                        roots=roots,
                     )
 
                 # Kept, so a connection's Test uses the same clients (R344 group 4b)
-                tls_clients = self._tls_clients = TlsClients(http_client, tls_factory)
+                tls_clients = self._tls_clients = TlsClients(http_client, tls_factory, roots)
                 app = create_http_app(
                     identity=self._identity,
                     types=self._types,
@@ -406,7 +431,16 @@ class EgressService:
                 # Step 4: the CONNECT listener for open egress, under the default
                 # policy until E8 wires each org's own
                 handler = connect_handler(
-                    identity=self._identity, policy=DefaultPolicy(), checker=default_checker(self._extra_refused)
+                    identity=self._identity,
+                    # a label whose connection lists its hosts reaches those only (R295); any
+                    # other request under the default policy until E8 wires each org's own
+                    policy=TypeConnectPolicy(self._identity, self._types),
+                    checker=default_checker(self._extra_refused),
+                    # the operator's own proxy, as the nodes' libraries honoured it (R368)
+                    proxy=proxy,
+                    http_proxy=proxy_settings(for_scheme='http'),
+                    roots=roots,
+                    extra_refused=self._extra_refused,
                 )
                 connect = core.add_tcp_listener('connect', handler, self._host, self._configured['connect'])
 
@@ -423,6 +457,10 @@ class EgressService:
                         allow_private=self._allow_private,
                         # the cluster's own ranges, refused as on every other lane (R98 item 32)
                         extra_refused=self._extra_refused,
+                        # the system's roots and the operator's bundles; a connection's CA beside them
+                        context=upstream_context(roots=roots),
+                        roots=roots,
+                        proxy=proxy,
                     )
                     grpc_port['grpc'] = core.add_tcp_listener(
                         'grpc',
@@ -441,6 +479,8 @@ class EgressService:
                     allow_private=self._allow_private,
                     hosted=self._hosted,
                     extra_refused=self._extra_refused,
+                    # the operator's bundles trusted beside the system's; never its proxy (LoginLane's docstring)
+                    roots=roots,
                 )
                 login_host = '127.0.0.1' if self._host == 'localhost' else self._host
                 logins = {}
@@ -725,6 +765,7 @@ class EgressService:
         listing: bool = False,
         audit: Callable[[str], None] = lambda _line: None,
         release: Callable[[], None] = lambda: None,
+        needs: Sequence[str] = (),
     ) -> Dict[str, Any]:
         """
         Run a connection's Test on the proxy's loop, with the listener's upstream client and TLS clients (R344 group 4b).
@@ -742,6 +783,8 @@ class EgressService:
                 call's worker thread outlives it (its time ran out, or the
                 Test was cancelled), once the last such thread has ended. The
                 caller releases its one-at-a-time guard there (R357).
+            needs: What the node the Test runs for needs of its database
+                (``pgvector``); none for a connection's own Test.
 
         Returns:
             The Test's answer.
@@ -777,6 +820,8 @@ class EgressService:
                     extra_refused=served.extra_refused,
                     resolver=served.resolver,
                     context=served.context,
+                    roots=served.roots,
+                    proxy=served.proxy,
                 )
 
         async def guarded() -> Dict[str, Any]:
@@ -793,6 +838,8 @@ class EgressService:
                     listing=listing,
                     audit=audit,
                     linger=lingering.append,
+                    lane=self._lane,
+                    needs=needs,
                 )
             finally:
                 left = [worker for worker in lingering if not worker.done()]

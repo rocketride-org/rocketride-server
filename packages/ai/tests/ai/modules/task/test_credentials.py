@@ -57,6 +57,7 @@ from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.egress.label import Label
 from ai.egress.rules import target_refusal
 from ai.modules.task import task_engine
+from ai.modules.task.launcher.base import LaunchLine
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
@@ -1450,7 +1451,8 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
     The value is what the proxy URL and label are built from (node, control,
     url, host, port, user, verify, scope names); the keyring row it runs on
     (its id, name and fields) and the targets kept for the proxy's rules stay
-    on the control. The launch's own token rides the ``egress`` block only.
+    on the control. The launch's own token rides the launch line only, never
+    the file's ``egress`` block (R294).
     """
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
     ts = _proxied()
@@ -1461,7 +1463,8 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
 
     # The bytes the subprocess runtime writes to its 0600 task file
     egress = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7481}, 'token': 'launch-tok'}
-    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), env={}, egress=egress)
+    line = LaunchLine()
+    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), env={}, egress=egress, line=line)
     task = json.loads(data)
     written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
 
@@ -1479,7 +1482,9 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
         'verify',
     ]
     assert all('credential' not in config for node, config in written.items() if node != 'store_1')
-    assert task['egress'] == egress and data.count(b'launch-tok') == 1
+    assert task['egress'] == {key: value for key, value in egress.items() if key != 'token'}
+    assert b'launch-tok' not in data and task['launchLine'] == 1
+    assert line.egress == egress and line.encode().count(b'launch-tok') == 1
 
     # Nothing of the keyring row: not its id, its name nor any of its fields
     for kept in (ROW.row_id, ROW.name, *ROW.fields.values()):
@@ -2498,3 +2503,47 @@ def test_a_declaration_carries_whether_its_type_takes_patterns():
     schemas = {'buckets': {'properties': [scopes]}}
     decl = credential_decl(service, schema, CredentialTypes([_buckets_type()]), schemas=schemas)
     assert decl.patterns is True
+
+
+# ==== What a node needs of its database ("needs", postgres item 14) ==================
+
+
+def test_a_nodes_declared_need_of_its_database_is_read_and_one_its_type_cannot_meet_refused():
+    from ai.egress.credential_types import CredentialTypes, parse_type
+
+    from ...egress.types_fixture import login
+
+    postgres = parse_type('postgres', login())
+    service = {'credentials': {'type': 'postgres', 'scopes': ['write', {'field': 'database'}], 'needs': ['pgvector']}}
+    schema = {'properties': [{'name': 'database', 'path': 'database', 'type': 'string'}]}
+    decl = credential_decl(service, schema, CredentialTypes([postgres]), schemas={'postgres': login()})
+    assert decl.needs == ('pgvector',)
+    # none declared: none needed
+    assert credential_decl(SERVICE, SCHEMA).needs == ()
+
+    # pgvector is a postgres connection's: a qdrant node cannot need it
+    with pytest.raises(ValueError, match='names pgvector, which only a postgres connection has, not a qdrant one'):
+        credential_decl(_breaking(needs=['pgvector']), SCHEMA)
+    for needs in ('pgvector', ['pgvector', 'pgvector'], ['postgis'], [7]):
+        with pytest.raises(ValueError, match='is a list of what the node needs of its database, each once: pgvector'):
+            credential_decl(_breaking(needs=needs), SCHEMA)
+
+
+# ==== The connection a node runs on (R377) ===========================================
+
+
+@pytest.mark.asyncio
+async def test_the_connection_id_comes_from_the_keyring_and_none_without_one(monkeypatch):
+    """A keyring that offers ids gives the row's; one that does not (or none at all) gives none, so none is sent."""
+    from ai.modules.task import task_credentials
+
+    class Offers:
+        def connection_id(self, row_id):
+            return 'c' * 32 if row_id == 'row-1' else 'd' * 32
+
+    monkeypatch.setattr(task_credentials, 'keyring_backend', lambda: Offers())
+    assert await task_credentials.connection_id_of('row-1') == 'c' * 32
+    monkeypatch.setattr(task_credentials, 'keyring_backend', lambda: object())
+    assert await task_credentials.connection_id_of('row-1') is None
+    monkeypatch.setattr(task_credentials, 'keyring_backend', lambda: None)
+    assert await task_credentials.connection_id_of('row-1') is None

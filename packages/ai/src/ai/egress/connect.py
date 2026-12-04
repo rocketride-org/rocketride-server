@@ -24,9 +24,12 @@
 """
 Open egress: CONNECT tunnels to public hosts, with no key (egress proxy plan §6.4).
 
-An engine's ``HTTPS_PROXY`` points at this listener, so every library that
-honours it (and rocketlib's own open-egress client) reaches the web through
-here. A tunnel carries TLS end to end: the proxy never sees inside it, adds no
+rocketlib's own open-egress client reaches the web through this listener,
+naming it from the task file's ``egress`` section. Pointing an engine's
+``HTTPS_PROXY`` here too, so a library that ignores rocketlib comes through
+it, is E8's step (R77), not built: until then an engine inherits the
+server's own proxy variables (the child-env allowlist, R371). A tunnel
+carries TLS end to end: the proxy never sees inside it, adds no
 key and reads no body. What it does decide:
 
 - **Who asks.** A request with a label (``Proxy-Authorization: Bearer
@@ -35,6 +38,9 @@ key and reads no body. What it does decide:
   policy applies (``public``, ``allowlist`` or ``off``). A request without
   either comes from a library that ignored rocketlib: it reaches only the
   platform hosts (PyPI and its file host for ``depends``, the Hugging Face hub).
+  A label whose node holds a connection of a type that lists ``connect``
+  reaches that type's hosts only, resolved with the connection's own fields
+  (:class:`TypeConnectPolicy`, R295).
 - **Where to.** The destination check (:mod:`ai.egress.destination`): the
   proxy resolves the name itself, refuses anything that is not a public
   address, and connects to an address it resolved, never to the name again.
@@ -51,13 +57,26 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import re
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Iterable, List, Optional, Protocol, Tuple
+from typing import Awaitable, Callable, Iterable, List, Optional, Protocol, Tuple, Union
 from urllib.parse import urlsplit
 
-from .destination import DestinationRefused, IPAddress, resolve_destination
+from .credential_types import CredentialType
+from .destination import DestinationRefused, IPAddress, check_proxy_name, resolve_destination
 from .identity import EngineRef, Identity, IdentityError
 from .label import Label, LabelError, parse_label
+from .trust import OperatorRoots
+from .upstream_proxy import (
+    UpstreamProxy,
+    UpstreamProxyError,
+    bypasses,
+    forward_request,
+    open_proxy,
+    through_proxy,
+    tunnel_streams,
+    tunnels_by_name,
+)
 
 #: The longest request head the listener reads before giving up, in bytes.
 MAX_HEAD = 16 * 1024
@@ -146,6 +165,101 @@ class DefaultPolicy:
         return None
 
 
+#: The one port a tunnel to a type's ``connect`` host opens on: TLS, end to end.
+CONNECT_HOST_PORT = 443
+
+#: The refusals of a grant that say only "this label holds no connection of that type", so the next
+#: type is asked: the control has no such account (``no_account``), or it is another type's
+#: (``wrong_provider``). Any other refusal ends the lookup (fail closed).
+_NOT_THIS_TYPE = frozenset({'no_account', 'wrong_provider'})
+
+
+class TypeConnectPolicy:
+    """
+    Open egress bound to a connection type's own hosts (R295): what a type's ``connect`` lists, and nothing else.
+
+    A node that reaches a provider's second host with no key (SharePoint's
+    pre-authenticated ``@microsoft.graph.downloadUrl`` and upload-session
+    ``uploadUrl``, OneDrive's ``*.files.1drv.com``) opens a labelled tunnel
+    for it. Under :class:`DefaultPolicy` that label reaches any public host;
+    here, when the label's node holds a connection of a type that lists
+    ``connect``, the tunnel reaches only those patterns, resolved with that
+    connection's fields (``$tenant.sharepoint.com`` for its own tenant), on
+    port 443. A request with no label, and a label whose node holds no such
+    connection, are judged by the fallback, unchanged (E8 replaces the latter
+    per org).
+
+    The label's connection is found by asking the identity for its grant of
+    each type that lists ``connect``: a node takes one credential type, so at
+    most one answers, and a refusal saying it holds none of that type asks
+    the next. Any other refusal (the keyring unavailable, a scope beyond the
+    connection, the control released) refuses the tunnel with its words:
+    fail closed, never open egress for a label whose connection could not be
+    read.
+    """
+
+    def __init__(
+        self, identity: Identity, types: Iterable[CredentialType], fallback: Optional[EgressPolicy] = None
+    ) -> None:
+        """
+        Args:
+            identity: Answers a label's grant of a type (the listener's own identity, cached).
+            types: The credential types, iterated afresh at each labelled request (the
+                engine's table, ``credential_types()``, which fills as the engine answers;
+                or a tuple), never a one-shot iterator. Those that list ``connect`` are asked.
+            fallback: The policy for a request with no label, and for a label whose node
+                holds no connection of a type that lists ``connect``; :class:`DefaultPolicy`
+                when None.
+        """
+        self._identity = identity
+        self._types = types
+        self._fallback: EgressPolicy = fallback if fallback is not None else DefaultPolicy()
+
+    async def refusal(self, engine: Optional[EngineRef], label: Optional[Label], host: str, port: int) -> Optional[str]:
+        """
+        Refuse a labelled tunnel its connection's type does not list, else ask the fallback.
+
+        Args:
+            engine: The calling engine, or None for a request with no proof.
+            label: The label asking, or None for a request with no label.
+            host: The destination's name, lowercased.
+            port: The destination's port.
+
+        Returns:
+            A sentence for the user, naming the type and never a field's value; or None.
+        """
+        # Step 1: no label, nothing to bind: the fallback's platform hosts
+        if label is None:
+            return await self._fallback.refusal(engine, label, host, port)
+        # A label always comes with the engine that holds it (the listener checks both); one
+        # without could have no grant read, so it is refused rather than let anywhere
+        if engine is None:
+            return 'A labelled tunnel names no engine, so its connection cannot be read'
+
+        # Step 2: the label's connection among the types that list hosts; one at most answers
+        for ctype in self._types:
+            if not ctype.connect_hosts:
+                continue
+            try:
+                grant = await self._identity.grant(engine, label, ctype.name)
+            except IdentityError as error:
+                if error.code in _NOT_THIS_TYPE:
+                    continue
+                return str(error)
+            if grant is None:
+                continue
+
+            # Step 3: that type's hosts only, resolved with the connection's own fields, on 443
+            if port != CONNECT_HOST_PORT:
+                return f'A {ctype.name} connection opens a tunnel on port {CONNECT_HOST_PORT} only, not {port}'
+            if any(pattern.matches(host, grant.value) for pattern in ctype.connect_hosts):
+                return None
+            return f'{host} is not a host a {ctype.name} connection may reach'
+
+        # Step 4: no connection of a type that lists hosts: the fallback, as before R295
+        return await self._fallback.refusal(engine, label, host, port)
+
+
 def default_checker(extra_refused: Iterable[str] = ()) -> Checker:
     """
     The destination check run on the proxy's worker pool (name resolution blocks).
@@ -228,6 +342,10 @@ def _split_target(target: str) -> Tuple[str, int]:
     Raises:
         ValueError: No port, or a port out of range.
     """
+    # An ASCII host only: a name's other spellings (a soft hyphen, fullwidth
+    # letters) are what IDNA would turn into another name after the checks
+    if not target.isascii():
+        raise ValueError('a CONNECT target names an ASCII host')
     host, sep, port_text = target.rpartition(':')
     if not sep or not host or not port_text.isdigit():
         raise ValueError('a CONNECT target is host:port')
@@ -245,6 +363,15 @@ def _split_target(target: str) -> Tuple[str, int]:
 _NOT_FORWARDED = frozenset(
     {'proxy-authorization', 'proxy-connection', 'connection', 'keep-alive', 'te', 'upgrade', 'x-rr-engine'}
 )
+
+
+def _is_literal(host: str) -> bool:
+    """Whether a host is an address, not a name."""
+    try:
+        ipaddress.ip_address(host.strip('[]'))
+    except ValueError:
+        return False
+    return True
 
 
 def _forward_head(method: str, target: str, head: bytes) -> Tuple[str, int, bytes]:
@@ -267,6 +394,8 @@ def _forward_head(method: str, target: str, head: bytes) -> Tuple[str, int, byte
     """
     # Step 1: http:// only, with a host and a usable port (an explicit :0 is
     # refused, not read as the default)
+    if not target.isascii():
+        raise ValueError("A proxied request's URL names an ASCII host")
     url = urlsplit(target)
     if url.scheme.lower() != 'http' or not url.hostname:
         raise ValueError('A proxied request names an http:// URL; https goes through CONNECT')
@@ -296,6 +425,131 @@ def _forward_head(method: str, target: str, head: bytes) -> Tuple[str, int, byte
         out.append(line)
     out.append('Connection: close')
     return url.hostname.lower(), port, ('\r\n'.join(out) + '\r\n\r\n').encode('latin-1')
+
+
+#: The longest chunk-size line of a chunked request body (its size in hex, any extensions).
+_MAX_CHUNK_LINE = 4096
+
+#: A chunk-size line, its CRLF taken off: 1 to 16 hex digits, then any extensions in
+#: visible ASCII (never Python's int(text, 16) leniency: 0x10, 1_0, +10)
+_CHUNK_LINE = re.compile(rb'[0-9A-Fa-f]{1,16}(?:;[\x20-\x7e\t]*)?')
+
+
+def _strict_line(line: bytes) -> None:
+    """
+    Refuse a line (its CRLF taken off) holding a bare CR or LF: a downstream that ends a line there frames another request.
+
+    Raises:
+        ValueError: The line holds one.
+    """
+    if b'\r' in line or b'\n' in line:
+        raise ValueError('A request line or header holds a bare CR or LF')
+
+
+def _body_framing(head: bytes) -> Tuple[str, int]:
+    """
+    How a plain-HTTP request's body is framed, from its head: so exactly that body is forwarded, and nothing after it.
+
+    Args:
+        head: The request head, without the final blank line.
+
+    Returns:
+        ``('length', n)`` for ``Content-Length: n`` (0 with neither header),
+        ``('chunked', 0)`` for ``Transfer-Encoding: chunked``.
+
+    Raises:
+        ValueError: Both headers (RFC 9112 6.3: a request smuggling's
+            shape), a coding other than chunked alone, or a Content-Length
+            that is not one number.
+    """
+    lengths: List[str] = []
+    codings: List[str] = []
+    lines = head.split(b'\r\n')
+    # Every line exactly as a strict downstream reads it: no bare CR or LF inside
+    # one, and no obs-fold (a header continued on a line starting with SP or HTAB)
+    for raw in lines:
+        _strict_line(raw)
+    if any(raw[:1] in (b' ', b'\t') for raw in lines[1:]):
+        raise ValueError('A header continued on another line (obs-fold) is not forwarded')
+    for line in head.decode('latin-1').split('\r\n')[1:]:
+        name, _, value = line.partition(':')
+        name = name.strip().lower()
+        if name == 'content-length':
+            lengths.extend(part.strip() for part in value.split(','))
+        elif name == 'transfer-encoding':
+            codings.extend(part.strip().lower() for part in value.split(',') if part.strip())
+    if lengths and codings:
+        raise ValueError('A request with both Content-Length and Transfer-Encoding is not forwarded')
+    if codings:
+        if codings != ['chunked']:
+            raise ValueError('A request body is forwarded chunked or with a Content-Length, nothing else')
+        return 'chunked', 0
+    if not lengths:
+        return 'length', 0
+    if len(set(lengths)) != 1 or not lengths[0].isdigit():
+        raise ValueError("A request's Content-Length is not one number")
+    return 'length', int(lengths[0])
+
+
+async def _forward_body(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, framing: Tuple[str, int]) -> None:
+    """
+    Send on exactly one request's body, as its head framed it; the engine's side is read no more.
+
+    A second request pipelined after it (or bytes a disagreeing framing
+    would read as one) never reaches the destination: through the
+    operator's proxy it would be routed by its own request line, unchecked;
+    direct, its own Host could name another site on the checked address.
+    A body that breaks off or breaks its framing (a chunk size that is not
+    1 to 16 hex digits, a bare CR or LF in a line) closes the destination's
+    side, so it never sees a partial request as whole. No FIN follows a
+    whole body: the destination's side stays open for its response.
+
+    Args:
+        reader: The engine's connection, past the request head.
+        writer: The destination's (or the operator's proxy's).
+        framing: :func:`_body_framing`'s answer.
+    """
+    kind, length = framing
+    try:
+        if kind == 'length':
+            left = length
+            while left:
+                chunk = await reader.read(min(_CHUNK, left))
+                if not chunk:
+                    raise asyncio.IncompleteReadError(b'', left)
+                writer.write(chunk)
+                await writer.drain()
+                left -= len(chunk)
+        else:
+            while True:
+                line = await reader.readuntil(b'\r\n')
+                if len(line) > _MAX_CHUNK_LINE or not _CHUNK_LINE.fullmatch(line[:-2]):
+                    raise ValueError('a chunk size line')
+                size = int(line[:-2].split(b';', 1)[0], 16)
+                writer.write(line)
+                if size == 0:
+                    # the trailer section, up to its blank line, each line strict
+                    while True:
+                        trailer = await reader.readuntil(b'\r\n')
+                        _strict_line(trailer[:-2])
+                        if trailer[:1] in (b' ', b'\t'):
+                            raise ValueError('a trailer continued on another line')
+                        writer.write(trailer)
+                        if trailer == b'\r\n':
+                            break
+                    break
+                data = await reader.readexactly(size + 2)
+                if data[-2:] != b'\r\n':
+                    raise ValueError('a chunk ends with CRLF')
+                writer.write(data)
+                await writer.drain()
+        # No FIN after the body: nginx (proxy_ignore_client_abort off) and Squid
+        # (half_closed_clients off) read one as the client gone and drop the
+        # response. The engine's side is read no more; the destination's stays
+        # open until its response ends (the handler closes it then)
+        await writer.drain()
+    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError, ConnectionError, OSError):
+        writer.close()
 
 
 async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, source: asyncio.StreamWriter) -> None:
@@ -330,20 +584,37 @@ def connect_handler(
     identity: Identity,
     policy: Optional[EgressPolicy] = None,
     checker: Optional[Checker] = None,
+    proxy: Optional[UpstreamProxy] = None,
+    http_proxy: Optional[UpstreamProxy] = None,
+    roots: OperatorRoots = OperatorRoots(),
+    extra_refused: Iterable[str] = (),
 ) -> Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]:
     """
     The CONNECT listener's connection handler, for ``ProxyCore.add_tcp_listener``.
+
+    Behind the operator's own proxy (R368), a destination its checks let
+    through goes on through that proxy, as the nodes' libraries sent it
+    before: a tunnel with CONNECT to the checked address (HTTPS_PROXY's), a
+    plain-HTTP request in absolute form naming it (HTTP_PROXY's); NO_PROXY honoured; a proxy that
+    cannot be used (socks5) refused, never gone around. Under
+    ``RR_EGRESS_PROXY_RESOLVES`` a name only the proxy resolves goes by name,
+    after :func:`~ai.egress.destination.check_proxy_name`.
 
     Args:
         identity: Recognises the calling engine.
         policy: Who may reach which host (:class:`DefaultPolicy` when None).
         checker: The destination check (:func:`default_checker` when None).
+        proxy: The operator's outbound proxy for a tunnel (HTTPS_PROXY, else ALL_PROXY), or None.
+        http_proxy: Its proxy for a plain-HTTP request (HTTP_PROXY, else ALL_PROXY), or None.
+        roots: The operator's bundles, for an ``https://`` proxy.
+        extra_refused: The cluster's own ranges, for a name checked by name.
 
     Returns:
         The handler.
     """
     policy = policy or DefaultPolicy()
     checker = checker or default_checker()
+    refused = tuple(extra_refused)
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         upstream_writer: Optional[asyncio.StreamWriter] = None
@@ -367,11 +638,14 @@ def connect_handler(
             # Step 2: a CONNECT tunnel, or one plain-HTTP request in absolute form
             # (what a client sends through HTTP_PROXY for an http:// URL)
             forward: Optional[bytes] = None
+            framing: Tuple[str, int] = ('length', 0)
             try:
                 if method == 'CONNECT':
                     host, port = _split_target(target)
                 else:
                     host, port, forward = _forward_head(method, target, head[:-4])
+                    # the one body sent on with it: its framing, judged before anything is sent
+                    framing = _body_framing(head[:-4])
             except ValueError as error:
                 writer.write(_reply(400, 'Bad Request', 'bad_target', str(error)))
                 return
@@ -413,24 +687,59 @@ def connect_handler(
             if reason is not None:
                 writer.write(_reply(403, 'Forbidden', 'egress_refused', reason))
                 return
+            # The operator's proxy for this request: HTTPS_PROXY's for a tunnel,
+            # HTTP_PROXY's for a plain-HTTP request, as the nodes' libraries chose
+            chosen = proxy if forward is None else http_proxy
+            # (R368, Rod's decision b: where only the operator's proxy resolves
+            # public names, a name it alone resolves goes by name, after what
+            # this server can still check)
+            targets: List[Union[IPAddress, str]] = []
             try:
-                addresses = await checker(host, port)
+                if chosen is not None and chosen.by_name and not _is_literal(host) and not bypasses(chosen, host, port):
+                    loop = asyncio.get_running_loop()
+                    name, checked = await loop.run_in_executor(
+                        None, lambda: check_proxy_name(host, port, extra_refused=refused)
+                    )
+                    if tunnels_by_name(chosen, name, port, checked):
+                        # the form checked is the form sent
+                        targets = [name]
+                if not targets:
+                    targets = list(await checker(host, port))
             except DestinationRefused as error:
                 writer.write(_reply(403, 'Forbidden', 'destination_refused', str(error)))
                 return
 
-            # Step 5: connect to an address the proxy resolved, never to the name
+            # Step 5: connect to an address the proxy resolved, never to the name:
+            # direct, or through the operator's proxy (R368) to that very address
             upstream_reader = None
-            for address in addresses:
+            failure = f'{host}:{port} could not be reached'
+            for address in targets:
                 try:
-                    upstream_reader, upstream_writer = await asyncio.wait_for(
-                        asyncio.open_connection(str(address), port), CONNECT_TIMEOUT
-                    )
+                    tunnelled = through_proxy(chosen, host, port, None if isinstance(address, str) else address)
+                except UpstreamProxyError as error:
+                    # A proxy that cannot be used (socks5) is refused, never gone around
+                    writer.write(_reply(502, 'Bad Gateway', 'upstream_unreachable', str(error)))
+                    return
+                try:
+                    if tunnelled and forward is None:
+                        upstream_reader, upstream_writer = await tunnel_streams(
+                            chosen, str(address), port, CONNECT_TIMEOUT, roots
+                        )
+                    elif tunnelled:
+                        upstream_reader, upstream_writer = await open_proxy(chosen, CONNECT_TIMEOUT, roots)
+                        forward = forward_request(chosen, forward, str(address), port)
+                    else:
+                        upstream_reader, upstream_writer = await asyncio.wait_for(
+                            asyncio.open_connection(str(address), port), CONNECT_TIMEOUT
+                        )
                     break
+                except UpstreamProxyError as error:
+                    failure = str(error)
+                    continue
                 except (OSError, asyncio.TimeoutError):
                     continue
             if upstream_reader is None or upstream_writer is None:
-                writer.write(_reply(502, 'Bad Gateway', 'upstream_unreachable', f'{host}:{port} could not be reached'))
+                writer.write(_reply(502, 'Bad Gateway', 'upstream_unreachable', failure))
                 return
 
             # Step 6a: a tunnel: both directions until both have ended
@@ -442,12 +751,13 @@ def connect_handler(
                 )
                 return
 
-            # Step 6b: one plain-HTTP request: its rewritten head, its body, and
-            # its response; the connection ends with the response, so a client
-            # cannot reuse it for another host
+            # Step 6b: one plain-HTTP request: its rewritten head, exactly its
+            # framed body, and its response; nothing the engine sends after the
+            # body is read (a pipelined request), and the connection ends with
+            # the response, so a client cannot reuse it for another host
             upstream_writer.write(forward)
             await upstream_writer.drain()
-            body = asyncio.ensure_future(_pump(reader, upstream_writer, writer))
+            body = asyncio.ensure_future(_forward_body(reader, upstream_writer, framing))
             try:
                 await _pump(upstream_reader, writer, upstream_writer)
             finally:

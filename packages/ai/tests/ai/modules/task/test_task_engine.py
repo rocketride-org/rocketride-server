@@ -1318,8 +1318,9 @@ async def test_start_authorizes_the_resolved_pipeline(monkeypatch, components, e
 
     assert [request for _, request in calls['authorize']] == [target]
     assert calls['authorize'][0][0]['public_endpoint'] is public
-    # What RUNS keeps its placeholders (plan 6.2): the task file carries the
-    # spec as written plus the engine's default env (the referenced values)
+    # What RUNS keeps its placeholders (plan 6.2): the writer gets the spec as
+    # written plus the engine's default env (the referenced values), which it
+    # puts on the launch line, never in the task file (R293)
     written = t._task_file_bytes.call_args.args[0]
     default_env = t._task_file_bytes.call_args.kwargs['env']
     assert '${' in json.dumps(written['components'])

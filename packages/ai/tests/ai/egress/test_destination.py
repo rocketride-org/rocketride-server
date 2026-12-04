@@ -35,7 +35,7 @@ import socket
 
 import pytest
 
-from ai.egress.destination import DestinationRefused, check_address, resolve_destination
+from ai.egress.destination import DestinationRefused, check_address, check_proxy_name, host_name, resolve_destination
 
 
 def _answers(*addresses):
@@ -297,3 +297,90 @@ def test_the_mapped_loopback_the_private_setting_lets_through_is_still_refused_w
     assert resolve_destination('::ffff:127.0.0.1', 80, resolver=_never, allow_private=True)
     with pytest.raises(DestinationRefused, match='cluster'):
         resolve_destination('::ffff:127.0.0.1', 80, resolver=_never, extra_refused=['127.0.0.0/8'], allow_private=True)
+
+
+# ==== A name only the operator's proxy resolves (RR_EGRESS_PROXY_RESOLVES) ===============
+
+
+@pytest.mark.parametrize(
+    'host',
+    ['metadata.google.internal', 'METADATA.goog.', 'metadata', 'instance-data', 'instance-data.ec2.internal'],
+)
+def test_a_metadata_services_name_is_refused_by_name_even_where_private_is_allowed(host):
+    for allow_private in (False, True):
+        with pytest.raises(DestinationRefused, match='a cloud metadata service'):
+            check_proxy_name(host, 443, resolver=_fails, allow_private=allow_private)
+
+
+@pytest.mark.parametrize(
+    'host', ['localhost', 'db.internal', 'printer.local', 'x.localhost', 'nas.home.arpa', 'api.default.svc']
+)
+def test_a_name_that_is_never_public_is_refused_where_private_is_not_allowed(host):
+    with pytest.raises(DestinationRefused, match='a name that is never public'):
+        check_proxy_name(host, 443, resolver=_fails)
+    # On a server that allows its own network, only the proxy decides it
+    assert check_proxy_name(host, 443, resolver=_fails, allow_private=True)[1] is None
+
+
+def test_a_name_resolving_here_is_checked_as_any_destination_and_its_addresses_returned():
+    with pytest.raises(DestinationRefused, match='169.254.169.254'):
+        check_proxy_name('innocent.example.com', 443, resolver=_answers('169.254.169.254'))
+    with pytest.raises(DestinationRefused):
+        check_proxy_name('pods.example.com', 443, resolver=_answers('10.42.0.7'), extra_refused=['10.42.0.0/16'])
+    assert check_proxy_name('api.example.com', 443, resolver=_answers('93.184.216.34'))[1] == [
+        ipaddress.ip_address('93.184.216.34')
+    ]
+
+
+def test_a_name_only_the_proxy_resolves_is_left_to_the_proxy():
+    assert check_proxy_name('api.example.com', 443, resolver=_fails) == ('api.example.com', None)
+
+
+# ==== One form of a name, judged and sent (Egres's audit of item 7) ======================
+
+
+@pytest.mark.parametrize(
+    'host, form',
+    [
+        ('API.Example.COM.', 'api.example.com'),
+        ('meta\xaddata.goog', 'metadata.goog'),  # a soft hyphen, which IDNA drops
+        ('\uff4d\uff45\uff54\uff41\uff44\uff41\uff54\uff41.goog', 'metadata.goog'),  # fullwidth letters
+        ('b\u00fccher.example', 'xn--bcher-kva.example'),
+        ('[2001:db8::1]', '2001:db8::1'),
+        ('10.0.0.1', '10.0.0.1'),
+    ],
+    ids=['case and dot', 'soft hyphen', 'fullwidth', 'unicode', 'bracketed v6', 'v4'],
+)
+def test_a_host_has_one_form_the_one_idna_sends(host, form):
+    assert host_name(host) == form
+
+
+def test_a_name_idna_cannot_encode_is_refused():
+    with pytest.raises(DestinationRefused, match='is not a host name'):
+        host_name('a..b.example')
+
+
+@pytest.mark.parametrize(
+    'host',
+    [
+        'meta\xaddata.goog',
+        'instance\xad-data',
+        '\uff4d\uff45\uff54\uff41\uff44\uff41\uff54\uff41.google.internal',
+        'METADATA.GOOG.',
+    ],
+    ids=['soft hyphen', 'soft hyphen 2', 'fullwidth', 'case and dot'],
+)
+def test_a_metadata_name_spelled_another_way_is_refused_as_the_name_idna_makes_of_it(host):
+    with pytest.raises(DestinationRefused, match='a cloud metadata service'):
+        check_proxy_name(host, 443, resolver=_fails)
+
+
+def test_the_name_returned_is_the_one_checked_and_resolved():
+    seen = []
+
+    def resolve(host, port, **_kwargs):
+        seen.append(host)
+        return _answers('93.184.216.34')(host, port)
+
+    name, addresses = check_proxy_name('API.b\u00fccher.example.', 443, resolver=resolve)
+    assert name == 'api.xn--bcher-kva.example' and seen == [name] and addresses

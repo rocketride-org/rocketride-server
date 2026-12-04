@@ -39,10 +39,12 @@ import ipaddress
 import itertools
 import socket
 import ssl
+import tempfile
 import threading
 import time
 from concurrent import futures
 from dataclasses import replace
+from pathlib import Path
 
 import grpc
 import h2.config
@@ -64,6 +66,7 @@ from ai.egress.flows import FLOWS, TokenFlow, register
 from ai.egress.grpc_relay import GrpcRelay
 from ai.egress.identity import EngineRef, Grant, IdentityError
 from ai.egress.label import Label
+from ai.egress.trust import operator_roots
 
 from .types_fixture import kind, types_of
 
@@ -1469,3 +1472,150 @@ def test_a_status_field_that_is_no_number_never_goes_on_as_it_came():
     assert kept == [(b'grpc-status', str(grpc_relay.UNKNOWN).encode())]
     kept, withheld = grpc_relay._Stream._filter([(b':status', b'2x0')], leaks, response=True)
     assert kept == [] and withheld
+
+
+# ==== A server's private CA (R365): the connection's own, and the operator's ===========
+
+
+class _CaIdentity(_Identity):
+    """Every label granted with one origin and, when given, the connection's own CA in its plain fields."""
+
+    def __init__(self, origin: str, ca: str = '') -> None:
+        super().__init__(origin)
+        self.ca = ca
+
+    async def grant(self, engine, label, provider):
+        granted = await super().grant(engine, label, provider)
+        return replace(granted, fields={'ca': self.ca} if self.ca else {})
+
+
+def _ca_types():
+    bearer = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
+    return types_of(
+        echo=kind(bearer, names=('url', 'apikey', 'ca'), transport='grpc', grpcServices=['pkg.Echo'], tls={'ca': '$ca'})
+    )
+
+
+def _tls_provider(tls_files):
+    cert, key = tls_files
+    with open(cert, 'rb') as f:
+        cert_pem = f.read()
+    with open(key, 'rb') as f:
+        key_pem = f.read()
+    return _Provider(grpc.ssl_server_credentials([(key_pem, cert_pem)])), cert_pem.decode('ascii')
+
+
+def _refusal(port, path='/pkg.Echo/Unary'):
+    """A call's refused status and its details."""
+    with _channel(port) as channel:
+        with pytest.raises(grpc.RpcError) as refused:
+            _unary(channel, path)
+    return refused.value.code(), refused.value.details()
+
+
+def test_a_connections_own_ca_reaches_a_milvus_behind_it_and_none_is_named_as_untrusted(core, tls_files):
+    tls, cert_pem = _tls_provider(tls_files)
+    try:
+        origin = f'https://127.0.0.1:{tls.port}'
+        # the relay's own context trusts only the usual roots: the connection's CA is what reaches it
+        relay = GrpcRelay(identity=_CaIdentity(origin, cert_pem), types=_ca_types(), allow_private=True)
+        with _channel(_listen(core, relay)) as channel:
+            response, _ = _unary(channel, '/pkg.Echo/Unary')
+        assert response == b'echo:hi' and tls.calls == 1
+
+        # without it: unavailable, the cause named, the handler never run
+        bare = GrpcRelay(identity=_CaIdentity(origin), types=_ca_types(), allow_private=True)
+        code, details = _refusal(_listen(core, bare))
+        assert code == grpc.StatusCode.UNAVAILABLE and 'certificate' in details
+        assert tls.calls == 1
+    finally:
+        tls.server.stop(0)
+
+
+def test_a_ca_stored_before_the_check_that_is_not_pem_is_refused_before_anything_is_sent(core, provider):
+    origin = f'http://127.0.0.1:{provider.port}'
+    calls = provider.calls
+    relay = GrpcRelay(identity=_CaIdentity(origin, 'not a certificate'), types=_ca_types(), allow_private=True)
+    code, details = _refusal(_listen(core, relay))
+    assert code == grpc.StatusCode.PERMISSION_DENIED
+    assert 'The echo connection cannot be used: ca is not the PEM text of a certificate' in details
+    assert provider.calls == calls
+
+
+def test_each_ca_has_its_own_context_and_its_connections_are_pooled_apart(tls_files):
+    cert_pem = Path(tls_files[0]).read_text(encoding='ascii')
+    relay = GrpcRelay(identity=_CaIdentity('https://127.0.0.1:1'), types=_ca_types(), allow_private=True)
+    echo = _ca_types().get('echo')
+    plain = Grant(HEX, 'store', 'echo', 'https://127.0.0.1:1', {'apikey': APIKEY}, targets=())
+    with_ca = replace(plain, fields={'ca': cert_pem})
+    # no CA: the relay's own context, pooled under the origin alone
+    assert relay.context_for(echo, plain) == ('', relay.context)
+    # a CA: a context of its own, the same one each time, keyed by the PEM's digest
+    key, context = relay.context_for(echo, with_ca)
+    assert key and context is not relay.context and relay.context_for(echo, with_ca) == (key, context)
+    other_pem = Path(_make_cert(Path(tempfile.mkdtemp()))[0]).read_text(encoding='ascii')
+    other_key, other_context = relay.context_for(echo, replace(plain, fields={'ca': other_pem}))
+    assert other_key != key and other_context is not context
+
+
+def test_the_operators_bundle_reaches_a_milvus_behind_a_private_ca_with_no_field(core, tls_files):
+    # Before the conversion, GRPC_DEFAULT_SSL_ROOTS_FILE_PATH on the engine did this for every node
+    tls, _ = _tls_provider(tls_files)
+    try:
+        origin = f'https://127.0.0.1:{tls.port}'
+        roots = operator_roots({'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH': tls_files[0]})
+        relay = GrpcRelay(identity=_CaIdentity(origin), types=_ca_types(), allow_private=True, roots=roots)
+        with _channel(_listen(core, relay)) as channel:
+            response, _ = _unary(channel, '/pkg.Echo/Unary')
+        assert response == b'echo:hi'
+    finally:
+        tls.server.stop(0)
+
+
+def test_one_origin_reached_with_two_cas_never_shares_a_tls_session(core, tls_files):
+    # On one engine connection: a call whose CA the provider's certificate is issued by succeeds;
+    # a call to the same origin with another CA is refused, never sent on the first call's connection
+    tls, cert_pem = _tls_provider(tls_files)
+    other_pem = Path(_make_cert(Path(tempfile.mkdtemp()))[0]).read_text(encoding='ascii')
+    try:
+        origin = f'https://127.0.0.1:{tls.port}'
+
+        class ByAccount(_CaIdentity):
+            async def grant(self, engine, label, provider):
+                granted = await _Identity.grant(self, engine, label, provider)
+                return replace(granted, fields={'ca': cert_pem if label.account == 'store' else other_pem})
+
+        relay = GrpcRelay(identity=ByAccount(origin), types=_ca_types(), allow_private=True)
+        with _channel(_listen(core, relay)) as channel:
+            response, _ = _unary(channel, '/pkg.Echo/Unary')
+            assert response == b'echo:hi' and tls.calls == 1
+            with pytest.raises(grpc.RpcError) as refused:
+                _unary(channel, '/pkg.Echo/Unary', metadata=_hooks(label=str(Label(HEX, 'other'))))
+        assert refused.value.code() == grpc.StatusCode.UNAVAILABLE and tls.calls == 1
+    finally:
+        tls.server.stop(0)
+
+
+def test_a_types_own_connect_timeout_bounds_its_upstream_connect(core):
+    # A provider that accepts TCP and never answers TLS: refused at the type's 1 s, not the relay's 10 s
+    background = asyncio.new_event_loop()
+    thread = threading.Thread(target=background.run_forever, daemon=True)
+    thread.start()
+
+    async def never_answers(reader, writer):
+        await asyncio.sleep(60)
+
+    server = asyncio.run_coroutine_threadsafe(asyncio.start_server(never_answers, '127.0.0.1', 0), background).result(5)
+    try:
+        origin = f'https://127.0.0.1:{server.sockets[0].getsockname()[1]}'
+        bearer = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
+        types = types_of(echo=kind(bearer, transport='grpc', grpcServices=['pkg.Echo'], timeouts={'connect': 1}))
+        relay = GrpcRelay(identity=_Identity(origin), types=types, allow_private=True)
+        started = time.monotonic()
+        code, details = _refusal(_listen(core, relay))
+        assert code == grpc.StatusCode.UNAVAILABLE and 'could not be reached in time' in details
+        assert time.monotonic() - started < 6
+    finally:
+        background.call_soon_threadsafe(server.close)
+        background.call_soon_threadsafe(background.stop)
+        thread.join(5)

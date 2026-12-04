@@ -31,7 +31,6 @@ from typing import List, Dict, Any, Callable, Mapping, cast
 import chromadb
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
-from nodes.store_chroma.mode import is_local
 from rocketlib import debug
 import uuid
 import numpy as np
@@ -64,17 +63,15 @@ def _check_server_version(version: str) -> None:
 
 
 class Store(DocumentStoreBase):
-    apikey: str | None = None
     node: str = 'chroma'
     collection: str = ''
-    host: str = ''
-    port: int = 0
     vectorSize: int = 0
     renderChunkSize: int = 32 * 1024 * 1024
     payload_limit: int = 32 * 1024 * 1024
     similarity: str = 'cosine'
     top_k: int | None = None
-    client: chromadb.HttpClient
+    # The control's client (IGlobal), shared by every store it opens; never closed here
+    client: Any = None
     collectionObj: chromadb.Collection | None = None
 
     # Upper bound for the configured top_k. Generous enough for reranker
@@ -83,36 +80,23 @@ class Store(DocumentStoreBase):
     # into a full-collection scan.
     MAX_TOP_K: int = 1000
 
-    @staticmethod
-    def _coerceBool(value: Any) -> bool:
-        """Read a boolean that may arrive as a string from an env-var placeholder."""
-        if isinstance(value, bool):
-            return value
-        text = str(value).strip().lower()
-        if text in ('false', '0', 'no', 'off'):
-            return False
-        # An unresolved '${...}' placeholder is not a deliberate 'off', so it
-        # keeps the safe default rather than silently dropping TLS.
-        return True
-
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any):
         """
-        Initialize the chroma vector store.
+        Initialize the chroma vector store on the control's client.
 
         Args:
             provider: The node's logical type.
-            config: The resolved node config (defaults applied, active branch flattened).
+            config: The call's settings (defaults applied, keys by their short name).
             bag: The endpoint's shared bag.
+            client: The control's Chroma client (``client.connect``), opened on
+                the node's connection at the egress proxy for the node's tenant
+                and database, and shared by every store the control opens.
         """
         # Init the base
         super().__init__(provider, config, bag)
 
         # Save our parameters
         self.collection = config['collection']
-
-        # Remove leading and trailing spaces, leading http/https and :// and trailing slashes
-        self.host = re.sub(r'^https?://', '', (config['host'] or '').strip()).rstrip('/')
-        self.port = self._coercePort(config['port'])
         self.threshold_search = config['score']
 
         # Optional per-node retrieval limit. When set, it controls how many
@@ -121,77 +105,23 @@ class Store(DocumentStoreBase):
         # back to the caller-supplied limit, so existing pipelines are unchanged.
         self.top_k = self._coerceTopK(config.get('top_k'))
 
-        # The key, tenant, database and TLS switch exist on the cloud branch only
-        self.apikey = config.get('apikey')
-        if self.apikey is not None:
-            self.apikey = self.apikey.strip()
-
-        # Chroma Cloud multi-tenancy - both are required by Chroma Cloud
-        # accounts and optional for self-hosted servers
-        self.tenant = (config.get('tenant') or '').strip() or None
-        self.database = (config.get('database') or '').strip() or None
-
-        # TLS for the cloud profile. Defaults on, since Chroma Cloud is
-        # HTTPS-only; a self-hosted server behind plain HTTP turns it off.
-        self.ssl = self._coerceBool(config.get('ssl', True))
-
         # The metric is pinned for new collections: Chroma accepts l2, ip or
         # cosine (hnsw:space); a collection created before the pin keeps its
         # own space, which _distanceSpace reads back for the score rescaling
         self.similarity = 'cosine'
 
-        # Read the same way as the key check (IGlobal._credentials), so the key is
-        # checked exactly when it is sent.
-        local = is_local(config)
-
-        # The Chroma client connects eagerly (identity/tenant validation on construction),
-        # so an incompatible/old server surfaces here as a cryptic error (e.g.
-        # KeyError('_type')). Wrap it so the user gets an actionable message instead of a
-        # silent failure.
-        try:
-            if local:
-                self.client = chromadb.HttpClient(host=self.host, port=self.port)
-            else:
-                # Cloud / remote server. Chroma Cloud only serves HTTPS, and a
-                # plain HTTP request against the TLS port hangs or is rejected
-                # with "illegal request line" -- so TLS is the default. It stays
-                # configurable because this profile also covers a self-hosted
-                # server reached over plain HTTP with token auth, which the
-                # removed Settings path supported and which would otherwise lose
-                # its only working configuration.
-                # The API key travels in the x-chroma-token header, and Chroma
-                # Cloud additionally requires the tenant and database.
-                kwargs: Dict[str, Any] = {}
-                if self.tenant:
-                    kwargs['tenant'] = self.tenant
-                if self.database:
-                    kwargs['database'] = self.database
-                self.client = chromadb.HttpClient(
-                    host=self.host,
-                    port=self.port,
-                    ssl=self.ssl,
-                    headers={'x-chroma-token': self.apikey} if self.apikey else None,
-                    **kwargs,
-                )
-        except Exception as e:
-            self.client = None
-            floor = f'{_MIN_CHROMA_VERSION[0]}.{_MIN_CHROMA_VERSION[1]}'
-            raise Exception(
-                f'Failed to connect to Chroma at {self.host}:{self.port}. This may be due to '
-                f'network/connectivity issues, invalid host/port/credentials, or an '
-                f'incompatible/too-old Chroma server (RocketRide requires Chroma server '
-                f'>= {floor}). Original error: {e}'
-            ) from e
+        # The control's client: where the server is, its token and TLS are the
+        # node's connection's, and its tenant and database the node's scopes
+        self.client = client
 
         self._enforceServerVersion()
         return
 
     def __del__(self):
         """
-        Deinitialize the chroma client.
+        Deinitialize the chroma store. The client is the control's: it is let go, never closed here.
         """
         # Deinit everything we did
-        self.apikey = None
         self.collection = ''
         self.renderChunkSize = 0
         self.similarity = 'cosine'
@@ -199,51 +129,13 @@ class Store(DocumentStoreBase):
         self.collectionObj = None
 
     @staticmethod
-    def _coercePort(value: Any, default: int = 8000) -> int:
-        """
-        Coerce a configured port to an int for the chromadb HTTP client.
-
-        The port schema accepts both a number and a string so env-var
-        interpolation (which always yields a string, e.g.
-        '${ROCKETRIDE_CHROMA_PORT}') validates. Normalize here: pass ints and
-        whole-number floats through, parse numeric strings, reject values
-        outside the valid TCP port range 1-65535, and fall back to ``default``
-        for anything unparseable, such as an unresolved placeholder, rather than
-        crashing the client, which requires an int.
-        """
-        if isinstance(value, bool):
-            return default
-        if isinstance(value, int):
-            parsed = value
-        elif isinstance(value, float):
-            # A JSON 'number' may arrive as a float (e.g. 8443.0). Accept
-            # whole-number floats; a fractional port is invalid, so fall back.
-            if not value.is_integer():
-                debug(f'chroma: port {value!r} is not a whole number; using default {default}')
-                return default
-            parsed = int(value)
-        elif isinstance(value, str):
-            try:
-                parsed = int(value.strip())
-            except ValueError:
-                debug(f'chroma: port {value!r} is not numeric (unresolved env var?); using default {default}')
-                return default
-        else:
-            return default
-        if not 1 <= parsed <= 65535:
-            debug(f'chroma: port {parsed} is out of range 1-65535; using default {default}')
-            return default
-        return parsed
-
-    @staticmethod
     def _coerceTopK(value: Any) -> int | None:
         """
         Validate the configured top_k and coerce it to a positive int, or None.
 
         Accepts an int, a whole-number float, or an integer string, rejecting
-        bool. Like the port field, the schema accepts both a number and a
-        string because env-var interpolation always yields a string (e.g.
-        '${ROCKETRIDE_TOP_K}').
+        bool. The schema accepts both a number and a string because env-var
+        interpolation always yields a string (e.g. '${ROCKETRIDE_TOP_K}').
 
         Returns None -- meaning "no override", so retrieval falls back to the
         incoming DocFilter limit -- for an unset/blank value and for a still
@@ -285,7 +177,7 @@ class Store(DocumentStoreBase):
                 return None
             # An unresolved '${...}' placeholder is not a limit the author
             # chose, so it falls back to the caller's limit rather than
-            # failing the node -- the same fallback _coercePort makes.
+            # failing the node.
             if re.fullmatch(r'\$\{[^{}]+\}', text):
                 debug("chroma: top_k contains an unresolved env var; using the caller's DocFilter.limit")
                 return None
@@ -331,8 +223,8 @@ class Store(DocumentStoreBase):
 
         An unknown version is not a rejection (see _getServerVersion). When the floor does
         reject, the handle is cleared first so a caller that survives the raise cannot keep
-        issuing calls against a server we just declared incompatible — matching the
-        connect-failure path above.
+        issuing calls against a server we just declared incompatible. The client itself
+        is the control's, and stays open for the next store's own check.
         """
         server_version = self._getServerVersion()
         if not server_version:
@@ -814,7 +706,11 @@ class Store(DocumentStoreBase):
                     },
                 ]
             }
-            results = self.collectionObj.get(where=filter, include=['documents'], limit=self.renderChunkSize)
+            # The chunk's place is in its metadata, so both are asked for:
+            # Chroma returns only what include names (R350)
+            results = self.collectionObj.get(
+                where=filter, include=['metadatas', 'documents'], limit=self.renderChunkSize
+            )
             # Create a renderChunkSize array with empty
             # entries. This will allow us to join even when
             # a chunk doesn't come back
@@ -824,7 +720,7 @@ class Store(DocumentStoreBase):
                 # Get the info
                 metadata = results['metadatas'][i]
                 content = results['documents'][i]
-                chunk = metadata.chunkId
+                chunk = metadata['chunkId']
 
                 # Should never happen since we gave it an offset
                 if chunk < offset:

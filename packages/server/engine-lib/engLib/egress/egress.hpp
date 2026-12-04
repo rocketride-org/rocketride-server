@@ -97,6 +97,10 @@ struct Credential {
     /// <control>~<node>~<scopes>. Not a secret: it works only together
     /// with the engine's token
     Text label;
+
+    /// The connection the node runs on, by a stable id that is no secret
+    /// (R377): a node keys its own state by it; empty when none was named
+    Text connection;
 };
 
 //-------------------------------------------------------------------------
@@ -122,6 +126,10 @@ struct NodeCredential {
 
     /// "https" when the hop is TLS (k8s), else "http"
     Text scheme;
+
+    /// The connection the node runs on, by a stable id that is no secret
+    /// (R377; ai.egress.client.Credential.connection); empty when none
+    Text connection;
 };
 
 /// The reserved config key the server puts a node's resolved credential

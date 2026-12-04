@@ -105,6 +105,27 @@ inline constexpr size_t MaxLine = 64 * 1024;
 /// How long an unfinished line waits for its end before the sink ends it
 inline constexpr uint32_t PartialMs = 200;
 
+/// Once the exit has begun, how long a write to the real stderr may make no
+/// progress before that stream is stalled and what follows is dropped
+/// (R352 item 9). Before the exit the write waits for ever, as a node's own
+/// write to the real stderr did before the sink: back-pressure, never loss
+inline constexpr uint32_t StallMs = 2000;
+
+//-----------------------------------------------------------------------------
+/// @details
+///		Mark that the process's exit has begun (R352 item 9): from now on
+///		a write to the real stderr that makes no progress for StallMs
+///		stalls that stream, and the sink drops what is written to stderr
+///		after it, so fd 2 keeps draining and nothing waiting on it (the C
+///		runtime's flush at Python's finalization or at the exit, or a dup2
+///		onto fd 2) waits for ever on a real stderr nobody reads. Set at the
+///		start of Python's finalization (an atexit hook registered at its
+///		init), by the exit frame's path and by the monitor's deinit; a
+///		global cancel (the server's stop) counts as the mark too. Once set
+///		it stays set
+//-----------------------------------------------------------------------------
+void exitBegun() noexcept;
+
 //-----------------------------------------------------------------------------
 /// @details
 ///		Install the sink: fd 1 and fd 2 become pipes read by the sink, and

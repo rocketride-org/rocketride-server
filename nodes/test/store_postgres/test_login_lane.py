@@ -79,8 +79,13 @@ def _settings(**config):
 # =============================================================================
 
 
-def test_the_service_declares_a_postgres_credential_scoped_by_its_database():
-    assert service('store_postgres')['credentials'] == {'type': 'postgres', 'scopes': ['write', {'field': 'database'}]}
+def test_the_service_declares_a_postgres_credential_scoped_by_its_database_that_needs_pgvector():
+    # The vector store needs pgvector in its database: its connection's Test, run for this node, checks it
+    assert service('store_postgres')['credentials'] == {
+        'type': 'postgres',
+        'scopes': ['write', {'field': 'database'}],
+        'needs': ['pgvector'],
+    }
 
 
 def test_the_node_holds_no_host_port_user_or_password():

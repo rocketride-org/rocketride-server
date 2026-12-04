@@ -24,16 +24,17 @@
 
 The server starts one proxy with itself and stops it on shutdown. Every
 engine launch under spawn registers with it: the proxy mints a per-launch
-token, which the server writes into the task file's ``egress`` block beside
-the proxy's addresses and nowhere else. The launch is known by its engine id,
+token, which the server writes on the launch line the engine reads from its
+stdin, and nowhere else; the task file's ``egress`` block keeps the proxy's
+addresses without it (R294). The launch is known by its engine id,
 minted at every start. Every end of the run revokes the token, a start that
 fails after registering included, and every release of a hold tells the proxy
 to drop what it cached for that control. The proxy's ``holds`` question is
 answered from the engine's live holds.
 
 Most tests drive a recording stand-in for ``EgressService``; the last drives
-the real proxy over loopback, with an engine-side client built from the task
-file's block as rocketlib builds one.
+the real proxy over loopback, with an engine-side client built from the
+launch line's block as rocketlib builds one.
 """
 
 from __future__ import annotations
@@ -156,8 +157,16 @@ def _launchable(ts: TaskServer, *, runtime: str = 'spawn', start=None):
         launches.append(spec)
         raise _LaunchStop()
 
-    t._launcher = SimpleNamespace(name=runtime, task_data_path=tempfile.gettempdir(), start=start or record)
+    # A runtime that delivers the launch line (as spawn does): it rides the spec
+    t._launcher = SimpleNamespace(
+        name=runtime, task_data_path=tempfile.gettempdir(), start=start or record, delivers_launch_line=True
+    )
     return t, launches
+
+
+def _line_egress(spec: Any) -> Dict[str, Any]:
+    """The egress block a launch's line carries, token included (the engine merges it in memory)."""
+    return json.loads(spec.launch_line)['egress']
 
 
 # ---------------------------------------------------------------------------
@@ -175,13 +184,16 @@ async def test_a_spawn_launch_carries_the_proxys_block_with_the_token_it_registe
 
     (spec,) = launches
     task = json.loads(spec.task_file)
-    assert set(task) == {'config', 'paths', 'nodeId', 'taskId', 'type', 'egress'}
-    block = task['egress']
+    assert set(task) == {'config', 'paths', 'nodeId', 'taskId', 'type', 'egress', 'launchLine'}
+    block = _line_egress(spec)
     assert block['runtime'] == 'spawn' and block['host'] == '127.0.0.1'
+    # The file keeps the addresses, the line the token (R294)
+    assert task['egress'] == {key: value for key, value in block.items() if key != 'token'}
     # The launch is known by its engine id, minted at this start
     assert service.registered == [str(t.engine_id)]
     assert block['token'] == f'token-{t.engine_id}-1'
-    # Only in the task file: not on the command line, in the environment, or on the engine
+    # Only on the launch line: not in the task file, on the command line, in the environment, or on the engine
+    assert block['token'].encode('utf-8') not in spec.task_file
     assert not any(block['token'] in arg for arg in spec.args)
     assert not any(block['token'] in value for value in spec.env.values())
     assert not any(block['token'] in repr(value) for value in vars(t).values())
@@ -196,7 +208,7 @@ async def test_every_launch_registers_under_its_own_engine_id():
         t, launches = _launchable(ts)
         with pytest.raises(_LaunchStop):
             await TaskEngine.start_task(t)
-        tokens.append(json.loads(launches[0].task_file)['egress']['token'])
+        tokens.append(_line_egress(launches[0])['token'])
 
     assert service.registered == ['1', '2']
     assert tokens[0] != tokens[1]
@@ -225,6 +237,8 @@ async def test_no_block_without_a_proxy_or_under_a_runtime_not_wired_yet(monkeyp
         await TaskEngine.start_task(t)
 
     assert 'egress' not in json.loads(launches[0].task_file)
+    # Nothing secret to carry either: no launch line
+    assert launches[0].launch_line is None
     assert service.registered == [] and service.revoked == []
     assert ts._egress_engines == {}
 
@@ -243,7 +257,7 @@ async def test_a_start_that_fails_after_registering_revokes_the_token():
     with pytest.raises(_LaunchStop):
         await TaskEngine.start_task(t)
 
-    token = json.loads(launches[0].task_file)['egress']['token']
+    token = _line_egress(launches[0])['token']
     assert service.revoked == [str(t.engine_id)]
     assert service.recognises(token) is None
     assert ts._egress_engines == {}
@@ -820,7 +834,7 @@ async def test_the_real_proxy_knows_a_launch_while_it_runs_and_refuses_it_after(
 
         async def running(spec):
             """The engine runs: it asks while held, then after its control let go."""
-            block = json.loads(spec.task_file)['egress']
+            block = _line_egress(spec)
             blocks.append(block)
             answers.append(ask(block))
             TaskEngine.release(t, CONTROL_ID)

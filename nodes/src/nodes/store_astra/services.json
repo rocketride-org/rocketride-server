@@ -59,7 +59,7 @@
 	//  Optional:
 	//      Rendering hints to the UI which indicate which fields of
 	//      the configuration should be used to display information
-	"tile": ["Mode: ${parameters.astra_db.profile}", "Collection: ${parameters.astra_db.collection}"],
+	"tile": ["Collection: ${parameters.astra_db.collection}"],
 	//
 	//	Optional:
 	//		As a pipe component, define what this pipe component takes
@@ -78,7 +78,15 @@
 	// Test configuration for automated node testing
 	//
 	"test": {
-		"profiles": ["local"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node (the node's config names none): its fields and secret fields,
+		// as rrext_credentials create takes them
+		//
+		"connection": {
+			"fields": { "url": "http://localhost:8080", "scopes": ["ROCKETRIDE"] },
+			"secretFields": { "applicationToken": "test-token" } // gitleaks:allow (a dummy token: the local test Data API's)
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -130,39 +138,11 @@
 	},
 	//
 	// Optional:
-	//     Local property definitions. The host type is the selector: the
-	//     endpoint and the token are branch-specific; the collection, the
-	//     score and the tool name are referenced by both branches, so they
-	//     are shared and stored flat.
+	//     Local property definitions. The endpoint and the token are the
+	//     connection's (see "credentials" below); the collection, the score
+	//     and the tool name are the node's.
 	//
 	"propertyDefinitions": {
-		"astra_db.api_endpoint": {
-			"type": "string",
-			"title": "API Endpoint",
-			"description": "Enter the server API endpoint e.g. https://<database-id>-<region>.apps.astra.datastax.com",
-			"required": true
-		},
-		"astra_db.local.api_endpoint": {
-			"type": "string",
-			"title": "API Endpoint",
-			"description": "Data API endpoint of your own server",
-			"default": "http://localhost:8080"
-		},
-		"astra_db.application_token": {
-			"type": "string",
-			"title": "Application Token",
-			"description": "Enter the server API application token",
-			"secret": true,
-			"env": "ROCKETRIDE_ASTRA_DB_APPLICATION_TOKEN",
-			"required": true
-		},
-		"astra_db.local.application_token": {
-			"type": "string",
-			"title": "Application Token",
-			"description": "Token your own Data API server expects",
-			"secret": true,
-			"default": "test-token"
-		},
 		"astra_db.serverName": {
 			"type": "string",
 			"title": "Tool Server Name",
@@ -177,25 +157,24 @@
 	// Required:
 	//     Defines the properties shown in the node's config panel, in order
 	//
-	"properties": [
-		{
-			"name": "profile",
-			"title": "Type of Astra DB host",
-			"description": "Connect to...",
-			"type": "string",
-			"default": "cloud",
-			"enum": {
-				"cloud": {
-					"title": "Astra DB cloud server",
-					"properties": ["astra_db.api_endpoint", "astra_db.application_token", { "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "astra_db.serverName"]
-				},
-				"local": {
-					"title": "Local test server",
-					"properties": ["astra_db.local.api_endpoint", "astra_db.local.application_token", { "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "astra_db.serverName"]
-				}
-			}
-		}
-	],
+	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "astra_db.serverName"],
+	//
+	// Optional:
+	//     The connection this node reaches Astra DB with: a keyring
+	//     connection of the shared "astra" type (core/services.credentials.json),
+	//     which holds the Data API endpoint (an Astra DB database, a custom
+	//     domain or your own Data API server), its application token and the
+	//     collections it may reach. The node's config names none and holds no
+	//     token: each level (a person, a team, the workspace) chooses a
+	//     connection for the node, and the egress proxy writes its token into
+	//     each request. The collection stays a per-call parameter: the scope
+	//     is per call, so the node is granted every collection the connection
+	//     lists and the proxy judges each request's collection against them.
+	//
+	"credentials": {
+		"type": "astra",
+		"scopes": [{ "field": "collection", "perCall": true }]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "cloud",
@@ -217,9 +196,32 @@
 				"serverName": "astra"
 			}
 		},
+		// The host type, the endpoint and the token are the connection's now. The
+		// token goes without a word; where the pipe sent its requests is named, so
+		// the connection is made for it: the host type too, since a local pipe that
+		// kept the defaults stored no endpoint
 		"dropped": [
 			"mode",
-			"provider"
+			"provider",
+			"profile",
+			"api_endpoint",
+			"application_token"
+		],
+		"warn": [
+			{
+				"key": "profile",
+				"message": "this pipe used the Astra DB host type {value} (local: your own Data API server, at http://localhost:8080 unless it named another; cloud: an Astra DB database): choose an Astra DB connection to that endpoint in Settings > Agent Connections"
+			},
+			{
+				"key": "api_endpoint",
+				"message": "this pipe reached the Astra DB Data API at {value}: choose an Astra DB connection whose URL is that endpoint in Settings > Agent Connections"
+			},
+			// The variable the pipe's token may have come from, named by the endpoint
+			// it went with: a rule on the token itself would name a token stored as is
+			{
+				"key": "api_endpoint",
+				"message": "if this pipe's application token for {value} was the variable ROCKETRIDE_ASTRA_DB_APPLICATION_TOKEN, give its value to that Astra DB connection: the pipe no longer reads the variable"
+			}
 		]
 	}
 }

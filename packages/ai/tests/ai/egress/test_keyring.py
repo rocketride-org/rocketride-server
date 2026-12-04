@@ -50,7 +50,7 @@ from ai.egress.keyring import AccountRef, keyring_backend, secret_fields, set_ke
 from ai.egress.service import EgressService
 from ai.egress.task_identity import KeyringAccountStore
 
-from .types_fixture import bearer, kind, types_of
+from .types_fixture import arangoish, bearer, kind, types_of
 
 CONTROL = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{CONTROL}'
@@ -536,6 +536,62 @@ async def test_a_secret_the_proxy_cannot_place_is_refused_naming_the_type_and_ne
     assert refused.value.__cause__ is None and refused.value.__context__ is None
 
 
+#: A type a connection holds a Basic user or a JWT of, never both (oneOf user or token).
+ARANGO_TYPES = types_of(arangoish=arangoish())
+
+
+def _arango_store(backend, fields, secrets):
+    """A store over one arangoish row holding the given fields and secrets, for node graph_1."""
+    row = _row('row-a', provider='arangoish', origin='', scopes=(), fields=fields)
+    backend.rows['row-a'] = row
+    backend.secrets['row-a'] = json.dumps(secrets)
+    return KeyringAccountStore(
+        lambda control_id, node_id: (row, (), ()) if node_id == 'graph_1' else None, types=ARANGO_TYPES
+    )
+
+
+async def test_a_row_holding_one_way_in_is_granted(backend):
+    store = _arango_store(backend, {'url': 'https://arango.example.com', 'user': 'root'}, {'password': SECRET})
+
+    grant = await store.lookup(CONTROL_ID, 'graph_1', 'arangoish')
+
+    assert (grant.value('user'), grant.value('password'), grant.value('token')) == ('root', SECRET, None)
+
+
+@pytest.mark.parametrize(
+    'fields, secrets, said',
+    [
+        (
+            {'url': 'https://arango.example.com', 'user': 'root'},
+            {'password': SECRET, 'token': 'jwt-REAL-token'},
+            'The arangoish connection holds user and token together: a connection holds exactly one of user or token',
+        ),
+        (
+            {'url': 'https://arango.example.com', 'user': ''},
+            {'password': SECRET},
+            'The arangoish connection holds none of user or token: a connection holds exactly one of them',
+        ),
+        (
+            {'url': 'https://arango.example.com', 'user': 'ro:ot'},
+            {'password': SECRET},
+            'The arangoish connection\'s user holds a ":", which the user of a Basic credential cannot hold',
+        ),
+    ],
+    ids=['both groups', 'neither group', 'user holding a colon'],
+)
+async def test_a_row_its_placements_could_never_write_is_refused_as_its_grant_is_built(backend, fields, secrets, said):
+    # A row saved before the rule, or written past the server's checks, is refused here and never sent half
+    store = _arango_store(backend, fields, secrets)
+
+    with pytest.raises(IdentityError) as refused:
+        await store.lookup(CONTROL_ID, 'graph_1', 'arangoish')
+
+    assert (refused.value.status, refused.value.code) == (403, 'unsupported_credential')
+    assert str(refused.value) == said
+    assert SECRET not in str(refused.value) and 'jwt-REAL-token' not in str(refused.value)
+    assert 'ro:ot' not in str(refused.value)
+
+
 # ==== The sealed form =================================================================
 
 
@@ -701,3 +757,68 @@ def test_a_node_client_built_from_its_resolved_value_reaches_the_provider_with_t
     finally:
         service.stop()
         set_keyring_backend(None)
+
+
+# ==== A secret of several fields (the read-only tier, an S3 session token) ===============
+
+
+async def test_a_login_rows_two_passwords_are_both_read_and_each_tier_logs_in_with_its_own(backend):
+    """A database connection with a read-only user holds password and readPassword in one secret."""
+    from ai.egress.login.lane import LoginLane
+
+    from .types_fixture import fixture_types
+
+    types = fixture_types()
+    fields = {'host': '127.0.0.1', 'port': '5432', 'user': 'app', 'readUser': 'reader'}
+    row = _add(
+        backend,
+        AccountRef('row-pg', 'user', 'postgres', 'work', '', fields, ('read', 'write', 'sales')),
+        sealed=json.dumps({'password': 'write-pass', 'readPassword': 'read-pass'}),
+    )
+    store = KeyringAccountStore(
+        lambda control_id, node_id: {(CONTROL_ID, 'db_1'): (row, ('read', 'write'), ('sales',))}.get(
+            (control_id, node_id)
+        ),
+        types=types,
+    )
+
+    grant = await store.lookup(CONTROL_ID, 'db_1', 'postgres')
+    assert grant.secrets == {'password': 'write-pass', 'readPassword': 'read-pass'}
+
+    lane = LoginLane(None, types, allow_private=True, hosted=False)  # type: ignore[arg-type]
+    ctype = types.get('postgres')
+    write = await lane.upstream_for(ctype, grant, 'postgres', 'sales', 'write')
+    read = await lane.upstream_for(ctype, grant, 'postgres', 'sales', 'read')
+    assert (write.user, write.password) == ('app', 'write-pass')
+    assert (read.user, read.password) == ('reader', 'read-pass')
+
+
+async def test_an_s3_rows_session_token_is_read_with_its_key_and_signs_the_request(backend):
+    """An S3 connection with temporary credentials holds secretAccessKey and sessionToken in one secret."""
+    import httpx
+
+    from .types_fixture import fixture_types
+
+    types = fixture_types()
+    fields = {'endpoint': 'https://s3.us-east-1.amazonaws.com', 'region': 'us-east-1', 'accessKeyId': 'ASIAEXAMPLE'}
+    row = _add(
+        backend,
+        AccountRef('row-s3', 'user', 's3', 'work', '', fields, ('reports',)),
+        sealed=json.dumps({'secretAccessKey': 'secret-key', 'sessionToken': 'session-token'}),
+    )
+    store = KeyringAccountStore(
+        lambda control_id, node_id: {(CONTROL_ID, 's3_1'): (row, (), ('reports',))}.get((control_id, node_id)),
+        types=types,
+    )
+
+    grant = await store.lookup(CONTROL_ID, 's3_1', 's3')
+    assert grant.secrets == {'secretAccessKey': 'secret-key', 'sessionToken': 'session-token'}
+
+    # The signer's values, rendered from the grant as the relay renders them
+    signing = types.get('s3').signing
+    values = {name: template.render(grant.value) for name, template in signing.values}
+    signed = signing.signer.sign('GET', httpx.URL('https://s3.us-east-1.amazonaws.com/reports/q1.csv'), [], values)
+    headers = {name.lower(): value for name, value in signed}
+    assert headers['x-amz-security-token'] == 'session-token'
+    assert headers['authorization'].startswith('AWS4-HMAC-SHA256 Credential=ASIAEXAMPLE/')
+    assert 'secret-key' not in json.dumps(signed)

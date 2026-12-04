@@ -260,11 +260,14 @@ class Store(DocumentStoreBase):
 
         pipeline = [vector_search_stage, {'$addFields': {'score': {'$meta': 'vectorSearchScore'}}}]
 
+        # A failed search is the caller's error, as in every other store: it
+        # is logged and raised, never read as no results (R349)
         try:
             results = list(self.collection.aggregate(pipeline))
             debug(f'Results: {results}')
         except OperationFailure as e:
             error(f'OperationFailure: {e}')
+            raise
 
         return self._convertToDocs(results, include_score=True)
 

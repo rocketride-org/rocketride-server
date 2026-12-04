@@ -402,6 +402,15 @@ def _named_value(value: Any) -> str:
     never by its contents. Any other value (a region, a ``${...}``) is named
     as written.
 
+    Several URLs in one value never carry a later one's userinfo out. Read
+    as one URL, ``http://a,http://user:secret@b`` has the host ``a,http:``
+    and the path ``//user:secret@b``, so stripping the host's userinfo alone
+    named the second URL's password. A comma-separated list whose every item
+    starts with a scheme (an ArangoDB cluster's coordinators) is named URL by
+    URL; and whatever is left, a list run together with spaces included,
+    loses the userinfo after every ``://``. A comma inside one URL (in its
+    query) never makes part of it stand alone.
+
     Args:
         value: The stored value.
 
@@ -413,12 +422,16 @@ def _named_value(value: Any) -> str:
     if isinstance(value, (list, tuple, set)):
         return _LIST_VALUE
     text = str(value).strip() if value is not None else ''
+    items = [item.strip() for item in text.split(',')]
+    if len(items) > 1 and all(_URL_SCHEME.match(item) for item in items):
+        return ','.join(_named_value(item) for item in items)
     try:
         parts = urlsplit(text)
     except ValueError:
         return _UNPARSABLE_URL
     if parts.scheme and parts.netloc:
-        return urlunsplit((parts.scheme, parts.netloc.rsplit('@', 1)[-1], parts.path, '', ''))
+        named = urlunsplit((parts.scheme, parts.netloc.rsplit('@', 1)[-1], parts.path, '', ''))
+        return _USERINFO.sub('', named)
     if '@' in text or '?' in text or '#' in text:
         return _UNPARSABLE_URL
     return text
@@ -426,6 +439,12 @@ def _named_value(value: Any) -> str:
 
 #: What a warning names in place of a URL-like value that cannot be parsed (and so cannot be redacted).
 _UNPARSABLE_URL = '(a URL that could not be parsed; open the pipe to see it)'
+
+#: The start of a URL with a scheme (``http://``): an item of a comma-separated URL list starts so.
+_URL_SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*://')
+
+#: The userinfo right after a ``://`` anywhere in a named value (``user:secret@``), up to its last ``@``.
+_USERINFO = re.compile(r'(?<=://)[^/?#\s]*@')
 
 #: What a warning names in place of an object or a list value, whose contents it never prints.
 _OBJECT_VALUE = '<object>'
@@ -782,9 +801,14 @@ class _Component:
         (a dotted key is a path, see ``_values_named``),
         and a ``message`` in which ``{value}`` stands for the stored value
         (trimmed; a URL without its userinfo, query or fragment, see
-        ``_named_value``). One message per distinct non-empty value. Applies
-        to a current config and an old one alike, reading only the blocks
-        that take effect (``active_blocks``).
+        ``_named_value``). One message per distinct non-empty value. A rule
+        marked ``"secret": true`` is on a key that held a secret (a key the
+        node dropped for its connection): its message names nothing of the
+        value, so it holds no ``{value}``, and it is given once when the key
+        holds any non-empty value. It is how a notice reaches exactly the
+        pipes saved before a conversion when the only key they all hold is
+        the secret itself. Applies to a current config and an old one alike,
+        reading only the blocks that take effect (``active_blocks``).
 
         Args:
             config: The stored config.
@@ -800,7 +824,15 @@ class _Component:
             if not isinstance(rule, dict):
                 continue
             key, message = rule.get('key'), rule.get('message')
-            if not isinstance(key, str) or not isinstance(message, str) or '{value}' not in message:
+            if not isinstance(key, str) or not isinstance(message, str):
+                continue
+            if rule.get('secret') is True:
+                # Never the value: the fixed message, once, when the key holds one
+                if '{value}' not in message and message not in found:
+                    if any(_named_value(value) for value in _values_named(config, key, active)):
+                        found.append(message)
+                continue
+            if '{value}' not in message:
                 continue
             for value in _values_named(config, key, active):
                 text = _named_value(value)

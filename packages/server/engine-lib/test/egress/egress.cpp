@@ -247,6 +247,18 @@ TEST_CASE("egress::credential matches ai.egress.client.credential") {
         REQUIRE(credential->url == "http://127.0.0.1:7480/h/s3");
     }
 
+    SECTION("the connection it runs on, when the server named one (R377)") {
+        auto named = egress::credential(
+            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3",
+                     "connection": "0123456789abcdef0123456789abcdef")"));
+        REQUIRE_NO_ERROR(named);
+        REQUIRE(named->connection == "0123456789abcdef0123456789abcdef");
+        auto none = egress::credential(
+            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3")"));
+        REQUIRE_NO_ERROR(none);
+        REQUIRE(none->connection.empty());
+    }
+
     SECTION("scopes asked for win over the node's own") {
         auto credential = egress::credential(
             value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3",

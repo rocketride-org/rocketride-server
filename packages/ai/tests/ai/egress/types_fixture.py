@@ -34,7 +34,9 @@ before the types existed, ported, and the types added since (``s3``,
 answer, so it cannot drift from the shared file. Outside the engine, tests
 that need the engine's types patch ``load_credential_types`` to read it
 (:func:`use_fixture_types`). :func:`kind` builds a type of the same shape for
-one test, and :func:`login` a login type.
+one test, :func:`login` a login type, :func:`arangoish` one with a Basic
+placement beside a bearer one, kept apart by its ``oneOf``, and
+:func:`connecting` one whose labelled tunnels reach its ``connect`` hosts only.
 """
 
 from __future__ import annotations
@@ -59,6 +61,10 @@ BEARER = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}
 SECRET_FIELDS = frozenset(
     {'apikey', 'token', 'signing', 'password', 'readPassword', 'clientSecret', 'serviceAccountKey'}
 )
+
+#: The secret fields that keep their whitespace (``"trim": false``), as the shipped
+#: database passwords declare it, which a login type's passwords must (R376).
+KEPT_FIELDS = frozenset({'password', 'readPassword'})
 
 #: A login type's fields, as the shared database fields name them (its scopes field aside).
 LOGIN_FIELDS = ('host', 'port', 'user', 'password', 'readUser', 'readPassword', 'sslmode', 'sslrootcert')
@@ -86,10 +92,12 @@ def types_of(**schemas: Dict[str, Any]) -> CredentialTypes:
 
 
 def field(name: str, kind: str = 'string') -> Dict[str, Any]:
-    """One expanded field, as the engine resolves a property definition: secret when its name is one."""
+    """One expanded field, as the engine resolves a property definition: secret when its name is one, kept whitespace and all for a password."""
     expanded: Dict[str, Any] = {'name': name, 'path': name, 'type': kind, 'title': name}
     if name in SECRET_FIELDS:
         expanded['secret'] = True
+    if name in KEPT_FIELDS:
+        expanded['trim'] = False
     return expanded
 
 
@@ -231,6 +239,54 @@ def templated(origin: str = 'https://$company.example.com', **extra: Any) -> Dic
     """
     schema = kind(BEARER, origin, names=('apikey',), **extra)
     schema['properties'].insert(0, {**field('company'), 'default': 'api'})
+    return schema
+
+
+#: The fields of a type serving python-arango's two ways in (graph_arango's, once converted):
+#: its server, a Basic user and its password (secret), and a JWT (secret). The engine's test
+#: "a basic placement and a oneOf are checked in the proxy's words" declares the same.
+ARANGO_FIELDS = ('url', 'user', 'password', 'token')
+
+#: python-arango's Basic mode (requests' HTTPBasicAuth): written when the connection holds a user.
+ARANGO_BASIC = {
+    'type': 'header',
+    'name': 'authorization',
+    'basic': {'user': '$user', 'password': '$password'},
+    'optional': True,
+}
+
+#: python-arango's JWT mode: written when the connection holds a token.
+ARANGO_BEARER = {'type': 'header', 'name': 'authorization', 'value': 'bearer $token', 'optional': True}
+
+
+def arangoish(auth: Any = None, **extra: Any) -> Dict[str, Any]:
+    """
+    A type serving both of python-arango's ways in on one header, a connection holding one: ``oneOf`` user or token.
+
+    Args:
+        auth: Its placements; :data:`ARANGO_BASIC` and :data:`ARANGO_BEARER` by default.
+        **extra: Members to set; one set to None is left out (``oneOf=None``: no oneOf).
+    """
+    placements = copy.deepcopy(auth if auth is not None else [ARANGO_BASIC, ARANGO_BEARER])
+    schema = kind(placements, names=ARANGO_FIELDS, oneOf=[['user'], ['token']])
+    schema.update(extra)
+    return {key: value for key, value in schema.items() if value is not None}
+
+
+#: The hosts a SharePoint-like type's labelled tunnels reach (R295): a tenant's two, by its own field.
+SHAREPOINT_HOSTS = ['$tenant.sharepoint.com', '$tenant-my.sharepoint.com']
+
+
+def connecting(connect: Any = None, **extra: Any) -> Dict[str, Any]:
+    """
+    A type whose labelled CONNECT tunnels reach its ``connect`` hosts only: its key, and a plain ``tenant`` field.
+
+    Args:
+        connect: Its ``connect``; :data:`SHAREPOINT_HOSTS` by default.
+        **extra: Its other members.
+    """
+    schema = kind(BEARER, 'https://graph.microsoft.com', names=('apikey', 'tenant'), **extra)
+    schema['connect'] = copy.deepcopy(SHAREPOINT_HOSTS if connect is None else connect)
     return schema
 
 

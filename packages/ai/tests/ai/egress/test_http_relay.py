@@ -1483,6 +1483,60 @@ def test_an_unreachable_upstream_is_a_502_from_the_proxy():
 
 
 @pytest.mark.parametrize(
+    'hold, status, code',
+    [(False, 502, 'upstream_broken'), (True, 504, 'upstream_slow')],
+    ids=['closed after the request', 'silent after the request'],
+)
+def test_a_provider_that_took_the_request_is_told_apart_from_one_never_reached(monkeypatch, hold, status, code):
+    """
+    Egres's parity point (db_hotdata): a node retries a POST only when nothing reached the provider.
+
+    upstream_unreachable and upstream_timeout say nothing went out (safe to send again);
+    upstream_broken and upstream_slow say the request had begun to, and may have been acted on.
+    """
+    import threading
+
+    from ai.egress import http_relay as relay_module
+
+    monkeypatch.setattr(relay_module, 'upstream_timeout', lambda ctype: httpx.Timeout(5.0, read=0.5))
+    listener = socket.create_server(('127.0.0.1', 0))
+    release = threading.Event()
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            data = b''
+            while bytes((13, 10, 13, 10)) not in data:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    return
+                data += chunk
+            if hold:
+                release.wait(10)  # the request went out; no answer comes
+
+    threading.Thread(target=serve, daemon=True).start()
+    core = ProxyCore(workers=1)
+    core.start()
+    try:
+
+        async def make_client():
+            return create_upstream_client(http2=False)
+
+        client = core.call(make_client(), 5)
+        app = create_http_app(
+            identity=_Identity(f'http://127.0.0.1:{listener.getsockname()[1]}'), types=TYPES, client=client
+        )
+        port = core.add_http_app('http', app, '127.0.0.1').port
+        response = httpx.get(f'http://127.0.0.1:{port}/h/openai/v1/models', headers=_hooks(), timeout=20)
+        assert (response.status_code, response.json()['error']) == (status, code)
+        core.call(client.aclose(), 5)
+    finally:
+        release.set()
+        core.stop()
+        listener.close()
+
+
+@pytest.mark.parametrize(
     'scheme, reason',
     [
         ('https', 'loopback'),  # TLS, but an address the cloud's proxy must not reach
@@ -1551,6 +1605,35 @@ def test_a_public_only_connection_opens_to_the_address_it_checked():
     assert asyncio.run(backend.connect_tcp('provider.example', 443)) == 'stream'
     assert lookups == ['provider.example']
     assert connections.hosts == ['93.184.216.34']
+
+
+def test_a_names_addresses_share_one_connect_timeout_never_each_the_whole_of_it():
+    """A3: three dead addresses take the connect timeout once, each given what is left of it."""
+    import time
+
+    class Dead(httpcore.AsyncNetworkBackend):
+        def __init__(self):
+            self.timeouts = []
+
+        async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            self.timeouts.append(timeout)
+            await asyncio.sleep(timeout)
+            raise httpcore.ConnectTimeout(f'{host} did not answer')
+
+    def resolve(host, port, type=0):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port))
+            for address in ('93.184.216.34', '93.184.216.35', '93.184.216.36')
+        ]
+
+    dead = Dead()
+    backend = _PublicBackend(resolver=resolve, inner=dead)
+    started = time.monotonic()
+    with pytest.raises(httpcore.ConnectTimeout):
+        asyncio.run(backend.connect_tcp('provider.example', 443, timeout=0.6))
+    assert time.monotonic() - started < 1.2
+    # each address given what was left: never the whole timeout again
+    assert dead.timeouts[0] <= 0.6 and all(later < earlier for earlier, later in zip(dead.timeouts, dead.timeouts[1:]))
 
 
 def test_a_public_only_connection_to_a_private_answer_is_never_opened():

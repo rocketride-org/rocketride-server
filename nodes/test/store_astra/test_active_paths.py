@@ -11,7 +11,6 @@ pipeline; no Astra account is needed.
 Protocol mocks deliberately cannot substitute for the SDK in these regressions.
 """
 
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -33,7 +32,8 @@ def astra(monkeypatch):
     store = Store.__new__(Store)
     store.collection_name = 'docs'
     store._doesCollectionExist = lambda: True
-    store.database = SimpleNamespace(get_collection=lambda name: collection)
+    # The store keeps its collection's handle, built once when it opens
+    store.collection = collection
     return store, request
 
 
