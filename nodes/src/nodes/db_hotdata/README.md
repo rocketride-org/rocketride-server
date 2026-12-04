@@ -45,13 +45,27 @@ An agent flow: `load_data` the rows, `build_index` on the text column, then `get
 
 ## Configuration
 
-Set an API key and workspace ID on the node (the key can come from the `ROCKETRIDE_DB_HOTDATA_APIKEY` account variable). The default endpoint is `https://api.hotdata.dev`.
+Choose a Hotdata connection for the node (see Authentication). The node's own settings are the database it works on (a scratch database per caller, or an existing one) and the per-call parameters.
 
 For natural-language querying, wire an LLM to the node's `llm` control connection (see `examples/db_hotdata.pipe`). Raw SQL through the `execute` tool works without one.
 
 ### Database lifetime
 
-How long a caller's scratch database lives, counted from its creation: 1 hour, 24 hours (the default) or 7 days. The node keeps the database's id in the caller's node state (key `db_hotdata.database.<digest of the account and lifetime>`) for that long less ten minutes, so the caller's later requests, in any pipeline with the same Hotdata account and lifetime, reuse it and never start on a database about to expire. Once the saved id has expired, the caller's next request creates a new, empty database; Hotdata deletes the old one at its TTL. Nothing else deletes a scratch database: nothing tells the node that a caller has left. The setting does not apply to an attached database (**Existing database ID**).
+How long a caller's scratch database lives, counted from its creation: 1 hour, 24 hours (the default) or 7 days. The node keeps the database's id in the caller's node state (key `db_hotdata.database.<digest of the connection and the lifetime>`) for that long less ten minutes, so the caller's later requests, in any pipeline on the same Hotdata connection with the same lifetime, reuse it and never start on a database about to expire. Once the saved id has expired, the caller's next request creates a new, empty database; Hotdata deletes the old one at its TTL. Nothing else deletes a scratch database: nothing tells the node that a caller has left. The setting does not apply to an attached database (**Existing database ID**).
+
+The connection is named by a stable id the server gives the node (never its key or workspace): the same across the connection's edits and key rotations, another for another connection, so a caller's pipelines on two Hotdata connections keep two databases, as two keys or workspaces did before. A server that names no connection gives none, and the record is then kept under the lifetime alone. When Hotdata answers that a saved database does not exist (a 404 naming a database), such as a record that outlives its database, the node forgets the record, creates a new, empty database for the caller and runs the request once more; a second failure is reported. An attached database is never replaced, and neither is a load into a schema the caller named, whose 404 may be the schema's. A caller's scratch database saved before the node reached Hotdata through its connection is not found again: the caller's next request starts a new, empty one, and the old one is deleted at its TTL.
+
+## Authentication
+
+The node has no `apikey`, `workspace_id` or `api_url` field and holds no key. Its service declares a `hotdata` credential, so the key is the one held by an **Agent Connections** connection of the Hotdata type: add one in Settings → Agent Connections with your Hotdata API key and **Workspace ID**, then choose it for the node (for yourself, your team or the workspace). The node reaches Hotdata through the egress proxy, which writes the connection's key (`Authorization: Bearer`) and workspace (`X-Workspace-Id`) into each request; the node's requests carry neither, and a header of either name the node sent would be dropped, so the key reaches only the connection's workspace. A key that serves two workspaces is two connections.
+
+For one of Hotdata's alternate environments (the node's former **API URL**), set its address as the connection's **Custom endpoint**, and for one behind a private CA, that CA as its **CA certificate**. The proxy forwards only the calls this node makes (creating and deleting a scratch database, running SQL and reading its runs and results, reading the schema, the upload calls, declaring and loading a table, building an index and reading its job); anything else is refused before it leaves the server. It reaches every database and table the key can: a database ID or table name is not judged by the proxy.
+
+A pipeline started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before connections existed still opens: the `apikey`, `workspace_id` and `api_url` it stored are dropped when it is converted, and the conversion names the workspace and any API URL it used, so the connection can be made for them. It also names the account variables a pipe's key came from, `ROCKETRIDE_DB_HOTDATA_APIKEY` (the old field's) and `ROCKETRIDE_DB_HOTDATA_KEY` (the example's and the node test's), so the key they hold can be put in the connection; a key the pipe held as written is never named.
+
+### Uploads
+
+`load_data` with rows reserves an upload, then PUTs the rows to the storage URL Hotdata returns. That PUT does not go to Hotdata's API: it goes through the egress proxy's open-egress listener, TLS end to end and with no key, labelled with the node, so the organization's open-egress policy decides it. Under policy `off` it is refused, and `load_data` with rows (and the `answers` lane) fails with an error naming the storage host; under `allowlist` that storage host must be listed. `load_data` from a `result_id` uploads nothing and is not affected.
 
 ## Limitations
 
@@ -70,6 +84,8 @@ How long a caller's scratch database lives, counted from its creation: 1 hour, 2
   over 12s. Publish latency grows with the number of concurrent publishers; give each agent
   its own table, or its own database, when that matters.
 - Rate limits are dynamic and unpublished; the node honours `Retry-After` and retries shed requests, but a sustained overload surfaces as an error.
+- **A request is retried after a failure to reach Hotdata only when nothing was sent.** The node's requests go to the egress proxy, which answers a failure to reach Hotdata with its own `502` or `504` and a code. `upstream_unreachable` and `upstream_timeout` (a refused connection, DNS, TLS, a connect timeout: nothing reached Hotdata) are retried on every method, `POST` included, within `job_timeout_secs`, as a connection that was never made always was. `upstream_broken` and `upstream_slow` (the request began going out) are retried for `GET` and `DELETE` only, as is Hotdata's own 5xx. A failure to reach the proxy itself is retried on every method.
+- **No redirect is followed.** No Hotdata call is known to redirect; a 3xx answer is raised as an error, where the former `requests` calls followed it.
 - Connections to external warehouses are configured on the Hotdata side, outside RocketRide's view.
 
 ## Notes
@@ -129,8 +145,10 @@ Hotdata runs **Apache DataFusion 54 behind the PostgreSQL parser dialect**. Trea
 
 | Symptom                                           | Cause                                                                                                   |
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"apikey" is required` / `"workspace_id" is required` (a `ConfigError`, raised when the config is resolved) | The required field is blank: set it on the node, or for the key, through the `ROCKETRIDE_DB_HOTDATA_APIKEY` account variable the field references |
-| `HTTP 401` / `HTTP 404` from `get_data`           | Wrong API key, workspace or database ID. Raised at once: only a rejected SQL statement is retried       |
+| `TASK_AUTH_REQUIRED` ("no connection chosen") when the pipeline starts | No level chose a Hotdata connection for the node: add one in Settings → Agent Connections and choose it |
+| `the egress proxy refused it: ...`                | The proxy, not Hotdata, refused the request, in its own words: a call the Hotdata type does not allow, or Hotdata not reached (its `502` / `504`) |
+| `upload PUT to <host> refused by the egress proxy` | The organization's open-egress policy does not allow the storage host Hotdata named for the upload (policy `off`, or `allowlist` without that host) |
+| `HTTP 401` / `HTTP 404` from `get_data`           | Wrong API key, workspace (the connection's) or database ID. Raised at once: only a rejected SQL statement is retried |
 | `raw SQL execution is disabled`                   | Turn on `allow_execute`, or use `get_data` instead                                                      |
 | `only one statement per call`                     | Hotdata rejects semicolon-separated batches                                                             |
 | Unknown function errors                           | A Postgres-only function that DataFusion lacks — check `dialect`                                        |

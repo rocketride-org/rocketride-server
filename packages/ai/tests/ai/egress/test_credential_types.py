@@ -132,10 +132,13 @@ ADDED = {'s3', 'azure_blob', 'microsoft', 'milvus', 'google_storage', 'hydradb',
 #: The API-key types added for the egress proxy's tools (R290): search, scraping, data, documents, video, calls, apps.
 API_KEY_TOOLS = {'exa', 'tavily', 'crustdata', 'firecrawl', 'apify', 'reducto', 'twelvelabs', 'bland', 'v0'}
 
+#: The database REST APIs converted since (R121): Hotdata, with a key and the workspace it works in.
+DATABASE_APIS = {'hotdata'}
+
 
 def test_the_engines_types_are_the_22_providers_those_added_since_the_login_types_and_the_tools_and_all_parse():
     types = fixture_types()
-    assert {t.name for t in types} == PORTED | ADDED | LOGIN_TYPES | API_KEY_TOOLS
+    assert {t.name for t in types} == PORTED | ADDED | LOGIN_TYPES | API_KEY_TOOLS | DATABASE_APIS
     assert {t.name for t in types if t.protocol} == LOGIN_TYPES
 
 
@@ -197,6 +200,7 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         'pipedrive',
         *ADDED,
         *API_KEY_TOOLS,
+        *DATABASE_APIS,
     }
 
 
@@ -302,6 +306,45 @@ def test_each_api_key_tool_type_loads_with_its_origin_header_base_and_rules(name
     assert [
         (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names) for rule in ctype.rules.allow
     ] == [(url, methods, (), (), None) for url, methods in allow]
+
+
+#: Every call db_hotdata makes to Hotdata's API, as the hotdata type allows it: (url, methods, query names).
+HOTDATA_ALLOW = [
+    ('^/v1/databases$', {'POST'}, None),
+    ('^/v1/databases/[^/]+$', {'DELETE'}, None),
+    ('^/v1/query$', {'POST'}, None),
+    ('^/v1/query-runs/[^/]+$', {'GET'}, None),
+    ('^/v1/results/[^/]+$', {'GET'}, '^(offset|limit)$'),
+    ('^/v1/information_schema$', {'GET'}, '^(connection_id|include_columns|schema|table|limit)$'),
+    ('^/v1/uploads$', {'POST'}, None),
+    ('^/v1/uploads/[^/]+/parts$', {'POST'}, None),
+    ('^/v1/uploads/[^/]+/finalize$', {'POST'}, None),
+    ('^/v1/databases/[^/]+/schemas/[^/]+/tables$', {'POST'}, None),
+    ('^/v1/databases/[^/]+/schemas/[^/]+/tables/[^/]+/loads$', {'POST'}, None),
+    ('^/v1/connections/[^/]+/tables/[^/]+/[^/]+/indexes$', {'POST'}, None),
+    ('^/v1/jobs/[^/]+$', {'GET'}, None),
+]
+
+
+def test_the_shipped_hotdata_writes_its_key_and_workspace_and_allows_only_the_nodes_calls():
+    hotdata = fixture_types().get('hotdata')
+    assert (hotdata.origin, hotdata.origin_field, hotdata.client_base) == ('https://api.hotdata.dev', '', '')
+    assert hotdata.fields == ('apikey', 'workspace', 'customEndpoint', 'caCertificate')
+    # The key and the workspace, both written by the proxy: the node cannot aim the key at another workspace
+    assert [(p.kind, p.name, p.value.text, p.optional) for p in hotdata.auth] == [
+        ('header', 'authorization', 'Bearer $apikey', False),
+        ('header', 'x-workspace-id', '$workspace', False),
+    ]
+    # Hotdata's alternate environments (the node's api_url) and a private CA for one; never the check off
+    assert hotdata.custom_origin_field == 'customEndpoint'
+    assert (hotdata.tls.ca, hotdata.tls.verify) == ('caCertificate', '')
+    # No scopes: SQL names any table of the workspace, so a scope would bound nothing
+    assert not hotdata.scoped and not hotdata.usage and not hotdata.body_targets
+    assert hotdata.signing is None and hotdata.token_flow is None
+    assert hotdata.rules.enforced and hotdata.rules.deny == ()
+    assert [
+        (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names) for rule in hotdata.rules.allow
+    ] == [(url, methods, (), (), names) for url, methods, names in HOTDATA_ALLOW]
 
 
 def test_only_openai_has_stream_usage_asked_for():
