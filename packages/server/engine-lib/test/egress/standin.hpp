@@ -191,6 +191,10 @@ struct StandInReply {
     /// reading part way then shows in cutReplies(), which loopback buffers
     /// would otherwise hide
     size_t pace = 0;
+
+    /// Close the connection without any answer, as a reset or a dead
+    /// destination does: the client sees a transport failure, not a status
+    bool drop = false;
 };
 
 //-------------------------------------------------------------------------
@@ -733,6 +737,9 @@ private:
                 reply = badTarget(request.refusal);
             else if (handler)
                 reply = handler(request);
+
+            // A dropped request gets no answer: the connection just closes
+            if (reply.drop) return;
 
             // A CONNECT answered 2xx opens the tunnel: what follows on this
             // connection is the destination's, plain HTTP here
