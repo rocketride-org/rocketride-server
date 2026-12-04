@@ -1979,6 +1979,32 @@ def fill_state_key(pin: Any, account: AccountRef) -> Optional[str]:
     return None if missing else key
 
 
+async def connection_id_of(row_id: str) -> Optional[str]:
+    """
+    The id of the connection a node runs on, as its resolved value carries it (R377); None with no keyring able to say.
+
+    The keyring computes it (``KeyringBackend.connection_id``: an HMAC of the
+    row's id under a key derived from the keyring's own master key: the OSS
+    file keyring's ``credentials.key``, the hosted keyring's master key), so it
+    is the same across the row's edits and key rotations, different for two
+    rows holding one key, and tells a node nothing that reaches another
+    connection or org. It travels only in the node's own config entry
+    (``credential``), never in an event.
+
+    Args:
+        row_id: The keyring row the node runs on.
+
+    Returns:
+        32 hex digits, or None when no keyring runs or it offers no ids.
+    """
+    backend = keyring_backend()
+    method = getattr(backend, 'connection_id', None) if backend is not None else None
+    if method is None:
+        return None
+    # A file keyring reads its key file: off the event loop
+    return await asyncio.get_running_loop().run_in_executor(None, method, row_id)
+
+
 async def resolve_credentials(control: 'TaskControl', value_of: Optional[CredentialValue]) -> None:
     """
     Resolve every node with a credential: its keyring row, its scopes and the value its config carries (spec §5).
@@ -2112,6 +2138,11 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
                 ).entry
             )
             continue
+        # The connection it runs on, by an id that is the row's alone and no secret (R377):
+        # a node keys its own state by it (db_hotdata's scratch database per connection)
+        connection = await connection_id_of(account.row_id)
+        if connection is not None:
+            value = {**value, 'connection': connection}
         credentials[node_id] = NodeCredential(account, scopes, value)
 
     # Step 7: one refusal naming every node that cannot run, so a client asks

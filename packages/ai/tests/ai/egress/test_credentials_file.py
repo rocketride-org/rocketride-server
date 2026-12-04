@@ -1453,3 +1453,35 @@ def test_the_module_logs_nothing_secret(ring, caplog):
     ring.secret(stored.id)
     ring.update(stored.id, org_id=ORG, secret=_sealed('rotated-' + KEY))
     assert KEY not in caplog.text
+
+
+# =============================================================================
+# A connection's id (R377)
+# =============================================================================
+
+
+def test_a_connections_id_is_stable_its_own_and_no_secret(ring, path, tmp_path):
+    """The id a node keys its state by: the row's alone, kept through edits, never the row id or the key."""
+    import re
+
+    one = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET, origin='https://api.openai.com')
+    two = ring.create(ORG, 'user', USER, 'openai', 'other', SECRET, origin='https://api.openai.com')
+    first = ring.connection_id(one.id)
+    assert re.fullmatch(r'[0-9a-f]{32}', first)
+    # the same connection, the same id: from another backend on the file, after a key rotation and a rename
+    assert FileKeyringBackend(path).connection_id(one.id) == first
+    ring.update(one.id, org_id=ORG, secret=_sealed('sk-rotated-0000000000000000'), name='renamed')
+    assert ring.connection_id(one.id) == first
+    # another connection holding the same key: another id
+    assert ring.connection_id(two.id) != first
+    # it is neither the row's id nor anything of the key file
+    assert one.id not in first and first not in one.id
+    with open(ring.key_path, 'rb') as handle:
+        assert first.encode() not in handle.read()
+    # another server's keyring (another key) gives another id for the same row id
+    other = FileKeyringBackend(str(tmp_path / 'elsewhere' / 'credentials.json'))
+    other.create(ORG, 'user', USER, 'openai', 'x', SECRET, origin='https://api.openai.com')
+    from ai.egress.keyring import connection_id_from
+
+    with open(other.key_path, 'rb') as handle:
+        assert connection_id_from(handle.read(), one.id) != first

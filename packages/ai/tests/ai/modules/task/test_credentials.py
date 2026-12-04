@@ -2474,3 +2474,23 @@ def test_a_nodes_declared_need_of_its_database_is_read_and_one_its_type_cannot_m
     for needs in ('pgvector', ['pgvector', 'pgvector'], ['postgis'], [7]):
         with pytest.raises(ValueError, match='is a list of what the node needs of its database, each once: pgvector'):
             credential_decl(_breaking(needs=needs), SCHEMA)
+
+
+# ==== The connection a node runs on (R377) ===========================================
+
+
+@pytest.mark.asyncio
+async def test_the_connection_id_comes_from_the_keyring_and_none_without_one(monkeypatch):
+    """A keyring that offers ids gives the row's; one that does not (or none at all) gives none, so none is sent."""
+    from ai.modules.task import task_credentials
+
+    class Offers:
+        def connection_id(self, row_id):
+            return 'c' * 32 if row_id == 'row-1' else 'd' * 32
+
+    monkeypatch.setattr(task_credentials, 'keyring_backend', lambda: Offers())
+    assert await task_credentials.connection_id_of('row-1') == 'c' * 32
+    monkeypatch.setattr(task_credentials, 'keyring_backend', lambda: object())
+    assert await task_credentials.connection_id_of('row-1') is None
+    monkeypatch.setattr(task_credentials, 'keyring_backend', lambda: None)
+    assert await task_credentials.connection_id_of('row-1') is None

@@ -59,6 +59,8 @@ only to read the names of a credential's secret fields (``rrext_credentials``
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import threading
 from dataclasses import dataclass, field
@@ -222,6 +224,25 @@ class KeyringBackend(Protocol):
 
         Raises:
             KeyError: No such row.
+        """
+        ...
+
+    def connection_id(self, row_id: str) -> str:
+        """
+        A stable, non-secret id of a row, a node is told it runs on (R377): its own state keyed by it.
+
+        An HMAC-SHA-256 of the row's id under a key derived from the backend's
+        own master key (never the master key itself, never the row's id): the
+        same for the row whatever its secret or fields become (a rotation, an
+        edit), different for two rows holding one key, and computable only by
+        a server holding the backend's key, so a node learns nothing from it
+        that reaches another connection or another org.
+
+        Args:
+            row_id: The row's id.
+
+        Returns:
+            32 lowercase hex digits.
         """
         ...
 
@@ -668,6 +689,29 @@ def set_keyring_backend(backend: Optional[KeyringBackend]) -> None:
     global _backend
     with _lock:
         _backend = backend
+
+
+#: What a connection id's key is derived with from a backend's master key, so it is never that key.
+CONNECTION_ID_CONTEXT = b'rocketride egress connection id v1'
+
+
+def connection_id_from(master_key: bytes, row_id: str) -> str:
+    """
+    A row's connection id from a backend's master key (:meth:`KeyringBackend.connection_id`).
+
+    One function, so every backend computes the same form: the key is
+    derived (HMAC of :data:`CONNECTION_ID_CONTEXT` under the master key),
+    then the row's id is HMACed under it and the first 32 hex digits kept.
+
+    Args:
+        master_key: The backend's own secret key.
+        row_id: The row's id.
+
+    Returns:
+        32 lowercase hex digits.
+    """
+    derived = hmac.new(master_key, CONNECTION_ID_CONTEXT, hashlib.sha256).digest()
+    return hmac.new(derived, row_id.encode('utf-8'), hashlib.sha256).hexdigest()[:32]
 
 
 def keyring_backend() -> Optional[KeyringBackend]:
