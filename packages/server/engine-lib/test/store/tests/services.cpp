@@ -3683,8 +3683,8 @@ TEST_CASE("store::Services::credentialTypes") {
         // The proxy's BASIC_TAKEN and BASIC_REFUSED, ONE_OF_TAKEN and
         // ONE_OF_REFUSED, SHARED_HEADER_TAKEN and SHARED_HEADER_REFUSED
         // (test_credential_types.py) are the same lists, each row's members
-        // set on its arangoish type (url, user, password secret, token
-        // secret; the Basic placement and the bearer one optional on
+        // set on its arangoish type (url, user, password secret and
+        // "trim": false, token secret; the Basic placement and the bearer one optional on
         // authorization; oneOf user or token), a member set to null left
         // out, and its parser refuses each in these words
         const auto arango = [](const json::Value &members) {
@@ -3710,7 +3710,7 @@ TEST_CASE("store::Services::credentialTypes") {
             node["propertyDefinitions"]["fx.user"] =
                 R"js({ "type": "string", "title": "User" })js"_json;
             node["propertyDefinitions"]["fx.password"] =
-                R"js({ "type": "string", "title": "Password", "secret": true })js"_json;
+                R"js({ "type": "string", "title": "Password", "secret": true, "trim": false })js"_json;
             node["propertyDefinitions"]["fx.token"] =
                 R"js({ "type": "string", "title": "Token", "secret": true })js"_json;
             return node;
@@ -3792,6 +3792,14 @@ TEST_CASE("store::Services::credentialTypes") {
                   "basic": { "user": "$user", "password": "$url" } }] })js"_json,
              "has a \"basic\" whose password reads $url, a field without "
              "\"secret\": true - a password is read from a secret field only"},
+            // a secret field that does not keep its whitespace: a password's
+            // is its own
+            {R"js({ "oneOf": null, "auth": [
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "$user", "password": "$token" } }] })js"_json,
+             "has a \"basic\" whose password reads $token, a field without "
+             "\"trim\": false - a password keeps its whitespace, so its "
+             "field says so"},
         };
         for (const auto &[members, refusal] : basicRefused) {
             INFO(members.toStyledString());

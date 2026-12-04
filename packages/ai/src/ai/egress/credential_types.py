@@ -2168,18 +2168,24 @@ def _when(raw: Any, where: str) -> Tuple[Tuple[str, Tuple[Any, ...]], ...]:
     return tuple(pairs)
 
 
-def _basic(raw: Mapping[str, Any], where: str, fields: Tuple[str, ...], secret: FrozenSet[str]) -> BasicAuth:
+def _basic(
+    raw: Mapping[str, Any], where: str, fields: Tuple[str, ...], secret: FrozenSet[str], kept: FrozenSet[str]
+) -> BasicAuth:
     """
     A header placement's ``basic``: ``{"user": "$field", "password": "$field"}``, in place of its value.
 
-    The same check as the engine's (services.cpp, checkAuth and
-    checkBasicPasswords), in the same words.
+    Its password is read as a login password is (:func:`_secret_password`):
+    from a secret field, which declares ``"trim": false`` (a password's
+    whitespace is its own, so a saved one is never trimmed, R376). The same
+    check as the engine's (services.cpp, checkAuth and checkBasicPasswords),
+    in the same words.
 
     Args:
         raw: The entry, a header placement holding ``basic``.
         where: What a refusal names.
         fields: The type's fields' short names.
         secret: The short names of its fields marked ``secret: true``.
+        kept: The short names of its fields declaring ``"trim": false``.
 
     Returns:
         The user and password.
@@ -2187,7 +2193,8 @@ def _basic(raw: Mapping[str, Any], where: str, fields: Tuple[str, ...], secret: 
     Raises:
         CredentialTypeError: ``basic`` beside a value or an encoding; not
             exactly a user and a password each one ``$field``; a field the
-            type does not have; a password read from a field that is not secret.
+            type does not have; a password read from a field that is not
+            secret, or does not declare ``"trim": false``.
     """
     if 'value' in raw or 'encoding' in raw:
         raise CredentialTypeError(f'{where} {_BASIC_BESIDE}')
@@ -2210,6 +2217,11 @@ def _basic(raw: Mapping[str, Any], where: str, fields: Tuple[str, ...], secret: 
             f'{where} has a "basic" whose password reads ${password.names[0]}, a field without "secret": true - '
             'a password is read from a secret field only'
         )
+    if password.names[0] not in kept:
+        raise CredentialTypeError(
+            f'{where} has a "basic" whose password reads ${password.names[0]}, a field without "trim": false - '
+            'a password keeps its whitespace, so its field says so'
+        )
     return BasicAuth(user, password)
 
 
@@ -2219,6 +2231,7 @@ def _placement(
     fields: Tuple[str, ...],
     required: FrozenSet[str] = frozenset(),
     secret: FrozenSet[str] = frozenset(),
+    kept: FrozenSet[str] = frozenset(),
 ) -> Placement:
     """
     Read one ``auth`` entry.
@@ -2230,6 +2243,8 @@ def _placement(
         required: The short names of the fields the type requires: none of
             them may be read by an optional placement.
         secret: The short names of its fields marked ``secret: true``: a
+            ``basic`` password's field is one.
+        kept: The short names of its fields declaring ``"trim": false``: a
             ``basic`` password's field is one.
 
     Returns:
@@ -2284,7 +2299,7 @@ def _placement(
         return Placement(kind, signer=signer, values=tuple(values))
 
     # Step 3: the value (or a header's Basic user and password), reading only the type's fields, then where it goes
-    basic = _basic(raw, where, fields, secret) if 'basic' in raw else None
+    basic = _basic(raw, where, fields, secret, kept) if 'basic' in raw else None
     value = None
     if basic is None:
         value = Template.parse(raw.get('value'), f"{where}'s value")
@@ -2639,14 +2654,22 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     _field_names(schema['properties'], [], where, untrimmed=untrimmed)
 
     # Step 3: where its credential goes; an optional placement reads no field it requires,
-    # and a Basic password is read from a secret field
+    # and a Basic password is read from a secret field that keeps its whitespace
     auth = schema.get('auth')
     if not isinstance(auth, list) or not auth:
         raise CredentialTypeError(f'{where}: auth lists where the credential goes')
     sealed_fields: Set[str] = set()
-    _field_names(schema.get('properties'), [], where, secret=sealed_fields)
+    kept_fields: Set[str] = set()
+    _field_names(schema.get('properties'), [], where, secret=sealed_fields, kept=kept_fields)
     placements = tuple(
-        _placement(entry, f'{where}: auth entry {index + 1}', fields, required, frozenset(sealed_fields))
+        _placement(
+            entry,
+            f'{where}: auth entry {index + 1}',
+            fields,
+            required,
+            frozenset(sealed_fields),
+            frozenset(kept_fields),
+        )
         for index, entry in enumerate(auth)
     )
     frames = [p for p in placements if p.kind == 'frame']

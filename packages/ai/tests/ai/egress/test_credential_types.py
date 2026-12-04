@@ -3118,6 +3118,12 @@ BASIC_REFUSED = [
         'has a "basic" whose password reads $url, a field without "secret": true - '
         'a password is read from a secret field only',
     ),
+    (
+        # a secret field that does not keep its whitespace: a password's is its own
+        {'type': 'header', 'name': 'authorization', 'basic': {'user': '$user', 'password': '$token'}},
+        'has a "basic" whose password reads $token, a field without "trim": false - '
+        'a password keeps its whitespace, so its field says so',
+    ),
 ]
 
 

@@ -3188,10 +3188,11 @@ static Text checkOptionalPlacements(const json::Value &decl,
 //-------------------------------------------------------------------------
 /// @details
 ///		A "basic" placement's password is read from a field marked
-///		"secret": true, as a login type's is: any other field is saved in
-///		plain text and listed to everyone who sees the connection. The
-///		same rule as the proxy's (credential_types.py, _basic), in the
-///		same words
+///		"secret": true that declares "trim": false, as a login type's is:
+///		any other field is saved in plain text and listed to everyone who
+///		sees the connection, and a password's whitespace is its own, so a
+///		saved one is never trimmed (R376). The same rule as the proxy's
+///		(credential_types.py, _basic), in the same words
 ///	@param[in] decl
 ///		The type as authored, its auth entries already read by checkAuth
 ///	@param[in] fields
@@ -3201,15 +3202,20 @@ static Text checkBasicPasswords(const json::Value &decl,
                                 const json::Value &fields) {
     std::vector<Text> secret;
     collectSecretNames(fields, secret);
+    std::vector<Text> kept;
+    collectKeptNames(fields, kept);
     for (const auto &entry : decl["auth"]) {
         if (!entry.isMember("basic")) continue;
         std::vector<Text> reads;
         if (!readsField(entry["basic"]["password"], reads)) continue;
-        if (std::find(secret.begin(), secret.end(), reads[0]) != secret.end())
-            continue;
-        return _ts("has a \"basic\" whose password reads $", reads[0],
-                   ", a field without \"secret\": true - a password is read "
-                   "from a secret field only");
+        if (std::find(secret.begin(), secret.end(), reads[0]) == secret.end())
+            return _ts("has a \"basic\" whose password reads $", reads[0],
+                       ", a field without \"secret\": true - a password is "
+                       "read from a secret field only");
+        if (std::find(kept.begin(), kept.end(), reads[0]) == kept.end())
+            return _ts("has a \"basic\" whose password reads $", reads[0],
+                       ", a field without \"trim\": false - a password keeps "
+                       "its whitespace, so its field says so");
     }
     return {};
 }
