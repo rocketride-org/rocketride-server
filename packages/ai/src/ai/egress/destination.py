@@ -355,6 +355,37 @@ def resolve_destination(
     return addresses
 
 
+def host_name(host: str) -> str:
+    """
+    The one form a host is judged in and sent as: an address as it is, a name IDNA-encoded, lower case, no trailing dot.
+
+    IDNA's nameprep rewrites a name (a soft hyphen dropped, a fullwidth letter
+    made ASCII): ``meta\\xaddata.goog`` IS ``metadata.goog`` on the wire. A check
+    of the raw text and a send of the encoded one would judge one name and
+    reach another (Egres's audit of review item 7), so a name is encoded
+    here, once, and that form is both checked and sent.
+
+    Args:
+        host: A name or an address (an IPv6 one may keep its brackets).
+
+    Returns:
+        The form.
+
+    Raises:
+        DestinationRefused: A name IDNA cannot encode.
+    """
+    bare = host[1:-1] if host.startswith('[') and host.endswith(']') else host
+    try:
+        return str(ipaddress.ip_address(bare))
+    except ValueError:
+        pass
+    try:
+        encoded = bare.rstrip('.').encode('idna').decode('ascii')
+    except UnicodeError:
+        raise DestinationRefused(f'{host!r} is not a host name') from None
+    return encoded.lower()
+
+
 def check_proxy_name(
     host: str,
     port: int,
@@ -362,7 +393,7 @@ def check_proxy_name(
     extra_refused: Iterable[Union[str, IPNetwork]] = (),
     resolver: Resolver = socket.getaddrinfo,
     allow_private: bool = False,
-) -> Optional[List[IPAddress]]:
+) -> Tuple[str, Optional[List[IPAddress]]]:
     """
     The check for a name the operator's proxy resolves (``RR_EGRESS_PROXY_RESOLVES``), its CONNECT sent by name.
 
@@ -381,20 +412,23 @@ def check_proxy_name(
         allow_private: Let loopback and the private ranges through.
 
     Returns:
-        The checked addresses when the name resolves here (so NO_PROXY's
+        ``(name, addresses)``: the name in the one form it is judged in
+        (:func:`host_name`), which is what the CONNECT must name, never the
+        raw text; the checked addresses when it resolves here (so NO_PROXY's
         address entries can be applied), None when only the proxy resolves it.
 
     Raises:
-        DestinationRefused: A name refused by name, or one resolving here to a refused address.
+        DestinationRefused: A name IDNA cannot encode, one refused by name, or
+            one resolving here to a refused address.
     """
-    name = host.lower().rstrip('.')
+    name = host_name(host)
     if name in METADATA_NAMES:
-        raise DestinationRefused(f'Open egress does not reach {host} (a cloud metadata service)')
+        raise DestinationRefused(f'Open egress does not reach {name} (a cloud metadata service)')
     if not allow_private and (name == 'localhost' or name.endswith(_PRIVATE_SUFFIXES)):
-        raise DestinationRefused(f'Open egress does not reach {host} (a name that is never public)')
+        raise DestinationRefused(f'Open egress does not reach {name} (a name that is never public)')
     try:
-        return resolve_destination(
-            host, port, extra_refused=extra_refused, resolver=resolver, allow_private=allow_private
+        return name, resolve_destination(
+            name, port, extra_refused=extra_refused, resolver=resolver, allow_private=allow_private
         )
     except NameUnresolved:
-        return None
+        return name, None

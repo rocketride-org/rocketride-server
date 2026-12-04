@@ -198,8 +198,11 @@ def test_connect_names_the_checked_address_and_carries_the_proxys_credentials_on
         f'CONNECT {PUBLIC}:443 HTTP/1.1\r\nHost: {PUBLIC}:443\r\nProxy-Authorization: Basic dTpw\r\n\r\n'.encode()
     )
     assert connect_request(_proxy(), '2001:db8::5', 443).startswith(b'CONNECT [2001:db8::5]:443 HTTP/1.1\r\n')
-    # by name (Rod's decision b), an IDN as its ASCII form
-    assert connect_request(_proxy(), 'bücher.example', 443).startswith(b'CONNECT xn--bcher-kva.example:443 ')
+    # by name (Rod's decision b), the ASCII form the name was checked in (destination.host_name), as given;
+    # a raw IDN is refused here, never encoded after the checks into a name they did not see
+    assert connect_request(_proxy(), 'xn--bcher-kva.example', 443).startswith(b'CONNECT xn--bcher-kva.example:443 ')
+    with pytest.raises(UpstreamProxyError, match='not ASCII'):
+        connect_request(_proxy(), 'bücher.example', 443)
 
 
 @pytest.mark.parametrize(

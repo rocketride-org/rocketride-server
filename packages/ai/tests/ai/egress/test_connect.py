@@ -566,3 +566,31 @@ def test_a_plain_http_request_goes_direct_when_only_https_proxy_is_set(behind_pr
         conn.sendall(head.encode())
         conn.recv(65536)
     assert dialled == [(PUBLIC, 80)] and behind_proxy['heads'][before:] == []
+
+
+@pytest.mark.parametrize(
+    'head',
+    [
+        'CONNECT meta\xaddata.goog:443 HTTP/1.1\r\nHost: x\r\n\r\n',
+        'GET http://meta\xaddata.goog/ HTTP/1.1\r\nHost: x\r\n\r\n',
+    ],
+    ids=['connect', 'forward'],
+)
+def test_a_host_that_is_not_ascii_is_refused_before_any_check(stack, head):
+    # the head is read as latin-1: a soft hyphen arrives as itself, and IDNA would drop it after the checks
+    conn = socket.create_connection(('127.0.0.1', stack['port']), timeout=10)
+    with conn:
+        conn.sendall(head.encode('latin-1'))
+        data = b''
+        while chunk := conn.recv(65536):
+            data += chunk
+    assert data.startswith(b'HTTP/1.1 400') and b'ASCII host' in data
+
+
+def test_a_tunnel_never_names_a_host_other_than_the_one_given():
+    from ai.egress.upstream_proxy import UpstreamProxy, UpstreamProxyError, connect_request
+
+    proxy = UpstreamProxy('HTTPS_PROXY', 'http', 'p', 1)
+    assert connect_request(proxy, 'api.example.com', 443).startswith(b'CONNECT api.example.com:443 HTTP/1.1')
+    with pytest.raises(UpstreamProxyError, match='not ASCII'):
+        connect_request(proxy, 'meta\xaddata.goog', 443)

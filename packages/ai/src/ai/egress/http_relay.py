@@ -2080,7 +2080,7 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
             loop = asyncio.get_running_loop()
             started = loop.time()
             try:
-                checked = await asyncio.wait_for(
+                host, checked = await asyncio.wait_for(
                     loop.run_in_executor(
                         None,
                         lambda: check_proxy_name(

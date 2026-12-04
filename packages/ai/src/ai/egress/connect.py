@@ -242,6 +242,10 @@ def _split_target(target: str) -> Tuple[str, int]:
     Raises:
         ValueError: No port, or a port out of range.
     """
+    # An ASCII host only: a name's other spellings (a soft hyphen, fullwidth
+    # letters) are what IDNA would turn into another name after the checks
+    if not target.isascii():
+        raise ValueError('a CONNECT target names an ASCII host')
     host, sep, port_text = target.rpartition(':')
     if not sep or not host or not port_text.isdigit():
         raise ValueError('a CONNECT target is host:port')
@@ -290,6 +294,8 @@ def _forward_head(method: str, target: str, head: bytes) -> Tuple[str, int, byte
     """
     # Step 1: http:// only, with a host and a usable port (an explicit :0 is
     # refused, not read as the default)
+    if not target.isascii():
+        raise ValueError("A proxied request's URL names an ASCII host")
     url = urlsplit(target)
     if url.scheme.lower() != 'http' or not url.hostname:
         raise ValueError('A proxied request names an http:// URL; https goes through CONNECT')
@@ -463,11 +469,12 @@ def connect_handler(
             try:
                 if chosen is not None and chosen.by_name and not _is_literal(host) and not bypasses(chosen, host, port):
                     loop = asyncio.get_running_loop()
-                    checked = await loop.run_in_executor(
+                    name, checked = await loop.run_in_executor(
                         None, lambda: check_proxy_name(host, port, extra_refused=refused)
                     )
-                    if tunnels_by_name(chosen, host, port, checked):
-                        targets = [host]
+                    if tunnels_by_name(chosen, name, port, checked):
+                        # the form checked is the form sent
+                        targets = [name]
                 if not targets:
                     targets = list(await checker(host, port))
             except DestinationRefused as error:

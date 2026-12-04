@@ -1577,7 +1577,7 @@ class _Upstream:
             except ValueError:
                 literal = False
             if not literal and not bypasses(proxy, host, port):
-                checked = await asyncio.get_running_loop().run_in_executor(
+                host, checked = await asyncio.get_running_loop().run_in_executor(
                     None,
                     lambda: check_proxy_name(
                         host,

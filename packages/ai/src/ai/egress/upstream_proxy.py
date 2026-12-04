@@ -391,8 +391,11 @@ def connect_request(proxy: UpstreamProxy, target: str, port: int) -> bytes:
         literal = None
     if literal is not None:
         authority = f'[{literal}]:{port}' if literal.version == 6 else f'{literal}:{port}'
+    elif not target.isascii():
+        # a name is sent in the one form it was checked in (destination.host_name), never encoded here
+        raise UpstreamProxyError(f'the tunnel names a host that is not ASCII: {target!r}')
     else:
-        authority = f'{target.encode("idna").decode("ascii")}:{port}'
+        authority = f'{target}:{port}'
     lines = [f'CONNECT {authority} HTTP/1.1', f'Host: {authority}']
     if proxy.authorization:
         lines.append(f'Proxy-Authorization: {proxy.authorization}')
