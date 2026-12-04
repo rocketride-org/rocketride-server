@@ -1338,6 +1338,86 @@ TEST_CASE("store::Services::credentialTypes") {
         }
     }
 
+    SECTION("a node's carry is checked in the server's words") {
+        // What the node keys its own state by beside its connection (R379).
+        // The server's CARRY_TAKEN and CARRY_REFUSED (modules/task
+        // test_credentials.py) are the same lists, and its _read_carry
+        // refuses each in these words. The engine checks the shape only:
+        // whether the node is one the server ships, and which of the type's
+        // fields a "$field" may name, are the server's
+        const auto withCarry = [](const json::Value &carry) {
+            auto block = R"js({ "type": "qdrant" })js"_json;
+            block["carry"] = carry;
+            return credentialNode(block);
+        };
+        const std::vector<json::Value> taken{
+            R"js({ "digest": ["$apikey"], "length": 8 })js"_json,
+            R"js({ "digest": ["$url", "collection"], "length": 64 })js"_json,
+            R"js({ "digest": ["$apikey", "$url", "collection"], "defaults": {}, "length": 16 })js"_json,
+            R"js({ "digest": ["$url", "collection"], "defaults": { "$url": "", "collection": "docs" },
+                   "length": 32 })js"_json,
+            R"js({ "digest": ["$apikey", "$url", "a", "b", "c", "d", "e", "f"], "length": 16 })js"_json,
+        };
+        for (const auto &carry : taken) {
+            INFO(carry.toStyledString());
+            REQUIRE_NO_ERROR(resolveDefinition(withCarry(carry)));
+        }
+
+        const std::string form =
+            "has a \"carry\" that is not an object of \"digest\", \"length\" "
+            "and, optionally, \"defaults\"";
+        const std::string digest =
+            "has a \"carry\" whose \"digest\" is not a list of 1 to 8 items, "
+            "each once: \"$field\", a field of the connection, or \"key\", a "
+            "key of the node's config";
+        const std::string defaults =
+            "has a \"carry\" whose \"defaults\" is not an object of its "
+            "digest's items to text";
+        const std::string length =
+            "has a \"carry\" whose \"length\" is not a whole number from 8 to "
+            "64";
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js("$url")js"_json, form},
+            {R"js(["$url"])js"_json, form},
+            {R"js(null)js"_json, form},
+            {R"js({ "digest": ["$url"], "length": 16, "salt": "x" })js"_json, form},
+            {R"js({ "length": 16 })js"_json, digest},
+            {R"js({ "digest": "$url", "length": 16 })js"_json, digest},
+            {R"js({ "digest": [], "length": 16 })js"_json, digest},
+            {R"js({ "digest": ["a", "b", "c", "d", "e", "f", "g", "h", "i"], "length": 16 })js"_json, digest},
+            {R"js({ "digest": ["$url", "$url"], "length": 16 })js"_json, digest},
+            {R"js({ "digest": [7], "length": 16 })js"_json, digest},
+            {R"js({ "digest": ["$"], "length": 16 })js"_json, digest},
+            {R"js({ "digest": [""], "length": 16 })js"_json, digest},
+            {R"js({ "digest": ["$$url"], "length": 16 })js"_json, digest},
+            {R"js({ "digest": ["1url"], "length": 16 })js"_json, digest},
+            {R"js({ "digest": ["parameters.url"], "length": 16 })js"_json, digest},
+            {R"js({ "digest": ["$url"], "defaults": null, "length": 16 })js"_json, defaults},
+            {R"js({ "digest": ["$url"], "defaults": ["x"], "length": 16 })js"_json, defaults},
+            {R"js({ "digest": ["$url"], "defaults": { "collection": "x" }, "length": 16 })js"_json, defaults},
+            {R"js({ "digest": ["$url"], "defaults": { "$url": 7 }, "length": 16 })js"_json, defaults},
+            {R"js({ "digest": ["$url"] })js"_json, length},
+            {R"js({ "digest": ["$url"], "length": 7 })js"_json, length},
+            {R"js({ "digest": ["$url"], "length": 65 })js"_json, length},
+            {R"js({ "digest": ["$url"], "length": "16" })js"_json, length},
+            {R"js({ "digest": ["$url"], "length": 16.0 })js"_json, length},
+            {R"js({ "digest": ["$url"], "length": true })js"_json, length},
+            {R"js({ "digest": ["$url"], "length": null })js"_json, length},
+        };
+        for (const auto &[carry, refusal] : refused) {
+            INFO(carry.toStyledString());
+            REQUIRE_ERROR(resolveDefinition(withCarry(carry)), Ec::InvalidParam,
+                          refusal);
+        }
+
+        // A referencing block's alone, as "needs" is: a block that declares
+        // a type of its own has no such member
+        auto own = ownType();
+        own["carry"] = R"js({ "digest": ["$url"], "length": 16 })js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(own)), Ec::InvalidParam,
+                      "declares a type that has the unknown member \"carry\"");
+    }
+
     SECTION("a node's matches pairs a connection field with a config path") {
         // azure's account label and its connection's account (R344 A2): the
         // server compares them; the engine takes the member and checks its

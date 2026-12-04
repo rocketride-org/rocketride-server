@@ -206,9 +206,11 @@ class KeyringBackend(Protocol):
         """
         A row's secret, decrypted: the only plaintext.
 
-        The proxy calls it to place the credential. The server calls it only
-        to read the names of the row's secret fields, so an ``update`` never
-        leaves a field both secret and not; it keeps no value. The proxy
+        The proxy calls it to place the credential. The server calls it to
+        read the names of the row's secret fields, so an ``update`` never
+        leaves a field both secret and not, and, at a run's start, to digest
+        the fields a node's ``carry`` names (R379, never kept: only the
+        digest is); it keeps no value. The proxy
         reads :meth:`get` before and after it and uses the pair only
         when the row did not change between, so a backend need not read the
         row and its secret in one transaction.

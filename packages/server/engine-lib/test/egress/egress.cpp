@@ -259,6 +259,24 @@ TEST_CASE("egress::credential matches ai.egress.client.credential") {
         REQUIRE(none->connection.empty());
     }
 
+    SECTION("what it keys its state by, when it declares a carry (R379)") {
+        auto declared = egress::credential(
+            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3",
+                     "carry": "0123456789abcdef")"));
+        REQUIRE_NO_ERROR(declared);
+        REQUIRE(declared->carry == "0123456789abcdef");
+        auto none = egress::credential(
+            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3")"));
+        REQUIRE_NO_ERROR(none);
+        REQUIRE(none->carry.empty());
+        // Not text: none, as Python's Credential.carry reads it
+        auto number = egress::credential(
+            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3",
+                     "carry": 7)"));
+        REQUIRE_NO_ERROR(number);
+        REQUIRE(number->carry.empty());
+    }
+
     SECTION("scopes asked for win over the node's own") {
         auto credential = egress::credential(
             value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3",
@@ -342,6 +360,15 @@ TEST_CASE("egress::nodeCredential") {
         REQUIRE(credential->token == Sentinel);
         REQUIRE(credential->ca.empty());
         REQUIRE(credential->scheme == "http");
+        // No carry declared: none (R379)
+        REQUIRE(credential->carry.empty());
+
+        // The carry the server computed, when the node declares one
+        auto carried = egress::nodeCredential(configWith(_ts(
+            R"({"control": ")", Control,
+            R"(", "node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3", "carry": "0123456789abcdef"})")));
+        REQUIRE_NO_ERROR(carried);
+        REQUIRE(carried->carry == "0123456789abcdef");
 
         // Scopes asked for win over the node's own, as for credential()
         auto asked = egress::nodeCredential(configWith(value), {"read"});

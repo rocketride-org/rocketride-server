@@ -89,9 +89,25 @@ where a call's custom services are in scope.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+)
 
 from rocketlib import warning
 from rocketlib.config import CREDENTIAL_KEY, _enum_values, _flatten_conn_config, _index_schema, _param_paths
@@ -104,7 +120,7 @@ from ai.egress.credential_types import (
     credential_types,
     load_credential_types,
 )
-from ai.egress.keyring import AccountRef, keyring_backend
+from ai.egress.keyring import AccountRef, keyring_backend, secret_fields
 from ai.egress.label import CONTROL_ID_PREFIX, Label, LabelError
 from ai.egress.origins import origin_problem
 from ai.egress.rules import (
@@ -331,6 +347,8 @@ class CredentialDecl:
         needs: What the node needs of its database (``needs``,
             :data:`KNOWN_NEEDS`): a connection's Test run for the node fails
             a database that lacks it.
+        carry: What the node keys its own state by besides its connection
+            (``carry``, R379, :class:`CarryDecl`); None when it declares none.
     """
 
     type: str
@@ -341,6 +359,7 @@ class CredentialDecl:
     matches: Tuple[Tuple[str, str], ...] = ()
     patterns: bool = field(default=False, compare=False)
     needs: Tuple[str, ...] = field(default=(), compare=False)
+    carry: Optional[CarryDecl] = field(default=None, compare=False)
 
 
 def _short_name(value: Any, what: str) -> str:
@@ -498,7 +517,8 @@ def credential_decl(
             with no scopes field (its targets could never be allowed), or a
             scope field that is missing, a parameter or under a selector
             that is one, or a map that does not cover its enum. A block
-            asking no scope of a type with no scopes field is valid.
+            asking no scope of a type with no scopes field is valid. A
+            ``carry`` that breaks its rules (:func:`_read_carry`).
     """
     # Step 1: no block, no credential; one block, an object (two credentials is open item O3)
     block = (service or {}).get(CREDENTIALS_BLOCK)
@@ -588,7 +608,8 @@ def credential_decl(
     ctype = table.get(kind)
     patterns = ctype is not None and ctype.scope_patterns
     needs = _read_needs(block.get('needs'), kind, ctype)
-    return CredentialDecl(kind, tuple(scopes), rule, login, matches, patterns, needs)
+    carry = _read_carry(block, kind, ctype, resolved, schema)
+    return CredentialDecl(kind, tuple(scopes), rule, login, matches, patterns, needs, carry)
 
 
 #: What a node may declare it needs of its database, and the login protocol that can meet each.
@@ -631,6 +652,306 @@ def _read_needs(raw: Any, kind: str, ctype: Any) -> Tuple[str, ...]:
                 f'"{CREDENTIALS_BLOCK}.needs" names {need}, which only a {protocol} connection has, not a {kind} one'
             )
     return tuple(raw)
+
+
+# ==== What a node keys its own state by (R379: "carry") ===========================
+
+#: The most items a carry's digest names, and the lengths its value may be cut to.
+CARRY_MAX_ITEMS = 8
+CARRY_MIN_LENGTH = 8
+CARRY_MAX_LENGTH = 64
+
+#: A digest item: ``$<field>``, a field of the connection's type by short name,
+#: or ``<key>``, a key of the node's resolved config (a short name, as the
+#: node's config keys are). The engine's checkCarry takes the same.
+_CARRY_ITEM = re.compile(r'\$?[A-Za-z_][A-Za-z0-9_]*')
+
+#: Why a block's ``carry`` is refused, in the engine's words (services.cpp,
+#: checkCarry): both parsers refuse each shape alike, after the block's name
+#: (here ``"credentials"``, there "The credentials block of <node>").
+CARRY_FORM = 'has a "carry" that is not an object of "digest", "length" and, optionally, "defaults"'
+CARRY_DIGEST = (
+    f'has a "carry" whose "digest" is not a list of 1 to {CARRY_MAX_ITEMS} items, each once: '
+    '"$field", a field of the connection, or "key", a key of the node\'s config'
+)
+CARRY_DEFAULTS = 'has a "carry" whose "defaults" is not an object of its digest\'s items to text'
+CARRY_LENGTH = f'has a "carry" whose "length" is not a whole number from {CARRY_MIN_LENGTH} to {CARRY_MAX_LENGTH}'
+
+
+@dataclass(frozen=True)
+class CarryDecl:
+    """
+    A node's ``carry``: the values it keys its own state by beside its connection, as one short digest (R379).
+
+    The server computes the digest when it resolves the node's credential
+    (:func:`node_carry`) and puts it in the node's resolved value as
+    ``carry``, so a node keys state that belonged to a connection and some of
+    its config (a scratch database per key, workspace and lifetime) without
+    ever holding the connection's key.
+
+    Attributes:
+        digest: The items, in order: ``$<field>`` (a field of the
+            connection, plain or secret) or ``<key>`` (a key of the node's
+            resolved config).
+        defaults: ``(item, text)`` for each item that takes a text when its
+            value is missing or empty.
+        length: How many hex digits of the SHA-256 the value keeps.
+    """
+
+    digest: Tuple[str, ...]
+    defaults: Tuple[Tuple[str, str], ...]
+    length: int
+
+    def default_of(self, item: str) -> Optional[str]:
+        """The text an item takes when its value is missing or empty, or None when it declares none."""
+        return dict(self.defaults).get(item)
+
+
+def _type_props(resolved: Any) -> Iterator[Mapping[str, Any]]:
+    """
+    Every field of a credential type as the engine resolved it: inside groups and selector branches too.
+
+    Args:
+        resolved: The type as the engine resolved it (one value of ``load_credential_types``), or None.
+
+    Yields:
+        Each field object, in no particular order.
+    """
+    pending = list(resolved.get('properties') or []) if isinstance(resolved, Mapping) else []
+    while pending:
+        prop = pending.pop()
+        if not isinstance(prop, Mapping):
+            continue
+        yield prop
+        pending.extend(prop.get('properties') or [])
+        branches = prop.get('enum')
+        if isinstance(branches, Mapping):
+            for branch in branches.values():
+                if isinstance(branch, Mapping):
+                    pending.extend(branch.get('properties') or [])
+
+
+def _secret_names(resolved: Any) -> FrozenSet[str]:
+    """The short names of a resolved type's fields declared ``"secret": true``."""
+    return frozenset(
+        prop['name']
+        for prop in _type_props(resolved)
+        if prop.get('secret') is True and isinstance(prop.get('name'), str)
+    )
+
+
+def _carry_field_problem(item: str, kind: str, ctype: Any, resolved: Any) -> Optional[str]:
+    """
+    Why a carry may not read one ``$<field>`` of its connection, or None when it may.
+
+    A carry may read a plain field, and a secret one whose value is one line
+    the connection's form trims, as the digest strips it. Not a secret kept
+    untrimmed (``"trim": false``: its spaces are part of it) nor one of many
+    lines (``"format": "textarea"``: a key file or a certificate), whose text
+    a strip would change; and never a login type's password or read-only
+    password, which a short digest would let a node test guesses against.
+
+    Args:
+        item: The digest item, ``$<field>``.
+        kind: The credential type.
+        ctype: The type as the proxy serves it, for its fields and its login.
+        resolved: The type as the engine resolved it, for each field's members.
+
+    Returns:
+        The refusal, or None.
+    """
+    name = item[1:]
+    said = f'"{CREDENTIALS_BLOCK}" has a "carry" whose digest names "{item}"'
+    if name not in set(getattr(ctype, 'fields', ()) or ()):
+        return f'{said}, which is no field of the {kind} type'
+
+    # A login type's passwords, by the fields its login and read tier name
+    if getattr(ctype, 'protocol', None):
+        for tier, which in ((getattr(ctype, 'login', None), 'login'), (getattr(ctype, 'read_tier', None), 'read-only')):
+            if tier is not None and name in tier.password.names:
+                return f"{said}, the {kind} type's {which} password, which a carry never reads"
+
+    # A secret one: one line, trimmed. "trim" may be absent (every secret is
+    # trimmed then); one declared false is refused all the same
+    props = [prop for prop in _type_props(resolved) if prop.get('name') == name]
+    if not any(prop.get('secret') is True for prop in props):
+        return None
+    if any(prop.get('trim') is False for prop in props):
+        return f'{said}, a secret field of the {kind} type kept untrimmed ("trim": false), which a carry never reads'
+    if any(prop.get('format') == 'textarea' for prop in props):
+        return (
+            f'{said}, a secret field of the {kind} type of many lines ("format": "textarea"), which a carry never reads'
+        )
+    return None
+
+
+def _read_carry(
+    block: Mapping[str, Any], kind: str, ctype: Any, resolved: Any, schema: Optional[Mapping[str, Any]]
+) -> Optional[CarryDecl]:
+    """
+    A block's ``carry`` (R379): ``{"digest": [items], "defaults": {item: text}, "length": n}``.
+
+    The engine checks the same shape in the same words (services.cpp,
+    checkCarry); which fields a ``$<field>`` may name is the server's check,
+    which sees the type's fields, and so is whether a ``<key>`` is a field
+    of the node, when its schema is given. A carry rides a referencing block,
+    as ``needs`` does: the engine refuses one in a block that declares a type.
+
+    Args:
+        block: The node's ``credentials`` block.
+        kind: The credential type.
+        ctype: The type as the proxy serves it.
+        resolved: The type as the engine resolved it.
+        schema: The node's engine-resolved schema, or None to skip the checks of its keys.
+
+    Returns:
+        The carry; None when the block declares none.
+
+    Raises:
+        ValueError: Not an object of ``digest``, ``length`` and optionally
+            ``defaults``; a digest that is not 1 to 8 items, each once, each
+            ``$<field>`` or ``<key>``; defaults that are not text for the
+            digest's items; a length that is not a whole number from 8 to
+            64; a field the carry may not read (:func:`_carry_field_problem`);
+            a key that is no field of the node, or a parameter.
+    """
+    if 'carry' not in block:
+        return None
+    raw = block['carry']
+
+    # Step 1: the shape, in the engine's order and words
+    if not isinstance(raw, Mapping) or not set(raw) <= {'digest', 'defaults', 'length'}:
+        raise ValueError(f'"{CREDENTIALS_BLOCK}" {CARRY_FORM}')
+    digest = raw.get('digest')
+    if (
+        not isinstance(digest, list)
+        or not 1 <= len(digest) <= CARRY_MAX_ITEMS
+        or not all(isinstance(item, str) and _CARRY_ITEM.fullmatch(item) for item in digest)
+        or len(set(digest)) != len(digest)
+    ):
+        raise ValueError(f'"{CREDENTIALS_BLOCK}" {CARRY_DIGEST}')
+    defaults = raw.get('defaults', {})
+    if not isinstance(defaults, Mapping) or not all(
+        item in digest and isinstance(text, str) for item, text in defaults.items()
+    ):
+        raise ValueError(f'"{CREDENTIALS_BLOCK}" {CARRY_DEFAULTS}')
+    length = raw.get('length')
+    if not isinstance(length, int) or isinstance(length, bool) or not CARRY_MIN_LENGTH <= length <= CARRY_MAX_LENGTH:
+        raise ValueError(f'"{CREDENTIALS_BLOCK}" {CARRY_LENGTH}')
+
+    # Step 2: each field it reads, one a carry may read
+    for item in digest:
+        if item.startswith('$'):
+            problem = _carry_field_problem(item, kind, ctype, resolved)
+            if problem is not None:
+                raise ValueError(problem)
+
+    # Step 3: each key, a field of the node that is configuration: a key no
+    # field holds would read nothing forever, and a parameter's value is the
+    # call's, not the one the server reads once for the control
+    if schema is not None:
+        index = _index_schema(dict(schema))
+        params = _param_paths(schema.get('params'))
+        for item in digest:
+            if item.startswith('$'):
+                continue
+            leaves = [leaf for leaf in index.leaves.values() if leaf.name == item]
+            said = f'"{CREDENTIALS_BLOCK}" has a "carry" whose digest names "{item}"'
+            if not leaves:
+                raise ValueError(f'{said}, which is no field of the node')
+            if any(leaf.path in params for leaf in leaves):
+                raise ValueError(f"{said}, which is a parameter: a carry reads the node's configuration")
+    return CarryDecl(tuple(digest), tuple((item, text) for item, text in defaults.items()), length)
+
+
+def carry_value(
+    carry: CarryDecl, fields: Mapping[str, Any], secrets: Mapping[str, Any], config: Mapping[str, Any]
+) -> str:
+    """
+    A carry's value: the SHA-256 of its digest's values, as JSON, cut to its length.
+
+    Each item's value, in the digest's order: a ``$<field>`` from the
+    connection (its secret fields, else its plain ones), a ``<key>`` from the
+    node's resolved config. Text is stripped; a value that is missing, None
+    or empty after the strip takes the item's default when it declares one,
+    else ``''`` for a field and None for a key; any other config value keeps
+    its JSON type. The list is written by ``json.dumps`` with its default
+    separators. The value says nothing a node can read the key back from; it
+    is still never logged nor put in an error text.
+
+    Args:
+        carry: The node's carry.
+        fields: The connection's plain fields, by short name.
+        secrets: The connection's secret fields, by short name: only those
+            the digest reads, or none when it reads none.
+        config: The node's resolved config, by key.
+
+    Returns:
+        ``length`` lowercase hex digits.
+    """
+    values: List[Any] = []
+    for item in carry.digest:
+        if item.startswith('$'):
+            name = item[1:]
+            value = secrets[name] if name in secrets else fields.get(name)
+            empty: Any = ''
+        else:
+            value = config.get(item)
+            empty = None
+        if isinstance(value, str):
+            value = value.strip()
+        if value is None or value == '':
+            default = carry.default_of(item)
+            value = default if default is not None else empty
+        values.append(value)
+    return hashlib.sha256(json.dumps(values).encode('utf-8')).hexdigest()[: carry.length]
+
+
+async def node_carry(node_id: str, decl: CredentialDecl, account: AccountRef, config: Mapping[str, Any]) -> str:
+    """
+    One node's carry on the connection it runs on (R379): :func:`carry_value` over its fields and its config.
+
+    The row's secret is read only when the digest names a secret field, off
+    the event loop, for this one computation: nothing of it is kept, logged or
+    put in an error. A secret that cannot be read refuses the run, saying so
+    and nothing of it.
+
+    Args:
+        node_id: The node's id.
+        decl: Its declaration, which declares a carry.
+        account: The keyring row it runs on.
+        config: Its resolved config, filled for its control.
+
+    Returns:
+        The carry.
+
+    Raises:
+        ValueError: The row's secret could not be read (no keyring, a keyring
+            error, or a secret not in the form every keyring keeps).
+    """
+    carry = decl.carry
+    assert carry is not None
+    reads = {item[1:] for item in carry.digest if item.startswith('$')}
+    secrets: Dict[str, str] = {}
+    if reads & _secret_names(load_credential_types().get(decl.type)):
+        backend = keyring_backend()
+        sealed: Any = None
+        if backend is not None:
+            try:
+                sealed = await asyncio.to_thread(backend.secret, account.row_id)
+            except Exception:
+                # The error's text may quote the secret: it goes nowhere, and
+                # the refusal is raised outside this block, chaining nothing
+                sealed = None
+        members = secret_fields(sealed)
+        if members is None:
+            raise ValueError(
+                f'Node "{node_id}": the secret of its {decl.type} connection could not be read for its carry'
+            )
+        # Only the fields the digest reads, for this computation alone
+        secrets = {name: members[name] for name in reads if name in members}
+        del sealed, members
+    return carry_value(carry, account.fields or {}, secrets, config)
 
 
 def _read_matches(raw: Any, kind: str, ctype: Any, resolved: Any) -> Tuple[Tuple[str, str], ...]:
@@ -731,7 +1052,8 @@ def service_credential(provider: str) -> Optional[CredentialDecl]:
         (an unknown service is refused by the config check, not here).
 
     Raises:
-        ValueError: The service's block breaks a loader rule.
+        ValueError: The service's block breaks a loader rule, or a node
+            this server does not ship declares a ``carry``.
     """
     # Imported here: tests and a custom-services scope replace these, and the
     # node store is loaded only in a process that started it
@@ -742,6 +1064,11 @@ def service_credential(provider: str) -> Optional[CredentialDecl]:
     service = getServiceDefinition(provider) or node_store.served(provider)
     if not service or CREDENTIALS_BLOCK not in service:
         return None
+    # A carry (R379) is read like any other member here. Where a definition came from cannot be
+    # told at this point: the node store serves the server's own release nodes, and a team's
+    # deployed node is registered exactly as a shipped one, so a "shipped nodes only" rule needs a
+    # provenance mark on deployed nodes first (raised with Status); refusing by source here would
+    # refuse RocketRide's own archived nodes and pass a team's
     return credential_decl(service, node_config.node_schema(provider))
 
 
@@ -1896,22 +2223,7 @@ def _plain_field(type_name: str, name: str) -> bool:
         True for a declared plain field; False for a secret one, an unknown one, or an unknown type.
     """
     resolved = load_credential_types().get(type_name)
-    if not isinstance(resolved, Mapping):
-        return False
-    found: List[Mapping[str, Any]] = []
-    pending = list(resolved.get('properties') or [])
-    while pending:
-        prop = pending.pop()
-        if not isinstance(prop, Mapping):
-            continue
-        if name in (prop.get('path'), prop.get('name')):
-            found.append(prop)
-        pending.extend(prop.get('properties') or [])
-        branches = prop.get('enum')
-        if isinstance(branches, Mapping):
-            for branch in branches.values():
-                if isinstance(branch, Mapping):
-                    pending.extend(branch.get('properties') or [])
+    found = [prop for prop in _type_props(resolved) if name in (prop.get('path'), prop.get('name'))]
     return bool(found) and not any(prop.get('secret') is True for prop in found)
 
 
@@ -2005,6 +2317,40 @@ async def connection_id_of(row_id: str) -> Optional[str]:
     return await asyncio.get_running_loop().run_in_executor(None, method, row_id)
 
 
+def _resolved_configs(control: 'TaskControl') -> Dict[str, Mapping[str, Any]]:
+    """
+    Each node's config as it resolves it, filled for this control, by node id: what a carry's keys read (R379).
+
+    The control's own ``resolved_caller_config`` (defaults applied, the
+    active branch only, under the node's short names, the control's
+    ``${ROCKETRIDE_*}`` values filled in and typed), so a carry reads each
+    key exactly as the node's ``self.config`` will.
+
+    Args:
+        control: The control, its env and config set.
+
+    Returns:
+        ``{node id: resolved config}``; a component stored with no config object has none.
+
+    Raises:
+        TaskError: TASK_INVALID_ARGUMENT for an env value that does not fit
+            its typed leaf, as the start's own refusal of it words it.
+    """
+    from .task_control import CallerConfigError
+
+    components = control.index_map.order((control.pipeline or {}).get('components', []) or [])
+    try:
+        entries = control.resolved_caller_config()
+    except CallerConfigError as exc:
+        # The refusal the start gives the same config right after (its global key)
+        raise TaskError(TaskError.INVALID_ARGUMENT, f'The pipeline cannot start: {exc}', field=exc.path) from exc
+    return {
+        str(component.get('id') or ''): entry
+        for component, entry in zip(components, entries)
+        if isinstance(entry, Mapping)
+    }
+
+
 async def resolve_credentials(control: 'TaskControl', value_of: Optional[CredentialValue]) -> None:
     """
     Resolve every node with a credential: its keyring row, its scopes and the value its config carries (spec §5).
@@ -2032,12 +2378,15 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
             type, reason, scopes}`` per node, and ``credentialId`` for one
             that needs additional access) for the nodes that cannot run.
         ValueError: A ``credentials`` block that breaks a loader rule, no
-            egress proxy to reach, or a node id or type the proxy cannot serve.
+            egress proxy to reach, a node id or type the proxy cannot serve,
+            or a connection secret a node's carry reads that cannot be read.
     """
     credentials: Dict[str, NodeCredential] = {}
     missing: List[Dict[str, Any]] = []
     needs: List[Dict[str, Any]] = []
     resolved_nodes: List[Tuple[str, CredentialDecl, NodeScopes, Dict[str, Any], Dict[str, Any]]] = []
+    # Each node's resolved config by id, read once and only for a node with a carry
+    configs: Optional[Dict[str, Mapping[str, Any]]] = None
     types = credential_types()
     components = control.index_map.order((control.pipeline or {}).get('components', []) or [])
 
@@ -2143,6 +2492,12 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
         connection = await connection_id_of(account.row_id)
         if connection is not None:
             value = {**value, 'connection': connection}
+        # What it keys its own state by beside the connection, as one digest
+        # (R379): only a node that declares a carry gets one; never logged
+        if decl.carry is not None:
+            if configs is None:
+                configs = _resolved_configs(control)
+            value = {**value, 'carry': await node_carry(node_id, decl, account, configs.get(node_id) or {})}
         credentials[node_id] = NodeCredential(account, scopes, value)
 
     # Step 7: one refusal naming every node that cannot run, so a client asks

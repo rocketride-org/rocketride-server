@@ -101,6 +101,11 @@ struct Credential {
     /// The connection the node runs on, by a stable id that is no secret
     /// (R377): a node keys its own state by it; empty when none was named
     Text connection;
+
+    /// What the node keys its own state by beside its connection (R379):
+    /// the digest its services file's "carry" names, as the server computed
+    /// it; empty when it declares none. Never logged
+    Text carry;
 };
 
 //-------------------------------------------------------------------------
@@ -130,6 +135,11 @@ struct NodeCredential {
     /// The connection the node runs on, by a stable id that is no secret
     /// (R377; ai.egress.client.Credential.connection); empty when none
     Text connection;
+
+    /// What the node keys its own state by beside its connection (R379;
+    /// ai.egress.client.Credential.carry); empty when it declares none.
+    /// Never logged
+    Text carry;
 };
 
 /// The reserved config key the server puts a node's resolved credential

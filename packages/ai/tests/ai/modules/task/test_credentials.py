@@ -40,6 +40,7 @@ share.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import threading
@@ -61,6 +62,10 @@ from ai.modules.task.launcher.base import LaunchLine
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
+    CARRY_DEFAULTS,
+    CARRY_DIGEST,
+    CARRY_FORM,
+    CARRY_LENGTH,
     PER_CALL_SCOPE,
     REASON_LISTS_NOTHING,
     REASON_NEEDS_ACCESS,
@@ -71,6 +76,7 @@ from ai.modules.task.task_credentials import (
     KEYRING_SILENT,
     LITERAL_RULE,
     MAX_PIPELINE_KEY,
+    CarryDecl,
     CredentialDecl,
     CredentialMissing,
     NodeCredential,
@@ -78,12 +84,14 @@ from ai.modules.task.task_credentials import (
     ScopeField,
     ScopeFromEnvironment,
     ScopeMap,
+    carry_value,
     check_credentials,
     credential_decl,
     env_scope_refusals,
     is_dev_key,
     ladder_account,
     needs_beyond,
+    node_carry,
     node_scopes,
     requirement,
     pipeline_key,
@@ -2499,3 +2507,259 @@ async def test_the_connection_id_comes_from_the_keyring_and_none_without_one(mon
     assert await task_credentials.connection_id_of('row-1') is None
     monkeypatch.setattr(task_credentials, 'keyring_backend', lambda: None)
     assert await task_credentials.connection_id_of('row-1') is None
+
+
+# ==== What a node keys its own state by (R379: "carry") ==============================
+
+#: Carries both parsers take on a block referencing qdrant (url plain, apikey a
+#: one-line secret). The engine's "a node's carry is checked in the server's
+#: words" (engine-lib test/store/tests/services.cpp) reads the same list; read
+#: here with no node schema, so the keys a..f are shape alone.
+CARRY_TAKEN = [
+    {'digest': ['$apikey'], 'length': 8},
+    {'digest': ['$url', 'collection'], 'length': 64},
+    {'digest': ['$apikey', '$url', 'collection'], 'defaults': {}, 'length': 16},
+    {'digest': ['$url', 'collection'], 'defaults': {'$url': '', 'collection': 'docs'}, 'length': 32},
+    {'digest': ['$apikey', '$url', 'a', 'b', 'c', 'd', 'e', 'f'], 'length': 16},
+]
+
+#: Carries both refuse, and the words each is refused in (the engine's list is the same).
+CARRY_REFUSED = [
+    ('$url', CARRY_FORM),
+    (['$url'], CARRY_FORM),
+    (None, CARRY_FORM),
+    ({'digest': ['$url'], 'length': 16, 'salt': 'x'}, CARRY_FORM),
+    ({'length': 16}, CARRY_DIGEST),
+    ({'digest': '$url', 'length': 16}, CARRY_DIGEST),
+    ({'digest': [], 'length': 16}, CARRY_DIGEST),
+    ({'digest': ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'], 'length': 16}, CARRY_DIGEST),
+    ({'digest': ['$url', '$url'], 'length': 16}, CARRY_DIGEST),
+    ({'digest': [7], 'length': 16}, CARRY_DIGEST),
+    ({'digest': ['$'], 'length': 16}, CARRY_DIGEST),
+    ({'digest': [''], 'length': 16}, CARRY_DIGEST),
+    ({'digest': ['$$url'], 'length': 16}, CARRY_DIGEST),
+    ({'digest': ['1url'], 'length': 16}, CARRY_DIGEST),
+    ({'digest': ['parameters.url'], 'length': 16}, CARRY_DIGEST),
+    ({'digest': ['$url'], 'defaults': None, 'length': 16}, CARRY_DEFAULTS),
+    ({'digest': ['$url'], 'defaults': ['x'], 'length': 16}, CARRY_DEFAULTS),
+    ({'digest': ['$url'], 'defaults': {'collection': 'x'}, 'length': 16}, CARRY_DEFAULTS),
+    ({'digest': ['$url'], 'defaults': {'$url': 7}, 'length': 16}, CARRY_DEFAULTS),
+    ({'digest': ['$url']}, CARRY_LENGTH),
+    ({'digest': ['$url'], 'length': 7}, CARRY_LENGTH),
+    ({'digest': ['$url'], 'length': 65}, CARRY_LENGTH),
+    ({'digest': ['$url'], 'length': '16'}, CARRY_LENGTH),
+    ({'digest': ['$url'], 'length': 16.0}, CARRY_LENGTH),
+    ({'digest': ['$url'], 'length': True}, CARRY_LENGTH),
+    ({'digest': ['$url'], 'length': None}, CARRY_LENGTH),
+]
+
+
+def _sha(values: List[Any], length: int) -> str:
+    """The carry the spec names: the SHA-256 of the values as ``json.dumps`` writes them, cut to its length."""
+    return hashlib.sha256(json.dumps(values).encode('utf-8')).hexdigest()[:length]
+
+
+@pytest.mark.parametrize('carry', CARRY_TAKEN)
+def test_a_carry_both_parsers_take_is_read_in_its_order(carry):
+    decl = credential_decl(_breaking(carry=carry))
+    assert decl.carry == CarryDecl(tuple(carry['digest']), tuple(carry.get('defaults', {}).items()), carry['length'])
+
+
+@pytest.mark.parametrize('carry, refusal', CARRY_REFUSED)
+def test_a_carry_both_parsers_refuse_is_refused_in_the_engines_words(carry, refusal):
+    with pytest.raises(ValueError) as refused:
+        credential_decl(_breaking(carry=carry))
+    assert str(refused.value) == f'"credentials" {refusal}'
+
+
+def test_a_block_declaring_no_carry_has_none():
+    assert credential_decl(SERVICE, SCHEMA).carry is None
+
+
+def test_a_carrys_key_is_a_field_of_the_node_that_is_configuration():
+    taken = credential_decl(_breaking(carry={'digest': ['collection', 'access'], 'length': 16}), SCHEMA)
+    assert taken.carry.digest == ('collection', 'access')
+    with pytest.raises(ValueError, match='names "nosuch", which is no field of the node'):
+        credential_decl(_breaking(carry={'digest': ['nosuch'], 'length': 16}), SCHEMA)
+    with pytest.raises(ValueError, match='names "k", which is a parameter'):
+        credential_decl(_breaking(carry={'digest': ['k'], 'length': 16}), SCHEMA)
+
+
+#: A type a node declares for itself with a secret of each kind a carry may or may not read.
+ACME = {
+    'label': 'Acme',
+    'properties': [
+        {'name': 'url', 'path': 'url'},
+        {'name': 'apikey', 'path': 'apikey', 'secret': True},
+        {'name': 'raw', 'path': 'raw', 'secret': True, 'trim': False},
+        {'name': 'pem', 'path': 'pem', 'secret': True, 'format': 'textarea'},
+        {'name': 'notes', 'path': 'notes', 'format': 'textarea'},
+    ],
+    'origin': '$url',
+    'auth': [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
+}
+
+
+def _acme_carrying(*digest: str) -> Dict[str, Any]:
+    """A service whose block references ACME with a carry of these items."""
+    return {'credentials': {'type': 'acme', 'carry': {'digest': list(digest), 'length': 16}}}
+
+
+def test_a_carry_reads_a_plain_field_and_a_one_line_trimmed_secret():
+    types = CredentialTypes.from_mapping({'acme': ACME}, strict=True)
+    decl = credential_decl(_acme_carrying('$url', '$apikey', '$notes'), None, types, {'acme': ACME})
+    assert decl.carry.digest == ('$url', '$apikey', '$notes')
+    # The shared qdrant type's plain url and its plain secret apikey
+    assert credential_decl(_breaking(carry={'digest': ['$url', '$apikey'], 'length': 16})).carry.digest == (
+        '$url',
+        '$apikey',
+    )
+
+
+@pytest.mark.parametrize(
+    'item, said',
+    [
+        ('$raw', '"$raw", a secret field of the acme type kept untrimmed ("trim": false), which a carry never reads'),
+        (
+            '$pem',
+            '"$pem", a secret field of the acme type of many lines ("format": "textarea"), which a carry never reads',
+        ),
+        ('$nosuch', '"$nosuch", which is no field of the acme type'),
+    ],
+    ids=['an untrimmed secret', 'a secret of many lines', 'no field of the type'],
+)
+def test_a_carry_never_reads_a_secret_a_strip_would_change_nor_a_field_the_type_lacks(item, said):
+    types = CredentialTypes.from_mapping({'acme': ACME}, strict=True)
+    with pytest.raises(ValueError) as refused:
+        credential_decl(_acme_carrying('$url', item), None, types, {'acme': ACME})
+    assert str(refused.value) == f'"credentials" has a "carry" whose digest names {said}'
+
+
+def test_a_carry_never_reads_a_login_types_password_nor_its_read_only_password():
+    from ai.egress.credential_types import parse_type
+
+    from ...egress.types_fixture import login
+
+    types = CredentialTypes([parse_type('postgres', login())])
+
+    def carrying(*digest: str) -> Dict[str, Any]:
+        return {'credentials': {'type': 'postgres', 'carry': {'digest': list(digest), 'length': 16}}}
+
+    assert credential_decl(carrying('$host', '$user'), None, types, {'postgres': login()}).carry.digest == (
+        '$host',
+        '$user',
+    )
+    for item, which in (('$password', 'login'), ('$readPassword', 'read-only')):
+        with pytest.raises(ValueError) as refused:
+            credential_decl(carrying('$host', item), None, types, {'postgres': login()})
+        assert str(refused.value) == (
+            f'"credentials" has a "carry" whose digest names "{item}", '
+            f"the postgres type's {which} password, which a carry never reads"
+        )
+
+
+def test_a_carry_is_the_sha256_of_its_values_as_json_cut_to_its_length():
+    carry = CarryDecl(('$apikey', '$workspace', '$customEndpoint', 'ttl'), (), 16)
+    got = carry_value(carry, {'workspace': 'w1'}, {'apikey': ' k1 '}, {'ttl': '24h'})
+    assert got == hashlib.sha256(json.dumps(['k1', 'w1', '', '24h']).encode()).hexdigest()[:16]
+    assert len(got) == 16 and got == got.lower()
+
+
+def test_a_carry_value_that_is_missing_or_empty_takes_its_default_else_empty_or_none():
+    defaulted = CarryDecl(('$workspace', 'ttl'), (('$workspace', 'w0'), ('ttl', '1h')), 8)
+    assert carry_value(defaulted, {'workspace': '   '}, {}, {}) == _sha(['w0', '1h'], 8)
+    assert carry_value(defaulted, {}, {}, {'ttl': None}) == _sha(['w0', '1h'], 8)
+    # None declared: a field is '', a key None
+    bare = CarryDecl(('$workspace', 'ttl'), (), 8)
+    assert carry_value(bare, {'workspace': ''}, {}, {}) == _sha(['', None], 8)
+
+
+def test_a_config_value_that_is_not_text_keeps_its_json_type():
+    carry = CarryDecl(('ttl',), (), 32)
+    assert carry_value(carry, {}, {}, {'ttl': 24}) == _sha([24], 32)
+    assert carry_value(carry, {}, {}, {'ttl': 24}) != carry_value(carry, {}, {}, {'ttl': '24'})
+
+
+class _SecretRing:
+    """A keyring that answers a row's secret, noting the thread each read ran on."""
+
+    def __init__(self, sealed: Any) -> None:
+        self.sealed = sealed
+        self.threads: List[int] = []
+
+    def secret(self, row_id: str) -> str:
+        self.threads.append(threading.get_ident())
+        if isinstance(self.sealed, Exception):
+            raise self.sealed
+        return self.sealed
+
+
+#: A row of ACME's, its plain fields only, as the keyring hands one over.
+ACME_ROW = AccountRef('row-1', 'user', 'acme', 'work', '', {'url': 'https://a.example.com'}, ())
+
+
+@pytest.mark.asyncio
+async def test_a_carry_reads_its_connections_secret_off_the_loop_and_only_when_it_names_a_secret_field(monkeypatch):
+    from ai.modules.task import task_credentials
+
+    monkeypatch.setattr(task_credentials, 'load_credential_types', lambda: {'acme': ACME})
+    ring = _SecretRing(json.dumps({'apikey': ' k1 ', 'raw': 'other'}))
+    monkeypatch.setattr(task_credentials, 'keyring_backend', lambda: ring)
+
+    decl = CredentialDecl('acme', carry=CarryDecl(('$apikey', '$url', 'ttl'), (), 16))
+    got = await node_carry('store_1', decl, ACME_ROW, {'ttl': '24h'})
+    assert got == _sha(['k1', 'https://a.example.com', '24h'], 16)
+    assert ring.threads and threading.get_ident() not in ring.threads
+
+    # Plain fields only: the secret is never read
+    ring.threads.clear()
+    plain = CredentialDecl('acme', carry=CarryDecl(('$url',), (), 16))
+    assert await node_carry('store_1', plain, ACME_ROW, {}) == _sha(['https://a.example.com'], 16)
+    assert ring.threads == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'ring',
+    [
+        _SecretRing(OSError('the keyring cannot decrypt k1-secret')),
+        _SecretRing('k1-secret'),
+        _SecretRing(json.dumps(['k1-secret'])),
+        None,
+    ],
+    ids=['a keyring error', 'not the sealed form', 'not an object', 'no keyring'],
+)
+async def test_a_carry_whose_secret_cannot_be_read_refuses_the_run_saying_nothing_of_it(monkeypatch, ring):
+    from ai.modules.task import task_credentials
+
+    monkeypatch.setattr(task_credentials, 'load_credential_types', lambda: {'acme': ACME})
+    monkeypatch.setattr(task_credentials, 'keyring_backend', lambda: ring)
+    decl = CredentialDecl('acme', carry=CarryDecl(('$apikey',), (), 16))
+    with pytest.raises(ValueError) as refused:
+        await node_carry('store_1', decl, ACME_ROW, {})
+    assert str(refused.value) == 'Node "store_1": the secret of its acme connection could not be read for its carry'
+    # Nothing of the secret, not even through the error it replaced
+    assert refused.value.__cause__ is None and refused.value.__context__ is None
+
+
+@pytest.mark.asyncio
+async def test_a_node_declaring_a_carry_runs_with_it_in_its_resolved_value(
+    catalog, engines, stores, keyring, monkeypatch
+):
+    # Its keys read the node's resolved config: access is the schema's default, never stored
+    monkeypatch.setitem(SERVICE['credentials'], 'carry', {'digest': ['$url', 'collection', 'access'], 'length': 16})
+    control = await _start(_proxied(), _stored(_node(collection='stinky')))
+
+    # The connection's plain url: its secret is never read (the test keyring refuses any read)
+    expected = _sha(['https://q.example.com', 'stinky', 'readonly'], 16)
+    assert control.credentials['store_1'].value['carry'] == expected
+    # The open carries it in the node's own credential entry; the stored config never does
+    index = control.index_map.to_index('store_1')
+    assert control.caller_config()[index]['credential']['carry'] == expected
+    assert control.config[index] == {'collection': 'stinky'}
+
+
+@pytest.mark.asyncio
+async def test_a_node_declaring_no_carry_runs_with_none(catalog, engines, stores, keyring):
+    control = await _start(_proxied(), _stored(_node(collection='stinky')))
+    assert 'carry' not in control.credentials['store_1'].value

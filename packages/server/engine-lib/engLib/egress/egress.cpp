@@ -382,7 +382,12 @@ ErrorOr<Credential> credential(const json::Value &value,
     Text connection;
     if (value.isMember("connection") && value["connection"].isString())
         connection = value["connection"].asString();
-    return Credential{_mv(url), _mv(label), _mv(connection)};
+    // What it keys its own state by beside the connection (R379), when it
+    // declares a carry
+    Text carry;
+    if (value.isMember("carry") && value["carry"].isString())
+        carry = value["carry"].asString();
+    return Credential{_mv(url), _mv(label), _mv(connection), _mv(carry)};
 }
 
 //-------------------------------------------------------------------------
@@ -424,9 +429,13 @@ ErrorOr<NodeCredential> nodeCredential(const store::IServiceConfig &config,
                      "This node has no egress token: the task file's egress "
                      "section carries none");
 
-    return NodeCredential{_mv(credential->url), _mv(credential->label),
-                          proxy->token,           proxy->ca,
-                          proxy->scheme(),        _mv(credential->connection)};
+    return NodeCredential{_mv(credential->url),
+                          _mv(credential->label),
+                          proxy->token,
+                          proxy->ca,
+                          proxy->scheme(),
+                          _mv(credential->connection),
+                          _mv(credential->carry)};
 }
 
 //-------------------------------------------------------------------------

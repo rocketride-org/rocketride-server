@@ -199,6 +199,11 @@ class Credential:
             state by it (a scratch database per connection), never by its
             label (which names the control) or the provider's URL; empty
             when the server named none.
+        carry: What the node keys its own state by beside its connection
+            (R379): the digest its services file's ``carry`` names, of some
+            of the connection's fields and its own config, as the server
+            computed it; empty when it declares none. Never logged: kept out
+            of the repr.
     """
 
     url: str
@@ -206,6 +211,7 @@ class Credential:
     verify: ssl.SSLContext = field(repr=False)
     token: str = field(repr=False)
     connection: str = ''
+    carry: str = field(default='', repr=False)
 
     def headers(self) -> Dict[str, str]:
         """The headers the hooks add to each request."""
@@ -365,12 +371,15 @@ def credential(endpoints: ProxyEndpoints, account_value: Mapping[str, Any], scop
     if not url:
         raise EgressConfigError("The credential's resolved value names no proxy URL")
     connection = account_value.get('connection')
+    # What it keys its own state by beside the connection (R379), when it declares a carry
+    carry = account_value.get('carry')
     return Credential(
         url=url.replace(LABEL_PLACEHOLDER, str(label)),
         key=str(label),
         verify=shared_ssl_context(endpoints.ca),
         token=endpoints.token,
         connection=connection if isinstance(connection, str) else '',
+        carry=carry if isinstance(carry, str) else '',
     )
 
 

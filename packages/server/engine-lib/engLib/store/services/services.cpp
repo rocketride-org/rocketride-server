@@ -3341,6 +3341,102 @@ static Text checkMatches(const json::Value &block) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The most items a carry's digest names, and the lengths its value
+///		may be cut to (task_credentials CARRY_MAX_ITEMS, CARRY_MIN_LENGTH,
+///		CARRY_MAX_LENGTH)
+//-------------------------------------------------------------------------
+static constexpr size_t MaxCarryItems = 8;
+static constexpr int MinCarryLength = 8;
+static constexpr int MaxCarryLength = 64;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is text one carry digest item: "$<field>" (a field of the
+///		connection's type, by short name) or "<key>" (a key of the node's
+///		config, a short name as its keys are)?
+//-------------------------------------------------------------------------
+static bool isCarryItem(const std::string &text) noexcept {
+    const size_t start = !text.empty() && text[0] == '$' ? 1 : 0;
+    if (start >= text.size() || !isNameStart(text[start])) return false;
+    for (size_t at = start + 1; at < text.size(); ++at)
+        if (!isNameChar(text[at])) return false;
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A node block's "carry" (R379): {"digest": [items], "defaults":
+///		{item: text}, "length": n}, what the node keys its own state by
+///		beside its connection, which the server computes as one digest. The
+///		engine checks the shape, in the words and order of the server's
+///		task_credentials._read_carry (its CARRY_* refusals). The rest is the
+///		server's: that the node is one this server ships (a team's deployed
+///		node is registered from the nodes folder as a shipped one is, so
+///		the engine cannot tell them apart), and which of the type's fields
+///		a "$<field>" may name (the engine never sees the type here)
+///	@param[in] block
+///		The node's "credentials" block
+//-------------------------------------------------------------------------
+static Text checkCarry(const json::Value &block) {
+    if (!block.isMember("carry")) return {};
+    const auto &carry = block["carry"];
+    if (!carry.isObject())
+        return "has a \"carry\" that is not an object of \"digest\", "
+               "\"length\" and, optionally, \"defaults\"";
+    for (const auto &member : carry.getMemberNames())
+        if (member != "digest" && member != "defaults" && member != "length")
+            return "has a \"carry\" that is not an object of \"digest\", "
+                   "\"length\" and, optionally, \"defaults\"";
+
+    // The digest: 1 to 8 items, each once
+    const auto &digest = carry["digest"];
+    bool items = digest.isArray() && !digest.empty() &&
+                 digest.size() <= MaxCarryItems;
+    std::vector<std::string> seen;
+    if (items)
+        for (const auto &item : digest) {
+            if (!item.isString() || !isCarryItem(item.asString()) ||
+                std::find(seen.begin(), seen.end(), item.asString()) !=
+                    seen.end()) {
+                items = false;
+                break;
+            }
+            seen.push_back(item.asString());
+        }
+    if (!items)
+        return _ts("has a \"carry\" whose \"digest\" is not a list of 1 to ",
+                   MaxCarryItems,
+                   " items, each once: \"$field\", a field of the "
+                   "connection, or \"key\", a key of the node's config");
+
+    // The defaults: text for the digest's own items
+    if (carry.isMember("defaults")) {
+        const auto &defaults = carry["defaults"];
+        bool texts = defaults.isObject();
+        if (texts)
+            for (const auto &item : defaults.getMemberNames())
+                if (std::find(seen.begin(), seen.end(), item) == seen.end() ||
+                    !defaults[item].isString())
+                    texts = false;
+        if (!texts)
+            return "has a \"carry\" whose \"defaults\" is not an object of "
+                   "its digest's items to text";
+    }
+
+    // The length: a whole number from 8 to 64 (16.0 and true are not)
+    const auto &length = carry["length"];
+    const bool integer = length.type() == json::ValueType::intValue ||
+                         length.type() == json::ValueType::uintValue;
+    if (!integer || !length.isInt() || length.asInt() < MinCarryLength ||
+        length.asInt() > MaxCarryLength)
+        return _ts("has a \"carry\" whose \"length\" is not a whole number "
+                   "from ",
+                   MinCarryLength, " to ", MaxCarryLength);
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a node's "credentials" block: one object naming its "type".
 ///		With none of a type's members it references a shared type and may
 ///		add only the node's "scopes"; with any it declares a type of its
@@ -3361,10 +3457,14 @@ static Text checkCredentialsBlock(const json::Value &block) {
     }
     for (const auto &member : block.getMemberNames())
         if (member != "type" && member != "scopes" && member != "matches" &&
-            member != "needs")
+            member != "needs" && member != "carry")
             return _ts("has the unknown member \"", member, "\"");
     if (block.isMember("scopes") && !block["scopes"].isArray())
         return "has \"scopes\" that are not a list";
+    // What the node keys its own state by beside its connection (R379): a
+    // referencing block's alone, as "needs" is; a declaring block's is an
+    // unknown member to checkTypeShape. Its shape only (checkCarry)
+    if (auto wrong = checkCarry(block)) return wrong;
     // What the node needs of its database ("pgvector"), which its connection's
     // Test checks: a list of known needs, each once. Whether the type can
     // meet one is the server's check (task_credentials._read_needs)
