@@ -200,6 +200,21 @@ async def test_test_sends_the_credential_and_returns_the_result():
 
 
 @pytest.mark.asyncio
+async def test_test_sends_the_targets_named_and_returns_each_targets_result():
+    result = {
+        'ok': False,
+        'available': True,
+        'message': 'failed: HTTP 404, NoSuchBucket',
+        'results': [
+            {'scope': 'docs', 'ok': False, 'status': 404, 'code': 'NoSuchBucket', 'message': 'HTTP 404, NoSuchBucket'}
+        ],
+    }
+    fake = FakeClient(result)
+    assert await CredentialsApi(fake).test('row-1', ('docs',)) == result
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'test', 'credentialId': 'row-1', 'scopes': ['docs']})]
+
+
+@pytest.mark.asyncio
 async def test_list_sends_no_filter_by_default_and_unwraps_the_list():
     fake = FakeClient({'credentials': [RECORD]})
     assert await CredentialsApi(fake).list() == [RECORD]
@@ -258,6 +273,21 @@ async def test_update_sends_a_rename_new_fields_and_new_secret_fields_apart():
         'name': 'renamed',
         'fields': {'url': 'https://q2.example.com'},
         'secretFields': {'apikey': 'k2'},
+    }
+
+
+@pytest.mark.asyncio
+async def test_update_sends_the_scopes_a_form_loaded_beside_those_it_saves():
+    # R254: the server applies only this edit's removals and additions
+    fake = FakeClient(RECORD)
+    await CredentialsApi(fake).update(
+        'row-1', fields={'url': 'https://q2.example.com', 'scopes': ['docs', 'new']}, scopes_loaded=('docs', 'old')
+    )
+    assert fake.calls[0][1] == {
+        'subcommand': 'update',
+        'credentialId': 'row-1',
+        'fields': {'url': 'https://q2.example.com', 'scopes': ['docs', 'new']},
+        'scopesLoaded': ['docs', 'old'],
     }
 
 

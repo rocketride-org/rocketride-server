@@ -26,10 +26,16 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 
 import pytest
+
+from ai.egress.credential_types import parse_type
+from ai.egress.http_relay import Refused, check_request
+
+from .types_fixture import bearer
 
 from ai.egress.rules import (
     ANY_MEMBER,
@@ -41,9 +47,15 @@ from ai.egress.rules import (
     parse_body_path,
     parse_body_target,
     parse_body_targets,
+    normalized_path,
+    object_path_verdict,
+    parse_object_paths,
     parse_rules,
     path_ambiguity,
+    pattern_grammar,
     query_pairs,
+    trimmed,
+    worst_reading,
     reversed_range,
     scopes_alternation,
     target_refusal,
@@ -205,9 +217,13 @@ def test_the_refusal_of_a_target_names_the_field_never_the_value():
     assert all(f'"{part}"' in target_refusal('scopes') for part in ('/', '\\', '%', '.', '..'))
 
 
-def test_scopes_become_one_group_whatever_the_author_wrote_around_them():
-    rules = _rules(allow=[{'url': '^/c/$scopes/x$'}], scoped=True)
-    # without the group, "a|b" would split the whole expression in two
+def test_scopes_stand_only_as_a_whole_group_as_the_engine_reads_them():
+    # the engine refused a bare $scopes and the proxy took it (R330): both refuse it now
+    for url in ('^/c/$scopes/x$', '^/c/(x$scopes)', '^/c/[$scopes]'):
+        with pytest.raises(RuleError, match='must hold \\$scopes as a whole group'):
+            parse_rules([{'url': url}], 'allow', allow=True)
+    rules = _rules(allow=[{'url': '^/c/($scopes)/x$'}], scoped=True)
+    # the alternation stays inside the group: "a|b" does not split the expression in two
     assert _permits(rules, GET, '/c/b/x', targets=('a', 'b'))
     assert not _permits(rules, GET, '/c/b', targets=('a', 'b'))
 
@@ -297,23 +313,28 @@ REVERSED_RANGES = [
     (r'^/c/[[:alpha:]-z-a]', 'z-a'),
 ]
 
+#: Patterns with no reversed range that the grammar refuses for another reason (R330): a "-" after a
+#: range, and a POSIX class.
+CLASSES_OUTSIDE_THE_GRAMMAR = [
+    (r'^/c/[a-z-0]', 'has a - in a class that is neither a range nor its first or last member'),
+    (r'^/c/[[:alpha:]a-z]', 'has a [ inside a class'),
+    (r'^/c/[[:digit:]]', 'has a [ inside a class'),
+]
+
 #: Patterns that still load: an escaped "-" is no range, an escaped "]" starts one, "-" first or
-#: last is itself, a "-" after a range is itself, a negated class, an escaped "[" opens no class.
+#: last is itself, a negated class, an escaped "[" opens no class.
 CLASSES_THAT_LOAD = [
     r'^/c/[a\-z]',
     r'^/c/[\]-a]',
     r'^/c/[\]a]',
     r'^/c/[-a]',
     r'^/c/[a-]',
-    r'^/c/[a-z-0]',
     r'^/c/[^/]+$',
     r'^/c/[\--/]',
     r'^/c/[+--]',
     r'^/c/[\x41-\x5a]',
     r'^/c/[a-a]',
     r'^/c/\[z-a\]',
-    r'^/c/[[:alpha:]a-z]',
-    r'^/c/[[:digit:]]',
 ]
 
 
@@ -343,11 +364,151 @@ def test_a_class_with_no_reversed_range_loads(pattern):
     parse_rules([{'url': pattern}], 'allow', allow=True)
 
 
-def test_a_range_ending_in_a_class_escape_is_left_to_re2_which_refuses_it():
-    # MSVC's and libc++'s std::regex refuse it too: the engine says "is not a regular expression"
+@pytest.mark.parametrize('pattern, refusal', CLASSES_OUTSIDE_THE_GRAMMAR)
+def test_a_class_with_no_reversed_range_outside_the_grammar_is_refused_by_it(pattern, refusal):
+    assert reversed_range(pattern) is None
+    assert pattern_grammar(pattern).startswith(f'"{pattern}" {refusal}')
+    with pytest.raises(RuleError, match=re.escape(refusal)):
+        parse_rules([{'url': pattern}], 'allow', allow=True)
+
+
+def test_a_range_ending_in_a_class_escape_is_refused_by_the_grammar():
+    # no reversed range to find; the grammar refuses it in the engine's words, before RE2 is asked
     assert reversed_range(r'^/c/[a-\d]') is None
-    with pytest.raises(RuleError, match='linear time'):
+    with pytest.raises(RuleError, match='has a range with a class escape such as'):
         parse_rules([{'url': r'^/c/[a-\d]'}], 'allow', allow=True)
+
+
+#: Patterns inside the grammar both regex engines read alike (R330): one of each construct it takes.
+#: The engine's test "a pattern outside the grammar is refused" loads the same list.
+GRAMMAR_TAKES = [
+    r'^/',
+    r'^/a.b$',
+    r'^/v1\.0/\(x\)\[y\]\{z\}\*\+\?\|\^\$\/\-\!\#',
+    r'^/\d+\D\w*\W?\bx\B',
+    r'^/\n\r\t\f\v\x41\x7f',
+    r'^/(a|b)(?:c|)()',
+    r'^/(?:a(b(c)))',
+    r'^/a*?b+?c??d{2}e{2,}f{2,5}g{0,1000}?',
+    r'^/[^/]+[$][a-z0-9_.-][-a][a-][\]\[\-\\][\d\w\D\W][\n-\r][\x00-\x7f][.$|()*+?{}^]',
+    r'^/c/($scopes)(/|$)',
+    r'^/c/(?:$scopes)/?$',
+    r'^(/a)?$',
+    r'^ x',
+]
+
+#: Patterns outside it, and the refusal each gets in both parsers (after ``"<pattern>" ``).
+GRAMMAR_REFUSES = [
+    ('^/\x01', 'holds a control or non-ASCII character'),
+    ('^/\t', 'holds a control or non-ASCII character'),
+    ('^/é', 'holds a control or non-ASCII character'),
+    ('^/[é]', 'holds a control or non-ASCII character'),
+    ('^/\\é', 'holds a control or non-ASCII character'),
+    ('^/\\', 'ends with a lone \\'),
+    (r'^/(a)\1', 'uses a backreference'),
+    (r'^/(?<n>a)\k<n>', 'uses a (? form other than (?:, which a linear-time engine refuses'),
+    (r'^/\s', 'uses the escape \\s, which not every regex engine reads alike'),
+    (r'^/\S', 'uses the escape \\S, which not every regex engine reads alike'),
+    (r'^/\p{L}', 'uses the escape \\p, which not every regex engine reads alike'),
+    (r'^/\Qa\E', 'uses the escape \\Q, which not every regex engine reads alike'),
+    (r'^/a\z', 'uses the escape \\z, which not every regex engine reads alike'),
+    (r'^/\Aa', 'uses the escape \\A, which not every regex engine reads alike'),
+    (r'^/\a', 'uses the escape \\a, which not every regex engine reads alike'),
+    (r'^/\u0041', 'uses the escape \\u, which not every regex engine reads alike'),
+    (r'^/\cJ', 'uses the escape \\c, which not every regex engine reads alike'),
+    (r'^/\012', 'uses the escape \\0, which not every regex engine reads alike'),
+    (r'^/\_', 'uses the escape \\_, which not every regex engine reads alike'),
+    (r'^/[\b]', 'uses the escape \\b, which not every regex engine reads alike'),
+    (r'^/[\1]', 'uses the escape \\1, which not every regex engine reads alike'),
+    (r'^/\x{41}', 'has a \\x escape that is not two hex digits of an ASCII character'),
+    (r'^/\x80', 'has a \\x escape that is not two hex digits of an ASCII character'),
+    (r'^/\x4', 'has a \\x escape that is not two hex digits of an ASCII character'),
+    (r'^/\$scopes', 'escapes a $ before a name: write [$] for the character'),
+    (r'^/c/$scopes', 'must hold $scopes as a whole group: ($scopes)'),
+    (r'^/c/[$scopes]', 'must hold $scopes as a whole group: ($scopes)'),
+    (r'^/c/($scopes|x)', 'must hold $scopes as a whole group: ($scopes)'),
+    (r'^/c/($apikey)', 'names $apikey: a rule may name only $scopes'),
+    (r'^/(?i)a', 'uses a (? form other than (?:, which a linear-time engine refuses'),
+    (r'^/(?s:.)', 'uses a (? form other than (?:, which a linear-time engine refuses'),
+    (r'^/(?P<n>a)', 'uses a (? form other than (?:, which a linear-time engine refuses'),
+    (r'^/(?', 'uses a (? form other than (?:, which a linear-time engine refuses'),
+    ('^/' + '(' * 65 + ')' * 65, 'nests groups deeper than 64 levels'),
+    (r'^/a)', 'closes a group it never opened'),
+    (r'^/a|b', 'has an alternative outside a group, which is not anchored'),
+    (r'^/(a', 'leaves a group or a class open'),
+    (r'^/[a', 'leaves a group or a class open'),
+    (r'^/[^', 'leaves a group or a class open'),
+    (r'^*', 'has a repeat with nothing before it to repeat'),
+    (r'^/a$*', 'has a repeat with nothing before it to repeat'),
+    (r'^/\b+', 'has a repeat with nothing before it to repeat'),
+    (r'^/(*a)', 'has a repeat with nothing before it to repeat'),
+    (r'^/(a|*)', 'has a repeat with nothing before it to repeat'),
+    (r'^/a**', 'has a repeat with nothing before it to repeat'),
+    (r'^/a*+', 'has a repeat with nothing before it to repeat'),
+    (r'^/a{2}{3}', 'has a repeat with nothing before it to repeat'),
+    (r'^/a???', 'has a repeat with nothing before it to repeat'),
+    (r'^{2}', 'has a repeat with nothing before it to repeat'),
+    (r'^/a{', 'has a lone {: write \\{ for the character'),
+    (r'^/a{,3}', 'has a lone {: write \\{ for the character'),
+    (r'^/a{x}', 'has a lone {: write \\{ for the character'),
+    (r'^/a{2,3', 'has a lone {: write \\{ for the character'),
+    (r'^/a}', 'has a lone }: write \\} for the character'),
+    (r'^/a]', 'has a lone ]: write \\] for the character'),
+    (r'^/a{1001}', 'has a repeat count above 1000, or with its least above its most'),
+    (r'^/a{2,1001}', 'has a repeat count above 1000, or with its least above its most'),
+    (r'^/a{99999999999999999999}', 'has a repeat count above 1000, or with its least above its most'),
+    (r'^/a{3,2}', 'has a repeat count above 1000, or with its least above its most'),
+    (r'^/[]a]', 'has a class that is empty or starts with ] (write \\] for the character)'),
+    (r'^/[^]a]', 'has a class that is empty or starts with ] (write \\] for the character)'),
+    (r'^/[]', 'has a class that is empty or starts with ] (write \\] for the character)'),
+    (
+        r'^/[[:alpha:]]',
+        'has a [ inside a class (write \\[ for the character; a POSIX class such as [:alpha:] is not read alike)',
+    ),
+    (
+        r'^/[a[]',
+        'has a [ inside a class (write \\[ for the character; a POSIX class such as [:alpha:] is not read alike)',
+    ),
+    (
+        r'^/[a-c-e]',
+        'has a - in a class that is neither a range nor its first or last member (write \\- for the character)',
+    ),
+    (r'^/[\d-z]', 'has a range with a class escape such as \\d at one end'),
+    (r'^/[a-\w]', 'has a range with a class escape such as \\d at one end'),
+]
+
+
+@pytest.mark.parametrize('pattern', GRAMMAR_TAKES)
+def test_a_pattern_inside_the_grammar_loads(pattern):
+    assert pattern_grammar(pattern) is None
+    parse_rules([{'url': pattern}], 'allow', allow=True)
+
+
+@pytest.mark.parametrize('pattern, refusal', GRAMMAR_REFUSES)
+def test_a_pattern_outside_the_grammar_is_refused_in_the_engines_words(pattern, refusal):
+    message = f'"{pattern}" {refusal}'
+    assert pattern_grammar(pattern) == message
+    with pytest.raises(RuleError) as refused:
+        parse_rules([{'url': pattern}], 'allow', allow=True)
+    assert str(refused.value) == f"allow rule 1's url {message}"
+
+
+def test_the_grammar_reads_every_expression_of_a_rule():
+    for rule, where in [
+        ({'header': {'x-mode': r'^\s'}}, 'deny rule 1\'s header "x-mode" "^\\s"'),
+        ({'query': {'comp': r'^\s'}}, 'deny rule 1\'s query "comp" "^\\s"'),
+        ({'queryNames': r'^\s'}, 'deny rule 1\'s queryNames "^\\s"'),
+    ]:
+        with pytest.raises(RuleError) as refused:
+            parse_rules([rule], 'deny', allow=False)
+        assert str(refused.value) == f'{where} uses the escape \\s, which not every regex engine reads alike'
+
+
+def test_a_pattern_longer_than_the_engine_takes_is_refused():
+    pattern = '^/' + 'a' * 1023
+    with pytest.raises(RuleError, match='is of 1025 characters: a pattern is at most 1024'):
+        parse_rules([{'url': pattern}], 'allow', allow=True)
+    parse_rules([{'url': pattern[:-1]}], 'allow', allow=True)
 
 
 def test_every_shared_rule_pattern_passes_both_parsers_checks():
@@ -487,6 +648,434 @@ def test_s3_refuses_a_copy_an_open_object_a_lock_and_a_restore(method, path, que
 )
 def test_azure_blob_refuses_an_immutability_policy_and_a_legal_hold(method, path, query, headers):
     assert not _permits(AZURE_BLOB, method, path, targets=('photos',), headers=_headers(**headers), query=query)
+
+
+@pytest.mark.parametrize(
+    'query',
+    [
+        'comp=legalhold%20',
+        'comp=%20legalhold',
+        'comp=legalhold%C2%A0',
+        'comp=legalhold%C2%85',
+        'comp=legalhold%E2%80%8B',
+        'comp=%EF%BB%BFlegalhold',
+        'comp=legalhold%E3%80%80%20',
+        'comp%20=legalhold',
+        'comp%C2%A0=immutabilityPolicies',
+    ],
+)
+def test_azure_blobs_deny_reads_a_query_value_or_name_as_a_server_that_trims_it_does(query):
+    # R338: none is a control character, so R316 lets each through to the rules; a server that
+    # trims reads each as comp=legalhold or comp=immutabilityPolicies, which deny[3] refuses
+    assert not _permits(AZURE_BLOB, PUT, '/photos/a.jpg', targets=('photos',), query=query)
+
+
+def test_a_trimmed_spelling_is_denied_and_never_allowed():
+    rules = _rules(
+        allow=[{'url': '^/', 'query': {'restype': '^container$'}}],
+        deny=[{'queryNames': '^(acl)$'}, {'query': {'comp': '^legalhold$'}}],
+    )
+    # a deny reads the name and the value trimmed
+    assert not _permits(rules, GET, '/c', query='restype=container&acl%20')
+    assert not _permits(rules, GET, '/c', query='restype=container&comp=legalhold%C2%A0')
+    # an allow reads them as sent: a spelling that trims to an allowed value is not allowed
+    assert _permits(rules, GET, '/c', query='restype=container')
+    assert not _permits(rules, GET, '/c', query='restype=container%20')
+    # a value that only holds a space inside is no trimmed spelling
+    assert _permits(rules, GET, '/c', query='restype=container&comp=legal%20hold')
+
+
+def test_trimmed_takes_whitespace_zero_width_spaces_and_byte_order_marks_from_both_ends():
+    assert trimmed(' a b\u00a0') == 'a b'
+    assert trimmed('\u200b\ufeff\u0085a\u3000\u200b') == 'a'
+    assert trimmed('a\u200bb') == 'a\u200bb'
+    assert trimmed('') == ''
+
+
+# ==== R337: a deny rule reads the path a server normalizes ============================
+
+
+def test_normalized_path_decodes_escaped_unreserved_characters_only():
+    assert normalized_path('/c/d%65lete%2Fx%20y%7e%2D%2e') == '/c/delete%2Fx%20y~-.'
+    assert normalized_path('/c/plain') == '/c/plain'
+
+
+@pytest.mark.parametrize('path', ['/c/x/d%65lete', '/c/x/%64%65%6C%65%74%65', '/c/%78/delete'])
+def test_a_deny_on_a_segment_cannot_be_dodged_by_an_escaped_letter(path):
+    # check_request hands the deny rules each reading of the path
+    ctype = parse_type('acme', bearer(allow=[{'url': '^/'}], deny=[{'url': '^/c/[^/]+/delete$'}]))
+    with pytest.raises(Refused):
+        check_request(ctype, (), GET, path, _headers())
+    check_request(ctype, (), GET, '/c/x/deleted', _headers())
+
+
+def test_a_deny_on_an_object_path_cannot_be_dodged_by_an_escape_a_dot_or_a_backslash():
+    # R261: on an object path a deny rule also reads the most lenient reading of all
+    ctype = parse_type(
+        'acme',
+        bearer(
+            'https://store.example.com',
+            names=('apikey',),
+            scoped=True,
+            allow=[{'url': '^/($scopes)/.'}],
+            deny=[{'url': '^/($scopes)/secret/'}],
+            objectPaths=['/{scope}/{object*}'],
+        ),
+    )
+    for path in (
+        '/b/secret%2Fx',
+        '/b/s%65cret/x',
+        '/b/x/../secret/y',
+        '/b/secret%5Cx',
+        '/b/secret%252Fx',
+        '/b/secret\\x',
+        # kept, the empty segment is what ".." takes (/b/x/secret/y); merged, it reaches /b/secret/y
+        '/b/x//../secret/y',
+    ):
+        with pytest.raises(Refused):
+            check_request(ctype, ('b',), GET, path, _headers())
+    for path in ('/b/secrets/x', '/b/x/secret', '/b/secret'):
+        check_request(ctype, ('b',), GET, path, _headers())
+
+
+def test_an_allow_reads_the_path_as_sent_so_an_escape_never_widens_it():
+    # through check_request, which hands the matcher the normalized reading (/c/a) beside the raw path
+    ctype = parse_type('acme', bearer(allow=[{'url': '^/c/a$'}]))
+    check_request(ctype, (), GET, '/c/a', _headers())
+    with pytest.raises(Refused):
+        check_request(ctype, (), GET, '/c/%61', _headers())
+
+
+# ==== R261: object paths ================================================================
+
+
+def test_the_worst_reading_decodes_until_nothing_changes_reads_a_backslash_as_a_slash_and_resolves_dots():
+    assert worst_reading('/b/a%2F..%2Fc') == '/b/c'
+    assert worst_reading('/b/%252E%252E/x') == '/x'
+    assert worst_reading('/b/a%5C..%5C..%5Cx') == '/x'
+    assert worst_reading('/b/a\\..\\c') == '/b/c'
+    assert worst_reading('/b/a//c/.') == '/b/a//c/'
+    assert worst_reading('/b/..') == '/'
+    # slashes merged before the dots, as nginx's merge_slashes does
+    assert worst_reading('/b/a//../../x') == '/b/x'
+    assert worst_reading('/b/a//../../x', merged=True) == '/x'
+
+
+#: Forms of ``objectPaths`` both parsers take. The engine's test "an objectPaths
+#: member is checked in the proxy's words" reads the same lists.
+OBJECT_PATHS_TAKEN = [
+    ['/{scope}/{object*}'],
+    ['/storage/v1/b/{scope}/o/{object}', '/download/storage/v1/b/{scope}/o/{object}'],
+    ['/a.b~c_d-e/{scope}/{object}'],
+    ['/{scope}/{object}'] * 8,
+]
+
+#: Forms both refuse, and the refusal each gets (after ``objectPaths: ``).
+OBJECT_PATHS_REFUSED = [
+    ([], 'it lists 1 to 8 path templates'),
+    ('/{scope}/{object*}', 'it lists 1 to 8 path templates'),
+    (['/{scope}/{object}'] * 9, 'it lists 1 to 8 path templates'),
+    ([7], 'each template starts with "/"'),
+    (['{scope}/{object}'], 'each template starts with "/"'),
+    (['/b/{object}'], '"/b/{object}" holds {scope} exactly once'),
+    (['/{scope}/{scope}/{object}'], '"/{scope}/{scope}/{object}" holds {scope} exactly once'),
+    (['/{scope}/o'], '"/{scope}/o" ends with {object} or {object*}'),
+    (['/{scope}'], '"/{scope}" ends with {object} or {object*}'),
+    (
+        ['/{object}/{scope}/{object}'],
+        '"/{object}/{scope}/{object}" has the segment "{object}", which is neither {scope}, {object} nor a '
+        'literal of letters, digits, "-", ".", "_" or "~"',
+    ),
+    (
+        ['/a/../{scope}/{object}'],
+        '"/a/../{scope}/{object}" has the segment "..", which is neither {scope}, {object} nor a '
+        'literal of letters, digits, "-", ".", "_" or "~"',
+    ),
+    (
+        ['/a b/{scope}/{object}'],
+        '"/a b/{scope}/{object}" has the segment "a b", which is neither {scope}, {object} nor a '
+        'literal of letters, digits, "-", ".", "_" or "~"',
+    ),
+    (
+        ['//{scope}/{object}'],
+        '"//{scope}/{object}" has the segment "", which is neither {scope}, {object} nor a '
+        'literal of letters, digits, "-", ".", "_" or "~"',
+    ),
+]
+
+
+@pytest.mark.parametrize('raw', OBJECT_PATHS_TAKEN)
+def test_an_object_paths_form_both_parsers_take_is_read(raw):
+    assert len(parse_object_paths(raw, 'objectPaths')) == len(raw)
+
+
+@pytest.mark.parametrize('raw, refusal', OBJECT_PATHS_REFUSED)
+def test_an_object_paths_form_both_parsers_refuse_is_refused_in_the_engines_words(raw, refusal):
+    with pytest.raises(RuleError) as refused:
+        parse_object_paths(raw, 'objectPaths')
+    assert str(refused.value) == f'objectPaths: {refusal}'
+
+
+#: S3's and Azure's object path, and Cloud Storage's two.
+REST = parse_object_paths(['/{scope}/{object*}'], 'objectPaths')
+GCS = parse_object_paths(['/storage/v1/b/{scope}/o/{object}', '/download/storage/v1/b/{scope}/o/{object}'], 'gcs')
+
+#: Names each store takes, as their SDKs escape them: each goes on untouched.
+REST_NAMES = [
+    'a%2Fb.txt',
+    'a%25b',
+    'a%5Cb',
+    'a\\b',
+    'a/./b',
+    'a/../b',
+    './x',
+    'a//b',
+    '/leading',
+    'a%20b+c',
+    'caf%C3%A9',
+    'a%7Eb',
+    'a%2F..%2Fb',
+    'a%5C..%5Cb',
+    'a/%2E%2E/b',
+    'trailing/.',
+    'a%0Ab',
+]
+GCS_NAMES = ['a%2Fb.txt', 'a%25b', 'a%5Cb', 'a%20b%2Bc', 'caf%C3%A9', 'a~b', 'a%2F..%2Fb', '.a']
+
+
+@pytest.mark.parametrize('name', REST_NAMES)
+def test_an_object_name_s3_and_azure_take_goes_on_untouched(name):
+    verdict = object_path_verdict(f'/b/{name}', REST)
+    assert verdict.fits and verdict.refusal is None
+    assert all(reading.startswith('/b/') for reading in verdict.readings)
+
+
+@pytest.mark.parametrize('root', ['/storage/v1/b/b/o/', '/download/storage/v1/b/b/o/'])
+@pytest.mark.parametrize('name', GCS_NAMES)
+def test_an_object_name_cloud_storage_takes_goes_on_untouched(root, name):
+    verdict = object_path_verdict(root + name, GCS)
+    assert verdict.fits and verdict.refusal is None
+
+
+CLIMB = "The object name climbs above its bucket with '..'; such a name cannot be sent safely"
+BACK = (
+    "The object name reads back to its bucket: once '.', '..' and '//' are read it names no object; "
+    'such a name cannot be sent safely'
+)
+BUCKET = 'The bucket segment is empty, a dot segment, or holds a "/", "\\", "%" or control character once decoded'
+NUL = 'The object name holds an escaped NUL (%00), which no store takes in a name'
+BAD = 'The object name holds a "%" that starts no escape (a "%" is written %25)'
+
+
+@pytest.mark.parametrize(
+    'paths, path, refusal',
+    [
+        (REST, '/b/../x/k', CLIMB),
+        (REST, '/b/a/../../x/k', CLIMB),
+        (REST, '/b/%2E%2E/x/k', CLIMB),
+        (REST, '/b/..%2Fx', CLIMB),
+        (REST, '/b/..%5Cx', CLIMB),
+        (REST, '/b/..\\x', CLIMB),
+        (REST, '/b/%252E%252E/x', CLIMB),
+        (REST, '/b/..', CLIMB),
+        (REST, '/b/a/../..', CLIMB),
+        # a router that merges slashes before it resolves dots (nginx's merge_slashes) reads these into
+        # another bucket; kept, an empty segment would be a level ".." takes
+        (REST, '/b/a//../../x/k', CLIMB),
+        (REST, '/b//../x/k', CLIMB),
+        (REST, '/b/a/%2F/../../x', CLIMB),
+        (REST, '/b/a%2F%2F..%2F..%2Fx', CLIMB),
+        (REST, '/b/a%252F%252F..%252F..%252Fx', CLIMB),
+        (REST, '/b/a\\\\..\\..\\x', CLIMB),
+        # names that read back to the bucket itself (the kept or the merged reading), escaped or not
+        (REST, '/b/a/..', BACK),
+        (REST, '/b/./', BACK),
+        (REST, '/b/.', BACK),
+        (REST, '/b//', BACK),
+        (REST, '/b/a//..', BACK),
+        (REST, '/b/a/../', BACK),
+        (REST, '/b/a/%2E%2E', BACK),
+        (REST, '/b/a%2F..', BACK),
+        (REST, '/b/%2E', BACK),
+        (GCS, '/storage/v1/b/b/o/%2E', BACK),
+        (REST, '/b%2Fx/k', BUCKET),
+        (REST, '/b%5C/k', BUCKET),
+        (REST, '/b%25/k', BUCKET),
+        (REST, '/./k', BUCKET),
+        (REST, '/../k', BUCKET),
+        (REST, '/%2E%2E/k', BUCKET),
+        (REST, '//k', BUCKET),
+        (REST, '/b%0A/k', BUCKET),
+        (REST, '/b%zz/k', BUCKET),
+        (REST, '/b/a%00b', NUL),
+        (REST, '/b/a%2500b', NUL),
+        # a NUL a later ".." removes from both readings is refused on the name as decoded
+        (REST, '/b/%00/../x', NUL),
+        (REST, '/b/a%2500/../x', NUL),
+        (REST, '/b/a%zzb', BAD),
+        (REST, '/b/a%', BAD),
+        (GCS, '/storage/v1/b/b/o/..%2F..%2Fx%2Fo%2Fk', CLIMB),
+        (GCS, '/storage/v1/b/b/o/%2E%2E', CLIMB),
+        (GCS, '/storage/v1/b/b/o/a%2F%2F..%2F..%2Fx', CLIMB),
+        (GCS, '/storage/v1/b/b/o/a%252F%252F..%252F..%252Fx', CLIMB),
+        (GCS, '/download/storage/v1/b/b/o/..%2Facl', CLIMB),
+        (GCS, '/storage/v1/b/b%2Fo/o/k', BUCKET),
+        (GCS, '/storage/v1/b/b/o/a%00', NUL),
+    ],
+)
+def test_a_path_that_cannot_be_sent_safely_is_refused_naming_why(paths, path, refusal):
+    verdict = object_path_verdict(path, paths)
+    assert verdict.fits and verdict.refusal == refusal
+
+
+@pytest.mark.parametrize(
+    'paths, path',
+    [
+        # no name after the scope: a bucket's own request, judged whole by path_ambiguity
+        (REST, '/b'),
+        (REST, '/b/'),
+        (REST, '/'),
+        (GCS, '/storage/v1/b/b/o'),
+        (GCS, '/storage/v1/b/b'),
+        # a raw "/" in a one-segment name: no object path of Cloud Storage's
+        (GCS, '/storage/v1/b/b/o/a/b'),
+        # another literal: not the template
+        (GCS, '/storage/v1/b/b/x/k'),
+        (GCS, '/upload/storage/v1/b/b/o'),
+    ],
+)
+def test_a_path_that_is_no_object_path_is_left_to_path_ambiguity(paths, path):
+    assert not object_path_verdict(path, paths).fits
+
+
+# ==== R261 through the shipped types ===================================================
+
+
+def _shipped(name):
+    """A shipped type as the engine resolves it (the snapshot)."""
+    from .types_fixture import fixture_types
+
+    return fixture_types().get(name)
+
+
+@pytest.mark.parametrize(
+    'path, query',
+    [
+        ('/storage/v1/b/photos/o', 'projection=noAcl&prefix=a%2F&maxResults=100'),
+        ('/storage/v1/b/photos/o', 'pageToken=abc'),
+        ('/storage/v1/b/photos/o/a%2Fb.txt', 'projection=noAcl'),
+        ('/storage/v1/b/photos/o/a%25b%5Cc', ''),
+        ('/storage/v1/b/photos/o/caf%C3%A9%20%2B', 'generation=12'),
+        ('/download/storage/v1/b/photos/o/a%2Fb.txt', 'alt=media'),
+        ('/download/storage/v1/b/photos/o/a%2Fb.txt', 'alt=media&generation=12'),
+    ],
+)
+def test_google_storage_lists_reads_metadata_and_downloads_any_object_name_in_a_listed_bucket(path, query):
+    check_request(_shipped('google_storage'), ('photos',), GET, path, _headers(), query)
+
+
+@pytest.mark.parametrize(
+    'method, path, query, code',
+    [
+        # another bucket, or the bucket's own settings
+        (GET, '/storage/v1/b/other/o', '', 'request_not_allowed'),
+        (GET, '/storage/v1/b/photos', '', 'request_not_allowed'),
+        (GET, '/storage/v1/b/photos/iam', '', 'request_not_allowed'),
+        # nothing written
+        (DELETE, '/storage/v1/b/photos/o/a', '', 'request_not_allowed'),
+        (POST, '/upload/storage/v1/b/photos/o', 'uploadType=media&name=a', 'request_not_allowed'),
+        # media only with alt=media, and no query name off the list
+        (GET, '/download/storage/v1/b/photos/o/a', '', 'request_not_allowed'),
+        (GET, '/storage/v1/b/photos/o/a', 'fields=acl', 'request_not_allowed'),
+        # the download with its media selector, and a query name its rule does not list
+        (GET, '/download/storage/v1/b/photos/o/a', 'alt=media&fields=acl', 'request_not_allowed'),
+        # a name that climbs out of the bucket, or a bucket segment that is no bucket
+        (GET, '/storage/v1/b/photos/o/..%2F..%2Fother%2Fo%2Fk', '', 'object_name_refused'),
+        (GET, '/storage/v1/b/photos%2Fo/o/k', '', 'object_name_refused'),
+    ],
+)
+def test_google_storage_refuses_anything_else(method, path, query, code):
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped('google_storage'), ('photos',), method, path, _headers(), query)
+    assert refused.value.code == code
+
+
+@pytest.mark.parametrize('name', ['s3', 'azure_blob'])
+@pytest.mark.parametrize('path', ['/photos//x', '/photos/./x', '/photos/../photos/x', '/photos/%2Fx', '/photos/a/../b'])
+def test_a_key_that_starts_with_a_slash_or_a_dot_now_passes_allow_0(name, path):
+    # Before R261 allow[0] was ^/($scopes)/[^/]: a key starting with "/" (an empty
+    # segment) was refused by it, and a dot segment by path_ambiguity; now ^/($scopes)/.
+    before = _rules(allow=[{'url': '^/($scopes)/[^/]'}], scoped=True)
+    if path.startswith('/photos//') or path.startswith('/photos/./') or path.startswith('/photos/../'):
+        assert not _permits(before, GET, path, targets=('photos',)) or path_ambiguity(path) is not None
+    if path == '/photos/../photos/x':
+        # it climbs out of the bucket and back: refused all the same
+        with pytest.raises(Refused):
+            check_request(_shipped(name), ('photos',), GET, path, _headers())
+        return
+    check_request(_shipped(name), ('photos',), GET, path, _headers())
+
+
+def test_a_bucket_the_grant_does_not_hold_is_named_never_the_list():
+    # a tool's caller (often a model) chose the bucket: the refusal says which, so it can choose another
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped('s3'), ('photos', 'secret-list'), GET, '/other/k', _headers())
+    message = str(refused.value)
+    assert 'does not list "other"' in message and 'photos' not in message and 'secret-list' not in message
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped('azure_blob'), ('photos',), GET, '/%24web/index.html', _headers())
+    assert 'does not list "$web"' in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    'name, method, path, query, headers',
+    [
+        # S3: DeleteBucket, PutBucketPolicy, DeletePublicAccessBlock, through an object-level allow
+        ('s3', DELETE, '/photos/a/..', '', {}),
+        ('s3', PUT, '/photos/./', 'policy', {}),
+        ('s3', DELETE, '/photos/a/..', 'publicAccessBlock', {}),
+        ('s3', DELETE, '/photos//', '', {}),
+        ('s3', DELETE, '/photos/a//..', '', {}),
+        ('s3', DELETE, '/photos/a/%2E%2E', '', {}),
+        # Azure: Delete Container, Set Container ACL with public access
+        ('azure_blob', DELETE, '/photos/a/..', 'restype=container', {}),
+        ('azure_blob', PUT, '/photos/./', 'restype=container&comp=acl', {'x_ms_blob_public_access': 'container'}),
+    ],
+)
+def test_a_name_that_reads_back_to_its_bucket_never_reaches_the_buckets_own_requests(
+    name, method, path, query, headers
+):
+    # Before R261 path_ambiguity refused dot and empty segments; a name may hold them now, but one that names no
+    # object is refused, so an object-level allow (^/($scopes)/.) never reaches DeleteBucket or Set Container ACL
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped(name), ('photos',), method, path, _headers(**headers), query)
+    assert refused.value.code == 'object_name_refused' and 'reads back to its bucket' in str(refused.value)
+
+
+def test_an_allow_rule_holds_on_every_structural_reading_as_well_as_on_the_raw_path():
+    # an object-level allow on a type with object paths: raw /b/x/../y matches, and so must /b/y
+    rules = _rules(allow=[{'url': '^/($scopes)/x(/|$)'}], scoped=True)
+    assert rules.matcher(('b',)).permits(GET, '/b/x/a', _headers(), [], (), ())
+    # raw matches ^/b/x, but a router resolves it to /b/y: not allowed
+    assert not rules.matcher(('b',)).permits(GET, '/b/x/../y', _headers(), [], (), ('/b/y',))
+    # an escaped dot segment is a dot segment to a router that decodes first: a narrower allow holds against it
+    narrow = parse_type(
+        'acme',
+        bearer(
+            'https://store.example.com',
+            names=('apikey',),
+            scoped=True,
+            allow=[{'url': '^/($scopes)/x(/|$)'}],
+            objectPaths=['/{scope}/{object*}'],
+        ),
+    )
+    check_request(narrow, ('b',), GET, '/b/x/a', _headers())
+    for path in ('/b/x/%2E%2E/y', '/b/x/%2e%2e/y', '/b/x/%252E%252E/y', '/b/x/.%2E/y', '/b/x/%2E./y'):
+        with pytest.raises(Refused):
+            check_request(narrow, ('b',), GET, path, _headers())
+    # Cloud Storage's one-segment name keeps its %2F escaped in the structural reading, so it still matches
+    gcs = _shipped('google_storage')
+    check_request(gcs, ('photos',), GET, '/storage/v1/b/photos/o/a%2F..%2Fb.txt', _headers())
 
 
 MICROSOFT = _shared_rules('microsoft')
@@ -657,9 +1246,11 @@ def test_a_dot_segment_the_tool_rules_alone_would_take_is_why_the_ambiguity_chec
     assert not _permits(API_KEY_TOOL_RULES['v0'], POST, '/v1/chats/abc/../x')
 
 
-def test_every_alternative_is_matched_from_the_paths_start():
-    # the engine refuses an alternative outside a group; matched from the start, one could not float anyway
-    rules = _rules(deny=[{'url': '^/admin|/keys'}])
+def test_an_alternative_outside_a_group_is_refused_as_the_engine_refuses_it():
+    # the proxy took one and matched it from the path's start (R330): both parsers refuse it now
+    with pytest.raises(RuleError, match='has an alternative outside a group, which is not anchored'):
+        parse_rules([{'url': '^/admin|/keys'}], 'deny', allow=False)
+    rules = _rules(deny=[{'url': '^(/admin|/keys)'}])
     assert not _permits(rules, GET, '/keys/1')
     assert _permits(rules, GET, '/v1/keys/1')
 
@@ -1017,7 +1608,8 @@ def test_an_entry_finds_values_at_every_one_of_its_paths():
         ({'url': '^/q', 'paths': ['/a'], 'header': {}}, 'holds header'),
         ({'paths': ['/a']}, 'regular expression'),
         ({'url': '/q', 'paths': ['/a']}, 'anchored'),
-        ({'url': '^/(a)\\1', 'paths': ['/a']}, 'linear time'),
+        ({'url': '^/(a)\\1', 'paths': ['/a']}, 'uses a backreference'),
+        ({'url': '^/(a{1000}){1000}', 'paths': ['/a']}, 'linear time'),
         ({'url': '^/c/($scopes)', 'paths': ['/a']}, 'only in a rule'),
         ({'url': '^/q', 'method': 'post', 'paths': ['/a']}, 'method'),
         ({'url': '^/q', 'method': [], 'paths': ['/a']}, 'method'),

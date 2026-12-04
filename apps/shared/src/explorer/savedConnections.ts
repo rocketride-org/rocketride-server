@@ -70,6 +70,17 @@ export interface SavedConnectionsOptions<C extends SavedConnectionBase> {
 	 * @returns False to drop it.
 	 */
 	accept?: (record: C) => boolean;
+	/**
+	 * Runs once a commit's write has landed, with the list before and after
+	 * it and the owner realm's client (SQL Explorer: forget the keyring pairs
+	 * the commit retired). A failed write runs nothing; a failure here is the
+	 * app's to log.
+	 *
+	 * @param previous - The list before the commit.
+	 * @param next - The list the commit wrote.
+	 * @param client - The client the owner realm loaded with.
+	 */
+	afterCommit?: (previous: C[], next: C[], client: RocketRideClient) => Promise<void>;
 }
 
 /** One app's saved-connection list. */
@@ -171,7 +182,7 @@ function sameRecord<C>(a: C, b: C): boolean {
  * @returns The store.
  */
 export function createSavedConnectionsStore<C extends SavedConnectionBase>(options: SavedConnectionsOptions<C>): ISavedConnectionsStore<C> {
-	const { storePath, logPrefix, log, accept } = options;
+	const { storePath, logPrefix, log, accept, afterCommit } = options;
 	// The file's folder; a file at the store root has none to create.
 	const slash = storePath.lastIndexOf('/');
 	const storeDir = slash > 0 ? storePath.slice(0, slash) : null;
@@ -183,6 +194,8 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 	 * once the write landed, rejects when it failed.
 	 */
 	let persist: ((list: C[]) => Promise<void>) | null = null;
+	/** The owner realm's client (installed by load, beside the writer). */
+	let owner: RocketRideClient | null = null;
 	const listeners = new Set<() => void>();
 	/** Upserts that arrived before this realm's owner load finished. */
 	const pendingUpserts: PendingUpsert<C>[] = [];
@@ -211,9 +224,12 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 			log(`${logPrefix} connection mutation ignored: this document does not own the saved-connection list`);
 			return observed(Promise.reject(new Error(NOT_OWNER)));
 		}
+		const previous = connections;
 		connections = next;
 		const written = observed(persist(next));
 		notify();
+		const client = owner;
+		if (afterCommit && client) void written.then(() => afterCommit(previous, next, client), () => undefined);
 		return written;
 	};
 
@@ -319,6 +335,7 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 			}
 			if (seq !== loadSeq) return;
 			connections = list;
+			owner = client;
 			persist = (next) => client.fsWriteJson(storePath, next).then(
 				() => undefined,
 				(err: unknown) => {
@@ -351,6 +368,7 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 			status = 'idle';
 			connections = [];
 			persist = null;
+			owner = null;
 			for (const pending of pendingUpserts.splice(0)) pending.reject(new Error('the saved-connection list was closed before this save was written'));
 			notify();
 		},

@@ -151,17 +151,24 @@ def _dispatch(source: Any, event: Any) -> None:
     if isinstance(data, dict) and 'type' in data:
         data = {k: v for k, v in data.items() if k != 'type'}
 
-    invoker = getattr(context, 'invoker', None)
-    instance = getattr(invoker, 'instance', None)
-    if instance is None:
+    # The run's binding, captured inside its call (AgentContext.binding): the bus
+    # delivers some events after the kickoff returned, when the invoker's instance
+    # refuses any use because its pipe may already serve another caller (R325).
+    # Only a context built without one falls back to the instance
+    sender = getattr(context, 'binding', None)
+    if sender is None:
+        sender = getattr(getattr(context, 'invoker', None), 'instance', None)
+    if sender is None:
         return
     # Merged rather than passed as a second keyword: an event field of the same name
     # would otherwise raise below and lose the event.
     payload = {**(data or {}), 'run_id': context.run_id}
     try:
-        instance.sendSSE('thinking', message=message, **payload)
+        sender.sendSSE('thinking', message=message, **payload)
     except Exception:
-        # Never let an SSE write failure bubble up into CrewAI internals.
+        # Never let an SSE write failure bubble up into CrewAI internals: an event
+        # for a finished call with no captured binding is dropped here, never sent
+        # to the slot's next caller
         pass
 
 

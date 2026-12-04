@@ -258,6 +258,15 @@ export { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, real
 export type { IPrefsBus, IPrefsHub } from './components/workspace/prefsStore';
 export { useGridConfigAnswering } from './components/data-grid/gridConfigAnswering';
 export type { PrefsStore, ShellPrefsMap, TypedPrefsStore } from './components/workspace/prefsStore';
+// First use — what a workspace remembers about being used for the first time
+// (the desktop's role answer, and one flag per app whose introduction is
+// done), and the guided tour an app shows on that first use.
+import { useFirstUse, useAppTour, useTourMenu } from './components/workspace/firstUse';
+import { GuidedTour } from './components/guided-tour/GuidedTour';
+export { useFirstUse, useAppTour, useTourMenu, GuidedTour };
+export type { IFirstUse, IAppTour, ITourMenu, FirstUseMode } from './components/workspace/firstUse';
+export type { FirstUseRecord } from './components/workspace/prefsStore';
+export type { IGuidedTourProps, IGuidedTourStop, IGuidedTourCard } from './components/guided-tour/GuidedTour';
 // The dev-tool strip's one list (workspace/devToolPins) and an app's prefs
 // partition name: what a host's strip reads and writes through the prefs store
 export { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY } from './workspace/devToolPins';
@@ -584,7 +593,7 @@ export {
 
 // The shared desktop page's type surface (the component itself is exported
 // above and on shellApi; its default server adapter stays internal).
-export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopQuote, DesktopVersionRow, DesktopVersionOverride } from './modules/desktop';
+export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopQuote, DesktopVersionRow, DesktopVersionOverride } from './modules/desktop';
 
 export type { CheckoutPlan, PlanAction, PromoRedemption, PromoValidation } from './modules/checkout/types';
 export type { EnvironmentSlotConfig, EnvironmentScope } from './modules/environment';
@@ -721,6 +730,10 @@ export const shellApi = {
 	get createPrefsHub() { return createPrefsHub; },
 	get realmPrefsHub() { return realmPrefsHub; },
 	get usePref() { return usePref; },
+	get useFirstUse() { return useFirstUse; },
+	get useAppTour() { return useAppTour; },
+	get useTourMenu() { return useTourMenu; },
+	get GuidedTour() { return GuidedTour; },
 	get applyContainerOrder() { return applyContainerOrder; },
 	get containerIdOf() { return containerIdOf; },
 	get readDevToolPins() { return readDevToolPins; },
