@@ -65,6 +65,9 @@
 #include <client/crash_report_database.h>
 #include <client/crashpad_client.h>
 #include <client/settings.h>
+#if ROCKETRIDE_PLAT_LIN
+#include <client/simulate_crash_linux.h>
+#endif
 #if ROCKETRIDE_PLAT_MAC
 #include <client/simulate_crash_mac.h>
 #endif
@@ -369,13 +372,37 @@ inline bool reportOwnDump() noexcept {
 }
 
 #if ROCKETRIDE_PLAT_LIN
+// Set once this process has been dumped: by Crashpad for a fatal signal
+// (onCrashDumped), or by the engine for a fatality no signal raised
+// (onFatality). The reporter thread serves a single request.
+inline std::atomic_flag g_dumped = ATOMIC_FLAG_INIT;
+
 // Crashpad's last-chance handler: runs once the handler has written the dump.
 // Crashpad already calls it only for the first fatal signal; the guard makes
-// that explicit, as the reporter thread serves a single request.
+// that explicit.
 inline bool onCrashDumped(int, siginfo_t *, ucontext_t *) noexcept {
-    static std::atomic_flag once = ATOMIC_FLAG_INIT;
-    if (!once.test_and_set()) reportOwnDump();
+    if (!g_dumped.test_and_set()) reportOwnDump();
     return false;  // chain on to the engine's own signal handler
+}
+
+// A fatality handler, registered before the monitor's, so it runs before the
+// crash frame is written (R348). A fatality no signal raised (an assertion,
+// _fatality) has had no dump yet: Crashpad takes it now and it is reported,
+// so the dump comes before the frame, as on Windows and as for a signal.
+// Before, the abort() that ends every fatality had Crashpad dump it after the
+// frame, and the server, which gives a process a bounded time from its frame
+// to its exit, refused the frame of a process that took longer to dump.
+// Then SIGABRT goes back to its default action, so that abort() ends the
+// process at once: DumpWithoutCrash does not mark Crashpad's handler used,
+// so it would dump again, and after a signal's dump it would wait on it.
+// A fatality while the engine is already cancelling takes no dump, as before:
+// dev::fatality makes the same check after the handlers and exits quietly.
+inline void onFatality(Location, const Error &) noexcept {
+    if (!async::cancelled(true) && !g_dumped.test_and_set()) {
+        CRASHPAD_SIMULATE_CRASH();
+        reportOwnDump();
+    }
+    ::signal(SIGABRT, SIG_DFL);
 }
 #endif
 
@@ -490,7 +517,8 @@ public:
 #if ROCKETRIDE_PLAT_LIN
         // An execute-only engine on a host with fs.suid_dumpable=2 starts with
         // its dumpable flag at 2, and Crashpad lifts it for a dump only from 0
-        // (#2782). 0 closes the process as 2 does.
+        // (#2782). 0 closes the process as 2 does. (plat::lin::init has
+        // already cleared it, unless a developer kept it: RR_DUMPABLE=1)
         if (::prctl(PR_GET_DUMPABLE) == 2) ::prctl(PR_SET_DUMPABLE, 0);
 #endif
 
@@ -512,16 +540,20 @@ public:
 #if ROCKETRIDE_PLAT_LIN
         crashpad::CrashpadClient::SetLastChanceExceptionHandler(
             internal::onCrashDumped);
+        m_fatalitySlot = dev::registerFatalityHandler(internal::onFatality);
 #elif ROCKETRIDE_PLAT_MAC
         internal::installFatalSignalHandlers();
 #endif
         LOG(Dev, "Crashpad handler started", handlerPath);
     }
 
-    ~Minidump() noexcept = default;
+    ~Minidump() noexcept {
+        if (m_fatalitySlot) dev::deRegisterFatalityHandler(m_fatalitySlot);
+    }
 
 private:
     crashpad::CrashpadClient m_client;
+    size_t m_fatalitySlot = 0;
 };
 
 }  // namespace ap::plat

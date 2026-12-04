@@ -65,10 +65,24 @@ def _free_port() -> int:
 
 
 def _no_core_file() -> None:
-    """Keep a crashing task from leaving a core file in dist/server."""
+    """
+    Keep a crashing task from leaving a core dump, in a file or through a piped core_pattern.
+
+    The limit is 1, not 0: when the host's core_pattern is a pipe (systemd-coredump,
+    apport, WSL's wsl-capture-crash) the kernel ignores RLIMIT_CORE, except that 1
+    stops the dump. A dump through the pipe holds the dying engine for as long as
+    the whole of its memory takes to stream (seconds), which is longer than the
+    server gives a process from its exit line to its exit, so the crash's own
+    report would be refused. For a file one byte is below any core, so none is written.
+    """
     import resource
 
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    # A hard limit of 0 inherited from the runner cannot be raised to 1 by an
+    # unprivileged process: it stays 0 (no file core; a piped pattern is then
+    # the host's, and the engine is not dumpable anyway since R348)
+    _, hard = resource.getrlimit(resource.RLIMIT_CORE)
+    limit = 0 if hard == 0 else 1
+    resource.setrlimit(resource.RLIMIT_CORE, (limit, limit))
 
 
 @pytest.fixture(scope='module', params=[False, True], ids=['no-dumps', 'dumps'])
@@ -130,14 +144,23 @@ async def _until_running(client, token):
         await asyncio.sleep(0.5)
 
 
+class _Lines(list):
+    """The run's console lines; ``times`` holds when each arrived (time.monotonic())."""
+
+    def __init__(self):
+        super().__init__()
+        self.times = []
+
+
 async def _run(server, text: Optional[str], restart: bool = False):
     """Send the text to the crash node (none: stop the running task); return the final status and the console lines."""
-    lines = []
+    lines = _Lines()
     statuses = []
 
     async def on_event(message):
         if message.get('event') == 'output':
             lines.append(message.get('body', {}).get('output', ''))
+            lines.times.append(time.monotonic())
         elif message.get('event') == 'apaevt_status_update':
             statuses.append(message.get('body') or {})
 
@@ -216,8 +239,17 @@ def _dump_lines(lines):
             ['Application received system signal: SIGABRT: Abnormal termination triggered by abort call (22)'],
             ['Application received system signal: SIGABRT: Abnormal termination (6)', 'SIGABRT (code 6)'],
         ),
+        # R348: an engine holding 1.5 GiB still reports its crash line. A core dump of it (a dumpable
+        # engine, a piped core_pattern) held the process for seconds after the line, past the bound the
+        # server gives a process from its exit line to its exit, so the server reported SIGABRT instead
+        pytest.param(
+            'segv-1536m',
+            [],
+            ['Application received system signal: SIGSEGV: Invalid access to storage (11)'],
+            marks=pytest.mark.skipif(not sys.platform.startswith('linux'), reason='core dumps are Linux'),
+        ),
     ],
-    ids=['segv', 'abort'],
+    ids=['segv', 'abort', 'segv-1536m'],
 )
 async def test_a_node_that_crashes_stops_its_task_unexpectedly(server, text, windows, elsewhere):
     token, status, lines = await _run(server, text)
@@ -228,6 +260,11 @@ async def test_a_node_that_crashes_stops_its_task_unexpectedly(server, text, win
 
         expected = windows if os.name == 'nt' else elsewhere
         assert _crash_lines(lines) in [[f'Unexpected termination: {e}'] for e in expected], lines
+        if text == 'segv-1536m':
+            # The crash's text reaches the caller, then its exit, without a dump holding the process between
+            started = next(t for line, t in zip(lines, lines.times) if 'Application received system signal' in line)
+            ended = next(t for line, t in zip(lines, lines.times) if line.startswith('Unexpected termination: '))
+            assert ended - started < 2.0, f'the exit came {ended - started:.2f} s after the crash text'
         if server['dumps']:
             assert len(dumps) == 1
             assert _dump_lines(lines) == [f'Crash dump: {dumps[0].name}'], lines

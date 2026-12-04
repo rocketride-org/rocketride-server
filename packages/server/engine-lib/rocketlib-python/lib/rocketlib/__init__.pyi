@@ -603,7 +603,7 @@ class IServiceEndpoint(Protocol):
     def getPipe(
         self, traceLevel: Optional[str] = None, parent: Optional['IServiceFilterPipe'] = None
     ) -> 'IServiceFilterPipe':
-        """Take a pipe as a new binding: traceLevel none/metadata/summary/full (None = endpoint default); no parent starts a new tree, a node's self.instance joins the tree its binding serves (same id, inherited level). A tree is never named by its id; one no pipe holds is refused; an instance kept past its call is refused (RuntimeError, R325)."""
+        """Take a pipe as a new binding: traceLevel none/metadata/summary/full (None = endpoint default); no parent starts a new tree, a node's self.instance joins the tree its binding serves (same id, inherited level). A tree is never named by its id; one no pipe holds is refused; an instance kept past its call is refused (RuntimeError, R325). The pipe is held to its binding (R351): used after its putPipe, or put back twice, it is refused."""
         ...
     def putPipe(self, pipe: 'IServiceFilterPipe') -> None: ...
 

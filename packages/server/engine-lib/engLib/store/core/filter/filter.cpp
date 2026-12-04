@@ -94,6 +94,15 @@ Error IServiceFilterInstance::bindToGeneration() noexcept {
     const uint64_t generation = pipe->generation;
     if (m_boundGeneration == generation) return {};
 
+    // A binding putPipe() is ending is bound into only by the thread ending
+    // it (R351): another thread's call would construct this instance after
+    // the endInstance pass passed it, and nothing would end it
+    if (pipe->endingGeneration.load() == generation &&
+        pipe->endingThread.load() != std::this_thread::get_id())
+        return APERR(Ec::InvalidCommand,
+                     "The binding is being ended; no node is started for it "
+                     "from another thread");
+
     if (m_boundGeneration)
         if (auto ccode = releaseBinding()) return ccode;
 

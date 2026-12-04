@@ -49,7 +49,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["A test node that ends its own task process the way the incoming text asks: segv, abort, ", "failfast, sigkill, exit or sigterm. Used by the tests of how the server reports a task that ", "dies; never shown in the catalog and refused on a hosted server."],
+	"description": ["A test node that ends its own task process the way the incoming text asks: segv, segv-1536m, abort, ", "failfast, sigkill, exit or sigterm. Used by the tests of how the server reports a task that ", "dies; never shown in the catalog and refused on a hosted server."],
 	//
 	// Optional:
 	//		Where the node's documentation lives
