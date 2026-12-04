@@ -1174,11 +1174,21 @@ TEST_CASE("store::Services::credentialTypes") {
             CHECK_FALSE(type.isMember("deny"));
             CHECK_FALSE(type.isMember("usage"));
 
-            // The one shared API key field, secret and required
-            REQUIRE(type["properties"].size() == 1u);
+            // The one shared API key field, secret and required; reducto
+            // and twelvelabs also take a connection's own endpoint
+            // (customOrigin), a plain field
+            const bool custom = Text{tool.name} == "reducto" ||
+                                Text{tool.name} == "twelvelabs";
+            REQUIRE(type["properties"].size() == (custom ? 2u : 1u));
             CHECK(type["properties"][0]["path"] == "apikey");
             CHECK(type["properties"][0]["secret"] == true);
             CHECK(type["properties"][0]["required"] == true);
+            if (custom) {
+                CHECK(type["properties"][1]["path"] == "customEndpoint");
+                CHECK_FALSE(type["properties"][1].isMember("secret"));
+                CHECK(type["customOrigin"] == "$customEndpoint");
+            } else
+                CHECK_FALSE(type.isMember("customOrigin"));
         }
     }
 
@@ -1539,6 +1549,8 @@ TEST_CASE("store::Services::credentialTypes") {
              "has the transport grpc, which has no \"clientBase\""},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "usage": "openai" })js"_json,
              "has the transport grpc, which has no \"usage\" parser"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "scopePatterns": false })js"_json,
+             "has the transport grpc, which has no \"scopePatterns\""},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"],
                     "bodyTargets": [{ "url": "^/c/", "method": "POST", "paths": ["/a"] }] })js"_json,
              "has the transport grpc, which has no \"bodyTargets\""},
@@ -2984,6 +2996,9 @@ TEST_CASE("store::Services::credentialTypes") {
              "has a \"tls\" verify, which only a type whose requests are "
              "signed may name: any other would send its secret to whoever "
              "answers"},
+            {R"js({"ca": "$url", "verify": "$url"})js"_json,
+             "has a \"tls\" whose ca and verify both read $url: a CA's text "
+             "and the verify switch are two fields"},
             {R"js({"ca": "$nope"})js"_json,
              "reads $nope, which is none of its fields"},
             {R"js({"ca": "$apikey"})js"_json,
@@ -2994,6 +3009,81 @@ TEST_CASE("store::Services::credentialTypes") {
             INFO(tls.toStyledString());
             auto type = ownType();
             type["tls"] = tls;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+    }
+
+    SECTION("a customOrigin member is checked in the proxy's words") {
+        // A connection's own origin. The proxy's CUSTOM_ORIGIN_TAKEN and
+        // CUSTOM_ORIGIN_REFUSED (test_credential_types.py) are the same lists,
+        // and its _custom_origin refuses each in these words. The fixture type
+        // is a plain one (url, apikey secret)
+        const std::vector<json::Value> taken{
+            R"js("$url")js"_json,
+        };
+        for (const auto &custom : taken) {
+            INFO(custom.toStyledString());
+            auto type = ownType();
+            type["customOrigin"] = custom;
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js("url")js"_json,
+             "has a \"customOrigin\" that is not \"$field\""},
+            {R"js("$")js"_json,
+             "has a \"customOrigin\" that is not \"$field\""},
+            {R"js(7)js"_json, "has a \"customOrigin\" that is not \"$field\""},
+            {R"js("$nope")js"_json, "reads $nope, which is none of its fields"},
+            {R"js("$apikey")js"_json,
+             "has a \"customOrigin\" that reads $apikey, a field with "
+             "\"secret\": true - an origin is a plain field"},
+        };
+        for (const auto &[custom, refusal] : refused) {
+            INFO(custom.toStyledString());
+            auto type = ownType();
+            type["customOrigin"] = custom;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+    }
+
+    SECTION("a scopePatterns member is checked in the proxy's words") {
+        // Whether a connection's targets may be patterns. The proxy's
+        // SCOPE_PATTERNS_TAKEN and SCOPE_PATTERNS_REFUSED
+        // (test_credential_types.py) are the same lists, each row's members set
+        // on the fixture type (url, apikey secret, scopes; its rule on
+        // ^/c/($scopes)), and its parse_type refuses each in these words
+        const std::vector<json::Value> taken{
+            R"js({"scopePatterns": true, "objectPaths": ["/c/{scope}/{object*}"]})js"_json,
+            R"js({"scopePatterns": false})js"_json,
+            R"js({"scopePatterns": false, "objectPaths": ["/c/{scope}/{object*}"]})js"_json,
+        };
+        for (const auto &members : taken) {
+            INFO(members.toStyledString());
+            auto type = ownType();
+            for (const auto &name : members.getMemberNames())
+                type[name] = members[name];
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js({"scopePatterns": "true"})js"_json,
+             "has a \"scopePatterns\" that is not true or false"},
+            {R"js({"scopePatterns": 1})js"_json,
+             "has a \"scopePatterns\" that is not true or false"},
+            {R"js({"scopePatterns": null})js"_json,
+             "has a \"scopePatterns\" that is not true or false"},
+            {R"js({"scopePatterns": true})js"_json,
+             "has \"scopePatterns\" but no \"objectPaths\": a pattern names "
+             "the scope an object path starts with"},
+        };
+        for (const auto &[members, refusal] : refused) {
+            INFO(members.toStyledString());
+            auto type = ownType();
+            for (const auto &name : members.getMemberNames())
+                type[name] = members[name];
             REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
                           Ec::InvalidParam, refusal.c_str());
         }

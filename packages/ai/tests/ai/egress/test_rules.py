@@ -37,6 +37,8 @@ from ai.egress.http_relay import Refused, check_request
 
 from .types_fixture import bearer
 
+import re2
+
 from ai.egress.rules import (
     ANY_MEMBER,
     BodyShapeError,
@@ -44,6 +46,10 @@ from ai.egress.rules import (
     RuleError,
     RuleSet,
     compile_pattern,
+    pattern_matches,
+    scope_pattern_problem,
+    scope_pattern_regex,
+    scopes_admit,
     parse_body_path,
     parse_body_target,
     parse_body_targets,
@@ -1017,14 +1023,24 @@ def test_a_key_that_starts_with_a_slash_or_a_dot_now_passes_allow_0(name, path):
 
 
 def test_a_bucket_the_grant_does_not_hold_is_named_never_the_list():
-    # a tool's caller (often a model) chose the bucket: the refusal says which, so it can choose another
+    # a tool's caller (often a model) chose the bucket: the refusal says which, so it can choose another; a
+    # per-call node's grant is the connection's whole list, so the connection does not list it
     with pytest.raises(Refused) as refused:
-        check_request(_shipped('s3'), ('photos', 'secret-list'), GET, '/other/k', _headers())
+        check_request(_shipped('s3'), ('photos', 'secret-list'), GET, '/other/k', _headers(), whole_list=True)
     message = str(refused.value)
-    assert 'does not list "other"' in message and 'photos' not in message and 'secret-list' not in message
+    assert 'connection does not list "other"' in message and 'photos' not in message and 'secret-list' not in message
     with pytest.raises(Refused) as refused:
-        check_request(_shipped('azure_blob'), ('photos',), GET, '/%24web/index.html', _headers())
+        check_request(_shipped('azure_blob'), ('photos',), GET, '/%24web/index.html', _headers(), whole_list=True)
     assert 'does not list "$web"' in str(refused.value)
+
+
+def test_a_bucket_outside_a_configured_nodes_own_targets_is_named_as_the_nodes():
+    # a node whose configuration names its buckets: its connection may well list "other", so the refusal
+    # says the node is not set to reach it, never that the connection does not list it
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped('s3'), ('photos',), GET, '/other/k', _headers())
+    message = str(refused.value)
+    assert 'This node is not set to reach "other"' in message and 'does not list' not in message
 
 
 @pytest.mark.parametrize(
@@ -1654,3 +1670,113 @@ def test_body_targets_hold_32_entries_at_most_and_an_entry_16_paths():
     assert len(parse_body_targets([entry] * 32, 'bodyTargets')) == 32
     with pytest.raises(RuleError, match='more than 32'):
         parse_body_targets([entry] * 33, 'bodyTargets')
+
+
+# ==== Scope patterns (O8, O10): a connection's bucket as a pattern ====================
+
+#: Patterns, the names each names and those it does not (decoded, as the object path reads a bucket).
+SCOPE_PATTERNS = [
+    ('logs-*', ['logs-a', 'logs-', 'logs-2026.01'], ['log', 'xlogs-a', 'logsa']),
+    ('*', ['a', '$web', 'my-bucket'], []),
+    ('[ab]*', ['a', 'bx'], ['c', 'xa']),
+    ('[!x]?', ['ab', '$w'], ['xb', 'a', 'abc']),
+    ('a[0-9]b', ['a5b'], ['aab', 'a55b']),
+    ('[a-c-]x', ['bx', '-x'], ['dx']),
+    ('$web', ['$web'], ['web', 'xweb']),
+    ('logs-??', ['logs-ab'], ['logs-a', 'logs-abc']),
+]
+
+#: Targets written as patterns that are not, and why (the save refuses each with it).
+BROKEN_PATTERNS = [
+    ('[ab', 'a "[" opens a class it never closes'),
+    ('a]', 'a "]" closes no class'),
+    ('[]', 'a class lists nothing'),
+    ('[!]', 'a class lists nothing'),
+    ('[z-a]', 'a range runs backwards'),
+    ('[a-9]', 'a range runs between two letters of one case or two digits only'),
+    ('[a b]', 'a class lists a character no name holds (letters, digits, "-", ".", "_" or "$")'),
+    ('a[[b]', 'a class holds a "["'),
+]
+
+
+@pytest.mark.parametrize('pattern, names, others', SCOPE_PATTERNS)
+def test_a_pattern_names_the_buckets_it_matches_and_no_other(pattern, names, others):
+    assert scope_pattern_problem(pattern) is None
+    for name in names:
+        assert pattern_matches(pattern, name), name
+    for name in others:
+        assert not pattern_matches(pattern, name), name
+
+
+@pytest.mark.parametrize('pattern, names, others', SCOPE_PATTERNS)
+def test_a_patterns_path_form_matches_the_same_names_as_a_client_sends_them(pattern, names, others):
+    # In $scopes: a name as it is and as a client escapes it ($web as %24web), never another
+    expression = scope_pattern_regex(pattern)
+    for name in names:
+        for form in {name, name.replace('$', '%24')}:
+            assert re2.fullmatch(expression, form), form
+    for name in others:
+        assert not re2.fullmatch(expression, name), name
+
+
+def test_a_patterns_path_form_never_reaches_past_its_segment_or_an_empty_one():
+    # "*" is one or more of a name's characters: never "", "/", or an escape other than %24
+    for pattern in ('*', 'a*', '?', '[!x]'):
+        expression = scope_pattern_regex(pattern)
+        for segment in ('', 'a/b', 'a%2Fb', 'a%2fb', 'a%25', 'a%5Cb', '%00', '%78'):
+            assert not re2.fullmatch(expression, segment), (pattern, segment)
+    assert re2.fullmatch(scope_pattern_regex('*'), '%24web')
+
+
+@pytest.mark.parametrize('pattern, reason', BROKEN_PATTERNS)
+def test_a_target_written_as_a_pattern_that_is_not_one_is_named_and_matches_nothing(pattern, reason):
+    assert scope_pattern_problem(pattern) == reason
+    assert scope_pattern_regex(pattern) is None and not pattern_matches(pattern, 'a')
+
+
+def test_a_list_admits_a_name_by_itself_or_by_a_pattern_and_a_nodes_pattern_by_itself_or_star():
+    assert scopes_admit(['logs-*'], 'logs-a', patterns=True)
+    assert not scopes_admit(['logs-*'], 'log', patterns=True)
+    # a node's own pattern (a converted pipe's path): the same pattern, or "*", never one judged to lie within
+    assert scopes_admit(['logs-*'], 'logs-*', patterns=True)
+    assert scopes_admit(['*'], 'logs-*', patterns=True)
+    assert not scopes_admit(['logs-*'], 'logs-b*', patterns=True)
+    # a type that takes no patterns: every target a name, "logs-*" only itself
+    assert not scopes_admit(['logs-*'], 'logs-a', patterns=False)
+    assert scopes_admit(['logs-*'], 'logs-*', patterns=False)
+    # a pattern stored broken admits nothing but itself
+    assert not scopes_admit(['[ab'], 'a', patterns=True)
+
+
+def test_scopes_stand_for_a_patterns_names_only_on_a_type_that_takes_patterns():
+    assert scopes_alternation(['a*'], patterns=False) == '(?:a\\*|a\\%2A)'
+    on = scopes_alternation(['a*', 'b'], patterns=True)
+    assert re2.fullmatch(on, 'abc') and re2.fullmatch(on, 'b') and not re2.fullmatch(on, 'c')
+    # a broken pattern stands for nothing; with nothing else, $scopes matches nothing
+    assert scopes_alternation(['[ab'], patterns=True) is None
+
+
+def test_a_bucket_a_pattern_names_is_reached_and_one_it_does_not_is_named():
+    s3 = _shipped('s3')
+    assert s3.scope_patterns
+    check_request(s3, ('logs-*',), GET, '/logs-2026/k', _headers())
+    with pytest.raises(Refused) as refused:
+        check_request(s3, ('logs-*',), GET, '/log/k', _headers(), whole_list=True)
+    assert 'connection does not list "log"' in str(refused.value)
+    # an escaped "/" in the bucket's segment is refused before any pattern is read
+    with pytest.raises(Refused):
+        check_request(s3, ('*',), GET, '/a%2Fb/k', _headers())
+
+
+def test_azure_containers_by_pattern_include_the_ones_sent_escaped():
+    azure = _shipped('azure_blob')
+    check_request(azure, ('*',), GET, '/%24web/index.html', _headers())
+    check_request(azure, ('$*',), GET, '/$logs/a', _headers())
+
+
+def test_a_pattern_on_a_type_that_takes_none_is_the_name_it_spells():
+    # qdrant takes no patterns: a collection "logs-*" grants that name, never "logs-a"
+    qdrant = _shipped('qdrant')
+    assert not qdrant.scope_patterns
+    with pytest.raises(Refused):
+        check_request(qdrant, ('logs-*',), GET, '/collections/logs-a', _headers())

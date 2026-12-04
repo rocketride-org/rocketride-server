@@ -107,7 +107,15 @@ from ai.egress.credential_types import (
 from ai.egress.keyring import AccountRef, keyring_backend
 from ai.egress.label import CONTROL_ID_PREFIX, Label, LabelError
 from ai.egress.origins import origin_problem
-from ai.egress.rules import RuleError, compile_pattern, target_refusal, usable_target
+from ai.egress.rules import (
+    RuleError,
+    compile_pattern,
+    is_scope_pattern,
+    scope_pattern_problem,
+    scopes_admit,
+    target_refusal,
+    usable_target,
+)
 from ai.egress.login.lane import LOGIN_TIER_REFUSAL, LOGIN_TIERS
 
 from .pipeline import PLACEHOLDER
@@ -317,6 +325,9 @@ class CredentialDecl:
             whose values must be equal (``matches``): azure's account label
             and its connection's account (R344 A2), compared at a start and a
             validation, never derived one from the other.
+        patterns: The type takes patterns (``scopePatterns``): a target the
+            node's config names may be one (``logs-*``), checked as a
+            pattern and not against ``rule``.
     """
 
     type: str
@@ -325,6 +336,7 @@ class CredentialDecl:
     # A login type (E6): its tier names and its databases share one scopes list
     login: bool = field(default=False, compare=False)
     matches: Tuple[Tuple[str, str], ...] = ()
+    patterns: bool = field(default=False, compare=False)
 
 
 def _short_name(value: Any, what: str) -> str:
@@ -569,7 +581,9 @@ def credential_decl(
     login = bool(getattr(table.get(kind), 'protocol', None))
     resolved = (schemas if schemas is not None else load_credential_types()).get(kind)
     matches = _read_matches(block.get('matches'), kind, table.get(kind), resolved)
-    return CredentialDecl(kind, tuple(scopes), rule, login, matches)
+    ctype = table.get(kind)
+    patterns = ctype is not None and ctype.scope_patterns
+    return CredentialDecl(kind, tuple(scopes), rule, login, matches, patterns)
 
 
 def _read_matches(raw: Any, kind: str, ctype: Any, resolved: Any) -> Tuple[Tuple[str, str], ...]:
@@ -960,7 +974,16 @@ def node_scopes(
                 # D1): a database named as a tier would grant that tier too
                 if decl.login and any(name in LOGIN_TIERS for name in found):
                     raise refuse(f'{scope.field}: {LOGIN_TIER_REFUSAL}')
-                if decl.rule is not None and not all(decl.rule.takes(name) for name in found):
+                # A pattern (a converted pipe's path) where the type takes them: one
+                # the proxy reads, never one matching nothing; else each a name
+                literal = found
+                if decl.patterns:
+                    for name in found:
+                        reason = scope_pattern_problem(name) if is_scope_pattern(name) else None
+                        if reason is not None:
+                            raise refuse(f'{scope.field} holds a pattern where {reason}')
+                    literal = [name for name in found if not is_scope_pattern(name)]
+                if decl.rule is not None and not all(decl.rule.takes(name) for name in literal):
                     raise refuse(f'{scope.field} holds a value a {decl.type} connection cannot allow')
                 into = targets
         for name in found:
@@ -1062,8 +1085,12 @@ def needs_beyond(ctype: CredentialType, allowed: Iterable[str], scopes: NodeScop
     """
     allows = allowed_scopes(ctype, allowed)
     beyond: List[str] = []
-    for need in (*scopes.names, *scopes.targets):
+    for need in scopes.names:
         if need not in allows and need not in beyond:
+            beyond.append(need)
+    # A target, as the proxy grants it: by name, or by a pattern on a type that takes them
+    for need in scopes.targets:
+        if not scopes_admit(allows, need, patterns=ctype.scope_patterns) and need not in beyond:
             beyond.append(need)
     return beyond
 

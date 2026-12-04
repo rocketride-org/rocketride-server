@@ -70,6 +70,7 @@ from .identity import EngineRef, Grant, Identity, IdentityError, ticket
 from .keyring import AccountRef, KeyringBackend, keyring_backend, secret_fields
 from .label import Label
 from .origins import effective_fields, origin_problem
+from .rules import scopes_admit
 
 _log = logging.getLogger(__name__)
 
@@ -229,7 +230,10 @@ def granted_scopes(
         raise IdentityError(403, 'scope_not_granted', f'The {ctype.name} connection does not allow {", ".join(beyond)}')
     if targets is None:
         return asking, tuple(sorted(scope for scope in allows if scope not in names))
-    return asking, tuple(target for target in targets if target in allows)
+    # A name its connection lists or a pattern of it names; a node's own
+    # pattern (a converted pipe's path) only when the connection holds it or "*"
+    patterns = ctype.scope_patterns
+    return asking, tuple(target for target in targets if scopes_admit(allows, target, patterns=patterns))
 
 
 def _plain_fields(fields: Mapping[str, Any]) -> Dict[str, str]:
@@ -316,7 +320,7 @@ def _template_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
 
 def _origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
     """
-    Where a connection's requests go: the type's fixed origin, its region's, its host template's, or the connection's field that holds one.
+    Where a connection's requests go: its own (``customOrigin``), the type's fixed origin, its region's, its host template's, or the connection's field that holds one.
 
     Args:
         ctype: The connection's type.
@@ -334,6 +338,18 @@ def _origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
     """
     if getattr(ctype, 'protocol', None):
         return _login_origin(ctype, fields)
+    # A connection's own origin (customOrigin), when it names one, in place of the type's
+    if ctype.custom_origin_field:
+        held = fields.get(ctype.custom_origin_field)
+        if isinstance(held, str) and held.strip():
+            origin = check_connection_origin(held.strip())
+            if origin is None:
+                raise IdentityError(
+                    403,
+                    'bad_origin',
+                    f"The {ctype.name} connection's {ctype.custom_origin_field} is not an http or https URL",
+                )
+            return origin
     if ctype.regions:
         return _region_origin(ctype, fields)
     if ctype.host_template is not None:
@@ -520,6 +536,7 @@ async def grant_for_row(
         granted_targets,
         row_id=row_id,
         read=read,
+        whole_list=targets is None,
     )
 
 
