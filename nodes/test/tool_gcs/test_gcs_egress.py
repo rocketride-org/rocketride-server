@@ -136,6 +136,20 @@ def test_a_pipe_that_stored_adc_is_refused_with_rods_sentence(definition):
     assert [entry['message'] for entry in result.errors] == [ADC_REFUSED]
 
 
+def test_an_old_pipe_that_relied_on_the_adc_default_is_refused_as_loudly(definition):
+    # gcp.authType defaults to adc: an old pipe (its profile marks it old) that stored no authType signed in
+    # with ADC too, and is refused in the same words, never converted to fail later with "no connection chosen"
+    result, _ = _convert(definition, {'profile': 'default', 'bucketName': 'docs'})
+    messages = [entry['message'] for entry in result.errors]
+    assert len(messages) == 1 and "engine host's own Google credentials (ADC" in messages[0]
+
+
+def test_a_current_pipe_with_no_auth_type_is_not_refused(definition):
+    # A converted pipe holds no authType either: only an old-shape config is refused on its account
+    result, kept = _convert(definition, {'bucketName': 'docs'})
+    assert result.errors == [] and kept == {'bucketName': 'docs'}
+
+
 def test_a_service_account_pipe_drops_its_key_says_what_to_do_and_keeps_its_project(definition):
     saved = {'authType': 'service_account', 'serviceAccountKey': '{"private_key": "k"}', 'projectId': 'acme-prod'}
     result, kept = _convert(definition, {**saved, 'bucketName': 'docs', 'prefix': 'data'})

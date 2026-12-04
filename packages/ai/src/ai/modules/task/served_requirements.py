@@ -89,8 +89,14 @@ _REQUIREMENT_KEYS = ('node_id', 'type', 'scopes', 'title', 'pipeline')
 
 _locks: Dict[Tuple[str, str], asyncio.Lock] = {}
 _epochs: Dict[Tuple[str, str], int] = {}
+#: Keys whose first run's recompute SUCCEEDED in this process; one that failed is tried again on the next run
 _run_started: Set[Tuple[str, str]] = set()
-_tasks: Set['asyncio.Task[None]'] = set()
+#: Keys whose first run's recompute is under way, so concurrent first runs start one
+_run_pending: Set[Tuple[str, str]] = set()
+_tasks: Set['asyncio.Task[Any]'] = set()
+
+#: Every key of an app: one of its served versions names no pipes (deployed before R303)
+_EVERY_KEY = '*'
 
 
 def _lock(slot: Tuple[str, str]) -> asyncio.Lock:
@@ -106,6 +112,7 @@ def reset() -> None:
     _locks.clear()
     _epochs.clear()
     _run_started.clear()
+    _run_pending.clear()
 
 
 # ==== The served versions =========================================================
@@ -166,23 +173,57 @@ def _needs(pipeline: Any) -> List[Dict[str, Any]]:
     return pipeline_requirements(convert_pipeline(flat).pipeline)
 
 
-async def _pipe_needs(org_id: str, pipe_id: str, versions: Iterable[int]) -> Dict[str, Dict[int, List[Dict[str, Any]]]]:
-    """``{key: {version: needs}}`` of a pipe's served versions: one key, the pipe's own."""
+def _needs_or_none(read: Any, what: str) -> Optional[List[Dict[str, Any]]]:
+    """
+    :func:`_needs` of one served version, or None when that version cannot be read (logged by type only).
+
+    One version whose bytes do not parse or convert must not make every other
+    served version of the artifact unreadable: it is left out, and its key is
+    then never emptied on its account (review M4).
+    """
+    try:
+        return _needs(read() if callable(read) else read)
+    except Exception as exc:
+        warning(f'The needs of {what} could not be read: {type(exc).__name__}; that version is left out')
+        return None
+
+
+async def _pipe_needs(
+    org_id: str, pipe_id: str, versions: Iterable[int]
+) -> Tuple[Dict[str, Dict[int, List[Dict[str, Any]]]], Set[str]]:
+    """
+    ``({key: {version: needs}}, unknown keys)`` of a pipe's served versions: one key, the pipe's own.
+
+    A version whose stored pipeline cannot be read is left out, and the pipe's
+    key is returned as unknown: never emptied because of it.
+    """
     from ai.account import account
 
     found: Dict[int, List[Dict[str, Any]]] = {}
+    unknown: Set[str] = set()
     for version in versions:
-        found[version] = _needs(await account.deployments_artifact(org_id, pipe_id, version))
-    return {pipe_id: found}
+        stored = await account.deployments_artifact(org_id, pipe_id, version)
+        needs = _needs_or_none(stored, f'version {version} of {pipe_id}')
+        if needs is None:
+            unknown.add(pipe_id)
+            continue
+        found[version] = needs
+    return {pipe_id: found}, unknown
 
 
-async def _app_needs(org_id: str, app_id: str, versions: Iterable[int]) -> Dict[str, Dict[int, List[Dict[str, Any]]]]:
+async def _app_needs(
+    org_id: str, app_id: str, versions: Iterable[int]
+) -> Tuple[Dict[str, Dict[int, List[Dict[str, Any]]]], Set[str]]:
     """
-    ``{key: {version: needs}}`` of an app's served versions: one key per pipe each recorded.
+    ``({key: {version: needs}}, unknown keys)`` of an app's served versions: one key per pipe each recorded.
 
     A pipe's bytes are read from the version's source tree, and used only when
     they are the bytes the version recorded (as a by-reference run reads
-    them). A version deployed before apps recorded their pipes (R303) has none.
+    them). What cannot be read is UNKNOWN, never empty (review M2), so its rows
+    are kept: a version deployed before apps recorded their pipes (R303), which
+    names none, makes every key of the app unknown (:data:`_EVERY_KEY`); a
+    pipe whose bytes are not the ones recorded, or do not parse, makes its own
+    key unknown.
     """
     from ai.account.app_deploy import recorded_pipes, registry_entry_of
     from ai.account.deployment_backend import artifact_content_dir
@@ -190,6 +231,7 @@ async def _app_needs(org_id: str, app_id: str, versions: Iterable[int]) -> Dict[
     from .app_pipe import read_store_bytes
 
     found: Dict[str, Dict[int, List[Dict[str, Any]]]] = {}
+    unknown: Set[str] = set()
     for version in versions:
         entry = await registry_entry_of(org_id, app_id, version)
         if entry is None:
@@ -197,16 +239,27 @@ async def _app_needs(org_id: str, app_id: str, versions: Iterable[int]) -> Dict[
             # pipes, which would clear the app's rows because the lookup failed
             raise LookupError(f'version {version} of {app_id} could not be read from the registry')
         artifact_path = str(entry.get('artifactPath') or '')
-        for record in recorded_pipes(entry) or []:
+        records = recorded_pipes(entry)
+        if records is None:
+            # Deployed before R303: its pipes are not named, so no key of the app is known to be empty
+            unknown.add(_EVERY_KEY)
+            continue
+        for record in records:
             project_id = record.get('projectId')
             if not isinstance(project_id, str) or not project_id or not artifact_path:
                 continue
+            key = app_key_for(app_id, project_id)
             raw = await read_store_bytes(f'{artifact_content_dir(artifact_path)}/source/{record.get("path")}')
             if hashlib.sha256(raw).hexdigest() != record.get('sha256'):
                 warning(f'A pipe of version {version} of {app_id} is not the file it shipped: its needs are not read')
+                unknown.add(key)
                 continue
-            found.setdefault(app_key_for(app_id, project_id), {})[version] = _needs(json.loads(raw))
-    return found
+            needs = _needs_or_none(lambda raw=raw: json.loads(raw), f'a pipe of version {version} of {app_id}')
+            if needs is None:
+                unknown.add(key)
+                continue
+            found.setdefault(key, {})[version] = needs
+    return found, unknown
 
 
 def merged(by_version: Mapping[int, List[Dict[str, Any]]], audiences: Mapping[int, int]) -> List[Dict[str, Any]]:
@@ -238,31 +291,39 @@ def merged(by_version: Mapping[int, List[Dict[str, Any]]], audiences: Mapping[in
 # ==== The recompute ===============================================================
 
 
-async def recompute(org_id: str, artifact_id: str) -> None:
+async def recompute(org_id: str, artifact_id: str, served_org: str = '') -> None:
     """
     Write the artifact's keys' rows from its served versions, whole; a key nothing serves loses its rows.
 
-    A registry that cannot be read writes nothing: rows are never cleared
-    because the store was down.
+    The served versions are the PUBLISHER's (``served_org``): an org B member
+    who runs org A's public pipe gets rows in B, read from what A serves
+    (review M1). A registry that cannot be read writes nothing: rows are never
+    cleared because the store was down. A key one of whose served versions
+    could not be read is never EMPTIED on its account (unknown is not empty,
+    review M2/M4): its rows are replaced only by what the readable versions
+    give, and kept when they give nothing.
 
     Args:
-        org_id: The publishing org.
+        org_id: The org whose rows are written: the run's org.
         artifact_id: The pipe's or the app's registry name.
+        served_org: The org that publishes the artifact; the run's own org when empty.
     """
     backend = keyring_backend()
     if backend is None or not org_id or not artifact_id:
         return
+    publisher = served_org or org_id
 
-    # Step 1: what is served, and each served version's needs per key
-    kind, audiences = await _served(org_id, artifact_id)
+    # Step 1: what the publisher serves, and each served version's needs per key
+    kind, audiences = await _served(publisher, artifact_id)
     if kind == 'app':
-        wanted = await _app_needs(org_id, artifact_id, sorted(audiences))
+        wanted, unknown = await _app_needs(publisher, artifact_id, sorted(audiences))
         prefix = f'{APP_KEY_PREFIX}{artifact_id}/'
     else:
-        wanted = await _pipe_needs(org_id, artifact_id, sorted(audiences))
+        wanted, unknown = await _pipe_needs(publisher, artifact_id, sorted(audiences))
         prefix = None
 
-    # Step 2: written per key, only when it changed; a key no longer served is emptied
+    # Step 2: written per key, only when it changed; a key no longer served is emptied,
+    # unless a served version that could not be read may still need it
     def write() -> None:
         held: Dict[str, List[Dict[str, Any]]] = {}
         for row in backend.requirements(org_id=org_id):
@@ -274,24 +335,26 @@ async def recompute(org_id: str, artifact_id: str) -> None:
         keys = set(wanted) | set(held) | ({artifact_id} if prefix is None else set())
         for key in sorted(keys):
             rows = merged(wanted.get(key, {}), audiences)
+            if not rows and key in held and (_EVERY_KEY in unknown or key in unknown):
+                continue
             if rows != held.get(key, []):
                 backend.put_requirements(org_id=org_id, pipeline_key=key, nodes=rows)
 
     await asyncio.to_thread(write)
 
 
-async def _recompute_ordered(org_id: str, artifact_id: str) -> None:
+async def _recompute_ordered(org_id: str, artifact_id: str, served_org: str = '') -> None:
     """:func:`recompute` under the artifact's lock, again while a serve change came in during it."""
     slot = (org_id, artifact_id)
     async with _lock(slot):
         while True:
             seen = _epochs.get(slot, 0)
-            await recompute(org_id, artifact_id)
+            await recompute(org_id, artifact_id, served_org)
             if _epochs.get(slot, 0) == seen:
                 return
 
 
-async def on_serve_change(org_id: str, artifact_id: str, action: str = '') -> None:
+async def on_serve_change(org_id: str, artifact_id: str, action: str = '', served_org: str = '') -> bool:
     """
     A serve change of an artifact (deploy, publish, review, build, removal): its keys' rows are recomputed.
 
@@ -299,23 +362,29 @@ async def on_serve_change(org_id: str, artifact_id: str, action: str = '') -> No
     list. A failure is logged by its type only.
 
     Args:
-        org_id: The org.
+        org_id: The org whose rows are written.
         artifact_id: The registry name the change was to.
         action: The change, as the deploy event names it; a run's own events change nothing served.
+        served_org: The org that publishes the artifact; ``org_id`` when empty.
+
+    Returns:
+        True when the rows were recomputed (or there was nothing to do), False when the recompute failed.
     """
     if action in _NOT_SERVING or not org_id or not artifact_id:
-        return
+        return True
     slot = (org_id, artifact_id)
     _epochs[slot] = _epochs.get(slot, 0) + 1
-    await _recompute_logged(org_id, artifact_id)
+    return await _recompute_logged(org_id, artifact_id, served_org)
 
 
-async def _recompute_logged(org_id: str, artifact_id: str) -> None:
-    """:func:`_recompute_ordered`, its failure logged by type only, never raised."""
+async def _recompute_logged(org_id: str, artifact_id: str, served_org: str = '') -> bool:
+    """:func:`_recompute_ordered`, its failure logged by type only, never raised; True when it succeeded."""
     try:
-        await _recompute_ordered(org_id, artifact_id)
+        await _recompute_ordered(org_id, artifact_id, served_org)
     except Exception as exc:
         warning(f'The requirements of {artifact_id!r} were not recomputed: {type(exc).__name__}')
+        return False
+    return True
 
 
 def schedule_serve_change(org_id: str, artifact_id: str, action: str = '') -> None:
@@ -342,7 +411,7 @@ def schedule_serve_change(org_id: str, artifact_id: str, action: str = '') -> No
     task.add_done_callback(_tasks.discard)
 
 
-async def on_run(org_id: str, key: str) -> None:
+async def on_run(org_id: str, key: str, served_org: str = '') -> None:
     """
     A run or validation of a published or app key: its rows recomputed once in this process, bounded.
 
@@ -350,19 +419,34 @@ async def on_run(org_id: str, key: str) -> None:
     pipeline published before this server has rows without a redeploy, and
     rows an older server's runs wrote are replaced. The run waits at most
     :data:`RUN_BOUND` seconds and never fails over it; the recompute goes on.
+    A key counts as done only when its recompute SUCCEEDED (review M3): one
+    that failed (the registry down) is tried again on the key's next run.
 
     Args:
-        org_id: The run's org.
+        org_id: The run's org, whose rows are written.
         key: The run's pipeline key; a dev key does nothing here.
+        served_org: The org that publishes the key (a run of another org's
+            public pipe: its deployment's org); ``org_id`` when empty.
     """
     artifact_id = artifact_of_key(key)
     if artifact_id is None or not org_id:
         return
     slot = (org_id, artifact_id)
-    if slot in _run_started:
+    if slot in _run_started or slot in _run_pending:
         return
-    _run_started.add(slot)
-    task = asyncio.ensure_future(on_serve_change(org_id, artifact_id, 'run-start'))
+    _run_pending.add(slot)
+
+    def settled(done: 'asyncio.Task[bool]') -> None:
+        # Marked done only on success; a failure or a cancel leaves the key to the next run
+        _run_pending.discard(slot)
+        if not done.cancelled() and done.exception() is None and done.result():
+            _run_started.add(slot)
+
+    task = asyncio.ensure_future(on_serve_change(org_id, artifact_id, 'run-start', served_org))
+    task.add_done_callback(settled)
+    # A reference held until it ends: after the bound below only this keeps it (review M5)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
     try:
         await asyncio.wait_for(asyncio.shield(task), RUN_BOUND)
     except asyncio.TimeoutError:

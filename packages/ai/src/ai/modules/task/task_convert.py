@@ -402,6 +402,15 @@ def _named_value(value: Any) -> str:
     never by its contents. Any other value (a region, a ``${...}``) is named
     as written.
 
+    Several URLs in one value never carry a later one's userinfo out. Read
+    as one URL, ``http://a,http://user:secret@b`` has the host ``a,http:``
+    and the path ``//user:secret@b``, so stripping the host's userinfo alone
+    named the second URL's password. A comma-separated list whose every item
+    starts with a scheme (an ArangoDB cluster's coordinators) is named URL by
+    URL; and whatever is left, a list run together with spaces included,
+    loses the userinfo after every ``://``. A comma inside one URL (in its
+    query) never makes part of it stand alone.
+
     Args:
         value: The stored value.
 
@@ -413,12 +422,23 @@ def _named_value(value: Any) -> str:
     if isinstance(value, (list, tuple, set)):
         return _LIST_VALUE
     text = str(value).strip() if value is not None else ''
+    items = [item for item in re.split(r'[\s,]+', text) if item]
+    if len(items) > 1 and all(_URL_SCHEME.match(item) for item in items):
+        return ','.join(_named_value(item) for item in items)
+    # The userinfo goes BEFORE the URL is parsed: a '/', '?' or '#' inside a password
+    # (https://user:pa/ss@host) ends urlsplit's host early, so splitting on its '@'
+    # stripped nothing. Everything between '://' and the LAST '@' is cut first
+    scheme_end = text.find('://')
+    if scheme_end > 0 and '@' in text[scheme_end + 3 :]:
+        text = text[: scheme_end + 3] + text[scheme_end + 3 :].rsplit('@', 1)[1]
     try:
         parts = urlsplit(text)
     except ValueError:
         return _UNPARSABLE_URL
     if parts.scheme and parts.netloc:
-        return urlunsplit((parts.scheme, parts.netloc.rsplit('@', 1)[-1], parts.path, '', ''))
+        named = _USERINFO.sub('', urlunsplit((parts.scheme, parts.netloc.rsplit('@', 1)[-1], parts.path, '', '')))
+        # Never a value in which an '@' remains: what is left of a userinfo cannot be told apart
+        return _UNPARSABLE_URL if '@' in named else named
     if '@' in text or '?' in text or '#' in text:
         return _UNPARSABLE_URL
     return text
@@ -426,6 +446,12 @@ def _named_value(value: Any) -> str:
 
 #: What a warning names in place of a URL-like value that cannot be parsed (and so cannot be redacted).
 _UNPARSABLE_URL = '(a URL that could not be parsed; open the pipe to see it)'
+
+#: The start of a URL with a scheme (``http://``): an item of a comma-separated URL list starts so.
+_URL_SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*://')
+
+#: The userinfo right after a ``://`` anywhere in a named value (``user:secret@``), up to its last ``@``.
+_USERINFO = re.compile(r'(?<=://)[^/?#\s]*@')
 
 #: What a warning names in place of an object or a list value, whose contents it never prints.
 _OBJECT_VALUE = '<object>'
@@ -740,6 +766,10 @@ class _Component:
         values that are refused (``in``) or the only ones that are not
         (``notIn``; an empty value, the default, is never refused by it). Strings compare trimmed, case-insensitive and without a
         trailing slash. Applies to a current config and an old one alike.
+        A rule with ``"absent": true`` instead refuses an OLD-shape config in
+        which the key holds no value: an old pipe that relied on the key's
+        default, such as tool_gcs's ``authType`` defaulting to ADC. A current
+        config never meets it, since a converted pipe holds no such key.
 
         Args:
             config: The stored config.
@@ -759,6 +789,12 @@ class _Component:
                 continue
             key, message = rule.get('key'), rule.get('message')
             if not isinstance(key, str) or not isinstance(message, str):
+                continue
+            if 'absent' in rule:
+                # An old pipe that relied on the key's default: no value where it takes effect
+                if rule['absent'] is True and self.is_old_shape(config):
+                    if not any(_endpoint_text(value) for value in _values_named(config, key, active)):
+                        return message
                 continue
             refused_values, allowed_values = rule.get('in', []), rule.get('notIn', [])
             if not isinstance(refused_values, list) or not isinstance(allowed_values, list):

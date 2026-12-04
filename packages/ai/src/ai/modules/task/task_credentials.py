@@ -1453,7 +1453,9 @@ def pipeline_requirements(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return list(found.values())
 
 
-async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]], user_id: Any = None) -> None:
+async def record_requirements(
+    org_id: str, key: str, nodes: List[Dict[str, Any]], user_id: Any = None, served_org: str = ''
+) -> None:
     """
     Record a pipeline's requirements in the keyring, when they differ from what it holds.
 
@@ -1481,6 +1483,10 @@ async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]]
         nodes: Its requirements (:func:`requirement`), in pipeline order;
             none removes what was recorded. Read for a dev key only.
         user_id: The person who validated or ran the pipeline; read only for a dev key.
+        served_org: The org that PUBLISHES a published key, when it is not the
+            run's own (a member of org B running org A's public pipe: the
+            deployment's org). Its served versions are read there, and the
+            rows written for ``org_id`` (review M1). Empty: the run's own org.
     """
     backend = keyring_backend()
     if backend is None or not org_id:
@@ -1489,7 +1495,7 @@ async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]]
         from .served_requirements import on_run
 
         try:
-            await on_run(org_id, key)
+            await on_run(org_id, key, served_org)
         except Exception as exc:
             # The type only: a keyring's error may name a row
             warning(f'The requirements of {key!r} were not recomputed: {type(exc).__name__}')
@@ -2041,7 +2047,9 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
     overlong = overlong_key(key)
     if resolved_nodes and overlong:
         raise TaskError(TaskError.INVALID_ARGUMENT, overlong, field='project_id')
-    await record_requirements(control.orgId, key, needs, control.userId)
+    # The run's org gets the rows; a published pipe's served versions are its publisher's (review M1)
+    publisher = control.deployment.org_id if control.deployment is not None else ''
+    await record_requirements(control.orgId, key, needs, control.userId, served_org=publisher)
 
     for node_id, decl, scopes, value, stored in resolved_nodes:
         # Step 6: the row the ladder gives the person for it, kept with its

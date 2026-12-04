@@ -723,6 +723,24 @@ def _provider(config, **legacy):
     return result, result.pipeline['components'][0]['config']
 
 
+def test_an_absent_rule_refuses_only_an_old_config_that_relied_on_the_keys_default():
+    # A key whose default is gone (tool_gcs's authType defaulting to ADC): an old pipe that stored none
+    # is refused; a current config, which holds no such key either, never is
+    rules = {
+        'dropped': ['apikey', 'serverbase', 'authType'],
+        'refuse': [{'key': 'authType', 'absent': True, 'message': REFUSED}],
+    }
+    # Old (its profile marks it), no authType: refused
+    result, _ = _provider({'profile': 'api', 'api': {'model': 'm'}}, **rules)
+    assert [e['message'] for e in result.errors] == [REFUSED]
+    # Old, with an authType: the absent rule does not apply
+    result, _ = _provider({'profile': 'api', 'api': {'model': 'm', 'authType': 'service_account'}}, **rules)
+    assert REFUSED not in [e['message'] for e in result.errors]
+    # Current, no authType: never refused
+    result, _ = _provider({'model': 'm'}, **rules)
+    assert result.errors == []
+
+
 def test_a_custom_server_url_is_refused_with_the_nodes_message_and_never_dropped_onto_the_provider():
     config = {'model': 'm', 'apikey': 'k', 'serverbase': 'http://localhost:8000/v1'}
     result, kept = _provider(config)
@@ -822,11 +840,30 @@ def test_a_named_url_never_carries_its_credentials():
         ('https://user:secret@[::1/v1?key=sk-123#part', '(a URL that could not be parsed; open the pipe to see it)'),
         ('user:secret@host.example/v1', '(a URL that could not be parsed; open the pipe to see it)'),
         ('host.example/v1?key=sk-123', '(a URL that could not be parsed; open the pipe to see it)'),
+        # Several URLs in one value: a later one's userinfo never comes out with the first's host.
+        # A comma list is named URL by URL, each redacted
+        (
+            'http://user:secret@a.lan:8529, https://token@b.lan:8529/db?key=sk-123',
+            'http://a.lan:8529,https://b.lan:8529/db',
+        ),
+        # The second URL of a comma list whose first has no userinfo: read as one URL it kept its own
+        ('http://a.lan:8529,http://user:secret@b.lan:8529', 'http://a.lan:8529,http://b.lan:8529'),
+        # A list run together with a space is named URL by URL too
+        ('http://a.lan:8529 http://user:secret@b.lan:8529', 'http://a.lan:8529,http://b.lan:8529'),
+        # A comma inside one URL's query never makes its tail stand alone
+        ('https://host.example/v1?key=sk-123,sk-456', 'https://host.example/v1'),
+        # A '/', '#' or '?' inside the password ended urlsplit's host early, so its '@' stripped nothing:
+        # everything between :// and the last '@' goes before the URL is read
+        ('https://user:pa/secret@host.example/x', 'https://host.example/x'),
+        ('https://user:pa#secret@host.example', 'https://host.example'),
+        ('https://user:p?secret@host.example/v1?key=sk-123', 'https://host.example/v1'),
     ):
         result, _ = _provider({'model': 'm', 'base_url': stored}, **rules)
         messages = [w['message'] for w in result.warnings]
         assert f'this pipe used the server {named}' in messages, stored
-        assert not any(secret in message for message in messages for secret in ('secret', 'sk-123', 'token@', 'part'))
+        assert not any(
+            secret in message for message in messages for secret in ('secret', 'sk-123', 'sk-456', 'token@', 'part')
+        )
 
 
 def test_a_block_an_earlier_selection_left_behind_never_refuses_or_is_named():
@@ -996,7 +1033,7 @@ def test_a_node_without_refuse_rules_converts_as_before():
 REPO = Path(__file__).resolve().parents[6]
 
 #: The members a refuse rule may have.
-REFUSE_RULE_MEMBERS = {'key', 'message', 'in', 'notIn'}
+REFUSE_RULE_MEMBERS = {'key', 'message', 'in', 'notIn', 'absent'}
 
 
 def _strip_jsonc():
@@ -1263,9 +1300,14 @@ def _refuse_rule_problems(root: Path, schema_of=_engine_schema) -> list:
                 problems.append(f'{at}: no string key')
             if not isinstance(rule.get('message'), str) or not rule['message'].strip():
                 problems.append(f'{at}: no message')
-            modes = [mode for mode in ('in', 'notIn') if mode in rule]
+            modes = [mode for mode in ('in', 'notIn', 'absent') if mode in rule]
             if len(modes) != 1:
-                problems.append(f'{at}: needs exactly one of in / notIn, has {modes}')
+                problems.append(f'{at}: needs exactly one of in / notIn / absent, has {modes}')
+                continue
+            if modes[0] == 'absent':
+                # An old pipe that relied on the key's default: only true is a rule
+                if rule['absent'] is not True:
+                    problems.append(f'{at}: absent is not true')
                 continue
             values = rule[modes[0]]
             if not isinstance(values, list) or not values or not all(isinstance(v, str) and v.strip() for v in values):
@@ -1301,6 +1343,8 @@ def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
                         {'message': 'M', 'in': ['a']},
                         {'key': 'serverbase', 'message': 'M', 'notIn': []},
                         {'key': 'serverbase', 'message': 'M', 'notin': ['b']},
+                        {'key': 'authType', 'message': 'M', 'absent': 'yes'},
+                        {'key': 'authType', 'message': 'M', 'absent': True, 'in': ['adc']},
                     ],
                     'warn': [
                         'not an object',
@@ -1322,6 +1366,8 @@ def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
         'legacy.refuse[4]: no string key',
         'legacy.refuse[5]: notIn is not a non-empty list of strings',
         "legacy.refuse[6]: unknown members ['notin']",
+        'legacy.refuse[7]: absent is not true',
+        "legacy.refuse[8]: needs exactly one of in / notIn / absent, has ['in', 'absent']",
         'legacy.warn[0]: not an object',
         'legacy.warn[1]: no message naming {value}',
         'legacy.warn[2]: no string key',

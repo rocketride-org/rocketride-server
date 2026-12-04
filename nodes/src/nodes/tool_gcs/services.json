@@ -76,6 +76,14 @@
 				"key": "authType",
 				"in": ["adc"],
 				"message": "this node used the engine host's own Google credentials (ADC), which a node no longer holds; create a Google Cloud Storage connection with a service account key and choose it (Settings > Agent Connections)"
+			},
+			// gcp.authType DEFAULTS to adc: an old pipe that stored none signed in with ADC too, and is
+			// refused the same (absent: an old-shape config with no authType). A pipe with no profile
+			// and no authType looks like a current one; its run is refused at start, no connection chosen
+			{
+				"key": "authType",
+				"absent": true,
+				"message": "this node used the engine host's own Google credentials (ADC, the default when no Authentication Type was set), which a node no longer holds; create a Google Cloud Storage connection with a service account key and choose it (Settings > Agent Connections)"
 			}
 		],
 		"warn": [

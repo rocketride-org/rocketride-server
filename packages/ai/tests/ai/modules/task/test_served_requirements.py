@@ -237,9 +237,9 @@ async def test_a_serve_change_during_a_recompute_runs_it_again_so_the_newer_set_
     real = served.recompute
     calls = []
 
-    async def recompute(org_id, artifact_id):
+    async def recompute(org_id, artifact_id, served_org=''):
         calls.append(1)
-        await real(org_id, artifact_id)
+        await real(org_id, artifact_id, served_org)
         if len(calls) == 1:
             # v1 withdrawn and v2 served while the first recompute wrote v1's set: the
             # concurrent serve change bumps the epoch, then waits on the lock this holds
@@ -296,9 +296,9 @@ async def test_a_runs_wait_for_the_first_recompute_is_bounded_and_the_recompute_
     gate = asyncio.Event()
     real = served.recompute
 
-    async def slow(org_id, artifact_id):
+    async def slow(org_id, artifact_id, served_org=''):
         await gate.wait()
-        await real(org_id, artifact_id)
+        await real(org_id, artifact_id, served_org)
 
     monkeypatch.setattr(served, 'recompute', slow)
     await asyncio.wait_for(served.on_run(ORG, PIPE), 1.0)
@@ -383,15 +383,141 @@ async def test_an_app_version_served_records_each_listed_pipe_under_its_app_key(
 
 
 @pytest.mark.asyncio
-async def test_an_app_version_that_recorded_no_pipes_recomputes_to_nothing_without_error(world, monkeypatch):
-    # R303: a seeded version deployed before apps recorded their pipes
+async def test_an_app_version_that_recorded_no_pipes_keeps_the_rows_older_servers_wrote(world, monkeypatch):
+    # R303 and review M2: a version deployed before apps recorded their pipes names none, so what
+    # its pipes need is UNKNOWN, not empty: the rows older servers' runs wrote are kept
     ring, registry = world
     _app_version(monkeypatch, {1: {'artifactPath': 'orgs/org-1/files/x.json', 'metadata': {}}}, {})
     registry.publishes[APP] = [_row(1, TEAM, build='ok')]
-    ring.needs[(ORG, f'app:{APP}/doc', None)] = [_need('stale')]
+    ring.needs[(ORG, f'app:{APP}/doc', None)] = [_need('store_1')]
+
+    assert await served.on_serve_change(ORG, APP, 'deploy') is True
+    assert ring.rows(f'app:{APP}/doc') == [_need('store_1')]
+
+
+@pytest.mark.asyncio
+async def test_an_app_pipe_that_is_not_the_file_it_shipped_keeps_its_rows(world, monkeypatch):
+    # Review M2: a sha256 mismatch is unknown, not empty
+    ring, registry = world
+    raw, _ = _pipe_file([_need('store_1')])
+    entry = {
+        'artifactPath': 'orgs/org-1/files/x.json',
+        'metadata': {'pipes': [{'projectId': 'doc', 'path': 'doc.pipe', 'sha256': '0' * 64}]},
+    }
+    _app_version(monkeypatch, {1: entry}, {'orgs/org-1/files/x/source/doc.pipe': raw})
+    monkeypatch.setattr(served, 'warning', lambda text: None)
+    registry.publishes[APP] = [_row(1, TEAM, build='ok')]
+    ring.needs[(ORG, f'app:{APP}/doc', None)] = [_need('store_1')]
 
     await served.on_serve_change(ORG, APP, 'deploy')
-    assert ring.rows(f'app:{APP}/doc') == []
+    assert ring.rows(f'app:{APP}/doc') == [_need('store_1')]
+
+
+# ==== Review M1, M3, M4, M5 ========================================================
+
+
+@pytest.mark.asyncio
+async def test_a_member_of_another_org_running_a_public_pipe_gets_rows_read_from_the_publishers_org(world):
+    # Review M1: an org B member runs org A's public pipe. The served versions are A's; the rows are written
+    # for B, so B's connections screen has the agent's needs. Before, B's (empty) registry was read and B's
+    # rows emptied
+    ring, registry = world
+    publisher, caller = ORG, 'org-b'
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    _serve(registry, 1, _row(1, PUBLIC))
+    real_publishes = registry.publish_of_app
+
+    async def publish_of_app(org_id, kind, artifact_id):
+        # Only the publisher's org has the pipe's publish rows
+        return await real_publishes(org_id, kind, artifact_id) if org_id == publisher else []
+
+    registry.publish_of_app = publish_of_app
+    ring.needs[(caller, PIPE, None)] = [_need('store_1')]
+
+    await record_requirements(caller, PIPE, [], 'user-b', served_org=publisher)
+    assert ring.needs[(caller, PIPE, None)] == [_need('store_1')]
+    # The publisher's own rows are not touched by B's run
+    assert (publisher, PIPE, None) not in ring.needs
+
+
+@pytest.mark.asyncio
+async def test_a_first_run_whose_recompute_failed_is_tried_again_on_the_next_run(world):
+    # Review M3: the key was marked done before its recompute succeeded, so a registry failure on its first
+    # run meant no retry until a serve change or a restart
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    _serve(registry, 1, _row(1, TEAM))
+
+    registry.fail = True
+    await served.on_run(ORG, PIPE)
+    assert ring.rows(PIPE) == []
+
+    registry.fail = False
+    await served.on_run(ORG, PIPE)
+    assert ring.rows(PIPE) == [_need('store_1')]
+
+    # Once it succeeded, a later run does nothing
+    ring.writes.clear()
+    registry.fail = True
+    await served.on_run(ORG, PIPE)
+    assert ring.writes == []
+
+
+@pytest.mark.asyncio
+async def test_one_served_version_that_cannot_be_read_leaves_the_others_and_never_empties_the_key(world, monkeypatch):
+    # Review M4: one version that fails to parse or convert made every recompute of the artifact raise
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    registry.artifacts[2] = {'broken': True}
+    _serve(registry, 1, _row(1, TEAM))
+    _serve(registry, 2, _row(2, OTHER_TEAM))
+    real = served._needs
+
+    def needs(pipeline):
+        if (pipeline or {}).get('broken'):
+            raise ValueError('not a pipeline')
+        return real(pipeline)
+
+    monkeypatch.setattr(served, '_needs', needs)
+    warned: List[str] = []
+    monkeypatch.setattr(served, 'warning', warned.append)
+
+    assert await served.on_serve_change(ORG, PIPE, 'deploy') is True
+    assert ring.rows(PIPE) == [_need('store_1')]
+    assert any('version 2' in text and 'ValueError' in text for text in warned)
+
+    # Only the unreadable version served: the key's rows are kept, never emptied on its account
+    _serve(registry, 1)
+    registry.publishes[PIPE] = [_row(2, OTHER_TEAM)]
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    assert ring.rows(PIPE) == [_need('store_1')]
+
+
+@pytest.mark.asyncio
+async def test_a_first_runs_recompute_outliving_the_bound_is_held_until_it_ends(world, monkeypatch):
+    # Review M5: after the bound only the loop's weak reference held the shielded task
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    _serve(registry, 1, _row(1, TEAM))
+    monkeypatch.setattr(served, 'RUN_BOUND', 0.01)
+    monkeypatch.setattr(served, 'warning', lambda text: None)
+    gate = asyncio.Event()
+    real = served.recompute
+
+    async def slow(org_id, artifact_id, served_org=''):
+        await gate.wait()
+        await real(org_id, artifact_id, served_org)
+
+    monkeypatch.setattr(served, 'recompute', slow)
+    await served.on_run(ORG, PIPE)
+    assert len(served._tasks) == 1
+
+    gate.set()
+    for _ in range(50):
+        if not served._tasks:
+            break
+        await asyncio.sleep(0.01)
+    assert not served._tasks and ring.rows(PIPE) == [_need('store_1')]
 
 
 @pytest.mark.asyncio
@@ -421,9 +547,9 @@ async def test_a_scheduled_recompute_never_holds_its_caller_and_still_runs(world
     gate = asyncio.Event()
     real = served.recompute
 
-    async def slow(org_id, artifact_id):
+    async def slow(org_id, artifact_id, served_org=''):
         await gate.wait()
-        await real(org_id, artifact_id)
+        await real(org_id, artifact_id, served_org)
 
     monkeypatch.setattr(served, 'recompute', slow)
 
