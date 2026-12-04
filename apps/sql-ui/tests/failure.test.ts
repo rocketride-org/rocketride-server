@@ -823,3 +823,41 @@ describe('applyRowLimit', () => {
 
 	});
 });
+
+describe('applyRowLimit — SELECT INTO and ClickHouse LIMIT BY, SETTINGS, FORMAT', () => {
+	type Dialect = Parameters<typeof applyRowLimit>[2];
+	const appended = (sql: string, dialect: Dialect = 'clickhouse') => assert.equal(applyRowLimit(sql, '200', dialect).sql, `${sql}\nLIMIT 200`, sql);
+	const limitedAt = (sql: string, at: string) => {
+		const i = sql.indexOf(at);
+		assert.equal(applyRowLimit(sql, '200', 'clickhouse').sql, `${sql.slice(0, i).trimEnd()}\nLIMIT 200\n${sql.slice(i)}`, sql);
+	};
+
+	it('SELECT INTO: sends the statement as typed, even when it carries a LIMIT', () => {
+		for (const sql of ['SELECT * INTO orders_backup FROM orders', 'SELECT * INTO t FROM orders LIMIT 10']) {
+			assert.deepEqual(applyRowLimit(sql, '200', 'postgres'), { sql, limit: null, state: 'none' }, sql);
+		}
+	});
+
+	it('ClickHouse LIMIT BY: the header limit follows a per-group LIMIT n BY', () => {
+		assert.deepEqual(applyRowLimit('SELECT * FROM events LIMIT 1 BY user_id', '200', 'clickhouse'), {
+			sql: 'SELECT * FROM events LIMIT 1 BY user_id\nLIMIT 200',
+			limit: 200,
+			state: 'applied',
+		});
+		appended('SELECT * FROM events LIMIT 2, 1 BY user_id', 'unknown');
+		assert.equal(applyRowLimit('SELECT * FROM events LIMIT 1 BY user_id LIMIT 10', '200', 'clickhouse').state, 'in-statement');
+		assert.equal(applyRowLimit('SELECT * FROM events LIMIT 1 BY user_id', '200', 'postgres').state, 'in-statement');
+	});
+
+	it('ClickHouse SETTINGS: the header limit goes in front of it', () => {
+		limitedAt('SELECT * FROM events SETTINGS max_threads = 4 FORMAT CSV', 'SETTINGS');
+		limitedAt("SELECT * FROM events WHERE kind = 'click' SETTINGS max_threads = 4", 'SETTINGS');
+		appended('SELECT * FROM t SETTINGS max_threads = 4', 'postgres');
+	});
+
+	it('ClickHouse FORMAT: the header limit goes in front of it, not of a name spelled format', () => {
+		limitedAt('SELECT * FROM events FORMAT JSON SETTINGS max_threads = 4', 'FORMAT');
+		limitedAt('SELECT * FROM t ORDER BY format DESC FORMAT CSV -- export', 'FORMAT CSV');
+		appended('SELECT * FROM t ORDER BY a, format DESC');
+	});
+});
