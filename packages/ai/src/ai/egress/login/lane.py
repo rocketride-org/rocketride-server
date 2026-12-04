@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import ipaddress
 import logging
@@ -121,6 +122,33 @@ MAX_ENGINE_LOGINS = 32
 #: new login is refused ``busy`` at once, so one engine cannot pile up sockets
 #: (each held until its login timeout) on the proxy every tenant shares
 MAX_ENGINE_WAITERS = 256
+
+#: When the login under way must be done (the loop's clock), set by its terminator or Test
+#: (:func:`login_budget`): each address :meth:`LoginLane.open` dials waits at most what is left
+_LOGIN_DEADLINE: 'contextvars.ContextVar[Optional[float]]' = contextvars.ContextVar('login_deadline', default=None)
+
+
+@contextlib.contextmanager
+def login_budget(seconds: float) -> Iterator[None]:
+    """
+    The login started inside it must be done within ``seconds``: the addresses it dials share that.
+
+    A terminator holds one around its whole login (``LOGIN_TIMEOUT``), a
+    connection's Test around each tier's: an address that does not answer
+    waits its own bound (the type's connect timeout, else
+    :data:`CONNECT_TIMEOUT`) or what is left, whichever is less, so its
+    failure is the address's (the next host tried while there is time),
+    never the whole login cut from outside.
+
+    Args:
+        seconds: The budget.
+    """
+    token = _LOGIN_DEADLINE.set(asyncio.get_running_loop().time() + seconds)
+    try:
+        yield
+    finally:
+        _LOGIN_DEADLINE.reset(token)
+
 
 #: PBKDF2 derivations the lane runs at once, for every login it makes (a node's
 #: or a connection Test's), so its logins never take the shared pool's every worker
@@ -866,13 +894,19 @@ class LoginLane:
         Raises:
             LoginRefused: ``upstream_unreachable`` when no address answers in time.
         """
+        loop = asyncio.get_running_loop()
+        deadline = _LOGIN_DEADLINE.get()
         for address in upstream.addresses:
+            # the type's own connect timeout, where its database is slow to accept,
+            # within what is left of the login's budget (login_budget)
+            wait = upstream.connect_timeout or self._connect_timeout
+            if deadline is not None:
+                left = deadline - loop.time()
+                if left <= 0:
+                    break
+                wait = min(wait, left)
             try:
-                # the type's own connect timeout, where its database is slow to accept
-                return await asyncio.wait_for(
-                    asyncio.open_connection(str(address), upstream.port),
-                    timeout=upstream.connect_timeout or self._connect_timeout,
-                )
+                return await asyncio.wait_for(asyncio.open_connection(str(address), upstream.port), timeout=wait)
             except (OSError, asyncio.TimeoutError):
                 continue
         raise LoginRefused('upstream_unreachable', f'The database at {upstream.host}:{upstream.port} does not answer')
@@ -1406,4 +1440,5 @@ __all__: List[str] = [
     'options_problem',
     'rootcert_problem',
     'is_loopback',
+    'login_budget',
 ]

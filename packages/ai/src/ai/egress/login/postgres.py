@@ -154,6 +154,7 @@ from .lane import (
     buffered,
     host_order,
     is_loopback,
+    login_budget,
 )
 
 _log = logging.getLogger(__name__)
@@ -444,7 +445,8 @@ class PostgresTerminator:
         try:
             # Step 2: the login, bounded in time as a whole
             try:
-                ready = await asyncio.wait_for(self._login(session), self._login_timeout)
+                with login_budget(self._login_timeout):
+                    ready = await asyncio.wait_for(self._login(session), self._login_timeout)
             except LoginRefused as refusal:
                 # An engine whose logins already fill its places and its queue: try again later
                 sqlstate = BUSY_SQLSTATE if refusal.code == 'busy' else '28000'

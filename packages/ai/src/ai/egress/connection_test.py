@@ -55,9 +55,10 @@ installed. A database fails for lacking pgvector only when the Test runs
 for a node that needs it (``needs``). The answer names the lane's fixed
 words and SQLSTATEs, never the database's own message.
 
-Bounded: :data:`TEST_TIMEOUT` seconds per request, at most
-:data:`TEST_MAX_TARGETS` targets and :data:`TEST_TOTAL` seconds in all, none
-retried. The answer names, per target, whether it passed, the status, the
+Bounded: :data:`TEST_TIMEOUT` seconds per request (a database's login: a
+run's own login budget for each tier's walk of its hosts, each address its
+connect timeout or what is left), at most :data:`TEST_MAX_TARGETS` targets
+and :data:`TEST_TOTAL` seconds in all, none retried. The answer names, per target, whether it passed, the status, the
 provider's own error code (``x-ms-error-code``, S3's ``<Code>``, a gRPC
 status's name, Milvus's status code) or the proxy's refusal code, and a
 sentence; never a body, a header's value, a provider's message, a signature
@@ -82,7 +83,7 @@ from .identity import EngineRef, Grant, Identity, IdentityError
 from .label import Label
 from .login import mysql as mysql_login
 from .login import postgres as postgres_login
-from .login.lane import LOGIN_TIERS, READ_SCOPE, WRITE_SCOPE, LoginLane, LoginRefused
+from .login.lane import LOGIN_TIERS, READ_SCOPE, WRITE_SCOPE, LoginLane, LoginRefused, login_budget
 from .task_identity import grant_for_row
 
 #: The grant one test request is sent on: ``grant_for(target)`` for the target it is run for (None: an
@@ -113,6 +114,14 @@ _LOGIN_STATEMENTS = {
     'postgres': (b'SELECT 1', b'SELECT NULL::vector'),
     'mysql': (b'SELECT 1',),
     'mariadb': (b'SELECT 1',),
+}
+
+#: Each protocol's login budget, a run's (its terminator's LOGIN_TIMEOUT): a Test's walk of one tier has
+#: as long, within TEST_TOTAL, so it reaches every host a run's login would
+_LOGIN_BUDGETS = {
+    'postgres': postgres_login.LOGIN_TIMEOUT,
+    'mysql': mysql_login.LOGIN_TIMEOUT,
+    'mariadb': mysql_login.LOGIN_TIMEOUT,
 }
 
 #: Each protocol's probe: logs in as a run does and runs the statements (``login.postgres.probe``, ``login.mysql.probe``).
@@ -458,10 +467,13 @@ async def _run_login_test(
                 # B1: the run's own decision (a database the connection does not allow: refused, no login)
                 taken = lane.admit(grant, database)
                 upstream = await lane.upstream_for(ctype, grant, protocol, database, taken)
-                states = await asyncio.wait_for(
-                    _gated_probe(lane, probe, upstream, _LOGIN_STATEMENTS[protocol], tried),
-                    timeout=min(TEST_TIMEOUT, remaining),
-                )
+                # A1: the run's own login budget, within what is left of the Test's;
+                # each address waits its own bound or what is left of this
+                budget = min(_LOGIN_BUDGETS[protocol], remaining)
+                with login_budget(budget):
+                    states = await asyncio.wait_for(
+                        _gated_probe(lane, probe, upstream, _LOGIN_STATEMENTS[protocol], tried), timeout=budget
+                    )
             except LoginRefused as refused:
                 # a connection with no read-only user has no such tier to test
                 if tier == READ_SCOPE and refused.code == 'no_read_user':

@@ -614,3 +614,82 @@ async def test_a_host_list_none_of_which_answers_fails_naming_each_host():
     assert (result['ok'], result['refusal']) == (False, 'upstream_unreachable')
     assert result['message'].startswith('No host of the connection answers (skipped ')
     assert f'127.0.0.1:{dead}:' in result['message'] and f'127.0.0.1:{other}:' in result['message']
+
+
+# ==== A login's budget, shared by the addresses it dials (A1) ====================================
+
+
+def _black_hole(monkeypatch, *ports):
+    """The lane's dial to these ports never answers, as a host whose packets are dropped; any other goes through."""
+    import ai.egress.login.lane as lane_module
+
+    real_open = asyncio.open_connection
+    dialled = []
+
+    async def open_connection(host, port, *args, **kwargs):
+        dialled.append(port)
+        if port in ports:
+            await asyncio.sleep(3600)
+        return await real_open(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(lane_module.asyncio, 'open_connection', open_connection)
+    return dialled
+
+
+async def test_an_address_waits_its_own_bound_or_what_is_left_of_the_login_whichever_is_less(monkeypatch):
+    import time
+
+    from ai.egress.login.lane import login_budget
+
+    database = await PgDatabase().start()
+    dead = _dead_port()
+    _black_hole(monkeypatch, dead)
+    lane = LoginLane(None, None, allow_private=True, hosted=False, connect_timeout=0.3)  # type: ignore[arg-type]
+
+    # Its own bound below the budget: the dead host is given up on and the next one reached
+    first = _upstream('postgres', dead, 'app', PASSWORD)
+    second = _upstream('postgres', database.port, 'app', PASSWORD)
+    with login_budget(5.0):
+        with pytest.raises(LoginRefused):
+            await lane.open(first)
+        reader, writer = await lane.open(second)
+    writer.close()
+
+    # A type's bound past what is left (60 s): the address waits what is left, and fails as itself
+    slow = Upstream(
+        'postgres', '127.0.0.1', dead, (ipaddress.ip_address('127.0.0.1'),), 'app', PASSWORD, connect_timeout=60.0
+    )
+    started = time.monotonic()
+    with login_budget(0.5):
+        with pytest.raises(LoginRefused) as refused:
+            await lane.open(slow)
+    assert refused.value.code == 'upstream_unreachable' and time.monotonic() - started < 2
+
+
+async def test_a_test_walks_past_a_dead_host_within_a_runs_login_budget_not_one_requests(monkeypatch):
+    """A1: a Test fails nowhere a run's login would succeed: its walk has the run's budget, each host its own bound."""
+    import ai.egress.connection_test as connection_test
+
+    database = await PgDatabase().start()
+    dead = _dead_port()
+    dialled = _black_hole(monkeypatch, dead)
+    # one request's bound shorter than one dead host's wait: the walk must not be held to it
+    monkeypatch.setattr(connection_test, 'TEST_TIMEOUT', 0.2)
+
+    class QuickLane(TestLane):
+        __test__ = False
+
+        def __init__(self):
+            super().__init__()
+            self._connect_timeout = 0.5
+
+    answer = await run_connection_test(
+        _login_type(read_tier=False),
+        ('sales',),
+        grant_for=_hosts_grants([dead, database.port], {'user': 'app', 'password': PASSWORD}),
+        client=None,
+        lane=QuickLane(),
+    )
+    (result,) = answer['results']
+    assert answer['ok'] is True, result
+    assert f'on 127.0.0.1:{database.port},' in result['message'] and dialled == [dead, database.port]

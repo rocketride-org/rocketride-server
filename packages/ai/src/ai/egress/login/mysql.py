@@ -125,7 +125,7 @@ from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from ..identity import EngineRef
-from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered, is_loopback
+from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered, is_loopback, login_budget
 
 _log = logging.getLogger(__name__)
 
@@ -582,7 +582,8 @@ class _Session:
 
             # Step 2: the login, bounded in time
             try:
-                await asyncio.wait_for(self._login(), self._terminator.login_timeout)
+                with login_budget(self._terminator.login_timeout):
+                    await asyncio.wait_for(self._login(), self._terminator.login_timeout)
             except LoginRefused as refusal:
                 _log.info('A %s login was refused (%s): %s', protocol, refusal.code, refusal.message)
                 await self._refuse(_node_error(refusal), refusal.message)
