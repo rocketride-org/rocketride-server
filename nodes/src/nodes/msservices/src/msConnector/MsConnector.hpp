@@ -55,6 +55,61 @@ static const Text GRAPH_API_ENDPOINT = "https://graph.microsoft.com/v1.0/";
 static const Text GRAPH_API_OAUTH_ENDPOINT =
     "https://login.microsoftonline.com/";
 
+//-------------------------------------------------------------------------
+/// @details
+///		Whether a stand-in URL is exactly a loopback origin and a path:
+///		http://127.0.0.1:<port>/... or http://[::1]:<port>/..., nothing
+///		between the port and the first "/" (no userinfo, no other host).
+///		"localhost" is not taken: a hosts file can point it anywhere
+//-------------------------------------------------------------------------
+inline bool isLoopbackStandIn(TextView url) noexcept {
+    for (TextView prefix : {"http://127.0.0.1:"_tv, "http://[::1]:"_tv}) {
+        if (!url.starts_with(prefix)) continue;
+        auto rest = url.substr(prefix.size());
+        size_t digits = 0;
+        while (digits < rest.size() && rest[digits] >= '0' &&
+               rest[digits] <= '9')
+            ++digits;
+        return digits > 0 && digits <= 5 && digits < rest.size() &&
+               rest[digits] == '/' && url.ends_with("/");
+    }
+    return false;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The Graph or sign-in endpoint the node uses: the constant, unless
+///		the engine PROCESS's own environment names a stand-in for nodetest
+///		(RR_TEST_MS_GRAPH_URL, RR_TEST_MS_LOGIN_URL). A test seam only, and
+///		it redirects where a client secret and a refresh token are sent, so
+///		it cannot reach production:
+///		- it is read from the process environment only, never from a pipe,
+///		  a config or a control's env (which the server writes into the task
+///		  file, never into a process's environment);
+///		- the server never passes it to an engine it starts: an engine's
+///		  environment is the server's filtered by an allowlist
+///		  (task_engine.filter_subprocess_env), which takes no RR_TEST_ name;
+///		- a value that is not exactly a loopback origin is REFUSED, so the
+///		  node starts no client, rather than ignored
+///	@param[in]	variable
+///		The environment variable
+///	@param[in]	endpoint
+///		The real endpoint
+///	@returns
+///		The endpoint to use, or the refusal of a stand-in that is not loopback
+//-------------------------------------------------------------------------
+inline ErrorOr<Text> msEndpoint(const char *variable,
+                                const Text &endpoint) noexcept {
+    const auto *standIn = std::getenv(variable);
+    if (!standIn || !*standIn) return endpoint;
+    if (!isLoopbackStandIn(standIn))
+        return APERR(Ec::InvalidParam, variable,
+                     "names a stand-in that is not a loopback address "
+                     "(http://127.0.0.1:<port>/ or http://[::1]:<port>/): "
+                     "refused, it is a test seam only");
+    return Text{standIn};
+}
+
 // 5 mins in seconds
 static const int64_t EARLY_REQUEST = 300;
 
