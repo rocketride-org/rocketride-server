@@ -43,8 +43,8 @@ import { TurnController } from 'shell/src/components/chat/turns/turnController';
 import type { ChatCard, ChatCardAction, ChatTurn } from 'shell/src/components/chat/types';
 import { provenAbsent } from '../vfs/staging';
 import { findAgentHost, getAgentHost } from './host';
-import { DEFAULT_MODEL, parseModelChoice, type ModelChoice } from './model';
-import { offeredModel, openChatModel } from './modelEngine';
+import { DEFAULT_MODEL, modelAmong, parseModelChoice, type ModelChoice, type Provider } from './model';
+import { openChatModel, turnModel } from './modelEngine';
 import { BUILDER_PROMPTS } from './prompts';
 import { runAgent } from './run';
 import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, saveAgentGroup, saveSession, saveSessionMeta } from './sessions';
@@ -206,7 +206,7 @@ export class AgentSession {
 	 * @param scopeKey - The workspace scope the conversation runs in; unset until its first request.
 	 * @param turns - The turns that ended, oldest first.
 	 * @param runsStarted - The pipeline runs the conversation started.
-	 * @param model - The stored model; anything unreadable, or none, takes the last pick, once, so another conversation's pick never moves this one. A model no longer offered takes the default.
+	 * @param model - The stored model; anything unreadable, or none, takes the last pick, once, so another conversation's pick never moves this one. One the user can no longer reach falls back at each turn (modelAmong).
 	 * @param group - The session's group, if any.
 	 */
 	private constructor(sessionId: string, title: string, date: number, contextRefs: string[], messages: ChatMessage[], scopeKey?: string, turns: TurnRecord[] = [], runsStarted: RunRecord[] = [], model?: unknown, group?: string) {
@@ -218,8 +218,7 @@ export class AgentSession {
 		this.scopeKey = scopeKey;
 		this.turns = turns;
 		this.runsStarted = runsStarted;
-		const read = parseModelChoice(model) ?? findAgentHost()?.lastModel?.read();
-		this.chosen = read ? offeredModel(read) : DEFAULT_MODEL;
+		this.chosen = parseModelChoice(model) ?? findAgentHost()?.lastModel?.read() ?? DEFAULT_MODEL;
 		this.group = group;
 	}
 
@@ -453,6 +452,16 @@ export class AgentSession {
 		return this.chosen;
 	}
 
+	/** What a turn falls back through when the conversation's model is out of reach: its own, then the last pick. */
+	private get wanted(): [ModelChoice, ModelChoice | undefined] {
+		return [this.chosen, findAgentHost()?.lastModel?.read()];
+	}
+
+	/** The model a turn asks among the providers the user can reach (modelAmong): the picker shows this one. */
+	modelAmong(providers: readonly Provider[]): ModelChoice {
+		return modelAmong(providers, this.wanted) ?? this.chosen;
+	}
+
 	/**
 	 * Sets the conversation's model, for its next turn: a running turn holds its own copy. It is also
 	 * the last pick, which a new conversation starts from.
@@ -499,14 +508,15 @@ export class AgentSession {
 		// step: one terminal path: whatever happens below, the turn ends here once, refused, failed, stopped or answered, and reports its end
 		const began = performance.now();
 		const turnId = crypto.randomUUID();
+		// counted from here, so a chat closed while the turn reads its model waits for the turn
+		this.running++;
 		// the turn holds its model, so a pick during it changes neither what it asks nor what it reports
-		const choice = this.chosen;
-		const report = turnReport(findAgentHost()?.report, { turnId, conversationId: this.sessionId, model: choice.model });
+		const { choice, listed } = await turnModel(getClient, this.wanted);
+		const report = turnReport(findAgentHost()?.report, { turnId, conversationId: this.sessionId, model: choice.model, modelListed: listed });
 		const opening = turn.history.length;
 		let result: TurnResult | undefined;
 		let started = false;
 		let record: UndoRecord | null = null;
-		this.running++;
 		try {
 			const { results, turn: ended } = await this.run(
 				text,

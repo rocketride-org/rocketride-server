@@ -204,7 +204,7 @@ const ApprovalModeSwitch: React.FC<{ controls: ApprovalControls }> = ({ controls
 /** Opens the Variables overlay, from an ask_user card. */
 const openVariables = (): void => ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'environment' });
 
-/** Opens Settings at a section (the agent's Agent Connections page), from a card or the model picker. */
+/** Opens Settings at a section (the agent's Agent Connections page, or the Connections page), from a card or the model picker. */
 const openSettings = (section: string): void => openSettingsAt(ConnectionManager.getInstance(), section);
 
 /** What the model picker shows. */
@@ -365,7 +365,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	const beforeComposer = (
 		<>
 			{approvals && <ApprovalModeSwitch controls={approvals} />}
-			<ModelPicker session={session} disabled={isTyping} offers={readOffers} refreshKey={`${ends}:${isConnected}`} onChooseConnections={openSettings} />
+			<ModelPicker session={session} disabled={isTyping} offers={readOffers} refreshKey={`${ends}:${isConnected}`} onOpenSettings={openSettings} />
 		</>
 	);
 

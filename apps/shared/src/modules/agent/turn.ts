@@ -44,7 +44,7 @@ import type { ApprovalMode } from './host';
 import type { KeyTrouble } from './model';
 import { UUID_RE } from './sessions';
 import { redactText } from './toolkits/common';
-import { costText, PRICES, tokensText, uncountedText, type Tokens } from './usage';
+import { tokensText, uncountedText, type Tokens } from './usage';
 import type { StopReason as LoopStop } from './wave/plan';
 import type { Adapter } from './wave/session';
 
@@ -84,20 +84,18 @@ export interface TurnCheck {
 }
 
 /**
- * What the turn used. The chat shows the cost; the rest is for diagnostics.
- * Every token and dollar here comes from the provider's counts.
+ * What the turn used. The chat shows the tokens; the rest is for diagnostics.
+ * Every token here comes from the provider's counts.
  */
 export interface TurnUsage {
 	/** Waves run, counting the one the turn ended in. */
 	waves: number;
-	/** Model requests that count toward the cost: every one sent, retries and the best-effort answer included, but those that cannot have been billed. */
+	/** Model requests that count: every one sent, retries and the best-effort answer included, but those that cannot have been billed. */
 	modelRequests: number;
 	/** Tool calls the model planned. */
 	toolCalls: number;
 	/** The provider's counts, summed over the requests that had them; unset when none had. Disjoint: `input` is fresh input, the cache split stays apart. */
 	tokens?: Tokens;
-	/** Their cost at the model's price; unset for a model with no price or when no request had counts. */
-	cost?: { usd: number };
 	/** Requests that came back with no counts. Unset when none. */
 	uncounted?: number;
 	/** The adapter the turn's session ended on; unset for a turn that ended before it had one. */
@@ -200,7 +198,7 @@ type TurnKeys = {
 	turn_id: OwnName;
 	/** The conversation (session id). */
 	conversation_id: OwnName;
-	/** The model the turn asks, as the price table names it; 'other' for a model the table does not list. */
+	/** The model the turn asks, as its node lists it; 'other' for a name the user typed, or one no node lists. */
 	model: OwnName;
 };
 
@@ -232,8 +230,6 @@ export type AgentEvents = {
 			checks_failed: number;
 			/** What a needs_input turn asks of the user; 'none' otherwise. */
 			asks: NeedsInputRequest['kind'] | 'none';
-			/** USD from real counts at the model's price; absent for a model with no price or a turn with no counted request. */
-			usd?: number;
 			/** Requests with no counts. */
 			uncounted: number;
 		};
@@ -253,15 +249,13 @@ export type AgentEvents = {
 			stop: StopReason | 'none';
 			/** For failed and timeout: whether one fresh try may fix it. */
 			retryable?: boolean;
-			/** Whether it counts toward the turn's cost: false only for a request that cannot have been billed. */
+			/** Whether it counts toward the turn's usage: false only for a request that cannot have been billed. */
 			billed: boolean;
 			key: KeyTrouble['state'] | 'none';
 			/** One attempt, from just after its reservation to its answer or failure. */
 			ms: number;
 			/** Whether the provider's counts came back. */
 			counted: boolean;
-			/** Its cost from real counts; absent when uncounted or for a model with no price. */
-			usd?: number;
 		};
 	/** One per tool call the model planned, memory.peek and skipped calls included, so the count equals TurnUsage.toolCalls. */
 	'agent_tool:call': TurnKeys & {
@@ -297,30 +291,33 @@ export type TurnReport = <E extends AgentEvent>(event: E, props: Omit<AgentEvent
 const PLAIN_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 /**
- * Binds the host's report to one turn. Ids pass only in UUID shape, and the model only when the
- * price table lists it. Each event also prints as one console line, `[agent] <event> <props>`, for
+ * Binds the host's report to one turn. Ids pass only in UUID shape, and the model only when its
+ * node lists it. Each event also prints as one console line, `[agent] <event> <props>`, for
  * local stacks (no PostHog key) and the browser eval's trace analyzer. Nothing it does can throw
  * into the turn.
  *
  * The build check above stops a free-text prop being declared; this stops one arriving through a
  * cast or `any`. A value that is not a number, a flag or a plain name drops the whole event, with a
  * warning that names only the prop key. It can't catch a plain name that is itself private (a bare
- * file name passes the pattern), which is why ownName's lists stay the main guard.
+ * file name passes the pattern), which is why ownName's lists stay the main guard. The turn's keys
+ * are made here by ownName, so only the caller's props are checked: a listed model id may hold a
+ * slash (`models/gemini-3.1-pro-preview`).
  *
  * @param report - The host's report; unset (tests, a host without telemetry) gives a report that does nothing.
+ * @param turn.modelListed - Whether the model's node lists it; a typed name is the user's own text.
  */
-export function turnReport(report: AgentReport | undefined, turn: { turnId: string; conversationId: string; model: string }): TurnReport {
+export function turnReport(report: AgentReport | undefined, turn: { turnId: string; conversationId: string; model: string; modelListed: boolean }): TurnReport {
 	if (!report) return () => undefined;
 	const keys: TurnKeys = {
 		turn_id: ownName(turn.turnId, (id) => UUID_RE.test(id)),
 		conversation_id: ownName(turn.conversationId, (id) => UUID_RE.test(id)),
-		model: ownName(turn.model, (model) => PRICES.some((row) => row.model === model)),
+		model: ownName(turn.model, () => turn.modelListed),
 	};
 	return (event, props) => {
 		try {
 			// the one cast: Omit<T, keyof TurnKeys> plus TurnKeys is T, which TypeScript can't see through the generic
 			const full = { ...props, ...keys } as AgentEvents[typeof event];
-			const bad = Object.entries(full).find(([, value]) => !(typeof value === 'number' || typeof value === 'boolean' || (typeof value === 'string' && PLAIN_NAME.test(value))));
+			const bad = Object.entries(props).find(([, value]) => !(typeof value === 'number' || typeof value === 'boolean' || (typeof value === 'string' && PLAIN_NAME.test(value))));
 			if (bad) {
 				console.warn(`[agent] dropped ${event}: ${bad[0]} is not a plain name`);
 				return;
@@ -340,7 +337,7 @@ export function tokenProps(t: Tokens): TokenProps {
 
 /**
  * The turn's end as its event: counts and kinds read off the TurnResult, so the card and the event
- * can never disagree on cost. It reads nothing that holds text (the answer, the error, paths, checks' summaries, the request).
+ * can never disagree on tokens. It reads nothing that holds text (the answer, the error, paths, checks' summaries, the request).
  */
 export function turnEvent(turn: TurnResult, at: { ms: number; mode: ApprovalMode }): Omit<AgentEvents['agent_turn:end'], keyof TurnKeys> {
 	const { usage } = turn;
@@ -357,7 +354,6 @@ export function turnEvent(turn: TurnResult, at: { ms: number; mode: ApprovalMode
 		checks_failed: turn.checks.filter((c) => c.status === 'fail').length,
 		asks: turn.request?.kind ?? 'none',
 		...(usage.tokens ? tokenProps(usage.tokens) : {}),
-		...(usage.cost ? { usd: usage.cost.usd } : {}),
 		uncounted: usage.uncounted ?? 0,
 	};
 }
@@ -481,13 +477,12 @@ export function turnCard(turn: TurnResult): ChatCard {
 /**
  * What a turn shows in its row's meta line: the model that answered first, so a change shows row by row, then what it used.
  *
- * @returns "claude-sonnet-5-5 · $0.42" from the provider's counts, which include thinking; "· $0.42 + 1 request not counted"
- *   when some came back without counts; "· 2 requests not counted" when none had counts; the tokens for a model with no
- *   price; '' when nothing was counted.
+ * @returns "claude-sonnet-5-5 · 12,345 tokens" from the provider's counts, which include thinking; "· 12,345 tokens + 1 request
+ *   not counted" when some came back without counts; "· 2 requests not counted" when none had counts; '' when nothing was counted.
  */
 export function usageMeta({ model, usage }: TurnResult): string {
-	const { cost, tokens, uncounted } = usage;
-	const shown = cost ? costText(cost.usd) : tokens ? tokensText(tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite) : '';
+	const { tokens, uncounted } = usage;
+	const shown = tokens ? tokensText(tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite) : '';
 	const used = uncounted ? [shown, uncountedText(uncounted)].filter(Boolean).join(' + ') : shown;
 	return used && model ? `${model} · ${used}` : used;
 }

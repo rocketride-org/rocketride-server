@@ -359,14 +359,12 @@ class Session implements ModelSession {
 				this.reported(sent, started, { outcome: 'unsupported', billed: false });
 				return response;
 			}
-			let usd: number | undefined;
-			if (response.tokens) usd = held?.settle(response.tokens);
-			this.reported(sent, started, { outcome: 'answered', billed: true, stop: response.kind === 'turn' ? response.stop : 'none' }, response.tokens, usd);
+			if (response.tokens) held?.settle(response.tokens);
+			this.reported(sent, started, { outcome: 'answered', billed: true, stop: response.kind === 'turn' ? response.stop : 'none' }, response.tokens);
 			return response;
 		} catch (error) {
 			const failure = error instanceof ModelFailure ? error : undefined;
-			let usd: number | undefined;
-			if (failure?.tokens) usd = held?.settle(failure.tokens);
+			if (failure?.tokens) held?.settle(failure.tokens);
 			else if (failure && !failure.billed) held?.release();
 			// step: a send the session stopped waiting for runs on in the engine; its counts settle it when they come.
 			// The turn reads the meter once, when it ends, so counts that come after that are not shown
@@ -378,13 +376,13 @@ class Session implements ModelSession {
 			}
 			const outcome = error instanceof RunStopped || this.o.signal.aborted ? 'stopped' : error instanceof NoAnswerInTime ? 'timeout' : 'failed';
 			const billed = !failure || failure.billed || failure.tokens !== undefined;
-			this.reported(sent, started, { outcome, billed, ...(outcome === 'stopped' ? {} : { retryable: failure?.retryable ?? false }), key: failure?.key?.state ?? 'none' }, failure?.tokens, usd);
+			this.reported(sent, started, { outcome, billed, ...(outcome === 'stopped' ? {} : { retryable: failure?.retryable ?? false }), key: failure?.key?.state ?? 'none' }, failure?.tokens);
 			throw error;
 		}
 	}
 
 	/** Reports one attempt. Every value is a number, a flag or a closed kind: nothing here can carry the request, the reply or a failure's message. */
-	private reported(sent: Pick<RequestEvent, 'adapter' | 'purpose' | 'fresh'>, started: number, end: Pick<RequestEvent, 'outcome' | 'billed'> & Partial<Pick<RequestEvent, 'stop' | 'retryable' | 'key'>>, tokens?: Tokens, usd?: number): void {
+	private reported(sent: Pick<RequestEvent, 'adapter' | 'purpose' | 'fresh'>, started: number, end: Pick<RequestEvent, 'outcome' | 'billed'> & Partial<Pick<RequestEvent, 'stop' | 'retryable' | 'key'>>, tokens?: Tokens): void {
 		this.o.report?.('agent_model:request', {
 			...sent,
 			stop: 'none',
@@ -393,7 +391,6 @@ class Session implements ModelSession {
 			ms: Math.round(performance.now() - started),
 			counted: tokens !== undefined,
 			...(tokens ? tokenProps(tokens) : {}),
-			...(usd !== undefined ? { usd } : {}),
 		});
 	}
 }

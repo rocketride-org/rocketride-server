@@ -27,8 +27,6 @@
 // =============================================================================
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { test } from 'node:test';
 
 import type { ChatMessage } from 'shell';
@@ -41,17 +39,59 @@ import { agentConnectionsSection, PipeException } from 'rocketride';
 import { StagedFileSystem } from '../vfs/stagedFileSystem';
 import { AgentSession } from './agent';
 import { setAgentHost, type AgentHost } from './host';
-import { DEFAULT_MODEL, ModelFailure, PROVIDER_IDS } from './model';
-import { openChatModel, readModelOffers } from './modelEngine';
-import { PRICES } from './usage';
+import { DEFAULT_MODEL, ModelFailure, modelAmong } from './model';
+import { openChatModel, providersOf, readModelOffers } from './modelEngine';
 import type { AgentSessionFile } from './sessions';
 import { FilesystemTools } from './toolkits/filesystem';
 import type { UndoRecord } from './toolkits/undo';
-import { CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, TurnError, UNDO, usageMeta } from './turn';
+import { CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, ownName, TurnError, turnReport, UNDO, usageMeta, type AgentReport } from './turn';
 
 // =============================================================================
 // HELPERS
 // =============================================================================
+
+/**
+ * A node's definition as `getServices({ definitions: true })` serves it: an LLM chat node unless told
+ * otherwise. Its model field lists `models` (id to title), or takes any name when there are none.
+ */
+function node(o: { title: string; credentials?: string; models?: Record<string, string>; default?: string; classType?: string[]; lanes?: Record<string, string[]> }): Record<string, unknown> {
+	const listed = o.models && { default: o.default, enum: Object.fromEntries(Object.entries(o.models).map(([model, title]) => [model, { title, properties: [] }])) };
+	return {
+		title: o.title,
+		classType: o.classType ?? ['llm'],
+		lanes: o.lanes ?? { questions: ['answers'] },
+		properties: [{ name: 'model', path: 'model', type: 'string', param: true, ...listed }],
+		...(o.credentials ? { credentials: { type: o.credentials, scopes: [] } } : {}),
+	};
+}
+
+/** The engine's nodes in these tests: three providers, and the nodes the rule leaves out. */
+const SERVICES = {
+	llm_anthropic: node({ title: 'Anthropic', credentials: 'anthropic', default: 'claude-sonnet-4-6', models: { 'claude-sonnet-4-6': 'Claude Sonnet 4.6', 'claude-fable-5-1': 'Claude Fable 5.1', 'claude-opus-5': 'Claude Opus 5', 'claude-sonnet-5-5': 'Claude Sonnet 5.5', 'claude-3-haiku': 'Claude 3 Haiku (deprecated)', custom: 'Custom model' } }),
+	llm_openai: node({ title: 'OpenAI', credentials: 'openai', default: 'gpt-5.4', models: { 'gpt-5.4': 'GPT-5.4', 'gpt-6-sol': 'GPT-6 Sol', custom: 'Custom model' } }),
+	llm_openai_api: node({ title: 'OpenAI-Compatible API', credentials: 'openai_compatible' }),
+	// its key is still in its config, so it declares no credential type
+	llm_glm: node({ title: 'GLM', default: 'glm-5', models: { 'glm-5': 'GLM-5' } }),
+	image_vision_openai: node({ title: 'OpenAI Vision', credentials: 'openai', classType: ['image'], lanes: { image: ['text'] }, default: 'gpt-5.4', models: { 'gpt-5.4': 'GPT-5.4' } }),
+	// an LLM node that takes documents, not questions, does not chat
+	llm_summary: node({ title: 'Summary', credentials: 'openai', lanes: { documents: ['text'] }, default: 'gpt-5.4', models: { 'gpt-5.4': 'GPT-5.4' } }),
+	search_exa: node({ title: 'Exa', credentials: 'exa', classType: ['search'], lanes: { questions: ['answers', 'text'] } }),
+};
+
+/** One active connection of the person's, as `credentials.list` gives it. */
+function connection(scope: 'user' | 'team' | 'org', scopeId: string, type: string, problem?: string): Record<string, unknown> {
+	return { id: `${scope}-${type}`, scope, scopeId, scopeName: scopeId, type, name: type, origin: '', status: 'active', fields: {}, scopes: [], createdAt: null, updatedAt: null, canEdit: true, ...(problem ? { problem } : {}) };
+}
+
+/** The person's home team. */
+const HOME_TEAM = { id: 'team-home', name: 'Home' };
+
+/** The client calls a turn reads its model with: the engine's nodes, and the person's own Anthropic and OpenAI connections. */
+const MODEL_READS = {
+	getServices: async () => ({ services: SERVICES }),
+	credentials: { list: async () => [connection('user', 'u1', 'anthropic'), connection('user', 'u1', 'openai')], context: async () => ({ homeTeam: HOME_TEAM }), agents: async () => [] },
+	validate: async () => ({ errors: [], warnings: [] }),
+};
 
 /** What a node without native tool calling answers a turn question with, before any provider call. */
 const TOOLS_UNSUPPORTED = { answers: [{ error: { code: 'tools_unsupported', message: 'this node has no native tool calling' } }] };
@@ -106,6 +146,7 @@ function store(engine: Record<string, unknown> = {}, extra: AgentSessionFile[] =
 		submit: async () => {
 			throw new Error('no engine in this test');
 		},
+		...MODEL_READS,
 		...engine,
 	};
 	AgentSession.configure('agent.test');
@@ -481,28 +522,57 @@ test('a refusal a restarted control repeats ends on the refused card, and after 
 	assert.deepEqual({ outcome: fixed.outcome, finalText: fixed.finalText }, { outcome: 'done', finalText: 'Answered.' });
 });
 
-test("a provider's models share one pipeline that holds no key and takes the model per call; a refusal naming no agent points at the provider's", async () => {
+test("a provider's listed models share one pipeline that holds no key and takes the model per call, a typed name is its config's model too, and a refusal naming no agent points at the provider's", async () => {
 	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
-	for (const { provider, title, models } of await readModelOffers(() => ({ credentials: { agents: async () => [] } }) as never)) {
-		const picked = models.slice(0, 2).map(({ model }) => model);
+	for (const { id: provider, title, models } of providersOf(SERVICES as never)) {
+		const picked = models.kind === 'listed' ? models.offers.slice(0, 2).map(({ model }) => model) : ['my-llama', 'my-qwen'];
 		const sent: Submitted[] = [];
-		const client = { submit: async (o: Submitted) => (sent.push(o), { token: 'tk', answers: ['Hello.'] }) };
+		const client = { ...MODEL_READS, submit: async (o: Submitted) => (sent.push(o), { token: 'tk', answers: ['Hello.'] }) };
 		for (const model of picked) await openChatModel({ provider, model }, () => client as never).send({ kind: 'text', spec: question });
 		const [first, second] = sent;
 		assert.deepEqual(
 			sent.map((o) => o.params),
 			picked.map((model) => ({ model }))
 		);
-		assert.deepEqual(second.pipeline, first.pipeline, 'a model switch sends the same pipeline');
+		if (models.kind === 'listed') assert.deepEqual(second.pipeline, first.pipeline, 'a model switch sends the same pipeline');
+		else
+			assert.deepEqual(
+				sent.map((o) => o.pipeline.components[1].config),
+				picked.map((model) => ({ model })),
+				'the node has no default to start on'
+			);
 		assert.deepEqual({ project: first.pipeline.project_id, parameters: first.pipeline.parameters }, { project: `rocket-agent-${provider}`, parameters: { model: `llm_${provider}_1.model` } });
 		assert.doesNotMatch(JSON.stringify(first.pipeline), /apikey|ROCKETRIDE_/, 'the pipeline names no key');
 		assert.deepEqual({ mimetype: first.mimetype, questions: JSON.parse(first.data).questions }, { mimetype: 'application/rocketride-question', questions: [{ text: 'Hi.' }] });
-		const failure = await openChatModel({ provider, model: picked[0] }, () => ({ submit: async () => Promise.reject(authRequired()) }) as never)
+		const failure = await openChatModel({ provider, model: picked[0] }, () => ({ ...MODEL_READS, submit: async () => Promise.reject(authRequired()) }) as never)
 			.send({ kind: 'text', spec: question })
 			.catch((error: unknown) => error);
 		assert.ok(failure instanceof ModelFailure);
 		assert.deepEqual({ retryable: failure.retryable, billed: failure.billed, key: failure.key }, { retryable: false, billed: false, key: { state: 'missing', provider: title, section: agentConnectionsSection(`dev:rocket-agent-${provider}`) } });
 	}
+});
+
+test('a provider is a chat node that takes a connection: vision nodes, nodes with the key in their config and other answering nodes are not, and custom and deprecated models are not offered', () => {
+	const providers = providersOf(SERVICES as never);
+	assert.deepEqual(
+		providers.map(({ id, title, credentialType }) => [id, title, credentialType]),
+		[
+			['anthropic', 'Anthropic', 'anthropic'],
+			['openai', 'OpenAI', 'openai'],
+			['openai_api', 'OpenAI-Compatible API', 'openai_compatible'],
+		]
+	);
+	assert.deepEqual(providers[0].models, {
+		kind: 'listed',
+		offers: [
+			{ model: 'claude-sonnet-4-6', title: 'Claude Sonnet 4.6' },
+			{ model: 'claude-fable-5-1', title: 'Claude Fable 5.1' },
+			{ model: 'claude-opus-5', title: 'Claude Opus 5' },
+			{ model: 'claude-sonnet-5-5', title: 'Claude Sonnet 5.5' },
+		],
+		default: 'claude-sonnet-4-6',
+	});
+	assert.deepEqual(providers[2].models, { kind: 'typed' }, 'a free-text model field takes the name the user types');
 });
 
 test('a model that refuses tools is asked in text, and its next turn skips the native try', async () => {
@@ -518,55 +588,77 @@ test('a model that refuses tools is asked in text, and its next turn skips the n
 	const { turn: second } = await session.execute('And again.', undefined, turn());
 	assert.deepEqual([first.finalText, second.finalText], ['First.', 'Second.']);
 	assert.deepEqual(asked, ['turn', 'text', 'text'], 'one turn question, refused, then only text, in the next turn too');
-	assert.deepEqual({ cost: first.usage.cost, uncounted: first.usage.uncounted }, { cost: undefined, uncounted: 1 }, 'a reply with no counts shows no dollar figure and is counted as uncounted');
+	assert.deepEqual({ tokens: first.usage.tokens, uncounted: first.usage.uncounted }, { tokens: undefined, uncounted: 1 }, 'a reply with no counts shows no tokens and is counted as uncounted');
 	assert.match(usageMeta(first), /1 request not counted/);
 });
 
-test("the picker reads each provider's connection from the agents list, and offers only the node's own models, each with a price", async () => {
+test("the picker has a tab per provider with a usable connection at the person's own, home-team or org level, registers each agent once, and counts only the home team's choice", async () => {
 	const agent = (provider: string, choices: Record<string, unknown>) => ({ key: `dev:rocket-agent-${provider}`, name: `rocket-agent-${provider}`, nodes: [{ nodeId: `llm_${provider}_1`, title: 'LLM', type: provider, scopes: [], choices: { teams: {}, ...choices } }] });
-	const read = (agents: () => Promise<unknown[]>) => readModelOffers(() => ({ credentials: { agents } }) as never);
-	const connections = async (agents: () => Promise<unknown[]>) => Object.fromEntries((await read(agents)).map((offer) => [offer.provider, offer.connection]));
-	assert.deepEqual(await connections(async () => [agent('anthropic', { user: 'c1' }), agent('openai', {})]), { anthropic: 'chosen', openai: 'missing' });
-	assert.deepEqual(await connections(async () => [agent('openai', { teams: { t1: 'c2' } })]), { anthropic: 'unknown', openai: 'chosen' }, 'an agent that never ran is not listed');
+	const services = {
+		...SERVICES,
+		llm_gemini: node({ title: 'Gemini', credentials: 'gemini', default: 'models/gemini-3.1-pro-preview', models: { 'models/gemini-3.1-pro-preview': 'Gemini 3.1 Pro Preview' } }),
+		llm_mistral: node({ title: 'Mistral AI', credentials: 'mistral', default: 'mistral-large-2512', models: { 'mistral-large-2512': 'Mistral Large' } }),
+		llm_xai: node({ title: 'xAI', credentials: 'xai', default: 'grok-3', models: { 'grok-3': 'Grok 3' } }),
+	};
+	let connections = [
+		connection('user', 'u1', 'anthropic'),
+		connection('team', HOME_TEAM.id, 'gemini'),
+		connection('org', 'org-1', 'mistral'),
+		// another team's connection: the person's runs never read it
+		connection('team', 'team-other', 'openai'),
+		connection('user', 'u1', 'xai', 'saved with an address of its own'),
+	];
+	const validated: string[] = [];
+	const client = {
+		getServices: async () => ({ services }),
+		credentials: {
+			list: async () => connections,
+			context: async () => ({ homeTeam: HOME_TEAM }),
+			agents: async () => [agent('anthropic', { teams: { 'team-other': 'c9' } }), agent('gemini', { teams: { [HOME_TEAM.id]: 'c2' } })],
+		},
+		validate: async ({ pipeline }: { pipeline: { project_id: string } }) => (validated.push(pipeline.project_id), { errors: [], warnings: [] }),
+	};
+	const offers = await readModelOffers(() => client as never);
 	assert.deepEqual(
-		await connections(async () => {
-			throw new Error('offline');
-		}),
-		{ anthropic: 'unknown', openai: 'unknown' }
+		offers?.map(({ id, connection: chosen, section }) => [id, chosen, section]),
+		[
+			['anthropic', 'missing', agentConnectionsSection('dev:rocket-agent-anthropic')],
+			['gemini', 'chosen', agentConnectionsSection('dev:rocket-agent-gemini')],
+			['mistral', 'unknown', agentConnectionsSection('dev:rocket-agent-mistral')],
+		]
 	);
-	const offers = await read(async () => []);
-	assert.deepEqual(
-		offers.map((offer) => [offer.provider, offer.section]),
-		PROVIDER_IDS.map((provider) => [provider, agentConnectionsSection(`dev:rocket-agent-${provider}`)])
-	);
-	for (const { provider, models } of offers) {
-		const services = readFileSync(path.join(__dirname, `../../../../../nodes/src/nodes/llm_${provider}/services.json`), 'utf8');
-		assert.ok(models.length > 0, provider);
-		for (const { model } of models) {
-			assert.ok(services.includes(`"${model}": {`), `${model} is a model of llm_${provider}`);
-			assert.ok(
-				PRICES.some((row) => row.model === model),
-				`${model} has a price`
-			);
-		}
-	}
+	await readModelOffers(() => client as never);
+	assert.deepEqual(validated, ['rocket-agent-anthropic', 'rocket-agent-gemini', 'rocket-agent-mistral'], 'each agent is registered once per page');
+	connections = [];
+	assert.deepEqual(await readModelOffers(() => client as never), [], 'no usable connection, no tab');
+	const offline = {
+		...client,
+		credentials: {
+			...client.credentials,
+			list: async () => {
+				throw new Error('offline');
+			},
+		},
+	};
+	assert.equal(await readModelOffers(() => offline as never), null);
 });
 
 // =============================================================================
 // THE CONVERSATION'S MODEL
 // =============================================================================
 
-test("a conversation keeps its model: a turn asks it, it is saved with it, and another conversation's pick does not move it; a model no longer offered reads as the default", async () => {
+test("a conversation keeps its model: a turn asks it, it is saved with it, and another conversation's pick does not move it; a turn of one whose model is gone asks the last pick", async () => {
 	const openai = { provider: 'openai', model: 'gpt-5.4' } as const;
 	const opus = { provider: 'anthropic', model: 'claude-opus-5' } as const;
-	const engine = connectedEngine({ now: 'good' }, [doneReply('Answered.')]);
+	const gone = { provider: 'openai', model: 'gpt-6-1-sol' } as const;
+	const engine = connectedEngine({ now: 'good' }, [doneReply('Answered.'), doneReply('Answered again.')]);
 	const written = store(engine, [
 		{ version: 2, sessionId: MODEL_SESSION, title: 'Old save', date: 1, contextRefs: [], messages: [], scopeKey: 'team-a', model: openai },
-		{ version: 2, sessionId: DROPPED_MODEL_SESSION, title: 'Older save', date: 1, contextRefs: [], messages: [], scopeKey: 'team-a', model: { provider: 'openai', model: 'gpt-6-1-sol' } },
+		{ version: 2, sessionId: DROPPED_MODEL_SESSION, title: 'Older save', date: 1, contextRefs: [], messages: [], scopeKey: 'team-a', model: gone },
 	]);
 	let last = { ...DEFAULT_MODEL };
 	setAgentHost({ ...hostOver(workspace({}).vfs), lastModel: { read: () => last, write: (choice) => void (last = choice as typeof last) } });
-	assert.deepEqual((await AgentSession.getSession(DROPPED_MODEL_SESSION)).model, DEFAULT_MODEL);
+	const dropped = await AgentSession.getSession(DROPPED_MODEL_SESSION);
 	const stored = await AgentSession.getSession(MODEL_SESSION);
 	// step: a pick in one conversation is what the next new one starts from, and nothing else
 	AgentSession.newSession().setModel(opus);
@@ -574,8 +666,15 @@ test("a conversation keeps its model: a turn asks it, it is saved with it, and a
 	assert.deepEqual(AgentSession.newSession().model, opus);
 	assert.equal(written.size, 0, 'a conversation with no file gets none from a pick');
 	const { turn: ended } = await stored.execute('Build it.', undefined, turn());
-	const [sent] = engine.started;
-	assert.deepEqual({ node: sent.pipeline.components[1].provider, model: sent.params.model, asked: ended.model }, { node: 'llm_openai', model: 'gpt-5.4', asked: 'gpt-5.4' });
+	const { turn: fellBack } = await dropped.execute('Build it.', undefined, turn());
+	assert.deepEqual(
+		engine.started.map((sent) => [sent.pipeline.components[1].provider, sent.params.model]),
+		[
+			['llm_openai', 'gpt-5.4'],
+			['llm_anthropic', 'claude-opus-5'],
+		]
+	);
+	assert.deepEqual({ asked: ended.model, fellBack: fellBack.model, kept: dropped.model }, { asked: 'gpt-5.4', fellBack: 'claude-opus-5', kept: gone }, 'the fallback is for the turn; the conversation keeps its own');
 	await stored.save(stored.messages);
 	assert.deepEqual((written.get(sessionPath(MODEL_SESSION)) as AgentSessionFile).model, openai);
 	// step: a stored conversation saves its own pick at once
@@ -583,11 +682,24 @@ test("a conversation keeps its model: a turn asks it, it is saved with it, and a
 	await until(() => (written.get(sessionPath(MODEL_SESSION)) as AgentSessionFile).model?.model === opus.model);
 });
 
+test("the model a turn asks: the conversation's own while reachable, then the last pick, then Sonnet 5.5 while Anthropic shows, then the first provider at its node's default", () => {
+	const [anthropic, openai, typed] = providersOf(SERVICES as never);
+	const own = { provider: 'openai', model: 'gpt-6-sol' };
+	const last = { provider: 'anthropic', model: 'claude-opus-5' };
+	assert.deepEqual(modelAmong([anthropic, openai], [own, last]), own);
+	assert.deepEqual(modelAmong([anthropic], [own, last]), last, 'its provider is out of reach');
+	assert.deepEqual(modelAmong([anthropic, openai], [{ provider: 'openai', model: 'gpt-6-1-sol' }, undefined]), DEFAULT_MODEL, 'its model is gone, and nothing was picked');
+	assert.deepEqual(modelAmong([openai], [last, last]), { provider: 'openai', model: 'gpt-5.4' }, "no Anthropic: the node's default");
+	assert.deepEqual(modelAmong([typed, openai], [{ provider: 'openai_api', model: 'my-llama' }, undefined]), { provider: 'openai_api', model: 'my-llama' }, 'a typed name is taken as typed');
+	assert.equal(modelAmong([typed], [last, undefined]), undefined, 'a provider that takes typed names has no default');
+	assert.equal(modelAmong([], [own, last]), undefined);
+});
+
 // =============================================================================
 // WHAT A TURN REPORTS
 // =============================================================================
 
-test('a turn reports its end, each model request and each tool call, priced from real counts, with no user content', async () => {
+test('a turn reports its end, each model request and each tool call, with real token counts and no user content', async () => {
 	const events: Array<[string, Record<string, unknown>]> = [];
 	const engine = scripted([planReply(['read_file', { path: 'secret-plan.txt' }]), doneReply('Read it.')]);
 	const answer = engine.submit as (o: Submitted) => Promise<object>;
@@ -601,12 +713,19 @@ test('a turn reports its end, each model request and each tool call, priced from
 		['agent_model:request:unsupported', 'agent_model:request:answered', 'agent_tool:call:ok', 'agent_model:request:answered', 'agent_turn:end:done']
 	);
 	const end = events[events.length - 1][1];
-	const requests = events.filter(([event]) => event === 'agent_model:request').reduce((sum, [, props]) => sum + (typeof props.usd === 'number' ? props.usd : 0), 0);
-	assert.ok(requests > 0, 'the text answers were priced from their counts');
-	assert.deepEqual({ card: ended.usage.cost?.usd, end: end.usd, uncounted: end.uncounted }, { card: requests, end: requests, uncounted: 0 }, 'the card, the turn end and the requests read one meter');
+	const requests = events.filter(([event]) => event === 'agent_model:request').reduce((sum, [, props]) => sum + (typeof props.input_tokens === 'number' ? props.input_tokens + Number(props.output_tokens) : 0), 0);
+	assert.deepEqual({ requests, end: Number(end.input_tokens) + Number(end.output_tokens), uncounted: end.uncounted }, { requests: 2200, end: 2200, uncounted: 0 }, 'the turn end and the requests read one meter');
+	assert.equal(usageMeta(ended), 'claude-sonnet-5-5 · 2,200 tokens', 'the card shows the tokens, with no price');
 	assert.ok(
 		events.every(([, props]) => props.turn_id === ended.turnId && props.conversation_id === session.sessionId && props.model === 'claude-sonnet-5-5'),
 		'every event carries the turn, the conversation and the model'
 	);
 	assert.doesNotMatch(JSON.stringify(events), /secret-plan|launch codes|Read it|for me/, 'no path, content, reply or request reaches an event');
+	// step: a listed id may hold a slash; a typed name is the user's own text
+	const named: unknown[] = [];
+	const report: AgentReport = (_event, props) => void named.push(props.model);
+	const call = { tool: ownName('read_file', () => true), outcome: 'ok', ms: 1, wave: 0 } as const;
+	turnReport(report, { turnId: ended.turnId, conversationId: session.sessionId, model: 'models/gemini-3.1-pro-preview', modelListed: true })('agent_tool:call', call);
+	turnReport(report, { turnId: ended.turnId, conversationId: session.sessionId, model: 'acme-private-llama', modelListed: false })('agent_tool:call', call);
+	assert.deepEqual(named, ['models/gemini-3.1-pro-preview', 'other']);
 });

@@ -39,9 +39,8 @@ import type { QuestionSpec } from './wave/plan';
 // THE CHOICE
 // =============================================================================
 
-/** The providers the picker offers. The engine's table is keyed by these, so a new id does not compile until it has a row. */
-export const PROVIDER_IDS = ['anthropic', 'openai'] as const;
-export type ProviderId = (typeof PROVIDER_IDS)[number];
+/** A provider: its chat node's name after `llm_` (`anthropic` for `llm_anthropic`). */
+export type ProviderId = string;
 
 /**
  * Which model a conversation uses. Saved with the session and read when a turn starts; a turn
@@ -49,19 +48,20 @@ export type ProviderId = (typeof PROVIDER_IDS)[number];
  */
 export interface ModelChoice {
 	readonly provider: ProviderId;
-	/** The model as its node's `model` field and the price table name it. */
+	/** The model as its node's `model` field names it, or as the user typed it for a provider that takes any name. */
 	readonly model: string;
 }
 
-/** A new conversation's model when the user has picked nothing yet. */
+/** The model a conversation falls back to while Anthropic shows, and what the setting holds before any pick. */
 export const DEFAULT_MODEL: ModelChoice = { provider: 'anthropic', model: 'claude-sonnet-5-5' };
 /** DEFAULT_MODEL as the setting holds it. */
 export const DEFAULT_MODEL_SETTING = modelSetting(DEFAULT_MODEL);
 
 /**
- * Reads a stored choice, from a session file or the setting's `provider/model` text.
+ * Reads a stored choice, from a session file or the setting's `provider/model` text. Whether the
+ * engine still has the provider and the model is the turn's to find out (modelAmong).
  *
- * @returns The choice, or undefined for anything else, a provider the table no longer has included.
+ * @returns The choice, or undefined for anything else.
  */
 export function parseModelChoice(raw: unknown): ModelChoice | undefined {
 	let provider: unknown;
@@ -74,8 +74,8 @@ export function parseModelChoice(raw: unknown): ModelChoice | undefined {
 	} else if (raw && typeof raw === 'object') {
 		({ provider, model } = raw as { provider?: unknown; model?: unknown });
 	}
-	if (!PROVIDER_IDS.includes(provider as ProviderId) || typeof model !== 'string' || model === '') return undefined;
-	return { provider: provider as ProviderId, model };
+	if (typeof provider !== 'string' || provider === '' || provider.includes('/') || typeof model !== 'string' || model === '') return undefined;
+	return { provider, model };
 }
 
 /** A choice as the setting holds it. */
@@ -155,27 +155,63 @@ export type ModelSend = (request: ModelRequest, o?: { fresh?: boolean }) => Prom
 
 /** One turn's model. The session knows nothing else about what is behind it. */
 export interface ChatModel {
-	/** As the price table and the turn's record name it, so the price can never describe another model than the one asked. */
+	/** The model, as the turn's record names it. */
 	readonly name: string;
 	readonly send: ModelSend;
 }
 
 // =============================================================================
-// THE OFFERS
+// THE PROVIDERS
 // =============================================================================
 
-/** What the picker shows. One read gives it everything, so it coordinates no calls. */
-export interface ProviderOffer {
-	readonly provider: ProviderId;
-	readonly title: string;
-	/** Whether the user chose a connection for the provider's agent. 'unknown': it could not be read, or the agent never ran; the turn finds out. */
-	readonly connection: 'chosen' | 'missing' | 'unknown';
-	/** Where the picker's link goes: the agent's Agent Connections page. */
-	readonly section: string;
-	readonly models: readonly ModelOffer[];
-}
-
+/** A model a provider's node lists. */
 export interface ModelOffer {
 	readonly model: string;
 	readonly title: string;
+}
+
+/**
+ * The models a provider's node takes: the ones it lists, with the one it defaults to, or any name
+ * the user types (OpenAI-compatible, whose server is the user's own).
+ */
+export type ProviderModels = { readonly kind: 'listed'; readonly offers: readonly ModelOffer[]; readonly default: string } | { readonly kind: 'typed' };
+
+/** An LLM provider the agent can ask: a chat node that takes a connection, as the engine describes it. */
+export interface Provider {
+	readonly id: ProviderId;
+	/** As the user knows it ("Anthropic"): its node's title. */
+	readonly title: string;
+	/** The credential type of the connections it runs on. */
+	readonly credentialType: string;
+	readonly models: ProviderModels;
+}
+
+/** Whether the provider's node lists the model, as telemetry needs: a typed name is the user's own text. */
+export function listsModel(provider: Provider, model: string): boolean {
+	return provider.models.kind === 'listed' && provider.models.offers.some((offer) => offer.model === model);
+}
+
+/**
+ * The model a turn asks among the providers the user can reach: the first of `wanted` whose provider
+ * shows and takes it, else DEFAULT_MODEL while Anthropic shows, else the first provider that lists
+ * models, at its node's default.
+ *
+ * @param providers - The providers the user can reach, in the picker's order.
+ * @param wanted - The conversation's own model, then the user's last pick.
+ * @returns The model, or undefined when no provider that lists models shows.
+ */
+export function modelAmong(providers: readonly Provider[], wanted: ReadonlyArray<ModelChoice | undefined>): ModelChoice | undefined {
+	const takes = (choice: ModelChoice): boolean => providers.some((provider) => provider.id === choice.provider && (provider.models.kind === 'typed' || listsModel(provider, choice.model)));
+	const taken = [...wanted, DEFAULT_MODEL].find((choice) => choice !== undefined && takes(choice));
+	if (taken) return taken;
+	for (const { id, models } of providers) if (models.kind === 'listed') return { provider: id, model: models.default };
+	return undefined;
+}
+
+/** What the picker shows of a provider the user can reach. */
+export interface ProviderOffer extends Provider {
+	/** Whether the user chose a connection for the provider's agent. 'unknown': it could not be read; the turn finds out. */
+	readonly connection: 'chosen' | 'missing' | 'unknown';
+	/** Where the picker's connection link goes: the agent's Agent Connections page. */
+	readonly section: string;
 }

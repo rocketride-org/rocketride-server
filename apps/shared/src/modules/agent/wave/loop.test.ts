@@ -144,16 +144,17 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 both('done after a change is refused until a check passes in a later wave', async (native) => {
 	// A check in the change's own wave may run before the edit lands, so it does not count.
 	const checks = record();
-	const meter = new UsageMeter({ model: 'claude-sonnet-5-5' });
+	const meter = new UsageMeter();
 	const model = scripted([plan(EDIT, CHECK), done('too soon'), plan(CHECK), done('checked')], native);
 	const result = await loop(model, [stub('edit_file'), checkTool(checks)], { finish: checks, meter });
 	assert.deepEqual({ answer: result.answer, stopReason: result.stopReason }, { answer: 'checked', stopReason: 'done' });
 	assert.match(notesIn(model.asked[2]).join('\n'), /^Not finished: call check_app on a-ui/m, "the refusal went back as the user's text");
 	const used = meter.snapshot();
-	if (native) assert.ok(used.uncounted === 0 && used.usd !== undefined && used.usd > 0, "a native turn is priced at the provider's counts");
+	const counted = used.tokens.input + used.tokens.output + used.tokens.cacheRead + used.tokens.cacheWrite;
+	if (native) assert.ok(used.uncounted === 0 && counted > 0, "a native turn counts the provider's tokens");
 	else {
 		assert.equal(used.uncounted, used.requests, 'the scripted text model reports no counts, so every request is uncounted');
-		assert.equal(used.usd, 0, 'no dollar figure comes from characters');
+		assert.equal(counted, 0, 'no token count comes from characters');
 	}
 });
 

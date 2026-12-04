@@ -32,61 +32,120 @@
  */
 
 import { Answer, Question, agentConnectionsSection } from 'rocketride';
-import type { AgentConnections, AnswerError, PIPELINE_RESULT, PipelineConfig, RocketRideClient, SUBMIT_RESULT } from 'rocketride';
+import type { AgentConnections, AnswerError, CredentialRecord, PIPELINE_RESULT, PipelineConfig, RocketRideClient, ServiceDefinition, ServiceProperty, SUBMIT_RESULT } from 'rocketride';
 
 import { isAuthRequiredRefusal, pipelineKeyOf } from '../../tools/pipelines/authRequired';
-import { DEFAULT_MODEL, ModelFailure, modelSetting, PROVIDER_IDS, type ChatModel, type ModelChoice, type ModelOffer, type ModelRequest, type ModelResponse, type ProviderId, type ProviderOffer } from './model';
+import { listsModel, ModelFailure, modelAmong, modelSetting, type ChatModel, type ModelChoice, type ModelOffer, type ModelRequest, type ModelResponse, type Provider, type ProviderId, type ProviderModels, type ProviderOffer } from './model';
 import { messageOf, NOT_CONNECTED_MESSAGE, type ClientGetter } from './toolkits/common';
 import { readTokens, type Tokens } from './usage';
 
 // =============================================================================
-// PROVIDERS
+// THE PROVIDERS
 // =============================================================================
 
-/** One provider the agent can ask. */
-interface ProviderRow {
-	/** The node. */
-	readonly service: 'llm_anthropic' | 'llm_openai';
-	readonly title: string;
-	/**
-	 * What the picker offers, by the node's own `model` ids. A short list, not the node's catalog: that also holds
-	 * OpenRouter's names, which the provider's own API refuses. Each has a price in usage.ts.
-	 */
-	readonly models: readonly ModelOffer[];
-}
+/** A provider's node is `llm_<provider id>`. */
+const SERVICE_PREFIX = 'llm_';
 
-const PROVIDERS: Readonly<Record<ProviderId, ProviderRow>> = {
-	anthropic: {
-		service: 'llm_anthropic',
-		title: 'Anthropic',
-		models: [
-			{ model: 'claude-fable-5-1', title: 'Claude Fable 5.1' },
-			{ model: 'claude-opus-5-5', title: 'Claude Opus 5.5' },
-			{ model: 'claude-opus-5', title: 'Claude Opus 5' },
-			{ model: 'claude-sonnet-5-5', title: 'Claude Sonnet 5.5' },
-			{ model: 'claude-haiku-5-5', title: 'Claude Haiku 5.5' },
-		],
-	},
-	openai: {
-		service: 'llm_openai',
-		title: 'OpenAI',
-		models: [
-			{ model: 'gpt-6-astra', title: 'GPT-6 Astra' },
-			{ model: 'gpt-6.1-sol', title: 'GPT-6.1 Sol' },
-			{ model: 'gpt-6-sol', title: 'GPT-6 Sol' },
-			{ model: 'gpt-6-luna', title: 'GPT-6 Luna' },
-			{ model: 'gpt-5.4', title: 'GPT-5.4' },
-			{ model: 'gpt-5.4-mini', title: 'GPT-5.4 mini' },
-		],
-	},
-};
+/** The model branch every node offers for a name it does not list; the agent offers only listed ones. */
+const CUSTOM_MODEL = 'custom';
+
+/** How a node's model title marks a model its provider no longer serves. */
+const DEPRECATED_MARK = ' (deprecated)';
 
 /**
- * A stored choice, or DEFAULT_MODEL when its provider no longer offers the model (a `gpt-6-1-sol` saved
- * before the ids were the node's own).
+ * The providers among the engine's service definitions: every chat node (an LLM whose questions lane
+ * gives answers) that declares a credential type, by title. A node that still takes its key in its
+ * config declares none, and joins once it takes a connection.
  */
-export function offeredModel(choice: ModelChoice): ModelChoice {
-	return PROVIDERS[choice.provider].models.some((offer) => offer.model === choice.model) ? choice : DEFAULT_MODEL;
+export function providersOf(services: Readonly<Record<string, ServiceDefinition>>): Provider[] {
+	return Object.entries(services)
+		.flatMap(([name, service]) => {
+			const provider = providerOf(name, service);
+			return provider ? [provider] : [];
+		})
+		.sort((a, b) => a.title.localeCompare(b.title));
+}
+
+function providerOf(name: string, service: ServiceDefinition): Provider | undefined {
+	const chats = name.startsWith(SERVICE_PREFIX) && service.classType?.includes('llm') && service.lanes?.questions?.includes('answers');
+	const credentials: unknown = service.credentials;
+	const credentialType = credentials && typeof credentials === 'object' && 'type' in credentials ? credentials.type : undefined;
+	if (!chats || typeof credentialType !== 'string' || credentialType === '') return undefined;
+	const models = modelsOf(service.properties?.find((property) => property.name === 'model'));
+	return models && { id: name.slice(SERVICE_PREFIX.length), title: service.title || name, credentialType, models };
+}
+
+/** A model field: an enum keyed by model id lists its models, but `custom` and deprecated ones; a plain text field takes any name. */
+function modelsOf(field: ServiceProperty | undefined): ProviderModels | undefined {
+	if (!field) return undefined;
+	const { enum: choices } = field;
+	if (!choices || typeof choices !== 'object') return field.type === 'string' ? { kind: 'typed' } : undefined;
+	const offers = Object.entries(choices).flatMap(([model, branch]): ModelOffer[] => {
+		const title: unknown = branch && typeof branch === 'object' && 'title' in branch ? branch.title : undefined;
+		const shown = typeof title === 'string' && title !== '' ? title : model;
+		return model === CUSTOM_MODEL || shown.endsWith(DEPRECATED_MARK) ? [] : [{ model, title: shown }];
+	});
+	if (offers.length === 0) return undefined;
+	const named = offers.find((offer) => offer.model === field.default) ?? offers[0];
+	return { kind: 'listed', offers, default: named.model };
+}
+
+/** Each client's providers: read once, as the canvas reads its node list, since the engine's nodes do not change under a page. */
+const providerReads = new WeakMap<RocketRideClient, Promise<readonly Provider[]>>();
+
+/** The engine's providers, from one read of every service's definition. A failed read is tried again on the next call. */
+function readProviders(c: RocketRideClient): Promise<readonly Provider[]> {
+	let read = providerReads.get(c);
+	if (!read) {
+		read = c.getServices({ definitions: true }).then(({ services }) => providersOf(services));
+		providerReads.set(c, read);
+		read.catch(() => providerReads.delete(c));
+	}
+	return read;
+}
+
+/**
+ * Whether a run can use the connection for the person: active, served as saved (no `problem`), and at
+ * a level a run reads (their own, their home team's or the org's; task_credentials.select_account).
+ */
+function usable(connection: CredentialRecord, homeTeamId: string | undefined): boolean {
+	return !connection.problem && (connection.scope !== 'team' || connection.scopeId === homeTeamId);
+}
+
+/** The providers, and those the person can reach: with at least one usable connection of their type. */
+interface Reach {
+	readonly all: readonly Provider[];
+	readonly reachable: readonly Provider[];
+	readonly homeTeamId: string | undefined;
+}
+
+/** One read of the engine's providers and the person's connections, or null when either cannot be read. Connections are read fresh, so one added since counts. */
+async function readReach(c: RocketRideClient): Promise<Reach | null> {
+	try {
+		const [all, connections, { homeTeam }] = await Promise.all([readProviders(c), c.credentials.list({ status: 'active' }), c.credentials.context()]);
+		const homeTeamId = homeTeam?.id;
+		const types = new Set(connections.filter((connection) => usable(connection, homeTeamId)).map((connection) => connection.type));
+		return { all, reachable: all.filter((provider) => types.has(provider.credentialType)), homeTeamId };
+	} catch (err) {
+		console.log(`[agent] could not read the providers or connections: ${messageOf(err)}`);
+		return null;
+	}
+}
+
+/**
+ * The model a turn asks: the first of `wanted` the person can reach, by the picker's rule
+ * (modelAmong), read fresh. When nothing can be read, or nothing is reachable, the conversation's own,
+ * and the turn finds out.
+ *
+ * @param wanted - The conversation's own model, then the user's last pick.
+ * @returns The model, and whether its node lists it: telemetry names only those. Never rejects.
+ */
+export async function turnModel(client: ClientGetter, wanted: readonly [ModelChoice, ModelChoice | undefined]): Promise<{ choice: ModelChoice; listed: boolean }> {
+	const c = client();
+	const reach = c ? await readReach(c) : null;
+	const choice = (reach && modelAmong(reach.reachable, wanted)) ?? wanted[0];
+	const provider = reach?.all.find((p) => p.id === choice.provider);
+	return { choice, listed: provider !== undefined && listsModel(provider, choice.model) };
 }
 
 // =============================================================================
@@ -107,7 +166,7 @@ function agentKeyOf(provider: ProviderId): string {
 }
 
 function nodeIdOf(provider: ProviderId): string {
-	return `${PROVIDERS[provider].service}_1`;
+	return `${SERVICE_PREFIX}${provider}_1`;
 }
 
 /** The pipeline's source component. */
@@ -115,16 +174,19 @@ const SOURCE = 'webhook_1';
 
 /**
  * webhook -> the provider's node -> answers, with no key in it. The model is a per-call parameter, so
- * every model of the provider runs on this one pipeline and one control, and the node's `model` is
- * only a default.
+ * every model a node lists runs on this one pipeline and one control, and the node's `model` is only
+ * its default. A typed name is the config's model too: the node has no default, and requires one to
+ * start, so each typed name runs on a control of its own.
+ *
+ * @param typed - The typed model name, for a provider that takes any name; unset to register the agent before any name is typed.
  */
-function modelPipeline(provider: ProviderId): PipelineConfig {
-	const node = nodeIdOf(provider);
-	const row = PROVIDERS[provider];
+function modelPipeline(provider: Provider, typed?: string): PipelineConfig {
+	const node = nodeIdOf(provider.id);
+	const model = provider.models.kind === 'listed' ? provider.models.default : typed;
 	return {
-		project_id: projectIdOf(provider),
+		project_id: projectIdOf(provider.id),
 		// step: the agent's name in Settings › Agent Connections; without it the row shows the project id
-		name: `Agent: ${row.title}`,
+		name: `Agent: ${provider.title}`,
 		source: SOURCE,
 		parameters: { model: `${node}.model` },
 		components: [
@@ -135,9 +197,9 @@ function modelPipeline(provider: ProviderId): PipelineConfig {
 			},
 			{
 				id: node,
-				name: row.title,
-				provider: row.service,
-				config: { model: row.models[0].model },
+				name: provider.title,
+				provider: `${SERVICE_PREFIX}${provider.id}`,
+				config: model ? { model } : {},
 				input: [{ lane: 'questions', from: SOURCE }],
 			},
 			{
@@ -210,25 +272,25 @@ const ENGINE_GONE_CODES: ReadonlySet<string> = new Set(['TASK_ENGINE_UNAVAILABLE
  * same reason: a key error this list fails to recognise costs one restart and cannot strand the user
  * behind a stale connection.
  */
-function failureOf(provider: ProviderId, cause: { thrown: unknown } | { answer: string }): ModelFailure {
-	const { title } = PROVIDERS[provider];
+function failureOf(provider: Provider, cause: { thrown: unknown } | { answer: string }): ModelFailure {
+	const { title } = provider;
 	if ('thrown' in cause) {
 		if (isAuthRequiredRefusal(cause.thrown)) {
-			const section = agentConnectionsSection(pipelineKeyOf(cause.thrown) || agentKeyOf(provider));
-			return new ModelFailure(`Choose an ${title} connection for the agent.`, { retryable: false, billed: false, key: { state: 'missing', provider: title, section } });
+			const section = agentConnectionsSection(pipelineKeyOf(cause.thrown) || agentKeyOf(provider.id));
+			return new ModelFailure(`Choose the agent's ${title} connection.`, { retryable: false, billed: false, key: { state: 'missing', provider: title, section } });
 		}
 		const code = typeof cause.thrown === 'object' && cause.thrown !== null && 'code' in cause.thrown ? cause.thrown.code : undefined;
 		if (typeof code === 'string') return new ModelFailure(messageOf(cause.thrown), { retryable: ENGINE_GONE_CODES.has(code), billed: false });
 		return new ModelFailure(`The model pipeline stopped responding: ${messageOf(cause.thrown)}`, { retryable: true, billed: true });
 	}
 	if (PROVIDER_REFUSAL.test(cause.answer)) {
-		return new ModelFailure(`${title} refused the key in the agent's connection.`, { retryable: true, billed: false, key: { state: 'rejected', provider: title, section: agentConnectionsSection(agentKeyOf(provider)) } });
+		return new ModelFailure(`${title} refused the key in the agent's connection.`, { retryable: true, billed: false, key: { state: 'rejected', provider: title, section: agentConnectionsSection(agentKeyOf(provider.id)) } });
 	}
 	return new ModelFailure(`The model provider failed: ${cause.answer}`, { retryable: !PROVIDER_BUSY.test(cause.answer), billed: true });
 }
 
 /** A failed turn's error, read as the session's policy needs it; `tokens` is what the provider billed before it failed. */
-function failureOfError(error: AnswerError, provider: ProviderId, tokens: Tokens | undefined): ModelFailure {
+function failureOfError(error: AnswerError, provider: Provider, tokens: Tokens | undefined): ModelFailure {
 	// step: invalid_request means our own turn broke a rule, so asking again repeats it
 	const failure = error.code === 'invalid_request' ? new ModelFailure(`The engine refused the agent's turn: ${error.message}`, { retryable: false, billed: false }) : failureOf(provider, { answer: error.message });
 	return billedWith(failure, tokens);
@@ -247,7 +309,7 @@ function billedWith(failure: ModelFailure, tokens: Tokens | undefined): ModelFai
  * text answer the result's `tokens` key, where the response node sums them; every billed failure
  * read here carries them, the `**LLM error**` answer and an empty one included.
  */
-function readAnswer(result: PIPELINE_RESULT, asked: ModelRequest['kind'], provider: ProviderId): ModelResponse {
+function readAnswer(result: PIPELINE_RESULT, asked: ModelRequest['kind'], provider: Provider): ModelResponse {
 	const entries: unknown = result.answers;
 	if (!Array.isArray(entries) || entries.length === 0) throw new ModelFailure('The model returned no answer.', { retryable: false, billed: true });
 	const answer = Answer.fromResult(result);
@@ -294,9 +356,7 @@ function toRocketRideQuestion(request: ModelRequest): Question {
  * one submit(), which starts the provider's control or reuses the running one.
  */
 export function openChatModel(choice: ModelChoice, client: ClientGetter): ChatModel {
-	const { provider } = choice;
-	const pipeline = modelPipeline(provider);
-	const projectId = projectIdOf(provider);
+	const projectId = projectIdOf(choice.provider);
 	const choiceKey = modelSetting(choice);
 	return {
 		name: choice.model,
@@ -310,6 +370,8 @@ export function openChatModel(choice: ModelChoice, client: ClientGetter): ChatMo
 			} catch (error) {
 				throw new ModelFailure(`The agent broke a turn rule: ${messageOf(error)}`, { retryable: false, billed: false });
 			}
+			const provider = await providerFor(c, choice.provider);
+			const pipeline = modelPipeline(provider, choice.model);
 			// step: a connection chosen or fixed since the control started may not reach it, so a fresh send
 			// restarts it in place: the server reads the connection again, and the requests already open on
 			// it, other chats' included, finish on what they started on
@@ -340,23 +402,61 @@ export function openChatModel(choice: ModelChoice, client: ClientGetter): ChatMo
 	};
 }
 
+/** The engine's provider of a choice, or the failure that stops its send. */
+async function providerFor(c: RocketRideClient, id: ProviderId): Promise<Provider> {
+	let providers: readonly Provider[];
+	try {
+		providers = await readProviders(c);
+	} catch (error) {
+		throw new ModelFailure(`The agent could not read the engine's models: ${messageOf(error)}`, { retryable: true, billed: false });
+	}
+	const provider = providers.find((p) => p.id === id);
+	if (!provider) throw new ModelFailure(`This engine has no ${id} models. Pick another model.`, { retryable: false, billed: false });
+	return provider;
+}
+
 // =============================================================================
 // THE OFFERS
 // =============================================================================
 
+/** Each client's agents already validated, by provider: validating records an agent's needs, so it is done once per page. */
+const registrations = new WeakMap<RocketRideClient, Map<ProviderId, Promise<void>>>();
+
 /**
- * Everything the picker shows, from one read of the user's agents. Read fresh every call.
- *
- * @returns One offer per provider.
+ * Validates the provider's pipeline once per page, which records its agent in Agent Connections
+ * before its first chat (cmd_misc.py, on_rrext_validate). A failed one is tried again on the next read.
  */
-export async function readModelOffers(client: ClientGetter): Promise<ProviderOffer[]> {
+function register(c: RocketRideClient, provider: Provider): Promise<void> {
+	let registered = registrations.get(c);
+	if (!registered) registrations.set(c, (registered = new Map()));
+	let done = registered.get(provider.id);
+	if (!done) {
+		done = c.validate({ pipeline: modelPipeline(provider) }).then(
+			() => undefined,
+			(err: unknown) => {
+				registered.delete(provider.id);
+				console.log(`[agent] could not register the ${provider.id} agent: ${messageOf(err)}`);
+			}
+		);
+		registered.set(provider.id, done);
+	}
+	return done;
+}
+
+/**
+ * Everything the picker shows: the providers the person can reach, each agent registered, and whether
+ * a connection is chosen for it. Connections and choices are read fresh every call.
+ *
+ * @returns One offer per reachable provider, none when nothing is reachable; null when the providers or connections cannot be read.
+ */
+export async function readModelOffers(client: ClientGetter): Promise<ProviderOffer[] | null> {
 	const c = client();
-	if (!c) return [];
+	if (!c) return null;
+	const reach = await readReach(c);
+	if (!reach) return null;
+	await Promise.all(reach.reachable.map((provider) => register(c, provider)));
 	const agents = await readAgents(c);
-	return PROVIDER_IDS.map((provider) => {
-		const row = PROVIDERS[provider];
-		return { provider, title: row.title, connection: connectionOf(agents, provider), section: agentConnectionsSection(agentKeyOf(provider)), models: row.models };
-	});
+	return reach.reachable.map((provider) => ({ ...provider, connection: connectionOf(agents, provider.id, reach.homeTeamId), section: agentConnectionsSection(agentKeyOf(provider.id)) }));
 }
 
 /** The user's agents, or null when they cannot be read: the picker then says nothing, and the turn finds out. */
@@ -369,10 +469,14 @@ async function readAgents(client: RocketRideClient): Promise<readonly AgentConne
 	}
 }
 
-/** 'unknown' when the agents could not be read, or the provider's agent is not listed yet because it never ran. */
-function connectionOf(agents: readonly AgentConnections[] | null, provider: ProviderId): ProviderOffer['connection'] {
+/**
+ * Whether a level a run reads chose a connection for the provider's agent: the person's own, their
+ * home team's or the org's. Another team's choice is not one their run uses. 'unknown' when the agents
+ * could not be read, or the agent is not listed.
+ */
+function connectionOf(agents: readonly AgentConnections[] | null, provider: ProviderId, homeTeamId: string | undefined): ProviderOffer['connection'] {
 	const node = agents?.find((agent) => agent.key === agentKeyOf(provider))?.nodes.find((n) => n.nodeId === nodeIdOf(provider));
 	if (!node) return 'unknown';
 	const { user, teams, org } = node.choices;
-	return user || org || Object.values(teams ?? {}).some(Boolean) ? 'chosen' : 'missing';
+	return user || org || (homeTeamId !== undefined && teams?.[homeTeamId]) ? 'chosen' : 'missing';
 }

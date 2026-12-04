@@ -490,7 +490,7 @@ export async function runAgent(request: string, callback: (type: string, content
 	const { host, client } = deps;
 	const turnId = options.turnId ?? crypto.randomUUID();
 	// step: the meter counts every model request sent, so a turn that throws still reports them
-	const meter = new UsageMeter({ model: options.chatModel.name });
+	const meter = new UsageMeter();
 	let keyTrouble: KeyTrouble | undefined;
 	const choose = deps.choose ?? shellChoice();
 	const markers = deps.markers ?? editorMarkers;
@@ -570,7 +570,6 @@ export async function runAgent(request: string, callback: (type: string, content
 			toolCalls,
 			adapter: session.adapter,
 			...(counted > 0 ? { tokens: used.tokens } : {}),
-			...(counted > 0 && used.usd !== undefined ? { cost: { usd: used.usd } } : {}),
 			...(used.uncounted > 0 ? { uncounted: used.uncounted } : {}),
 		};
 	};

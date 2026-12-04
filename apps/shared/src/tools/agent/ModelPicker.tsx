@@ -27,10 +27,21 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { Check, ChevronDown, TriangleAlert } from 'lucide-react';
+import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
 import { AnchoredPopup, Button, commonStyles, PopupRow, ToggleGroup, useLatest } from 'shell';
 import type { AgentSession } from '../../modules/agent/agent';
 import type { ProviderId, ProviderOffer } from '../../modules/agent/model';
 import { CHOOSE_CONNECTIONS } from '../pipelines/authRequired';
+
+// =============================================================================
+// TEXT
+// =============================================================================
+
+/** The foot link, to the Connections page that lists every service. */
+export const ADD_PROVIDER = 'Add a provider';
+
+/** What the picker says when the user has no connection to any provider. */
+export const NO_PROVIDER = 'Add a connection to use the agent';
 
 // =============================================================================
 // STYLES
@@ -54,34 +65,42 @@ const styles: Record<string, CSSProperties> = {
 	check: { display: 'flex', flexShrink: 0, width: 14 },
 	title: { ...commonStyles.textEllipsis, flex: 1, minWidth: 0 },
 	status: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--rr-text-secondary)' },
+	typed: { display: 'flex', gap: 6 },
+	input: { ...commonStyles.inputField, flex: 1, minWidth: 0 },
 };
 
 // =============================================================================
 // COMPONENT
 // =============================================================================
 
+/** The offers as last read: not yet, unreadable (no client, or a read failed), or the providers the user can reach. */
+type Offers = 'reading' | 'unreadable' | readonly ProviderOffer[];
+
 export interface ModelPickerProps {
 	session: AgentSession;
 	/** A turn is running: its model is held, so the next one must be picked after it. */
 	disabled: boolean;
-	/** Reads the offers. It never rejects: readModelOffers shows a failed read as an unknown connection. */
-	offers: () => Promise<ProviderOffer[]>;
+	/** Reads the offers; null when they cannot be read. It never rejects. */
+	offers: () => Promise<readonly ProviderOffer[] | null>;
 	/** Offers are read on mount, on each open, and when this changes, so a chosen connection clears the warning. */
 	refreshKey: unknown;
-	/** Opens Settings at an offer's section, where its agent's connection is chosen. */
-	onChooseConnections: (section: string) => void;
+	/** Opens Settings at a section: an agent's Agent Connections page, or the Connections page. */
+	onOpenSettings: (section: string) => void;
 }
 
 /**
- * The conversation's model: a ghost button showing its title (its id until the offers are read), with a
- * warning mark when its provider has no connection chosen. The popup's toggle only changes the list;
- * choosing a row picks.
+ * The conversation's model: a ghost button showing the model a turn would ask (the conversation's own
+ * id until the offers are read), with a warning mark when its provider has no connection chosen or no
+ * provider is reachable. A tab per provider the user can reach; the toggle only changes the list,
+ * choosing a row (or entering a typed name) picks. "Add a provider" opens the Connections page.
  */
-export const ModelPicker: React.FC<ModelPickerProps> = ({ session, disabled, offers, refreshKey, onChooseConnections }) => {
+export const ModelPicker: React.FC<ModelPickerProps> = ({ session, disabled, offers, refreshKey, onOpenSettings }) => {
 	const subscribe = useCallback((listener: () => void) => session.subscribe(listener), [session]);
-	const model = useSyncExternalStore(subscribe, () => session.model);
-	const [offered, setOffered] = useState<readonly ProviderOffer[] | null>(null);
+	const own = useSyncExternalStore(subscribe, () => session.model);
+	const [offered, setOffered] = useState<Offers>('reading');
 	const [open, setOpen] = useState(false);
+	const reachable = typeof offered === 'string' ? null : offered;
+	const model = reachable ? session.modelAmong(reachable) : own;
 	const [viewed, setViewed] = useState<ProviderId>(model.provider);
 	const anchorRef = useRef<HTMLDivElement>(null);
 
@@ -91,7 +110,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ session, disabled, off
 	const read = useCallback(() => {
 		const id = ++newestRead.current;
 		void readOffers.current().then((next) => {
-			if (newestRead.current === id) setOffered(next);
+			if (newestRead.current === id) setOffered(next ?? 'unreadable');
 		});
 	}, [readOffers]);
 	useEffect(read, [read, refreshKey]);
@@ -109,60 +128,89 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ session, disabled, off
 		setOpen(!open);
 	};
 
-	const current = offered?.find((offer) => offer.provider === model.provider);
-	const title = current?.models.find((offer) => offer.model === model.model)?.title ?? model.model;
+	const current = reachable?.find((offer) => offer.id === model.provider);
+	const listedTitle = current?.models.kind === 'listed' ? current.models.offers.find((offer) => offer.model === model.model)?.title : undefined;
+	const title = listedTitle ?? model.model;
 	const connectionMissing = current?.connection === 'missing';
-	const listed = offered?.find((offer) => offer.provider === viewed) ?? offered?.[0];
+	const noProvider = reachable?.length === 0;
+	const listed = reachable?.find((offer) => offer.id === viewed) ?? reachable?.[0];
+	const pick = (provider: ProviderId, name: string): void => {
+		session.setModel({ provider, model: name });
+		setOpen(false);
+	};
+	const goTo = (section: string): void => {
+		setOpen(false);
+		onOpenSettings(section);
+	};
 
 	return (
 		<div ref={anchorRef} style={styles.anchor}>
-			<Button variant="ghost" small disabled={disabled} ariaExpanded={open} title={connectionMissing ? `Needs an ${current.title} connection` : 'The model this chat uses'} onClick={toggle}>
-				{connectionMissing && <TriangleAlert size={12} style={styles.warning} />}
+			<Button variant="ghost" small disabled={disabled} ariaExpanded={open} title={noProvider ? NO_PROVIDER : connectionMissing ? `No ${current.title} connection chosen` : 'The model this chat uses'} onClick={toggle}>
+				{(connectionMissing || noProvider) && <TriangleAlert size={12} style={styles.warning} />}
 				<span style={styles.label}>{title}</span>
 				<ChevronDown size={12} />
 			</Button>
 			<AnchoredPopup anchorRef={anchorRef} open={open && !disabled} onClose={() => setOpen(false)} placement="above" style={styles.popup}>
-				{!listed && <div style={styles.status}>{offered ? 'The model list could not be read.' : 'Reading the models…'}</div>}
-				{offered && listed && (
+				{!reachable && <div style={styles.status}>{offered === 'unreadable' ? 'The model list could not be read.' : 'Reading the models…'}</div>}
+				{noProvider && <div style={styles.status}>{NO_PROVIDER}</div>}
+				{reachable && listed && (
 					<>
-						<ToggleGroup options={offered.map((offer) => ({ id: offer.provider, label: offer.title }))} value={listed.provider} onChange={setViewed} />
-						<div>
-							{listed.models.map((offer) => {
-								const chosen = listed.provider === model.provider && offer.model === model.model;
-								return (
-									<PopupRow
-										key={offer.model}
-										onClick={() => {
-											session.setModel({ provider: listed.provider, model: offer.model });
-											setOpen(false);
-										}}
-									>
-										<span style={styles.check}>{chosen && <Check size={14} />}</span>
+						<ToggleGroup wrap options={reachable.map((offer) => ({ id: offer.id, label: offer.title }))} value={listed.id} onChange={setViewed} />
+						{listed.models.kind === 'listed' ? (
+							<div>
+								{listed.models.offers.map((offer) => (
+									<PopupRow key={offer.model} onClick={() => pick(listed.id, offer.model)}>
+										<span style={styles.check}>{listed.id === model.provider && offer.model === model.model && <Check size={14} />}</span>
 										<span style={styles.title}>{offer.title}</span>
 									</PopupRow>
-								);
-							})}
-						</div>
+								))}
+							</div>
+						) : (
+							<TypedModel key={listed.id} initial={listed.id === model.provider ? model.model : ''} onPick={(name) => pick(listed.id, name)} />
+						)}
 						{listed.connection === 'chosen' && <div style={styles.status}>Uses your {listed.title} connection</div>}
 						{listed.connection === 'missing' && (
 							<div style={styles.status}>
 								<TriangleAlert size={12} style={styles.warning} />
-								Needs an {listed.title} connection
-								<Button
-									variant="ghost"
-									small
-									onClick={() => {
-										setOpen(false);
-										onChooseConnections(listed.section);
-									}}
-								>
+								No {listed.title} connection chosen
+								<Button variant="ghost" small onClick={() => goTo(listed.section)}>
 									{CHOOSE_CONNECTIONS}
 								</Button>
 							</div>
 						)}
 					</>
 				)}
+				{reachable && (
+					<div>
+						<Button variant="ghost" small onClick={() => goTo(CONNECTIONS_LANDING_SECTION)}>
+							{ADD_PROVIDER}
+						</Button>
+					</div>
+				)}
 			</AnchoredPopup>
 		</div>
+	);
+};
+
+/** A provider that takes any model name (OpenAI-compatible): the user types the name their server uses. */
+const TypedModel: React.FC<{ initial: string; onPick: (name: string) => void }> = ({ initial, onPick }) => {
+	const [name, setName] = useState(initial);
+	const typed = name.trim();
+	const use = (): void => {
+		if (typed) onPick(typed);
+	};
+	return (
+		<form
+			style={styles.typed}
+			onSubmit={(event) => {
+				event.preventDefault();
+				use();
+			}}
+		>
+			<input style={styles.input} placeholder="Model name" aria-label="Model name" value={name} onChange={(event) => setName(event.target.value)} />
+			<Button variant="ghost" small disabled={!typed} onClick={use}>
+				Use
+			</Button>
+		</form>
 	);
 };
