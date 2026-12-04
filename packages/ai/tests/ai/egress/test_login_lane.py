@@ -176,6 +176,22 @@ async def test_a_read_login_logs_in_as_the_read_only_user_never_the_write_user()
     assert (upstream.user, upstream.password) == ('reader', READ_PASSWORD)
 
 
+@pytest.mark.parametrize('scope, held', [('write', {'password': ''}), ('read', {'readPassword': ''})])
+async def test_a_connection_with_no_password_logs_in_with_none(scope, held):
+    """R121 A3: a database that trusts its user (libpq logs in with no password) is reached again; the user is still required."""
+    _, upstream = await _lane(_Identity(scopes=(scope,), targets=('sales',), secrets=held)).authorize(
+        'postgres', f'postgres/{_label(scope)}', 'sales', ENGINE
+    )
+    assert (upstream.user, upstream.password) == ('app' if scope == 'write' else 'reader', '')
+
+
+async def test_a_connection_whose_password_field_is_missing_logs_in_with_none():
+    identity = _Identity(targets=('sales',))
+    del identity.secrets['password']
+    _, upstream = await _lane(identity).authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
+    assert (upstream.user, upstream.password) == ('app', '')
+
+
 @pytest.mark.parametrize(
     'identity, types, user, database, code',
     [
@@ -196,7 +212,7 @@ async def test_a_read_login_logs_in_as_the_read_only_user_never_the_write_user()
         (_Identity(scopes=()), None, f'postgres/{_label()}', 'sales', 'no_scope'),
         (_Identity(scopes=('read',)), _Types(_ctype(read_tier=False)), f'postgres/{_label()}', 'sales', 'no_read_user'),
         (_Identity(scopes=('read',), fields={'readUser': ''}), None, f'postgres/{_label()}', 'sales', 'no_read_user'),
-        (_Identity(secrets={'password': ''}), None, f'postgres/{_label()}', 'sales', 'no_login'),
+        (_Identity(fields={'user': ''}), None, f'postgres/{_label()}', 'sales', 'no_login'),
         (_Identity(origin='https://db.example.com'), None, f'postgres/{_label()}', 'sales', 'bad_origin'),
         (_Identity(origin='mysql://127.0.0.1:3306'), None, f'postgres/{_label()}', 'sales', 'bad_origin'),
         (_Identity(fields={'sslmode': 'sometimes'}), None, f'postgres/{_label()}', 'sales', 'bad_sslmode'),

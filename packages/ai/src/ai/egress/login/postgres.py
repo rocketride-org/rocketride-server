@@ -96,8 +96,9 @@ Toward the database (the proxy as the client):
    until its worker is done; a database asking for more than
    :data:`MAX_SCRAM_ITERATIONS` rounds is refused ``28000`` with nothing
    derived. A database's ErrorResponse reaches the node with the database's own
-   SQLSTATE and severity (``28P01`` when it sent no usable SQLSTATE) and the
-   fixed :data:`LOGIN_FAILED` as its message; every other field is dropped,
+   SQLSTATE and severity (``28P01`` when it sent no usable SQLSTATE) and a
+   fixed message for that SQLSTATE (:func:`login_failed_text`: the cause the
+   code names, else :data:`LOGIN_FAILED`); every other field is dropped,
    and its text, which names the real user, goes only to the server log (D6).
 7. On ``AuthenticationOk`` the node gets its own ``AuthenticationOk``, then
    the database's messages one by one up to ``ReadyForQuery``. Its
@@ -177,6 +178,35 @@ LOGIN_TIMEOUT = 60.0
 
 #: What the node is told when the database refuses the login (D6); the database's own text names the real user
 LOGIN_FAILED = "the database refused the connection's login"
+
+#: What the node is told for the login refusals whose SQLSTATE says why (R121 A3): each a fixed
+#: text that names the cause and nothing the database said (never the real user, the database's
+#: name or its objects, D6). Any other SQLSTATE is told :data:`LOGIN_FAILED`.
+LOGIN_FAILED_BY_SQLSTATE = {
+    '28P01': "the database refused the connection's password for its user",
+    '28000': (
+        "the database does not let the connection's user log in "
+        '(no such role, a role that may not log in, or no pg_hba.conf entry for it)'
+    ),
+    '3D000': 'the database the node names does not exist on the server',
+    '42501': "the connection's user may not connect to the database the node names",
+    '53300': 'the database has no connection slot free (too many connections)',
+    '57P03': 'the database is starting up, shutting down or in recovery; try again',
+}
+
+
+def login_failed_text(sqlstate: str) -> str:
+    """
+    What the node is told of a database's login refusal with this SQLSTATE: its fixed cause, else :data:`LOGIN_FAILED`.
+
+    Args:
+        sqlstate: The refusal's SQLSTATE, as the node gets it.
+
+    Returns:
+        A fixed text; never anything the database sent.
+    """
+    return LOGIN_FAILED_BY_SQLSTATE.get(sqlstate, LOGIN_FAILED)
+
 
 #: Why a connection from another machine is refused at accept (28000): the
 #: password is the engine's token, sent in clear text, which only a loopback
@@ -1008,8 +1038,9 @@ def _upstream_refusal(upstream: Upstream, body: bytes, scrubbed: Iterable[str]) 
     """
     What the node is told of a database's ErrorResponse during login (D6), its text logged only.
 
-    The node gets the database's SQLSTATE and severity and the fixed
-    :data:`LOGIN_FAILED`. Every other field (the message, detail, hint,
+    The node gets the database's SQLSTATE and severity and the fixed text
+    for that SQLSTATE (:func:`login_failed_text`: its cause where the code
+    says one, else :data:`LOGIN_FAILED`). Every other field (the message, detail, hint,
     where, schema/table/column, file/line/routine) is dropped, because it may
     name the real user or the database's objects; the message and detail go to
     the server log.
@@ -1039,9 +1070,10 @@ def _upstream_refusal(upstream: Upstream, body: bytes, scrubbed: Iterable[str]) 
         _scrub(' '.join(fields[letter] for letter in 'MD' if fields.get(letter)), scrubbed),
     )
 
-    # Step 3: what the node may see: the code and the severity, checked
+    # Step 3: what the node may see: the code and the severity, checked, and the
+    # cause the database's own code names (a code it did not send names none)
     severity = next((value for value in (fields.get('V'), fields.get('S')) if value in _SEVERITIES), 'FATAL')
-    return _Fail(sqlstate, LOGIN_FAILED, severity)
+    return _Fail(sqlstate, login_failed_text(code) if sqlstate == code else LOGIN_FAILED, severity)
 
 
 # =============================================================================
@@ -1542,6 +1574,7 @@ __all__: List[str] = [
     'CANCEL_REQUEST',
     'GSSENC_REQUEST',
     'LOGIN_FAILED',
+    'LOGIN_FAILED_BY_SQLSTATE',
     'LOGIN_FAILED_SQLSTATE',
     'LOGIN_TIMEOUT',
     'MAX_CANCEL_FORWARDS',
@@ -1553,4 +1586,5 @@ __all__: List[str] = [
     'SCRAM_TOO_COSTLY',
     'SSL_REQUEST',
     'PostgresTerminator',
+    'login_failed_text',
 ]
