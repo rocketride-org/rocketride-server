@@ -110,10 +110,12 @@ node keeps the key the old node made, its old URL and access key, so it neither
 scans everything again nor gives its objects new URLs. The conversion writes the
 old URL into the node's hidden `stateKey`, and at each run the server completes
 it with the access key ID of the node's S3 connection, a plain field of the
-connection. It holds while that connection is for the store the pipe used (any
-AWS endpoint, when the pipe set no URL) and holds the access key ID the pipe
-used. A connection for another store keys the node by its buckets instead, and it
-scans in full once, as changing the URL did before. A connection with another
+connection. It holds while that connection is for the store the pipe used (when
+the pipe set no URL, an endpoint under `amazonaws.com` or `amazonaws.com.cn`;
+another AWS partition's endpoint, such as an ISO region's
+`s3.us-iso-west-1.c2s.ic.gov`, keys the node by its buckets) and holds the
+access key ID the pipe used. A connection for another store keys the node by its
+buckets instead, and it scans in full once, as changing the URL did before. A connection with another
 access key ID (a rotated key) completes the key with that one: the node scans in
 full once and its objects get new URLs, as rotating the key in the pipe did
 before.
