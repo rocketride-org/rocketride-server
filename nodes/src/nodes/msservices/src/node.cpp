@@ -29,14 +29,6 @@ extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
     using namespace engine::store::filter;
 
     if (auto ccode = ap::Factory::registerFactory(
-            // Outlook - enterprise and personal variants
-            outlook::IFilterInstance::FactoryEnterprise,
-            outlook::IFilterInstance::FactoryPersonal,
-            outlook::IFilterGlobal::FactoryEnterprise,
-            outlook::IFilterGlobal::FactoryPersonal,
-            outlook::IFilterEndpoint::FactoryEnterprise,
-            outlook::IFilterEndpoint::FactoryPersonal,
-
             sharepoint::IFilterInstance::Factory,
             sharepoint::IFilterGlobal::Factory,
             sharepoint::IFilterEndpoint::Factory)) {
@@ -51,14 +43,6 @@ extern "C" ROCKETRIDE_NODE_API void deinitializeNode() noexcept {
     using namespace engine::store::filter;
 
     ap::Factory::deregisterFactory(
-        // Outlook - enterprise and personal variants
-        outlook::IFilterInstance::FactoryEnterprise,
-        outlook::IFilterInstance::FactoryPersonal,
-        outlook::IFilterGlobal::FactoryEnterprise,
-        outlook::IFilterGlobal::FactoryPersonal,
-        outlook::IFilterEndpoint::FactoryEnterprise,
-        outlook::IFilterEndpoint::FactoryPersonal,
-
         sharepoint::IFilterInstance::Factory,
         sharepoint::IFilterGlobal::Factory,
         sharepoint::IFilterEndpoint::Factory);
