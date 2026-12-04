@@ -467,11 +467,12 @@ class EgressService:
                 )
                 connect = core.add_tcp_listener('connect', handler, self._host, self._configured['connect'])
 
-                # Step 5: the gRPC listener (E4), when a served type speaks gRPC:
-                # HTTP/2 end to end, loopback peers only, the key in each
-                # stream's metadata; a token flow mints with the HTTP client
+                # Step 5: the gRPC listener (E4), when a served type speaks gRPC
+                # (a gRPC type, or an HTTP type serving its gRPC address too,
+                # grpcOrigin): HTTP/2 end to end, loopback peers only, the key in
+                # each stream's metadata; a token flow mints with the HTTP client
                 grpc_port: Dict[str, int] = {}
-                if any(ctype.transport == 'grpc' for ctype in self._types):
+                if any(ctype.transport == 'grpc' or ctype.grpc_origin is not None for ctype in self._types):
                     relay = self._grpc = GrpcRelay(
                         identity=self._identity,
                         types=self._types,

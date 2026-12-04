@@ -157,6 +157,29 @@ A resolved type holds, as the engine hands it over:
   (Pinecone Local) has no route: a named host is reached over TLS on 443
   only, and a type with a ``hostPattern`` takes no ``customOrigin`` to point
   its connections anywhere else.
+- ``grpcOrigin``: on an HTTP type whose origin is a connection's field
+  (``"$url"``), its second address, where the gRPC relay sends the type's
+  gRPC calls (Weaviate's v4 client: REST at its URL, gRPC beside it), the
+  type's one credential written there as metadata. Then ``grpcServices``
+  (required) and ``grpcMetadata`` are taken as a gRPC type takes them, and
+  the type takes header placements only. The value is
+  ``{"field": "$grpcUrl", "derive": [rules]}``: ``field`` an optional plain
+  field holding a gRPC URL (``grpc``, ``grpcs``, ``http`` or ``https``, a
+  host and an optional port; :func:`check_grpc_url`), which wins when
+  filled; ``derive`` 1 to 4 rules giving the address from the REST origin
+  when it is empty (:func:`derived_grpc_origin`), the first that applies
+  taken. A rule is ``{"hostSuffixes": [".weaviate.cloud"], "hostPrefix":
+  "grpc-", "port": 443, "tls": true}``: ``hostSuffixes`` (1 to 8, each a dot
+  and two or more DNS labels) the REST host must end with; ``hostPrefix``
+  (text put before the host) or ``hostInsert`` (one DNS label put after its
+  first label), one at most and only beside ``hostSuffixes``; ``port``
+  (required); ``tls`` (true for https, false for cleartext, absent for the
+  REST origin's own). Every rule but the last names ``hostSuffixes`` and the
+  last names none: the fallback, so every connection has an address. The
+  address meets the destination check and TLS rules as any origin does. Not
+  on a gRPC, frame or login type, nor beside a ``customOrigin``, an
+  ``originList``, a ``hostPattern`` (for now) or ``bodyTargets`` (a gRPC
+  call's protobuf body is judged by none).
 
 A login type (plan §18 R75) is one with a ``protocol``: the database wire
 protocol its connections speak (``postgres``, ``mysql``, ``mariadb``,
@@ -291,6 +314,8 @@ SCHEMA_KEYS = frozenset(
         'checks',
         # The hosts a request may name in x-rr-host, in place of the type's origin
         'hostPattern',
+        # An HTTP type's second address, where its gRPC calls go
+        'grpcOrigin',
     }
 )
 
@@ -471,6 +496,7 @@ _HTTP_ONLY_KEYS = frozenset(
         'oneOf',
         'connect',
         'hostPattern',
+        'grpcOrigin',
     }
 )
 
@@ -566,6 +592,38 @@ _HOST_PATTERN_ENTRY = (
 )
 _HOST_PATTERN_FRAME = 'takes its credential in a frame, so it has no "hostPattern"'
 _HOST_PATTERN_BESIDE = 'has both "hostPattern" and "{other}": a connection names where its requests go one way only'
+
+#: The most derive rules a ``grpcOrigin`` holds, and the most suffixes one rule names.
+MAX_GRPC_DERIVE = 4
+MAX_HOST_SUFFIXES = 8
+
+#: A derive rule's ``hostSuffixes`` entry (a dot, then two or more DNS labels), and its ``hostPrefix``.
+_HOST_SUFFIX = re.compile(r'\.' + _DNS_LABEL + r'(?:\.' + _DNS_LABEL + r')+')
+_HOST_PREFIX = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
+
+#: The members a derive rule may hold.
+GRPC_DERIVE_KEYS = frozenset({'hostSuffixes', 'hostPrefix', 'hostInsert', 'port', 'tls'})
+
+#: Why a type's ``grpcOrigin`` is not one the proxy can send gRPC by: the words the engine's parser
+#: (services.cpp, checkGrpcOrigin and resolveCredentialType) writes too.
+_GRPC_ORIGIN_FORM = 'has a "grpcOrigin" that is not {"field": "$field", "derive": [rules]}'
+_GRPC_ORIGIN_DERIVE = (
+    f'has a "grpcOrigin" whose "derive" is not a list of 1 to {MAX_GRPC_DERIVE} rules, each naming '
+    '"hostSuffixes" but the last, which names none'
+)
+_GRPC_ORIGIN_RULE = (
+    'has a "grpcOrigin" derive rule {index} that is not {{"hostSuffixes": [".domain.tld"], '
+    '"hostPrefix": "text" or "hostInsert": "label", "port": 1 to 65535, "tls": true or false}}, '
+    'its port required and a prefix or an insert only beside its suffixes'
+)
+_GRPC_ORIGIN_GRPC = 'has the transport grpc, which has no "grpcOrigin": an HTTP type names its gRPC address so'
+_GRPC_ORIGIN_FRAME = 'takes its credential in a frame, so it has no "grpcOrigin"'
+_GRPC_ORIGIN_HEADERS = 'has a "grpcOrigin", so it takes its credential in headers only (written as gRPC metadata)'
+_GRPC_ORIGIN_NOT_FIELD = 'has a "grpcOrigin", which only a type whose origin is a connection\'s field ("$field") takes'
+_GRPC_ORIGIN_BESIDE = 'has both "grpcOrigin" and "{other}": a connection names where its requests go one way only'
+_GRPC_ORIGIN_BODY = 'has both "grpcOrigin" and "bodyTargets": a gRPC call\'s protobuf body is judged by no body target'
+_GRPC_ORIGIN_SERVICES = 'has a "grpcOrigin" but no "grpcServices": it serves its gRPC address for the services it lists'
+_GRPC_ORIGIN_SECRET = 'has a "grpcOrigin" that reads ${field}, a field with "secret": true - an origin is a plain field'
 
 
 class CredentialTypeError(ValueError):
@@ -1120,6 +1178,42 @@ class HostPattern:
         )
 
 
+@dataclass(frozen=True)
+class DeriveRule:
+    """
+    One rule of a ``grpcOrigin``'s ``derive``: a gRPC address made from the REST origin's host.
+
+    Attributes:
+        suffixes: What the REST host must end with for the rule to apply
+            (``.weaviate.cloud``); empty for the fallback, which always applies.
+        prefix: Text put before the host (``grpc-``); ``''`` for none.
+        insert: One DNS label put after the host's first label (``grpc``:
+            ``x.weaviate.network`` to ``x.grpc.weaviate.network``); ``''`` for none.
+        port: The address's port.
+        tls: True for TLS, False for cleartext, None for the REST origin's own.
+    """
+
+    suffixes: Tuple[str, ...]
+    prefix: str
+    insert: str
+    port: int
+    tls: Optional[bool]
+
+
+@dataclass(frozen=True)
+class GrpcOrigin:
+    """
+    An HTTP type's second address, where the gRPC relay sends its gRPC calls (``grpcOrigin``).
+
+    Attributes:
+        field: The optional plain field holding a connection's own gRPC URL, which wins when filled.
+        derive: The rules giving the address from the REST origin when it is empty, the last the fallback.
+    """
+
+    field: str
+    derive: Tuple[DeriveRule, ...]
+
+
 #: The longest connect timeout a type may set, in seconds.
 MAX_CONNECT_TIMEOUT = 600
 
@@ -1294,6 +1388,11 @@ class CredentialType:
             there in place of the type's origin (``hostPattern``,
             :func:`pattern_host`); empty when the type takes none, and a
             request naming one is refused.
+        grpc_origin: For an HTTP type that also serves gRPC (``grpcOrigin``),
+            where its gRPC calls go: a connection's own field, else derived
+            from its REST origin; None for any other type. Its
+            ``grpc_services`` and ``grpc_metadata`` are then read as a gRPC
+            type's are.
     """
 
     name: str
@@ -1333,6 +1432,7 @@ class CredentialType:
     connect_hosts: Tuple[ConnectHost, ...] = ()
     checks: Tuple[Tuple[str, str], ...] = ()
     host_patterns: Tuple[HostPattern, ...] = ()
+    grpc_origin: Optional[GrpcOrigin] = None
 
     def region(self, region_id: Any) -> Optional[Region]:
         """
@@ -2289,6 +2389,236 @@ def pattern_host(ctype: CredentialType, text: Any) -> Optional[str]:
     return host
 
 
+def _derive_rule(raw: Any) -> Optional[DeriveRule]:
+    """One ``grpcOrigin`` derive rule as declared, or None when it is not one (:data:`_GRPC_ORIGIN_RULE`)."""
+    if not isinstance(raw, Mapping) or any(key not in GRPC_DERIVE_KEYS for key in raw):
+        return None
+    suffixes = raw.get('hostSuffixes', [])
+    if 'hostSuffixes' in raw and (
+        not isinstance(suffixes, list)
+        or not 1 <= len(suffixes) <= MAX_HOST_SUFFIXES
+        or any(not isinstance(s, str) or len(s) > MAX_HOST or not _HOST_SUFFIX.fullmatch(s) for s in suffixes)
+    ):
+        return None
+    prefix, insert = raw.get('hostPrefix', ''), raw.get('hostInsert', '')
+    if 'hostPrefix' in raw and (not isinstance(prefix, str) or not _HOST_PREFIX.fullmatch(prefix)):
+        return None
+    if 'hostInsert' in raw and (not isinstance(insert, str) or not _ONE_LABEL.fullmatch(insert)):
+        return None
+    # one rewrite of the host at most, and only of a host its suffixes name (never an address)
+    if ('hostPrefix' in raw and 'hostInsert' in raw) or (('hostPrefix' in raw or 'hostInsert' in raw) and not suffixes):
+        return None
+    tls = raw.get('tls')
+    if not _is_port(raw.get('port')) or ('tls' in raw and not isinstance(tls, bool)):
+        return None
+    return DeriveRule(tuple(suffixes), prefix, insert, raw['port'], tls)
+
+
+def _grpc_origin(
+    schema: Mapping[str, Any],
+    where: str,
+    fields: Tuple[str, ...],
+    placements: Tuple[Placement, ...],
+    origin_field: str,
+) -> Optional[GrpcOrigin]:
+    """
+    A type's ``grpcOrigin``: its second address, where the gRPC relay sends its gRPC calls.
+
+    Weaviate's v4 client speaks REST at its URL and gRPC beside it: on
+    Weaviate Cloud ``grpc-<host>:443`` (``<label>.grpc.<rest>`` on the old
+    ``.weaviate.network``), self-hosted the same host on 50051. The type's
+    one credential serves both lanes. The member's form is checked first,
+    then where it may stand: on an HTTP type only, whose origin is a
+    connection's field (``"$url"``), with header placements only (written
+    as gRPC metadata; a frame type named as such), never beside a
+    ``customOrigin``, an ``originList``, a ``hostPattern`` (for now) or
+    ``bodyTargets`` (a gRPC call's protobuf body is judged by none), and
+    with ``grpcServices`` beside it (read in :func:`_transport`). Its field
+    is one of the type's plain ones. A login type takes none
+    (``_HTTP_ONLY_KEYS``). The same check as the engine's (services.cpp,
+    checkGrpcOrigin, then resolveCredentialType for its field), in the same
+    words and order.
+
+    Args:
+        schema: The type as the engine resolved it.
+        where: What a refusal names.
+        fields: Its fields' short names.
+        placements: Its placements.
+        origin_field: The field holding a connection's whole origin; ``''`` for any other origin.
+
+    Returns:
+        The member read; None when the type has none.
+
+    Raises:
+        CredentialTypeError: A form that is not one, or a place it may not stand.
+    """
+    # Present is checked, as the engine checks it: a null is no object, never "none"
+    if 'grpcOrigin' not in schema:
+        return None
+    raw = schema['grpcOrigin']
+
+    # Step 1: {"field": "$field", "derive": [rules]}, the last rule the fallback
+    field_ref = raw.get('field') if isinstance(raw, Mapping) else None
+    if (
+        not isinstance(raw, Mapping)
+        or set(raw) != {'field', 'derive'}
+        or not isinstance(field_ref, str)
+        or not _ORIGIN_FIELD.fullmatch(field_ref)
+    ):
+        raise CredentialTypeError(f'{where} {_GRPC_ORIGIN_FORM}')
+    derive = raw['derive']
+    if not isinstance(derive, list) or not 1 <= len(derive) <= MAX_GRPC_DERIVE:
+        raise CredentialTypeError(f'{where} {_GRPC_ORIGIN_DERIVE}')
+    rules: List[DeriveRule] = []
+    for index, entry in enumerate(derive):
+        rule = _derive_rule(entry)
+        if rule is None:
+            raise CredentialTypeError(f'{where} {_GRPC_ORIGIN_RULE.format(index=index + 1)}')
+        rules.append(rule)
+    if any(not rule.suffixes for rule in rules[:-1]) or rules[-1].suffixes:
+        raise CredentialTypeError(f'{where} {_GRPC_ORIGIN_DERIVE}')
+
+    # Step 2: where it may stand
+    if schema.get('transport') == 'grpc':
+        raise CredentialTypeError(f'{where} {_GRPC_ORIGIN_GRPC}')
+    if any(p.kind == 'frame' for p in placements):
+        raise CredentialTypeError(f'{where} {_GRPC_ORIGIN_FRAME}')
+    if any(p.kind != 'header' for p in placements):
+        raise CredentialTypeError(f'{where} {_GRPC_ORIGIN_HEADERS}')
+    if not origin_field or 'regions' in schema:
+        raise CredentialTypeError(f'{where} {_GRPC_ORIGIN_NOT_FIELD}')
+    for other in ('customOrigin', 'originList', 'hostPattern'):
+        if other in schema:
+            raise CredentialTypeError(f'{where} {_GRPC_ORIGIN_BESIDE.format(other=other)}')
+    if 'bodyTargets' in schema:
+        raise CredentialTypeError(f'{where} {_GRPC_ORIGIN_BODY}')
+    if 'grpcServices' not in schema:
+        raise CredentialTypeError(f'{where} {_GRPC_ORIGIN_SERVICES}')
+
+    # Step 3: its field, one of the type's plain ones
+    name = field_ref[1:]
+    if name not in fields:
+        raise CredentialTypeError(f'{where} reads ${name}, which is none of its fields')
+    sealed: Set[str] = set()
+    _field_names(schema.get('properties'), [], where, secret=sealed)
+    if name in sealed:
+        raise CredentialTypeError(f'{where} {_GRPC_ORIGIN_SECRET.format(field=name)}')
+    return GrpcOrigin(name, tuple(rules))
+
+
+#: A gRPC URL's schemes, and the scheme each is sent as: grpcs and https over TLS, grpc and http cleartext.
+GRPC_URL_SCHEMES: Mapping[str, str] = MappingProxyType(
+    {'grpcs': 'https', 'https': 'https', 'grpc': 'http', 'http': 'http'}
+)
+
+
+def grpc_address(host: str, port: int, tls: bool) -> str:
+    """
+    A gRPC address as the gRPC relay takes an origin: ``https://host[:port]`` or ``http://host[:port]``.
+
+    Args:
+        host: The host: a name, or an address (an IPv6 one without brackets).
+        port: The port; left out when it is the scheme's own (443, 80).
+        tls: TLS (https) or cleartext (http).
+
+    Returns:
+        The origin.
+    """
+    scheme = 'https' if tls else 'http'
+    netloc = f'[{host}]' if ':' in host else host
+    return f'{scheme}://{netloc}' + ('' if port == _SCHEME_PORTS[scheme] else f':{port}')
+
+
+def check_grpc_url(value: Any) -> Optional[str]:
+    """
+    A connection's own gRPC URL (a ``grpcOrigin`` field), as the gRPC relay sends to it.
+
+    ``grpc``, ``grpcs``, ``http`` or ``https``, a host and an optional port
+    (443 for TLS, 80 for cleartext when it names none), and nothing else:
+    no user information, path, query or fragment. Where it may lead is
+    checked as the relay connects, as for every origin.
+
+    Args:
+        value: The field's value.
+
+    Returns:
+        ``https://host[:port]`` or ``http://host[:port]``; None when it is not one.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or any(c.isspace() or ord(c) < 0x20 or c in '?#' for c in text):
+        return None
+    try:
+        url = urlsplit(text)
+        port = url.port
+    except ValueError:
+        return None
+    scheme = GRPC_URL_SCHEMES.get(url.scheme)
+    if scheme is None or not url.hostname or '@' in url.netloc or port == 0 or url.path not in ('', '/'):
+        return None
+    return grpc_address(url.hostname, port or _SCHEME_PORTS[scheme], scheme == 'https')
+
+
+def derived_grpc_origin(spec: GrpcOrigin, origin: str) -> Optional[str]:
+    """
+    The gRPC address a ``grpcOrigin``'s rules give for a REST origin: the first rule that applies.
+
+    A rule with suffixes applies when the REST host ends with one of them;
+    the last, with none, always does. Its host is the REST host, with the
+    rule's prefix before it or its label inserted after the first label;
+    its port the rule's; TLS as the rule says, else as the REST origin's
+    scheme. The unconverted weaviate node's own defaults:
+    ``connect_to_weaviate_cloud`` (``grpc-<host>:443``, and
+    ``<label>.grpc.<rest>:443`` on ``.weaviate.network``) and
+    ``connect_to_local`` (the same host on ``grpc_port``, 50051).
+
+    Args:
+        spec: The type's ``grpcOrigin``.
+        origin: The connection's REST origin (``https://host[:port][/base path]``).
+
+    Returns:
+        The address; None when the origin names no host.
+    """
+    parts = urlsplit(origin)
+    host = parts.hostname or ''
+    if not host:
+        return None
+    for rule in spec.derive:
+        if rule.suffixes and not any(host.endswith(suffix) for suffix in rule.suffixes):
+            continue
+        name = host
+        if rule.prefix:
+            name = rule.prefix + host
+        elif rule.insert:
+            first, _, rest = host.partition('.')
+            name = f'{first}.{rule.insert}.{rest}'
+        return grpc_address(name, rule.port, rule.tls if rule.tls is not None else parts.scheme == 'https')
+    return None
+
+
+def grpc_origin_problem(ctype: 'CredentialType', fields: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
+    """
+    Why a connection's own gRPC URL (``grpcOrigin``'s field) cannot be used, as it is saved: the field and a sentence.
+
+    Args:
+        ctype: The connection's type.
+        fields: The plain fields given.
+
+    Returns:
+        ``(field, sentence)`` for a value that is not a gRPC URL
+        (:func:`check_grpc_url`); None otherwise, an empty one included (the
+        address is then derived from the connection's REST origin).
+    """
+    if ctype.grpc_origin is None:
+        return None
+    name = ctype.grpc_origin.field
+    value = fields.get(name)
+    if value is None or (isinstance(value, str) and not value.strip()) or check_grpc_url(value) is not None:
+        return None
+    return name, f'{name} is a gRPC URL (grpc, grpcs, http or https, a host and an optional port), or left empty'
+
+
 def scope_pattern_refusal(ctype: 'CredentialType', targets: Iterable[str], field: str) -> Optional[str]:
     """
     Why a list of targets cannot be saved for a type, as a sentence naming the field; None when it can.
@@ -3221,6 +3551,9 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     # Step 8f3: the hosts a request may name in x-rr-host, in place of the type's origin
     host_patterns = _host_pattern(schema, where, placements)
 
+    # Step 8f4: an HTTP type's second address, where its gRPC calls go (Weaviate's gRPC beside its REST)
+    grpc_origin = _grpc_origin(schema, where, fields, placements, origin_field)
+
     # Step 8g: its own upstream timeouts, where its provider is slower than the relay's defaults
     timeouts = _timeouts(schema, where, protocol=None)
 
@@ -3314,6 +3647,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         connect_hosts=connect_hosts,
         checks=checks,
         host_patterns=host_patterns,
+        grpc_origin=grpc_origin,
     )
 
     # Step 10: each test judged by the very function a live request is, so a test
@@ -3993,7 +4327,7 @@ def _transport(
     usage: str,
 ) -> Tuple[str, Tuple[str, ...], Tuple[str, ...]]:
     """
-    Read a type's ``transport`` and, for ``grpc``, its ``grpcServices`` and ``grpcMetadata``.
+    Read a type's ``transport`` and, for ``grpc`` or an HTTP type with a ``grpcOrigin``, its ``grpcServices`` and ``grpcMetadata``.
 
     Args:
         schema: The type's schema.
@@ -4010,7 +4344,8 @@ def _transport(
 
     Raises:
         CredentialTypeError: A transport the proxy has no relay for; a
-            ``grpcServices`` or ``grpcMetadata`` on an HTTP type; a gRPC type
+            ``grpcServices`` or ``grpcMetadata`` on an HTTP type with no
+            ``grpcOrigin``; a gRPC type
             with a non-header placement, a client base, body targets (an
             empty list included), a usage parser, a rule on the query, no
             well-formed services, metadata names that are not header names,
@@ -4022,6 +4357,13 @@ def _transport(
     if not isinstance(transport, str) or transport not in TRANSPORTS:
         raise CredentialTypeError(f'{where}: transport is {" or ".join(TRANSPORTS)}, not {transport!r}')
     if transport == 'http':
+        # An HTTP type that serves its gRPC address too (grpcOrigin) lists its services and
+        # metadata as a gRPC type does; with none listed, _grpc_origin refuses it
+        if 'grpcOrigin' in schema:
+            if 'grpcServices' not in schema:
+                return transport, (), ()
+            services, names = _grpc_lists(schema, where, placements)
+            return transport, services, names
         for key in ('grpcServices', 'grpcMetadata'):
             if key in schema:
                 raise CredentialTypeError(f'{where}: {key} is for a type whose transport is grpc')
@@ -4056,6 +4398,29 @@ def _transport(
     if any(rule.query or rule.query_names is not None for rule in (*(allow or ()), *deny)):
         raise CredentialTypeError(f"{where}: a grpc type's rules judge no query (a gRPC request has none)")
 
+    services, names = _grpc_lists(schema, where, placements)
+    return transport, services, names
+
+
+def _grpc_lists(
+    schema: Mapping[str, Any], where: str, placements: Tuple[Placement, ...]
+) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    """
+    A type's ``grpcServices`` and ``grpcMetadata``: a gRPC type's, or an HTTP type's that has a ``grpcOrigin``.
+
+    Args:
+        schema: The type's schema.
+        where: What a refusal names.
+        placements: Its placements, read.
+
+    Returns:
+        ``(the gRPC services it serves, the engine metadata it lets through)``.
+
+    Raises:
+        CredentialTypeError: No well-formed services, a service twice,
+            metadata names that are not lower-case header names, or that
+            name a credential, a slot or a header the proxy writes.
+    """
     # Step 3: the services it serves, each a full name, none twice
     services = schema.get('grpcServices')
     if not isinstance(services, list) or not services:
@@ -4074,7 +4439,8 @@ def _transport(
     metadata = schema.get('grpcMetadata', [])
     if not isinstance(metadata, list):
         raise CredentialTypeError(f'{where}: grpcMetadata lists the metadata names the proxy lets through')
-    slots = {p.name for p in placements if p.kind == 'header'}
+    # A slot's name in any case: the relay writes it lower-cased, as the engine compares it
+    slots = {p.name.lower() for p in placements if p.kind == 'header'}
     names = []
     for entry in metadata:
         if not isinstance(entry, str) or not _HEADER_NAME.fullmatch(entry) or entry != entry.lower():
@@ -4086,7 +4452,7 @@ def _transport(
         names.append(entry)
     if len(set(names)) != len(names):
         raise CredentialTypeError(f'{where}: grpcMetadata names a header twice')
-    return transport, tuple(services), tuple(names)
+    return tuple(services), tuple(names)
 
 
 class CredentialTypes:

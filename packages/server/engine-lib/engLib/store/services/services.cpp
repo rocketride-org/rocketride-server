@@ -110,7 +110,7 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 36> TypeKeys{
+static constexpr std::array<const char *, 37> TypeKeys{
     "label",        "description",  "properties",    "origin",
     "auth",         "allow",        "deny",          "bodyTargets",
     "usage",        "includeUsage", "clientBase",    "authorize",
@@ -119,7 +119,8 @@ static constexpr std::array<const char *, 36> TypeKeys{
     "unprefixed",   "grpcMetadata", "objectPaths",   "tls",
     "test",         "testList",     "customOrigin",  "scopePatterns",
     "scopeListing", "defaultPort",  "originList",    "timeouts",
-    "oneOf",        "connect",      "checks",        "hostPattern"};
+    "oneOf",        "connect",      "checks",        "hostPattern",
+    "grpcOrigin"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1045,6 +1046,175 @@ static Text checkHostPattern(const json::Value &decl, bool frames) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The most derive rules a "grpcOrigin" holds, and the most suffixes
+///		one rule names
+//-------------------------------------------------------------------------
+static constexpr size_t MaxGrpcDerive = 4;
+static constexpr size_t MaxHostSuffixes = 8;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is a value one "grpcOrigin" derive rule? An object of
+///		"hostSuffixes" (1 to MaxHostSuffixes, each a "." and two or more
+///		lowercase DNS labels), "hostPrefix" (1 to 32 of a-z, 0-9 and "-",
+///		not starting with "-") or "hostInsert" (one DNS label), one of
+///		them at most and only beside "hostSuffixes", "port" (required, a
+///		whole number from 1 to 65535) and "tls" (true or false), nothing
+///		else. The same form as the proxy's _derive_rule
+///		(credential_types.py)
+///	@param[in] rule
+///		The rule as authored
+//-------------------------------------------------------------------------
+static bool isDeriveRule(const json::Value &rule) {
+    if (!rule.isObject()) return false;
+    for (const auto &member : rule.getMemberNames())
+        if (member != "hostSuffixes" && member != "hostPrefix" &&
+            member != "hostInsert" && member != "port" && member != "tls")
+            return false;
+    const bool suffixed = rule.isMember("hostSuffixes");
+    if (suffixed) {
+        const auto &suffixes = rule["hostSuffixes"];
+        if (!suffixes.isArray() || suffixes.empty() ||
+            suffixes.size() > MaxHostSuffixes)
+            return false;
+        for (const auto &suffix : suffixes) {
+            if (!suffix.isString()) return false;
+            const std::string text = suffix.asString();
+            if (text.size() < 2 || text.size() > MaxConnectHost ||
+                text[0] != '.' || !isDnsLabels(text.substr(1), 2))
+                return false;
+        }
+    }
+    const bool prefixed = rule.isMember("hostPrefix");
+    if (prefixed) {
+        const auto &prefix = rule["hostPrefix"];
+        if (!prefix.isString()) return false;
+        const std::string text = prefix.asString();
+        if (text.empty() || text.size() > 32 || text[0] == '-') return false;
+        for (const auto c : text)
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                  c == '-'))
+                return false;
+    }
+    const bool inserted = rule.isMember("hostInsert");
+    if (inserted) {
+        const auto &insert = rule["hostInsert"];
+        if (!insert.isString() ||
+            insert.asString().find('.') != std::string::npos ||
+            !isDnsLabels(insert.asString(), 1))
+            return false;
+    }
+    // One rewrite of the host at most, and only of a host its suffixes
+    // name (never an address)
+    if ((prefixed && inserted) || ((prefixed || inserted) && !suffixed))
+        return false;
+    const auto &port = rule["port"];
+    const bool whole = (port.type() == json::ValueType::intValue &&
+                        port.asInt64() >= 1 && port.asInt64() <= 65535) ||
+                       (port.type() == json::ValueType::uintValue &&
+                        port.asUInt64() >= 1 && port.asUInt64() <= 65535);
+    if (!whole) return false;
+    return !rule.isMember("tls") || rule["tls"].isBool();
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Checks a type's "grpcOrigin": an HTTP type's second address, where
+///		the proxy's gRPC relay sends its gRPC calls (Weaviate's v4 client:
+///		REST at its URL, gRPC beside it), the type's one credential written
+///		there as metadata. {"field": "$field", "derive": [rules]}: the field
+///		an optional plain one holding a connection's own gRPC URL
+///		(collected into refs, checked once the fields are expanded), and
+///		1 to MaxGrpcDerive rules (isDeriveRule) giving the address from the
+///		REST origin when it is empty, every rule but the last naming
+///		"hostSuffixes" and the last, the fallback, none. Then where it may
+///		stand: not on a gRPC type, a frame type, a type with any but header
+///		placements or one whose origin is not a connection's field; not
+///		beside "customOrigin", "originList", "hostPattern" (for now) or
+///		"bodyTargets" (a gRPC call's protobuf body is judged by none); and
+///		with "grpcServices" beside it (read by checkTransport). A login
+///		type takes none (HttpOnlyKeys). The same check as the proxy's
+///		_grpc_origin (credential_types.py), in the same words and order
+///	@param[in] decl
+///		The type as authored
+///	@param[in] frames
+///		Whether it takes its credential in a frame
+///	@param[out] refs
+///		The field it reads
+//-------------------------------------------------------------------------
+static Text checkGrpcOrigin(const json::Value &decl, bool frames,
+                            std::vector<Text> &refs) {
+    if (!decl.isMember("grpcOrigin")) return {};
+
+    // Its form: {"field": "$field", "derive": [rules]}, the last rule the fallback
+    const auto &spec = decl["grpcOrigin"];
+    const Text form =
+        "has a \"grpcOrigin\" that is not {\"field\": \"$field\", \"derive\": "
+        "[rules]}";
+    if (!spec.isObject() || spec.size() != 2 || !spec.isMember("field") ||
+        !spec.isMember("derive") || !spec["field"].isString())
+        return form;
+    const std::string field = spec["field"].asString();
+    if (field.size() < 2 || field[0] != '$' || !isNameStart(field[1]))
+        return form;
+    for (size_t at = 2; at < field.size(); ++at)
+        if (!isNameChar(field[at])) return form;
+    const auto &derive = spec["derive"];
+    const Text deriveForm = _ts(
+        "has a \"grpcOrigin\" whose \"derive\" is not a list of 1 to ",
+        MaxGrpcDerive,
+        " rules, each naming \"hostSuffixes\" but the last, which names none");
+    if (!derive.isArray() || derive.empty() || derive.size() > MaxGrpcDerive)
+        return deriveForm;
+    size_t index = 0;
+    for (const auto &rule : derive) {
+        ++index;
+        if (!isDeriveRule(rule))
+            return _ts("has a \"grpcOrigin\" derive rule ", index,
+                       " that is not {\"hostSuffixes\": [\".domain.tld\"], "
+                       "\"hostPrefix\": \"text\" or \"hostInsert\": "
+                       "\"label\", \"port\": 1 to 65535, \"tls\": true or "
+                       "false}, its port required and a prefix or an insert "
+                       "only beside its suffixes");
+    }
+    size_t placed = 0;
+    for (const auto &rule : derive) {
+        const bool last = ++placed == derive.size();
+        if (rule.isMember("hostSuffixes") == last) return deriveForm;
+    }
+
+    // Where it may stand
+    if (decl["transport"].isString() && decl["transport"].asString() == "grpc")
+        return "has the transport grpc, which has no \"grpcOrigin\": an HTTP "
+               "type names its gRPC address so";
+    if (frames)
+        return "takes its credential in a frame, so it has no \"grpcOrigin\"";
+    for (const auto &entry : decl["auth"])
+        if (entry["type"].asString() != "header")
+            return "has a \"grpcOrigin\", so it takes its credential in "
+                   "headers only (written as gRPC metadata)";
+    const auto &origin = decl["origin"];
+    if (decl.isMember("regions") || !origin.isString() ||
+        origin.asString().size() < 2 || origin.asString()[0] != '$')
+        return "has a \"grpcOrigin\", which only a type whose origin is a "
+               "connection's field (\"$field\") takes";
+    for (const auto *other : {"customOrigin", "originList", "hostPattern"})
+        if (decl.isMember(other))
+            return _ts("has both \"grpcOrigin\" and \"", other,
+                       "\": a connection names where its requests go one way "
+                       "only");
+    if (decl.isMember("bodyTargets"))
+        return "has both \"grpcOrigin\" and \"bodyTargets\": a gRPC call's "
+               "protobuf body is judged by no body target";
+    if (!decl.isMember("grpcServices"))
+        return "has a \"grpcOrigin\" but no \"grpcServices\": it serves its "
+               "gRPC address for the services it lists";
+    refs.push_back(Text{field.substr(1)});
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a type's "origin": a fixed https://host[:port] (plain http
 ///		on loopback only, for a local server or a test's stand-in), one
 ///		"$field" whose value the connection holds, or a host template
@@ -1831,13 +2001,13 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 25> HttpOnlyKeys{
+static constexpr std::array<const char *, 26> HttpOnlyKeys{
     "allow",        "deny",         "bodyTargets",   "clientBase",
     "usage",        "includeUsage", "authorize",     "token",
     "refresh",      "transport",    "grpcServices",  "unprefixed",
     "grpcMetadata", "objectPaths",  "tls",           "test",
     "testList",     "customOrigin", "scopePatterns", "scopeListing", "defaultPort",
-    "originList",   "oneOf",        "connect",       "hostPattern"};
+    "originList",   "oneOf",        "connect",       "hostPattern",  "grpcOrigin"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -2276,6 +2446,9 @@ static bool isGrpcService(const std::string &name) noexcept {
     return !start;
 }
 
+// A gRPC type's services and metadata, read below checkTransport
+static Text checkGrpcLists(const json::Value &decl);
+
 //-------------------------------------------------------------------------
 /// @details
 ///		Reads a type's "transport": "http" (the default) or "grpc". A
@@ -2283,7 +2456,9 @@ static bool isGrpcService(const std::string &name) noexcept {
 ///		placements only; its requests are protobuf streams to fixed method
 ///		paths, so it has no client base, body targets, usage parser or
 ///		query rule; and it lists the gRPC services it serves in
-///		"grpcServices", which only a gRPC type has. That no two types
+///		"grpcServices", which only a gRPC type has (or an HTTP type that
+///		serves its gRPC address too, "grpcOrigin": checkGrpcLists reads
+///		its lists, checkGrpcOrigin the rest). That no two types
 ///		claim one service is the proxy's check (its table sees every type),
 ///		but a node's type claiming a shared type's service collides
 ///		(checkDeclarations, R306), so the start-up scan leaves its node out
@@ -2313,6 +2488,12 @@ static Text checkTransport(const json::Value &decl) {
          (decl["transport"].asString() != "http" && !grpc)))
         return "has a \"transport\" that is not \"http\" or \"grpc\"";
     if (!grpc) {
+        // An HTTP type that serves its gRPC address too ("grpcOrigin") lists
+        // its services and metadata as a gRPC type does; with none listed,
+        // checkGrpcOrigin refuses it
+        if (decl.isMember("grpcOrigin"))
+            return decl.isMember("grpcServices") ? checkGrpcLists(decl)
+                                                 : Text{};
         for (const auto *key : {"grpcServices", "grpcMetadata"})
             if (decl.isMember(key))
                 return _ts("has \"", key,
@@ -2365,10 +2546,29 @@ static Text checkTransport(const json::Value &decl) {
                     return "has the transport grpc, whose rules judge no "
                            "query (a gRPC request has none)";
 
-    // The services it serves, each a full name, none twice
+    // The services it serves, and the engine metadata it lets through
     const auto &services = decl["grpcServices"];
     if (!services.isArray() || services.empty())
         return "has the transport grpc and lists no \"grpcServices\"";
+    return checkGrpcLists(decl);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "grpcServices" and "grpcMetadata": a gRPC type's, or
+///		an HTTP type's that serves its gRPC address too ("grpcOrigin"). The
+///		services, each a full name, none twice; the engine metadata it lets
+///		through beyond gRPC's own, lower-case header names, none a
+///		credential, one of its slots or one the proxy writes
+///	@param[in] decl
+///		The type as authored
+//-------------------------------------------------------------------------
+static Text checkGrpcLists(const json::Value &decl) {
+    // The services it serves, each a full name, none twice
+    const auto &services = decl["grpcServices"];
+    if (!services.isArray() || services.empty())
+        return "has a \"grpcServices\" that is not a list of gRPC service "
+               "names";
     std::vector<std::string> seen;
     for (const auto &service : services) {
         if (!service.isString() || !isGrpcService(service.asString()))
@@ -3198,6 +3398,10 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
     // The hosts a request may name in x-rr-host, in place of the type's
     // origin (Pinecone's per-index data plane)
     if (auto wrong = checkHostPattern(decl, frames > 0)) return wrong;
+
+    // An HTTP type's second address, where its gRPC calls go (Weaviate's
+    // gRPC beside its REST)
+    if (auto wrong = checkGrpcOrigin(decl, frames > 0, refs)) return wrong;
 
     // The node's own scopes ride along; the server reads them
     if (inNode && decl.isMember("scopes") && !decl["scopes"].isArray())
@@ -4067,6 +4271,22 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			destination check; a type without one refuses the header. Not
 //			on a frame or login type, nor beside "customOrigin" or
 //			"originList" (checkHostPattern).
+//		"grpcOrigin" (optional):
+//			{"field": "$grpcUrl", "derive": [{"hostSuffixes":
+//			[".weaviate.cloud"], "hostPrefix": "grpc-", "port": 443, "tls":
+//			true}, ..., {"port": 50051}]}: on an HTTP type whose origin is a
+//			connection's field, its second address, where the proxy's gRPC
+//			relay sends its gRPC calls with the type's one credential as
+//			metadata (Weaviate's gRPC beside its REST); "grpcServices"
+//			(required) and "grpcMetadata" are then read as a gRPC type's. The
+//			field, an optional plain one, holds a connection's own gRPC URL;
+//			empty, the first derive rule whose "hostSuffixes" the REST host
+//			ends with gives the address ("hostPrefix" before the host, or
+//			"hostInsert" as a label after its first; "port"; "tls", else the
+//			REST origin's scheme), the last rule, naming no suffixes, the
+//			fallback. Not on a gRPC, frame or login type, nor beside
+//			"customOrigin", "originList", "hostPattern" or "bodyTargets"
+//			(checkGrpcOrigin).
 //		"checks" (optional):
 //			{"<secret field>": "<check>"}: one or more of the type's secret
 //			fields, each naming one of SecretChecks (arangodb-jwt), a check
@@ -4145,7 +4365,8 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			"usage" or query rule, and lists in "grpcServices" the gRPC
 //			services whose streams it serves (full names,
 //			"milvus.proto.milvus.MilvusService"), which only a gRPC type
-//			has. The proxy picks a stream's type by its service, so it
+//			has (or an HTTP type with a "grpcOrigin"). The proxy picks a
+//			stream's type by its service, so it
 //			refuses a service two types claim. A node's type that claims a
 //			service a shared type serves is left out at load, with its
 //			node, and refused in a call's custom services (R306): the
@@ -5208,6 +5429,19 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
         const Text field{decl["customOrigin"].asString().substr(1)};
         if (std::find(secret.begin(), secret.end(), field) != secret.end())
             return refuse(_ts("has a \"customOrigin\" that reads $", field,
+                              ", a field with \"secret\": true - an origin is "
+                              "a plain field"));
+    }
+
+    // A connection's own gRPC address is read from a plain field, as an
+    // origin is. The same check as the proxy's _grpc_origin
+    // (credential_types.py), in the same words
+    if (decl.isMember("grpcOrigin")) {
+        std::vector<Text> secret;
+        collectSecretNames(*fields, secret);
+        const Text field{decl["grpcOrigin"]["field"].asString().substr(1)};
+        if (std::find(secret.begin(), secret.end(), field) != secret.end())
+            return refuse(_ts("has a \"grpcOrigin\" that reads $", field,
                               ", a field with \"secret\": true - an origin is "
                               "a plain field"));
     }

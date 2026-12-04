@@ -67,8 +67,10 @@ from .credential_types import (
     allowed_scopes,
     basic_auth_problem,
     check_connection_origin,
+    check_grpc_url,
     connection_origins,
     credential_types,
+    derived_grpc_origin,
     held_fields,
     host_labels,
     one_of_problem,
@@ -418,6 +420,46 @@ def _origins(ctype: CredentialType, fields: Mapping[str, str]) -> Tuple[str, ...
     return tuple(with_default_port(origin, ctype) if ctype.default_port else origin for origin in listed)
 
 
+def _grpc_origin(ctype: CredentialType, fields: Mapping[str, str], origin: str) -> str:
+    """
+    Where a connection's gRPC calls go, for a type that serves its gRPC address too (``grpcOrigin``).
+
+    The connection's own gRPC URL when its field holds one
+    (``credential_types.check_grpc_url``), else the address the type's rules
+    derive from its REST origin (``credential_types.derived_grpc_origin``):
+    what the unconverted node's client did when given one URL. Where either
+    may lead is checked as the gRPC relay connects to it.
+
+    Args:
+        ctype: The connection's type.
+        fields: The connection's plain fields.
+        origin: Its REST origin, as the grant holds it.
+
+    Returns:
+        The address; ``''`` for a type with no ``grpcOrigin``.
+
+    Raises:
+        IdentityError: 403 ``bad_origin`` when the field holds no gRPC URL,
+            ``no_origin`` when none can be derived; each names the field,
+            never what it holds.
+    """
+    spec = ctype.grpc_origin
+    if spec is None:
+        return ''
+    held = fields.get(spec.field)
+    if isinstance(held, str) and held.strip():
+        found = check_grpc_url(held)
+        if found is None:
+            raise IdentityError(403, 'bad_origin', f"The {ctype.name} connection's {spec.field} is not a gRPC URL")
+        return found
+    derived = derived_grpc_origin(spec, origin)
+    if derived is None:
+        raise IdentityError(
+            403, 'no_origin', f'The {ctype.name} connection has no {spec.field}, and no gRPC address is made without it'
+        )
+    return derived
+
+
 def with_default_port(origin: str, ctype: CredentialType) -> str:
     """
     An origin with the type's port for its scheme written in when it names none; one that names a port is kept.
@@ -614,8 +656,10 @@ async def grant_for_row(
 
     # The row's id rides with the grant, so the row's deletion or change
     # finds what the proxy kept from it (CachedIdentity.forget_row). Every
-    # origin its field lists rides too (originList), the first its origin
+    # origin its field lists rides too (originList), the first its origin;
+    # and for a type that serves its gRPC address too (grpcOrigin), that address
     origins = _origins(ctype, fields)
+    grpc_origin = _grpc_origin(ctype, fields, origins[0])
     return Grant(
         control_id,
         account,
@@ -629,6 +673,7 @@ async def grant_for_row(
         read=read,
         whole_list=targets is None,
         origins=origins,
+        grpc_origin=grpc_origin,
     )
 
 

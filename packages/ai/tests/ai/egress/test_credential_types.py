@@ -51,8 +51,11 @@ from ai.egress.credential_types import (
     allowed_scopes,
     basic_auth_problem,
     check_connection_origin,
+    check_grpc_url,
     credential_types,
+    derived_grpc_origin,
     forget_credential_types,
+    grpc_origin_problem,
     held_fields,
     host_labels,
     load_credential_types,
@@ -3375,6 +3378,281 @@ def test_a_look_alike_or_a_host_that_is_not_one_matches_no_pattern(named):
 
 def test_a_type_with_no_host_pattern_takes_no_host():
     assert pattern_host(parse_type('acme', bearer()), 'a.svc.us.pinecone.io') is None
+
+
+# ==== An HTTP type's gRPC address (grpcOrigin, Weaviate's gRPC beside its REST) =========
+
+#: Weaviate's gRPC address as its type would declare it: the connection's own gRPC URL, else
+#: what the unconverted node's client made of its one URL (connect_to_weaviate_cloud's
+#: grpc-<host>:443, and <label>.grpc.<rest>:443 on .weaviate.network; connect_to_local's 50051).
+WEAVIATE_GRPC = {
+    'field': '$grpcUrl',
+    'derive': [
+        {'hostSuffixes': ['.weaviate.cloud'], 'hostPrefix': 'grpc-', 'port': 443, 'tls': True},
+        {'hostSuffixes': ['.weaviate.network'], 'hostInsert': 'grpc', 'port': 443, 'tls': True},
+        {'port': 50051},
+    ],
+}
+
+
+def _weaviate(origin='$url', **members):
+    """An HTTP type (url, apikey, grpcUrl) that serves its gRPC address too; a member set to None is left out."""
+    schema = bearer(
+        origin,
+        names=('url', 'apikey', 'grpcUrl'),
+        grpcServices=['weaviate.v1.Weaviate'],
+        grpcOrigin=copy.deepcopy(WEAVIATE_GRPC),
+    )
+    schema.update(members)
+    return {key: value for key, value in schema.items() if value is not None}
+
+
+#: Forms of ``grpcOrigin`` both parsers take on that type. The engine's test "a grpcOrigin member is
+#: checked in the proxy's words" reads the same lists.
+GRPC_ORIGIN_TAKEN = [
+    WEAVIATE_GRPC,
+    {'field': '$grpcUrl', 'derive': [{'port': 50051}]},
+    {
+        'field': '$grpcUrl',
+        'derive': [
+            {'hostSuffixes': ['.a.example', '.b.example'], 'port': 1, 'tls': False},
+            {'port': 65535, 'tls': True},
+        ],
+    },
+    {
+        'field': '$grpcUrl',
+        'derive': [
+            {'hostSuffixes': ['.a.example'], 'hostPrefix': 'g', 'port': 443},
+            {'hostSuffixes': ['.b.example'], 'hostInsert': 'grpc', 'port': 443},
+            {'hostSuffixes': ['.c.example'], 'hostPrefix': 'a' * 32, 'port': 443},
+            {'port': 50051, 'tls': False},
+        ],
+    },
+]
+
+#: The words both refuse a ``grpcOrigin`` with, by fault.
+GRPC_ORIGIN_FORM = 'has a "grpcOrigin" that is not {"field": "$field", "derive": [rules]}'
+GRPC_ORIGIN_DERIVE = (
+    'has a "grpcOrigin" whose "derive" is not a list of 1 to 4 rules, each naming "hostSuffixes" but the last, '
+    'which names none'
+)
+
+
+def _grpc_origin_rule(index):
+    """The words both refuse a derive rule with, naming it by its place from 1."""
+    return (
+        f'has a "grpcOrigin" derive rule {index} that is not {{"hostSuffixes": [".domain.tld"], '
+        '"hostPrefix": "text" or "hostInsert": "label", "port": 1 to 65535, "tls": true or false}, '
+        'its port required and a prefix or an insert only beside its suffixes'
+    )
+
+
+def _rules(*rules):
+    """A grpcOrigin over the grpcUrl field with these derive rules."""
+    return {'field': '$grpcUrl', 'derive': list(rules)}
+
+
+_CLOUD = {'hostSuffixes': ['.weaviate.cloud'], 'hostPrefix': 'grpc-', 'port': 443, 'tls': True}
+_FALLBACK = {'port': 50051}
+
+#: Forms both refuse on that type, and the refusal each gets.
+GRPC_ORIGIN_REFUSED = [
+    (None, GRPC_ORIGIN_FORM),
+    ('$grpcUrl', GRPC_ORIGIN_FORM),
+    ([], GRPC_ORIGIN_FORM),
+    ({}, GRPC_ORIGIN_FORM),
+    ({'field': '$grpcUrl'}, GRPC_ORIGIN_FORM),
+    ({'derive': [_FALLBACK]}, GRPC_ORIGIN_FORM),
+    ({'field': 'grpcUrl', 'derive': [_FALLBACK]}, GRPC_ORIGIN_FORM),
+    ({'field': '$', 'derive': [_FALLBACK]}, GRPC_ORIGIN_FORM),
+    ({'field': '$grpc-url', 'derive': [_FALLBACK]}, GRPC_ORIGIN_FORM),
+    ({'field': 7, 'derive': [_FALLBACK]}, GRPC_ORIGIN_FORM),
+    ({'field': '$grpcUrl', 'derive': [_FALLBACK], 'port': 1}, GRPC_ORIGIN_FORM),
+    (_rules(), GRPC_ORIGIN_DERIVE),
+    ({'field': '$grpcUrl', 'derive': _FALLBACK}, GRPC_ORIGIN_DERIVE),
+    ({'field': '$grpcUrl', 'derive': None}, GRPC_ORIGIN_DERIVE),
+    (_rules(_CLOUD, _CLOUD, _CLOUD, _CLOUD, _FALLBACK), GRPC_ORIGIN_DERIVE),
+    (_rules(_FALLBACK, _FALLBACK), GRPC_ORIGIN_DERIVE),
+    (_rules(_CLOUD), GRPC_ORIGIN_DERIVE),
+    (_rules(_FALLBACK, _CLOUD), GRPC_ORIGIN_DERIVE),
+    (_rules({}), _grpc_origin_rule(1)),
+    (_rules(7), _grpc_origin_rule(1)),
+    (_rules({'port': 0}), _grpc_origin_rule(1)),
+    (_rules({'port': 65536}), _grpc_origin_rule(1)),
+    (_rules({'port': '443'}), _grpc_origin_rule(1)),
+    (_rules({'port': 443.0}), _grpc_origin_rule(1)),
+    (_rules({'port': True}), _grpc_origin_rule(1)),
+    (_rules({'port': 1, 'tls': 'yes'}), _grpc_origin_rule(1)),
+    (_rules({'port': 1, 'tls': None}), _grpc_origin_rule(1)),
+    (_rules({'port': 1, 'host': 'x'}), _grpc_origin_rule(1)),
+    (_rules({'hostPrefix': 'grpc-', 'port': 1}), _grpc_origin_rule(1)),
+    (_rules({'hostInsert': 'grpc', 'port': 1}), _grpc_origin_rule(1)),
+    (_rules({'hostSuffixes': ['weaviate.cloud'], 'port': 1}, _FALLBACK), _grpc_origin_rule(1)),
+    (_rules({'hostSuffixes': ['.cloud'], 'port': 1}, _FALLBACK), _grpc_origin_rule(1)),
+    (_rules({'hostSuffixes': ['.Weaviate.cloud'], 'port': 1}, _FALLBACK), _grpc_origin_rule(1)),
+    (_rules({'hostSuffixes': [], 'port': 1}, _FALLBACK), _grpc_origin_rule(1)),
+    (_rules({'hostSuffixes': '.weaviate.cloud', 'port': 1}, _FALLBACK), _grpc_origin_rule(1)),
+    (_rules({'hostSuffixes': [f'.s{n}.example' for n in range(9)], 'port': 1}, _FALLBACK), _grpc_origin_rule(1)),
+    (_rules({**_CLOUD, 'hostInsert': 'grpc'}, _FALLBACK), _grpc_origin_rule(1)),
+    (_rules({**_CLOUD, 'hostPrefix': '-grpc'}, _FALLBACK), _grpc_origin_rule(1)),
+    (_rules({**_CLOUD, 'hostPrefix': 'Grpc-'}, _FALLBACK), _grpc_origin_rule(1)),
+    (_rules({**_CLOUD, 'hostPrefix': 'a' * 33}, _FALLBACK), _grpc_origin_rule(1)),
+    (_rules({**_CLOUD, 'hostPrefix': ''}, _FALLBACK), _grpc_origin_rule(1)),
+    (_rules({'hostSuffixes': ['.weaviate.network'], 'hostInsert': 'a.b', 'port': 1}, _FALLBACK), _grpc_origin_rule(1)),
+    (_rules({'hostSuffixes': ['.weaviate.network'], 'hostInsert': '-a', 'port': 1}, _FALLBACK), _grpc_origin_rule(1)),
+    (_rules(_CLOUD, {'port': 0}), _grpc_origin_rule(2)),
+    ({'field': '$nope', 'derive': [_FALLBACK]}, 'reads $nope, which is none of its fields'),
+    (
+        {'field': '$apikey', 'derive': [_FALLBACK]},
+        'has a "grpcOrigin" that reads $apikey, a field with "secret": true - an origin is a plain field',
+    ),
+]
+
+#: Where a grpcOrigin may not stand, and the words both refuse it with there.
+GRPC_ORIGIN_NOT_FIELD = 'has a "grpcOrigin", which only a type whose origin is a connection\'s field ("$field") takes'
+GRPC_ORIGIN_BESIDE = 'has both "grpcOrigin" and "{other}": a connection names where its requests go one way only'
+
+
+@pytest.mark.parametrize('spec', GRPC_ORIGIN_TAKEN)
+def test_a_grpc_origin_both_parsers_take_is_read_with_its_services(spec):
+    ctype = parse_type('weaviate', _weaviate(grpcOrigin=spec))
+    assert ctype.grpc_origin.field == 'grpcUrl' and len(ctype.grpc_origin.derive) == len(spec['derive'])
+    # Its services are read as a gRPC type's, and the gRPC relay picks it by them; it stays an HTTP type
+    assert (ctype.transport, ctype.grpc_services) == ('http', ('weaviate.v1.Weaviate',))
+    assert CredentialTypes([ctype]).for_grpc_service('weaviate.v1.Weaviate') is ctype
+
+
+@pytest.mark.parametrize('spec, refusal', GRPC_ORIGIN_REFUSED)
+def test_a_grpc_origin_both_parsers_refuse_is_refused_in_the_engines_words(spec, refusal):
+    # Set as it is, a null included: present is read, as the engine reads it
+    schema = _weaviate()
+    schema['grpcOrigin'] = spec
+    assert refusal in str(_refused(schema))
+
+
+def test_a_grpc_origin_stands_only_on_an_http_header_type_whose_origin_is_a_field():
+    # A gRPC type has one address already
+    grpc_type = _grpc(grpcOrigin=WEAVIATE_GRPC, properties=[field(n) for n in ('url', 'apikey', 'grpcUrl')])
+    assert 'has the transport grpc, which has no "grpcOrigin": an HTTP type names its gRPC address so' in str(
+        _refused(grpc_type)
+    )
+    # A frame type's socket opens to its fixed origin
+    frame = [{'type': 'frame', 'pointer': '/d/token', 'when': {'/op': [2]}, 'value': '$apikey'}]
+    framed = kind(
+        frame,
+        'https://gateway.example.com',
+        names=('apikey', 'grpcUrl'),
+        grpcServices=['weaviate.v1.Weaviate'],
+        grpcOrigin=WEAVIATE_GRPC,
+    )
+    assert 'takes its credential in a frame, so it has no "grpcOrigin"' in str(_refused(framed))
+    # Its credential goes as metadata: headers only
+    query = [{'type': 'query', 'name': 'key', 'value': '$apikey'}]
+    queried = kind(
+        query, names=('url', 'apikey', 'grpcUrl'), grpcServices=['weaviate.v1.Weaviate'], grpcOrigin=WEAVIATE_GRPC
+    )
+    refusal = 'has a "grpcOrigin", so it takes its credential in headers only (written as gRPC metadata)'
+    assert refusal in str(_refused(queried))
+    # A fixed origin, a region's and a host template's are no connection's field
+    assert GRPC_ORIGIN_NOT_FIELD in str(_refused(_weaviate('https://api.example.com')))
+    assert GRPC_ORIGIN_NOT_FIELD in str(
+        _refused(regional(grpcServices=['weaviate.v1.Weaviate'], grpcOrigin=WEAVIATE_GRPC))
+    )
+    assert GRPC_ORIGIN_NOT_FIELD in str(
+        _refused(templated(grpcServices=['weaviate.v1.Weaviate'], grpcOrigin=WEAVIATE_GRPC))
+    )
+    # One way to name where requests go; and a gRPC call's protobuf body is judged by no body target
+    for other, value in (('customOrigin', '$url'), ('originList', 2), ('hostPattern', ['*.example.com'])):
+        assert GRPC_ORIGIN_BESIDE.format(other=other) in str(_refused(_weaviate(**{other: value})))
+    scoped = bearer(
+        names=('url', 'apikey', 'grpcUrl'),
+        scoped=True,
+        bodyTargets=BODY_TARGETS,
+        grpcServices=['weaviate.v1.Weaviate'],
+        grpcOrigin=WEAVIATE_GRPC,
+    )
+    assert 'has both "grpcOrigin" and "bodyTargets": a gRPC call\'s protobuf body is judged by no body target' in str(
+        _refused(scoped)
+    )
+    # Its services are required beside it
+    refusal = 'has a "grpcOrigin" but no "grpcServices": it serves its gRPC address for the services it lists'
+    assert refusal in str(_refused(_weaviate(grpcServices=None)))
+    # A login type takes none; an HTTP type without one still takes no grpcServices
+    _refused(login(grpcOrigin=WEAVIATE_GRPC), name='acme_db', match='holds grpcOrigin, which a login type')
+    _refused(_weaviate(grpcOrigin=None), match='grpcServices is for a type whose transport is grpc')
+
+
+#: Where Weaviate's REST origin derives its gRPC address, as the unconverted node's client did.
+GRPC_DERIVED = [
+    # connect_to_weaviate_cloud: grpc-<host>:443, TLS
+    ('https://abc123.c0.europe-west3.gcp.weaviate.cloud', 'https://grpc-abc123.c0.europe-west3.gcp.weaviate.cloud'),
+    ('https://ABC.Weaviate.Cloud', 'https://grpc-abc.weaviate.cloud'),
+    # its old domain: <label>.grpc.<rest>:443
+    ('https://sandbox-1.weaviate.network', 'https://sandbox-1.grpc.weaviate.network'),
+    # connect_to_local: the same host on 50051, the REST origin's own scheme
+    ('http://localhost:8080', 'http://localhost:50051'),
+    ('https://weaviate.example.com', 'https://weaviate.example.com:50051'),
+    ('http://10.0.0.5:8080', 'http://10.0.0.5:50051'),
+    ('http://[fd12::5]:8080', 'http://[fd12::5]:50051'),
+    # a suffix is a whole label's: a host merely ending in the text is another host
+    ('https://evilweaviate.cloud', 'https://evilweaviate.cloud:50051'),
+]
+
+
+@pytest.mark.parametrize('origin, derived', GRPC_DERIVED)
+def test_a_grpc_address_is_derived_from_the_rest_origin_by_the_first_rule_that_applies(origin, derived):
+    spec = parse_type('weaviate', _weaviate()).grpc_origin
+    assert derived_grpc_origin(spec, origin) == derived
+
+
+#: A connection's own gRPC URL, and the address it is sent to.
+GRPC_URLS = [
+    ('grpcs://grpc-abc.weaviate.cloud:443', 'https://grpc-abc.weaviate.cloud'),
+    ('grpcs://grpc-abc.weaviate.cloud', 'https://grpc-abc.weaviate.cloud'),
+    ('grpc://weaviate.internal:50051', 'http://weaviate.internal:50051'),
+    ('https://g.example.com:9443/', 'https://g.example.com:9443'),
+    ('http://10.0.0.5:50051', 'http://10.0.0.5:50051'),
+    ('  grpc://[::1]:50051 ', 'http://[::1]:50051'),
+]
+
+#: What is no gRPC URL.
+NOT_GRPC_URLS = [
+    'weaviate.internal:50051',
+    'ftp://g.example.com',
+    'grpc://',
+    'grpc://user:pw@g.example.com',
+    'grpc://g.example.com/path',
+    'grpc://g.example.com?x=1',
+    'grpc://g.example.com#x',
+    'grpc://g.example.com:0',
+    'grpc://g.example.com:99999',
+    'grpc://g example.com',
+    '',
+    None,
+    7,
+]
+
+
+@pytest.mark.parametrize('value, sent', GRPC_URLS)
+def test_a_connections_own_grpc_url_is_read_as_the_relay_sends_to_it(value, sent):
+    assert check_grpc_url(value) == sent
+
+
+@pytest.mark.parametrize('value', NOT_GRPC_URLS)
+def test_what_is_no_grpc_url_is_refused(value):
+    assert check_grpc_url(value) is None
+
+
+def test_a_connections_own_grpc_url_is_checked_as_it_is_saved_and_an_empty_one_derives():
+    ctype = parse_type('weaviate', _weaviate())
+    assert grpc_origin_problem(ctype, {'grpcUrl': 'grpcs://g.example.com'}) is None
+    assert grpc_origin_problem(ctype, {'grpcUrl': ''}) is None and grpc_origin_problem(ctype, {}) is None
+    assert grpc_origin_problem(ctype, {'grpcUrl': '  '}) is None
+    assert grpc_origin_problem(ctype, {'grpcUrl': 'g.example.com:50051'}) == (
+        'grpcUrl',
+        'grpcUrl is a gRPC URL (grpc, grpcs, http or https, a host and an optional port), or left empty',
+    )
+    assert grpc_origin_problem(parse_type('acme', bearer()), {'grpcUrl': 'nonsense'}) is None
 
 
 # ==== A Basic credential, and a type a connection holds one way of (graph_arango) ====

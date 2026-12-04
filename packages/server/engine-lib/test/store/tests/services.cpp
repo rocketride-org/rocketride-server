@@ -834,6 +834,7 @@ json::Value credentialNode(const json::Value &block) {
         "fx.apikey": { "type": "string", "title": "Key", "secret": true },
         "fx.scopes": { "type": "array", "title": "Allowed", "item": { "name": "one", "type": "string" } },
         "fx.collection": { "type": "string", "title": "Collection" },
+        "fx.grpcUrl": { "type": "string", "title": "gRPC URL" },
         "fxdb.host": { "type": "string", "title": "Host" },
         "fxdb.port": { "type": "integer", "title": "Port" },
         "fxdb.user": { "type": "string", "title": "User" },
@@ -3874,6 +3875,238 @@ TEST_CASE("store::Services::credentialTypes") {
                       Ec::InvalidParam,
                       "has \"hostPattern\", which a login type (one with a "
                       "\"protocol\") does not take");
+    }
+
+    SECTION("a grpcOrigin member is checked in the proxy's words") {
+        // An HTTP type's second address, where the proxy's gRPC relay sends
+        // its gRPC calls (Weaviate's gRPC beside its REST). The proxy's
+        // GRPC_ORIGIN_TAKEN and GRPC_ORIGIN_REFUSED
+        // (test_credential_types.py) are the same lists, each set on the
+        // fixture type with its grpcUrl field and its services, and its
+        // _grpc_origin refuses each in these words
+        const auto weaviate = [](const json::Value &spec) {
+            auto type = ownType();
+            type["properties"].append("fx.grpcUrl");
+            type["grpcServices"] = R"js(["weaviate.v1.Weaviate"])js"_json;
+            type["grpcOrigin"] = spec;
+            return type;
+        };
+        const auto cloud = R"js({ "field": "$grpcUrl", "derive": [
+            { "hostSuffixes": [".weaviate.cloud"], "hostPrefix": "grpc-", "port": 443, "tls": true },
+            { "hostSuffixes": [".weaviate.network"], "hostInsert": "grpc", "port": 443, "tls": true },
+            { "port": 50051 }
+        ] })js"_json;
+        const std::vector<json::Value> taken{
+            cloud,
+            R"js({ "field": "$grpcUrl", "derive": [{ "port": 50051 }] })js"_json,
+            R"js({ "field": "$grpcUrl", "derive": [
+                { "hostSuffixes": [".a.example", ".b.example"], "port": 1, "tls": false },
+                { "port": 65535, "tls": true }
+            ] })js"_json,
+            R"js({ "field": "$grpcUrl", "derive": [
+                { "hostSuffixes": [".a.example"], "hostPrefix": "g", "port": 443 },
+                { "hostSuffixes": [".b.example"], "hostInsert": "grpc", "port": 443 },
+                { "hostSuffixes": [".c.example"], "hostPrefix": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "port": 443 },
+                { "port": 50051, "tls": false }
+            ] })js"_json,
+        };
+        for (const auto &spec : taken) {
+            INFO(spec.toStyledString());
+            auto def = resolveDefinition(credentialNode(weaviate(spec)));
+            REQUIRE_NO_ERROR(def);
+            // It rides the resolved type to the proxy, its services beside it
+            CHECK(def->serviceSchema["credentials"]["grpcOrigin"] == spec);
+            CHECK(def->serviceSchema["credentials"]["grpcServices"] ==
+                  R"js(["weaviate.v1.Weaviate"])js"_json);
+        }
+
+        const std::string form =
+            "has a \"grpcOrigin\" that is not {\"field\": \"$field\", "
+            "\"derive\": [rules]}";
+        const std::string derive =
+            "has a \"grpcOrigin\" whose \"derive\" is not a list of 1 to 4 "
+            "rules, each naming \"hostSuffixes\" but the last, which names "
+            "none";
+        const auto rule = [](size_t index) -> std::string {
+            return _ts("has a \"grpcOrigin\" derive rule ", index,
+                       " that is not {\"hostSuffixes\": [\".domain.tld\"], "
+                       "\"hostPrefix\": \"text\" or \"hostInsert\": "
+                       "\"label\", \"port\": 1 to 65535, \"tls\": true or "
+                       "false}, its port required and a prefix or an insert "
+                       "only beside its suffixes");
+        };
+        const auto rules = [](const char *list) {
+            auto spec = R"js({ "field": "$grpcUrl" })js"_json;
+            spec["derive"] = json::parse(list).value();
+            return spec;
+        };
+        const char *cloudRule =
+            R"js({ "hostSuffixes": [".weaviate.cloud"], "hostPrefix": "grpc-", "port": 443, "tls": true })js";
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js(null)js"_json, form},
+            {R"js("$grpcUrl")js"_json, form},
+            {R"js([])js"_json, form},
+            {R"js({})js"_json, form},
+            {R"js({ "field": "$grpcUrl" })js"_json, form},
+            {R"js({ "derive": [{ "port": 50051 }] })js"_json, form},
+            {R"js({ "field": "grpcUrl", "derive": [{ "port": 50051 }] })js"_json, form},
+            {R"js({ "field": "$", "derive": [{ "port": 50051 }] })js"_json, form},
+            {R"js({ "field": "$grpc-url", "derive": [{ "port": 50051 }] })js"_json, form},
+            {R"js({ "field": 7, "derive": [{ "port": 50051 }] })js"_json, form},
+            {R"js({ "field": "$grpcUrl", "derive": [{ "port": 50051 }], "port": 1 })js"_json, form},
+            {rules("[]"), derive},
+            {R"js({ "field": "$grpcUrl", "derive": { "port": 50051 } })js"_json, derive},
+            {R"js({ "field": "$grpcUrl", "derive": null })js"_json, derive},
+            {rules(_ts("[", cloudRule, ",", cloudRule, ",", cloudRule, ",", cloudRule, ",",
+                       R"js({ "port": 50051 }])js").c_str()),
+             derive},
+            {rules(R"js([{ "port": 50051 }, { "port": 50051 }])js"), derive},
+            {rules(_ts("[", cloudRule, "]").c_str()), derive},
+            {rules(_ts(R"js([{ "port": 50051 }, )js", cloudRule, "]").c_str()), derive},
+            {rules(R"js([{}])js"), rule(1)},
+            {rules(R"js([7])js"), rule(1)},
+            {rules(R"js([{ "port": 0 }])js"), rule(1)},
+            {rules(R"js([{ "port": 65536 }])js"), rule(1)},
+            {rules(R"js([{ "port": "443" }])js"), rule(1)},
+            {rules(R"js([{ "port": 443.0 }])js"), rule(1)},
+            {rules(R"js([{ "port": true }])js"), rule(1)},
+            {rules(R"js([{ "port": 1, "tls": "yes" }])js"), rule(1)},
+            {rules(R"js([{ "port": 1, "tls": null }])js"), rule(1)},
+            {rules(R"js([{ "port": 1, "host": "x" }])js"), rule(1)},
+            {rules(R"js([{ "hostPrefix": "grpc-", "port": 1 }])js"), rule(1)},
+            {rules(R"js([{ "hostInsert": "grpc", "port": 1 }])js"), rule(1)},
+            {rules(R"js([{ "hostSuffixes": ["weaviate.cloud"], "port": 1 }, { "port": 50051 }])js"),
+             rule(1)},
+            {rules(R"js([{ "hostSuffixes": [".cloud"], "port": 1 }, { "port": 50051 }])js"), rule(1)},
+            {rules(R"js([{ "hostSuffixes": [".Weaviate.cloud"], "port": 1 }, { "port": 50051 }])js"),
+             rule(1)},
+            {rules(R"js([{ "hostSuffixes": [], "port": 1 }, { "port": 50051 }])js"), rule(1)},
+            {rules(R"js([{ "hostSuffixes": ".weaviate.cloud", "port": 1 }, { "port": 50051 }])js"),
+             rule(1)},
+            {rules(R"js([{ "hostSuffixes": [".s0.example", ".s1.example", ".s2.example",
+                ".s3.example", ".s4.example", ".s5.example", ".s6.example", ".s7.example",
+                ".s8.example"], "port": 1 }, { "port": 50051 }])js"),
+             rule(1)},
+            {rules(R"js([{ "hostSuffixes": [".weaviate.cloud"], "hostPrefix": "grpc-", "port": 443,
+                "tls": true, "hostInsert": "grpc" }, { "port": 50051 }])js"),
+             rule(1)},
+            {rules(R"js([{ "hostSuffixes": [".weaviate.cloud"], "hostPrefix": "-grpc", "port": 443,
+                "tls": true }, { "port": 50051 }])js"),
+             rule(1)},
+            {rules(R"js([{ "hostSuffixes": [".weaviate.cloud"], "hostPrefix": "Grpc-", "port": 443,
+                "tls": true }, { "port": 50051 }])js"),
+             rule(1)},
+            {rules(R"js([{ "hostSuffixes": [".weaviate.cloud"], "hostPrefix": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "port": 443, "tls": true }, { "port": 50051 }])js"),
+             rule(1)},
+            {rules(R"js([{ "hostSuffixes": [".weaviate.cloud"], "hostPrefix": "", "port": 443,
+                "tls": true }, { "port": 50051 }])js"),
+             rule(1)},
+            {rules(R"js([{ "hostSuffixes": [".weaviate.network"], "hostInsert": "a.b", "port": 1 },
+                { "port": 50051 }])js"),
+             rule(1)},
+            {rules(R"js([{ "hostSuffixes": [".weaviate.network"], "hostInsert": "-a", "port": 1 },
+                { "port": 50051 }])js"),
+             rule(1)},
+            {rules(_ts("[", cloudRule, R"js(, { "port": 0 }])js").c_str()), rule(2)},
+            {R"js({ "field": "$nope", "derive": [{ "port": 50051 }] })js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js({ "field": "$apikey", "derive": [{ "port": 50051 }] })js"_json,
+             "has a \"grpcOrigin\" that reads $apikey, a field with "
+             "\"secret\": true - an origin is a plain field"},
+        };
+        for (const auto &[spec, refusal] : refused) {
+            INFO(spec.toStyledString());
+            REQUIRE_ERROR(resolveDefinition(credentialNode(weaviate(spec))),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+
+        // Where it may not stand (the proxy's test_a_grpc_origin_stands_only_
+        // on_an_http_header_type_whose_origin_is_a_field)
+        auto grpcType = weaviate(cloud);
+        grpcType["transport"] = "grpc";
+        grpcType["allow"] = R"js([{ "url": "^/weaviate\\.v1\\.Weaviate/(Search|BatchObjects)$" }])js"_json;
+        grpcType["deny"] = R"js([{ "header": { "x-mode": "^admin$" } }])js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(grpcType)),
+                      Ec::InvalidParam,
+                      "has the transport grpc, which has no \"grpcOrigin\": an "
+                      "HTTP type names its gRPC address so");
+        auto framed = weaviate(cloud);
+        framed["origin"] = "https://gateway.example.com";
+        framed["auth"] = R"js([
+            { "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2] } }
+        ])js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(framed)),
+                      Ec::InvalidParam,
+                      "takes its credential in a frame, so it has no "
+                      "\"grpcOrigin\"");
+        auto queried = weaviate(cloud);
+        queried["auth"] = R"js([{ "type": "query", "name": "key", "value": "$apikey" }])js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(queried)),
+                      Ec::InvalidParam,
+                      "has a \"grpcOrigin\", so it takes its credential in "
+                      "headers only (written as gRPC metadata)");
+        const std::string notField =
+            "has a \"grpcOrigin\", which only a type whose origin is a "
+            "connection's field (\"$field\") takes";
+        auto fixed = weaviate(cloud);
+        fixed["origin"] = "https://api.example.com";
+        REQUIRE_ERROR(resolveDefinition(credentialNode(fixed)),
+                      Ec::InvalidParam, notField.c_str());
+        auto regional = weaviate(cloud);
+        regional.removeMember("origin");
+        regional["regions"] = R"js([
+            { "id": "global", "label": "International", "origin": "https://api.example.com/v1" }
+        ])js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(regional)),
+                      Ec::InvalidParam, notField.c_str());
+        auto templated = weaviate(cloud);
+        templated["origin"] = "https://$url.example.com";
+        REQUIRE_ERROR(resolveDefinition(credentialNode(templated)),
+                      Ec::InvalidParam, notField.c_str());
+        const std::vector<std::pair<const char *, json::Value>> beside{
+            {"customOrigin", R"js("$url")js"_json},
+            {"originList", R"js(2)js"_json},
+            {"hostPattern", R"js(["*.example.com"])js"_json},
+        };
+        for (const auto &[other, value] : beside) {
+            INFO(other);
+            auto type = weaviate(cloud);
+            type[other] = value;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam,
+                          _ts("has both \"grpcOrigin\" and \"", other,
+                              "\": a connection names where its requests go "
+                              "one way only")
+                              .c_str());
+        }
+        auto bodied = weaviate(cloud);
+        bodied["bodyTargets"] = R"js([{ "url": "^/c/", "method": "POST", "paths": ["/a"] }])js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(bodied)),
+                      Ec::InvalidParam,
+                      "has both \"grpcOrigin\" and \"bodyTargets\": a gRPC "
+                      "call's protobuf body is judged by no body target");
+        auto unlisted = weaviate(cloud);
+        unlisted.removeMember("grpcServices");
+        REQUIRE_ERROR(resolveDefinition(credentialNode(unlisted)),
+                      Ec::InvalidParam,
+                      "has a \"grpcOrigin\" but no \"grpcServices\": it "
+                      "serves its gRPC address for the services it lists");
+
+        // A login type takes none; an HTTP type without one still takes no
+        // "grpcServices"
+        auto database = loginType();
+        database["grpcOrigin"] = cloud;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(database)),
+                      Ec::InvalidParam,
+                      "has \"grpcOrigin\", which a login type (one with a "
+                      "\"protocol\") does not take");
+        auto plain = weaviate(cloud);
+        plain.removeMember("grpcOrigin");
+        REQUIRE_ERROR(resolveDefinition(credentialNode(plain)),
+                      Ec::InvalidParam,
+                      "has \"grpcServices\", which only a type whose "
+                      "transport is grpc has");
     }
 
     SECTION(

@@ -67,6 +67,15 @@ provider's own error code (``x-ms-error-code``, S3's ``<Code>``, a gRPC
 status's name, Milvus's status code) or the proxy's refusal code, and a
 sentence; never a body, a header's value, a provider's message, a signature
 or a secret.
+
+A type that serves its gRPC address too (``grpcOrigin``, Weaviate) is
+tested on both lanes, each reported apart (``check``: ``rest`` or ``grpc``,
+``address``: where it went, never the key): its REST half by its ``test``,
+or by :data:`READY_TEST` (``GET /v1/.well-known/ready``, as Weaviate's
+client checks it) when it declares none; its gRPC address by
+``grpc.health.v1.Health/Check`` (:data:`HEALTH_TEST`), through the gRPC
+relay as a run's call goes, which passes when the service answers
+``SERVING``. The type's rules judge both, as they judge every request.
 """
 
 from __future__ import annotations
@@ -156,6 +165,43 @@ _S3_CODE = re.compile(rb'<Code>([A-Za-z0-9._-]{1,64})</Code>')
 
 #: An Azure error code as x-ms-error-code names one (``ContainerNotFound``): any other header text is not returned.
 _AZURE_CODE = re.compile(r'[A-Za-z][A-Za-z0-9]{0,63}')
+
+#: The REST check of a type that serves its gRPC address too (``grpcOrigin``) and declares no
+#: test: Weaviate's readiness, as its client checks it (``/v1`` and ``/.well-known/ready``).
+READY_TEST = TypeTest(method='GET', path='/v1/.well-known/ready')
+
+#: The gRPC check of such a type, at its gRPC address: gRPC's own health service, an empty request.
+HEALTH_SERVICE = 'grpc.health.v1.Health'
+HEALTH_TEST = TypeTest(grpc=f'/{HEALTH_SERVICE}/Check')
+
+#: grpc.health.v1's serving statuses, by number; SERVING passes.
+_HEALTH_STATUSES = {0: 'UNKNOWN', 1: 'SERVING', 2: 'NOT_SERVING', 3: 'SERVICE_UNKNOWN'}
+_SERVING = 1
+
+
+class _HealthTypes(CredentialTypes):
+    """A gRPC check's table: the one type, which also takes gRPC's health service for the check (no type lists it)."""
+
+    def __init__(self, ctype: CredentialType) -> None:
+        super().__init__([ctype])
+        self._ctype = ctype
+
+    def for_grpc_service(self, service: str) -> Optional[CredentialType]:
+        return self._ctype if service == HEALTH_SERVICE else super().for_grpc_service(service)
+
+
+def _health_problem(response: bytes) -> Optional[str]:
+    """What a health check's answer says is wrong (its status, field 1, not SERVING), or None when it serves."""
+    try:
+        found = _fields(response).get(1, [])
+    except ValueError:
+        return 'an answer that is not a health check response'
+    if any(wire != 0 for wire, _ in found):
+        return 'an answer that is not a health check response'
+    status = found[-1][1] if found else 0
+    if status == _SERVING:
+        return None
+    return f'the health service answered {_HEALTH_STATUSES.get(status, str(status))}'
 
 
 class _OneGrant:
@@ -348,9 +394,16 @@ async def _send_grpc(
     deadline: float,
     token: str,
     linger: Optional[Callable[['asyncio.Future[Any]'], None]] = None,
+    types: Optional[CredentialTypes] = None,
+    problem_of: Optional[Callable[[bytes], Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """
     Make the one gRPC call through a relay holding the Test's grant alone; its answer, read for its status only.
+
+    ``types`` is the relay's table (the type alone, unless given: a
+    ``grpcOrigin`` type's health check's, :class:`_HealthTypes`), and
+    ``problem_of`` reads an OK answer for what it says is wrong (the health
+    status), in place of the test's ``statusField``.
 
     The call's deadline is :data:`TEST_TIMEOUT` or what is left of the
     Test's, whichever is sooner, measured as the worker starts it; the wait
@@ -372,7 +425,7 @@ async def _send_grpc(
             return grpc.StatusCode.DEADLINE_EXCEEDED, b''
         return _call_grpc(port, test, left, token)
 
-    relay = relay_for(_OneGrant(grant, token), CredentialTypes([ctype]), meter)
+    relay = relay_for(_OneGrant(grant, token), types if types is not None else CredentialTypes([ctype]), meter)
     server = await asyncio.start_server(relay.handle, '127.0.0.1', 0)
     worker: Optional['asyncio.Future[Tuple[Optional[grpc.StatusCode], bytes]]'] = None
     try:
@@ -398,10 +451,72 @@ async def _send_grpc(
         return _result(None, ok=False, refusal=status.name, message=f'The proxy answered {status.name}')
     if status is not None:
         return _result(None, ok=False, code=status.name, message=f'gRPC {status.name}')
+    if problem_of is not None:
+        problem = problem_of(response)
+        if problem is not None:
+            return _result(None, ok=False, code='health', message=f'gRPC OK, but {problem}')
+        return _result(None, ok=True, message='gRPC OK')
     problem = _status_problem(response) if test.status_field else None
     if problem is not None:
         return _result(None, ok=False, code='status_field', message=f'gRPC OK, but {problem}')
     return _result(None, ok=True, message='gRPC OK')
+
+
+async def _grpc_check(
+    ctype: CredentialType,
+    grant: Grant,
+    relay_for: Optional[GrpcRelayFor],
+    audit: Callable[[str], None],
+    deadline: float,
+    token: str,
+    linger: Optional[Callable[['asyncio.Future[Any]'], None]],
+) -> Dict[str, Any]:
+    """
+    A ``grpcOrigin`` type's gRPC check: gRPC's health service at the connection's gRPC address, through the gRPC relay.
+
+    Args:
+        ctype: The type.
+        grant: The connection's grant (its ``grpc_origin``).
+        relay_for: Makes the relay, as for a gRPC test; None where the service runs no gRPC listener.
+        audit: Where the call's audit line goes.
+        deadline: The Test's deadline, on the running loop's clock.
+        token: The Test's engine token.
+        linger: As for :func:`_send_grpc`.
+
+    Returns:
+        One result, ``check`` ``grpc`` and ``address`` the gRPC address,
+        its message naming that address (never the key).
+    """
+    address = grant.grpc_origin
+    remaining = deadline - asyncio.get_running_loop().time()
+    if relay_for is None:
+        result = _result(
+            None,
+            ok=False,
+            code='unavailable',
+            message='this egress proxy runs no gRPC listener, so the gRPC address cannot be tested here',
+        )
+    elif remaining <= 0:
+        result = _result(None, ok=False, code='timed_out', message='The Test ran out of time before this')
+    else:
+        try:
+            result = await _send_grpc(
+                ctype,
+                HEALTH_TEST,
+                grant,
+                relay_for,
+                audit,
+                deadline,
+                token,
+                linger,
+                types=_HealthTypes(ctype),
+                problem_of=_health_problem,
+            )
+        except asyncio.TimeoutError:
+            result = _result(None, ok=False, code='timed_out', message='The provider did not answer in time')
+    result.update(check='grpc', address=address)
+    result['message'] = f'gRPC at {address}: {result["message"]}'
+    return result
 
 
 async def _run_login_test(
@@ -732,6 +847,11 @@ async def run_connection_test(
     if getattr(ctype, 'protocol', None):
         return await _run_login_test(ctype, targets, grant_for=grant_for, lane=lane, needs=needs, audit=audit)
     test = ctype.test_list if listing else ctype.test
+    # A type that serves its gRPC address too (grpcOrigin): its REST half checked by its test, or
+    # by Weaviate's readiness when it declares none; its gRPC address by the health service below
+    both = ctype.grpc_origin is not None
+    if test is None and both and not listing:
+        test = READY_TEST
     if test is None:
         which = 'a listing test' if listing else 'a test'
         return {'ok': False, 'available': False, 'message': f'The {ctype.name} type declares no {which}', 'results': []}
@@ -758,6 +878,8 @@ async def run_connection_test(
     token = secrets.token_urlsafe(32)
     results: List[Dict[str, Any]] = []
     stopped: List[str] = []
+    # The last grant read: a grpcOrigin type's gRPC check goes on it
+    held: Optional[Grant] = None
     for index, scope in enumerate(runs):
         remaining = deadline - loop.time()
         if remaining <= 0:
@@ -782,6 +904,7 @@ async def run_connection_test(
             results.append(_result(scope, ok=False, code='gone', message=gone))
             stopped = [target for target in runs[index + 1 :] if target is not None]
             break
+        held = grant
         remaining = deadline - loop.time()
         if remaining <= 0:
             results.append(_result(scope, ok=False, code='timed_out', message='The Test ran out of time before this'))
@@ -802,6 +925,15 @@ async def run_connection_test(
             results.append(
                 _result(scope, ok=False, code='unreachable', message=f'The request failed: {type(error).__name__}')
             )
+        if both:
+            # Which lane and address each result is of: the REST origin here
+            results[-1].update(check='rest', address=grant.origin)
+            results[-1]['message'] = f'REST at {grant.origin}: {results[-1]["message"]}'
+
+    # A grpcOrigin type's gRPC address, checked apart on the last grant read (none read: the
+    # REST results say why, and there is nothing to check it with)
+    if both and held is not None:
+        results.append(await _grpc_check(ctype, held, grpc_relay, audit, deadline, token, linger))
 
     answer: Dict[str, Any] = {
         'ok': bool(results) and all(result['ok'] for result in results),

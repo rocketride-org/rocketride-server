@@ -141,6 +141,7 @@ from ai.egress.credential_types import (
     basic_auth_problem,
     credential_types,
     custom_origin_problem,
+    grpc_origin_problem,
     held_fields,
     load_credential_types,
     normalize_connection_fields,
@@ -789,8 +790,11 @@ def _check_declared(
         return None if fields is None else dict(fields)
 
     # A store's own TLS (O7): a CA that loads and a verify switch that is true
-    # or false, refused here so the form says so, not at the first request
-    found = tls_field_problem(ctype, fields) or custom_origin_problem(ctype, fields)
+    # or false, refused here so the form says so, not at the first request;
+    # likewise a connection's own origin, and its own gRPC URL (grpcOrigin)
+    found = (
+        tls_field_problem(ctype, fields) or custom_origin_problem(ctype, fields) or grpc_origin_problem(ctype, fields)
+    )
     if found is not None:
         raise _refuse(f'fields.{found[0]}', found[1])
     held = kept or {}

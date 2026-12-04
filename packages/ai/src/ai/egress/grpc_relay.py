@@ -52,7 +52,10 @@ TLS (ALPN ``h2``) with a context of its own. Each stream is relayed:
   as the HTTP relay judges one (``http_relay.requested_host``) and reached
   over TLS on 443 with the relay's own context (never a connection's CA); a
   type with none refuses a call that names one. The metadata never goes
-  upstream.
+  upstream. An HTTP type that serves its gRPC address too (``grpcOrigin``,
+  Weaviate's gRPC beside its REST) is picked by its ``grpcServices`` as a
+  gRPC type is, and its calls go to the grant's ``grpc_origin``: the
+  connection's own gRPC URL, or the address derived from its REST origin.
 - **Its body** streams both ways as it comes, frame by frame. Flow control is
   coupled: data from one side is acknowledged only once the other side has
   taken it, so nothing is buffered beyond the windows.
@@ -1146,6 +1149,13 @@ class _Stream:
             raise _refusal_of(refused.status, str(refused)) from None
         if named is not None:
             grant = replace(grant, origin=f'https://{named}', origins=(f'https://{named}',))
+
+        # Step 4c: an HTTP type that serves its gRPC address too (grpcOrigin): its calls go there,
+        # never to its REST origin (the grant holds both: the connection's own, or derived)
+        if provider.grpc_origin is not None:
+            if not grant.grpc_origin:
+                raise _Refusal(PERMISSION_DENIED, f'The {provider.name} connection has no gRPC address')
+            grant = replace(grant, origin=grant.grpc_origin, origins=(grant.grpc_origin,))
 
         # Step 5: a token trade, after the rules pass with a stand-in, so a refused call mints nothing
         if provider.token_flow is not None:

@@ -142,6 +142,10 @@ class Grant:
             order its field lists them (a type's ``originList``), the relay
             failing over among them; ``(origin,)`` when it names one, as
             it is made when none is given.
+        grpc_origin: For a type that serves its gRPC address too
+            (``grpcOrigin``), where the gRPC relay sends its calls: the
+            connection's own gRPC URL, else the address derived from its
+            REST origin; ``''`` for any other type.
     """
 
     control_id: str
@@ -157,6 +161,7 @@ class Grant:
     read: int = field(default_factory=ticket, hash=False, compare=False, repr=False)
     whole_list: bool = field(default=False, hash=False)
     origins: Tuple[str, ...] = field(default=(), hash=False)
+    grpc_origin: str = field(default='', hash=False)
 
     def __post_init__(self) -> None:
         """Freeze the fields and secrets, so a grant the cache shares cannot change under a request; one origin is a list of one."""
