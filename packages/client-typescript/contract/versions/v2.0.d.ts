@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: ca77dcd9c8780c915be135f1322e86e86156b024
+// Source commit: da94165db6a55a6f2179200b9ffa2286f112d555
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -4106,7 +4106,7 @@ export interface CredentialBinding {
     status: "bound" | "unbound" | "insufficient" | "unchecked";
     /** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
     level?: "user" | "team" | "org";
-    /** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
+    /** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`), except at a team the caller's own `list` does not reach (a dev team read for a key with no home team): then `level` alone. */
     connection?: {
         id: string;
         name: string;

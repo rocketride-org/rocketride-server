@@ -54,6 +54,7 @@ from ai.egress.credential_types import (
     load_credential_types,
     normalize_connection_fields,
     parse_type,
+    scope_pattern_refusal,
 )
 
 from .types_fixture import (
@@ -157,8 +158,8 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         ('header', 'authorization', 'Bearer $apikey', True)
     ]
     assert compatible.fields == ('url', 'apikey')
-    # ... and a Milvus may take none either
-    assert sorted(t.name for t in types if any(p.optional for p in t.auth)) == ['milvus', 'openai_compatible']
+    # ... and a Milvus or a Qdrant may take none either
+    assert sorted(t.name for t in types if any(p.optional for p in t.auth)) == ['milvus', 'openai_compatible', 'qdrant']
     # Milvus is served over gRPC: its key base64 in the authorization metadata,
     # the one service it lists, its allow list held to the calls store_milvus makes
     milvus = types.get('milvus')
@@ -276,8 +277,11 @@ def test_each_api_key_tool_type_loads_with_its_origin_header_base_and_rules(name
         value,
         False,
     )
-    assert ctype.fields == ('apikey',)
-    # a key, no scopes, no usage parser, no body targets, no signer or token trade
+    # a key, and for reducto and twelvelabs a connection's own endpoint (customOrigin)
+    custom = name in ('reducto', 'twelvelabs')
+    assert ctype.fields == (('apikey', 'customEndpoint') if custom else ('apikey',))
+    assert ctype.custom_origin_field == ('customEndpoint' if custom else '')
+    # no scopes, no usage parser, no body targets, no signer or token trade
     assert not ctype.scoped and not ctype.usage and not ctype.include_usage and not ctype.body_targets
     assert ctype.signing is None and ctype.token_flow is None
     # only the calls its node makes: an allow list, each rule a path and its method, and no deny list
@@ -300,9 +304,25 @@ def test_the_discord_gateway_takes_its_token_in_identify_and_resume_only():
 def test_qdrant_has_scopes_and_an_allow_list_naming_them():
     qdrant = fixture_types().get('qdrant')
     assert qdrant.scoped and qdrant.rules.enforced
-    assert qdrant.fields == ('url', 'apikey', 'scopes')
+    assert qdrant.fields == ('url', 'apikey', 'scopes', 'caCertificate')
     assert qdrant.rules.allow[0].url == '^/collections/($scopes)(/|$)'
     assert not fixture_types().get('openai').rules.enforced
+
+
+def test_qdrant_takes_a_keyless_server_and_a_private_ca():
+    qdrant = fixture_types().get('qdrant')
+    # The key is optional, and so is its placement: a keyless connection sends no api-key header
+    (placement,) = qdrant.auth
+    assert (placement.kind, placement.name, placement.value.text, placement.optional) == (
+        'header',
+        'api-key',
+        '$apikey',
+        True,
+    )
+    assert placement.left_out({'url': 'http://qdrant.internal:6333'}.get)
+    assert placement.left_out({'apikey': ''}.get) and not placement.left_out({'apikey': 'k'}.get)
+    # A CA its certificate is checked against, beside the usual roots; never the switch that turns the check off
+    assert (qdrant.tls.ca, qdrant.tls.verify) == ('caCertificate', '')
 
 
 def test_qdrant_checks_the_collections_a_query_or_a_new_collection_names_in_its_body():
@@ -630,6 +650,10 @@ TLS_REFUSED = [
         'has a "tls" verify, which only a type whose requests are signed may name: any other would send its '
         'secret to whoever answers',
     ),
+    (
+        {'ca': '$url', 'verify': '$url'},
+        'has a "tls" whose ca and verify both read $url: a CA\'s text and the verify switch are two fields',
+    ),
     ({'ca': '$nope'}, 'reads $nope, which is none of its fields'),
     (
         {'ca': '$apikey'},
@@ -650,6 +674,234 @@ def test_a_tls_form_both_parsers_take_is_read(tls):
 @pytest.mark.parametrize('tls, refusal', TLS_REFUSED)
 def test_a_tls_form_both_parsers_refuse_is_refused_in_the_engines_words(tls, refusal):
     assert refusal in str(_refused(bearer(tls=tls)))
+
+
+#: Members of a scoped type (url, apikey, scopes; its rule on ``/c/($scopes)``) both parsers take for
+#: ``scopePatterns``. The engine's test "a scopePatterns member is checked in the proxy's words" reads
+#: the same lists.
+SCOPE_PATTERNS_TAKEN = [
+    {'scopePatterns': True, 'objectPaths': ['/c/{scope}/{object*}']},
+    {'scopePatterns': False},
+    {'scopePatterns': False, 'objectPaths': ['/c/{scope}/{object*}']},
+]
+
+#: Members both refuse on that type, and the refusal each gets.
+SCOPE_PATTERNS_REFUSED = [
+    ({'scopePatterns': 'true'}, 'has a "scopePatterns" that is not true or false'),
+    ({'scopePatterns': 1}, 'has a "scopePatterns" that is not true or false'),
+    ({'scopePatterns': None}, 'has a "scopePatterns" that is not true or false'),
+    (
+        {'scopePatterns': True},
+        'has "scopePatterns" but no "objectPaths": a pattern names the scope an object path starts with',
+    ),
+]
+
+
+def _scoped_type(**members):
+    return bearer(scoped=True, allow=[{'url': '^/c/($scopes)(/|$)'}], **members)
+
+
+@pytest.mark.parametrize('members', SCOPE_PATTERNS_TAKEN)
+def test_a_scope_patterns_member_both_parsers_take_is_read(members):
+    ctype = parse_type('acme', _scoped_type(**members))
+    assert ctype.scope_patterns is members['scopePatterns']
+
+
+@pytest.mark.parametrize('members, refusal', SCOPE_PATTERNS_REFUSED)
+def test_a_scope_patterns_member_both_parsers_refuse_is_refused_in_the_engines_words(members, refusal):
+    assert refusal in str(_refused(_scoped_type(**members)))
+
+
+#: Members of that type both parsers take for ``scopeListing``; the engine's "a scopeListing member is
+#: checked in the proxy's words" reads the same lists.
+SCOPE_LISTING_TAKEN = [
+    {'scopePatterns': True, 'objectPaths': ['/c/{scope}/{object*}'], 'scopeListing': 's3-list-buckets'},
+    {'scopePatterns': True, 'objectPaths': ['/c/{scope}/{object*}'], 'scopeListing': 'azure-list-containers'},
+    {'scopeListing': ''},
+]
+
+#: Members both refuse on that type, and the refusal each gets.
+SCOPE_LISTING_REFUSED = [
+    (
+        {'scopePatterns': True, 'objectPaths': ['/c/{scope}/{object*}'], 'scopeListing': 'gcs-list-buckets'},
+        'has a "scopeListing" that names no listing the proxy filters (s3-list-buckets or azure-list-containers)',
+    ),
+    (
+        {'scopePatterns': True, 'objectPaths': ['/c/{scope}/{object*}'], 'scopeListing': True},
+        'has a "scopeListing" that names no listing the proxy filters (s3-list-buckets or azure-list-containers)',
+    ),
+    (
+        {'scopeListing': 's3-list-buckets'},
+        'has "scopeListing" but no "scopePatterns": a listing is filtered to the connection\'s patterns',
+    ),
+    (
+        {'scopePatterns': False, 'scopeListing': 's3-list-buckets'},
+        'has "scopeListing" but no "scopePatterns": a listing is filtered to the connection\'s patterns',
+    ),
+]
+
+
+@pytest.mark.parametrize('members', SCOPE_LISTING_TAKEN)
+def test_a_scope_listing_member_both_parsers_take_is_read(members):
+    assert parse_type('acme', _scoped_type(**members)).scope_listing == members['scopeListing']
+
+
+@pytest.mark.parametrize('members, refusal', SCOPE_LISTING_REFUSED)
+def test_a_scope_listing_member_both_parsers_refuse_is_refused_in_the_engines_words(members, refusal):
+    assert refusal in str(_refused(_scoped_type(**members)))
+
+
+def test_a_grpc_type_takes_no_scope_listing():
+    assert 'has the transport grpc, which has no "scopeListing"' in str(_refused(_grpc(scopeListing='')))
+
+
+def test_the_shipped_stores_name_their_listings():
+    listings = {ctype.name: ctype.scope_listing for ctype in fixture_types() if ctype.scope_listing}
+    assert listings == {'s3': 's3-list-buckets', 'azure_blob': 'azure-list-containers'}
+
+
+def test_a_grpc_type_takes_no_scope_patterns():
+    assert 'has the transport grpc, which has no "scopePatterns"' in str(_refused(_grpc(scopePatterns=False)))
+
+
+def test_the_shipped_stores_take_patterns_and_no_other_type_does():
+    taking = {ctype.name for ctype in fixture_types() if ctype.scope_patterns}
+    assert taking == {'s3', 'azure_blob', 'google_storage'}
+
+
+def test_a_pattern_that_is_not_one_is_refused_for_a_type_that_takes_them_and_read_as_a_name_elsewhere():
+    patterned = parse_type('acme', _scoped_type(scopePatterns=True, objectPaths=['/c/{scope}/{object*}']))
+    plain = parse_type('acme', _scoped_type())
+    assert scope_pattern_refusal(patterned, ['logs-*', '[ab'], 'fields.scopes') == (
+        'fields.scopes holds a pattern where a "[" opens a class it never closes'
+    )
+    assert scope_pattern_refusal(patterned, ['logs-*', '[ab]*', 'plain'], 'fields.scopes') is None
+    # every target a name on a type that takes no patterns: a quoted database name may hold "["
+    assert scope_pattern_refusal(plain, ['[ab'], 'fields.scopes') is None
+
+
+#: Forms of ``customOrigin`` both parsers take on a plain type (url, apikey, and host in a
+#: group). The engine's test "a customOrigin member is checked in the proxy's words" reads the
+#: same lists, on the same type.
+CUSTOM_ORIGIN_TAKEN = ['$url']
+
+#: Forms both refuse on that type, and the refusal each gets.
+CUSTOM_ORIGIN_REFUSED = [
+    ('url', 'has a "customOrigin" that is not "$field"'),
+    ('$', 'has a "customOrigin" that is not "$field"'),
+    (7, 'has a "customOrigin" that is not "$field"'),
+    ('$nope', 'reads $nope, which is none of its fields'),
+    ('$apikey', 'has a "customOrigin" that reads $apikey, a field with "secret": true - an origin is a plain field'),
+    # a connection's fields are kept by path: one in a group would never be read
+    ('$host', 'has a "customOrigin" that reads $host, which is not one top-level field of the type'),
+]
+
+
+def _custom_origin_type(custom):
+    """The plain type both parsers' customOrigin lists are read on: url, apikey, and host in a group."""
+    schema = bearer('https://api.example.com', names=('url', 'apikey'), customOrigin=custom)
+    schema['properties'].append({'name': 'more', 'properties': [{**field('host'), 'path': 'more.host'}]})
+    return schema
+
+
+@pytest.mark.parametrize('custom', CUSTOM_ORIGIN_TAKEN)
+def test_a_custom_origin_form_both_parsers_take_is_read(custom):
+    assert parse_type('acme', _custom_origin_type(custom)).custom_origin_field == 'url'
+
+
+@pytest.mark.parametrize('custom, refusal', CUSTOM_ORIGIN_REFUSED)
+def test_a_custom_origin_form_both_parsers_refuse_is_refused_in_the_engines_words(custom, refusal):
+    assert refusal in str(_refused(_custom_origin_type(custom)))
+
+
+#: Values of ``defaultPort`` both parsers take on a connection-origin type (url, apikey), and
+#: the port each scheme then gets (None: its own 443 or 80). The engine's test "a defaultPort
+#: member is checked in the proxy's words" reads the same lists.
+DEFAULT_PORT_TAKEN = [
+    (6333, {'http': 6333, 'https': 6333}),
+    (1, {'http': 1, 'https': 1}),
+    (65535, {'http': 65535, 'https': 65535}),
+    ({'http': 19530}, {'http': 19530, 'https': None}),
+    ({'https': 8443}, {'http': None, 'https': 8443}),
+    ({'http': 19530, 'https': 443}, {'http': 19530, 'https': 443}),
+]
+
+#: The three refusals, in both parsers' words.
+DEFAULT_PORT_NOT_A_PORT = 'has a "defaultPort" that is neither a port from 1 to 65535 nor an object of them by scheme'
+DEFAULT_PORT_SCHEMES_REFUSED = 'has a "defaultPort" whose schemes are not one or both of http and https'
+DEFAULT_PORT_FOR_HTTP = 'has a "defaultPort" whose port for http is not one from 1 to 65535'
+
+#: Values both refuse on that type, and the refusal each gets (a port is a JSON integer from 1 to 65535).
+DEFAULT_PORT_REFUSED = [
+    (0, DEFAULT_PORT_NOT_A_PORT),
+    (65536, DEFAULT_PORT_NOT_A_PORT),
+    (-1, DEFAULT_PORT_NOT_A_PORT),
+    (6333.0, DEFAULT_PORT_NOT_A_PORT),
+    ('6333', DEFAULT_PORT_NOT_A_PORT),
+    (True, DEFAULT_PORT_NOT_A_PORT),
+    (None, DEFAULT_PORT_NOT_A_PORT),
+    ([6333], DEFAULT_PORT_NOT_A_PORT),
+    ({}, DEFAULT_PORT_SCHEMES_REFUSED),
+    ({'ftp': 21}, DEFAULT_PORT_SCHEMES_REFUSED),
+    ({'HTTP': 19530}, DEFAULT_PORT_SCHEMES_REFUSED),
+    ({'http': 19530, 'grpc': 1}, DEFAULT_PORT_SCHEMES_REFUSED),
+    ({'http': 0}, DEFAULT_PORT_FOR_HTTP),
+    ({'http': '19530'}, DEFAULT_PORT_FOR_HTTP),
+    ({'http': 19530.0}, DEFAULT_PORT_FOR_HTTP),
+    ({'http': True}, DEFAULT_PORT_FOR_HTTP),
+    ({'http': None}, DEFAULT_PORT_FOR_HTTP),
+    ({'https': 70000}, 'has a "defaultPort" whose port for https is not one from 1 to 65535'),
+]
+
+#: The refusal of a defaultPort on a type whose origin is not a connection's field.
+DEFAULT_PORT_NOT_FIELD = 'has a "defaultPort", which only a type whose origin is a connection\'s field ("$field") takes'
+
+
+@pytest.mark.parametrize('port, by_scheme', DEFAULT_PORT_TAKEN)
+def test_a_default_port_both_parsers_take_is_read(port, by_scheme):
+    # On an HTTP type, and on a gRPC type (the gRPC relay reads the same origin)
+    for schema in (bearer(defaultPort=port), _grpc(defaultPort=port)):
+        ctype = parse_type('acme', schema)
+        assert {scheme: ctype.default_port_for(scheme) for scheme in ('http', 'https')} == by_scheme
+
+
+@pytest.mark.parametrize('port, refusal', DEFAULT_PORT_REFUSED)
+def test_a_default_port_both_parsers_refuse_is_refused_in_the_engines_words(port, refusal):
+    assert refusal in str(_refused(bearer(defaultPort=port)))
+
+
+def test_a_type_with_no_default_port_keeps_every_schemes_own():
+    plain = parse_type('acme', bearer())
+    assert plain.default_port == () and plain.default_port_for('http') is None
+
+
+def test_a_default_port_is_only_for_a_type_whose_origin_is_a_connections_field():
+    # A fixed origin, a region's and a host template's name their own port
+    assert DEFAULT_PORT_NOT_FIELD in str(_refused(bearer('https://api.example.com', defaultPort=6333)))
+    assert DEFAULT_PORT_NOT_FIELD in str(_refused(bearer('https://api.example.com', defaultPort={'http': 19530})))
+    assert DEFAULT_PORT_NOT_FIELD in str(_refused(regional(defaultPort=6333)))
+    # A frame type's socket opens to its fixed origin
+    frame = [{'type': 'frame', 'pointer': '/d/token', 'when': {'/op': [2]}, 'value': '$apikey'}]
+    refused = _refused(kind(frame, 'https://gateway.example.com', names=('apikey',), defaultPort=6333))
+    assert 'takes its credential in a frame, so it has no "defaultPort"' in str(refused)
+    # A login type's login lane resolves its own origin: a member it does not take
+    assert 'defaultPort' in str(_refused(login(defaultPort=6333)))
+
+
+def test_qdrant_s_and_milvus_s_urls_with_no_port_go_where_their_old_nodes_went():
+    # Qdrant: the old node always added 6333, and Qdrant Cloud answers REST on it as on 443
+    qdrant = fixture_types().get('qdrant')
+    assert (qdrant.default_port_for('http'), qdrant.default_port_for('https')) == (6333, 6333)
+    # Milvus: the local profile dialled http://host:19530, the cloud profile https://host on 443
+    # (a Zilliz Cloud serverless URL names no port)
+    milvus = fixture_types().get('milvus')
+    assert (milvus.default_port_for('http'), milvus.default_port_for('https')) == (19530, None)
+    assert {t.name for t in fixture_types() if t.default_port} == {'qdrant', 'milvus'}
+
+
+def test_the_types_whose_old_nodes_read_an_endpoint_from_the_environment_take_a_custom_one():
+    for name in ('google_storage', 'twelvelabs', 'reducto'):
+        assert fixture_types().get(name).custom_origin_field == 'customEndpoint'
 
 
 def test_a_token_flows_other_required_fields_may_be_plain():

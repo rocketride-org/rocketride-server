@@ -70,6 +70,8 @@ class _Blob:
         self.name = name
         self._data = OBJECTS[bucket].get(name)
         self.size = None
+        # The stand-in's objects have one version each, which the node reads through
+        self.generation = 1
 
     def reload(self):
         if self._data is None:
@@ -86,8 +88,12 @@ class _Bucket:
     def __init__(self, name: str):
         self.name = name
 
-    def blob(self, name: str) -> _Blob:
-        return _Blob(self.name, name)
+    def blob(self, name: str, generation=None) -> _Blob:
+        blob = _Blob(self.name, name)
+        if generation is not None:
+            # A handle of one generation, as the node reads through after sizing it
+            blob.reload()
+        return blob
 
     def list_blobs(self, prefix: str = '', max_results: int = 10):
         return [SimpleNamespace(name=name) for name in sorted(OBJECTS[self.name]) if name.startswith(prefix)][
@@ -98,7 +104,7 @@ class _Bucket:
 class _Client:
     """The storage client: local handles, no I/O at construction."""
 
-    def __init__(self, project=None, credentials=None):
+    def __init__(self, project=None, credentials=None, client_options=None, _http=None):
         self.project = project
 
     def bucket(self, name: str) -> _Bucket:
@@ -110,9 +116,11 @@ class _Client:
 
 @pytest.fixture(autouse=True)
 def stand_in_gcs(monkeypatch):
-    """Replace the storage library, the package install and the credential for every replica's import."""
+    """Replace the storage library and the package install, and give every replica's control its connection."""
     import google.cloud
-    import nodes.core.gcp_auth as gcp_auth
+    import rocketlib
+
+    from test._egress import egress_credential
 
     storage = ModuleType('google.cloud.storage')
     storage.Client = _Client
@@ -121,7 +129,10 @@ def stand_in_gcs(monkeypatch):
     depends = ModuleType('depends')
     depends.depends = lambda *args, **kwargs: None
     monkeypatch.setitem(sys.modules, 'depends', depends)
-    monkeypatch.setattr(gcp_auth, 'get_gcp_credentials', lambda cfg, scopes: (object(), 'project-1'))
+    # The node holds no key: ``self.server`` (a property of the engine's base class,
+    # which each replica's own IGlobal subclasses) hands it its connection at the proxy
+    server = SimpleNamespace(credential=lambda: egress_credential('http://127.0.0.1:9/h/google_storage'))
+    monkeypatch.setattr(rocketlib.IGlobalBase, 'server', server)
 
 
 # ==== Calls =========================================================================

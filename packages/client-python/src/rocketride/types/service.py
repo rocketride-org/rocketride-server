@@ -192,7 +192,7 @@ class CREDENTIAL_BINDING(TypedDict, total=False):
     level: Literal[
         'user', 'team', 'org'
     ]  # Whose connection it is: bound, insufficient, connection_mismatch, lists_no_target
-    connection: CREDENTIAL_CONNECTION  # The connection: bound, insufficient, connection_mismatch, lists_no_target
+    connection: CREDENTIAL_CONNECTION  # The connection: as level, except at a team the caller's list does not reach (then level alone)
     missing: List[str]  # The scopes needed beyond the connection's: when insufficient
     reason: CREDENTIAL_BINDING_REASON  # Why: when unbound or unchecked
     message: str  # A sentence saying why: with reason

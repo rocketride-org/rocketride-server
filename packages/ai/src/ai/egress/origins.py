@@ -38,7 +38,8 @@ migrated:
   another address cannot be served (its key was given for that address, not
   the type's), so it is refused at lookup and listed with the reason, for the
   person to create it again. A saved origin that is the type's own, or none,
-  is no problem.
+  is no problem, nor is any on a row that names its own origin in its type's
+  ``customOrigin`` field (its requests go there).
 
 A type with regions, or a host template, reads a row saved before it the
 same way (R269), when the row holds no value in the field it reads:
@@ -62,7 +63,7 @@ import threading
 from typing import Any, Mapping, Optional, Protocol, Set, Tuple
 from urllib.parse import urlsplit
 
-from .credential_types import REGION_FIELD, CredentialType, Region, host_labels
+from .credential_types import REGION_FIELD, CredentialType, Region, check_connection_origin, host_labels
 
 _log = logging.getLogger(__name__)
 
@@ -253,14 +254,18 @@ def origin_problem(account: SavedRow, ctype: CredentialType) -> Optional[str]:
     """
     Why a row cannot be served at its type's fixed origin, or None when it can.
 
-    A type with a fixed origin sends every request there. A row saved with
-    another origin of its own (compared as ``scheme://host[:port]``, the
-    scheme's port when none is named) had its key given for that address, so
-    it is refused rather than sent elsewhere. A saved origin that is the
-    type's own, none at all, or a type whose origin is a field (read by
-    :func:`effective_fields`) is no problem. For a type with regions or a
-    host template, a row holding nothing in the field it reads has a problem
-    when its saved origin maps to no region, or to no labels on the suffix.
+    A type with a fixed origin sends a request there unless the connection
+    names its own (``customOrigin``): a row whose field for it holds an
+    http(s) URL (``check_connection_origin``) sends its requests to that URL,
+    so its saved origin is never read and is no problem. Otherwise a row
+    saved with another origin of its own (compared as
+    ``scheme://host[:port]``, the scheme's port when none is named) had its
+    key given for that address, so it is refused rather than sent elsewhere.
+    A saved origin that is the type's own, none at all, or a type whose
+    origin is a field (read by :func:`effective_fields`) is no problem. For
+    a type with regions or a host template, a row holding nothing in the
+    field it reads has a problem when its saved origin maps to no region, or
+    to no labels on the suffix.
 
     Args:
         account: The row (``AccountRef``, or a ``StoredRow`` as ``list`` reads it).
@@ -274,6 +279,13 @@ def origin_problem(account: SavedRow, ctype: CredentialType) -> Optional[str]:
     problem = (
         f'This connection was saved with its own address, which {label} connections no longer take: create it again'
     )
+
+    # A connection's own origin (customOrigin), a URL the type's check takes:
+    # its requests go there (task_identity._origin), never to the saved origin
+    if ctype.custom_origin_field:
+        custom = (account.fields or {}).get(ctype.custom_origin_field)
+        if isinstance(custom, str) and custom.strip() and check_connection_origin(custom.strip()) is not None:
+            return None
 
     # A type with regions or a host template: a saved origin, with nothing in
     # the field it reads, that maps to no region or no labels on its suffix

@@ -593,13 +593,15 @@ async def test_types_lists_each_type_with_its_label_and_fields_and_never_where_i
     qdrant = by_type['qdrant']
     assert set(qdrant) == {'type', 'label', 'description', 'fields'}
     assert qdrant['label'] == 'Qdrant' and qdrant['description']
-    assert [field['path'] for field in qdrant['fields']] == ['url', 'apikey', 'scopes']
-    assert [bool(field.get('secret')) for field in qdrant['fields']] == [False, True, False]
+    assert [field['path'] for field in qdrant['fields']] == ['url', 'apikey', 'scopes', 'caCertificate']
+    assert [bool(field.get('secret')) for field in qdrant['fields']] == [False, True, False, False]
     assert 'openai' in by_type
     labels = [kind['label'].lower() for kind in body['types']]
     assert labels == sorted(labels)
     # Where a credential is sent and what it may reach stay on the server
-    assert 'auth' not in json.dumps(body) and '$apikey' not in json.dumps(body)
+    # (no type's member: a description may well say "authentication")
+    assert not [kind['type'] for kind in body['types'] if {'auth', 'allow', 'deny', 'origin'} & set(kind)]
+    assert '$apikey' not in json.dumps(body)
     assert keyring.calls == []
 
 
@@ -1589,10 +1591,16 @@ def _pem_root() -> str:
     [
         {'type': 'openai', 'fields': {}, 'secretFields': {}},
         {'type': 'openai', 'fields': {}, 'secretFields': None},
-        {'type': 'qdrant', 'secretFields': {}},
-        {'type': 'qdrant', 'secretFields': None},
+        # A type with an address field as well (qdrant's key is optional since R121 A1)
+        {'type': 'dashscope', 'fields': {'url': 'https://dashscope.example.com'}, 'secretFields': {}},
+        {'type': 'dashscope', 'fields': {'url': 'https://dashscope.example.com'}, 'secretFields': None},
     ],
-    ids=['openai with empty secretFields', 'openai with secretFields omitted', 'qdrant with empty', 'qdrant omitted'],
+    ids=[
+        'openai with empty secretFields',
+        'openai with secretFields omitted',
+        'dashscope with empty',
+        'dashscope omitted',
+    ],
 )
 async def test_a_type_that_requires_its_key_refuses_a_connection_without_it_naming_apikey(keyring, over):
     args = _create_args(**over)
@@ -1624,12 +1632,17 @@ async def test_an_update_with_empty_secret_fields_clears_an_optional_key_and_is_
     assert secret_fields(keyring.secrets['own-local']) == {'apikey': ROTATED}
 
     # A type that requires its key keeps it: the update is refused, naming the field
+    keyring.add('own-dashscope', ORG, 'user', USER, provider='dashscope')
     before = len(keyring.updated)
     with pytest.raises(TaskError) as refused:
-        await _call(conn, 'update', credentialId='own', secretFields={})
+        await _call(conn, 'update', credentialId='own-dashscope', secretFields={})
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
-    assert str(refused.value) == 'A qdrant connection needs apikey in secretFields'
-    assert len(keyring.updated) == before and 'own' not in keyring.secrets
+    assert str(refused.value) == 'A dashscope connection needs apikey in secretFields'
+    assert len(keyring.updated) == before and 'own-dashscope' not in keyring.secrets
+
+    # A qdrant connection's key is optional (a keyless Qdrant, R121 A1): cleared as well
+    listed = await _call(conn, 'update', credentialId='own', secretFields={})
+    assert keyring.secrets['own'] == '{}' and listed['type'] == 'qdrant'
 
 
 @pytest.mark.asyncio
@@ -1702,6 +1715,29 @@ async def test_a_stores_bad_tls_fields_are_refused_in_the_form(keyring, monkeypa
     await _call(_conn(), 'create', **_create_args(type='s3', fields=good, secretFields={'secretAccessKey': APIKEY}))
     kept = keyring.created[0]['fields']
     assert kept['caCertificate'] == good['caCertificate'] and kept['verifyCertificate'] is False
+
+
+@pytest.mark.asyncio
+async def test_a_custom_endpoint_that_is_no_url_is_refused_in_the_form_and_one_that_is_kept(keyring, monkeypatch):
+    """A connection's own origin (customOrigin) is checked as it is saved, not at the first request."""
+    from ....egress.types_fixture import fixture_schemas
+
+    schemas = {'reducto': {**fixture_schemas()['reducto'], 'type': 'reducto'}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+
+    with pytest.raises(TaskError, match='customEndpoint is an http or https URL') as refused:
+        await _call(
+            _conn(),
+            'create',
+            **_create_args(type='reducto', fields={'customEndpoint': 'eu.platform'}, secretFields={'apikey': APIKEY}),
+        )
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields.customEndpoint')
+
+    good = {'customEndpoint': 'https://eu.platform.reducto.ai'}
+    await _call(_conn(), 'create', **_create_args(type='reducto', fields=good, secretFields={'apikey': APIKEY}))
+    assert keyring.created[0]['fields']['customEndpoint'] == good['customEndpoint']
 
 
 @pytest.mark.asyncio
@@ -2171,17 +2207,26 @@ class _Tester:
     def __init__(self) -> None:
         self.calls: List[Tuple[str, str, List[str], bool]] = []
         self.release: Optional[Any] = None
+        # None: each Test's guard is released as it ends; a list: held there, as a lingering worker holds it
+        self.held: Optional[List[Any]] = None
 
     @property
     def _egress(self) -> '_Tester':
         return self
 
-    async def test_connection(self, provider, row_id, targets=(), *, listing=False, audit=None):
+    async def test_connection(self, provider, row_id, targets=(), *, listing=False, audit=None, release=None):
         self.calls.append((provider, row_id, list(targets), listing))
         audit('connection test: HEAD /alpha 200')
-        if self.release is not None:
-            await self.release.wait()
-        return {'ok': True, 'available': True, 'message': 'passed', 'results': []}
+        try:
+            if self.release is not None:
+                await self.release.wait()
+            return {'ok': True, 'available': True, 'message': 'passed', 'results': []}
+        finally:
+            # As the service does: the guard goes when the Test no longer holds the connection
+            if self.held is None:
+                release()
+            else:
+                self.held.append(release)
 
 
 @pytest.fixture
@@ -2267,6 +2312,26 @@ def test_declared_names_are_every_fixed_and_mapped_name_of_the_types_nodes(monke
     monkeypatch.setattr(task_credentials, 'service_credential', decl)
     names = task_credentials.declared_names('qdrant', [*decls, 'broken'])
     assert names == {'read', 'points_read', 'points_write'}
+
+
+@pytest.mark.asyncio
+async def test_the_guard_is_held_until_the_service_releases_it_after_a_lingering_worker(keyring, testable):
+    # R357: a gRPC Test's worker thread can outlive the answer; a second Test waits for it to end
+    server = _Tester()
+    server.held = []
+    conn, _ = _tester_conn(server)
+
+    first = await _call(conn, 'test', credentialId='own')
+    busy = await _call(conn, 'test', credentialId='own')
+    (release,) = server.held
+    release()
+    again = await _call(conn, 'test', credentialId='own')
+    # The guard is module state: the last Test's goes too, so no later test finds it held
+    server.held[-1]()
+
+    assert first['ok'] and again['ok']
+    assert busy == {'ok': False, 'available': False, 'message': 'A test of this connection is already running'}
+    assert len(server.calls) == 2
 
 
 @pytest.mark.asyncio
@@ -2976,8 +3041,10 @@ async def test_a_credential_deleted_between_the_check_and_the_change_is_refused(
         _info(org='org-2', **ORG_ADMIN),
         # Signed out
         None,
+        # The same person, no longer their home team's admin (R324: a refresh that took the role away)
+        _info(),
     ],
-    ids=['another-person', 'another-org', 'signed-out'],
+    ids=['another-person', 'another-org', 'signed-out', 'demoted'],
 )
 async def test_a_change_is_refused_when_the_session_changes_while_the_keyring_is_read(keyring, operation, replacement):
     # A team admin asks to change their home team's credential; while the
@@ -3252,14 +3319,16 @@ async def test_a_connection_saved_through_the_command_is_one_the_proxy_can_use(f
     lookup a node's request makes finds where to send and what to place.
     """
     conn = _conn()
-    created = await _call(conn, 'create', **_create_args(fields={'url': 'https://q.example.com', 'scopes': ['docs']}))
+    # The port written: the lookup is what this is about, not a type's default port
+    url = 'https://q.example.com:6333'
+    created = await _call(conn, 'create', **_create_args(fields={'url': url, 'scopes': ['docs']}))
     ref = file_keyring.get(created['id'])
     store = KeyringAccountStore(lambda control_id, node_id: (ref, (), ('docs',)) if node_id == 'qdrant_1' else None)
     control = '=control/' + 'a' * 32
 
     grant = await store.lookup(control, 'qdrant_1', 'qdrant')
 
-    assert grant is not None and grant.origin == 'https://q.example.com'
+    assert grant is not None and grant.origin == url
     assert dict(grant.secrets) == {'apikey': APIKEY} and grant.targets == ('docs',)
     assert render_auth(credential_types().get('qdrant'), grant).headers == (('api-key', APIKEY),)
 
@@ -3625,3 +3694,33 @@ async def test_an_egress_proxy_that_cannot_be_told_still_answers_success_and_log
     assert server.forgotten == ['own', 'own']
     assert len(said) == 2 and all('own' in line for line in said)
     _no_secret(said)
+
+
+@pytest.mark.asyncio
+async def test_a_buckets_pattern_is_kept_and_one_that_is_not_a_pattern_is_refused_in_the_form(keyring, monkeypatch):
+    """A connection's bucket may be a pattern (logs-*, * for every bucket); a broken one is refused as it is saved."""
+    from ....egress.types_fixture import fixture_schemas
+
+    schemas = {'s3': {**fixture_schemas()['s3'], 'type': 's3', 'scopePatterns': True}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    base = {'endpoint': 'https://minio.example.com', 'region': 'us-east-1', 'accessKeyId': 'AKIA'}
+
+    for scopes, field in ((['logs-*', 'logs-[a'], 'fields.scopes'),):
+        with pytest.raises(TaskError) as refused:
+            await _call(
+                _conn(),
+                'create',
+                **_create_args(type='s3', fields={**base, 'scopes': scopes}, secretFields={'secretAccessKey': APIKEY}),
+            )
+        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+        assert 'holds a pattern where a "[" opens a class it never closes' in str(refused.value)
+    assert keyring.created == []
+
+    await _call(
+        _conn(),
+        'create',
+        **_create_args(type='s3', fields={**base, 'scopes': ['logs-*', '*']}, secretFields={'secretAccessKey': APIKEY}),
+    )
+    assert keyring.created[0]['scopes'] == ('logs-*', '*')

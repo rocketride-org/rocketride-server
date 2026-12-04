@@ -298,17 +298,20 @@ def test_shared_cognee_example_topology_and_documentation():
         'name': 'Shared Cognee memory',
     }
 
+    # No key is written in: the LLM nodes reach Anthropic through a connection (Settings > Agent
+    # Connections), so the example carries no key of theirs, not even a variable (R279); Cognee's own
+    # key stays a variable, its node still taking it
     serialized = example_path.read_text(encoding='utf-8')
-    assert 'ROCKETRIDE_ANTHROPIC_KEY' in serialized
+    assert 'ROCKETRIDE_ANTHROPIC_KEY' not in serialized
     assert 'sk-' not in serialized
     assert 'ck_' not in serialized
-    api_keys = [cognee['config']['api_key']]
-    api_keys.extend(
-        component['config'][component['config']['profile']]['apikey']
-        for component in components
-        if component['provider'] == 'llm_anthropic'
-    )
-    assert all(value.startswith('${') and value.endswith('}') for value in api_keys)
+    api_key = cognee['config']['api_key']
+    assert api_key.startswith('${') and api_key.endswith('}')
+    anthropic = [component for component in components if component['provider'] == 'llm_anthropic']
+    assert len(anthropic) == 2
+    for component in anthropic:
+        assert 'apikey' not in component['config']
+        assert 'apikey' not in component['config'][component['config']['profile']]
 
     readme = (_NODE_DIR / 'README.md').read_text(encoding='utf-8').lower()
     for requirement in (

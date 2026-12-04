@@ -229,6 +229,71 @@ def through_relay(milvus):
             core.stop()
 
 
+class _Refusing(_Identity):
+    """The engine is held, and the label's grant refused with the proxy's own words."""
+
+    async def grant(self, engine, label, provider):
+        raise IdentityError(403, 'not_held', 'The milvus connection is not held by this run')
+
+
+def test_a_refused_connect_names_its_status_and_the_proxys_words_and_never_the_slot(milvus):
+    """R121 A2 item 12: the connect error says why again, with the label and the engine's token scrubbed."""
+    core = ProxyCore(workers=2, name='egress-milvus-refused')
+    core.start()
+    try:
+        relay = GrpcRelay(
+            identity=_Refusing(f'http://127.0.0.1:{milvus.port}', {}), types=_milvus_type(), allow_private=True
+        )
+        listener = core.add_tcp_listener('grpc', relay.handle, '127.0.0.1')
+        with pytest.raises(Exception) as failed:
+            Store(
+                _LOGICAL_TYPE,
+                {'collection': 'docs', 'score': 0.5},
+                {},
+                egress_credential(f'http://127.0.0.1:{listener.port}'),
+            )
+    finally:
+        ConnectionManager._reset_instance()
+        core.stop()
+
+    message = str(failed.value)
+    assert message.startswith('Failed to connect to Milvus through the egress proxy (')
+    # The cause is back: the proxy's own words, which name the type and never a value
+    assert 'The milvus connection is not held by this run' in message
+    # Never chained, and nothing of the slot in the text
+    assert failed.value.__cause__ is None and failed.value.__suppress_context__
+    for secret in _slot_parts():
+        assert secret not in message
+    assert milvus.calls == []
+
+
+def test_a_connect_error_that_quotes_the_slot_is_scrubbed_of_every_form_of_it():
+    from nodes.store_milvus.milvus import SCRUBBED, connect_failure
+
+    credential = egress_credential('http://127.0.0.1:1')
+    slot = grpc_slot_value(credential)
+    quoted = f'bad token {slot} / {base64.b64encode(slot.encode()).decode()} / {LABEL} / {ENGINE_TOKEN}'
+
+    class _Status:
+        name = 'UNAUTHENTICATED'
+
+    class _RpcError(Exception):
+        def code(self):
+            return _Status()
+
+        def details(self):
+            return quoted
+
+    message = connect_failure(_RpcError(), credential)
+
+    assert message.startswith(
+        'Failed to connect to Milvus through the egress proxy (_RpcError UNAUTHENTICATED): bad token '
+    )
+    for secret in _slot_parts():
+        assert secret not in message
+    assert message.count(SCRUBBED) == 4
+
+
 def _slot_parts():
     """Everything of the slot that must never reach the provider: the label, the engine's token and the slot."""
     slot = grpc_slot_value(egress_credential('http://127.0.0.1:1'))

@@ -74,7 +74,7 @@ from ai.account.pipe_deploy import listing_of
 from ai.common.dap import TransportBase
 from ai.common.list_rows import paginate_rows
 
-from .cmd_deploy import _DeployBase
+from .cmd_deploy import _DEPLOY_DONE_SESSION_CHANGED, _RUN_SESSION_CHANGED, _DeployBase
 from ..task_control import DeploymentRef, unattended_attribution
 
 
@@ -329,7 +329,7 @@ class DeployPipeCommands(_DeployBase):
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'deploy')
-        self._require_same_session(epoch)
+        self._require_same_session(epoch, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=self._describe(dep))
 
     # =========================================================================
@@ -421,7 +421,7 @@ class DeployPipeCommands(_DeployBase):
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, state)
-        self._require_same_session(epoch)
+        self._require_same_session(epoch, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=self._describe(dep))
 
     async def _deploy_disable(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -493,7 +493,7 @@ class DeployPipeCommands(_DeployBase):
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'schedule')
-        self._require_same_session(epoch)
+        self._require_same_session(epoch, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=self._describe(dep))
 
     async def _set_schedule_paused(
@@ -530,7 +530,7 @@ class DeployPipeCommands(_DeployBase):
         await self._notify_deploy_changed(
             org_id, team_id, project_id, 'schedule_pause' if paused else 'schedule_resume'
         )
-        self._require_same_session(epoch)
+        self._require_same_session(epoch, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=self._describe(dep))
 
     async def _deploy_source_config(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -575,7 +575,7 @@ class DeployPipeCommands(_DeployBase):
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'source_config')
-        self._require_same_session(epoch)
+        self._require_same_session(epoch, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=self._describe(dep))
 
     async def _deploy_schedule_pause(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -697,7 +697,7 @@ class DeployPipeCommands(_DeployBase):
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'run')
-        self._require_same_session(epoch)
+        self._require_same_session(epoch, done=_RUN_SESSION_CHANGED)
         # The client gets the CONTROL ID in the token slot, the address beside
         # it, like every other starter (plan section 1): terminate, status and
         # the data verbs name the run by that id

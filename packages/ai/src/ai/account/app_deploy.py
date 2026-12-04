@@ -211,6 +211,90 @@ def _actor_of(conn: Any) -> Dict[str, str]:
     }
 
 
+#: An app verb refused because another principal holds the connection before it changed anything (R324)
+_APP_SESSION_CHANGED = 'The session changed while the request ran, so nothing was changed: send it again'
+
+#: An app verb refused after its change was made: sending it again would make the change twice (R324)
+_APP_DONE_SESSION_CHANGED = (
+    "The session changed after the change was made, so its answer was not sent: read the app's versions to see it"
+)
+
+#: An app verb's answer withheld: it was read for the session that asked, which is gone (R324)
+_APP_READ_SESSION_CHANGED = 'The session changed while the request ran, so its answer was not sent: send it again'
+
+
+class _Session:
+    """
+    The one session an app verb acts for, taken before its first await (R324).
+
+    A second ``auth`` on a connection replaces ``_account_info`` while a
+    verb may be suspended at an await. The helpers here read the caller's
+    org, teams, user and permissions from whatever they are handed as
+    ``conn``; handed this snapshot instead of the connection, every one of
+    them reads the session that asked, so a verb never resolves a home org
+    for one session and a target, an entitlement or an actor for the next.
+    ``changed`` says when another principal holds the connection (another
+    person, org, or fewer rights; a plain token refresh is not one): a verb
+    looks before each change it makes, and ``handle_deploy_app`` before
+    its answer.
+
+    Attributes:
+        _account_info: The session's identity, as the verb began.
+        _server: The connection's server (broadcasts and pushes).
+    """
+
+    def __init__(self, conn: Any) -> None:
+        """Snapshot ``conn``'s session: its identity, its standing and its server."""
+        # Deferred: ai.modules.task's package init pulls the task server, which imports this account layer
+        from ai.modules.task.types import session_standing
+
+        self._conn = conn
+        self._account_info = getattr(conn, '_account_info', None)
+        self._server = getattr(conn, '_server', None)
+        self._standing = session_standing(self._account_info)
+        # Set by a verb that changes something, then once its change is made: the refusal says what stands
+        self.mutating = False
+        self.made = False
+
+    def changed(self) -> bool:
+        """
+        Whether another principal holds the connection now.
+
+        Another person, another org, or the same person with fewer rights
+        (``session_standing``). A refresh of the same person's token with
+        the same rights is not a change: a verb that spans it goes on, as
+        it did before R324.
+        """
+        from ai.modules.task.types import session_standing
+
+        return session_standing(getattr(self._conn, '_account_info', None)) != self._standing
+
+    def refused(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        The answer to a request whose session changed: no identity, no value, and what stands.
+
+        Args:
+            request: The request being answered.
+
+        Returns:
+            The error response: nothing was changed (send it again), the
+            change was made (read it), or a read's answer was withheld.
+        """
+        if self.made:
+            return self._conn.build_error(request, _APP_DONE_SESSION_CHANGED)
+        if self.mutating:
+            return self._conn.build_error(request, _APP_SESSION_CHANGED)
+        return self._conn.build_error(request, _APP_READ_SESSION_CHANGED)
+
+    def build_error(self, request: Dict[str, Any], message: str) -> Dict[str, Any]:
+        """The connection's error response (it carries no identity)."""
+        return self._conn.build_error(request, message)
+
+    def build_response(self, request: Dict[str, Any], body: Any = None) -> Dict[str, Any]:
+        """The connection's response (it carries no identity)."""
+        return self._conn.build_response(request, body=body)
+
+
 def _org_of(conn: Any) -> str:
     """The caller's org id ('local' on OSS)."""
     info = conn._account_info
@@ -555,12 +639,20 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     apps get. Deploying also WITHDRAWS every prior version still in 'submit'
     (→ 'private', history 'withdrawn') — the review queue only ever holds
     current work.
+
+    One session (R324): its org, developer id and actor are read before
+    the first await, and every write names them, never a session that
+    replaced it on the connection meanwhile. What the deploy began finishes
+    (the version, its content, its build), since a stored version with no
+    content is worse; its answer goes only to the session that asked.
     """
     from ai.account import account
 
     info = getattr(conn, '_account_info', None)
     if not info or not getattr(info, 'userId', None):
         return conn.build_error(request, 'deploying an app requires an authenticated connection')
+    session = _Session(conn)
+    actor = _actor_of(conn)
 
     args = request.get('arguments', {}) or {}
     org_id = _org_of(conn)
@@ -629,7 +721,7 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     # Deferred imports: ai.modules.task's package init pulls the task server,
     # which imports this account layer (the same seam the backends use).
     from ai.modules.task.address import validate_segment
-    from ai.modules.task.types import TaskError
+    from ai.modules.task.types import SessionChanged, TaskError
 
     raw_id = str(manifest.get('id') or '')
     if not raw_id:
@@ -679,7 +771,7 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         org_id,
         app_id,
         artifact,
-        _actor_of(conn),
+        actor,
         comment=comment,
         metadata=metadata,
         # No review ladder -> no reviewer: the deployment is born 'ready'
@@ -740,7 +832,7 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
             except Exception:
                 pass  # best-effort: the 'failed' state alone gates serving
         try:
-            await account.set_artifact_state(org_id, app_id, version, 'failed', _actor_of(conn))
+            await account.set_artifact_state(org_id, app_id, version, 'failed', actor)
             # Teammates' rails show the dead version without a manual refresh.
             fail_server = getattr(conn, '_server', None)
             if fail_server is not None:
@@ -769,7 +861,7 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         if row_version == version or str(row.get('state') or '') != 'submit':
             continue
         try:
-            await account.set_artifact_state(org_id, app_id, row_version, 'private', _actor_of(conn))
+            await account.set_artifact_state(org_id, app_id, row_version, 'private', actor)
             debug(f'[app_deploy] withdrew stale review of {app_id} v{row_version} (superseded by v{version})')
             # The stale version left the queue — reviewer badges drop it live.
             auto_server = getattr(conn, '_server', None)
@@ -806,6 +898,9 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         debug(f'[app_deploy] could not enqueue build for {app_id} v{version}: {exc}')
 
     debug(f'[app_deploy] deployed {app_id} v{artifact["appVersion"]} as registry v{version} (private, build queued)')
+    # The version is stored and its build queued; another principal now holding the connection gets no answer
+    if session.changed():
+        raise SessionChanged(_APP_DONE_SESSION_CHANGED)
     # One generic response shape for every kind: rrext_deploy add -> {artifact}
     return conn.build_response(request, body={'artifact': _rail_entry(entry, artifact)})
 
@@ -1011,6 +1106,42 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
     publish rows, and entry minting all target the home org; deploying to
     another org's rail stays impossible (the generic add verb is always
     caller-org).
+
+    ONE SESSION (R324): the verb acts for the session that sent it. Its
+    identity is snapshotted before the first await (``_Session``) and every
+    helper reads that snapshot, never the connection. When another
+    principal holds the connection meanwhile (``session_standing``: a
+    refresh of the same person with the same rights is not one), a change
+    not yet made is not made, and no answer (a result, or an error naming
+    the app's versions) goes to it: it gets a refusal saying what stands. Both
+    flavours answer it as an error response (the SaaS wrapper would hide a
+    raised refusal behind a ref).
+    """
+    session = _Session(conn)
+    try:
+        response = await _deploy_app_verb(session, request)
+    except Exception:
+        if session.changed():
+            debug('[app_deploy] rrext_deploy_app failed after the session changed: refused')
+            return session.refused(request)
+        raise
+    if session.changed():
+        return session.refused(request)
+    return response
+
+
+async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    One ``rrext_deploy_app`` verb, for one session (``handle_deploy_app``).
+
+    Args:
+        conn: The session's snapshot: every identity read is its own. A
+            verb that changes something sets ``mutating``, refuses before
+            its change once ``changed()``, and sets ``made`` right after it.
+        request: The DAP request.
+
+    Returns:
+        The DAP response.
     """
     from ai.account import account
 
@@ -1070,6 +1201,7 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
 
     # ── publish — bind a deployment to an audience (repoint = promote/rollback)
     if sub == 'publish':
+        conn.mutating = True
         version = args.get('version')
         target = args.get('target', '')
         if not isinstance(version, int):
@@ -1175,9 +1307,13 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
                     request, f'Version {version} of {app_id} cannot go public: ' + '; '.join(page_errors)
                 )
 
+        # The gates awaited: another principal holding the connection now binds nothing
+        if conn.changed():
+            return conn.refused(request)
         row = await account.publish_set(
             home, 'app', app_id, audience, version, manifest_snapshot(entry, artifact), _actor_of(conn)
         )
+        conn.made = True
 
         # Refresh the acting user's manifest (data + signal); other audience
         # members pick the row up on their next account rebuild/login.
@@ -1196,6 +1332,7 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
     # the admin queue is deployments in 'submit'. Approve -> ready (a public
     # binding may then point at it); reject -> rejected.
     if sub == 'submit':
+        conn.mutating = True
         version = args.get('version')
         if not isinstance(version, int):
             return conn.build_error(request, 'version (registry version number) is required')
@@ -1237,10 +1374,13 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
         submit_entry = await _registry_entry_of(account, home, app_id, version)
         if (artifact.get('kind') or 'pipe') == 'app' and not _is_built(submit_entry):
             return conn.build_error(request, _not_built_error(app_id, version, submit_entry))
+        if conn.changed():
+            return conn.refused(request)
         try:
             updated = await account.set_artifact_state(home, app_id, version, 'submit', _actor_of(conn))
         except Exception as exc:
             return conn.build_error(request, str(exc))
+        conn.made = True
         # Review-loop liveness: the org's rails invalidate and the typed
         # status event reaches developer surfaces + reviewer queues live.
         server = getattr(conn, '_server', None)
@@ -1258,6 +1398,7 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
     # returns to draft (internally publishable as before); history records
     # 'withdrawn'. Only 'submit' withdraws — terminal states never move.
     if sub == 'withdraw':
+        conn.mutating = True
         version = args.get('version')
         if not isinstance(version, int):
             return conn.build_error(request, 'version (registry version number) is required')
@@ -1275,10 +1416,13 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
         state = str((entry or {}).get('state') or 'unknown')
         if state != 'submit':
             return conn.build_error(request, f'v{version} of {app_id} is not in review (state {state!r})')
+        if conn.changed():
+            return conn.refused(request)
         try:
             updated = await account.set_artifact_state(home, app_id, version, 'private', _actor_of(conn))
         except Exception as exc:
             return conn.build_error(request, str(exc))
+        conn.made = True
         # The version left the queue — reviewer badges drop it live.
         server = getattr(conn, '_server', None)
         if server is not None:
@@ -1296,6 +1440,7 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
     # stream the admin verbs write to. A 'reply' liveness ping follows so
     # reviewer surfaces update without polling.
     if sub == 'reply':
+        conn.mutating = True
         message = str(args.get('message') or '').strip()
         if not message:
             return conn.build_error(request, 'message is required')
@@ -1313,6 +1458,8 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
             _assert_owns_namespace(conn, _namespace_id_of(conn, app_id))
         except ValueError as exc:
             return conn.build_error(request, str(exc))
+        if conn.changed():
+            return conn.refused(request)
         await account.deployments_history_append(
             home,
             app_id,
@@ -1321,6 +1468,7 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
             version=version,
             data={'side': 'developer', 'message': message},
         )
+        conn.made = True
         # Reply liveness: the same walk the verdict pushes use, with status
         # 'reply' — cross-org reviewer surfaces (queue badges, the Feedback
         # thread list) re-pull on it; consumers toast only on explicit
@@ -1391,6 +1539,7 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
 
     # ── disable / remove — flip one audience row's serving state ──────────
     if sub in ('disable', 'remove'):
+        conn.mutating = True
         try:
             audience = _resolve_target(conn, args.get('target', ''))
         except ValueError as exc:
@@ -1398,10 +1547,13 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
         if audience['type'] == 'public' and not developer:
             return conn.build_error(request, f'Only the developer organization can manage the store row of {app_id}')
         state = 'disabled' if sub == 'disable' else 'removed'
+        if conn.changed():
+            return conn.refused(request)
         try:
             row = await account.publish_set_state(home, 'app', app_id, audience, state, _actor_of(conn))
         except Exception as exc:
             return conn.build_error(request, str(exc))
+        conn.made = True
         await _binding_changed(conn, home, app_id, sub)
         return conn.build_response(request, body={'publish': row})
 

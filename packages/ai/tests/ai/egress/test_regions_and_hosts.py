@@ -56,8 +56,9 @@ CONTROL_ID = f'=control/{CONTROL}'
 TOKEN = 'engine-token-r269-0123456789'
 SECRET = 'sk-REAL-r269-secret-value'
 
-#: The real types with regions and host templates, and S3, as the engine resolves them.
-TYPES = types_of(**{name: fixture_schemas()[name] for name in ('qianfan', 'zai', 'pipedrive', 'gmi', 's3')})
+#: The real types with regions and host templates, S3, and Reducto (a fixed origin a connection
+#: may replace with its own, customOrigin), as the engine resolves them.
+TYPES = types_of(**{name: fixture_schemas()[name] for name in ('qianfan', 'zai', 'pipedrive', 'gmi', 's3', 'reducto')})
 
 
 class _Keyring:
@@ -255,13 +256,16 @@ async def test_s3_keeps_its_own_region_field_for_signing(keyring):
 # ==== Through the relay ===================================================================
 
 
-async def _relay(row: AccountRef, path: str, **headers: str) -> Tuple[httpx.Response, List[httpx.Request]]:
+async def _relay(
+    row: AccountRef, path: str, method: str = 'GET', **headers: str
+) -> Tuple[httpx.Response, List[httpx.Request]]:
     """
-    GET one path through the relay's app as the engine holding CONTROL, for node n_1's connection.
+    Send one request (GET by default) through the relay as the engine holding CONTROL, for node n_1's connection.
 
     Args:
         row: The connection the control resolved for n_1, put in the registered keyring.
         path: ``/h/<type>/...``.
+        method: The request's method.
         **headers: The request's other headers.
 
     Returns:
@@ -282,7 +286,7 @@ async def _relay(row: AccountRef, path: str, **headers: str) -> Tuple[httpx.Resp
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
         app = create_http_app(identity=identity, types=TYPES, client=client)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://proxy.test') as engine:
-            return await engine.get(path, headers=hooks), seen
+            return await engine.request(method, path, headers=hooks), seen
 
 
 @pytest.mark.parametrize(
@@ -344,3 +348,30 @@ async def test_a_template_field_that_is_no_host_label_is_refused_at_the_relay_an
     response, seen = await _relay(row, '/h/pipedrive/api/v2/deals')
     assert response.status_code == 403 and response.json()['error'] == 'bad_origin'
     assert 'evil' not in response.text and seen == []
+
+
+# ==== A connection's own origin over the one it was saved with (customOrigin) ================
+
+
+async def test_a_row_saved_with_its_own_origin_reaches_the_custom_endpoint_it_names_since(keyring):
+    # R198: a Reducto row saved before the types with another origin than the type's, given a
+    # customEndpoint since: its requests go there, so the saved origin is never read
+    row = _row('reducto', 'https://legacy.example.com', customEndpoint='https://reducto.example.internal/base')
+    assert await _origin(keyring, row) == 'https://reducto.example.internal/base'
+    response, seen = await _relay(row, '/h/reducto/parse', 'POST')
+    assert response.status_code == 200
+    (sent,) = seen
+    assert str(sent.url) == 'https://reducto.example.internal/base/parse'
+    assert sent.headers['authorization'] == f'Bearer {SECRET}'
+
+
+async def test_a_row_saved_with_its_own_origin_and_no_custom_endpoint_is_still_refused(keyring):
+    # Its key was given for the saved address, never the type's: it is not sent elsewhere
+    refused = await _refused(keyring, _row('reducto', 'https://legacy.example.com'))
+    assert (refused.status, refused.code) == (403, 'saved_origin')
+    # ... nor with the field left empty or blank (the type's origin then)
+    for held in ('', '  '):
+        row = _row('reducto', 'https://legacy.example.com', customEndpoint=held)
+        keyring.rows[row.row_id] = row
+        response, seen = await _relay(row, '/h/reducto/parse', 'POST')
+        assert response.status_code == 403 and response.json()['error'] == 'saved_origin' and seen == [], held

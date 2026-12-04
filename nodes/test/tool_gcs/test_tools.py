@@ -236,7 +236,9 @@ def test_download_file_success_and_replaces_previous():
     # The first download lands under the provider's folder, the object's folders kept
     first = inst.download_file({'file_name': 'a.txt'})
     assert first == {'success': True, 'path': 'tool_gcs/data/0001-a.txt', 'size': 4}
-    bucket.blob.assert_called_with('data/a.txt')
+    # Sized through one handle, read through a handle of that same generation
+    blob = bucket.blob.return_value
+    assert bucket.blob.call_args_list == [(('data/a.txt',),), (('data/a.txt',), {'generation': blob.generation})]
     assert inst.files.stored == {'tool_gcs/data/0001-a.txt': b'data'}
 
     # The second replaces it, and the bucket and prefix's record names the second

@@ -272,9 +272,12 @@ Error MsEmailNode::getEmailsAndFolders(
 
     auto syncToken = syncTokenPath.hasValue() ? syncTokenPath.value() : Text();
 
-    // Get emails from the path
+    // Get emails from the path. A failure is the scan's error, as a child
+    // folder's is below: its sync token was read from the failed result
+    // before, which holds none
     auto emailPath = getEmails(userName, pathIdValue, syncToken);
-    if (emailPath.hasValue()) {
+    if (emailPath.hasCcode()) return emailPath.ccode();
+    {
         // create entries for emails from pathId and append to the list
         auto emailValuesPath =
             msEmailContainer::MsEmailContainer::getEntries(emailPath.value());

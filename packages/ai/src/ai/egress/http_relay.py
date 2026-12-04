@@ -77,7 +77,20 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 from urllib.parse import quote, quote_plus, unquote_plus, urlsplit
 
 import anyio
@@ -96,16 +109,20 @@ from .identity import EngineRef, Grant, Identity, IdentityError
 # client names them without importing this module); this module still offers
 # them under its own name, as its readers import them from here
 from .label import CREDENTIAL_HEADER, ENGINE_HEADER, LabelError, parse_label
+from .listing import LISTINGS, MAX_LISTING, Listing, ListingError, filter_listing
 from .rules import (
     PATH_SAFE,
     BodyShapeError,
     BodyTarget,
     RuleError,
     holds_control,
+    is_scope_pattern,
     normalized_path,
     object_path_verdict,
     path_ambiguity,
     query_pairs,
+    scope_pattern_problem,
+    scopes_admit,
     usable_target,
 )
 from .signers import SigningError
@@ -459,9 +476,10 @@ def check_request(
     path: str,
     header_values: Callable[[str], Sequence[str]],
     query: str = '',
-) -> None:
+    whole_list: bool = False,
+) -> Optional[Listing]:
     """
-    Refuse a request the type's rules do not let through.
+    Refuse a request the type's rules do not let through; say when it is the account's listing.
 
     Args:
         ctype: The credential type.
@@ -474,6 +492,14 @@ def check_request(
             value the engine put there.
         query: The query sent upstream, without its ``?``: a rule's ``query`` and
             ``queryNames`` judge its parameters (``rules.query_pairs``).
+        whole_list: ``targets`` are every one the connection lists (a
+            per-call node's grant, ``Grant.whole_list``): a refused target is
+            then the connection's to add; else it is not one of the node's own.
+
+    Returns:
+        The type's account listing (``scopeListing``) when the request is
+        it and the grant holds a pattern: let through, judged by no rule,
+        its answer to be filtered (``listing.filter_listing``); else None.
 
     Raises:
         Refused: 400 ``bad_query`` for a query parameter whose decoded name
@@ -489,7 +515,7 @@ def check_request(
     # its query as sent: no rule runs, so nothing can be slipped past
     rules = ctype.rules
     if not rules.enforced:
-        return
+        return None
 
     # Step 2: the query decoded once, as every rule reads it; a control
     # character in a name or a value is refused before any rule is tried, so
@@ -527,21 +553,56 @@ def check_request(
                 f'The path holds {reason}, which a server may read another way: the {ctype.name} credential is not used for it',
             )
 
+    # Step 3b: the account's listing (scopeListing), its own request only:
+    # through for a grant holding a pattern ("*" lists every bucket), its
+    # answer filtered to what the patterns name; judged here, by no rule
+    listing = LISTINGS.get(ctype.scope_listing) if ctype.scope_listing else None
+    if listing is not None and listing.matches(method, path, pairs):
+        if targets is not None and any(
+            is_scope_pattern(target) and scope_pattern_problem(target) is None for target in targets
+        ):
+            return listing
+        # Worded by the list that holds no pattern: the connection's, or the node's own
+        if whole_list:
+            sentence = (
+                f"The {ctype.name} connection names each {listing.noun} it reaches, so the account's are not "
+                f'listed: ask its owner to add a pattern ("*" for every {listing.noun})'
+            )
+        else:
+            sentence = (
+                f"This node names each {ctype.name} {listing.noun} it reaches, so the account's are not listed: "
+                f'its configuration may name a pattern its connection holds ("*" for every {listing.noun})'
+            )
+        raise Refused(403, 'request_not_allowed', sentence)
+
     # Step 4: deny wins; an allow list must match; scopes with no allow list allow nothing
     try:
         permitted = rules.matcher(targets).permits(method, path, header_values, pairs, readings, structure)
     except RuleError:
         permitted = False
-    # On an object path, a bucket the grant does not hold is named, so a tool's
-    # caller (often a model) can act on it: the name it sent, never the list
-    if not permitted and verdict is not None and verdict.fits and targets is not None and verdict.scope not in targets:
-        raise Refused(
-            403,
-            'request_not_allowed',
-            f'The {ctype.name} connection does not list "{verdict.scope}": name one it lists, or ask its owner to add it',
-        )
+    # On an object path, a bucket the grant does not hold (by name, or by a
+    # pattern on a type that takes them) is named, so a tool's caller (often
+    # a model) can act on it: the name it sent, never the list
+    if (
+        not permitted
+        and verdict is not None
+        and verdict.fits
+        and targets is not None
+        and not scopes_admit(targets, verdict.scope, patterns=ctype.scope_patterns)
+    ):
+        # Worded by the list it is missing from: the connection's (a per-call node is
+        # granted every target it lists) or the node's own (its configuration names them)
+        if whole_list:
+            sentence = f'The {ctype.name} connection does not list "{verdict.scope}": name one it lists, or ask its owner to add it'
+        else:
+            sentence = (
+                f'This node is not set to reach "{verdict.scope}": its configuration names the {ctype.name} '
+                'targets it may reach, each one its connection lists'
+            )
+        raise Refused(403, 'request_not_allowed', sentence)
     if not permitted:
         raise Refused(403, 'request_not_allowed', f'The {ctype.name} credential does not allow this request')
+    return None
 
 
 def _unique_members(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
@@ -1101,6 +1162,35 @@ class _RelayedResponse(StreamingResponse):
 MAX_TLS_CLIENTS = 64
 
 
+class TlsLease:
+    """
+    One request's hold on its upstream client (:meth:`TlsClients.lease`): given back once its response is closed.
+
+    Attributes:
+        client: The client the request goes upstream with.
+    """
+
+    __slots__ = ('client', '_owner', '_done')
+
+    def __init__(self, client: httpx.AsyncClient, owner: Optional['TlsClients']) -> None:
+        """
+        Args:
+            client: The client.
+            owner: The clients that keep it; None for the shared client, which they never close.
+        """
+        self.client = client
+        self._owner = owner
+        self._done = False
+
+    def done(self) -> None:
+        """Give the client back; once only, however many paths call it."""
+        if self._done:
+            return
+        self._done = True
+        if self._owner is not None:
+            self._owner._release(self.client)
+
+
 class TlsClients:
     """
     The upstream clients for a store's own TLS (O7): the shared one, and one per CA or with the check off.
@@ -1110,9 +1200,14 @@ class TlsClients:
     signing type, turn the check off. Each such setting gets its own client
     (its own pool, since a pool's connections carry one TLS context), built
     by the service's factory with the same destination checks as the shared
-    one, kept for :data:`MAX_TLS_CLIENTS` settings at most, the oldest
-    closed. A connection with neither uses the shared client, exactly as
+    one, kept for :data:`MAX_TLS_CLIENTS` settings at most. A request holds
+    its client by a lease (:meth:`lease`) until its response is closed: the
+    oldest client, put out by a new setting, is closed once no request holds
+    it, so a long stream on it (a reducto parse, a large download) is never
+    cut. A connection with neither uses the shared client, exactly as
     before. A connection with the check off is logged once per keyring row.
+    The service's stop closes every one (:meth:`aclose`); the shared client
+    is the service's own to close.
     """
 
     def __init__(self, shared: httpx.AsyncClient, factory: Optional[Callable[[Any], httpx.AsyncClient]] = None) -> None:
@@ -1131,22 +1226,37 @@ class TlsClients:
         )
         self._clients: 'OrderedDict[Tuple[str, bool], httpx.AsyncClient]' = OrderedDict()
         self._warned: set = set()
+        # How many requests hold each kept or retired client; a retired one
+        # (put out of _clients) is closed when the last lets it go
+        self._held: Dict[httpx.AsyncClient, int] = {}
+        self._retired: Set[httpx.AsyncClient] = set()
+        self._closing: Set['asyncio.Task[None]'] = set()
+        self._closed = False
 
-    def client_for(self, ctype: CredentialType, grant: Grant) -> httpx.AsyncClient:
+    def lease(self, ctype: CredentialType, grant: Grant) -> TlsLease:
         """
-        The client a connection's requests go upstream with.
+        The client a connection's request goes upstream with, held until :meth:`TlsLease.done`.
 
         Args:
             ctype: The connection's type.
             grant: The connection's grant: its plain fields hold the TLS settings.
 
         Returns:
-            The shared client, or the one for the connection's CA or check off.
+            A lease on the shared client, or on the one for the connection's CA or check off.
 
         Raises:
             Refused: 403 ``unsupported_credential`` for a CA that is not PEM
-                (refused at save; kept here for a row saved before).
+                (refused at save; kept here for a row saved before); 503
+                ``proxy_stopping`` once the clients are closed (the service is stopping).
         """
+        client = self._client_for(ctype, grant)
+        if client is self._shared:
+            return TlsLease(client, None)
+        self._held[client] = self._held.get(client, 0) + 1
+        return TlsLease(client, self)
+
+    def _client_for(self, ctype: CredentialType, grant: Grant) -> httpx.AsyncClient:
+        """The shared client, or the kept (or newly built) one for the connection's CA or check off."""
         if ctype.tls is None:
             return self._shared
         ca = grant.fields.get(ctype.tls.ca) if ctype.tls.ca else None
@@ -1165,6 +1275,8 @@ class TlsClients:
                 grant.row_id or grant.account,
                 urlsplit(grant.origin).hostname or '',
             )
+        if self._closed:
+            raise Refused(503, 'proxy_stopping', 'The egress proxy is stopping; try again')
         key = (hashlib.sha256(ca.encode('utf-8')).hexdigest() if ca else '', verify)
         client = self._clients.get(key)
         if client is not None:
@@ -1179,9 +1291,51 @@ class TlsClients:
             context.load_verify_locations(cadata=ca)
         client = self._clients[key] = self._factory(context)
         if len(self._clients) > MAX_TLS_CLIENTS:
+            # The oldest out; closed now if no request holds it, else when the last lets it go
             _, oldest = self._clients.popitem(last=False)
-            asyncio.get_running_loop().create_task(oldest.aclose())
+            if self._held.get(oldest):
+                self._retired.add(oldest)
+            else:
+                self._close_later(oldest)
         return client
+
+    def _release(self, client: httpx.AsyncClient) -> None:
+        """A request let its client go (:meth:`TlsLease.done`); a retired one no request holds is closed."""
+        left = self._held.get(client, 0) - 1
+        if left > 0:
+            self._held[client] = left
+            return
+        self._held.pop(client, None)
+        if client in self._retired:
+            self._retired.discard(client)
+            self._close_later(client)
+
+    def _close_later(self, client: httpx.AsyncClient) -> None:
+        """Close a client on the running loop, the task kept until it ends (a dropped task may never run)."""
+        task = asyncio.get_running_loop().create_task(client.aclose())
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+
+    async def aclose(self) -> None:
+        """
+        Close every client kept or retired, and refuse new ones: the service's stop.
+
+        A request still streaming on one ends now, as on the shared client,
+        which the service closes beside these. Safe to call twice.
+        """
+        self._closed = True
+        clients = [*self._clients.values(), *self._retired]
+        self._clients.clear()
+        self._retired.clear()
+        self._held.clear()
+        for client in clients:
+            try:
+                await client.aclose()
+            except Exception as error:
+                _log.debug('A TLS client did not close cleanly: %s', type(error).__name__)
+        # Closes started on eviction, waited for so none outlives the stop
+        if self._closing:
+            await asyncio.gather(*self._closing, return_exceptions=True)
 
 
 #: What a certificate check's message says, and the cause a 502 names for it (no host, no value).
@@ -1398,7 +1552,7 @@ def create_http_app(
             except SigningError as error:
                 return _error(403, 'unsupported_credential', f'The {provider.name} connection cannot be used: {error}')
 
-        def prepare(granted: Grant) -> Tuple[Rendered, List[Tuple[str, str]], httpx.URL, bytes]:
+        def prepare(granted: Grant) -> Tuple[Rendered, List[Tuple[str, str]], httpx.URL, bytes, Optional[Listing]]:
             """
             The request as it goes upstream on a grant, refused when the type's rules do not let it through.
 
@@ -1424,7 +1578,9 @@ def create_http_app(
                 parameters as it sent them, then the type's slots). The target goes on
                 the wire as it is (httpcore's ``target`` extension): httpx
                 would resolve a dot segment and escape characters again,
-                sending a path no rule saw (R261).
+                sending a path no rule saw (R261); and the account listing
+                the request is, its answer to be filtered, or None
+                (:func:`check_request`).
 
             Raises:
                 Refused: As the placements or the rules refuse.
@@ -1440,15 +1596,16 @@ def create_http_app(
             if query:
                 target += b'?' + query.encode('latin-1')
             judged = [('host', url.netloc.decode('ascii')), *headers]
-            check_request(
+            listing = check_request(
                 provider,
                 granted.targets,
                 request.method,
                 node_path,
                 header_values_in(judged),
                 query,
+                granted.whole_list,
             )
-            return rendered, headers, url, target
+            return rendered, headers, url, target, listing
 
         # A type that trades its secret for a token: its rules first, with a
         # stand-in where the minted fields go, so a request they refuse mints
@@ -1471,9 +1628,13 @@ def create_http_app(
 
         # Step 4: the request as it goes upstream, and what the type's rules allow
         try:
-            rendered, headers, url, target = prepare(grant)
+            rendered, headers, url, target, listing = prepare(grant)
         except Refused as refused:
             return _error(refused.status, refused.code, str(refused))
+        # The account's listing is read whole to be filtered: asked for unencoded
+        if listing is not None:
+            headers = [(k, v) for k, v in headers if k.lower() != 'accept-encoding']
+            headers.append(('accept-encoding', 'identity'))
 
         # Step 5: a body the type says may name targets (its bodyTargets
         # entries that match the request, as the rules match it) is read
@@ -1599,30 +1760,37 @@ def create_http_app(
         # ASCII, failing on any byte above 0x7f. The connection's credential
         # is ASCII already (render_auth), so nothing here fails to encode
         wire = [(name.encode('latin-1'), value.encode('latin-1')) for name, value in headers]
-        # The client for the connection's TLS: the shared one, or its CA's or with the check off (O7)
+        # The client for the connection's TLS: the shared one, or its CA's or with the check off (O7),
+        # held by this request until its response is closed (release), so no eviction cuts it
         try:
-            upstream_client = tls_clients.client_for(provider, grant)
+            lease = tls_clients.lease(provider, grant)
         except Refused as refused:
             return _error(refused.status, refused.code, str(refused))
+        upstream_client = lease.client
 
-        # The request line as judged and signed, byte for byte (R261)
-        upstream = upstream_client.build_request(
-            request.method, url, headers=wire, content=content, extensions={'target': target}
-        )
-
-        # Step 7: send; a failure to reach the upstream is the proxy's to report,
+        # Step 7: send, the request line as judged and signed, byte for byte
+        # (R261); a failure to reach the upstream is the proxy's to report,
         # and still metered and audited: part of the body may have gone out
         try:
+            upstream = upstream_client.build_request(
+                request.method, url, headers=wire, content=content, extensions={'target': target}
+            )
             response = await upstream_client.send(upstream, stream=True)
         except DestinationRefused as error:
+            lease.done()
             return unreached(_error(403, 'destination_refused', str(error)))
         except httpx.TimeoutException:
+            lease.done()
             return unreached(_error(504, 'upstream_timeout', f'{provider.name} did not answer in time'))
         except httpx.TransportError as error:
+            lease.done()
             # Its cause named (O7, O16): a TLS failure is not a network fault, and says what to fix
             return unreached(
                 _error(502, 'upstream_unreachable', f'{provider.name} could not be reached: {unreachable_cause(error)}')
             )
+        except BaseException:
+            lease.done()
+            raise
 
         # Step 8: the response, relayed raw as it arrives. The tap reads each
         # chunk before it is sent on; the upstream connection is released
@@ -1644,7 +1812,10 @@ def create_http_app(
             # Shielded: an engine that hangs up cancels this task, and the
             # upstream must still be released and the traffic still metered
             with anyio.CancelScope(shield=True):
-                await response.aclose()
+                try:
+                    await response.aclose()
+                finally:
+                    lease.done()
             # A tap that fails costs the usage, never the meter's bytes; the
             # body it read is never logged
             if tap is not None:
@@ -1666,6 +1837,43 @@ def create_http_app(
                     yield chunk
             finally:
                 await release()
+
+        async def filtered(listing: Listing, raw: List[Tuple[bytes, bytes]]) -> Response:
+            # Read whole, up to its bound and unencoded, then each entry no
+            # pattern names dropped (listing.filter_listing); its new length
+            # written. A listing that cannot be filtered is never relayed
+            try:
+                encoding = response.headers.get('content-encoding', '').strip().lower()
+                if encoding not in ('', 'identity'):
+                    raise ListingError('the answer is encoded')
+                chunks: List[bytes] = []
+                size = 0
+                async for chunk in response.aiter_raw():
+                    traffic.bytes_in += len(chunk)
+                    size += len(chunk)
+                    if size > MAX_LISTING:
+                        raise ListingError('the answer is larger than the proxy reads')
+                    chunks.append(chunk)
+                # Parsed, filtered and written again on the worker pool: up to
+                # MAX_LISTING of XML would otherwise hold the loop every other
+                # request waits on. A ListingError raised there is raised here
+                targets = grant.targets
+                content = await asyncio.get_running_loop().run_in_executor(
+                    None,
+                    filter_listing,
+                    listing,
+                    b''.join(chunks),
+                    lambda name: scopes_admit(targets, name, patterns=True),
+                )
+            except ListingError as error:
+                traffic.status = 502
+                return _error(502, 'listing_unreadable', f'The {provider.name} listing could not be filtered: {error}')
+            finally:
+                await release()
+            kept = [(k, v) for k, v in raw if k not in (b'content-length', b'transfer-encoding', b'content-encoding')]
+            answer = Response(content=content, status_code=200)
+            answer.raw_headers = [*kept, (b'content-length', str(len(content)).encode('ascii'))]
+            return answer
 
         try:
             tap = make_tap(
@@ -1708,6 +1916,9 @@ def create_http_app(
                     'response_withheld',
                     f"The {provider.name} response was withheld: a header needed to read it held the connection's key",
                 )
+            # The account's listing, answered: read whole and filtered to what the grant's patterns name
+            if listing is not None and response.status_code == 200:
+                return await filtered(listing, raw)
             relayed = _RelayedResponse(body(), release, status_code=response.status_code)
             relayed.raw_headers = raw
         except BaseException:

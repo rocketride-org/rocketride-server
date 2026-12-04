@@ -423,7 +423,15 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
         Text siteId = findSiteId(value, siteName);
         if (!siteId.empty()) return siteId;
     }
+    // Each page names the next: the loop reads the page it just fetched (it
+    // read the first page's link forever before, so a site past page one
+    // was fetched without end), up to a cap
+    size_t pages = 1;
     while (hasField(responseValues, "@odata.nextLink")) {
+        if (++pages > SHAREPOINT_MAX_PAGES)
+            return MONERR(warning, Ec::Warning,
+                          "Site lookup stopped after", SHAREPOINT_MAX_PAGES,
+                          "pages of sites without finding", siteName);
         http_client tempClient(
             getValue(responseValues, "@odata.nextLink").as_string(),
             getHttpConfig());
@@ -440,8 +448,10 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
 
         response = ccode.value();
 
-        web::json::value responseValues = extract_data<web::json::value>(
+        responseValues = extract_data<web::json::value>(
             response, [](http_response &res) { return res.extract_json(); });
+        if (!hasField(responseValues, "value"))
+            return MONERR(warning, Ec::Warning, "There are no sites");
 
         values = getValue(responseValues, "value").as_array();
         for (auto &value : values) {
@@ -572,7 +582,13 @@ ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(
         ids.push_back(getValue(value, "id").as_string());
     }
 
+    // Each page names the next: the loop reads the page it just fetched (the
+    // first page's link was read forever before), up to a cap
+    size_t pages = 1;
     while (hasField(responseValues, "@odata.nextLink")) {
+        if (++pages > SHAREPOINT_MAX_PAGES)
+            return MONERR(warning, Ec::Warning, "Item lookup stopped after",
+                          SHAREPOINT_MAX_PAGES, "pages");
         http_request requestNextLink(methods::GET);
         http_client tempClient(
             getValue(responseValues, "@odata.nextLink").as_string(),
@@ -589,8 +605,10 @@ ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(
             return MONERR(warning, Ec::Warning, "Items not found");
         response = ccode.value();
 
-        web::json::value responseValues = extract_data<web::json::value>(
+        responseValues = extract_data<web::json::value>(
             response, [](http_response &res) { return res.extract_json(); });
+        if (!hasField(responseValues, "value"))
+            return MONERR(warning, Ec::Warning, "Items not found");
 
         values = getValue(responseValues, "value").as_array();
         for (auto &value : values) {

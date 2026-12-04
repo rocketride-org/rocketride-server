@@ -1011,6 +1011,57 @@ def _strip_jsonc():
 WARN_RULE_MEMBERS = {'key', 'message'}
 
 
+def _state_key_rule_problems(where: str, legacy: dict, service: dict) -> list:
+    """
+    Every malformed ``legacy.stateKey`` rule of one services file (O14/A9).
+
+    The converter skips a malformed rule, which would bring back the full
+    rescan it exists to prevent, so CI names it: the known members only; a
+    ``key`` template; a ``store`` template; a ``storeWhenEmpty`` list of
+    ``.suffix`` patterns; ``requires`` a list of paths; and every ``{=field}``
+    a PLAIN field of the node's credential type, the only connection value
+    the server ever folds into a key the engine sees.
+
+    Args:
+        where: The file, as the problems name it.
+        legacy: Its ``legacy`` block.
+        service: The whole definition (its ``credentials`` block names the type).
+
+    Returns:
+        One line per problem.
+    """
+    if 'stateKey' not in legacy:
+        return []
+    rule = legacy['stateKey']
+    at = f'{where} legacy.stateKey'
+    if not isinstance(rule, dict):
+        return [f'{at}: not an object']
+    problems = []
+    if set(rule) - task_convert.STATE_KEY_RULE_MEMBERS:
+        problems.append(f'{at}: unknown members {sorted(set(rule) - task_convert.STATE_KEY_RULE_MEMBERS)}')
+    for member in ('key', 'store'):
+        if not isinstance(rule.get(member), str) or not rule[member]:
+            problems.append(f'{at}: no {member} template')
+    fallback = rule.get('storeWhenEmpty', [])
+    if not isinstance(fallback, list) or not all(
+        isinstance(entry, str) and entry.startswith('.') for entry in fallback
+    ):
+        problems.append(f'{at}: storeWhenEmpty is not a list of .suffix patterns')
+    required = rule.get('requires', [])
+    if not isinstance(required, list) or not all(isinstance(path, str) and path for path in required):
+        problems.append(f'{at}: requires is not a list of paths')
+    fields = task_convert._STATE_PLACEHOLDER.findall(rule.get('key') or '')
+    ctype = (service.get('credentials') or {}).get('type')
+    for connection, name, _default in fields:
+        if not connection:
+            continue
+        from ai.modules.task.task_credentials import _plain_field
+
+        if not isinstance(ctype, str) or not _plain_field(ctype, name):
+            problems.append(f'{at}: {{={name}}} is no plain field of the {ctype!r} credential type')
+    return problems
+
+
 def _warn_rule_problems(where: str, legacy: dict) -> list:
     """
     Every malformed ``legacy.warn`` rule of one services file: a key and a message naming ``{value}``, nothing else.
@@ -1092,12 +1143,17 @@ def _dotted_key_problems(where: str, legacy: dict, service: dict, schema_of) -> 
     paths |= {leaf.path for s in plan.selectors for leaves in s.branches.values() for leaf in leaves.values()}
     paths |= _group_paths(schema.get('properties'))
     blocks = plan.groups | set(worker.profiles) | {branch for s in plan.selectors for branch in s.branches}
+    # A two-segment key legacy.dropped names in exactly that form is no typo, its block gone from the
+    # schema or not (R322): the bare-name route keeps its real-block guard against a misspelt block
+    explicit = {name for name in legacy.get('dropped') or [] if isinstance(name, str)}
     problems = []
     for at, key in dotted:
         parts = key.split('.')
         if key in paths or worker._is_dropped(parts[0], None):
             continue
         if len(parts) == 2 and parts[0] in blocks and worker._is_dropped(parts[1], parts[0]):
+            continue
+        if len(parts) == 2 and key in explicit:
             continue
         problems.append(f'{where} {at}: dotted key {key!r} is neither a schema path nor dropped by legacy.dropped')
     return problems
@@ -1187,6 +1243,7 @@ def _refuse_rule_problems(root: Path, schema_of=_engine_schema) -> list:
             continue
         where = path.relative_to(root).as_posix()
         problems.extend(_warn_rule_problems(where, legacy))
+        problems.extend(_state_key_rule_problems(where, legacy, service))
         problems.extend(_scope_rule_problems(where, legacy, service, schema_of))
         problems.extend(_dotted_key_problems(where, legacy, service, schema_of))
         if 'refuse' not in legacy:
@@ -1636,6 +1693,69 @@ def test_a_scope_rule_whose_array_is_dropped_refuses(dropped):
     assert config_of(result) == config and not result.touched
 
 
+def test_a_derived_scope_longer_than_the_field_holds_is_refused_naming_the_limit():
+    # R322: never left for the resolver to fail on later
+    schema = copy.deepcopy(STORE_SCHEMA)
+    next(p for p in schema['properties'] if p['name'] == 'containers')['maxItems'] = 2
+    config = {'include': ['a/x', 'b/y', 'c/z']}
+    result = convert_pipeline(pipe(config, provider='store'), _store_with(schema, STORE_LEGACY))
+    assert [e['message'] for e in result.errors] == [
+        'the include paths name 3 containers (a, b, c), more than the 2 containers holds: split the pipe, or name fewer'
+    ]
+    assert config_of(result) == config and not result.touched
+    # As many as it holds is derived as before
+    result = convert_pipeline(pipe({'include': ['a/x', 'b/y']}, provider='store'), _store_with(schema, STORE_LEGACY))
+    assert not result.errors and config_of(result)['containers'] == ['a', 'b']
+
+
+@pytest.mark.parametrize('member', ['field', 'from'])
+def test_a_scope_rule_whose_field_or_from_is_a_list_is_refused_as_malformed(member):
+    # R322: a list there was a TypeError in the conversion, not the malformed rule's error
+    legacy = {**STORE_LEGACY, 'scopeFromPaths': {**STORE_LEGACY['scopeFromPaths'], member: ['containers']}}
+    for config in ({'include': ['a/x']}, {'profile': 'x', 'include': ['a/x']}, {'accountKey': 'k', 'include': ['a/x']}):
+        result = convert_pipeline(pipe(config, provider='store'), _store_with(STORE_SCHEMA, legacy))
+        assert [e['message'] for e in result.errors] == [MALFORMED_SCOPE], config
+
+
+def test_a_null_scope_rule_is_refused_for_an_empty_config_too():
+    # R322: no paths to check, but the rule cannot be checked either; the same refusal as for any config
+    legacy = {**STORE_LEGACY, 'scopeFromPaths': None}
+    result = convert_pipeline(pipe({}, provider='store'), _store_with(STORE_SCHEMA, legacy))
+    assert [e['message'] for e in result.errors] == [MALFORMED_SCOPE]
+    # A well-formed rule with an empty config converts nothing, and says nothing
+    result = convert_pipeline(pipe({}, provider='store'), _store_with(STORE_SCHEMA, STORE_LEGACY))
+    assert not result.errors and not result.warnings and not result.touched
+
+
+def test_a_current_config_with_nothing_to_drop_still_gets_its_warn_notices():
+    # R322: legacy.warn reads current and old configs alike; this path used to drop the notice
+    legacy = {**STORE_LEGACY, 'warn': [{'key': 'label', 'message': 'this pipe used the label {value}'}]}
+    result = convert_pipeline(
+        pipe({'label': 'prod', 'containers': ['a']}, provider='store'), _store_with(STORE_SCHEMA, legacy)
+    )
+    assert not result.errors
+    assert [w['message'] for w in result.warnings] == ['this pipe used the label prod']
+
+
+def test_a_dotted_key_dropped_in_exactly_that_form_passes_the_ci_check_its_group_gone():
+    # R322: the check was too strict for a two-segment drop whose group the schema no longer has
+    schema = {'capabilities': 0, 'params': [], 'properties': [{'name': 'label', 'path': 'label', 'type': 'string'}]}
+    service = {'protocol': 'store://'}
+    legacy = {
+        'dropped': ['parameters.region', 'url'],
+        'warn': [
+            {'key': 'parameters.region', 'message': 'region {value}'},
+            # A misspelt block with a bare drop is still a typo
+            {'key': 'parametrs.url', 'message': 'url {value}'},
+        ],
+    }
+    problems = _dotted_key_problems('store/services.json', legacy, service, lambda provider: schema)
+    assert problems == [
+        "store/services.json legacy.warn[1]: dotted key 'parametrs.url' is neither a schema path nor dropped by "
+        'legacy.dropped'
+    ]
+
+
 def test_two_different_values_for_a_scope_array_are_refused():
     # A root key and a group member (or a renamed key) can land on the same array: the last
     # write won, so [] after [alpha] left no scope and [beta] was derived. Now refused
@@ -1763,3 +1883,90 @@ def test_a_scope_rule_that_names_no_root_array_refuses_and_never_writes():
     # The well-formed rule derives
     result, kept = _store(config)
     assert not result.errors and kept['containers'] == ['alpha']
+
+
+# =============================================================================
+# legacy.stateKey: the old endpoint key a converted store node keeps (O14/A9)
+# =============================================================================
+
+S3_RULE = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}', 'storeWhenEmpty': ['.amazonaws.com']}
+AZURE_RULE = {
+    'requires': ['parameters.accountName'],
+    'key': '{parameters.accountName}/{parameters.endpointSuffix|blob.core.windows.net}',
+    'store': '{parameters.accountName}.{parameters.endpointSuffix|blob.core.windows.net}',
+}
+
+
+def _pin(rule, config):
+    """What a node with ``rule`` pins for its stored ``config``."""
+    return task_convert._Component('n', 'n', {}, {'stateKey': rule}).state_key(config)
+
+
+@pytest.mark.parametrize(
+    ('address', 'pattern'),
+    [
+        ('https://S3.us-east-1.amazonaws.com/', 's3.us-east-1.amazonaws.com'),
+        ('http://127.0.0.1:9000', '127.0.0.1:9000'),
+        ('https://minio.lan:443', 'minio.lan'),
+        ('http://minio.lan:80/bucket', 'minio.lan'),
+        ('minio.internal:9000', 'minio.internal:9000'),
+        ('acct.blob.core.windows.net', 'acct.blob.core.windows.net'),
+        ('', ''),
+        ('http://', ''),
+        ('http://host:notaport', ''),
+        ('https://[broken', ''),
+        ('[broken', ''),
+    ],
+)
+def test_a_store_address_is_compared_by_its_host_and_an_explicit_port(address, pattern):
+    assert task_convert.store_pattern(address) == pattern
+
+
+def test_the_pin_reads_the_old_values_as_written_and_leaves_the_connection_field_for_the_server():
+    assert _pin(S3_RULE, {'parameters': {'url': 'https://minio.example.com/', 'accessKey': 'x'}}) == {
+        'key': 'https://minio.example.com//{=accessKeyId}',
+        'store': ['minio.example.com'],
+    }
+    # No url: the old node's default store, AWS
+    assert _pin(S3_RULE, {'parameters': {'accessKey': 'x'}}) == {'key': '/{=accessKeyId}', 'store': ['.amazonaws.com']}
+    # A default fills an absent value only; one written empty stays empty, as the old node read it
+    assert _pin(AZURE_RULE, {'parameters': {'accountName': 'acct'}})['key'] == 'acct/blob.core.windows.net'
+    assert _pin(AZURE_RULE, {'parameters': {'accountName': 'acct', 'endpointSuffix': 'x.cn'}})['key'] == 'acct/x.cn'
+
+
+@pytest.mark.parametrize(
+    ('rule', 'config'),
+    [
+        # A value the server could read as a placeholder (or an env reference) makes no key
+        (S3_RULE, {'parameters': {'url': 'https://{=secretAccessKey}'}}),
+        (S3_RULE, {'parameters': {'url': '${ROCKETRIDE_S3_URL}'}}),
+        # A value that is no string
+        (S3_RULE, {'parameters': {'url': 9000}}),
+        # The old node refused to run without its account name, so it never ran
+        (AZURE_RULE, {'parameters': {'accountKey': 'k'}}),
+        (AZURE_RULE, {'parameters': {'accountName': ''}}),
+        # Malformed rules
+        ({**S3_RULE, 'extra': 1}, {'parameters': {}}),
+        ({'key': '', 'store': ''}, {'parameters': {}}),
+        ({'key': '/{=accessKeyId}', 'store': '{parameters.url}'}, {'parameters': {}}),
+        ({**AZURE_RULE, 'requires': 'parameters.accountName'}, {'parameters': {'accountName': 'acct'}}),
+        ('not a rule', {'parameters': {}}),
+    ],
+)
+def test_no_pin_is_made_from_what_the_old_node_could_not_have_keyed_by(rule, config):
+    assert _pin(rule, config) is None
+
+
+def test_the_well_formed_check_names_a_bad_state_key_rule():
+    service = {'credentials': {'type': 's3'}}
+    problems = _state_key_rule_problems(
+        'x.json',
+        {'stateKey': {'key': '{=secretAccessKey}', 'storeWhenEmpty': ['amazonaws.com'], 'requires': 'p', 'other': 1}},
+        service,
+    )
+    assert any('unknown members' in problem for problem in problems)
+    assert any('no store template' in problem for problem in problems)
+    assert any('.suffix patterns' in problem for problem in problems)
+    assert any('requires is not a list' in problem for problem in problems)
+    assert any('{=secretAccessKey} is no plain field' in problem for problem in problems)
+    assert _state_key_rule_problems('x.json', {'stateKey': S3_RULE}, service) == []

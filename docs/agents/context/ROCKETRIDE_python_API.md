@@ -95,10 +95,12 @@ Pipeline configurations may contain `${ROCKETRIDE_*}` template variables. Any st
 ```env
 ROCKETRIDE_APIKEY=your-api-key
 ROCKETRIDE_URI=https://api.rocketride.ai
-ROCKETRIDE_OPENAI_KEY=sk-...
+ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 ```
 
-**A field a credential scope reads is never a variable.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. The service's server and key are the connection's, chosen in Settings > Agent Connections:
+**A provider key is a connection, not a variable.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and an `apikey` written there is dropped on conversion with a warning. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
+
+**A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the proxy judges each request's collection. The service's server and key are the connection's, chosen in Settings > Agent Connections:
 
 ```json
 {
@@ -124,7 +126,7 @@ result = await client.use(filepath='pipeline.pipe')
 - Preserves the original pipeline configuration object
 - Supports quoted and unquoted values in `.env` file
 - Ignores comments and empty lines in `.env` file
-- Per-call overrides: `use(..., env={'ROCKETRIDE_OPENAI_KEY': 'sk-other'})` merges over the `.env` values
+- Per-call overrides: `use(..., env={'ROCKETRIDE_SUPPORT_PROMPT': 'Answer in French.'})` merges over the `.env` values
 - Never in a field a credential scope reads (a collection): there the value is written in
 - The stored pipeline keeps its placeholders: `get_task_pipeline()` returns the UNRESOLVED pipeline, so secrets never come back over the wire
 
@@ -1121,7 +1123,7 @@ Account management: profile, API keys, organization, members, teams, and server-
 
 ```python
 new_key = await client.account.create_key(name='ci-runner')
-await client.account.set_env('team', {'ROCKETRIDE_OPENAI_KEY': 'sk-...'}, scope_id=team_id)
+await client.account.set_env('team', {'ROCKETRIDE_MASKY_KEY': 'mky_...'}, scope_id=team_id)  # a node that still takes its own key
 ```
 
 #### What members can do vs admins

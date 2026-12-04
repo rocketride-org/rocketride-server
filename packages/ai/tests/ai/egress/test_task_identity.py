@@ -30,7 +30,7 @@ import pytest
 from ai.egress.credential_types import parse_type
 from ai.egress.identity import EngineRef, Grant, IdentityError
 from ai.egress.label import Label
-from ai.egress.task_identity import TaskIdentity, granted_scopes
+from ai.egress.task_identity import TaskIdentity, _origin, granted_scopes
 
 from .types_fixture import bearer, login, types_of
 
@@ -331,6 +331,19 @@ async def test_the_labels_scopes_are_what_the_store_is_asked_for():
 
 STORE = parse_type('store', bearer(scoped=True))
 PLAIN = parse_type('plain', bearer())
+BUCKETS = parse_type(
+    'buckets',
+    bearer(scoped=True, allow=[{'url': '^/c/($scopes)/.'}], objectPaths=['/c/{scope}/{object*}'], scopePatterns=True),
+)
+
+
+def test_a_configured_nodes_buckets_are_granted_by_name_or_by_a_pattern_of_its_connection():
+    # a converted pipe's own pattern is granted only when its connection holds the same one, or "*"
+    asked = ('logs-a', 'other', 'logs-*', 'logs-b*')
+    assert granted_scopes(BUCKETS, ['logs-*'], (), asked) == ((), ('logs-a', 'logs-*'))
+    assert granted_scopes(BUCKETS, ['*'], (), asked) == ((), asked)
+    # a type that takes no patterns: "logs-*" is the name it spells
+    assert granted_scopes(STORE, ['logs-*'], (), asked) == ((), ('logs-*',))
 
 
 def test_a_grant_is_the_nodes_ask_within_the_connections_scopes():
@@ -386,3 +399,96 @@ def test_a_connection_of_a_type_without_scopes_allows_nothing():
     assert granted_scopes(PLAIN, ['read'], (), ('docs',)) == ((), ())
     with pytest.raises(IdentityError):
         granted_scopes(PLAIN, ['read'], ('read',), ())
+
+
+# ==== A type's default port (defaultPort) =================================================
+
+#: A connection-origin type whose URL, naming no port, goes to Qdrant's 6333.
+QDRANT_LIKE = parse_type('acme', bearer(defaultPort=6333))
+
+
+@pytest.mark.parametrize(
+    'url, origin',
+    [
+        # No port, either scheme: the type's own, as the old node always added it
+        ('http://qdrant.internal', 'http://qdrant.internal:6333'),
+        ('https://abc.eu-central.aws.cloud.qdrant.io', 'https://abc.eu-central.aws.cloud.qdrant.io:6333'),
+        ('https://abc.cloud.qdrant.io/', 'https://abc.cloud.qdrant.io:6333'),
+        # A base path stays after the port; an IPv6 address keeps its brackets
+        ('http://qdrant.internal/base/', 'http://qdrant.internal:6333/base'),
+        ('http://[fd00::5]', 'http://[fd00::5]:6333'),
+        # An empty port (host:, which urlsplit reads as none) loses its colon, never host::6333
+        ('http://q.example.com:/base', 'http://q.example.com:6333/base'),
+        ('http://[fd00::5]:', 'http://[fd00::5]:6333'),
+        # A URL that names a port keeps it, 443 and 80 included
+        ('https://abc.cloud.qdrant.io:443', 'https://abc.cloud.qdrant.io:443'),
+        ('http://localhost:80', 'http://localhost:80'),
+        ('http://[fd00::5]:7000/b', 'http://[fd00::5]:7000/b'),
+    ],
+)
+def test_a_url_naming_no_port_goes_to_the_types_default_port(url, origin):
+    assert _origin(QDRANT_LIKE, {'url': url}) == origin
+
+
+def test_a_type_with_no_default_port_keeps_the_schemes():
+    assert _origin(PLAIN, {'url': 'http://qdrant.internal'}) == 'http://qdrant.internal'
+
+
+#: A connection-origin type whose http URL, naming no port, goes to Milvus's 19530; https keeps 443.
+MILVUS_LIKE = parse_type('acme', bearer(defaultPort={'http': 19530}))
+
+
+@pytest.mark.parametrize(
+    'url, origin',
+    [
+        # The old local profile: http://host:19530
+        ('http://milvus.internal', 'http://milvus.internal:19530'),
+        ('http://[fd00::7]/', 'http://[fd00::7]:19530'),
+        # The old cloud profile: https://host on 443, a Zilliz Cloud serverless URL among them
+        (
+            'https://in03-abc.serverless.gcp-us-west1.cloud.zilliz.com',
+            'https://in03-abc.serverless.gcp-us-west1.cloud.zilliz.com',
+        ),
+        # A port written is kept on either scheme
+        ('http://milvus.internal:19531', 'http://milvus.internal:19531'),
+        ('https://in01-abc.vectordb.zillizcloud.com:19536', 'https://in01-abc.vectordb.zillizcloud.com:19536'),
+    ],
+)
+def test_a_default_port_by_scheme_applies_to_the_schemes_it_names_only(url, origin):
+    assert _origin(MILVUS_LIKE, {'url': url}) == origin
+
+
+def test_a_url_that_is_not_one_is_refused_before_any_port_is_added():
+    with pytest.raises(IdentityError) as refused:
+        _origin(QDRANT_LIKE, {'url': 'ftp://qdrant.internal'})
+    assert refused.value.code == 'bad_origin'
+
+
+# ==== A connection's own origin (customOrigin) ============================================
+
+
+def _custom():
+    """A fixed-origin type that lets a connection name its own (customEndpoint)."""
+    return parse_type(
+        'acme',
+        bearer('https://api.example.com', names=('apikey', 'customEndpoint'), customOrigin='$customEndpoint'),
+    )
+
+
+def test_a_connection_s_own_origin_replaces_the_types_and_empty_it_is_the_types():
+    assert _origin(_custom(), {'customEndpoint': 'https://api.example.internal/base/'}) == (
+        'https://api.example.internal/base'
+    )
+    assert _origin(_custom(), {'customEndpoint': '  '}) == 'https://api.example.com'
+    assert _origin(_custom(), {}) == 'https://api.example.com'
+
+
+@pytest.mark.parametrize('value', ['ftp://x.example', 'https://u@x.example', 'not a url', 'https://x.example/?q'])
+def test_a_connection_s_own_origin_that_is_not_one_is_refused_naming_the_field(value):
+    with pytest.raises(IdentityError) as refused:
+        _origin(_custom(), {'customEndpoint': value})
+    assert (
+        refused.value.code == 'bad_origin'
+        and 'customEndpoint' in str(refused.value)
+        and value not in str(refused.value)
+    )

@@ -20,7 +20,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import rocketlib
 
+from ai.common import node_config
 from ai.egress.credential_types import load_credential_types
 from ai.egress.keyring import AccountRef, keyring_backend, set_keyring_backend
 from ai.egress.rules import target_refusal
@@ -2476,11 +2478,35 @@ class _Connections:
 
 @pytest.fixture
 def connections(monkeypatch):
-    """The registered keyring for the validation tests, Qdrant's scopes field taking lowercase names only; removed after."""
+    """
+    The registered keyring for the validation tests, Qdrant's scopes field taking lowercase names only; removed after.
+
+    The node reads its collection as a FIELD scope, as store_qdrant did before R121 A1 made it a
+    per-call one (whose value takes no part in the grant, so none of these checks reads it): the
+    checks of a field a scope reads (V2-V4, rule 6) are what these tests are about.
+    """
     schemas = copy.deepcopy(dict(load_credential_types()))
     [scopes] = [prop for prop in schemas['qdrant']['properties'] if prop['path'] == 'scopes']
     scopes['item']['pattern'] = '^[a-z_]+$'
     monkeypatch.setattr(task_credentials, 'load_credential_types', lambda: schemas)
+    served, schema_of = rocketlib.getServiceDefinition, node_config.node_schema
+
+    def field_scoped(provider):
+        service = served(provider)
+        if provider == 'qdrant' and service:
+            service = {**service, 'credentials': {'type': 'qdrant', 'scopes': [{'field': 'collection'}]}}
+        return service
+
+    def configured(provider):
+        # the collection is configuration again, not a parameter (a field scope's rule, D3)
+        schema = schema_of(provider)
+        if provider == 'qdrant' and isinstance(schema, dict):
+            params = [param for param in schema.get('params') or [] if param.get('field') != 'collection']
+            schema = {**schema, 'params': params}
+        return schema
+
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', field_scoped)
+    monkeypatch.setattr(node_config, 'node_schema', configured)
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {**payload, 'errors': [], 'warnings': []})
     monkeypatch.setattr(cmd_misc, 'record_requirements', AsyncMock())
     before = keyring_backend()
@@ -2609,6 +2635,47 @@ async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_the_session
     ids = [entry['id'] for entry in reply['body']['errors']]
     assert 'slash_1' in ids and 'unchosen_1' not in ids and 'more_1' not in ids
     assert connections.asked[-1][-1] == 'more_1'
+
+
+def _member(*permissions):
+    """user-1 in org-1, home team team-1 holding ``permissions``."""
+    return SimpleNamespace(
+        userId='user-1',
+        devTeam='team-1',
+        organization={'id': 'org-1', 'teams': [{'id': 'team-1', 'permissions': list(permissions)}]},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('after', 'answered'),
+    [(_member('task.control'), True), (_member(), False)],
+    ids=['refreshed with the same rights', 'demoted'],
+)
+async def test_on_rrext_validate_answers_the_keyring_across_a_refresh_but_not_across_a_demotion(
+    monkeypatch, connections, after, answered
+):
+    """R324: the same person whose session is refreshed mid-lookup is still answered; one whose team permission
+    was taken away is not, so a finding read under the old rights never reaches the new ones.
+    """
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    conn._account_info = _member('task.control')
+    original = connections.choice
+
+    def refreshed(**arguments):
+        if arguments['node_id'] == 'more_1':
+            conn._account_info = after
+        return original(**arguments)
+
+    connections.choice = refreshed
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
+    pipeline = {'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    ids = [entry['id'] for entry in reply['body']['errors']]
+    assert 'slash_1' in ids
+    assert ('unchosen_1' in ids) is answered
 
 
 @pytest.mark.asyncio
@@ -2786,3 +2853,25 @@ def test_the_monitor_label_names_a_pinned_runs_version():
     assert label('p.deploy.team-1.docBrain.webhook_1:12.7', names, sources) == 'Doc brain.Webhook v12'
     assert label('p.deploy.team-1.docBrain.webhook_1', names, sources) == 'Doc brain.Webhook'
     assert label('p.deploy.team-1.docBrain.*', names, sources) == 'Doc brain.*'
+
+
+def test_a_dev_team_connection_the_callers_list_cannot_show_is_named_by_its_level_alone():
+    # R357: a scoped key not pinned to one team has no home team, so its ladder reads the dev team's
+    # choices; rrext_credentials list reaches only the home team, so no id or name of that team's row
+    bound = {'id': 'llm_1', 'status': 'bound', 'level': 'team', 'connection': {'id': 'row-7', 'name': 'team-llm'}}
+    own = {'id': 'llm_2', 'status': 'bound', 'level': 'user', 'connection': {'id': 'row-1', 'name': 'mine'}}
+    unbound = {'id': 'llm_3', 'status': 'unbound', 'reason': 'none_chosen', 'message': 'no connection chosen'}
+    scoped = SimpleNamespace(
+        endpoints=['api'], devTeam='team-1', organization={'teams': [{'id': 'team-1'}, {'id': 'team-2'}]}
+    )
+    ladder = cmd_misc._ladder_team(scoped)
+
+    assert ladder == 'team-1' and cmd_misc.home_team(scoped) == ''
+    assert cmd_misc._listable_bindings([bound, own, unbound], scoped, ladder) == [
+        {'id': 'llm_1', 'status': 'bound', 'level': 'team'},
+        own,
+        unbound,
+    ]
+    # A session whose ladder reads its home team sees the connection by name, as its list does
+    member = SimpleNamespace(devTeam='team-1', organization={'teams': [{'id': 'team-1'}]})
+    assert cmd_misc._listable_bindings([bound], member, cmd_misc._ladder_team(member)) == [bound]

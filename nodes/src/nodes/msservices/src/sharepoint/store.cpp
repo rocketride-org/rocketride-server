@@ -261,8 +261,11 @@ Error IFilterInstance::isObjectUpdateNeeded() noexcept {
     if (siteIdCcode.hasCcode()) return siteIdCcode.ccode();
     Text siteId = siteIdCcode.value();
 
-    auto ccode =
-        m_msSharepointNode->getMetaDataUsingPath(siteId, filePath.str());
+    // The item's path in the drive, as the uploads address it: the site and
+    // drive segments are not part of it (the whole target path never named
+    // an item, so every file read as missing and SKIP and UPDATE never held)
+    auto ccode = m_msSharepointNode->getMetaDataUsingPath(
+        siteId, filePath.subpth(FILE_PATH_POS).str());
 
     if (ccode.hasCcode()) {
         LOGT("File does not exist", m_targetObjectUrl);

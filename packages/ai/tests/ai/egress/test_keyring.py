@@ -193,11 +193,24 @@ async def test_a_grant_carries_the_rows_fields_and_origin_and_what_the_node_may_
     )
     # The row's id rides with the grant, so the row's deletion or change finds it (forget_row)
     assert grant.row_id == 'row-1'
+    # a configured node's targets: its own, not the connection's whole list
+    assert grant.whole_list is False
     # The row is read again at the lookup, not trusted from the control's
     # start: before its secret, and after it to prove the two are one revision
     assert backend.got == ['row-1', 'row-1']
     # The secret never shows in the grant's repr
     assert SECRET not in repr(grant)
+
+
+async def test_a_per_call_nodes_grant_is_its_connections_whole_list_and_says_so(backend):
+    # targets None (a per-call node): every target the connection lists, and whole_list, so a refused one is
+    # named as the connection's to add
+    backend.rows['row-1'] = _row(scopes=('read', 'docs', 'notes'))
+    store = _store({(CONTROL_ID, 'store_1'): (_row(scopes=('read', 'docs', 'notes')), ('read',), None)})
+
+    grant = await store.lookup(CONTROL_ID, 'store_1', 'qdrant')
+
+    assert grant.targets == ('docs', 'notes') and grant.whole_list is True
 
 
 def test_the_secret_is_read_on_the_loops_worker_pool_never_on_the_loop(backend):

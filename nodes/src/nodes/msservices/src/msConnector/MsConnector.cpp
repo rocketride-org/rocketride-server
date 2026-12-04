@@ -101,9 +101,16 @@ void MsNode::updateConfig(std::shared_ptr<MsConfig> msConfig) noexcept {
 Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
     static const Text REFRESH_TOKEN_KEY{"refreshToken"};
 
+    // The sign-in and Graph endpoints, both before any secret is sent: a test
+    // stand-in that is not loopback refuses the client (msEndpoint)
+    auto signIn = msEndpoint("RR_TEST_MS_LOGIN_URL", GRAPH_API_OAUTH_ENDPOINT);
+    if (!signIn) return signIn.ccode();
+    auto graph = msEndpoint("RR_TEST_MS_GRAPH_URL", GRAPH_API_ENDPOINT);
+    if (!graph) return graph.ccode();
+
     Text url;
     url.append(
-        GRAPH_API_OAUTH_ENDPOINT +
+        *signIn +
         (m_msConfig->m_isEnterprise ? m_msConfig->m_tenantId : "common"_t) +
         "/oauth2/v2.0/token"_t);
 
@@ -212,8 +219,8 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
         }
         // lock released
     }
-    m_api.reset(new http_client(U_STRING_T(GRAPH_API_ENDPOINT),
-                                m_msConfig->m_http_config));
+    m_api.reset(
+        new http_client(U_STRING_T(*graph), m_msConfig->m_http_config));
     return {};
 }
 

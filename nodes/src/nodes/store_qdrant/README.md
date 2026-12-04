@@ -109,7 +109,7 @@ Move documents to the trash and back by object ID. Both take a required `object_
 
 ## Configuration
 
-Name the collection and, if needed, the retrieval score. The collection is part of the node's configuration, not a per-call parameter: it is what the node's connection (see Authentication) must allow, so it cannot change from one call to the next.
+Name the collection and, if needed, the retrieval score. Both are per-call parameters: a pipeline's `parameters` map may name the collection (`"collection": "<node id>.collection"`), and a call may then choose another, as long as the node's connection (see Authentication) lists it. The collection is not a tool argument, so an agent cannot pick one.
 
 A pipeline saved before connections existed (with `host`, `port` and `apikey` in the node) still loads: those three values are dropped, and the node asks for a connection instead.
 
@@ -124,19 +124,20 @@ change those addresses.
 
 The node's configuration names no server and no key. It declares that it needs a **Qdrant connection**: a keyring entry that holds
 
-| Field         | What it is                                                                                   |
-| ------------- | -------------------------------------------------------------------------------------------- |
-| `url`         | Where the cluster runs, such as `https://<instance>.<region>.qdrant.io:6333` or `http://localhost:6333` |
-| `apikey`      | The cluster's API key (secret; it never leaves the server)                                   |
-| `scopes`      | The collections the connection may reach. With none listed it reaches none.                  |
+| Field           | What it is                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------------- |
+| `url`           | Where the cluster runs, with the port it answers REST on: `https://<cluster-id>.<region>.<provider>.cloud.qdrant.io` (Qdrant Cloud answers on 443 or 6333) or `http://localhost:6333`. A URL without a port goes to 6333, Qdrant's own port, over http or https alike; a server that answers on 443 only takes the port written, `https://qdrant.example.com:443`. A written port is kept as it is |
+| `apikey`        | The cluster's API key, if it takes one (secret; it never leaves the server). Leave it empty for a Qdrant with no authentication |
+| `scopes`        | The collections the connection may reach. With none listed it reaches none.                  |
+| `caCertificate` | Optional: the PEM certificate of the CA behind your Qdrant's own certificate (a private CA, or a self-signed server), trusted beside the usual roots |
 
-Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection does not list the node's collection, does not start: the refusal names the node and what is missing, and the collection can be added to the connection from there.
+Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection lists no collection at all, does not start: the refusal names the node and what is missing. The node may use any collection its connection lists; a request for one it does not list is refused by the proxy (HTTP 403, naming the reason), whether the collection was fixed in the node's configuration or chosen by the call.
 
 On a self-hosted (OSS) server a connection may point at `localhost` or an address on your own network. The hosted service refuses private addresses.
 
-The API key is the connection's, kept encrypted in the server's keyring. The node never sees it: the node's client sends its requests to the egress proxy with a label naming the run and the node, and the proxy writes the key into the `api-key` header on the way out. The proxy forwards only requests for the collections the connection lists (`/collections/<name>/...`) and the collection listing (`GET /collections`); anything else is refused before it leaves the server.
+The API key is the connection's, kept encrypted in the server's keyring. The node never sees it: the node's client sends its requests to the egress proxy with a label naming the run and the node, and the proxy writes the key into the `api-key` header on the way out (a connection with no key sends none). The proxy forwards only requests for the collections the connection lists (`/collections/<name>/...`) and `GET /`, which answers the server's version; anything else, the collection listing (`GET /collections`) included, is refused before it leaves the server.
 
-A self-hosted Qdrant with no authentication still needs a connection: give it any non-empty key, which Qdrant ignores.
+When the node starts, it reads the server's version from `GET /` and warns, without stopping, when the server is a version this client does not support (major versions must match, minor versions differ by at most 1).
 
 ## Notes
 
