@@ -111,8 +111,11 @@ scans everything again nor gives its objects new URLs. The conversion writes the
 old URL into the node's hidden `stateKey`, and at each run the server completes
 it with the access key ID of the node's S3 connection, a plain field of the
 connection. It holds while that connection is for the store the pipe used (any
-AWS endpoint, when the pipe set no URL). A connection for another store keys the
-node by its buckets instead, and it scans in full once, as changing the URL did
+AWS endpoint, when the pipe set no URL) and holds the access key ID the pipe
+used. A connection for another store keys the node by its buckets instead, and it
+scans in full once, as changing the URL did before. A connection with another
+access key ID (a rotated key) completes the key with that one: the node scans in
+full once and its objects get new URLs, as rotating the key in the pipe did
 before.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
