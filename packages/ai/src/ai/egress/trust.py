@@ -55,6 +55,7 @@ out, since a stale variable a deployment never relied on (an
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -109,10 +110,22 @@ class OperatorRoots:
     pem: str = field(default='', compare=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Read the bundles' certificates once."""
+        """Read the bundles' certificates once, each certificate once (by its DER's SHA-256)."""
         if not self.pem and (self.files or self.directories):
             found = [*(_certificates(path) for path in self.files), *(_certificates(path) for path in self.directories)]
-            object.__setattr__(self, 'pem', '\n'.join(text for text in found if text))
+            # A directory of hashed certificates (SSL_CERT_DIR=/etc/ssl/certs) holds each under
+            # its name and its hash: every context loads this, so each is parsed there once
+            seen: set = set()
+            unique = []
+            for block in _PEM_CERTIFICATE.findall('\n'.join(found)):
+                try:
+                    fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(block)).digest()
+                except ValueError:
+                    continue
+                if fingerprint not in seen:
+                    seen.add(fingerprint)
+                    unique.append(block)
+            object.__setattr__(self, 'pem', '\n'.join(unique))
 
     def add_to(self, context: ssl.SSLContext) -> None:
         """

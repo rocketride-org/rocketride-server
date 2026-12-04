@@ -183,6 +183,18 @@ def test_a_bundle_rotated_or_removed_after_the_start_changes_nothing(pki, tmp_pa
         assert _verifies(verified_context(roots), leaf), 'login lane'
 
 
+def test_each_certificate_is_loaded_once_however_many_names_hold_it(pki, tmp_path):
+    """Egres's note on item 9: a hashed directory holds each certificate twice (its name, its hash); every context loads them."""
+    ca, leaf = pki
+    folder = tmp_path / 'hashed'
+    folder.mkdir()
+    (folder / 'corp.pem').write_bytes(ca.read_bytes())
+    (folder / 'abcd1234.0').write_bytes(ca.read_bytes())
+    roots = operator_roots({OPERATOR_BUNDLE: str(ca), 'SSL_CERT_DIR': str(folder)})
+    assert roots.pem.count('-----BEGIN CERTIFICATE-----') == 1
+    assert _verifies(verified_context(roots), leaf)
+
+
 def test_a_directory_with_no_certificate_is_refused_as_a_file_is(tmp_path, caplog):
     """Review item 9: a directory is checked for a usable certificate under the same fatal-or-loud rule."""
     empty = tmp_path / 'empty'
