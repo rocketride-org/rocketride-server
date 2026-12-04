@@ -93,7 +93,7 @@ Pipeline configurations may reference `${ROCKETRIDE_*}` placeholders. When you c
 ROCKETRIDE_OPENAI_KEY=sk-...
 ```
 
-**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. The service's server and key are the connection's, chosen in Settings > Agent Connections; any other config value (an LLM node's `apikey`) may still be `${ROCKETRIDE_*}`.
+**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the proxy judges each request's collection. The service's server and key are the connection's, chosen in Settings > Agent Connections; any other config value (an LLM node's `apikey`) may still be `${ROCKETRIDE_*}`.
 
 **Example pipeline configuration (real providers):**
 
@@ -107,7 +107,7 @@ const pipeline = {
 		{
 			id: 'qdrant_1',
 			provider: 'qdrant',
-			// The collection is the node's credential scope: written in, never ${...}
+			// One of the collections the node's Qdrant connection lists (a call may choose another it lists)
 			config: { collection: 'my_documents' },
 			input: [{ lane: 'documents', from: 'parse_1' }],
 		},

@@ -412,12 +412,14 @@ server-side when the pipeline starts.
 4. `project_id` never takes a variable (Pitfall 3).
 5. **A field a credential scope reads is a literal, never `${...}`.** A node that reaches a
    service through a connection names, in its `services.json` `credentials` block, the config
-   fields its access is scoped by (`qdrant`'s `collection`). Write the value itself
-   (`"collection": "documents"`): start, restart and validate refuse a pipeline that sets such a
+   fields its access is scoped by (`azure`'s `containers`). Write the value itself
+   (`"containers": ["reports"]`): start, restart and validate refuse a pipeline that sets such a
    field from the environment (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"), so
-   the collection is the same for every caller and the connection can list it. The service's
-   server and key are the connection's, chosen in Settings > Agent Connections, never the
-   pipeline's.
+   the value is the same for every caller and the connection can list it. A scope chosen per
+   call is the exception: `qdrant`'s `collection` is granted from the connection's whole list,
+   so it may be a per-call parameter, and the proxy judges each request's collection. The
+   service's server and key are the connection's, chosen in Settings > Agent Connections, never
+   the pipeline's.
 
 ```env
 ROCKETRIDE_URI=http://localhost:54123   # auto-filled by the extension for self-hosted dev engines
@@ -1340,8 +1342,8 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 ```
 
 The Qdrant server and its key are not in the file: add a Qdrant connection that lists the
-collection (`documents`) and choose it for `qdrant_1` in Settings > Agent Connections. The
-collection is written in, never `${...}` (rule 5 of the substitution rules above).
+collection (`documents`) and choose it for `qdrant_1` in Settings > Agent Connections. A call
+may choose another collection the connection lists, through the pipeline's `parameters` map.
 
 For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` and wire
 `{ "lane": "questions", "from": "chat_1" }` straight into the LLM (Pattern 2).

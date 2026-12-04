@@ -98,7 +98,7 @@ ROCKETRIDE_URI=https://api.rocketride.ai
 ROCKETRIDE_OPENAI_KEY=sk-...
 ```
 
-**A field a credential scope reads is never a variable.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. The service's server and key are the connection's, chosen in Settings > Agent Connections:
+**A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the proxy judges each request's collection. The service's server and key are the connection's, chosen in Settings > Agent Connections:
 
 ```json
 {

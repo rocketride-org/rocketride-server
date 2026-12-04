@@ -461,7 +461,7 @@ Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject values fro
 
 Only variables prefixed with `ROCKETRIDE_` are substituted. Unknown variables are left unchanged.
 
-**A field a credential scope reads is never a variable.** A node that reaches a service through a connection (Qdrant) is scoped by the config fields its `services.json` `credentials` block names, such as Qdrant's `collection`. Write the value in: start, restart and validate refuse `${...}` there (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"). Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
+**A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by the config fields its `services.json` `credentials` block names, such as Azure Blob Storage's `containers`. Write the value in: start, restart and validate refuse `${...}` there (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"). A scope chosen per call (`"perCall": true`) is the exception: Qdrant's `collection` reads no value at start, since the node is granted every collection its connection lists, so it may be a per-call parameter and the proxy judges each request's collection instead. Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
 
 **For MCP callers**: the `list_integrations` tool reports per-integration
 credential readiness (`configured`/`unconfirmed`/`available`) plus which
