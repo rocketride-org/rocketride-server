@@ -4187,6 +4187,125 @@ TEST_CASE("store::Services::credentialTypes") {
 }
 
 //-----------------------------------------------------------------------------
+// One logical type, one definition (R382): the order the walk reads the files
+// in never puts a second definition of a type in place of the first. The
+// release's own wins, by the index the build writes beside the nodes; with no
+// index every claimant is left out; a type an earlier load registered keeps
+// its definition. A definition left out does not fail the load
+//-----------------------------------------------------------------------------
+TEST_CASE("store::Services::shadowing") {
+    // A node's services.json. Internal, so the listing other tests walk
+    // leaves it out: a fixture loads without its properties expanded
+    const auto node = [](const char *type, const char *title) {
+        return _ts(R"js({ "protocol": ")js", type, R"js(://", "title": ")js",
+                   title,
+                   R"js(", "capabilities": ["internal"], "properties": [] })js");
+    };
+
+    // The release's index, listing one package's services.json as text
+    const auto releaseIndex = [](const char *package, const Text &text) {
+        json::Value index;
+        index["contract"] = 1;
+        index["archive"] = "rocketride-nodes-fx.zip";
+        auto &entry = index["nodes"][package];
+        entry["sha256"] = "0";
+        entry["services"]["services.json"] = text.c_str();
+        return index.stringify(false);
+    };
+
+    SECTION(
+        "the release's definition is registered and an impostor left out, "
+        "whichever is scanned first") {
+        // The impostor's folder sorts before the release's in one fixture
+        // and after it in the other
+        const struct {
+            const char *fixture, *type, *impostor;
+        } orders[] = {
+            {"shadow-impostor-first", "fxshadowa", "aimpostor/services.json"},
+            {"shadow-impostor-last", "fxshadowb", "zimpostor/services.json"}};
+        for (const auto &order : orders) {
+            INFO(order.fixture);
+            const auto real = node(order.type, "Real");
+            const auto impostor = node(order.type, "Impostor");
+            const auto index = releaseIndex("realnode", real);
+            const auto root = writeFixture(
+                order.fixture, {{"index.json", index},
+                                {"realnode/services.json", real},
+                                {order.impostor, impostor}});
+            REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+
+            auto def = IServices::getServiceDefinition((Text)order.type);
+            REQUIRE_NO_ERROR(def);
+            CHECK((*def)->title == "Real");
+            CHECK(_ts((*def)->definitionPath).contains("realnode"));
+        }
+    }
+
+    SECTION(
+        "an index entry whose text declares another type does not make its "
+        "file the release's: both are left out") {
+        const auto mine = node("fxshadowd", "Mine");
+        const auto other = node("fxshadowd", "Other");
+        const auto index =
+            releaseIndex("realnode", node("fxshadowelse", "Else"));
+        const auto root = writeFixture("shadow-index-other-type",
+                                       {{"index.json", index},
+                                        {"realnode/services.json", mine},
+                                        {"impostor/services.json", other}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxshadowd"));
+    }
+
+    SECTION(
+        "no index: two definitions of one type are both left out, and the "
+        "rest of the load registers") {
+        const auto one = node("fxshadowc", "One");
+        const auto two = node("fxshadowc", "Two");
+        const auto lone = node("fxshadowlone", "Lone");
+        const auto root = writeFixture("shadow-no-index",
+                                       {{"fx_one/services.json", one},
+                                        {"fx_two/services.json", two},
+                                        {"fx_lone/services.json", lone}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxshadowc"));
+        CHECK(IServices::getServiceDefinition((Text) "fxshadowlone"));
+    }
+
+    SECTION(
+        "a type an earlier load registered keeps its definition, even "
+        "against the release's own") {
+        const auto held = node("fxheld", "Held");
+        const auto first =
+            writeFixture("shadow-held-first", {{"fx_held/services.json", held}});
+        REQUIRE_NO_ERROR(IServices::loadServices(first, (Text) "*"));
+
+        const auto newcomer = node("fxheld", "Newcomer");
+        const auto index = releaseIndex("fx_held", newcomer);
+        const auto second = writeFixture(
+            "shadow-held-second",
+            {{"index.json", index}, {"fx_held/services.json", newcomer}});
+        REQUIRE_NO_ERROR(IServices::loadServices(second, (Text) "*"));
+
+        auto def = IServices::getServiceDefinition((Text) "fxheld");
+        REQUIRE_NO_ERROR(def);
+        CHECK((*def)->title == "Held");
+        CHECK(_ts((*def)->definitionPath).contains("shadow-held-first"));
+    }
+
+    SECTION("one definition of a type is registered as before") {
+        const auto single = node("fxsingle", "Single");
+        const auto root = writeFixture("shadow-single",
+                                       {{"fx_single/services.json", single}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+
+        auto def = IServices::getServiceDefinition((Text) "fxsingle");
+        REQUIRE_NO_ERROR(def);
+        CHECK((*def)->title == "Single");
+        CHECK(_ts((*def)->definitionPath).contains("shadow-single"));
+    }
+}
+
+//-----------------------------------------------------------------------------
 // Alias chains resolve; alias cycles are a load error naming the alias
 //-----------------------------------------------------------------------------
 TEST_CASE("store::Services::aliasCycles") {

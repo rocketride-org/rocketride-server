@@ -5937,13 +5937,16 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
             continue;
         }
 
-        // Parse it the way a custom service is parsed, then keep it
+        // Parse it the way a custom service is parsed, then keep it with
+        // every other definition of its logical type: which one registers
+        // is settled once the walk is done (settleClaims), never by the
+        // order the files were read in
         auto def = parseDefinition(_mv(*serviceJson), definitionPath);
         if (!def) return def.ccode();
         if (!*def) continue;
 
         const auto logicalType = (*def)->logicalType;
-        scan.services[logicalType] = _mv(**def);
+        scan.claims[logicalType].push_back(_mv(**def));
     }
 
     return {};
@@ -5951,11 +5954,155 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Reads the release's index, which the build writes beside the nodes:
+///		<root>/index.json, {"contract", "archive", "nodes": {"<package
+///		folder>": {"sha256", "services": {"<services file name>": "<that
+///		file's text>"}, ...}}}. A missing or unreadable index is read as
+///		an empty one, which names no node: every dev tree and every test
+///		run has none
+///	@param[in] root
+///		The directory the walk started at
+//-------------------------------------------------------------------------
+static json::Value readReleaseIndex(const Path &root) {
+    auto text = file::fetch<TextChr>(root / "index.json");
+    if (!text) return {};
+    auto index = json::parse(*text);
+    if (!index || !index->isObject()) return {};
+    return _mv(*index);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is this definition the release's own? It is when its file is
+///		<root>/<package folder>/<file name> for a package and services file
+///		the index lists, and the text the index holds for that file
+///		declares the same logical type: its protocol with "://" off, as
+///		parseDefinition reads it
+///	@param[in] index
+///		The release's index (readReleaseIndex)
+///	@param[in] root
+///		The directory the walk started at
+///	@param[in] def
+///		The definition, with the file it came from
+//-------------------------------------------------------------------------
+static bool isReleaseDefinition(const json::Value &index, const Path &root,
+                                const IServices::ServiceDefinition &def) {
+    // Its package folder, the first one under the root, and its file name
+    // below that, joined with '/' as the index keys it
+    const auto &path = def.definitionPath;
+    if (!path.isChildOf(root, false) || path.count() < root.count() + 2)
+        return false;
+    const auto package = _ts(path.at(root.count()));
+    Text name;
+    for (auto at = root.count() + 1; at < path.count(); ++at)
+        name = name ? _ts(name, "/", path.at(at)) : _ts(path.at(at));
+
+    // Listed by the index
+    if (!index.isObject() || !index.isMember("nodes")) return false;
+    const auto &nodes = index["nodes"];
+    if (!nodes.isObject() || !nodes.isMember(package)) return false;
+    const auto &entry = nodes[package];
+    if (!entry.isObject() || !entry.isMember("services")) return false;
+    const auto &services = entry["services"];
+    if (!services.isObject() || !services.isMember(name)) return false;
+    if (!services[name].isString()) return false;
+
+    // And the text listed for it declares the same logical type
+    const Text text = services[name].asString();
+    auto listed = json::parse(text);
+    if (!listed || !listed->isObject()) return false;
+    const auto parsed = listed->lookup<iText>("protocol").split(':');
+    return !parsed.empty() && parsed[0] == def.logicalType;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Settles which definition of each logical type the walk found is
+///		registered. A pipeline names a node by its logical type, so a
+///		type has one definition, and the order the files were scanned in
+///		never decides which:
+///		- defined once, and not registered yet: kept;
+///		- defined more than once: the release's own is kept, the one
+///		  definition whose file the release's index lists
+///		  (isReleaseDefinition), and every other claimant is left out.
+///		  When the index names none of them (there is no index in a dev
+///		  tree or a test run) or more than one, every claimant is left
+///		  out;
+///		- already registered by an earlier load (only the engine tests
+///		  load twice): the registered definition stays and every
+///		  newcomer is left out.
+///		A claimant left out is logged, naming its file and the file that
+///		holds the type, and is not registered, so a pipeline naming its
+///		type is refused as naming an unknown service. The load goes on
+///		for the rest: one bad node must not take a shared engine down.
+///
+///		Whoever wires a team node's run-time path into an engine's nodes
+///		folder must go through this refusal: it is what keeps a team's
+///		node from standing in for a shipped one.
+///	@param[in,out] scan
+///		The walk: its claims are settled into its services
+//-------------------------------------------------------------------------
+void IServices::settleClaims(Scan &scan) {
+    // Read once per load
+    const auto index = readReleaseIndex(scan.root);
+
+    for (auto &[logicalType, claimants] : scan.claims) {
+        // Already registered: the held definition stays
+        if (const auto held = m_services.find(logicalType);
+            held != m_services.end()) {
+            for (const auto &def : claimants)
+                LOG(Always, "ERROR: The service", logicalType, "in",
+                    def.definitionPath, "is left out:", logicalType,
+                    "is already registered from",
+                    held->second.definitionPath);
+            continue;
+        }
+
+        // Defined once
+        if (claimants.size() == 1) {
+            scan.services[logicalType] = _mv(claimants.front());
+            continue;
+        }
+
+        // Defined more than once: the release's own, when the index names
+        // exactly one of them
+        std::vector<size_t> released;
+        for (size_t at = 0; at < claimants.size(); ++at)
+            if (isReleaseDefinition(index, scan.root, claimants[at]))
+                released.push_back(at);
+        if (released.size() == 1) {
+            auto &kept = claimants[released.front()];
+            for (const auto &def : claimants) {
+                if (&def == &kept) continue;
+                LOG(Always, "ERROR: The service", logicalType, "in",
+                    def.definitionPath, "is left out:", logicalType,
+                    "is defined by the release in", kept.definitionPath);
+            }
+            scan.services[logicalType] = _mv(kept);
+            continue;
+        }
+
+        // None of them, or more than one: every claimant is left out
+        std::vector<Text> files;
+        for (const auto &def : claimants)
+            files.push_back(_ts(def.definitionPath));
+        LOG(Always, "ERROR: The service", logicalType,
+            "is left out: it is defined by", joinNames(files),
+            released.empty() ? "and the release defines none of them"
+                             : "and the release defines more than one of them");
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Walks one directory of service definitions (scanServices), settles
-///		the credential types it found (settleCredentialTypes) and only
+///		which definition of each logical type registers (settleClaims) and
+///		the credential types it found (settleCredentialTypes), and only
 ///		then registers what it found: the global property definitions,
 ///		then every service and its factories. A refused directory
-///		registers nothing. init() runs it over the nodes tree
+///		registers nothing; a definition settleClaims leaves out is not
+///		registered and the rest still load. init() runs it over the nodes
+///		tree
 ///	@param[in] path
 ///		The directory to walk
 ///	@param[in] mask
@@ -5965,6 +6112,7 @@ Error IServices::loadServices(const Path &path, const Text &mask) noexcept {
     Scan scan;
     scan.root = path;
     if (auto ccode = scanServices(path, mask, scan)) return ccode;
+    settleClaims(scan);
     if (auto ccode = settleCredentialTypes(scan)) return ccode;
 
     for (auto &[name, field] : scan.fields) m_fields[name] = _mv(field);

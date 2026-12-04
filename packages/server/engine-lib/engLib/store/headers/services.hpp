@@ -201,8 +201,12 @@ public:
     ///		redeclared type or a reference to an undeclared one
     ///		refused) and only then is anything
     ///		registered, so a refused directory registers nothing.
-    ///		init() runs it over the nodes tree; public so a fixture
-    ///		directory can be loaded in a test
+    ///		A logical type more than one definition claims, or one
+    ///		already registered, is settled by settleClaims: the
+    ///		claimants it leaves out are logged and not registered,
+    ///		and the rest still load. init() runs it over the nodes
+    ///		tree; public so a fixture directory can be loaded in a
+    ///		test
     //-----------------------------------------------------------------
     static Error loadServices(const Path &path, const Text &mask) noexcept;
 
@@ -316,14 +320,19 @@ private:
     ///		credential types are settled: the global property
     ///		definitions, the shared credential type declarations (every
     ///		file that declares a name, so a second one is named in the
-    ///		error) and the service definitions. root is the directory
-    ///		the walk starts at, which the one shared credentials file
-    ///		(core/services.credentials.json) is found under
+    ///		error) and the service definitions: every definition the
+    ///		walk found, by logical type, in claims (each carries its
+    ///		file), and the one per type settleClaims keeps in
+    ///		services. root is the directory the walk starts at, which
+    ///		the one shared credentials file
+    ///		(core/services.credentials.json) and the release's index
+    ///		(index.json) are found under
     //-----------------------------------------------------------------
     struct Scan {
         Path root;
         ServiceFields fields;
         std::map<Text, std::vector<std::pair<Path, json::Value>>> types;
+        std::map<iText, std::vector<ServiceDefinition>> claims;
         ServiceDefinitions services;
     };
 
@@ -384,6 +393,7 @@ private:
     //-------------------------------------------------------------
     static Error declareDefaultUrlMappers() noexcept;
     static Error scanServices(const Path &path, const Text &mask, Scan &scan);
+    static void settleClaims(Scan &scan);
     static Error readSharedFile(const json::Value &definition,
                                 const Path &definitionPath, Scan &scan);
     static Error settleCredentialTypes(Scan &scan);
