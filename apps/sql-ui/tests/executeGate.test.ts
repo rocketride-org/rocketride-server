@@ -42,6 +42,11 @@ describe('execute gate', () => {
 		assert.deepEqual(executeGate('gate-a'), { off: true, reason: ALLOW_EXECUTE_OFF_TEXT });
 	});
 
+	it("learns db_hotdata's own refusal too", () => {
+		assert.equal(learnExecuteOff('gate-g', 'db_hotdata: raw SQL execution is disabled; enable allow_execute on the node'), true);
+		assert.equal(executeGate('gate-g').off, true);
+	});
+
 	it('disables Apply and Run with the reason while execute is off', () => {
 		assert.deepEqual(gatedControl(executeGate('gate-f'), false), { disabled: false, disabledReason: undefined });
 		assert.deepEqual(gatedControl(executeGate('gate-f'), true), { disabled: true, disabledReason: undefined });

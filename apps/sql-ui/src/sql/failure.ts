@@ -30,7 +30,8 @@
 // is single-sourced and testable:
 //
 //   `execute tool is disabled for this node (set allow_execute=true)`
-//        (db_instance_base.py:287) — execute is switched off on the node.
+//        (db_instance_base.py:287), or db_hotdata's `raw SQL execution is
+//        disabled` — execute is switched off on the node.
 //   `EXECUTE query exceeded max_execute_rows=<n>`
 //        (db_instance_base.py:600) — the node's own row cap, not the app's.
 //   `SQL execution failed (check server logs for details)`
@@ -49,9 +50,10 @@
 // against whatever node a workspace happens to run, so the older placeholder
 // and the newer prefixed message both have to read correctly.
 //
-// Matching is on a SUBSTRING of the machine-stable part of each message
-// (`allow_execute`, `max_execute_rows`), never on the whole sentence, so a
-// reworded backend message keeps working.
+// Matching is on a SUBSTRING of each message (the refusal's clause,
+// `max_execute_rows`), never on the whole sentence, so a reworded backend
+// message keeps working. The refusal is not matched on `allow_execute` alone:
+// a driver error quoting a column of that name is not a refusal.
 // =============================================================================
 
 // =============================================================================
@@ -109,6 +111,9 @@ const GENERIC_FAILURE = /SQL execution failed \(check server logs for details\)/
  */
 const NODE_EXECUTE_PREFIX = /^SQL execution failed:\s*/i;
 
+/** The node's refusal to execute (db_instance_base.py, db_hotdata). */
+const EXECUTE_REFUSAL = /execute tool is disabled|raw SQL execution is disabled/i;
+
 /** The node's row-cap overflow, carrying the cap. */
 const MAX_ROWS = /max_execute_rows[=:\s]+(\d+)/i;
 
@@ -124,6 +129,16 @@ const MAX_ROWS = /max_execute_rows[=:\s]+(\d+)/i;
  */
 export function maxRowsText(cap: number): string {
 	return `The node caps results at ${cap.toLocaleString()} rows; choose a lower limit or add LIMIT.`;
+}
+
+/**
+ * Whether a failure is the node refusing `execute` (`allow_execute` is off).
+ *
+ * @param message - The error text as it reached the app.
+ * @returns True for the node's refusal, false for anything else.
+ */
+export function isExecuteRefusal(message: string): boolean {
+	return EXECUTE_REFUSAL.test(message ?? '');
 }
 
 /**
@@ -147,7 +162,7 @@ export function describeFailure(message: string): FailureNotice {
 		// instead of rendering the headline "Database reported:" with nothing
 		// after it. A wrapper with nothing behind it is that same situation.
 		generic: said === '' || GENERIC_FAILURE.test(verbatim),
-		allowExecuteOff: verbatim.includes('allow_execute'),
+		allowExecuteOff: isExecuteRefusal(verbatim),
 		maxExecuteRows: maxRows ? Number(maxRows[1]) : null,
 	};
 }

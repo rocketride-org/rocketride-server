@@ -33,7 +33,7 @@
 // =============================================================================
 
 import { useSyncExternalStore } from 'react';
-import { ALLOW_EXECUTE_OFF_TEXT } from './failure';
+import { ALLOW_EXECUTE_OFF_TEXT, isExecuteRefusal } from './failure';
 
 /** Whether statements may be sent, and why not when they may not. */
 export interface ExecuteGate {
@@ -49,11 +49,6 @@ export interface GatedControl {
 	/** The gate's reason; the other causes have none to give. */
 	disabledReason: string | undefined;
 }
-
-// The node's own refusal (db_instance_base.py, graph_instance_base.py). Not
-// just `allow_execute`: a driver error quoting a column of that name would
-// otherwise block every later statement.
-const NODE_REFUSAL = /execute tool is disabled/i;
 
 const OPEN: ExecuteGate = { off: false, reason: undefined };
 const OFF: ExecuteGate = { off: true, reason: ALLOW_EXECUTE_OFF_TEXT };
@@ -90,7 +85,8 @@ export function executeGate(key: string): ExecuteGate {
  * @returns True when the message was the node's `allow_execute` refusal.
  */
 export function learnExecuteOff(key: string, message: string): boolean {
-	if (!NODE_REFUSAL.test(message)) return false;
+	// Same predicate as describeFailure, so the gate and the failure text agree.
+	if (!isExecuteRefusal(message)) return false;
 	if (!offKeys.has(key)) {
 		offKeys.add(key);
 		listeners.forEach((fn) => fn());
