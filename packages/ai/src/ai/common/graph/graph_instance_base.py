@@ -47,11 +47,12 @@ from ai.common.schema import Answer, Question, QuestionType
 from ai.common.table import Table
 from ai.common.utils import normalize_tool_input, parse_bool, require_str
 
-from .cypher_safety import is_cypher_safe
+from .cypher_safety import CYPHER_SYNTAX_REFUSALS, check_read_cypher
 from .graph_global_base import (
     DEFAULT_MAX_EXECUTE_ROWS,
     GraphGlobalBase,
     allow_execute,
+    extra_read_procedures,
     graph_description,
     max_validation_attempts,
 )
@@ -83,6 +84,17 @@ class GraphInstanceBase(IInstanceBase, ABC):
     def _query_language(self) -> str:
         """Query language name for the LLM prompt. Override for non-Cypher engines."""
         return 'Cypher'
+
+    def _read_violation(self, query: str) -> Optional[str]:
+        """Return why ``query`` is not a read on this engine, or None (``check_read_cypher``)."""
+        return check_read_cypher(query, self._db_dialect(), extra_read_procedures(self.settings))
+
+    @staticmethod
+    def _refusal(refused: str) -> str:
+        """Word a ``_read_violation`` reason for a generated query."""
+        if refused in CYPHER_SYNTAX_REFUSALS:
+            return f'Generated query is not valid Cypher: {refused}'
+        return f'Generated query contains write or admin clauses: {refused}'
 
     # ------------------------------------------------------------------
     # Tool methods — dispatched by IInstanceBase.invoke() via @tool_function
@@ -228,8 +240,9 @@ class GraphInstanceBase(IInstanceBase, ABC):
                 return {'error': result['error'], 'query': query, 'valid': False}
             # Otherwise the LLM decided this wasn't a graph question — pass its prose through.
             return {'answer': query, 'valid': False}
-        if not is_cypher_safe(query):
-            return {'error': 'Generated query contains write or admin clauses', 'query': query, 'valid': False}
+        refused = self._read_violation(query)
+        if refused:
+            return {'error': self._refusal(refused), 'query': query, 'valid': False}
         return {'query': query, 'valid': True}
 
     @tool_function(
@@ -426,7 +439,11 @@ class GraphInstanceBase(IInstanceBase, ABC):
             query = result.get('query', '')
 
             # Not a graph question, or the safety gate rejects it — no point in EXPLAIN.
-            if not parse_bool(result.get('isValid', False)) or not query or not is_cypher_safe(query):
+            # A syntax error goes on to EXPLAIN, whose error the LLM repairs.
+            if not parse_bool(result.get('isValid', False)) or not query:
+                return result
+            refused = self._read_violation(query)
+            if refused and refused not in CYPHER_SYNTAX_REFUSALS:
                 return result
 
             ok, explain_error = self.IGlobal._validate_query(query, settings=self.settings)
@@ -601,8 +618,9 @@ class GraphInstanceBase(IInstanceBase, ABC):
                 return
             # The LLM claimed a valid query but it carries a write/admin clause: same
             # rule — surface the rejection, never emit the unsafe query as prose.
-            if is_valid and query and not is_cypher_safe(query):
-                self._emitError('Generated query contains write or admin clauses', lanes)
+            refused = self._read_violation(query) if is_valid and query else None
+            if refused:
+                self._emitError(self._refusal(refused), lanes)
                 return
 
             executed = is_valid and bool(query)

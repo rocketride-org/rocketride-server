@@ -357,6 +357,21 @@ def test_run_query_refuses_write_cypher():
     assert glb.driver.calls == []
 
 
+def test_run_query_refuses_an_apoc_write():
+    glb = _FakeGlobal(_FakeDriver())
+    with pytest.raises(ValueError, match='unsafe'):
+        glb._run_query("CALL apoc.cypher.runWrite('MATCH (n) DETACH DELETE n', {})", settings=_settings())
+    assert glb.driver.calls == []
+
+
+def test_run_query_runs_a_procedure_the_operator_listed():
+    """extra_read_procedures comes from the node's config, so a listed procedure reaches the driver."""
+    glb = _FakeGlobal(_FakeDriver())
+    query = "CALL gds.pageRank.stream('g')"
+    glb._run_query(query, settings=_settings(extra_read_procedures=['gds.pageRank.stream']))
+    assert glb.driver.calls == [(query, {})]
+
+
 def test_run_query_uses_read_access_mode():
     driver = _FakeDriver(_FakeResult(records=[{'name': 'Alice'}]))
     glb = _FakeGlobal(driver)

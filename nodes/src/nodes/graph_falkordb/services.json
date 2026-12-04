@@ -209,6 +209,13 @@
 			"param": true,
 			"tool": false,
 			"description": "Server-side timeout for a single query."
+		},
+		"graph_falkordb.extra_read_procedures": {
+			"type": "array",
+			"title": "Extra Read Procedures",
+			"description": "Exact procedure names, such as algo.pageRank, that read queries may CALL besides the built-in read list (db.labels, db.indexes and similar, fulltext and vector index queries). No wildcards. Only list procedures that do not write.",
+			"default": [],
+			"item": { "name": "procedure", "type": "string" }
 		}
 	},
 	//
@@ -245,7 +252,8 @@
 						"graph_falkordb.max_attempts",
 						"graph_falkordb.max_rows",
 						"graph_falkordb.max_execute_rows",
-						"graph_falkordb.query_timeout_ms"
+						"graph_falkordb.query_timeout_ms",
+						"graph_falkordb.extra_read_procedures"
 					]
 				},
 				"url": {
@@ -261,7 +269,8 @@
 						"graph_falkordb.max_attempts",
 						"graph_falkordb.max_rows",
 						"graph_falkordb.max_execute_rows",
-						"graph_falkordb.query_timeout_ms"
+						"graph_falkordb.query_timeout_ms",
+						"graph_falkordb.extra_read_procedures"
 					]
 				}
 			}
