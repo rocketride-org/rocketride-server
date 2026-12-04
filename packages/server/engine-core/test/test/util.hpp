@@ -41,7 +41,12 @@ using Catch::Matchers::StartsWith;
 //-----------------------------------------------------------------------------
 // A couple very useful macros to check to make sure that a result, if it
 // is an Errror type, that it did not get an error, or the an ErrorOr type
-// also did not get an error but actually received a value
+// also did not get an error but actually received a value.
+//
+// Each records one Catch assertion when it passes (a SUCCEED naming the
+// check), as REQUIRE does: without it a case written with these moves no
+// assertion count and prints nothing under -s, so a count cannot show that
+// the case ran (R341)
 //-----------------------------------------------------------------------------
 
 inline const Error &__toError(const Error &err) { return err; }
@@ -50,12 +55,14 @@ inline const Error &__toError(const ErrorOr<T> &val) {
     return val.check();
 }
 
-#define REQUIRE_NO_ERROR(cond)                     \
-    do {                                           \
-        if (auto ccode = __toError(cond)) {        \
-            INFO("REQUIRE_NO_ERROR( " #cond " )"); \
-            FAIL_MSG(ccode);                       \
-        }                                          \
+#define REQUIRE_NO_ERROR(cond)                        \
+    do {                                              \
+        if (auto ccode = __toError(cond)) {           \
+            INFO("REQUIRE_NO_ERROR( " #cond " )");    \
+            FAIL_MSG(ccode);                          \
+        } else {                                      \
+            SUCCEED("REQUIRE_NO_ERROR( " #cond " )"); \
+        }                                             \
     } while (false)
 
 #define REQUIRE_ERROR(COND, CODE, ...)                                       \
@@ -67,6 +74,9 @@ inline const Error &__toError(const ErrorOr<T> &val) {
                                              __expectedError.message())) {   \
             INFO("REQUIRE_ERROR( " #COND ", " #CODE ", " #__VA_ARGS__ " )"); \
             FAIL_MSG(__actualError);                                         \
+        } else {                                                             \
+            SUCCEED("REQUIRE_ERROR( " #COND ", " #CODE ", " #__VA_ARGS__     \
+                    " )");                                                   \
         }                                                                    \
     } while (false)
 
