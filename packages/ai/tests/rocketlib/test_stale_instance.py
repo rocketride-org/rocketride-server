@@ -1,0 +1,280 @@
+# =============================================================================
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+A node's ``self.instance`` acts only for the call that built it (R325).
+
+The engine's filter instance is the slot's and serves every binding the slot
+takes, so before R325 an instance a node kept past its call acted for
+whichever caller the slot served next: its events, trace lines, writes and
+tree joins landed in that caller's request. Each test runs a real engine child
+(``--monitor=app``) on a script whose node keeps ``self.instance``, a method
+taken off it and a logger during one call, then uses each after the call's
+pipe was put back, while the slot serves a second binding, and reads every
+line the server's real reader would parse.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+pytest.importorskip('engLib')
+
+from tests.rocketlib.test_frame_injection import _case, _frames, _server_lines  # noqa: E402
+
+# The node keeps what it had during the call; the script runs two calls on one slot
+KEEP = """
+import nodes.response.IInstance as response
+from rocketlib import getObject
+
+kept = {}
+
+def keep(self, text):
+    kept['instance'] = self.instance
+    kept['write'] = self.instance.writeText
+    kept['logger'] = self.logger()
+    kept['ids'] = (self.instance.pipeId, self.instance.traceId)
+    case('inside-sse', lambda: self.instance.sendSSE('thinking', note='inside'))
+    case('inside-read', lambda: self.instance.hasListener('text'))
+
+response.IInstance.writeText = keep
+loader = engLib.ILoader()
+loader.beginLoad(PIPELINE)
+target = loader.target
+
+def opened():
+    pipe = target.getPipe('none')
+    pipe.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+    return pipe
+
+first = opened()
+first.writeText('first')
+first.close()
+target.putPipe(first)
+stale, write, logger = kept['instance'], kept['write'], kept['logger']
+"""
+
+
+def test_an_instance_kept_past_its_call_acts_for_no_caller(tmp_path):
+    """Every use of a kept instance after its pipe was put back is refused, and nothing reaches the next binding."""
+    lines = _server_lines(
+        tmp_path,
+        KEEP
+        + """
+case('after-put', lambda: stale.sendSSE('thinking', note='stale-after-put'))
+
+# The slot serves a second caller now
+second = opened()
+print(f'IDS {kept["ids"][0]} {kept["ids"][1]} {second.pipeId} {second.traceId}', flush=True)
+case('stale-sse', lambda: stale.sendSSE('thinking', note='stale'))
+case('stale-trace', lambda: stale.emitTrace('BEGIN', 'node_1.tool()', {'note': 'stale'}))
+case('stale-capture', lambda: stale.captureBinding())
+case('stale-caller', lambda: stale.caller)
+case('stale-read', lambda: stale.pipeId)
+case('stale-write', lambda: stale.writeText('stale'))
+case('stale-method', lambda: write('stale'))
+case('stale-next', lambda: stale.next)
+case('stale-set', lambda: setattr(stale, 'caller', None))
+case('stale-parent', lambda: target.getPipe('none', parent=stale))
+case('logger', lambda: logger.sendSSE('thinking', note='late'))
+second.close()
+target.putPipe(second)
+loader.endLoad()
+""",
+    )
+    # Inside the call the instance works
+    assert _case(lines, 'inside-sse') == 'written' and _case(lines, 'inside-read') == 'written'
+
+    # After the put, and while the slot serves the second binding, every use is refused
+    first_pipe, first_trace, second_pipe, second_trace = (
+        int(v) for v in next(line for line in lines if line.startswith('IDS ')).split()[1:]
+    )
+    assert second_pipe == first_pipe and second_trace != first_trace
+    for name in (
+        'after-put',
+        'stale-sse',
+        'stale-trace',
+        'stale-capture',
+        'stale-caller',
+        'stale-read',
+        'stale-write',
+        'stale-method',
+        'stale-next',
+        'stale-set',
+        'stale-parent',
+    ):
+        assert _case(lines, name) == 'refused RuntimeError', name
+
+    # Nothing of the kept instance reached any tree: the SSEs are the call's own and the logger's, both the first
+    # caller's; no trace line carries the kept instance's note
+    sse = [json.loads(f[len('>SSE*') :]) for f in _frames(lines, 'SSE*')]
+    assert [(s['traceId'], s['data']['note']) for s in sse] == [(first_trace, 'inside'), (first_trace, 'late')]
+    assert not [f for f in _frames(lines, 'DBG*') if 'stale' in f]
+
+    # The refusal names the node and is logged once for the instance, however often it is used
+    logged = [line for line in lines if 'belongs to a call that has finished' in line]
+    assert len(logged) == 1 and 'response_1' in logged[0]
+
+
+CHAIN = {
+    'pipeline': {
+        'source': 'prompt_1',
+        'components': [
+            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},
+            {
+                'id': 'test_crash_1',
+                'provider': 'test_crash',
+                'config': {},
+                'input': [{'lane': 'text', 'from': 'prompt_1'}],
+            },
+            {
+                'id': 'response_1',
+                'provider': 'response',
+                'config': {},
+                'input': [{'lane': 'text', 'from': 'test_crash_1'}],
+            },
+        ],
+    }
+}
+
+
+def test_a_call_in_flight_when_the_pipe_is_put_back_finishes_in_its_own_binding(tmp_path):
+    """
+    A worker's write still inside the next node when the call's pipe is put back: putPipe waits for it (R325).
+
+    The write passed the binding's check before the put, so it is let finish,
+    and it lands in the first binding's tree; the pipe serves the second
+    binding only after it. A write the worker starts after the put is refused.
+    """
+    lines = _server_lines(
+        tmp_path,
+        f"""
+import threading, time
+import nodes.response.IInstance as response
+import nodes.test_crash.IInstance as middle
+from rocketlib import getObject
+
+CHAIN = {CHAIN!r}
+inside = threading.Event()
+seen = []
+kept = {{}}
+
+def slow(self, text):
+    if text == 'late':
+        seen.append((text, self.instance.traceId))
+        inside.set()
+        time.sleep(1.0)
+
+def forward(self, text):
+    kept['instance'] = self.instance
+
+response.IInstance.writeText = slow
+middle.IInstance.writeText = forward
+loader = engLib.ILoader()
+loader.beginLoad(CHAIN)
+target = loader.target
+first = target.getPipe('none')
+first.open(getObject(obj={{'url': 'discord://1/2', 'name': 'one'}}))
+first.writeText('go')
+first.close()
+first_trace = first.traceId
+
+worker = threading.Thread(target=lambda: kept['instance'].writeText('late'))
+worker.start()
+inside.wait(5)
+started = time.monotonic()
+target.putPipe(first)
+waited = time.monotonic() - started
+worker.join()
+case('after-put', lambda: kept['instance'].writeText('after'))
+second = target.getPipe('none')
+print(f'RESULT {{first_trace}} {{second.traceId}} {{waited:.2f}} {{seen!r}}', flush=True)
+target.putPipe(second)
+loader.endLoad()
+""",
+    )
+    first_trace, second_trace, waited, seen = next(line for line in lines if line.startswith('RESULT ')).split(' ', 4)[
+        1:
+    ]
+    # The write in flight finished in the first binding, and the put waited for it
+    assert eval(seen) == [('late', int(first_trace))]
+    assert float(waited) >= 0.5
+    assert int(second_trace) != int(first_trace)
+    # Started after the put, the write is refused
+    assert _case(lines, 'after-put') == 'refused RuntimeError'
+
+
+# ---------------------------------------------------------------------------
+# The handle carries the instance's API, member for member
+# ---------------------------------------------------------------------------
+
+# Members that name other instances: a raw instance hands out raw ones, a handle hands out handles
+_INSTANCE_VALUED = {'next', 'pipe'}
+
+
+def _api(*classes) -> dict:
+    """
+    Every public member the classes declare, with its kind and its signature (the class names made one word).
+
+    Args:
+        classes: A class and the bases whose members it carries, most derived first.
+
+    Returns:
+        ``{name: (kind, signature)}``: a method's pybind signature line, a property's getter's and whether it sets.
+    """
+    engLib = pytest.importorskip('engLib')
+    own = {engLib.IServiceFilterInstance.__name__, engLib.IFilterInstance.__name__, engLib.IBoundInstance.__name__}
+    api = {}
+    for cls in reversed(classes):
+        for name, value in vars(cls).items():
+            if name.startswith('_'):
+                continue
+            if isinstance(value, property):
+                kind, doc = ('property', value.fset is not None), (value.fget.__doc__ or '')
+            else:
+                kind, doc = ('method', None), (getattr(value, '__doc__', None) or '')
+            signature = doc.strip().splitlines()[0] if doc.strip() else ''
+            for owner in own:
+                signature = signature.replace(f'engLib.{owner}', 'Self')
+            api[name] = (kind, signature)
+    return api
+
+
+def test_the_handle_carries_the_instance_api_member_for_member():
+    """IBoundInstance declares every member a node's IFilterInstance has, with the same signature (R325)."""
+    engLib = pytest.importorskip('engLib')
+    raw = _api(engLib.IFilterInstance, engLib.IServiceFilterInstance)
+    bound = _api(engLib.IBoundInstance)
+
+    # The same names: a member added to one class later and not the other fails here
+    assert sorted(raw) == sorted(bound)
+
+    # The same kinds and signatures, but for what a member hands out when it is another instance
+    for name in sorted(raw):
+        if name in _INSTANCE_VALUED:
+            assert raw[name][0] == bound[name][0] == ('property', False), name
+            continue
+        assert raw[name] == bound[name], name

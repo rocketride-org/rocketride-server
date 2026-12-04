@@ -338,6 +338,14 @@ covered in [Crash reporting](crash-reporting.md).
 
 ---
 
+## Billing
+
+What a pipeline's work costs in tokens, when it is charged, and who pays, on
+an engine of your own or one shared by a published pipeline, is covered in
+[Billing](billing.md).
+
+---
+
 ## License
 
 MIT License -- see [LICENSE](../../../LICENSE).

@@ -49,6 +49,7 @@ import httpx
 from rocketlib import IInstanceBase, tool_function
 
 from ai.common.utils import normalize_tool_input, optional_str_list, post_with_retry
+from ai.egress.client import proxy_refusal
 
 from .IGlobal import IGlobal
 
@@ -427,12 +428,16 @@ class IInstance(IInstanceBase):
         except httpx.HTTPError as exc:
             status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
             detail = f' (HTTP {status})' if status else ''
+            # The egress proxy's own refusal names why (R344 L2); Crustdata's own answer names its status
+            refused = proxy_refusal(exc.response) if isinstance(exc, httpx.HTTPStatusError) else None
             return {
                 'success': False,
                 'filters': conditions,
                 'count': 0,
                 'results': [],
-                'error': f'Crustdata search request failed{detail}: {_error_name(exc)}',
+                'error': f'Crustdata search request refused by the egress proxy: {refused}'
+                if refused
+                else f'Crustdata search request failed{detail}: {_error_name(exc)}',
             }
 
         records = _extract_records(response, records_key)

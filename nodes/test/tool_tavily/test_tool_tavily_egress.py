@@ -231,6 +231,23 @@ def test_a_refused_key_is_not_retried(waits):
     assert result == _failed('Tavily request failed (HTTP 401): HTTPError')
 
 
+def test_a_refusal_by_the_egress_proxy_names_the_proxys_reason(waits):
+    # R344 L2: it read "(HTTP 403): HTTPError", the proxy's reason dropped
+    refusal = httpx.Response(
+        403,
+        headers={'x-rr-proxy': 'refused'},
+        json={'error': 'request_not_allowed', 'message': 'The tavily credential does not allow this request'},
+    )
+    client, seen = _upstream_client([refusal])
+    with client:
+        result = _search(client, {'query': 'q'})
+
+    assert len(seen) == 1
+    assert result == _failed(
+        'Tavily request refused by the egress proxy: The tavily credential does not allow this request'
+    )
+
+
 def test_a_redirect_is_not_followed_and_fails_the_search(waits):
     client, seen = _upstream_client([httpx.Response(302, headers={'location': 'https://elsewhere.example/'})])
     with client:

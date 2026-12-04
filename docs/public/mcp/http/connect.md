@@ -84,16 +84,21 @@ Enterprise** below.
 
 Save the file, restart Cursor, and sign in the same way.
 
-**Cursor CLI.** The CLI reads the same `mcp.json` as the app. If you use only
-the CLI, create `~/.cursor/mcp.json` with the config above first. Then run:
+**Cursor CLI.** Cursor's CLI docs now point to the Grok Build CLI (`grok`).
+It also loads a project's `.cursor/mcp.json`, so a project config from above
+works as it is. Otherwise, add the server directly:
 
 ```bash
-agent mcp enable rocketride
-agent mcp login rocketride
+grok mcp add --transport http rocketride https://api.rocketride.ai/mcp
 ```
 
-To check, run `agent mcp list-tools rocketride`. It should list
-`list_components`. On a machine with no browser, use the key form below.
+The sign-in opens in your browser the first time a RocketRide tool runs; in
+the `/mcps` screen, `i` starts it by hand. To check, run
+`grok mcp doctor rocketride`. On a machine with no browser, skip this command
+and use the key form below.
+
+With the older Cursor CLI (`agent`), run `agent mcp enable rocketride` and
+`agent mcp login rocketride` after creating `~/.cursor/mcp.json`.
 
 **No browser.** Use a RocketRide API key instead. On any computer with a
 browser, create one on the **API Keys** page of your account in the RocketRide
@@ -115,6 +120,18 @@ web app. Then add a `headers` entry on the machine with no browser:
 Keep the key out of files you commit. Put it in `~/.cursor/mcp.json`, or read
 it from an environment variable with `"Bearer ${env:ROCKETRIDE_APIKEY}"`.
 Cursor reads the variable when it starts, so restart Cursor after you set it.
+The `${env:...}` form is Cursor's only. For the Grok CLI, add the server with
+the header instead, in single quotes so Grok expands the variable, not your
+shell (if you already added `rocketride` without it, run
+`grok mcp remove rocketride` first):
+
+```bash
+grok mcp add --transport http rocketride https://api.rocketride.ai/mcp \
+  --header 'Authorization: Bearer ${ROCKETRIDE_APIKEY}'
+```
+
+Grok reads the variable each time it starts, so set `ROCKETRIDE_APIKEY` in your
+shell profile (for example `export ROCKETRIDE_APIKEY=rr_...` in `~/.zshrc`).
 
 **Cloud agents.** Cursor's hosted cloud agents do not read
 `~/.cursor/mcp.json`. Add the server at
