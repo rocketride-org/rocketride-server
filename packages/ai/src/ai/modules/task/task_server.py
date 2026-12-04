@@ -792,7 +792,7 @@ class TaskServer(DAPBase):
     _bus_sender: Optional[str] = None
 
     # Ends this process's subscription to keyring row forgets, taken by
-    # start_egress() and called by _stop_egress(); a class default for the same reason
+    # subscribe_egress_bus() and called by _stop_egress(); a class default for the same reason
     _bus_unsubscribe: Optional[Callable[[], None]] = None
 
     def __init__(self, server: WebServer, **kwargs) -> None:
@@ -3750,20 +3750,38 @@ class TaskServer(DAPBase):
         self._egress = service
         debug(f'The egress proxy is listening on {service.ports}')
 
-        # Step 4: hear the keyring row forgets other server processes publish
-        # (R320), so a row deleted or changed there leaves this proxy too
+        # Step 4: NOT the server bus here. The task module starts the proxy
+        # before account.init_account installs the deployment's bus (SaaS's
+        # Redis one), so a subscription taken now would be on the in-process
+        # bus and hear no other process; subscribe_egress_bus() takes it after
+
+    def subscribe_egress_bus(self) -> None:
+        """
+        Subscribe the running egress proxy to the keyring row forgets other server processes publish (R320).
+
+        Called once by ``eaas.run`` right after ``account.init_account``,
+        which is where a multi-process deployment installs its server bus
+        (``install_server_bus``), and before any command is served, so the
+        subscription is on the bus every process shares. On OSS the bus is
+        the in-process one, as before. With no proxy running (turned off by
+        its operator) there is nothing to subscribe, and it returns quietly.
+        A second call replaces the first subscription.
+        """
+        if self._egress is None:
+            return
         self._subscribe_forget_row()
 
     def _subscribe_forget_row(self) -> None:
         """
         Subscribe this process's egress proxy to the keyring row forgets on the server bus (R320).
 
-        Called by ``start_egress`` once the proxy runs. A bus that cannot
-        subscribe is a loud error and not a stopped boot: this proxy then
-        hears no other process's forget, and each such row's grants here
-        still lapse within the 60 s grant TTL, as before the bus existed.
+        Called by ``subscribe_egress_bus`` once the proxy runs and the
+        deployment's bus is installed. A bus that cannot subscribe is a loud
+        error and not a stopped boot: this proxy then hears no other
+        process's forget, and each such row's grants here still lapse within
+        the 60 s grant TTL, as before the bus existed.
         """
-        # Step 1: one subscription per process; a second start replaces the first
+        # Step 1: one subscription per process; a second call replaces the first
         previous = self._bus_unsubscribe
         self._bus_unsubscribe = None
         if previous is not None:

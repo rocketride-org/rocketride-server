@@ -419,17 +419,52 @@ class _WireBus(ServerBus):
 
 
 def _process(monkeypatch, name: str, order: List[Any], config: Optional[Dict[str, Any]] = None) -> TaskServer:
-    """One server process: a TaskServer whose start_egress built ``_RowService(name)`` and subscribed to the bus."""
+    """
+    One server process, booted as eaas.run boots it: start_egress built ``_RowService(name)``, then subscribe_egress_bus.
+
+    The bus the test installed before calling this stands for the one
+    ``account.init_account`` installs between the two.
+    """
     service = _RowService(name, order)
     monkeypatch.setattr(ai.egress.service, 'EgressService', lambda **kwargs: service)
     ts = _server(config={} if config is None else config)
     ts.start_egress()
+    ts.subscribe_egress_bus()
     return ts
 
 
 async def _command_forgets(ts: TaskServer, row_id: str) -> None:
     """The keyring command's step, as ``rrext_credentials`` runs it after an update or a delete: done when it returns."""
     await CredentialsCommands._egress_forget_row(SimpleNamespace(_server=ts), row_id)
+
+
+async def test_the_proxy_hears_the_bus_installed_after_it_started_and_before_subscribe_egress_bus(monkeypatch, bus):
+    """
+    The boot's order: the proxy starts with the task module, init_account then installs the deployment's bus.
+
+    The subscription must be on that later bus, the one every process
+    shares, and not on the in-process one that was current when the proxy
+    started.
+    """
+    order: List[Any] = []
+    service = _RowService('B', order)
+    monkeypatch.setattr(ai.egress.service, 'EgressService', lambda **kwargs: service)
+    b = _server(config={})
+
+    # server.use('task'): the proxy starts while the in-process bus is current, and subscribes to nothing
+    b.start_egress()
+    assert b._bus_unsubscribe is None
+
+    # account.init_account installs the deployment's bus; eaas.run then subscribes
+    shared = _WireBus(order)
+    install_server_bus(shared)
+    b.subscribe_egress_bus()
+
+    shared.publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, sender='another-server-process')
+    bus.publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-0'}, sender='another-server-process')
+
+    # heard on the shared bus; nothing left on the in-process one
+    assert order == [('published', 'row-1'), ('B', 'row-1')]
 
 
 async def test_a_rows_forget_on_one_server_process_drops_its_grants_on_every_other(monkeypatch):

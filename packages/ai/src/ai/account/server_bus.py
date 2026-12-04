@@ -41,8 +41,9 @@ One primitive, two backends, as the state store has:
   default. One process has no other process to tell, so this is all a
   single-process server needs.
 - A networked backend for a multi-process deployment (Redis pub/sub in
-  SaaS) installs itself with ``install_server_bus`` at startup, before
-  ``TaskServer.start_egress`` subscribes.
+  SaaS) installs itself with ``install_server_bus`` at startup, in
+  ``account.init_account``, before ``TaskServer.subscribe_egress_bus``
+  subscribes (``eaas.run`` calls it right after ``init_account``).
 
 THE CONTRACT a backend keeps. ``publish(topic, payload, sender=...)`` and
 ``subscribe(topic, handler, on_gap=...)`` are plain synchronous methods,
@@ -440,9 +441,11 @@ def install_server_bus(bus: Optional[ServerBus]) -> None:
     """
     Make ``bus`` the server's bus (a networked backend for a multi-process deployment).
 
-    Called once at startup, before ``TaskServer.start_egress`` subscribes;
-    None returns to the in-process backend on next use. Subscriptions made
-    on the bus it replaces stay there.
+    Called once at startup, before ``TaskServer.subscribe_egress_bus``
+    (``eaas.run``, right after ``account.init_account``); None returns to
+    the in-process backend on next use. Subscriptions made on the bus it
+    replaces stay there, which is why the egress proxy subscribes only
+    after the install and not when it starts.
 
     Args:
         bus: The backend.
