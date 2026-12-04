@@ -114,6 +114,13 @@ export function createLiveEventStore(): LiveEventStore {
 		let watermark = 0;
 		let sink: Sink | null = null;
 		let attached = true;
+		/**
+		 * Which transport call owns the sink. Every show, play, pause and
+		 * close takes a new token, so a show still reaching its position
+		 * when one of them lands sees it is stale and delivers nothing: no
+		 * snapshot, and no sink re-installed after a pause or a close.
+		 */
+		let transport = 0;
 
 		const drain = (): void => {
 			if (!sink) return;
@@ -181,7 +188,10 @@ export function createLiveEventStore(): LiveEventStore {
 			 * for the hook's next nudge.
 			 */
 			async play(pos: number | 'live' | undefined, _speed: number, cb: Sink): Promise<void> {
+				const token = ++transport;
 				if (pos !== undefined) await session.seek(pos);
+				// A pause, a close or a later play/show landed during the seek
+				if (token !== transport) return;
 				sink = cb;
 				drain();
 			},
@@ -193,10 +203,17 @@ export function createLiveEventStore(): LiveEventStore {
 			 * server-backed session's `show`, without recorded history.
 			 */
 			async show(pos: number | 'live', _speed: number, cb: (item: TaskShowItem) => void): Promise<void> {
+				const token = ++transport;
 				sink = null;
 				await session.seek(pos);
+				if (token !== transport) return;
 				const status = await session.getStatus();
+				// A pause, a close or a later play/show replaced this show while
+				// it was reaching its position: it delivers nothing
+				if (token !== transport) return;
 				cb({ snapshot: { position: pos === 'live' ? Date.now() / 1000 : pos, status } });
+				// The snapshot handler may itself have replaced the show
+				if (token !== transport) return;
 				sink = cb;
 				drain();
 			},
@@ -228,6 +245,7 @@ export function createLiveEventStore(): LiveEventStore {
 
 			/** Stop delivering to this view; `play` resumes from the watermark. */
 			pause(): void {
+				transport++;
 				sink = null;
 			},
 
@@ -246,6 +264,7 @@ export function createLiveEventStore(): LiveEventStore {
 			 * by whoever owns the stream identity.
 			 */
 			closeEventStream(): void {
+				transport++;
 				sink = null;
 				attached = false;
 				views.delete(handle);

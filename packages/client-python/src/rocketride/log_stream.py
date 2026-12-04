@@ -100,8 +100,10 @@ _MAX_TRACES = 50
 # Events delivered between event-loop yields when playing at speed 0.
 _FLAT_OUT_BATCH = 250
 
-# How long show() waits before trying again to reach a position it could
-# not read (the server is not reachable yet), in seconds.
+# How long a failed read waits before it is made again, in seconds: show()
+# reaching a position it could not read (the server is not reachable yet),
+# and the delivery loop after a read that failed mid-delivery (the
+# connection dropped).
 _SHOW_RETRY_S = 1.0
 
 # Live-bucket split trigger (approx serialized bytes retained): crossing it
@@ -226,6 +228,9 @@ class LogEventStream:
         self._monitor_registered = False
         self._closed = False
 
+        # Monotonic positioning generation: only the newest seek commits its
+        # position (see _reach).
+        self._seek_epoch = 0
         # Monotonic show() generation: a newer show retires an older one's
         # retries and deliveries.
         self._show_epoch = 0
@@ -378,21 +383,46 @@ class LogEventStream:
             pos: Epoch seconds, or 'live' to pin to now.
         """
         self._assert_open()
+        await self._reach(pos)
+
+    async def _reach(self, pos: LogPosition) -> bool:
+        """
+        Position the session at ``pos``, unless a later positioning took over meanwhile.
+
+        The position (pinned, base, watermark) is read first and COMMITTED in
+        one step at the end, and only by the positioning that is still the
+        newest: a seek that was still reading when a later one started (a
+        show replaced by another, a slow answer arriving late) commits
+        nothing, so it can never move the position the later one set, replay
+        or skip its events, or unpin it from live.
+
+        Args:
+            pos: Epoch seconds, or 'live' to pin to now.
+
+        Returns:
+            True when this call positioned the session; False when a later
+            positioning (or a close) superseded it.
+        """
+        self._seek_epoch += 1
+        owner = self._seek_epoch
         await self._ensure_monitor()
+        if owner != self._seek_epoch or self._closed:
+            return False
         self._stop_pump()
         await self._refresh_timeline(force=True)
+        if owner != self._seek_epoch or self._closed:
+            return False
 
-        if pos == 'live':
-            self._pinned = True
-            self._base_pos = time.time()
-            seg = await self._ensure_covering_segment(self._base_pos)
-            self._watermark = self._last_seq_at_or_before(seg, float('inf'))
-            return
+        live = pos == 'live'
+        base = time.time() if live else float(pos)
+        seg = await self._ensure_covering_segment(base)
+        if owner != self._seek_epoch or self._closed:
+            return False
 
-        self._pinned = False
-        self._base_pos = float(pos)
-        seg = await self._ensure_covering_segment(self._base_pos)
-        self._watermark = self._last_seq_at_or_before(seg, self._base_pos)
+        self._pinned = live
+        self._base_pos = base
+        self._watermark = self._last_seq_at_or_before(seg, float('inf') if live else base)
+        return True
 
     def position(self) -> float:
         """The current position (epoch seconds); rides the wall clock when live."""
@@ -665,7 +695,10 @@ class LogEventStream:
         - a server that cannot be reached yet is tried again every second,
           and the snapshot arrives once it answers. Nothing is delivered
           before the snapshot; live events that arrive meanwhile are kept,
-          and those after the position are delivered after it, in order.
+          and those after the position are delivered after it, in order;
+        - a read that fails AFTER the snapshot (the connection dropped) is
+          made again every second from the last event delivered: delivery
+          resumes there, with no second snapshot.
 
         A later ``show()`` (or ``play()``, ``pause()``,
         ``close_event_stream()``) replaces this one: nothing of it reaches
@@ -696,8 +729,9 @@ class LogEventStream:
             cb: The show callback.
         """
         try:
-            await self.seek(pos)
-            if epoch != self._show_epoch or self._closed:
+            # A positioning that started later (another show, a seek) owns
+            # the session now: this show ends without touching it
+            if not await self._reach(pos) or epoch != self._show_epoch or self._closed:
                 return
             status = await self.get_status()
         except asyncio.CancelledError:
@@ -848,10 +882,27 @@ class LogEventStream:
     # =========================================================================
 
     async def _pump(self) -> None:
-        """Deliver events in order with speed pacing; pin or pause at the end."""
+        """
+        Deliver events in order with speed pacing; pin or pause at the end.
+
+        A read that fails mid-delivery (the connection dropped) is made again
+        after ``_SHOW_RETRY_S``. The watermark only moves when an event is
+        delivered, so delivery resumes exactly where it stopped: nothing is
+        skipped, nothing is delivered twice, and no second snapshot is sent.
+        A replacement (a new show, play or seek) cancels this task; a pause
+        or a close ends the loop.
+        """
         delivered = 0
         while self._playing and not self._closed and self._callback is not None:
-            nxt = await self._next_event()
+            try:
+                nxt = await self._next_event()
+                if nxt is None:
+                    await self._refresh_timeline()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                await asyncio.sleep(_SHOW_RETRY_S)
+                continue
             if nxt is None:
                 # The history walk ran out of buckets. A still-writing
                 # stream means we caught the wall clock: flip to LIVE MODE —
@@ -860,7 +911,7 @@ class LogEventStream:
                 # the end, while a SHOWN stream (show()) goes live there
                 # too: nothing recorded is left before now, so whatever
                 # comes next (a new run) is an arrival, delivered as it lands.
-                await self._refresh_timeline()
+                # (The timeline was refreshed with the read above.)
                 if self._keep_watching or (self._timeline is not None and self._timeline.get('completed') is False):
                     self._pinned = True
                     self._base_pos = time.time()

@@ -53,6 +53,10 @@ class _HarnessLog:
         self._owner = owner
 
     async def chapters(self, project_id, source, **scope):
+        # A stalled read: only this one call waits, later ones answer at once
+        held, self._owner.held = self._owner.held, None
+        if held is not None:
+            await held.wait()
         if self._owner.unreachable:
             raise ConnectionError('Not connected to server')
         return copy.deepcopy(self._owner.timeline)
@@ -83,7 +87,14 @@ class HarnessClient:
         self.unreachable = False
         self.listeners = []
         self.monitors = []
+        #: What the NEXT chapters read waits for (see ``stall``).
+        self.held = None
         self.log = _HarnessLog(self)
+
+    def stall(self):
+        """Make the next chapters read hang until the returned event is set: a slow server answer, so a second call can overtake the first."""
+        self.held = asyncio.Event()
+        return self.held
 
     async def call(self, command, **args):
         if self.unreachable:
@@ -248,6 +259,59 @@ def test_a_later_show_replaces_an_earlier_one():
         assert len(first) == heard_by_first
         assert second[0]['snapshot']['status'] is None
         assert _seqs(second) == [1, 2, 3, 4, 5, 6, 7]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_superseded_show_never_moves_the_position_of_the_show_that_replaced_it():
+    async def body():
+        client = _recorded_run()
+        session, first, second = LogEventStream(client, PROJECT, SOURCE), [], []
+
+        # The first show is still reading its position when the second takes over
+        release = client.stall()
+        overtaken = asyncio.ensure_future(session.show(BASE - 50, 0, first.append))
+        await _settle(0.01)
+        await session.show(BASE + 4.5, 0, second.append)
+        await _settle()
+        # The first show's read answers only now: it must not re-position the session
+        release.set()
+        await overtaken
+        await _settle()
+
+        # Still live at the second show's position: an arrival is delivered, nothing replays
+        client.push('output', _live(7, output='after the late answer\n'))
+        assert first == []
+        assert len([item for item in second if 'snapshot' in item]) == 1
+        assert _seqs(second) == [6, 7]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_show_recovers_from_a_read_that_fails_after_the_snapshot_without_a_second_snapshot():
+    async def body():
+        client = _recorded_run()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+
+        def on_item(item):
+            items.append(item)
+            # The connection drops right after the snapshot is delivered
+            if 'snapshot' in item:
+                client.unreachable = True
+
+        await session.show(BASE - 50, 0, on_item)
+        await _settle()
+        # What was already read is still delivered
+        assert _seqs(items) == [1, 2, 3, 4, 5, 6]
+
+        # The run keeps writing, and the connection comes back
+        client.segments[0] += _line('output', 7, 6, output='after the drop\n') + '\n'
+        client.unreachable = False
+        await _settle(1.3)
+        assert _seqs(items) == [1, 2, 3, 4, 5, 6, 7]
+        assert len([item for item in items if 'snapshot' in item]) == 1
         session.close_event_stream()
 
     asyncio.run(body())

@@ -86,7 +86,11 @@ const MAX_TRACES = 50;
 /** Batch size between event-loop yields when playing at speed 0. */
 const FLAT_OUT_BATCH = 250;
 
-/** How long `show()` waits before trying again to reach a position it could not read (the server is not reachable yet). */
+/**
+ * How long a failed read waits before it is made again: `show()` reaching a
+ * position it could not read (the server is not reachable yet), and the
+ * delivery loop after a read that failed mid-delivery (the connection dropped).
+ */
 const SHOW_RETRY_MS = 1_000;
 
 /**
@@ -165,6 +169,8 @@ export class LogEventStream {
 	private pumpEpoch = 0;
 	private closed = false;
 
+	/** Monotonic positioning generation: only the newest seek commits its position (see `reach`). */
+	private seekEpoch = 0;
 	/** Monotonic `show()` generation: a newer show retires an older one's retries and deliveries. */
 	private showEpoch = 0;
 	/** The pending retry of a `show()` whose position could not be read yet. */
@@ -299,6 +305,23 @@ export class LogEventStream {
 	 */
 	async seek(pos: LogPosition): Promise<void> {
 		this.assertOpen();
+		await this.reach(pos);
+	}
+
+	/**
+	 * Position the session at `pos`, unless a later positioning took over meanwhile.
+	 *
+	 * The position (pinned, base, watermark) is read first and COMMITTED in
+	 * one step at the end, and only by the positioning that is still the
+	 * newest: a seek that was still reading when a later one started (a
+	 * show replaced by another, a slow answer arriving late) commits
+	 * nothing, so it can never move the position the later one set, replay
+	 * or skip its events, or unpin it from live.
+	 *
+	 * @param pos - Epoch seconds, or 'live' to pin to now.
+	 * @returns True when this call positioned the session; false when a later positioning (or a close) superseded it.
+	 */
+	private async reach(pos: LogPosition): Promise<boolean> {
 		this.stopTimer();
 		// Retire any pump still in flight (awaiting a fetch) BEFORE the
 		// repositioning awaits below. stopTimer only kills a scheduled
@@ -307,20 +330,18 @@ export class LogEventStream {
 		// callback — interleaved with the new position. A play() following
 		// this seek bumps the epoch again and starts the fresh pump.
 		this.pumpEpoch += 1;
+		const owner = ++this.seekEpoch;
 		await this.refreshTimeline(true);
+		if (owner !== this.seekEpoch || this.closed) return false;
 
-		if (pos === 'live') {
-			this.pinned = true;
-			this.basePos = Date.now() / 1000;
-			const seg = await this.ensureCoveringSegment(this.basePos);
-			this.watermark = this.lastSeqAtOrBefore(seg, Number.POSITIVE_INFINITY);
-			return;
-		}
+		const base = pos === 'live' ? Date.now() / 1000 : pos;
+		const seg = await this.ensureCoveringSegment(base);
+		if (owner !== this.seekEpoch || this.closed) return false;
 
-		this.pinned = false;
-		this.basePos = pos;
-		const seg = await this.ensureCoveringSegment(pos);
-		this.watermark = this.lastSeqAtOrBefore(seg, pos);
+		this.pinned = pos === 'live';
+		this.basePos = base;
+		this.watermark = this.lastSeqAtOrBefore(seg, pos === 'live' ? Number.POSITIVE_INFINITY : base);
+		return true;
 	}
 
 	/** The current position (epoch seconds); rides the wall clock when live. */
@@ -556,7 +577,10 @@ export class LogEventStream {
 	 * - a server that cannot be reached yet is tried again every second,
 	 *   and the snapshot arrives once it answers. Nothing is delivered
 	 *   before the snapshot, and live events that arrive meanwhile are kept
-	 *   and delivered after it, in order.
+	 *   and delivered after it, in order;
+	 * - a read that fails AFTER the snapshot (the connection dropped) is
+	 *   made again every second from the last event delivered: delivery
+	 *   resumes there, with no second snapshot.
 	 *
 	 * A later `show()` (or `play()`, `pause()`, `closeEventStream()`)
 	 * replaces this one: nothing of it reaches its callback afterwards.
@@ -588,8 +612,9 @@ export class LogEventStream {
 	private async showFrom(epoch: number, pos: LogPosition, speed: number, cb: LogShowCallback): Promise<void> {
 		let status: Record<string, unknown> | null;
 		try {
-			await this.seek(pos);
-			if (epoch !== this.showEpoch || this.closed) return;
+			// A positioning that started later (another show, a seek) owns the
+			// session now: this show ends without touching it
+			if (!(await this.reach(pos)) || epoch !== this.showEpoch || this.closed) return;
 			status = await this.getStatus();
 		} catch {
 			// The position could not be read (the server is not reachable yet):
@@ -734,7 +759,15 @@ export class LogEventStream {
 		let delivered = 0;
 		for (;;) {
 			if (epoch !== this.pumpEpoch || !this.playing || this.closed) return;
-			const next = await this.nextEvent();
+			let next: LogEvent | null;
+			try {
+				next = await this.nextEvent();
+			} catch {
+				// A read failed mid-delivery (the connection dropped): the same
+				// read is made again later, from the delivered watermark
+				this.retryDelivery(epoch);
+				return;
+			}
 			if (epoch !== this.pumpEpoch || !this.playing || this.closed) return;
 			if (next === null) {
 				// The history walk ran out of buckets. A still-writing stream
@@ -744,7 +777,12 @@ export class LogEventStream {
 				// while a SHOWN stream (show()) goes live there too — nothing
 				// recorded is left before now, so whatever comes next (a new
 				// run) is an arrival, delivered as it lands.
-				await this.refreshTimeline();
+				try {
+					await this.refreshTimeline();
+				} catch {
+					this.retryDelivery(epoch);
+					return;
+				}
 				if (epoch !== this.pumpEpoch || !this.playing || this.closed) return;
 				if (this.timeline?.completed === false || this.keepWatching) {
 					this.pinned = true;
@@ -797,6 +835,22 @@ export class LogEventStream {
 				return;
 			}
 		}
+	}
+
+	/**
+	 * Re-enter the delivery loop after a failed read, while it is still THE loop.
+	 *
+	 * The watermark only moves when an event is delivered, so the retry
+	 * resumes exactly where delivery stopped: nothing is skipped, nothing is
+	 * delivered twice, and no second snapshot is sent. A replacement (a new
+	 * show, play or seek), a pause or a close cancels the pending retry with
+	 * the timer or retires it by its epoch.
+	 *
+	 * @param epoch - The delivery loop the failed read belonged to.
+	 */
+	private retryDelivery(epoch: number): void {
+		if (epoch !== this.pumpEpoch || !this.playing || this.closed) return;
+		this.timer = setTimeout(() => void this.pump(epoch), SHOW_RETRY_MS);
 	}
 
 	/** The next undelivered event (seq > watermark), fetching forward as needed. */

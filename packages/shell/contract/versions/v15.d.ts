@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-04T18:06:45.814Z
-// Source commit: fbb89f534d6c6749b46cf6606984b3418c52f383
+// Generated:     2026-12-04T18:45:27.744Z
+// Source commit: 41f8101ad0e6ec16a327ea60bb1462f58cf947e8
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -6670,7 +6670,10 @@ export declare class LogEventStream {
      * - a server that cannot be reached yet is tried again every second,
      *   and the snapshot arrives once it answers. Nothing is delivered
      *   before the snapshot, and live events that arrive meanwhile are kept
-     *   and delivered after it, in order.
+     *   and delivered after it, in order;
+     * - a read that fails AFTER the snapshot (the connection dropped) is
+     *   made again every second from the last event delivered: delivery
+     *   resumes there, with no second snapshot.
      *
      * A later `show()` (or `play()`, `pause()`, `closeEventStream()`)
      * replaces this one: nothing of it reaches its callback afterwards.
@@ -13560,11 +13563,15 @@ export interface ClientOpMap extends ShellOpMap {
     /** "Show this time, and play forward" (the SDK's `LogEventStream.show`):
      *  ONE `{ snapshot }` item, then `{ event }` items, on the realm's
      *  `log.event.<sessionId>` op. Resolves once the position is reached and
-     *  delivery started (or a retry is pending), NOT at stream completion. */
+     *  delivery started (or a retry is pending), NOT at stream completion.
+     *  `showId` names this show: it is stamped on every item emitted for
+     *  it, so the realm drops items of a show it already replaced that are
+     *  still in flight on the session's one channel. */
     "client.log.streamShow": ShellOpSpec<{
         sessionId: string;
         pos: number | "live";
         speed: number;
+        showId?: number;
     }, void>;
     "client.log.streamPause": ShellOpSpec<{
         sessionId: string;

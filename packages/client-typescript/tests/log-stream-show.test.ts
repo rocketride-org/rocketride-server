@@ -55,9 +55,15 @@ class HarnessClient {
 	unreachable = false;
 	listeners = new Set<Listener>();
 	monitors: unknown[] = [];
+	/** What the NEXT chapters read waits for (see {@link stall}). */
+	private held: Promise<void> | null = null;
 
 	log = {
 		chapters: async (): Promise<LogChaptersResult> => {
+			// A stalled read: only this one call waits, later ones answer at once
+			const held = this.held;
+			this.held = null;
+			if (held) await held;
 			if (this.unreachable) throw new Error('Not connected to server');
 			return JSON.parse(JSON.stringify(this.timeline)) as LogChaptersResult;
 		},
@@ -80,6 +86,18 @@ class HarnessClient {
 		return () => {
 			this.listeners.delete(listener);
 		};
+	}
+
+	/**
+	 * Make the next chapters read hang until the returned function is called:
+	 * a slow server answer, so a second call can overtake the first.
+	 */
+	stall(): () => void {
+		let release: () => void = () => undefined;
+		this.held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		return release;
 	}
 
 	/** One event arriving on the connection. */
@@ -232,6 +250,51 @@ describe('LogEventStream.show', () => {
 		expect(first).toHaveLength(heardByFirst);
 		expect(second[0].snapshot!.status).toBeNull();
 		expect(second.filter((item) => item.event).map((item) => item.event!.body.logSeq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+		session.closeEventStream();
+	});
+
+	it('a superseded show never moves the position of the show that replaced it', async () => {
+		const client = recordedRun();
+		const { session } = open(client);
+		const first: LogShowItem[] = [];
+		const second: LogShowItem[] = [];
+
+		// The first show is still reading its position when the second takes over
+		const release = client.stall();
+		const overtaken = session.show(BASE - 50, 0, (item) => first.push(item));
+		await session.show(BASE + 4.5, 0, (item) => second.push(item));
+		await settle();
+		// The first show's read answers only now: it must not re-position the session
+		release();
+		await overtaken;
+		await settle();
+
+		// Still live at the second show's position: an arrival is delivered, nothing replays
+		client.push('output', live(7, { output: 'after the late answer\n' }));
+		expect(first).toHaveLength(0);
+		expect(second.filter((item) => item.snapshot)).toHaveLength(1);
+		expect(second.filter((item) => item.event).map((item) => item.event!.body.logSeq)).toEqual([6, 7]);
+		session.closeEventStream();
+	});
+
+	it('recovers from a read that fails after the snapshot, without a second snapshot', async () => {
+		const client = recordedRun();
+		const { session, items, seqs, snapshots } = open(client);
+		await session.show(BASE - 50, 0, (item) => {
+			items.push(item);
+			// The connection drops right after the snapshot is delivered
+			if (item.snapshot) client.unreachable = true;
+		});
+		await settle();
+		// What was already read is still delivered
+		expect(seqs()).toEqual([1, 2, 3, 4, 5, 6]);
+
+		// The run keeps writing, and the connection comes back
+		client.segments.set(0, client.segments.get(0)! + line('output', 7, 6, { output: 'after the drop\n' }) + '\n');
+		client.unreachable = false;
+		await settle(1_300);
+		expect(seqs()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+		expect(snapshots()).toHaveLength(1);
 		session.closeEventStream();
 	});
 

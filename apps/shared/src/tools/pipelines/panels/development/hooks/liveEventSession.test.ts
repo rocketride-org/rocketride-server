@@ -310,3 +310,48 @@ test('show on a view that has observed nothing gives a null status and then the 
 	session.ingestLive(arrival);
 	assert.deepEqual(items[1].event, arrival);
 });
+
+test('a show paused before it reached its position delivers nothing, then or later', async () => {
+	const store = createLiveEventStore();
+	const view = store.open();
+	const feeder = store.open();
+	feeder.ingestLive(evt('apaevt_status_update', { objects: 1 }));
+
+	const items: unknown[] = [];
+	const pending = view.show(0, 0, (item) => items.push(item));
+	view.pause();
+	await pending;
+	feeder.ingestLive(evt('apaevt_flow'));
+	assert.equal(items.length, 0);
+});
+
+test('a show closed before it reached its position delivers nothing', async () => {
+	const store = createLiveEventStore();
+	const view = store.open();
+	const feeder = store.open();
+	feeder.ingestLive(evt('apaevt_status_update', { objects: 1 }));
+
+	const items: unknown[] = [];
+	const pending = view.show(0, 0, (item) => items.push(item));
+	view.closeEventStream();
+	await pending;
+	feeder.ingestLive(evt('apaevt_flow'));
+	assert.equal(items.length, 0);
+});
+
+test('a play takes over from a show still reaching its position', async () => {
+	const session = createLiveEventSession();
+	const first = evt('apaevt_flow');
+	session.ingestLive(first);
+
+	const shown: unknown[] = [];
+	const { seen, sink } = collector();
+	const pending = session.show(0, 0, (item) => shown.push(item));
+	await session.play(0, 0, sink);
+	await pending;
+	const arrival = evt('apaevt_flow');
+	session.ingestLive(arrival);
+
+	assert.equal(shown.length, 0);
+	assert.deepEqual(seen, [first, arrival]);
+});
