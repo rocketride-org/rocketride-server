@@ -61,12 +61,13 @@ import re
 import socket
 import ssl
 import tempfile
+import dataclasses
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from ..credential_types import CredentialType, CredentialTypes, FieldMissing
-from ..destination import DestinationRefused, IPAddress, resolve_destination
+from ..destination import DestinationRefused, IPAddress, NameUnresolved, resolve_destination
 from ..identity import EngineRef, Grant, Identity, IdentityError
 from ..label import LabelError, parse_label
 
@@ -131,6 +132,9 @@ _log = logging.getLogger(__name__)
 
 #: The longest options a postgres connection may carry (``options``, libpq's PGOPTIONS), in bytes
 MAX_OPTIONS = 1024
+
+#: libpq's target_session_attrs, the values a postgres connection's targetSessionAttrs takes
+TARGET_SESSION_ATTRS = ('any', 'read-write', 'read-only', 'primary', 'standby', 'prefer-standby')
 
 #: A setting's name in a connection's options: a GUC's, a custom one's (``app.mode``) included
 _OPTION_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_.]*')
@@ -435,6 +439,11 @@ class Upstream:
             or None for the lane's: a database slow to accept.
         options: A postgres connection's options (``options``, libpq's
             PGOPTIONS), checked (:func:`options_problem`); empty for none.
+        target_session_attrs: Which server of a host list will do (libpq's
+            target_session_attrs, one of :data:`TARGET_SESSION_ATTRS`).
+        alternates: A postgres host list's other hosts, in order, each its own
+            upstream (its addresses and TLS policy): the terminator tries them
+            after this one, as libpq tries a host list; empty for one host.
     """
 
     protocol: str
@@ -450,6 +459,8 @@ class Upstream:
     row_id: str = ''
     connect_timeout: Optional[float] = None
     options: str = ''
+    target_session_attrs: str = 'any'
+    alternates: Tuple['Upstream', ...] = field(default=(), repr=False)
 
 
 # =============================================================================
@@ -651,8 +662,11 @@ class LoginLane:
 
         Raises:
             LoginRefused: ``no_login``, ``no_read_user``, ``bad_login``,
-                ``no_origin``, ``bad_origin``, ``bad_destination``, ``bad_sslmode``,
-                ``bad_options`` (a postgres connection's options, :func:`options_problem`).
+                ``no_origin``, ``bad_origin``, ``bad_destination`` (one host
+                the destination check refuses, a host list's naming the
+                field only), ``upstream_unreachable`` (no host of a list
+                resolves), ``bad_sslmode``, ``bad_sslcert``, ``bad_options``
+                (:func:`options_problem`), ``bad_target_session_attrs``.
         """
         name = ctype.name
         if tier == WRITE_SCOPE:
@@ -672,31 +686,56 @@ class LoginLane:
         if '\x00' in login_user or '\x00' in login_password:
             raise LoginRefused('bad_login', f"The {name} connection's user or password holds a NUL character")
 
-        # Step 5: where: the connection's host and port, resolved once through
-        # the destination check, on the worker pool (a DNS lookup blocks)
-        host, port = _host_and_port(grant.origin, protocol, name)
+        # Step 5: where: the connection's host (or a postgres host list, in
+        # order), each resolved once through the destination check, on the
+        # worker pool (a DNS lookup blocks). Every host is checked before any
+        # is tried: one the check refuses (a rule) refuses the login. A name
+        # that does not resolve is skipped, as libpq skips a host it cannot
+        # reach, so a retired replica does not take the login down
+        hosts = _hosts_and_ports(grant.origin, protocol, name)
         loop = asyncio.get_running_loop()
-        try:
-            addresses = await loop.run_in_executor(
-                None,
-                functools.partial(
-                    resolve_destination,
-                    host,
-                    port,
-                    resolver=self._resolver,
-                    allow_private=self._allow_private,
-                    extra_refused=self._extra_refused,
-                ),
-            )
-        except DestinationRefused as error:
-            raise LoginRefused('bad_destination', str(error)) from None
+        resolved: List[Tuple[str, int, List[IPAddress]]] = []
+        unresolved: Optional[DestinationRefused] = None
+        for host, port in hosts:
+            try:
+                addresses = await loop.run_in_executor(
+                    None,
+                    functools.partial(
+                        resolve_destination,
+                        host,
+                        port,
+                        resolver=self._resolver,
+                        allow_private=self._allow_private,
+                        extra_refused=self._extra_refused,
+                    ),
+                )
+            except NameUnresolved as error:
+                unresolved = unresolved or error
+                continue
+            except DestinationRefused as error:
+                # One host: its own sentence, as before. A list: the field, never which host
+                if len(hosts) == 1:
+                    raise LoginRefused('bad_destination', str(error)) from None
+                raise LoginRefused(
+                    'bad_destination', f"The {name} connection's host list names a host the server does not reach"
+                ) from None
+            resolved.append((host, port, addresses))
+        if not resolved:
+            if len(hosts) == 1 and unresolved is not None:
+                raise LoginRefused('bad_destination', str(unresolved))
+            raise LoginRefused('upstream_unreachable', f"No host of the {name} connection's host list resolves")
 
-        # Step 6: the TLS policy for the hop, with the connection's own root
-        # certificate (in this login's context only, never a shared one)
+        # Step 6: each host's TLS policy (its name checked under verify-full,
+        # a hosted server's public address made verify-full), with the
+        # connection's own root and client certificates (in this login's
+        # contexts only, never a shared one)
         rootcert = grant.value('sslrootcert') or None
-        tls = TlsPolicy.for_upstream(
-            host, addresses, grant.value('sslmode'), self._hosted, rootcert, client_cert_of(grant.value)
-        )
+        client = client_cert_of(grant.value)
+        sslmode = grant.value('sslmode')
+        policies = [
+            TlsPolicy.for_upstream(host, addresses, sslmode, self._hosted, rootcert, client)
+            for host, _, addresses in resolved
+        ]
 
         # Step 7: a postgres connection's options, the StartupMessage's options
         # parameter as libpq sends PGOPTIONS: the owner's only (the node pins its own empty)
@@ -705,21 +744,36 @@ class LoginLane:
             problem = options_problem(options)
             if problem is not None:
                 raise LoginRefused('bad_options', problem)
-        return Upstream(
-            protocol=protocol,
-            host=host,
-            port=port,
-            addresses=tuple(addresses),
-            user=login_user,
-            password=login_password,
-            database=database,
-            tls=tls,
-            engine_id=engine_id,
-            control_id=grant.control_id,
-            row_id=grant.row_id,
-            connect_timeout=ctype.timeouts.connect,
-            options=options,
-        )
+
+        # Step 8: which of a host list's servers will do (libpq's target_session_attrs)
+        attrs = ((grant.value('targetSessionAttrs') or '').strip() or 'any') if protocol == 'postgres' else 'any'
+        if attrs not in TARGET_SESSION_ATTRS:
+            raise LoginRefused(
+                'bad_target_session_attrs',
+                f"The {name} connection's targetSessionAttrs is not one of {', '.join(TARGET_SESSION_ATTRS)}",
+            )
+
+        # The first host is the upstream; the rest, in order, the ones the terminator tries after it
+        upstreams = [
+            Upstream(
+                protocol=protocol,
+                host=host,
+                port=port,
+                addresses=tuple(addresses),
+                user=login_user,
+                password=login_password,
+                database=database,
+                tls=tls,
+                engine_id=engine_id,
+                control_id=grant.control_id,
+                row_id=grant.row_id,
+                connect_timeout=ctype.timeouts.connect,
+                options=options,
+                target_session_attrs=attrs,
+            )
+            for (host, port, addresses), tls in zip(resolved, policies)
+        ]
+        return dataclasses.replace(upstreams[0], alternates=tuple(upstreams[1:]))
 
     # -------------------------------------------------------------------------
     # The connection
@@ -997,6 +1051,30 @@ def _host_and_port(origin: str, protocol: str, name: str) -> Tuple[str, int]:
     return parts.hostname, port
 
 
+def _hosts_and_ports(origin: str, protocol: str, name: str) -> List[Tuple[str, int]]:
+    """
+    The hosts and ports of a login connection's origin, in order: one, or a postgres host list's.
+
+    Identity writes a host list as ``<protocol>://<host>:<port>,<host>:<port>``
+    (``task_identity._login_origin``); each is read as one origin.
+
+    Args:
+        origin: The grant's origin.
+        protocol: The listener's protocol, which the origin must carry.
+        name: The type's name, for a refusal.
+
+    Returns:
+        ``[(host, port), ...]``, each IPv6 host without its brackets.
+
+    Raises:
+        LoginRefused: ``bad_origin`` when any of them is not one.
+    """
+    prefix = f'{protocol}://'
+    if not isinstance(origin, str) or not origin.startswith(prefix):
+        raise LoginRefused('bad_origin', f"The {name} connection's host and port are not a {protocol} address")
+    return [_host_and_port(prefix + item, protocol, name) for item in origin[len(prefix) :].split(',')]
+
+
 def client_cert_of(value_of: Callable[[str], Optional[str]]) -> Optional[ClientCert]:
     """
     A connection's client certificate (``sslcert``, ``sslkey``, ``sslpassword``), or None when it holds none.
@@ -1213,6 +1291,7 @@ __all__: List[str] = [
     'READ_SCOPE',
     'SERVED_PROTOCOLS',
     'SSLMODES',
+    'TARGET_SESSION_ATTRS',
     'WRITE_SCOPE',
     'LoginLane',
     'LoginRefused',

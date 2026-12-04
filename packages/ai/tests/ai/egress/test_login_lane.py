@@ -939,3 +939,82 @@ def test_a_client_key_over_32_kb_or_a_chain_over_64_kb_is_refused_before_any_fil
     big_chain = lane_module.ClientCert(cert + 'x' * (64 * 1024), key)
     assert lane_module.load_client_cert(context, big_key) == 'sslkey is over 32 KB'
     assert lane_module.load_client_cert(context, big_chain) == 'sslcert is over 64 KB'
+
+
+# ==== A host list (R121 store_postgres item 10: libpq's host list and target_session_attrs) ====
+
+
+def _names(**answers):
+    """A getaddrinfo answering each name with its address, and failing to resolve any other."""
+
+    def resolve(host, port, *args, **kwargs):
+        if host not in answers:
+            raise socket.gaierror(socket.EAI_NONAME, 'Name or service not known')
+        address = answers[host]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port))]
+
+    return resolve
+
+
+async def test_a_host_list_is_tried_in_order_each_host_with_its_own_tls_policy():
+    identity = _Identity(origin='postgres://db1:5432,db2:5433,db3:5432', fields={'sslmode': 'verify-full'})
+    resolver = _names(db1='10.0.0.1', db2='10.0.0.2', db3='10.0.0.3')
+    _, upstream = await _lane(identity, resolver=resolver).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    chain = (upstream, *upstream.alternates)
+    assert [(u.host, u.port, str(u.addresses[0])) for u in chain] == [
+        ('db1', 5432, '10.0.0.1'),
+        ('db2', 5433, '10.0.0.2'),
+        ('db3', 5432, '10.0.0.3'),
+    ]
+    # Each host's name is the one its certificate is checked against
+    assert [u.tls.server_hostname for u in chain] == ['db1', 'db2', 'db3']
+    assert all(u.alternates == () for u in upstream.alternates)
+    assert upstream.target_session_attrs == 'any'
+
+
+async def test_a_host_whose_name_does_not_resolve_is_skipped_as_libpq_skips_it():
+    identity = _Identity(origin='postgres://retired:5432,db2:5432')
+    _, upstream = await _lane(identity, resolver=_names(db2='10.0.0.2')).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    assert (upstream.host, upstream.alternates) == ('db2', ())
+
+
+async def test_a_host_the_destination_check_refuses_refuses_the_login_naming_the_field_never_the_host():
+    # The metadata address is refused whatever the deployment allows: a rule, not an outage
+    identity = _Identity(origin='postgres://db1:5432,sneaky:5432')
+    with pytest.raises(LoginRefused) as refused:
+        await _lane(identity, resolver=_names(db1='10.0.0.1', sneaky='169.254.169.254')).authorize(
+            'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+        )
+    assert refused.value.code == 'bad_destination'
+    assert 'host list' in refused.value.message and 'sneaky' not in refused.value.message
+
+
+async def test_a_list_none_of_whose_hosts_resolves_is_unreachable_and_one_such_host_is_refused_as_before():
+    with pytest.raises(LoginRefused) as none:
+        await _lane(_Identity(origin='postgres://a:5432,b:5432'), resolver=_names()).authorize(
+            'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+        )
+    assert none.value.code == 'upstream_unreachable'
+    with pytest.raises(LoginRefused) as one:
+        await _lane(_Identity(origin='postgres://gone:5432'), resolver=_names()).authorize(
+            'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+        )
+    assert one.value.code == 'bad_destination' and 'does not resolve' in one.value.message
+
+
+@pytest.mark.parametrize('attrs', ['read-write', 'read-only', 'primary', 'standby', 'prefer-standby', ''])
+async def test_target_session_attrs_ride_to_the_upstream(attrs):
+    identity = _Identity(fields={'targetSessionAttrs': attrs})
+    _, upstream = await _lane(identity).authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
+    assert upstream.target_session_attrs == (attrs or 'any')
+
+
+async def test_a_target_session_attrs_that_libpq_does_not_name_refuses_the_login():
+    identity = _Identity(fields={'targetSessionAttrs': 'master'})
+    with pytest.raises(LoginRefused) as refused:
+        await _lane(identity).authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
+    assert refused.value.code == 'bad_target_session_attrs' and 'master' not in refused.value.message

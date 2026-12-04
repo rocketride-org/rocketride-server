@@ -963,9 +963,10 @@ def test_the_shared_login_types_log_in_as_their_user_or_their_read_only_one(name
     assert ctype.protocol == name
     # no HTTP placement and no HTTP origin: the login lane serves it
     assert (ctype.auth, ctype.origin, ctype.origin_field, ctype.client_base, ctype.usage) == ((), '', '', '', '')
-    # The client certificate on every login type (R121 item 6); options on postgres alone (item 17)
+    # The client certificate on every login type (R121 item 6); options and the target session on postgres alone (items 17, 10)
     client = ('sslcert', 'sslkey', 'sslpassword')
-    assert ctype.fields == (*LOGIN_FIELDS, *client, *(('options',) if name == 'postgres' else ()), 'scopes')
+    postgres_only = ('options', 'targetSessionAttrs') if name == 'postgres' else ()
+    assert ctype.fields == (*LOGIN_FIELDS, *client, *postgres_only, 'scopes')
     assert ctype.scoped
     assert (ctype.login_origin.host.names, ctype.login_origin.port.names) == (('host',), ('port',))
     assert (ctype.login.user.names, ctype.login.password.names) == (('user',), ('password',))

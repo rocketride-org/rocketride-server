@@ -204,7 +204,7 @@ def test_the_login_types_come_back_resolved():
             'sslcert',
             'sslkey',
             'sslpassword',
-            *(['options'] if name == 'postgres' else []),
+            *(['options', 'targetSessionAttrs'] if name == 'postgres' else []),
             'scopes',
         ]
         # None of the HTTP lane's members

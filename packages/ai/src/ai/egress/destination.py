@@ -76,6 +76,16 @@ class DestinationRefused(Exception):
     """A destination the proxy will not connect to, with a sentence for the user."""
 
 
+class NameUnresolved(DestinationRefused):
+    """
+    A destination whose name does not resolve (or resolves to no address): no rule refused it.
+
+    A caller with other hosts to try (a database login's host list, as libpq
+    reads one) skips such a host; every other caller refuses it as any
+    :class:`DestinationRefused`.
+    """
+
+
 def _unscoped(address: IPAddress) -> IPAddress:
     """
     The address without an IPv6 zone ID, the form every policy check compares.
@@ -291,8 +301,9 @@ def resolve_destination(
         The proxy connects to one of these, never to the name again.
 
     Raises:
-        DestinationRefused: The name does not resolve, or any address it
-            resolves to is refused.
+        DestinationRefused: Any address the name resolves to is refused;
+            :class:`NameUnresolved` (one) when the name does not resolve or
+            resolves to no address.
     """
     # Step 1: a literal address is checked as it is
     name = host[1:-1] if host.startswith('[') and host.endswith(']') else host
@@ -313,7 +324,7 @@ def resolve_destination(
     try:
         answers = resolver(name, port, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError) as error:
-        raise DestinationRefused(f'{name!r} does not resolve: {error}') from None
+        raise NameUnresolved(f'{name!r} does not resolve: {error}') from None
 
     # Step 3: every answer must pass, or the whole name is refused
     addresses: List[IPAddress] = []
@@ -329,5 +340,5 @@ def resolve_destination(
         if parsed not in addresses:
             addresses.append(parsed)
     if not addresses:
-        raise DestinationRefused(f'{name!r} resolves to no address')
+        raise NameUnresolved(f'{name!r} resolves to no address')
     return addresses

@@ -587,30 +587,116 @@ class PostgresTerminator:
         """
         writer, params = session.writer, proof.params
 
-        # Step 1: the grant names the upstream and the user to log in as
+        # Step 1: the grant names the upstream (a host list's first, its others
+        # in order) and the user to log in as
         _grant, upstream = await self._lane.authorize(PROTOCOL, proof.user, proof.database, proof.engine)
         session.secrets.append(upstream.password)
-        session.upstream = upstream
 
-        # Step 2: the database, tracked at once so a revocation cuts the login
-        # too; one that came after the epoch refuses it here
+        # Step 2: each host in order, as libpq tries a host list: one that does
+        # not answer, or breaks off before the login, is skipped; a login the
+        # database refuses (class 28) ends the try, as libpq's does; a server
+        # that is not what targetSessionAttrs asks for is closed and the next
+        # tried. prefer-standby tries for a standby first, then for any
+        candidates = (upstream, *upstream.alternates)
+        passes = (
+            ('standby', 'any')
+            if upstream.target_session_attrs == 'prefer-standby'
+            else (upstream.target_session_attrs,)
+        )
+        skipped: Optional[Exception] = None
+        # One host taking any server: the node hears AuthenticationOk as soon as
+        # the database's login is done, as before host lists; otherwise only
+        # once a server is chosen, so nothing reaches the node from one given up on
+        announce = len(candidates) == 1 and upstream.target_session_attrs == 'any'
+        for wanted in passes:
+            for candidate in candidates:
+                try:
+                    messages = await self._login_on(session, candidate, params, since, wanted, announce)
+                except (LoginRefused, _Fail, OSError, asyncio.IncompleteReadError) as error:
+                    if not _try_next_host(error) or len(candidates) == 1:
+                        raise
+                    skipped = error
+                    self._drop_upstream(session)
+                    continue
+                if messages is None:
+                    # It answered, but is not the server asked for
+                    self._drop_upstream(session)
+                    continue
+                # Step 3: the node is in; the database's messages up to ReadyForQuery
+                if not announce:
+                    writer.write(_message(b'R', struct.pack('!i', AUTH_OK)))
+                await self._deliver(session, messages)
+                return
+        if skipped is not None and upstream.target_session_attrs == 'any':
+            raise LoginRefused('upstream_unreachable', 'No host of the connection answers')
+        raise LoginRefused(
+            'no_suitable_host', f'No host of the connection is a {upstream.target_session_attrs} server that answers'
+        )
+
+    async def _login_on(
+        self,
+        session: _Session,
+        upstream: Upstream,
+        params: Dict[str, str],
+        since: int,
+        wanted: str,
+        announce: bool = False,
+    ) -> Optional[List[Tuple[bytes, bytes]]]:
+        """
+        Log in on one host of the connection: open, TLS, startup, the database's login, its messages to ReadyForQuery.
+
+        Args:
+            session: The connection; its upstream becomes this host's.
+            upstream: The host to log in on.
+            params: The node's startup parameters.
+            since: The revocation epoch taken before the engine was proven.
+            wanted: libpq's target_session_attrs for this pass.
+            announce: Tell the node AuthenticationOk as soon as the database's
+                login is done (one host taking any server, as before host lists).
+
+        Returns:
+            The database's messages up to and including ReadyForQuery, its
+            BackendKeyData not yet replaced; None when the server answered
+            but is not one ``wanted`` asks for.
+
+        Raises:
+            LoginRefused, _Fail, OSError, asyncio.IncompleteReadError: as one host's login raises them.
+        """
+        session.upstream = upstream
+        # The database, tracked at once so a revocation cuts the login too;
+        # one that came after the epoch refuses it here
         up_reader, up_writer = await self._lane.open(upstream)
         session.upstream_reader, session.upstream_writer = up_reader, up_writer
         session.untrack = self._lane.track(
-            upstream.engine_id, upstream.control_id, writer, up_writer, since=since, row_id=upstream.row_id
+            upstream.engine_id, upstream.control_id, session.writer, up_writer, since=since, row_id=upstream.row_id
         )
 
-        # Step 3: TLS as the policy says, then the startup as the connection's user
+        # TLS as the policy says, then the startup as the connection's user, then its login as its client
         await _negotiate_tls(up_reader, up_writer, upstream)
         up_writer.write(_startup_message(upstream, params))
         await up_writer.drain()
-
-        # Step 4: the database's login, as its client
         await _authenticate(up_reader, up_writer, upstream, session.secrets, self._derive)
+        if announce:
+            session.writer.write(_message(b'R', struct.pack('!i', AUTH_OK)))
 
-        # Step 5: the node is in; the database's messages up to ReadyForQuery
-        writer.write(_message(b'R', struct.pack('!i', AUTH_OK)))
-        await self._until_ready(session)
+        messages = await self._startup_messages(session)
+        if wanted == 'any' or await _session_suits(up_reader, up_writer, messages, wanted, upstream, session.secrets):
+            return messages
+        return None
+
+    def _drop_upstream(self, session: _Session) -> None:
+        """
+        Close one host's connection that did not become the session's: untracked, closed.
+
+        Args:
+            session: The connection, its upstream the host given up on.
+        """
+        if session.untrack is not None:
+            session.untrack()
+            session.untrack = None
+        if session.upstream_writer is not None:
+            session.upstream_writer.close()
+        session.upstream_reader = session.upstream_writer = None
 
     async def _derive(self, password: bytes, salt: bytes, iterations: int) -> bytes:
         """
@@ -634,29 +720,48 @@ class PostgresTerminator:
         future.add_done_callback(lambda _: self._derivations.release())
         return await asyncio.shield(future)
 
-    async def _until_ready(self, session: _Session) -> None:
+    async def _startup_messages(self, session: _Session) -> List[Tuple[bytes, bytes]]:
         """
-        Pass the database's messages to the node one by one up to ReadyForQuery, its cancel key replaced by the proxy's.
+        The database's messages after its login, up to and including ReadyForQuery, held back from the node.
+
+        Held so a host list's server can be judged (targetSessionAttrs)
+        before the node sees any of them; a short run of ParameterStatus,
+        BackendKeyData and ReadyForQuery.
 
         Args:
-            session: The connection, logged in on both sides.
+            session: The connection, logged in upstream.
+
+        Returns:
+            The messages, ``(kind, body)``, in order.
 
         Raises:
             _Fail: The database refused the session (an ErrorResponse: its
                 SQLSTATE and severity, the fixed message) or broke the protocol.
         """
         assert session.upstream is not None and session.upstream_reader is not None
+        messages: List[Tuple[bytes, bytes]] = []
         while True:
             kind, body = await _upstream_message(session.upstream_reader)
             if kind == b'E':
                 raise _upstream_refusal(session.upstream, body, session.secrets)
+            messages.append((kind, body))
+            if kind == b'Z':
+                return messages
+
+    async def _deliver(self, session: _Session, messages: List[Tuple[bytes, bytes]]) -> None:
+        """
+        Pass the database's startup messages to the node, its cancel key replaced by the proxy's.
+
+        Args:
+            session: The connection, its upstream the host it logged in on.
+            messages: What :meth:`_startup_messages` held.
+        """
+        for kind, body in messages:
             if kind == b'K':
                 # The node gets the proxy's key, never the database's own
                 body = self._remember_cancel(session, body)
             session.writer.write(_message(kind, body))
-            await session.writer.drain()
-            if kind == b'Z':
-                return
+        await session.writer.drain()
 
     async def _relay(self, session: _Session) -> None:
         """
@@ -967,6 +1072,113 @@ async def _authenticate(
             )
             raise _Fail('28000', 'the database asks for an authentication method the login lane does not speak')
         await writer.drain()
+
+
+#: The lane's refusals of one host that send a host list on to its next host
+_NEXT_HOST_REFUSALS = frozenset({'upstream_unreachable', 'tls_required', 'tls_failed'})
+
+
+def _try_next_host(error: BaseException) -> bool:
+    """
+    Whether a failure on one host of a host list sends the login on to the next, as libpq's does.
+
+    A host that does not answer, closes or breaks off before the login, or
+    fails its TLS, is skipped; so is a database error that is no refusal of
+    the login (starting up, too many connections, no such database there).
+    A login the database refuses (SQLSTATE class 28) ends the try, as
+    libpq's does, and so does any other refusal of the lane's own (revoked,
+    busy).
+
+    Args:
+        error: What one host's login raised.
+
+    Returns:
+        True to try the next host.
+    """
+    if isinstance(error, LoginRefused):
+        return error.code in _NEXT_HOST_REFUSALS
+    if isinstance(error, _Fail):
+        return not error.sqlstate.startswith('28')
+    return isinstance(error, (OSError, asyncio.IncompleteReadError))
+
+
+#: For each target_session_attrs, the query that answers it on a server that reports
+#: neither in_hot_standby nor default_transaction_read_only (before PostgreSQL 14), and the
+#: answer that suits it
+_SUITS_QUERY = {
+    'read-write': ('SHOW transaction_read_only', 'off'),
+    'read-only': ('SHOW transaction_read_only', 'on'),
+    'primary': ('SELECT pg_catalog.pg_is_in_recovery()', 'f'),
+    'standby': ('SELECT pg_catalog.pg_is_in_recovery()', 't'),
+}
+
+
+async def _session_suits(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    messages: List[Tuple[bytes, bytes]],
+    wanted: str,
+    upstream: Upstream,
+    secrets: Iterable[str],
+) -> bool:
+    """
+    Whether a server that answered is the one targetSessionAttrs asks for, judged as libpq judges it.
+
+    From the ParameterStatus a server of PostgreSQL 14 or later reports at
+    startup (``in_hot_standby``, ``default_transaction_read_only``); else
+    with one query on the upstream before the node's session starts (the
+    node never sees it): ``SHOW transaction_read_only`` for read-write and
+    read-only, ``pg_is_in_recovery()`` for primary and standby.
+
+    Args:
+        reader: The database's stream, read side, past ReadyForQuery.
+        writer: The database's stream, write side.
+        messages: The database's startup messages.
+        wanted: One of read-write, read-only, primary, standby.
+        upstream: The host, for a refusal.
+        secrets: The secrets to keep out of a log line.
+
+    Returns:
+        True when it suits.
+
+    Raises:
+        _Fail: The query broke the protocol.
+    """
+    reported: Dict[str, str] = {}
+    for kind, body in messages:
+        if kind == b'S':
+            name, _, rest = body.partition(b'\x00')
+            value = rest.split(b'\x00', 1)[0]
+            reported[name.decode('utf-8', 'replace')] = value.decode('utf-8', 'replace')
+    hot, read_only = reported.get('in_hot_standby'), reported.get('default_transaction_read_only')
+    if hot is not None and read_only is not None:
+        writable = hot == 'off' and read_only == 'off'
+        return {
+            'read-write': writable,
+            'read-only': not writable,
+            'primary': hot == 'off',
+            'standby': hot == 'on',
+        }[wanted]
+    if hot is not None and wanted in ('primary', 'standby'):
+        return (hot == 'on') == (wanted == 'standby')
+
+    # An older server: ask, on the session before the node's starts
+    query, suits = _SUITS_QUERY[wanted]
+    writer.write(_message(b'Q', query.encode('ascii') + b'\x00'))
+    await writer.drain()
+    answer: Optional[str] = None
+    while True:
+        kind, body = await _upstream_message(reader)
+        if kind == b'D' and answer is None and len(body) >= 6 and struct.unpack('!h', body[:2])[0] >= 1:
+            length = struct.unpack('!i', body[2:6])[0]
+            if length >= 0:
+                answer = body[6 : 6 + length].decode('utf-8', 'replace')
+        elif kind == b'E':
+            # Asked of a server that refuses to say: not one to choose
+            _upstream_refusal(upstream, body, secrets)
+            answer = None
+        if kind == b'Z':
+            return answer == suits
 
 
 def _startup_message(upstream: Upstream, params: Dict[str, str]) -> bytes:
