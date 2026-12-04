@@ -81,6 +81,7 @@ from ai.egress.login.postgres import (
     CANCEL_REQUEST,
     GSSENC_REQUEST,
     LOGIN_FAILED,
+    LOGIN_FAILED_BY_SQLSTATE,
     MAX_CANCEL_FORWARDS,
     MAX_ENGINE_CANCEL_FORWARDS,
     MAX_DERIVATIONS,
@@ -88,6 +89,7 @@ from ai.egress.login.postgres import (
     PRE_PROOF_CUT,
     PROTOCOL_3_0,
     SCRAM_TOO_COSTLY,
+    login_failed_text,
     SSL_REQUEST,
     PostgresTerminator,
 )
@@ -818,7 +820,7 @@ def test_a_database_refusal_keeps_its_sqlstate_with_the_fixed_message_and_its_te
     async def scenario():
         async with stack(FakePostgres('refuse')) as s:
             _, writer, messages = await node_login(s.port)
-            assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '28P01', 'M': LOGIN_FAILED}
+            assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '28P01', 'M': login_failed_text('28P01')}
             writer.close()
 
     run(scenario())
@@ -836,7 +838,7 @@ def test_3d000_arrives_as_3d000_with_only_the_fixed_message(auth, caplog):
     async def scenario():
         async with stack(FakePostgres(auth, refusal=refusal)) as s:
             _, writer, messages = await node_login(s.port)
-            assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '3D000', 'M': LOGIN_FAILED}
+            assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '3D000', 'M': login_failed_text('3D000')}
             assert (messages[0] == (b'R', struct.pack('!i', 0))) == (auth == 'refuse-after-ok')
             writer.close()
 
@@ -851,6 +853,7 @@ def test_a_refusal_without_a_usable_sqlstate_is_28p01(sqlstate):
     async def scenario():
         async with stack(FakePostgres('refuse', refusal=full_refusal(sqlstate, 'no'))) as s:
             _, writer, messages = await node_login(s.port)
+            # The code stands in for one the database did not send, so it names no cause
             assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '28P01', 'M': LOGIN_FAILED}
             writer.close()
 
@@ -865,6 +868,7 @@ def test_an_invalid_sqlstate_is_checked_before_it_is_logged(caplog):
     async def scenario():
         async with stack(FakePostgres('refuse', refusal=refusal)) as s:
             _, writer, messages = await node_login(s.port)
+            # 28P01 stands in for the unusable code, so it names no cause
             assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '28P01', 'M': LOGIN_FAILED}
             writer.close()
 
@@ -889,6 +893,7 @@ def test_a_scram_error_is_logged_only_when_rfc_5802_names_it(sent, logged, caplo
     async def scenario():
         async with stack(FakePostgres('scram-error', scram_error=sent)) as s:
             _, writer, messages = await node_login(s.port)
+            # A SCRAM error is no SQLSTATE of the database's: the general refusal
             assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '28P01', 'M': LOGIN_FAILED}
             writer.close()
 
@@ -915,7 +920,7 @@ def test_the_databases_severity_is_kept_when_it_is_one(fields, severity):
         async with stack(FakePostgres('refuse', refusal=fields)) as s:
             _, writer, messages = await node_login(s.port)
             error = error_of(messages)
-            assert (error['S'], error['V'], error['M']) == (severity, severity, LOGIN_FAILED)
+            assert (error['S'], error['V'], error['M']) == (severity, severity, login_failed_text(dict(fields)['C']))
             assert error['C'] == dict(fields)['C']
             writer.close()
 
@@ -928,7 +933,45 @@ def test_a_wrong_upstream_password_is_28p01(auth):
         async with stack(FakePostgres(auth), password='not-the-password') as s:
             _, writer, messages = await node_login(s.port)
             assert error_of(messages)['C'] == '28P01'
-            assert error_of(messages)['M'] == LOGIN_FAILED
+            assert error_of(messages)['M'] == login_failed_text('28P01')
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_login_refusal_names_its_cause_by_sqlstate_and_nothing_the_database_said():
+    # R121 A3: a fixed text per SQLSTATE that says why (D6: never the real user or the database's names)
+    assert login_failed_text('28P01') == "the database refused the connection's password for its user"
+    assert 'pg_hba.conf' in login_failed_text('28000')
+    assert login_failed_text('3D000') == 'the database the node names does not exist on the server'
+    assert 'too many connections' in login_failed_text('53300')
+    # Any other code, and the stand-in for one that was not usable, is the general refusal
+    for code in ('XX000', '08006', ''):
+        assert login_failed_text(code) == LOGIN_FAILED
+    # A fixed text quotes nothing
+    for text in LOGIN_FAILED_BY_SQLSTATE.values():
+        assert '"' not in text and UPSTREAM_USER not in text
+
+
+def test_a_connection_with_no_password_logs_in_to_a_database_that_trusts_its_user():
+    # R121 A3: database.password is optional again, as libpq logs in with none
+    async def scenario():
+        async with stack(FakePostgres('trust'), password='') as s:
+            _, writer, messages = await node_login(s.port)
+            assert logged_in(messages)
+            writer.close()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize('auth', ['cleartext', 'md5', 'scram'])
+def test_a_connection_with_no_password_is_refused_by_a_database_that_asks_for_one(auth):
+    # The empty password goes only where the database asks for one, which refuses it in its own SQLSTATE
+    async def scenario():
+        async with stack(FakePostgres(auth), password='') as s:
+            _, writer, messages = await node_login(s.port)
+            assert error_of(messages)['C'] == '28P01'
+            assert error_of(messages)['M'] == login_failed_text('28P01')
             writer.close()
 
     run(scenario())
@@ -941,7 +984,7 @@ def test_an_error_after_authentication_ok_is_still_a_failed_login():
             _, writer, messages = await node_login(s.port)
             assert messages[0] == (b'R', struct.pack('!i', 0))
             assert error_of(messages)['C'] == '28000'
-            assert error_of(messages)['M'] == LOGIN_FAILED
+            assert error_of(messages)['M'] == login_failed_text('28000')
             assert s.terminator.open_cancels() == 0
             writer.close()
 
@@ -2190,7 +2233,7 @@ def test_real_missing_database_is_3d000_with_the_fixed_message(real):
 
     messages = asyncio.run(scenario())
     assert messages[0] == (b'R', struct.pack('!i', 0))
-    assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '3D000', 'M': LOGIN_FAILED}
+    assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '3D000', 'M': login_failed_text('3D000')}
 
 
 def test_real_wrong_token_is_refused(real):
