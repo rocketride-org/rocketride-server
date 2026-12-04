@@ -587,8 +587,10 @@ def _check_secret(value: Any) -> str:
             written as UTF-8, is not one JSON object whose members are
             non-empty text UTF-8 can carry once decoded
             (:func:`~ai.egress.keyring.secret_fields`; ``{}``, a keyless
-            connection's, is one), or has more than one member. The
-            message says which, never what the value was.
+            connection's, is one). The message says which, never what the
+            value was. Several members are one secret: a database login's
+            password and its read-only user's, an S3 key's session token;
+            the proxy reads every member a row holds.
     """
     if not isinstance(value, str) or not 0 < len(value) <= _MAX_SECRET:
         raise CredentialsInvalid('secret', f'A secret is text of 1 to {_MAX_SECRET} characters')
@@ -604,17 +606,9 @@ def _check_secret(value: Any) -> str:
     # accepted here is one a node can use, not one that fails on first use.
     # It checks the members as decoded too: a JSON escape can spell in ASCII
     # an unpaired surrogate the check above never sees
-    fields = secret_fields(value)
-    if fields is None:
+    if secret_fields(value) is None:
         raise CredentialsInvalid(
             'secret', 'A secret is one JSON object of its secret fields, each non-empty UTF-8 text ({"apikey": "..."})'
-        )
-
-    # The proxy places one key per request (task_identity._one_secret refuses
-    # more at every grant): a secret with several would be kept but never used
-    if len(fields) > 1:
-        raise CredentialsInvalid(
-            'secret', 'A secret has one field: multi-field secrets are not supported by the proxy yet'
         )
     return value
 
@@ -1547,8 +1541,8 @@ class FileKeyringBackend:
             name: Its name, unique for that org, scope and provider.
             secret: The credential's secret fields (its key, password, private
                 key or refresh token) as one JSON object's text, each member
-                non-empty text (``{"apikey": "..."}``); one member for now,
-                since the proxy places one key per request.
+                non-empty text (``{"apikey": "..."}``), as many members as the
+                type has secret fields (the proxy reads every one).
             origin: The destination the secret may be sent to.
             fields: Non-secret settings (host, port, region, ...).
             scopes: The scopes the credential holds.

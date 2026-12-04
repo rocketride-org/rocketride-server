@@ -1434,15 +1434,27 @@ async def test_create_refuses_a_malformed_form_without_quoting_a_secret(keyring,
 
 
 @pytest.mark.asyncio
-async def test_a_credential_with_several_secret_fields_is_refused_before_any_keyring_holds_it(keyring):
-    # The proxy places one key per request and refuses such a credential at every one
-    args = _create_args(secretFields={'apikey': APIKEY, 'password': PASSWORD})
+async def test_a_credential_holds_every_secret_field_its_type_declares_and_no_other(keyring, monkeypatch):
+    """A database connection with a read-only user holds two secrets; a field the type does not declare is refused."""
+    from ....egress.types_fixture import login
 
-    with pytest.raises(TaskError, match='multi-field secrets are not supported by the proxy yet') as refused:
-        await _call(_conn(), 'create', **args)
+    schemas = {'postgres': {**login('postgres'), 'type': 'postgres'}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'readUser': 'reader', 'scopes': ['read', 'write']}
 
+    # Both passwords, sealed together and kept
+    secrets = {'password': PASSWORD, 'readPassword': APIKEY}
+    await _call(_conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields=secrets))
+    assert json.loads(keyring.created[0]['secret']) == secrets
+
+    # A secret field the type does not have is still refused, naming it, never its value
+    stray = {'password': PASSWORD, 'apikey': APIKEY}
+    with pytest.raises(TaskError, match='secretFields names apikey') as refused:
+        await _call(_conn(), 'create', **_create_args(type='postgres', name='other', fields=fields, secretFields=stray))
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
-    assert keyring.created == []
+    assert len(keyring.created) == 1
     _no_secret(str(refused.value))
 
 
@@ -2701,7 +2713,7 @@ async def test_a_disabled_credential_keeps_its_choices_and_takes_no_new_one_unti
         ({'status': 'gone'}, 'status'),
         ({'secretFields': {'apikey': ''}}, 'secretFields'),
         ({'secretFields': APIKEY}, 'secretFields'),
-        ({'secretFields': {'apikey': APIKEY, 'password': PASSWORD}}, 'secretFields'),
+        ({'secretFields': {'apikey': APIKEY, 'password': 7}}, 'secretFields'),
         ({'fields': {'apikey': 'x'}, 'secretFields': {'apikey': APIKEY}}, 'fields'),
         ({'credentialId': '', 'status': 'disabled'}, 'credentialId'),
         ({'credentialId': None, 'status': 'disabled'}, 'credentialId'),

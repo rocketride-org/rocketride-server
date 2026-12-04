@@ -585,21 +585,19 @@ def _sealed_secret(value: Any) -> str:
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT``, not an object of non-empty text
-            values, or more than one; the message never says which value or
-            what it was.
+            values; the message never says which value or what it was.
+
+    A credential's secret may hold several fields: a database login's
+    password beside its read-only user's (``readPassword``), an S3 key's
+    session token, a client key's password. The proxy reads every secret
+    field a row holds (``task_identity``, ``keyring.secret_fields``); which
+    fields a type takes, and which it requires, is checked by
+    :func:`_check_declared`.
     """
     sealed = json.dumps(value) if isinstance(value, dict) else ''
     if secret_fields(sealed) is None:
         raise _refuse(
             'secretFields', "secretFields is an object of the credential's secret fields, each non-empty text"
-        )
-
-    # The proxy places one key per request, so a credential with several
-    # would be kept and then refused at every request: refused here, before
-    # any keyring holds it
-    if len(value) > 1:
-        raise _refuse(
-            'secretFields', 'secretFields has one field: multi-field secrets are not supported by the proxy yet'
         )
     return sealed
 
@@ -1713,8 +1711,8 @@ class CredentialsCommands(DAPConn):
                 scopes, ``scopes`` among them is what the connection
                 allows); ``secretFields`` (the secret fields by path, every
                 required one included, each non-empty text, sealed together
-                as one JSON object; one field at most for now, the one key
-                the proxy places; omitted or ``{}`` seals ``{}``, which only
+                as one JSON object, as many as the type declares (the proxy
+                reads every one); omitted or ``{}`` seals ``{}``, which only
                 a type requiring no secret field takes: a keyless local
                 server's).
 
