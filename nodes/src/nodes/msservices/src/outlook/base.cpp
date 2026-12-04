@@ -148,8 +148,10 @@ Error IFilterEndpoint::scanObjects(Path &path,
     if (path.count()) {
         if (auto ccode = m_msEmailNode->getEmailsAndFolders(
                 path, callback, setSyncTokenFn, getSyncTokenFn)) {
+            // The failed request is the scan's error: an empty success would
+            // read as a mailbox with nothing in it
             LOGT("Failed to scan path '{}': {}", path, ccode);
-            return {};
+            return ccode;
         }
     } else if (auto ccode = m_msEmailNode->getAllUsersEmailsAndFolders(
                    callback, setSyncTokenFn, getSyncTokenFn)) {

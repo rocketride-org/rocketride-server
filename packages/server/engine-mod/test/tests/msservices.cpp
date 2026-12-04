@@ -268,7 +268,8 @@ TEST_CASE(
     "result from the failure") {
     // D3: a failed mail request's result was read for its sync token
     // (undefined on an error) and the scan went on to the child folders; it
-    // is the scan's error now, as a child folder's already was. The request
+    // is the scan's error now, as a child folder's already was, never an empty
+    // mailbox's success. The request
     // fails as Graph throttling with Retry-After: 0, which the node gives up
     // on after its retries without waiting; a transport failure or any other
     // status is retried 15 s apart, for about 25 minutes
@@ -296,10 +297,11 @@ TEST_CASE(
 
     size_t added = 0;
     engine::store::Path path{"user@contoso.com"};
-    REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, [&](Entry &) -> Error {
+    auto scanned = (*endpoint)->scanObjects(path, [&](Entry &) -> Error {
         ++added;
         return {};
-    }));
+    });
+    REQUIRE(scanned);
 
     auto requests = graph.requests();
     // The mail request was made (and retried), and nothing after it
