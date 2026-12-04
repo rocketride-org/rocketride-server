@@ -90,6 +90,10 @@ Error IBaseSysEndpoint<LvlT>::processEntry(
         // Directories do not have a storage size
         object.storeSize(0);
     } else {
+        // Only regular files and links can be rendered; opening anything
+        // else (a FIFO, socket or device) can block indefinitely
+        if (!stat.isRegular && !stat.isLink) return {};
+
         // By default, it is a container
         object.isContainer(false);
 
