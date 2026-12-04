@@ -1,0 +1,610 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+// =============================================================================
+
+#include <engLib/eng.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cwchar>
+#include <random>
+#include <thread>
+#include <vector>
+
+#if ROCKETRIDE_PLAT_WIN
+#include <fcntl.h>  // _O_BINARY, _O_WRONLY
+#include <io.h>  // _dup, _dup2, _write, _close, _get_osfhandle, _open_osfhandle
+#else
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#endif
+
+namespace engine::monitor {
+
+//-----------------------------------------------------------------------------
+// THE SPLITTER
+//-----------------------------------------------------------------------------
+
+void LineSplitter::feed(std::string_view in, std::string &out) noexcept {
+    for (char ch : in) {
+        // A '>' that starts a line, also after blanks, is escaped. The escape
+        // and the '>' go on together, so a line with no room for both is
+        // ended first: no line grows past maxLine
+        if (m_lineStart && ch == '>') {
+            if (m_line.size() + 2 > m_maxLine) flush(out);
+            m_line.push_back('\\');
+        }
+        if (ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v')
+            m_lineStart = true;
+        else if (ch != ' ' && ch != '\t')
+            m_lineStart = false;
+        m_line.push_back(ch);
+
+        // A line goes on once it ends, or once it is as long as a line may be
+        if (ch == '\n') {
+            out += m_line;
+            m_line.clear();
+        } else if (m_line.size() >= m_maxLine) {
+            flush(out);
+        }
+    }
+}
+
+void LineSplitter::flush(std::string &out) noexcept {
+    if (m_line.empty()) return;
+    m_line.push_back('\n');
+    out += m_line;
+    m_line.clear();
+    m_lineStart = true;
+}
+
+namespace sink {
+namespace {
+
+//-----------------------------------------------------------------------------
+// THE PLATFORM
+//-----------------------------------------------------------------------------
+
+/// A wait with no limit (Windows' INFINITE)
+inline constexpr uint32_t Forever = 0xFFFFFFFF;
+
+#if ROCKETRIDE_PLAT_WIN
+const char *const NullDevice = "NUL";
+
+/// The OS handle under a C runtime descriptor
+HANDLE osHandle(int fd) noexcept {
+    return reinterpret_cast<HANDLE>(::_get_osfhandle(fd));
+}
+
+/// Whether child processes inherit a descriptor's handle
+bool setInherit(int fd, bool inherit) noexcept {
+    return ::SetHandleInformation(osHandle(fd), HANDLE_FLAG_INHERIT,
+                                  inherit ? HANDLE_FLAG_INHERIT : 0) != 0;
+}
+
+/// A copy of fd that no child process inherits, in fd's own mode
+int privateCopy(int fd) noexcept {
+    const int copy = ::_dup(fd);
+    if (copy < 0) return -1;
+    if (!setInherit(copy, false)) {
+        ::_close(copy);
+        return -1;
+    }
+    return copy;
+}
+
+/// A binary-mode copy of fd that no child process inherits: the sink
+/// writes the bytes it read, exactly
+int rawCopy(int fd) noexcept {
+    const int copy = privateCopy(fd);
+    if (copy >= 0) ::_setmode(copy, _O_BINARY);
+    return copy;
+}
+
+/// Put src on target (1 or 2): inherited by children, and the process's
+/// standard handle, which a child started without its own handles gets
+bool moveOnto(int src, int target) noexcept {
+    if (!moveKeeping(src, target)) return false;
+    if (!setInherit(target, true)) return false;
+    ::SetStdHandle(target == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE,
+                   osHandle(target));
+    return true;
+}
+
+int closeFd(int fd) noexcept { return ::_close(fd); }
+
+int openNull() noexcept { return ::_open(NullDevice, _O_WRONLY | _O_BINARY); }
+
+/// The read end of one stream's pipe. An OVERLAPPED named pipe: the reader
+/// waits on its read's event, for ever while nothing is held (no wake-ups
+/// on an idle engine), and drain looks at the pipe from another thread
+/// without waiting on the read (a synchronous handle serializes its I/O, so
+/// a peek would wait for a blocked read to finish)
+class PipeReader {
+public:
+    /// Make the pipe; writeFd receives the write end, a C runtime descriptor
+    bool open(int &writeFd) noexcept {
+        // Step 1: the server end, under a name nobody can guess, one instance
+        std::random_device random;
+        wchar_t name[128];
+        ::swprintf(
+            name, 128, L"\\\\.\\pipe\\rocketride-sink-%lu-%08x%08x%08x%08x",
+            ::GetCurrentProcessId(), random(), random(), random(), random());
+        m_read = ::CreateNamedPipeW(name,
+                                    PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED |
+                                        FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE |
+                                        PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                                    1, 64 * 1024, 64 * 1024, 0, nullptr);
+        if (m_read == INVALID_HANDLE_VALUE) return false;
+
+        // Step 2: the write end; it must be this process's: a pipe's name
+        // can be listed, and another process could have connected first
+        HANDLE write = ::CreateFileW(name, GENERIC_WRITE, 0, nullptr,
+                                     OPEN_EXISTING, 0, nullptr);
+        ULONG client = 0;
+        if (write == INVALID_HANDLE_VALUE ||
+            !::GetNamedPipeClientProcessId(m_read, &client) ||
+            client != ::GetCurrentProcessId()) {
+            if (write != INVALID_HANDLE_VALUE) ::CloseHandle(write);
+            close();
+            return false;
+        }
+
+        // Step 3: the read's event, and the write end as a descriptor
+        m_event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        writeFd = ::_open_osfhandle(reinterpret_cast<intptr_t>(write),
+                                    _O_WRONLY | _O_BINARY);
+        if (!m_event || writeFd < 0) {
+            if (writeFd < 0) ::CloseHandle(write);
+            close();
+            return false;
+        }
+        return true;
+    }
+
+    /// Read up to size bytes into buf, waiting at most timeoutMs (Forever
+    /// for no limit): the bytes read, 0 at the end. timedOut is set when
+    /// nothing came in time; the read stays issued into buf, which the
+    /// caller leaves alone until a later call returns
+    long read(char *buf, size_t size, uint32_t timeoutMs,
+              bool &timedOut) noexcept {
+        timedOut = false;
+        for (;;) {
+            if (!m_inFlight) {
+                ::ResetEvent(m_event);
+                m_overlapped = {};
+                m_overlapped.hEvent = m_event;
+                if (!::ReadFile(m_read, buf, static_cast<DWORD>(size), nullptr,
+                                &m_overlapped) &&
+                    ::GetLastError() != ERROR_IO_PENDING)
+                    return 0;
+                m_inFlight = true;
+            }
+            if (::WaitForSingleObject(m_event, timeoutMs) == WAIT_TIMEOUT) {
+                timedOut = true;
+                return -1;
+            }
+            m_inFlight = false;
+            DWORD got = 0;
+            if (!::GetOverlappedResult(m_read, &m_overlapped, &got, FALSE))
+                return 0;
+            if (got > 0) return static_cast<long>(got);
+        }
+    }
+
+    /// Nothing waits to be read: the pipe is empty and no read has
+    /// completed that the reader has not taken yet
+    bool empty() const noexcept {
+        DWORD avail = 0;
+        if (!::PeekNamedPipe(m_read, nullptr, 0, nullptr, &avail, nullptr))
+            return true;
+        return avail == 0 && ::WaitForSingleObject(m_event, 0) != WAIT_OBJECT_0;
+    }
+
+    /// Let go of the read end
+    void close() noexcept {
+        if (m_read != INVALID_HANDLE_VALUE) ::CloseHandle(m_read);
+        if (m_event) ::CloseHandle(m_event);
+        m_read = INVALID_HANDLE_VALUE;
+        m_event = nullptr;
+    }
+
+private:
+    HANDLE m_read = INVALID_HANDLE_VALUE;
+    HANDLE m_event = nullptr;
+    OVERLAPPED m_overlapped{};
+    bool m_inFlight = false;
+};
+
+long writeSome(int fd, const char *buf, size_t size) noexcept {
+    return ::_write(fd, buf, static_cast<unsigned>(size));
+}
+#else
+const char *const NullDevice = "/dev/null";
+
+/// A copy of fd that no child process inherits
+int privateCopy(int fd) noexcept { return ::fcntl(fd, F_DUPFD_CLOEXEC, 3); }
+
+/// The same: POSIX descriptors have no text mode
+int rawCopy(int fd) noexcept { return privateCopy(fd); }
+
+/// Put src on target (1 or 2); dup2 clears close-on-exec, so children inherit
+/// it
+bool moveOnto(int src, int target) noexcept {
+    return ::dup2(src, target) == target;
+}
+
+int closeFd(int fd) noexcept { return ::close(fd); }
+
+int openNull() noexcept { return ::open(NullDevice, O_WRONLY | O_CLOEXEC); }
+
+/// The read end of one stream's pipe: the reader waits in poll, for ever
+/// while nothing is held
+class PipeReader {
+public:
+    /// Make the pipe, both ends closed on exec until the write end is
+    /// moved onto 1 or 2; writeFd receives the write end
+    bool open(int &writeFd) noexcept {
+        int fds[2];
+        if (::pipe(fds) != 0) return false;
+        ::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+        ::fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+        m_read = fds[0];
+        writeFd = fds[1];
+        return true;
+    }
+
+    /// Read up to size bytes, waiting at most timeoutMs (Forever for no
+    /// limit): the bytes read, 0 at the end; timedOut set when nothing came
+    long read(char *buf, size_t size, uint32_t timeoutMs,
+              bool &timedOut) noexcept {
+        timedOut = false;
+        pollfd p{m_read, POLLIN, 0};
+        const int wait =
+            timeoutMs == Forever ? -1 : static_cast<int>(timeoutMs);
+        for (;;) {
+            const int n = ::poll(&p, 1, wait);
+            if (n < 0 && errno == EINTR) continue;
+            if (n == 0) {
+                timedOut = true;
+                return -1;
+            }
+            break;
+        }
+        for (;;) {
+            const auto n = ::read(m_read, buf, size);
+            if (n < 0 && errno == EINTR) continue;
+            return n > 0 ? static_cast<long>(n) : 0;
+        }
+    }
+
+    /// Nothing waits in the pipe
+    bool empty() const noexcept {
+        int avail = 0;
+        return ::ioctl(m_read, FIONREAD, &avail) != 0 || avail <= 0;
+    }
+
+    /// Let go of the read end
+    void close() noexcept {
+        if (m_read >= 0) ::close(m_read);
+        m_read = -1;
+    }
+
+private:
+    int m_read = -1;
+};
+
+long writeSome(int fd, const char *buf, size_t size) noexcept {
+    for (;;) {
+        const auto n = ::write(fd, buf, size);
+        if (n < 0 && errno == EINTR) continue;
+        return static_cast<long>(n);
+    }
+}
+#endif
+
+/// Write every byte, or stop at the first failure (the reader is gone)
+void writeAll(int fd, const std::string &data) noexcept {
+    size_t done = 0;
+    while (done < data.size()) {
+        const auto n = writeSome(fd, data.data() + done, data.size() - done);
+        if (n <= 0) return;
+        done += static_cast<size_t>(n);
+    }
+}
+
+//-----------------------------------------------------------------------------
+// THE STREAMS
+//-----------------------------------------------------------------------------
+
+/// One stream the sink stands in front of
+struct Stream {
+    /// The descriptor node code writes to: 1 or 2
+    int target = -1;
+    /// The read end of the pipe now on target
+    PipeReader reader;
+    /// The real stream, written as raw bytes
+    int realFd = -1;
+    /// Written under the log's console lock: stdout, which carries the frames
+    bool underLock = false;
+    /// Between a read and the write of what it completed
+    std::atomic<bool> busy{false};
+    /// An unfinished line is held
+    std::atomic<bool> pending{false};
+};
+
+Stream g_streams[2];
+std::atomic<bool> g_installed{false};
+std::atomic<bool> g_stopped{false};
+std::atomic<bool> g_uninstalled{false};
+
+/// Write the lines a read completed on to the real stream
+void forward(Stream &stream, std::string &out) noexcept {
+    if (out.empty()) return;
+    // Once stopped, nothing more goes out, and no lock is taken: the
+    // process is ending. On stdout the stop is checked again under the
+    // console lock, which close() takes to stop: a batch never lands after
+    // the exit frame, whatever paused this thread between the two checks
+    if (!g_stopped.load()) {
+        if (stream.underLock) {
+            auto guard = ap::log::consoleLock();
+            if (!g_stopped.load()) writeAll(stream.realFd, out);
+        } else {
+            writeAll(stream.realFd, out);
+        }
+    }
+    out.clear();
+}
+
+/// The reader of one stream, until its pipe ends
+void readLoop(Stream &stream) noexcept {
+    LineSplitter splitter{MaxLine};
+    std::string out;
+    std::vector<char> buf(64 * 1024);
+    for (;;) {
+        // Step 1: wait for bytes, for ever while nothing is held; an
+        // unfinished line waits for its end PartialMs at most, then is ended
+        // by the sink, so a frame written after it starts a line
+        bool timedOut = false;
+        const auto n = stream.reader.read(
+            buf.data(), buf.size(), splitter.pending() ? PartialMs : Forever,
+            timedOut);
+        if (timedOut) {
+            stream.busy = true;
+            splitter.flush(out);
+            stream.pending = false;
+            forward(stream, out);
+            stream.busy = false;
+            continue;
+        }
+        if (n <= 0) break;
+
+        // Step 2: what came, cut into lines and written on
+        stream.busy = true;
+        splitter.feed({buf.data(), static_cast<size_t>(n)}, out);
+        stream.pending = splitter.pending();
+        forward(stream, out);
+        stream.busy = false;
+    }
+
+    // Every writer is gone: the held line goes on
+    splitter.flush(out);
+    stream.pending = false;
+    forward(stream, out);
+}
+
+/// Close each descriptor that was made
+void closeAll(std::initializer_list<int> fds) noexcept {
+    for (int fd : fds)
+        if (fd >= 0) closeFd(fd);
+}
+
+}  // namespace
+
+#if ROCKETRIDE_PLAT_WIN
+bool moveKeeping(int src, int target) noexcept {
+    // Step 1: the handle under target is protected from the close _dup2
+    // makes. Not under a debugger: there a close of a protected handle
+    // raises STATUS_HANDLE_NOT_CLOSABLE in the closing thread, so the move
+    // closes the handle as the C runtime does
+    const HANDLE before = osHandle(target);
+    const bool keep =
+        !::IsDebuggerPresent() &&
+        ::SetHandleInformation(before, HANDLE_FLAG_PROTECT_FROM_CLOSE,
+                               HANDLE_FLAG_PROTECT_FROM_CLOSE) != 0;
+
+    // Step 2: the move; the C runtime frees target's slot even though the
+    // close failed, then gives target a copy of src's handle
+    const bool moved = ::_dup2(src, target) == 0;
+
+    // Step 3: the kept handle is closable again, and no longer passed to
+    // children, as the copy the sink writes through is not. If the move
+    // failed it is still target's, so only the protection goes
+    if (keep)
+        ::SetHandleInformation(
+            before,
+            moved ? HANDLE_FLAG_PROTECT_FROM_CLOSE | HANDLE_FLAG_INHERIT
+                  : HANDLE_FLAG_PROTECT_FROM_CLOSE,
+            0);
+    return moved;
+}
+#endif
+
+//-----------------------------------------------------------------------------
+// THE SINK
+//-----------------------------------------------------------------------------
+
+Error install() noexcept {
+    if (g_installed.load()) return {};
+
+    // Step 1: what the C runtime still holds for 1 and 2 goes out first
+    std::fflush(stdout);
+    std::fflush(stderr);
+
+    // Step 2: everything made before anything moves, so a failure leaves the
+    // streams as they were: a private copy of each real stream, the raw copy
+    // the sink writes through, and a pipe for each
+    const int targets[2] = {1, 2};
+    int real = privateCopy(1);
+    int raw[2] = {-1, -1};
+    int writes[2] = {-1, -1};
+    const auto unmake = [&]() noexcept {
+        closeAll({real, raw[0], raw[1], writes[0], writes[1]});
+        for (auto &stream : g_streams) stream.reader.close();
+    };
+    for (int i = 0; i < 2; i++) {
+        raw[i] = rawCopy(targets[i]);
+        if (real < 0 || raw[i] < 0 || !g_streams[i].reader.open(writes[i])) {
+            const auto ccode =
+                APERR(errno, "The output sink could not be made", targets[i]);
+            unmake();
+            return ccode;
+        }
+    }
+
+    // Step 3: the log's stream, when it is stdout, is the real stdout from
+    // now on: every frame goes there directly
+    FILE *logOut = nullptr;
+    if (ap::log::options().logFile == stdout) {
+#if ROCKETRIDE_PLAT_WIN
+        logOut = ::_fdopen(real, "w");
+#else
+        logOut = ::fdopen(real, "w");
+#endif
+        if (!logOut) {
+            const auto ccode =
+                APERR(errno, "The output sink could not open the real stdout");
+            unmake();
+            return ccode;
+        }
+    } else {
+        closeFd(real);
+    }
+
+    // Step 4: 1 and 2 onto the pipes, under the console lock so no log line
+    // is half written while its stream moves
+    int failed = 0;
+    {
+        auto guard = ap::log::consoleLock();
+        for (int i = 0; i < 2 && !failed; i++) {
+            if (!moveOnto(writes[i], targets[i])) failed = targets[i];
+            closeFd(writes[i]);
+        }
+        if (logOut) ap::log::options().logFile = logOut;
+    }
+    if (failed) {
+        // The streams may be half moved: an engine that cannot keep node
+        // output off its frames does not run (outside the lock, which the
+        // fatality's own log line takes)
+        dev::fatality(_location, "The output sink could not take over", failed,
+                      errno);
+    }
+
+    // Step 5: a reader per stream, for the life of the process
+    for (int i = 0; i < 2; i++) {
+        auto &stream = g_streams[i];
+        stream.target = targets[i];
+        stream.realFd = raw[i];
+        stream.underLock = targets[i] == 1;
+        std::thread([&stream] { readLoop(stream); }).detach();
+    }
+    g_installed = true;
+    return {};
+}
+
+void drain(uint32_t boundMs) noexcept {
+    if (!g_installed.load() || g_stopped.load()) return;
+
+    // Done once both streams are seen idle twice in a row: nothing waiting
+    // in a pipe (or in a read the reader has not taken), no read being
+    // written on, no unfinished line held (the reader ends one within
+    // PartialMs). The Windows read end is overlapped, so looking at it never
+    // waits on the reader's read
+    const auto until =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(boundMs);
+    int quiet = 0;
+    while (std::chrono::steady_clock::now() < until) {
+        bool idle = true;
+        for (auto &stream : g_streams)
+            if (!stream.reader.empty() || stream.busy.load() ||
+                stream.pending.load())
+                idle = false;
+        if (!idle)
+            quiet = 0;
+        else if (++quiet == 2)
+            return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
+void close() noexcept {
+    if (!g_installed.load()) return;
+
+    // Under the console lock, which the stdout reader holds for each write
+    // and checks the stop under: once this returns, no node output reaches
+    // stdout, and the exit frame written next is the last line
+    auto guard = ap::log::consoleLock();
+    g_stopped = true;
+}
+
+void settle(uint32_t boundMs) noexcept {
+    if (!g_installed.load() || g_stopped.load()) return;
+
+    // What the C runtime holds goes into the pipes, then on, bounded
+    std::fflush(stdout);
+    std::fflush(stderr);
+    drain(boundMs);
+}
+
+void uninstall() noexcept {
+    if (!g_installed.load() || g_uninstalled.exchange(true)) return;
+
+    // Step 1: the readers write nothing more (close() stopped them already
+    // when an exit frame was written). No drain here: this runs after the
+    // exit frame, and the server gives a process a bounded time from that
+    // frame to its exit (an exit line from a process still running after it
+    // is refused), so nothing of the sink may add to it. Output written
+    // this late is lost, as a process killed after its exit line loses it
+    g_stopped = true;
+
+    // Step 2: 1 and 2 go to the null device, so a late writer never waits
+    // on a pipe; then what the C runtime still holds is flushed, into the
+    // null device: a flush into a pipe whose reader is stuck writing to a
+    // stream nobody reads could block past the exit frame
+    const int null = openNull();
+    if (null < 0) return;
+    for (int target : {1, 2}) moveOnto(null, target);
+    closeFd(null);
+    std::fflush(stdout);
+    std::fflush(stderr);
+}
+
+bool installed() noexcept { return g_installed.load(); }
+
+}  // namespace sink
+}  // namespace engine::monitor

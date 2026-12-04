@@ -29,14 +29,18 @@ object of up to five conditions, all of which must hold:
 
 - ``url``: a regular expression over the request's raw path, anchored at the
   path's start (it begins with ``^``, and is matched from the start whatever
-  alternatives it holds). ``$scopes`` in it stands for the node's granted
+  alternatives it holds). A deny rule also reads the path as a server may:
+  each escaped unreserved character decoded (``d%65lete`` is ``delete``,
+  R337), and on a type with object paths the path's :func:`worst_reading`. ``$scopes`` in it stands for the node's granted
   targets (its collections), each escaped, as one group: Qdrant's
   ``^/collections/($scopes)(/|$)``.
 - ``method``: one method or a list of them.
 - ``header``: ``{name: regex}``, each anchored (``^``) and matched against
   every value the request carries for that header.
 - ``query``: ``{name: regex}``: a query parameter that must be there, each of
-  its values (decoded) matched as a header's are. Azure's container is a
+  its values (decoded) matched as a header's are. A deny rule also reads each
+  name and value trimmed, as a server that trims them does (``legalhold%20``
+  is ``legalhold``); so does a deny rule's ``queryNames``. Azure's container is a
   container only with ``restype=container``: ``{"restype": "^container$"}``.
 - ``queryNames``: a regex every query parameter's name must match for an
   allow rule (a request with no query matches), and one name is enough for
@@ -58,12 +62,17 @@ look-around, so a rule that uses them is refused when its type is read. Each
 rule is compiled once per set of targets, with ``$scopes`` already
 substituted, and kept.
 
-The path is matched exactly as the relay forwards it, raw. A path a server
-could read as something the rule did not see (an escaped ``/`` inside a
-segment, a dot segment that normalises away) is refused before any rule is
-tried: :func:`path_ambiguity`. It fails closed, so a store's object whose
-name holds an escaped ``/``, ``%`` or backslash, an empty segment or a dot segment
-(an S3 key, an Azure blob name) cannot be reached through the proxy (R261).
+The path is matched exactly as the relay forwards it, raw: the request line
+goes upstream byte for byte as the engine sent it. A path a server could read
+as something the rule did not see (an escaped ``/`` inside a segment, a dot
+segment that normalises away) is refused before any rule is tried:
+:func:`path_ambiguity`. A type whose provider takes an object's name as data
+after a scope (a bucket, a container) lists those paths in ``objectPaths``
+(R261): on them the scope is judged strictly and the name is forwarded
+untouched, whatever it holds (an escaped ``/``, ``%`` or backslash, empty or
+dot segments, spaces, UTF-8), refused only for an escaped NUL, a ``%`` that
+starts no escape, or a name that climbs above its bucket with ``..``
+(:func:`object_path_verdict`).
 
 A type with scopes may also list ``bodyTargets``: where a request's JSON body
 names a target (Qdrant's ``lookup_from``). Each entry holds a ``url`` (as a
@@ -124,6 +133,20 @@ _BAD_PERCENT = re.compile(r'%(?![0-9A-Fa-f]{2})')
 #: One escape in a path, its two hex digits captured.
 _ESCAPE = re.compile(r'%([0-9A-Fa-f]{2})')
 
+#: The unreserved characters (RFC 3986 section 2.3): one escaped means the
+#: same as itself, and a server decodes it (normalizes the path) before it
+#: routes, so a deny rule reads the path with them decoded as well (R337).
+_UNRESERVED = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~')
+
+#: A run of slashes, which a router may merge into one before it resolves dots.
+_SLASHES = re.compile(r'/{2,}')
+
+#: A literal segment of an object path template (``objectPaths``).
+_LITERAL_SEGMENT = re.compile(r'[A-Za-z0-9._~-]+')
+
+#: The most templates a type's ``objectPaths`` lists.
+MAX_OBJECT_PATHS = 8
+
 #: Escapes a server may decode before routing, so the rule and the server
 #: would read different paths: ``/``, ``\``, ``%`` (decoded twice) and NUL.
 _AMBIGUOUS_ESCAPES = frozenset({'2f', '5c', '25', '00'})
@@ -165,6 +188,418 @@ def compile_pattern(pattern: str) -> Any:
         if isinstance(reason, bytes):
             reason = reason.decode('utf-8', 'replace')
         raise RuleError(f'not an expression RE2 runs in linear time ({reason})') from None
+
+
+#: The control escapes every std::regex and RE2 read alike in a class, and their code points.
+_CONTROL_ESCAPES = {'n': 0x0A, 'r': 0x0D, 't': 0x09, 'f': 0x0C, 'v': 0x0B}
+
+#: The hex digits of a ``\\x`` escape.
+_HEX_DIGITS = frozenset('0123456789abcdefABCDEF')
+
+
+def _class_member(pattern: str, at: int) -> Tuple[int, Optional[int]]:
+    """
+    Read one member of a character class: an escape or a character.
+
+    It has a value, its code point, when every std::regex and RE2 read it
+    alike: a character, an escaped character that is no letter or digit
+    (``\\]``, ``\\-``, ``\\/``), ``\\x`` and two hex digits, or ``\\n``,
+    ``\\r``, ``\\t``, ``\\f`` or ``\\v``. Any other escape (``\\d``, ``\\b``,
+    ``\\u0041``) has none, and a range it ends is left to the compile. A named
+    element (``[:alpha:]``, ``[.x.]``, ``[=x=]``) is one member with none, so
+    its ``]`` does not end the class and a range beside it is still checked
+    (``[[:alpha:]z-a]``). The same reading as the engine's classMember
+    (services.cpp); a change to one is a change to both.
+
+    Args:
+        pattern: The pattern.
+        at: Where the member starts, inside the class.
+
+    Returns:
+        Where the member ends, and its code point or None.
+    """
+    # A named element is one member with no value: its "]" does not end the class
+    if pattern[at] == '[' and pattern[at + 1 : at + 2] in (':', '.', '='):
+        end = pattern.find(pattern[at + 1] + ']', at + 2)
+        if end != -1:
+            return end + 2, None
+    if pattern[at] != '\\':
+        return at + 1, ord(pattern[at])
+    if at + 1 >= len(pattern):
+        return len(pattern), None
+    escaped = pattern[at + 1]
+    if escaped == 'x':
+        digits = pattern[at + 2 : at + 4]
+        if len(digits) == 2 and all(digit in _HEX_DIGITS for digit in digits):
+            return at + 4, int(digits, 16)
+        return at + 2, None
+    if escaped in _CONTROL_ESCAPES:
+        return at + 2, _CONTROL_ESCAPES[escaped]
+    if escaped.isascii() and (not escaped.isalnum() or escaped == '_'):
+        return at + 2, ord(escaped)
+    return at + 2, None
+
+
+def reversed_range(pattern: str) -> Optional[str]:
+    """
+    Find a character class's range whose start is above its end (``[z-a]``).
+
+    RE2 refuses one, as MSVC's std::regex does, but libc++'s accepts it (it
+    matches nothing), so both parsers refuse it themselves, in the same
+    words, rather than leave the answer to a library. A class ends at its
+    first unescaped ``]``, as the engine reads it, after an optional ``^``.
+    The same check as the engine's reversedRange (services.cpp); a change to
+    one is a change to both.
+
+    Args:
+        pattern: The pattern.
+
+    Returns:
+        The refusal (``"^/c/[z-a]" has a reversed range z-a in a class``), or None.
+    """
+    at = 0
+    while at < len(pattern):
+        if pattern[at] == '\\':
+            at += 2
+            continue
+        at += 1
+        if pattern[at - 1] != '[':
+            continue
+        if at < len(pattern) and pattern[at] == '^':
+            at += 1
+        while at < len(pattern) and pattern[at] != ']':
+            start = at
+            at, low = _class_member(pattern, at)
+            # A member with no value starts no range: its "-" is itself, and the next member may start one
+            if low is None or at + 1 >= len(pattern) or pattern[at] != '-' or pattern[at + 1] == ']':
+                continue
+            at, high = _class_member(pattern, at + 1)
+            if low is not None and high is not None and low > high:
+                return f'"{pattern}" has a reversed range {pattern[start:at]} in a class'
+        at += 1
+    return None
+
+
+#: The longest expression a rule may hold, in UTF-8 bytes (the engine's MaxPattern).
+MAX_PATTERN = 1024
+
+#: How deep an expression's groups may nest (the engine's MaxDepth).
+MAX_DEPTH = 64
+
+#: The largest repeat count (RE2's).
+MAX_REPEAT = 1000
+
+#: The characters an escape may make literal: printable ASCII that is no
+#: letter, digit, ``_`` or space.
+_PUNCTUATION = frozenset('!"#$%&\'()*+,-./:;<=>?@[\\]^`{|}~')
+
+#: The class escapes, which stand for a set and have no one value.
+_SET_ESCAPES = frozenset('dDwW')
+
+
+def _name_start(c: str) -> bool:
+    """Whether c can start a ``$name`` reference, as the engine's isNameStart reads it."""
+    return c.isascii() and (c.isalpha() or c == '_')
+
+
+def _name_char(c: str) -> bool:
+    """Whether c can continue a ``$name`` reference, as the engine's isNameChar reads it."""
+    return _name_start(c) or c in '0123456789'
+
+
+def _digits(pattern: str, at: int) -> int:
+    """Where a run of ASCII digits starting at ``at`` ends."""
+    while at < len(pattern) and pattern[at] in '0123456789':
+        at += 1
+    return at
+
+
+def _escape(pattern: str, at: int, in_class: bool) -> Tuple[int, str, Optional[str]]:
+    """
+    Read one escape of the grammar both regex engines read alike.
+
+    Args:
+        pattern: The pattern.
+        at: Where its ``\\`` is.
+        in_class: Whether it is inside a character class.
+
+    Returns:
+        ``(where it ends, kind, refusal)``: kind ``value`` (one character),
+        ``set`` (``\\d``, ``\\D``, ``\\w``, ``\\W``) or ``assert`` (``\\b``,
+        ``\\B``, outside a class); the refusal, or None.
+    """
+    quoted = f'"{pattern}"'
+    if at + 1 >= len(pattern):
+        return at + 1, '', f'{quoted} ends with a lone \\'
+    escaped = pattern[at + 1]
+    if not ' ' <= escaped <= '~':
+        return at + 2, '', f'{quoted} holds a control or non-ASCII character'
+    if not in_class and (escaped in '123456789' or escaped == 'k'):
+        return at + 2, '', f'{quoted} uses a backreference'
+    if escaped in _CONTROL_ESCAPES:
+        return at + 2, 'value', None
+    if escaped == 'x':
+        digits = pattern[at + 2 : at + 4]
+        if len(digits) != 2 or not all(digit in _HEX_DIGITS for digit in digits) or int(digits, 16) > 0x7F:
+            return at + 2, '', f'{quoted} has a \\x escape that is not two hex digits of an ASCII character'
+        return at + 4, 'value', None
+    if escaped in _SET_ESCAPES:
+        return at + 2, 'set', None
+    if escaped in 'bB' and not in_class:
+        return at + 2, 'assert', None
+    if escaped == '$' and at + 2 < len(pattern) and _name_start(pattern[at + 2]):
+        return at + 2, '', f'{quoted} escapes a $ before a name: write [$] for the character'
+    if escaped in _PUNCTUATION:
+        return at + 2, 'value', None
+    return at + 2, '', f'{quoted} uses the escape \\{escaped}, which not every regex engine reads alike'
+
+
+def _reference(pattern: str, at: int, group_body: int, in_class: bool) -> Tuple[int, Optional[str]]:
+    """
+    Read a ``$name`` reference: ``$scopes``, as a whole group.
+
+    Args:
+        pattern: The pattern.
+        at: Where its ``$`` is (a name starts after it).
+        group_body: Where the innermost group's body starts (-1: none).
+        in_class: Whether it is inside a character class.
+
+    Returns:
+        ``(where the name ends, refusal)``; the refusal or None.
+    """
+    end = at + 1
+    while end < len(pattern) and _name_char(pattern[end]):
+        end += 1
+    name = pattern[at + 1 : end]
+    if name != 'scopes':
+        return end, f'"{pattern}" names ${name}: a rule may name only $scopes'
+    if in_class or group_body != at or end >= len(pattern) or pattern[end] != ')':
+        return end, f'"{pattern}" must hold $scopes as a whole group: ($scopes)'
+    return end, None
+
+
+def _grammar_member(pattern: str, at: int, first: bool) -> Tuple[int, str, Optional[str]]:
+    """
+    Read one member of a class of the grammar.
+
+    Args:
+        pattern: The pattern.
+        at: Where the member starts.
+        first: Whether it is the class's first member (after an optional ``^``).
+
+    Returns:
+        ``(where it ends, kind, refusal)``: kind ``value`` or ``set``; the refusal, or None.
+    """
+    quoted = f'"{pattern}"'
+    c = pattern[at]
+    if not ' ' <= c <= '~':
+        return at + 1, '', f'{quoted} holds a control or non-ASCII character'
+    if c == '\\':
+        return _escape(pattern, at, True)
+    if c == '[':
+        return (
+            at + 1,
+            '',
+            f'{quoted} has a [ inside a class (write \\[ for the character; '
+            'a POSIX class such as [:alpha:] is not read alike)',
+        )
+    if c == '$' and at + 1 < len(pattern) and _name_start(pattern[at + 1]):
+        end, refusal = _reference(pattern, at, -1, True)
+        return end, '', refusal
+    if c == '-' and not first and pattern[at + 1 : at + 2] != ']':
+        return (
+            at + 1,
+            '',
+            f'{quoted} has a - in a class that is neither a range nor its first or last member '
+            '(write \\- for the character)',
+        )
+    return at + 1, 'value', None
+
+
+def _grammar_class(pattern: str, at: int) -> Tuple[int, Optional[str]]:
+    """
+    Read one character class of the grammar, from its ``[``.
+
+    Args:
+        pattern: The pattern.
+        at: Where its ``[`` is.
+
+    Returns:
+        ``(where it ends, refusal)``; the refusal or None.
+    """
+    quoted = f'"{pattern}"'
+    at += 1
+    if at < len(pattern) and pattern[at] == '^':
+        at += 1
+    if at < len(pattern) and pattern[at] == ']':
+        return at, f'{quoted} has a class that is empty or starts with ] (write \\] for the character)'
+    first = True
+    while at < len(pattern) and pattern[at] != ']':
+        # One member, then a range when a "-" that is not the class's last follows it
+        at, low, refusal = _grammar_member(pattern, at, first)
+        if refusal:
+            return at, refusal
+        first = False
+        if at + 1 < len(pattern) and pattern[at] == '-' and pattern[at + 1] != ']':
+            at, high, refusal = _grammar_member(pattern, at + 1, False)
+            if refusal:
+                return at, refusal
+            if low != 'value' or high != 'value':
+                return at, f'{quoted} has a range with a class escape such as \\d at one end'
+    if at >= len(pattern):
+        return at, f'{quoted} leaves a group or a class open'
+    return at + 1, None
+
+
+def _repeat_count(pattern: str, at: int) -> Tuple[int, Optional[str]]:
+    """
+    Read a repeat count from its ``{``: ``{n}``, ``{n,}`` or ``{n,m}``.
+
+    Args:
+        pattern: The pattern.
+        at: Where its ``{`` is.
+
+    Returns:
+        ``(where it ends, refusal)``; the refusal or None.
+    """
+    quoted = f'"{pattern}"'
+    end = _digits(pattern, at + 1)
+    least = pattern[at + 1 : end]
+    most: Optional[str] = least
+    if end < len(pattern) and pattern[end] == ',':
+        start = end + 1
+        end = _digits(pattern, start)
+        most = pattern[start:end] or None
+    if not least or end >= len(pattern) or pattern[end] != '}':
+        return end, f'{quoted} has a lone {{: write \\{{ for the character'
+    if int(least) > MAX_REPEAT or (most is not None and (int(most) > MAX_REPEAT or int(most) < int(least))):
+        return end, f'{quoted} has a repeat count above {MAX_REPEAT}, or with its least above its most'
+    return end + 1, None
+
+
+def pattern_grammar(pattern: str) -> Optional[str]:
+    """
+    Check an expression against the grammar both regex engines read alike, or say why it is outside it.
+
+    The engine checks a rule with std::regex (ECMAScript; MSVC's and
+    libc++'s differ) and the proxy matches it with RE2, so a rule keeps to
+    what every one of them reads the same way (R330):
+
+    - Printable ASCII only: std::regex reads bytes and RE2 code points, so
+      a control or non-ASCII character has no form here (``\\xHH`` stops at
+      ``7F``).
+    - Escapes: ``\\n \\r \\t \\f \\v``, ``\\x`` and two hex digits up to
+      ``7F``, ``\\d \\D \\w \\W``, ``\\b \\B`` outside a class, and ``\\``
+      before punctuation (``\\.``, ``\\/``, ``\\-``). No other: ``\\s`` (its
+      set differs), ``\\p``, ``\\Q``, ``\\A``, ``\\z``, ``\\a``, ``\\u``,
+      ``\\c``, an octal or a backreference. A ``$`` before a name is written
+      ``[$]``, so ``$scopes`` is always the reference.
+    - Groups ``(...)`` and ``(?:...)``, at most :data:`MAX_DEPTH` deep; no
+      other ``(?`` form. ``|`` only inside a group, so the expression stays
+      anchored. ``$scopes`` only as a whole group: ``($scopes)``.
+    - Repeats ``*``, ``+``, ``?`` and ``{n}``, ``{n,}``, ``{n,m}`` (at most
+      :data:`MAX_REPEAT`, the least no more than the most), each after
+      something that repeats (not ``^``, ``$``, ``\\b``, ``(``, ``|`` or
+      another repeat), with one ``?`` after it to make it lazy. A ``{``,
+      ``}`` or ``]`` that is no part of one is escaped.
+    - Classes: an optional ``^``, then members up to the first unescaped
+      ``]``; never empty and never starting with ``]``. A member is a
+      character, a value escape or a set escape (``\\d``); ``[`` is escaped
+      (no POSIX classes); ``-`` is first, last, or a range between two
+      characters.
+
+    Left as they are, since no request reaches a rule with them: ``.``
+    against ``\\r`` and ``$`` before a trailing ``\\n`` (a ruled query
+    holding a control character is refused first, a path is matched raw, a
+    header cannot carry one); and RE2's limit on a compiled program's size,
+    which only the proxy refuses. The same check as the engine's
+    patternGrammar (services.cpp), with the same refusals; a change to one
+    is a change to both.
+
+    Args:
+        pattern: The pattern, its ``^`` first.
+
+    Returns:
+        The refusal, or None.
+    """
+    quoted = f'"{pattern}"'
+    depth = 0
+    group_body = -1
+    repeatable = False
+    at = 0
+    while at < len(pattern):
+        c = pattern[at]
+        if not ' ' <= c <= '~':
+            return f'{quoted} holds a control or non-ASCII character'
+
+        # An escape: one character, a set, or a word boundary
+        if c == '\\':
+            at, kind, refusal = _escape(pattern, at, False)
+            if refusal:
+                return refusal
+            repeatable = kind != 'assert'
+            continue
+
+        # A reference ("$" and a name), or the end anchor
+        if c == '$':
+            if at + 1 < len(pattern) and _name_start(pattern[at + 1]):
+                at, refusal = _reference(pattern, at, group_body, False)
+                if refusal:
+                    return refusal
+            else:
+                at += 1
+            repeatable = False
+            continue
+
+        # A repeat, and the one "?" that makes it lazy
+        if c in '*+?{':
+            end = at + 1
+            if c == '{':
+                end, refusal = _repeat_count(pattern, at)
+                if refusal:
+                    return refusal
+            if not repeatable:
+                return f'{quoted} has a repeat with nothing before it to repeat'
+            at = end + 1 if end < len(pattern) and pattern[end] == '?' else end
+            repeatable = False
+            continue
+
+        if c == '[':
+            at, refusal = _grammar_class(pattern, at)
+            if refusal:
+                return refusal
+            repeatable = True
+            continue
+        if c == '(':
+            if at + 1 < len(pattern) and pattern[at + 1] == '?':
+                if at + 2 >= len(pattern) or pattern[at + 2] != ':':
+                    return f'{quoted} uses a (? form other than (?:, which a linear-time engine refuses'
+                at += 2
+            depth += 1
+            if depth > MAX_DEPTH:
+                return f'{quoted} nests groups deeper than {MAX_DEPTH} levels'
+            at += 1
+            group_body = at
+            repeatable = False
+            continue
+        if c == ')':
+            if not depth:
+                return f'{quoted} closes a group it never opened'
+            depth -= 1
+            repeatable = True
+        elif c == '|':
+            if not depth:
+                return f'{quoted} has an alternative outside a group, which is not anchored'
+            repeatable = False
+        elif c in '}]':
+            return f'{quoted} has a lone {c}: write \\{c} for the character'
+        else:
+            # "^" is an anchor; "." and every other character repeat
+            repeatable = c != '^'
+        at += 1
+    if depth:
+        return f'{quoted} leaves a group or a class open'
+    return None
 
 
 def usable_target(target: Any) -> bool:
@@ -218,8 +653,9 @@ def scopes_alternation(targets: Iterable[str]) -> Optional[str]:
     """
     What ``$scopes`` becomes for a set of targets: one non-capturing group of their escaped forms.
 
-    Each usable target is matched as it is and as a client escapes it in a
-    path segment, so ``my docs`` matches ``my%20docs`` too. The group keeps
+    Each usable target is matched as it is, as a client escapes it in a
+    path segment and escaped whole, so ``my docs`` matches ``my%20docs`` and
+    ``$root`` matches ``%24root`` too. The group keeps
     the alternation inside whatever the rule's author wrote around it.
 
     Args:
@@ -233,7 +669,9 @@ def scopes_alternation(targets: Iterable[str]) -> Optional[str]:
     for target in targets:
         if not usable_target(target):
             continue
-        for form in (target, quote(target, safe=PATH_SAFE)):
+        # As it is, as a client escapes it in a path segment, and escaped
+        # whole as Azure's SDK sends a container ($root as %24root)
+        for form in (target, quote(target, safe=PATH_SAFE), quote(target, safe='')):
             escaped = re2.escape(form)
             if escaped not in forms:
                 forms.append(escaped)
@@ -275,6 +713,342 @@ def path_ambiguity(path: str) -> Optional[str]:
         if unquote(segment) in ('.', '..'):
             return 'a dot segment'
     return None
+
+
+def normalized_path(path: str) -> str:
+    """
+    A raw path as a server reads it once normalized: each escaped unreserved character decoded.
+
+    ``/c/d%65lete`` is ``/c/delete`` to a server (RFC 3986 section 6.2.2.2),
+    so a deny rule naming ``delete`` reads that form too (R337). Every other
+    escape is kept as sent.
+
+    Args:
+        path: The raw path, from its first ``/``, without the query.
+
+    Returns:
+        The path with ``%41`` and the like decoded; the path itself when it holds none.
+    """
+    if '%' not in path:
+        return path
+
+    def decode(found: Any) -> str:
+        character = chr(int(found.group(1), 16))
+        return character if character in _UNRESERVED else found.group(0)
+
+    return _ESCAPE.sub(decode, path)
+
+
+def _resolved(path: str) -> str:
+    """
+    A path with its dot segments resolved (RFC 3986 section 5.2.4); an empty segment is kept.
+
+    Args:
+        path: A path from its first ``/``.
+
+    Returns:
+        ``/b/a/../c`` as ``/b/c``, ``/b/..`` as ``/``.
+    """
+    segments = path.split('/')[1:]
+    out: List[str] = []
+    for index, segment in enumerate(segments):
+        last = index == len(segments) - 1
+        if segment in ('.', '..'):
+            if segment == '..' and out:
+                out.pop()
+            if last:
+                out.append('')
+            continue
+        out.append(segment)
+    return '/' + '/'.join(out)
+
+
+def worst_reading(path: str, merged: bool = False) -> str:
+    """
+    A raw path as the most lenient router could read it: decoded until nothing changes, ``\\`` as ``/``, dots resolved.
+
+    The reading an object path's scope must survive (R261): whichever way a
+    store's router reads an object name (escapes decoded once or more, a
+    backslash as a separator, runs of slashes merged or kept, dot segments
+    resolved), it cannot reach another bucket. A deny rule reads it too, so
+    an escape cannot dodge one.
+
+    Args:
+        path: The raw path, from its first ``/``, without the query.
+        merged: Merge each run of slashes into one before the dots are
+            resolved, as nginx's ``merge_slashes`` and many gateways in
+            front of a store do: ``/b/a//../../x`` is ``/x`` so read, where
+            kept it is ``/b/x``.
+
+    Returns:
+        The reading; its characters are the bytes the escapes stood for, read as latin-1.
+    """
+    text = path
+    while True:
+        decoded = unquote(text, encoding='latin-1')
+        if decoded == text:
+            break
+        text = decoded
+    text = text.replace('\\', '/')
+    return _resolved(_SLASHES.sub('/', text) if merged else text)
+
+
+def _dot_segment(segment: str) -> str:
+    """
+    A path segment as a dot segment when it decodes (once or more, any case) to ``.`` or ``..``; else as it is.
+
+    Args:
+        segment: One raw segment.
+
+    Returns:
+        ``.``, ``..``, or the segment unchanged.
+    """
+    text = segment
+    while True:
+        decoded = unquote(text, encoding='latin-1')
+        if decoded == text:
+            break
+        text = decoded
+    return text if text in ('.', '..') else segment
+
+
+def structural_readings(path: str) -> Tuple[str, ...]:
+    """
+    A raw path as a router reads its structure, its escapes left as they are: dots resolved, slashes kept and merged.
+
+    An allow rule must hold on each of these as well as on the raw path: an
+    object-level allow (``^/($scopes)/.``) reading ``/photos/a/..`` raw would
+    let through what a router reads as ``/photos/``, the bucket itself. A
+    segment that decodes to ``.`` or ``..`` (``%2E%2E``, any case, single or
+    repeated escaping) is resolved as one; every other escape stays escaped
+    here, so a name's ``%2F`` is still one segment
+    (Cloud Storage's ``^.../o/[^/]+$``); the escaped spellings are judged by
+    :func:`object_path_verdict` on :func:`worst_reading`.
+
+    Args:
+        path: The raw path, from its first ``/``, without the query.
+
+    Returns:
+        The readings, each once, the path itself left out.
+    """
+    # A segment that decodes to "." or ".." (%2E%2E, %2e., %252E%252E) is a dot segment to a router that
+    # decodes before it resolves; any other escape stays as it is (a one-segment name's %2F included)
+    text = '/'.join(_dot_segment(segment) for segment in path.replace('\\', '/').split('/'))
+    found = []
+    for reading in (_resolved(text), _resolved(_SLASHES.sub('/', text))):
+        if reading != path and reading not in found:
+            found.append(reading)
+    return tuple(found)
+
+
+def _climbs(name: str) -> bool:
+    """
+    Whether an object's name, read as the most lenient router reads it, steps above its own root with ``..``.
+
+    Decoded until nothing changes, ``\\`` read as ``/``, and an empty
+    segment no level at all (a router may merge slashes before it resolves
+    dots): ``../x``, ``a/../../x``, ``../b/x`` (out of the root and back
+    in) and ``a//../../x`` climb; ``a/../b`` and ``a//..`` do not.
+
+    Args:
+        name: The raw name after its scope (and the template's literals).
+
+    Returns:
+        True when a ``..`` would take the reading above the name's root.
+    """
+    text = name
+    while True:
+        decoded = unquote(text, encoding='latin-1')
+        if decoded == text:
+            break
+        text = decoded
+    depth = 0
+    for segment in text.replace('\\', '/').split('/'):
+        if segment == '..':
+            if depth == 0:
+                return True
+            depth -= 1
+        elif segment not in ('.', ''):
+            depth += 1
+    return False
+
+
+@dataclass(frozen=True)
+class ObjectPath:
+    """
+    One path where a type's provider takes an object's name as data, after a scope (``objectPaths``, R261).
+
+    Attributes:
+        text: The template as written (``/storage/v1/b/{scope}/o/{object}``).
+        before: The literal segments before the scope.
+        after: The literal segments between the scope and the object's name.
+        rest: Whether the name is the rest of the path (``{object*}``, raw
+            ``/`` in it), not one segment (``{object}``).
+    """
+
+    text: str
+    before: Tuple[str, ...]
+    after: Tuple[str, ...]
+    rest: bool
+
+
+def parse_object_paths(raw: Any, where: str) -> Tuple[ObjectPath, ...]:
+    """
+    Read a type's ``objectPaths``: where an object's name follows a scope, as data.
+
+    Each template is a path of segments: exactly one ``{scope}`` (the
+    segment a rule's ``$scopes`` binds), the last ``{object}`` (one segment,
+    a ``/`` in the name escaped) or ``{object*}`` (the rest of the path), and
+    every other a literal of letters, digits, ``-``, ``.``, ``_`` or ``~``,
+    never ``.`` or ``..``. The same check as the engine's checkObjectPaths
+    (services.cpp), with the same refusals; a change to one is a change to both.
+
+    Args:
+        raw: The member as declared.
+        where: What a refusal names (``objectPaths``).
+
+    Returns:
+        The templates.
+
+    Raises:
+        RuleError: Anything else.
+    """
+    if not isinstance(raw, list) or not raw or len(raw) > MAX_OBJECT_PATHS:
+        raise RuleError(f'{where}: it lists 1 to {MAX_OBJECT_PATHS} path templates')
+    paths: List[ObjectPath] = []
+    for text in raw:
+        if not isinstance(text, str) or not text.startswith('/'):
+            raise RuleError(f'{where}: each template starts with "/"')
+        segments = text[1:].split('/')
+        if segments.count('{scope}') != 1:
+            raise RuleError(f'{where}: "{text}" holds {{scope}} exactly once')
+        if segments[-1] not in ('{object}', '{object*}'):
+            raise RuleError(f'{where}: "{text}" ends with {{object}} or {{object*}}')
+        scope_at = segments.index('{scope}')
+        for segment in segments[:scope_at] + segments[scope_at + 1 : -1]:
+            if segment in ('.', '..') or not _LITERAL_SEGMENT.fullmatch(segment):
+                raise RuleError(
+                    f'{where}: "{text}" has the segment "{segment}", which is neither {{scope}}, {{object}} '
+                    'nor a literal of letters, digits, "-", ".", "_" or "~"'
+                )
+        paths.append(
+            ObjectPath(
+                text, tuple(segments[:scope_at]), tuple(segments[scope_at + 1 : -1]), segments[-1] == '{object*}'
+            )
+        )
+    return tuple(paths)
+
+
+@dataclass(frozen=True)
+class ObjectVerdict:
+    """
+    What :func:`object_path_verdict` found.
+
+    Attributes:
+        fits: Whether the path is one of the type's object paths; when not,
+            :func:`path_ambiguity` judges it whole.
+        refusal: Why it is refused, a sentence's start naming the reason;
+            None when it may go on.
+        readings: Its :func:`worst_reading` with slashes kept and merged,
+            which a deny rule reads as well.
+        scope: Its scope segment decoded once (the bucket a refusal names); ``''`` when it does not fit.
+        structure: Its :func:`structural_readings`, on which an allow rule must hold as well.
+    """
+
+    fits: bool
+    refusal: Optional[str] = None
+    readings: Tuple[str, ...] = ()
+    scope: str = ''
+    structure: Tuple[str, ...] = ()
+
+
+def object_path_verdict(path: str, paths: Sequence[ObjectPath]) -> ObjectVerdict:
+    """
+    Judge a raw path against a type's object paths: the scope strict, the object's name forwarded as data.
+
+    The path fits a template when its literal segments are byte-equal to the
+    template's, the scope stands where the template's does, and a non-empty
+    name follows (one segment for ``{object}``). The scope segment, once
+    decoded, is a target :func:`usable_target` takes and holds no ``%``
+    (``%24root`` is ``$root``); nothing before it is escaped. The name is
+    refused only for an escaped NUL, a ``%`` that starts no escape, and a
+    climb: under :func:`worst_reading`, with slashes kept and with them
+    merged (a router may merge them before it resolves dots), the path must
+    still start with the same literal segments and scope, and no ``..`` in
+    the name may step above the name's own root (:func:`_climbs`: ``../x``,
+    ``a/../../x``, ``../b/x``, ``a//../../x`` and their escaped spellings
+    climb; ``a/../b`` and ``a%2F..%2Fb`` do not); and the name must still name
+    an object on both readings (``a/..``, ``./``, ``//``, ``a//..`` read back
+    to the bucket itself, whose own requests an object-level allow must never
+    reach).
+
+    Args:
+        path: The raw path, from its first ``/``, without the query.
+        paths: The type's object paths.
+
+    Returns:
+        The verdict.
+    """
+    segments = path.split('/')
+    for template in paths:
+        scope_at = 1 + len(template.before)
+        name_at = scope_at + 1 + len(template.after)
+        if len(segments) <= name_at:
+            continue
+        if tuple(segments[1:scope_at]) != template.before or tuple(segments[scope_at + 1 : name_at]) != template.after:
+            continue
+        if not template.rest and len(segments) != name_at + 1:
+            continue
+        name = '/'.join(segments[name_at:])
+        if not name:
+            continue
+        readings = (worst_reading(path), worst_reading(path, merged=True))
+
+        # The scope: one decoding is all a router can make of it
+        scope = segments[scope_at]
+        once = unquote(scope, encoding='latin-1')
+        if _BAD_PERCENT.search(scope) or '%' in once or not usable_target(once):
+            return ObjectVerdict(
+                True,
+                'The bucket segment is empty, a dot segment, or holds a "/", "\\", "%" or '
+                'control character once decoded',
+                readings,
+            )
+
+        # The name: forwarded as it was sent, refused only where no store or router can be trusted with it
+        if _BAD_PERCENT.search(name):
+            return ObjectVerdict(
+                True, 'The object name holds a "%" that starts no escape (a "%" is written %25)', readings
+            )
+        # On the name decoded, before its dots resolve (a/%00/../x hides the NUL from both readings), and on each reading
+        decoded = name
+        while True:
+            again = unquote(decoded, encoding='latin-1')
+            if again == decoded:
+                break
+            decoded = again
+        if '\x00' in decoded or any('\x00' in reading for reading in readings):
+            return ObjectVerdict(
+                True, 'The object name holds an escaped NUL (%00), which no store takes in a name', readings
+            )
+        # The prefix as the reading holds it: the literals are bare, the scope decoded once (it holds no % after)
+        fixed = '/'.join([*segments[:scope_at], once, *segments[scope_at + 1 : name_at]]) + '/'
+        # On both readings, slashes kept and merged: a router of either kind must find the same bucket
+        if any(not reading.startswith(fixed) for reading in readings) or _climbs(name):
+            return ObjectVerdict(
+                True, "The object name climbs above its bucket with '..'; such a name cannot be sent safely", readings
+            )
+        # A name that reads back to the bucket itself (a/.., ./, //, a//.., %2E%2E): on either reading it names
+        # no object, and a request on it is the bucket's own (delete it, set its policy or ACL)
+        if any(not reading[len(fixed) :].strip('/') for reading in readings):
+            return ObjectVerdict(
+                True,
+                "The object name reads back to its bucket: once '.', '..' and '//' are read it names no object; "
+                'such a name cannot be sent safely',
+                readings,
+            )
+        return ObjectVerdict(True, None, readings, once, structural_readings(path))
+    return ObjectVerdict(False)
 
 
 # ==== Rules ===========================================================================
@@ -420,12 +1194,21 @@ def _anchored(pattern: Any, where: str) -> str:
         The expression.
 
     Raises:
-        RuleError: It is not text, does not start with ``^``, or RE2 refuses it.
+        RuleError: It is not text, is longer than :data:`MAX_PATTERN` bytes,
+            does not start with ``^``, has a reversed range in a class
+            (:func:`reversed_range`), is outside the grammar both regex
+            engines read alike (:func:`pattern_grammar`), or RE2 refuses it.
     """
     if not isinstance(pattern, str) or not pattern:
         raise RuleError(f'{where} is a regular expression')
+    size = len(pattern.encode('utf-8', 'surrogatepass'))
+    if size > MAX_PATTERN:
+        raise RuleError(f'{where} is of {size} characters: a pattern is at most {MAX_PATTERN}')
     if not pattern.startswith('^'):
         raise RuleError(f'{where} is anchored: it starts with "^"')
+    refusal = reversed_range(pattern) or pattern_grammar(pattern)
+    if refusal:
+        raise RuleError(f'{where} {refusal}')
     try:
         # $scopes checked with one target in its place, as it will be compiled
         compile_pattern(pattern.replace(SCOPES, '(?:x)'))
@@ -527,6 +1310,55 @@ def query_pairs(query: str) -> List[Tuple[str, str]]:
     return pairs
 
 
+#: What a server may trim from a query name or value besides whitespace
+#: (``str.strip``'s: a space, a no-break space, a NEL and the rest): a
+#: zero-width space and a byte-order mark, which .NET's Trim took until 4.0.
+_TRIMMED_TOO = '\u200b\ufeff'
+
+
+def trimmed(text: str) -> str:
+    """
+    A query name or value as a server that trims it reads it.
+
+    A ``$``-anchored deny (``^legalhold$``) would miss ``legalhold%20``,
+    ``legalhold%C2%A0`` or ``legalhold%C2%85`` (none a control character,
+    so not refused first), which a server trimming the value reads as
+    ``legalhold``; a deny rule reads the trimmed form as well (R338).
+
+    Args:
+        text: The decoded name or value.
+
+    Returns:
+        It without leading or trailing whitespace, zero-width spaces or byte-order marks.
+    """
+    while True:
+        cut = text.strip().strip(_TRIMMED_TOO)
+        if cut == text:
+            return cut
+        text = cut
+
+
+def holds_control(text: str) -> bool:
+    """
+    Whether text holds a control character: U+0000 to U+001F, or U+007F.
+
+    On a type whose rules are enforced, a decoded query parameter holding
+    one is refused before any rule is tried (``http_relay.check_request``);
+    an unruled type's query goes on as sent. A rule's ``$`` and ``.`` read
+    ``\\n`` and ``\\r`` differently on different regex engines, and on RE2
+    ``comp=legalhold%0A`` would slip past a ``^legalhold$`` deny that a
+    server trimming the value would still read as ``legalhold``. An
+    unruled type has no rule to slip past.
+
+    Args:
+        text: A decoded name or value.
+
+    Returns:
+        True when it holds one.
+    """
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in text)
+
+
 def _methods(raw: Any, where: str) -> FrozenSet[str]:
     """
     A rule's or a body target's ``method``: one method or a list of them.
@@ -596,24 +1428,53 @@ class Matcher:
         path: str,
         header_values: Callable[[str], Sequence[str]],
         query: Sequence[Tuple[str, str]] = (),
+        readings: Sequence[str] = (),
+        structure: Sequence[str] = (),
     ) -> bool:
         """
         Whether a request may go on.
 
         Args:
             method: The request's method (``GET`` for a WebSocket's connect).
-            path: Its raw path, checked by :func:`path_ambiguity` first.
+            path: Its raw path, checked by :func:`path_ambiguity` (or
+                :func:`object_path_verdict`) first.
             header_values: Every value the request carries for a header name.
             query: Its query parameters as sent upstream (:func:`query_pairs`).
+            readings: Other ways a server may read the path
+                (:func:`normalized_path`, :func:`worst_reading`), which a deny
+                rule reads as well.
+            structure: The path's structural readings
+                (:func:`structural_readings`), on each of which an allow rule
+                must hold as well as on the raw path.
 
         Returns:
             False when a deny rule matches; else, with an allow list, whether
-            one of its rules matches; else whether the type has no scopes.
+            one of its rules matches; else whether the type has no scopes. A
+            deny rule is tried on the path as sent and on each of its
+            ``readings``, and on the query as sent and with each name and
+            value :func:`trimmed`, as a server that normalizes or trims them
+            reads it, so neither an escape nor a trailing space can slip
+            past one; an allow rule reads the request as sent alone, so no
+            other spelling ever widens what it allows.
         """
-        if any(rule.matches(method, path, header_values, every=False, query=query) for rule in self.deny):
+        paths = [path, *(reading for reading in dict.fromkeys(readings) if reading != path)]
+        forms = [list(query)]
+        read = [(trimmed(name), trimmed(value)) for name, value in query]
+        if read != forms[0]:
+            forms.append(read)
+        if any(
+            rule.matches(method, form, header_values, every=False, query=pairs)
+            for form in paths
+            for pairs in forms
+            for rule in self.deny
+        ):
             return False
         if self.allow is not None:
-            return any(rule.matches(method, path, header_values, every=True, query=query) for rule in self.allow)
+            # On the raw path and on each structural reading: a router that resolves the dots reads the latter
+            return all(
+                any(rule.matches(method, form, header_values, every=True, query=query) for rule in self.allow)
+                for form in (path, *structure)
+            )
         return not self.scoped
 
 

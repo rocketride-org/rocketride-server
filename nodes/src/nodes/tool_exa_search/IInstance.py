@@ -34,11 +34,12 @@ from __future__ import annotations
 import time
 from typing import Any, Dict
 
-import requests
+import httpx
 
 from rocketlib import IInstanceBase, tool_function, debug
 
 from ai.common.utils import normalize_tool_input
+from ai.egress.client import proxy_refusal
 
 from .IGlobal import IGlobal
 
@@ -46,7 +47,11 @@ from .IGlobal import IGlobal
 # Constants
 # ---------------------------------------------------------------------------
 
-EXA_SEARCH_URL = 'https://api.exa.ai/search'
+#: The search endpoint under the connection's URL (the exa type has no clientBase).
+EXA_SEARCH_PATH = '/search'
+
+#: Each attempt's timeout, in seconds: the node's own, as before the proxy.
+EXA_REQUEST_TIMEOUT = 30
 
 VALID_SEARCH_TYPES = {'auto', 'neural', 'keyword'}
 
@@ -128,7 +133,6 @@ class IInstance(IInstanceBase):
                 'error': 'query is required and must be a non-empty string',
             }
 
-        cfg = self.IGlobal
         settings = self.settings  # this call's search defaults
         num_results = args.get('num_results', settings.numResults)
         # bool is a subclass of int in Python — reject it explicitly so that
@@ -169,14 +173,23 @@ class IInstance(IInstanceBase):
         if include_text:
             payload['contents'] = {'text': True}
 
-        headers = {
-            'accept': 'application/json',
-            'content-type': 'application/json',
-            'x-api-key': cfg.apikey,
-        }
+        # No key goes with the request: the proxy writes the connection's
+        # into the x-api-key header
+        headers = {'accept': 'application/json'}
+
+        client = self.IGlobal.client
+        if client is None:
+            # Failures come back to the agent as data, never raised
+            return {
+                'success': False,
+                'query': query,
+                'num_results': 0,
+                'results': [],
+                'error': 'Exa search client is not initialized',
+            }
 
         try:
-            response = _request_with_retry(url=EXA_SEARCH_URL, headers=headers, payload=payload)
+            response = _request_with_retry(client=client, path=EXA_SEARCH_PATH, headers=headers, payload=payload)
         except RuntimeError as exc:
             return {'success': False, 'query': query, 'num_results': 0, 'results': [], 'error': str(exc)}
 
@@ -210,16 +223,33 @@ class IInstance(IInstanceBase):
 
 def _request_with_retry(
     *,
-    url: str,
+    client: httpx.Client,
+    path: str,
     headers: Dict[str, str],
     payload: Dict[str, Any],
     max_retries: int = 3,
     base_delay: float = 2.0,
 ) -> Dict[str, Any]:
-    """Execute an HTTP POST to the Exa API with retry logic for transient errors."""
+    """
+    Execute an HTTP POST to the Exa API with retry logic for transient errors.
+
+    Args:
+        client: The control's client on its connection at the egress proxy.
+        path: The endpoint's path under the connection's URL.
+        headers: The request's headers (no key: the proxy writes it).
+        payload: The JSON body.
+        max_retries: Retries after the first attempt.
+        base_delay: The first retry's wait, doubled on each one after.
+
+    Returns:
+        The decoded JSON response.
+
+    Raises:
+        RuntimeError: The request failed, or every attempt did.
+    """
     for attempt in range(max_retries + 1):
         try:
-            resp = requests.post(url, headers=headers, json=payload, timeout=30)
+            resp = client.post(path, headers=headers, json=payload, timeout=EXA_REQUEST_TIMEOUT)
 
             if resp.status_code == 429:
                 if attempt < max_retries:
@@ -242,7 +272,7 @@ def _request_with_retry(
             resp.raise_for_status()
             return resp.json()
 
-        except requests.exceptions.Timeout:
+        except httpx.TimeoutException:
             if attempt < max_retries:
                 delay = base_delay * (2**attempt)
                 debug(f'Exa request timeout, retrying in {delay}s (attempt {attempt + 1}/{max_retries})')
@@ -250,9 +280,17 @@ def _request_with_retry(
                 continue
             raise RuntimeError('Exa search: request timed out after all retries') from None
 
-        except requests.RequestException as exc:
-            status = getattr(getattr(exc, 'response', None), 'status_code', None)
+        # A body that is not JSON fails as it did with requests (whose
+        # JSONDecodeError was a RequestException)
+        except (httpx.HTTPError, ValueError) as exc:
+            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
             detail = f' (HTTP {status})' if status else ''
-            raise RuntimeError(f'Exa search request failed{detail}: {type(exc).__name__}') from None
+            # The egress proxy's own refusal names why (R344 L2)
+            refused = proxy_refusal(exc.response) if isinstance(exc, httpx.HTTPStatusError) else None
+            if refused:
+                raise RuntimeError(f'Exa search request refused by the egress proxy: {refused}') from None
+            # A refused status reads HTTPError, as it did with requests
+            name = 'HTTPError' if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+            raise RuntimeError(f'Exa search request failed{detail}: {name}') from None
 
     raise RuntimeError('Exa search: max retries exceeded')

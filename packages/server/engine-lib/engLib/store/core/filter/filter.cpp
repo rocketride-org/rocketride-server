@@ -91,7 +91,7 @@ Error IServiceFilterInstance::bindToGeneration() noexcept {
                      "The instance is ending its binding; nothing can be bound "
                      "from inside endInstance");
 
-    const auto generation = pipe->generation;
+    const uint64_t generation = pipe->generation;
     if (m_boundGeneration == generation) return {};
 
     if (m_boundGeneration)

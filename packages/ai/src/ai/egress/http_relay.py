@@ -38,7 +38,9 @@ swapped for the connection's real credential. What it guarantees:
   matched against the raw path the relay forwards and the headers it sends,
   the connection's credential among them (:mod:`ai.egress.rules`),
   ``$scopes`` standing for the node's granted targets; a path a server could
-  read another way is refused before any rule is tried. Where the type says
+  read another way, or a query parameter whose decoded name or value holds a
+  control character (400 ``bad_query``), is refused before any rule is
+  tried. A type with no rules forwards its query as sent. Where the type says
   a request's JSON body names targets (``bodyTargets``), every target it
   names must be one of the grant's (:func:`check_body`).
 - **Nothing is buffered but what must be read.** The request body streams
@@ -67,13 +69,16 @@ import base64
 import contextvars
 import json
 import logging
+import hashlib
 import re
 import socket
+import ssl
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
-from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urlsplit
+from urllib.parse import quote, quote_plus, unquote_plus, urlsplit
 
 import anyio
 import httpcore
@@ -82,7 +87,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from .credential_types import CredentialType, CredentialTypes, FieldMissing
+from .credential_types import CredentialType, CredentialTypes, FieldMissing, pem_problem
 from .destination import DestinationRefused, Resolver, is_private, resolve_destination
 from .flows import FlowError
 from .identity import EngineRef, Grant, Identity, IdentityError
@@ -91,7 +96,18 @@ from .identity import EngineRef, Grant, Identity, IdentityError
 # client names them without importing this module); this module still offers
 # them under its own name, as its readers import them from here
 from .label import CREDENTIAL_HEADER, ENGINE_HEADER, LabelError, parse_label
-from .rules import PATH_SAFE, BodyShapeError, BodyTarget, RuleError, path_ambiguity, query_pairs, usable_target
+from .rules import (
+    PATH_SAFE,
+    BodyShapeError,
+    BodyTarget,
+    RuleError,
+    holds_control,
+    normalized_path,
+    object_path_verdict,
+    path_ambiguity,
+    query_pairs,
+    usable_target,
+)
 from .signers import SigningError
 from .usage import MAX_JSON, Usage, add_stream_usage, make_tap
 
@@ -301,9 +317,19 @@ Meter = Callable[[Grant, Traffic], None]
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=300.0, pool=30.0)
 
 
+#: The header a refusal names its code and sentence in as well, for a client
+#: that reads no body (a HEAD's answer has none): ``<code>: <sentence>``.
+REFUSAL_HEADER = 'x-rr-proxy-error'
+
+
 def _error(status: int, code: str, message: str) -> JSONResponse:
     """
     The proxy's own refusal, never the upstream's.
+
+    Its code and sentence go in the JSON body and, for a client that reads
+    no body (a HEAD's answer has none: an SDK's stat), in
+    :data:`REFUSAL_HEADER` too, printable ASCII and 300 characters at most.
+    Neither ever names a value.
 
     Args:
         status: The HTTP status.
@@ -313,7 +339,12 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
     Returns:
         The JSON response.
     """
-    return JSONResponse({'error': code, 'message': message}, status_code=status, headers={'x-rr-proxy': 'refused'})
+    reason = ''.join(c for c in f'{code}: {message}' if ' ' <= c <= '~')[:300]
+    return JSONResponse(
+        {'error': code, 'message': message},
+        status_code=status,
+        headers={'x-rr-proxy': 'refused', REFUSAL_HEADER: reason},
+    )
 
 
 def login_type_refusal(ctype: CredentialType) -> str:
@@ -445,29 +476,70 @@ def check_request(
             ``queryNames`` judge its parameters (``rules.query_pairs``).
 
     Raises:
-        Refused: 403 ``request_not_allowed`` for an ambiguous path, or one the
-            rules refuse. The message names the type, never the path, a
-            target or a header's value.
+        Refused: 400 ``bad_query`` for a query parameter whose decoded name
+            or value holds a control character, on a type whose rules are
+            enforced (an unruled type's query goes on as sent); 403
+            ``object_name_refused`` for an object path whose bucket segment
+            or name cannot be sent safely (``rules.object_path_verdict``,
+            each reason named); 403 ``request_not_allowed`` for an ambiguous
+            path, or one the rules refuse. The message names the type, never
+            the path, a target, a parameter or a header's value.
     """
-    # Step 1: a type with no rule and no scopes lets every request through
+    # Step 1: a type with no rule and no scopes lets every request through,
+    # its query as sent: no rule runs, so nothing can be slipped past
     rules = ctype.rules
     if not rules.enforced:
         return
 
-    # Step 2: a path a server could read as something no rule saw
-    reason = path_ambiguity(path)
-    if reason is not None:
+    # Step 2: the query decoded once, as every rule reads it; a control
+    # character in a name or a value is refused before any rule is tried, so
+    # no rule's "$" or "." ever meets a "\n" or a "\r" (rules.holds_control)
+    pairs = query_pairs(query)
+    if any(holds_control(name) or holds_control(value) for name, value in pairs):
+        raise Refused(
+            400,
+            'bad_query',
+            f'A query parameter holds a control character once decoded: the {ctype.name} credential is not used for it',
+        )
+
+    # Step 3: a path a server could read as something no rule saw. On one of
+    # the type's object paths (R261) the bucket is judged strictly and the
+    # object's name goes as data, refused only for a reason named; any other
+    # path is judged whole. Each way a server may read the path is one a deny
+    # rule reads too: its unreserved escapes decoded (R337), and on an object
+    # path the most lenient reading of all
+    readings = [normalized_path(path)]
+    structure: Tuple[str, ...] = ()
+    verdict = object_path_verdict(path, ctype.object_paths) if ctype.object_paths else None
+    if verdict is not None and verdict.fits:
+        if verdict.refusal is not None:
+            raise Refused(
+                403, 'object_name_refused', f'{verdict.refusal}: the {ctype.name} credential is not used for it'
+            )
+        readings.extend(verdict.readings)
+        structure = verdict.structure
+    else:
+        reason = path_ambiguity(path)
+        if reason is not None:
+            raise Refused(
+                403,
+                'request_not_allowed',
+                f'The path holds {reason}, which a server may read another way: the {ctype.name} credential is not used for it',
+            )
+
+    # Step 4: deny wins; an allow list must match; scopes with no allow list allow nothing
+    try:
+        permitted = rules.matcher(targets).permits(method, path, header_values, pairs, readings, structure)
+    except RuleError:
+        permitted = False
+    # On an object path, a bucket the grant does not hold is named, so a tool's
+    # caller (often a model) can act on it: the name it sent, never the list
+    if not permitted and verdict is not None and verdict.fits and targets is not None and verdict.scope not in targets:
         raise Refused(
             403,
             'request_not_allowed',
-            f'The path holds {reason}, which a server may read another way: the {ctype.name} credential is not used for it',
+            f'The {ctype.name} connection does not list "{verdict.scope}": name one it lists, or ask its owner to add it',
         )
-
-    # Step 3: deny wins; an allow list must match; scopes with no allow list allow nothing
-    try:
-        permitted = rules.matcher(targets).permits(method, path, header_values, query_pairs(query))
-    except RuleError:
-        permitted = False
     if not permitted:
         raise Refused(403, 'request_not_allowed', f'The {ctype.name} credential does not allow this request')
 
@@ -802,7 +874,11 @@ def _upstream_query(request: Request, ctype: CredentialType, rendered: Rendered)
         rendered: Its placements, written.
 
     Returns:
-        The encoded query string, without its ``?``.
+        The query string, without its ``?``: the engine's own parameters
+        byte for byte as it sent them (a ``%20`` stays ``%20``, a ``+`` a
+        ``+``: a provider that reads ``+`` literally is asked for exactly
+        what the engine asked for), then the type's slots. The rules judge
+        this string and the request line carries it (R261).
     """
     # Step 1: the query as the engine sent it, from the scope: ``request.url``
     # is rebuilt from the decoded path, so a %3F in the path would move into
@@ -812,16 +888,29 @@ def _upstream_query(request: Request, ctype: CredentialType, rendered: Rendered)
     if not slots:
         return query
 
-    # Step 2: a query placement replaces whatever the engine put in its slot;
-    # an optional one left out (render_auth) drops it all the same
-    pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k not in slots]
-    pairs.extend(rendered.query)
-    return urlencode(pairs)
+    # Step 2: a query placement replaces whatever the engine put in its slot
+    # (by its name, decoded as a server reads it); an optional one left out
+    # (render_auth) drops it all the same. Every other segment is kept as it
+    # was sent, and the slots are added after, each name and value escaped
+    kept = [part for part in query.split('&') if unquote_plus(part.partition('=')[0]) not in slots] if query else []
+    added = [f'{quote(name, safe="")}={quote(value, safe="")}' for name, value in rendered.query]
+    return '&'.join([*kept, *added])
+
+
+#: The prefix of the headers the proxy marks its own answers with (``x-rr-proxy``,
+#: ``x-rr-proxy-error``): never an upstream's, so a node that believes them
+#: (``ai.egress.client.proxy_refusal``, objstore, azure) believes only the proxy.
+PROXY_HEADER_PREFIX = b'x-rr-proxy'
 
 
 def _response_headers(headers: Iterable[Tuple[bytes, bytes]]) -> List[Tuple[bytes, bytes]]:
     """
-    The upstream's response headers as raw bytes, less hop-by-hop ones, names lowercased.
+    The upstream's response headers as raw bytes, less hop-by-hop ones and the proxy's own, names lowercased.
+
+    An upstream that sends ``x-rr-proxy: refused`` or ``x-rr-proxy-error``
+    would have its own text reported as the proxy's refusal (and a real
+    provider 401 read as anything but): every ``x-rr-proxy*`` header is the
+    proxy's alone, so an upstream's is dropped.
 
     Args:
         headers: The upstream's raw headers.
@@ -829,7 +918,11 @@ def _response_headers(headers: Iterable[Tuple[bytes, bytes]]) -> List[Tuple[byte
     Returns:
         The header list, ready for an ASGI response.
     """
-    return [(k.lower(), v) for k, v in headers if k.lower().decode('latin-1') not in HOP_BY_HOP]
+    return [
+        (k.lower(), v)
+        for k, v in headers
+        if k.lower().decode('latin-1') not in HOP_BY_HOP and not k.lower().startswith(PROXY_HEADER_PREFIX)
+    ]
 
 
 def _tap_accept_encoding(value: Optional[str]) -> str:
@@ -1004,6 +1097,157 @@ class _RelayedResponse(StreamingResponse):
             await self._release()
 
 
+#: The most TLS settings (a CA, or the check off) the relay keeps a client for at once.
+MAX_TLS_CLIENTS = 64
+
+
+class TlsClients:
+    """
+    The upstream clients for a store's own TLS (O7): the shared one, and one per CA or with the check off.
+
+    A connection whose type reads ``tls`` may name a CA its store's
+    certificate is checked against (beside the usual roots), or, on a
+    signing type, turn the check off. Each such setting gets its own client
+    (its own pool, since a pool's connections carry one TLS context), built
+    by the service's factory with the same destination checks as the shared
+    one, kept for :data:`MAX_TLS_CLIENTS` settings at most, the oldest
+    closed. A connection with neither uses the shared client, exactly as
+    before. A connection with the check off is logged once per keyring row.
+    """
+
+    def __init__(self, shared: httpx.AsyncClient, factory: Optional[Callable[[Any], httpx.AsyncClient]] = None) -> None:
+        """
+        Args:
+            shared: The relay's shared upstream client.
+            factory: Builds a client like the shared one from a TLS context
+                (``create_upstream_client(verify=...)`` with the service's
+                settings); None builds a plain one (tests).
+        """
+        self._shared = shared
+        self._factory = factory or (
+            lambda verify: httpx.AsyncClient(
+                verify=verify, follow_redirects=False, trust_env=False, timeout=DEFAULT_TIMEOUT
+            )
+        )
+        self._clients: 'OrderedDict[Tuple[str, bool], httpx.AsyncClient]' = OrderedDict()
+        self._warned: set = set()
+
+    def client_for(self, ctype: CredentialType, grant: Grant) -> httpx.AsyncClient:
+        """
+        The client a connection's requests go upstream with.
+
+        Args:
+            ctype: The connection's type.
+            grant: The connection's grant: its plain fields hold the TLS settings.
+
+        Returns:
+            The shared client, or the one for the connection's CA or check off.
+
+        Raises:
+            Refused: 403 ``unsupported_credential`` for a CA that is not PEM
+                (refused at save; kept here for a row saved before).
+        """
+        if ctype.tls is None:
+            return self._shared
+        ca = grant.fields.get(ctype.tls.ca) if ctype.tls.ca else None
+        ca = ca if isinstance(ca, str) and ca.strip() else ''
+        # A grant's plain fields hold a flag as "true" or "false" (task_identity._plain_fields)
+        held = grant.fields.get(ctype.tls.verify) if ctype.tls.verify else None
+        verify = not (held is False or (isinstance(held, str) and held.strip().lower() == 'false'))
+        if not ca and verify:
+            return self._shared
+        if not verify and grant.row_id not in self._warned:
+            self._warned.add(grant.row_id)
+            _log.warning(
+                "The %s connection %s does not verify its store's certificate (%s): anyone between the "
+                'server and the store can pose as it and read the data both ways',
+                ctype.name,
+                grant.row_id or grant.account,
+                urlsplit(grant.origin).hostname or '',
+            )
+        key = (hashlib.sha256(ca.encode('utf-8')).hexdigest() if ca else '', verify)
+        client = self._clients.get(key)
+        if client is not None:
+            self._clients.move_to_end(key)
+            return client
+        if ca:
+            problem = pem_problem(ctype.tls.ca, ca)
+            if problem:
+                raise Refused(403, 'unsupported_credential', f'The {ctype.name} connection cannot be used: {problem}')
+        context = httpx.create_ssl_context(verify=verify, trust_env=False)
+        if ca and verify:
+            context.load_verify_locations(cadata=ca)
+        client = self._clients[key] = self._factory(context)
+        if len(self._clients) > MAX_TLS_CLIENTS:
+            _, oldest = self._clients.popitem(last=False)
+            asyncio.get_running_loop().create_task(oldest.aclose())
+        return client
+
+
+#: What a certificate check's message says, and the cause a 502 names for it (no host, no value).
+_CERTIFICATE_CAUSES = (
+    ('self-signed', 'its certificate is self-signed and no CA given for it trusts it'),
+    ('unable to get local issuer', "its certificate's authority is not one the proxy trusts (give its CA)"),
+    ('unable to get issuer', "its certificate's authority is not one the proxy trusts (give its CA)"),
+    ('hostname mismatch', "its certificate is not valid for the endpoint's host name"),
+    ('ip address mismatch', "its certificate is not valid for the endpoint's address"),
+    ('expired', 'its certificate has expired'),
+    ('not yet valid', 'its certificate is not valid yet'),
+)
+
+
+def unreachable_cause(error: BaseException) -> str:
+    """
+    Why the upstream could not be reached, as a cause class a person can act on: never a host, an address or a value.
+
+    O7/O16: a bare "could not be reached" hid a TLS failure (a private CA,
+    a self-signed store) behind what looked like a network fault.
+
+    Args:
+        error: httpx's transport error.
+
+    Returns:
+        A phrase: the TLS check and why, the TLS handshake, the host name's
+        lookup, a refused connection, a timeout, or a broken connection.
+    """
+    seen = []
+    current: Optional[BaseException] = error
+    while current is not None and len(seen) < 8:
+        seen.append(current)
+        current = current.__cause__ or current.__context__
+    for item in seen:
+        if isinstance(item, ssl.SSLCertVerificationError):
+            text = f'{item.verify_message or ""} {item}'.lower()
+            for marker, cause in _CERTIFICATE_CAUSES:
+                if marker in text:
+                    return f'the TLS check of its certificate failed: {cause}'
+            return 'the TLS check of its certificate failed'
+    text = ' '.join(str(item) for item in seen).lower()
+    if 'certificate verify failed' in text:
+        for marker, cause in _CERTIFICATE_CAUSES:
+            if marker in text:
+                return f'the TLS check of its certificate failed: {cause}'
+        return 'the TLS check of its certificate failed'
+    for item in seen:
+        if isinstance(item, ssl.SSLError):
+            return 'the TLS handshake failed'
+        if isinstance(item, socket.gaierror):
+            return "the endpoint's host name did not resolve (DNS)"
+        if isinstance(item, ConnectionRefusedError):
+            return 'the connection was refused'
+        if isinstance(item, (TimeoutError, httpx.ConnectTimeout)):
+            return 'the connection timed out'
+    if 'getaddrinfo' in text or 'name or service not known' in text or 'nodename nor servname' in text:
+        return "the endpoint's host name did not resolve (DNS)"
+    if 'refused' in text:
+        return 'the connection was refused'
+    if isinstance(error, httpx.ConnectError):
+        return 'no connection could be made'
+    if isinstance(error, httpx.RemoteProtocolError):
+        return 'it broke the HTTP protocol'
+    return 'the connection broke'
+
+
 def create_http_app(
     *,
     identity: Identity,
@@ -1011,6 +1255,8 @@ def create_http_app(
     client: httpx.AsyncClient,
     peer_of: Callable[[Request], Optional[str]] = lambda request: request.client.host if request.client else None,
     meter: Optional[Meter] = None,
+    tls_factory: Optional[Callable[[Any], httpx.AsyncClient]] = None,
+    tls_clients: Optional[TlsClients] = None,
 ) -> FastAPI:
     """
     The relay's ASGI app.
@@ -1028,11 +1274,19 @@ def create_http_app(
             with the grant and what moved. It runs on the proxy's loop and
             must not block; an error in it is logged and never reaches the
             engine.
+        tls_factory: Builds a client like ``client`` from a TLS context, for
+            a connection with its own CA or with the check off (O7,
+            :class:`TlsClients`); None builds a plain one.
+        tls_clients: Those clients, kept by the caller to share with another
+            app (a connection's Test, R344 group 4b, uses the listener's, so
+            it builds and leaves behind no client of its own); None builds
+            them here from ``client`` and ``tls_factory``.
 
     Returns:
         The app, to serve on the proxy's own listener.
     """
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    tls_clients = tls_clients if tls_clients is not None else TlsClients(client, tls_factory)
 
     @app.api_route(
         '/h/{provider_name}/{path:path}', methods=['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
@@ -1144,7 +1398,7 @@ def create_http_app(
             except SigningError as error:
                 return _error(403, 'unsupported_credential', f'The {provider.name} connection cannot be used: {error}')
 
-        def prepare(granted: Grant) -> Tuple[Rendered, List[Tuple[str, str]], httpx.URL]:
+        def prepare(granted: Grant) -> Tuple[Rendered, List[Tuple[str, str]], httpx.URL, bytes]:
             """
             The request as it goes upstream on a grant, refused when the type's rules do not let it through.
 
@@ -1163,7 +1417,14 @@ def create_http_app(
                 granted: The grant whose fields the placements write.
 
             Returns:
-                (the rendered placements, the headers sent, the URL sent).
+                (the rendered placements, the headers sent, the URL sent, and
+                the request line's target: the origin's base path, the url
+                placement's prefix and the engine's path exactly as received,
+                then the query as the rules judged it: the engine's own
+                parameters as it sent them, then the type's slots). The target goes on
+                the wire as it is (httpcore's ``target`` extension): httpx
+                would resolve a dot segment and escape characters again,
+                sending a path no rule saw (R261).
 
             Raises:
                 Refused: As the placements or the rules refuse.
@@ -1174,6 +1435,10 @@ def create_http_app(
             url = httpx.URL(
                 f'{granted.origin.rstrip("/")}{rendered.path_prefix}{node_path}' + (f'?{query}' if query else '')
             )
+            base = httpx.URL(granted.origin).raw_path.split(b'?', 1)[0].rstrip(b'/')
+            target = base + rendered.path_prefix.encode('ascii') + node_path.encode('latin-1')
+            if query:
+                target += b'?' + query.encode('latin-1')
             judged = [('host', url.netloc.decode('ascii')), *headers]
             check_request(
                 provider,
@@ -1181,9 +1446,9 @@ def create_http_app(
                 request.method,
                 node_path,
                 header_values_in(judged),
-                url.query.decode('ascii'),
+                query,
             )
-            return rendered, headers, url
+            return rendered, headers, url, target
 
         # A type that trades its secret for a token: its rules first, with a
         # stand-in where the minted fields go, so a request they refuse mints
@@ -1206,7 +1471,7 @@ def create_http_app(
 
         # Step 4: the request as it goes upstream, and what the type's rules allow
         try:
-            rendered, headers, url = prepare(grant)
+            rendered, headers, url, target = prepare(grant)
         except Refused as refused:
             return _error(refused.status, refused.code, str(refused))
 
@@ -1325,7 +1590,7 @@ def create_http_app(
         # final, so the signature covers exactly what is sent
         if signing is not None and signing.signer is not None:
             try:
-                headers = signing.signer.sign(request.method, url, headers, dict(rendered.signed))
+                headers = signing.signer.sign(request.method, url, headers, dict(rendered.signed), target=target)
             except SigningError as error:
                 return _error(400, 'unsigned_request', f'The {provider.name} request cannot be signed: {error}')
 
@@ -1334,18 +1599,30 @@ def create_http_app(
         # ASCII, failing on any byte above 0x7f. The connection's credential
         # is ASCII already (render_auth), so nothing here fails to encode
         wire = [(name.encode('latin-1'), value.encode('latin-1')) for name, value in headers]
-        upstream = client.build_request(request.method, url, headers=wire, content=content)
+        # The client for the connection's TLS: the shared one, or its CA's or with the check off (O7)
+        try:
+            upstream_client = tls_clients.client_for(provider, grant)
+        except Refused as refused:
+            return _error(refused.status, refused.code, str(refused))
+
+        # The request line as judged and signed, byte for byte (R261)
+        upstream = upstream_client.build_request(
+            request.method, url, headers=wire, content=content, extensions={'target': target}
+        )
 
         # Step 7: send; a failure to reach the upstream is the proxy's to report,
         # and still metered and audited: part of the body may have gone out
         try:
-            response = await client.send(upstream, stream=True)
+            response = await upstream_client.send(upstream, stream=True)
         except DestinationRefused as error:
             return unreached(_error(403, 'destination_refused', str(error)))
         except httpx.TimeoutException:
             return unreached(_error(504, 'upstream_timeout', f'{provider.name} did not answer in time'))
-        except httpx.TransportError:
-            return unreached(_error(502, 'upstream_unreachable', f'{provider.name} could not be reached'))
+        except httpx.TransportError as error:
+            # Its cause named (O7, O16): a TLS failure is not a network fault, and says what to fix
+            return unreached(
+                _error(502, 'upstream_unreachable', f'{provider.name} could not be reached: {unreachable_cause(error)}')
+            )
 
         # Step 8: the response, relayed raw as it arrives. The tap reads each
         # chunk before it is sent on; the upstream connection is released

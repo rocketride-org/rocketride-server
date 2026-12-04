@@ -66,7 +66,7 @@ from .credential_types import (
     credential_types,
     host_labels,
 )
-from .identity import EngineRef, Grant, Identity, IdentityError
+from .identity import EngineRef, Grant, Identity, IdentityError, ticket
 from .keyring import AccountRef, KeyringBackend, keyring_backend, secret_fields
 from .label import Label
 from .origins import effective_fields, origin_problem
@@ -85,7 +85,7 @@ Holds = Callable[[str, str], bool]
 #: targets)`` the live control resolved for that node, or None when the
 #: control is gone or the node has none. The names travel in the label; the
 #: targets (collections read from its config) never do.
-CredentialOf = Callable[[str, str], Optional[Tuple[AccountRef, Tuple[str, ...], Tuple[str, ...]]]]
+CredentialOf = Callable[[str, str], Optional[Tuple[AccountRef, Tuple[str, ...], Optional[Tuple[str, ...]]]]]
 
 
 class AccountStore(Protocol):
@@ -103,9 +103,10 @@ class AccountStore(Protocol):
             scopes: The scope names the label asks for; none asks for the node's own.
 
         Returns:
-            The grant, with the connection's fields and ``control_id`` the
-            one asked for (the cache drops a control's grants by it), or None
-            when the control has no such account.
+            The grant, with the connection's fields, ``control_id`` the
+            one asked for (the cache drops a control's grants by it) and
+            ``row_id`` the keyring row it was read from (the cache drops a
+            row's grants by it), or None when the control has no such account.
 
         Raises:
             IdentityError: 403 ``scope_not_granted`` when the label asks for
@@ -187,7 +188,7 @@ def granted_scopes(
     ctype: CredentialType,
     allowed: Iterable[str],
     names: Sequence[str],
-    targets: Sequence[str],
+    targets: Optional[Sequence[str]],
     asked: Sequence[str] = (),
 ) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
     """
@@ -201,7 +202,9 @@ def granted_scopes(
         ctype: The connection's type.
         allowed: The connection's scopes, as the row holds them now.
         names: The scope names the node declares (fixed names and its map's).
-        targets: The targets the node's config names.
+        targets: The targets the node's config names; None for a per-call
+            node, which is granted every target its connection lists (less
+            the names it asks for): the owner's list, never a request's value.
         asked: The scope names the label asks for; none asks for the node's own.
 
     Returns:
@@ -224,6 +227,8 @@ def granted_scopes(
     beyond = [name for name in asking if name not in allows]
     if beyond:
         raise IdentityError(403, 'scope_not_granted', f'The {ctype.name} connection does not allow {", ".join(beyond)}')
+    if targets is None:
+        return asking, tuple(sorted(scope for scope in allows if scope not in names))
     return asking, tuple(target for target in targets if target in allows)
 
 
@@ -240,11 +245,15 @@ def _plain_fields(fields: Mapping[str, Any]) -> Dict[str, str]:
         fields: The row's fields as its type reads them.
 
     Returns:
-        The fields by short name; one that is no text or number (a list, an object, a flag) is left out.
+        The fields by short name; a flag as ``"true"`` or ``"false"`` (a
+        store's ``verifyCertificate``, O7, which the relay reads); one that is
+        no text, number or flag (a list, an object) is left out.
     """
     plain: Dict[str, str] = {}
     for name, value in fields.items():
-        if isinstance(value, str) or (isinstance(value, (int, float)) and not isinstance(value, bool)):
+        if isinstance(value, bool):
+            plain[str(name)] = 'true' if value else 'false'
+        elif isinstance(value, (str, int, float)):
             plain[str(name)] = str(value)
     return plain
 
@@ -411,44 +420,107 @@ class KeyringAccountStore:
         if ref.provider != provider or ctype is None:
             return None
         _declared(scopes, names)
-        backend = keyring_backend()
-        if backend is None:
-            return None
 
-        # Step 3: the row as it is now and its secret, on the worker pool (the
-        # proxy loop's default executor): a keyring read may block on a
-        # database or a file. A failure is logged by its type alone, since a
-        # message could quote what the backend was handling
-        loop = asyncio.get_running_loop()
-        try:
-            found = await loop.run_in_executor(None, _current, backend, ref.row_id, provider)
-        except Exception as error:
-            _log.warning('The keyring could not be read for a %s credential: %s', provider, type(error).__name__)
-            raise IdentityError(503, 'keyring_unavailable', 'The keyring could not be read; try again') from None
-        if found is None:
-            return None
-        row, sealed = found
+        # Steps 3 to 6: the row now, its secret, what it grants and its fields
+        return await grant_for_row(
+            ctype, ref.row_id, control_id=control_id, account=account, names=names, targets=targets, asked=scopes
+        )
 
-        # Step 4: what the connection allows now, intersected with what the node asked for
-        granted, granted_targets = granted_scopes(ctype, row.scopes, names, targets, scopes)
 
-        # Step 5: a row saved with its own origin before the types existed
-        # (R198): refused where its type's origin is fixed and another, read
-        # into its type's origin field where that is empty, mapped to a region
-        # or a host template's labels where it is one of them (ai.egress.origins)
-        problem = origin_problem(row, ctype)
-        if problem is not None:
-            raise IdentityError(403, 'saved_origin', problem)
+async def grant_for_row(
+    ctype: CredentialType,
+    row_id: str,
+    *,
+    control_id: str,
+    account: str,
+    names: Sequence[str] = (),
+    targets: Optional[Sequence[str]] = (),
+    asked: Sequence[str] = (),
+) -> Optional[Grant]:
+    """
+    The grant one keyring row gives: the row as it is now, its secret, what it allows of what is asked, its fields.
 
-        # Step 6: its fields, secret and plain, as placements name them. No
-        # refusal quotes the text or any member of it
-        secrets = secret_fields(sealed)
-        if secrets is None:
-            raise IdentityError(
-                403, 'unsupported_credential', f'The {provider} credential is not stored as the proxy reads it'
-            )
-        fields = _plain_fields(effective_fields(row, ctype))
-        return Grant(control_id, account, provider, _origin(ctype, fields), secrets, granted, fields, granted_targets)
+    The one way a row becomes a grant: a control's request (:meth:`TaskIdentity.lookup`)
+    and a connection's Test (R344 group 4b, ``connection_test``) both build it
+    here, so a Test's request is placed and signed exactly as a run's is.
+
+    Args:
+        ctype: The row's credential type, as the proxy serves it.
+        row_id: The row.
+        control_id: The control the grant is for (the label's; a Test's own marker).
+        account: The label's account part (the node's id; a Test's own marker).
+        names: The scope names the node declares; none for a Test.
+        targets: The targets asked for: the node's, or the ones a Test is run for; None
+            for a per-call node, granted every target its connection lists (:func:`granted_scopes`).
+        asked: The scope names the label asks for; none asks for the node's own.
+
+    Returns:
+        The grant; None when no keyring is set, or the row is gone, inactive
+        or of another type.
+
+    Raises:
+        IdentityError: 503 ``keyring_unavailable`` when the keyring cannot be
+            read; 403 ``scope_not_granted``, ``saved_origin`` or
+            ``unsupported_credential`` (as :meth:`TaskIdentity.lookup` names them).
+    """
+    provider = ctype.name
+    backend = keyring_backend()
+    if backend is None:
+        return None
+
+    # The read's ticket, before the row is read: a row withdrawn while the
+    # read is under way is then seen as forgotten after this grant, as for a
+    # CachedIdentity lookup, so no token minted from its old secret is kept
+    # (a Test's grant comes here directly; CodeRabbit on #3705)
+    read = ticket()
+
+    # Step 3: the row as it is now and its secret, on the worker pool (the
+    # proxy loop's default executor): a keyring read may block on a
+    # database or a file. A failure is logged by its type alone, since a
+    # message could quote what the backend was handling
+    loop = asyncio.get_running_loop()
+    try:
+        found = await loop.run_in_executor(None, _current, backend, row_id, provider)
+    except Exception as error:
+        _log.warning('The keyring could not be read for a %s credential: %s', provider, type(error).__name__)
+        raise IdentityError(503, 'keyring_unavailable', 'The keyring could not be read; try again') from None
+    if found is None:
+        return None
+    row, sealed = found
+
+    # Step 4: what the connection allows now, intersected with what was asked for
+    granted, granted_targets = granted_scopes(ctype, row.scopes, names, targets, asked)
+
+    # Step 5: a row saved with its own origin before the types existed
+    # (R198): refused where its type's origin is fixed and another, read
+    # into its type's origin field where that is empty, mapped to a region
+    # or a host template's labels where it is one of them (ai.egress.origins)
+    problem = origin_problem(row, ctype)
+    if problem is not None:
+        raise IdentityError(403, 'saved_origin', problem)
+
+    # Step 6: its fields, secret and plain, as placements name them. No
+    # refusal quotes the text or any member of it
+    secrets = secret_fields(sealed)
+    if secrets is None:
+        raise IdentityError(
+            403, 'unsupported_credential', f'The {provider} credential is not stored as the proxy reads it'
+        )
+    fields = _plain_fields(effective_fields(row, ctype))
+    # The row's id rides with the grant, so the row's deletion or change
+    # finds what the proxy kept from it (CachedIdentity.forget_row)
+    return Grant(
+        control_id,
+        account,
+        provider,
+        _origin(ctype, fields),
+        secrets,
+        granted,
+        fields,
+        granted_targets,
+        row_id=row_id,
+        read=read,
+    )
 
 
 #: What a login origin's host may not hold: a scheme, a path, a query, a user part, a backslash, a

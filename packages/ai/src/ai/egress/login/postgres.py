@@ -51,7 +51,10 @@ Toward the node (the proxy as the server):
    database's own key to that session's database under the session's TLS
    policy (within :meth:`LoginLane.open`'s own timeout, not the pre-proof
    window). At most :data:`MAX_CANCEL_FORWARDS` cancels are forwarded at
-   once, a budget no login holds; one past it is dropped and its connection
+   once, a budget no login holds, and at most
+   :data:`MAX_ENGINE_CANCEL_FORWARDS` of them for one engine's sessions, so a
+   database that never closes its cancel connections holds its own engine's
+   share only (R298); one past either is dropped and its connection
    closed, as for a key the terminator never issued. The connection closes
    once the database has closed the cancel's
    connection, which is how Postgres says the cancel was processed, or when
@@ -208,6 +211,12 @@ MAX_DERIVATIONS = 4
 #: login places so a busy engine can still cancel; one past it is dropped
 MAX_CANCEL_FORWARDS = 32
 
+#: Cancel requests for ONE engine's sessions forwarded at once, inside that
+#: budget (R298): a database that takes cancel connections and never closes
+#: them holds at most this many places, its own engine's, and the other
+#: engines keep the rest of the budget; one past it is dropped
+MAX_ENGINE_CANCEL_FORWARDS = 8
+
 #: An ErrorResponse's severities (its non-localized ``V`` field), the only ones passed on from a database
 _SEVERITIES = ('ERROR', 'FATAL', 'PANIC')
 
@@ -339,10 +348,13 @@ class _CancelRoute(NamedTuple):
         backend_key: The database's BackendKeyData body (its process id and
             secret, the secret as long as the database sent it).
         target: The upstream pinned to the session's address, without its password.
+        engine_id: The engine the session logged in for: its cancels share
+            that engine's places (:data:`MAX_ENGINE_CANCEL_FORWARDS`).
     """
 
     backend_key: bytes
     target: Upstream
+    engine_id: str = ''
 
 
 class _Proof(NamedTuple):
@@ -390,6 +402,8 @@ class PostgresTerminator:
         self._cancels: Dict[Tuple[int, bytes], _CancelRoute] = {}
         self._derivations = asyncio.Semaphore(MAX_DERIVATIONS)
         self._cancel_forwards = 0
+        # Forwards in flight per engine, inside the budget above (R298)
+        self._engine_cancel_forwards: Dict[str, int] = {}
 
     def open_cancels(self) -> int:
         """The number of sessions a CancelRequest can reach, for tests and the status."""
@@ -582,7 +596,9 @@ class PostgresTerminator:
         # too; one that came after the epoch refuses it here
         up_reader, up_writer = await self._lane.open(upstream)
         session.upstream_reader, session.upstream_writer = up_reader, up_writer
-        session.untrack = self._lane.track(upstream.engine_id, upstream.control_id, writer, up_writer, since=since)
+        session.untrack = self._lane.track(
+            upstream.engine_id, upstream.control_id, writer, up_writer, since=since, row_id=upstream.row_id
+        )
 
         # Step 3: TLS as the policy says, then the startup as the connection's user
         await _negotiate_tls(up_reader, up_writer, upstream)
@@ -732,7 +748,9 @@ class PostgresTerminator:
             key = _draw_cancel_key()
 
         # Step 2: the entry, the database's own key kept for the forward
-        route = _CancelRoute(bytes(body), _pinned(session.upstream, session.upstream_writer))
+        route = _CancelRoute(
+            bytes(body), _pinned(session.upstream, session.upstream_writer), session.upstream.engine_id
+        )
         self._cancels[key] = route
         session.cancel_key, session.cancel_route = key, route
         return struct.pack('!I', key[0]) + key[1]
@@ -775,7 +793,16 @@ class PostgresTerminator:
 
         # Step 2: a place among the cancel forwards, which no login holds: past
         # the budget the request is dropped, its connection closed as for an
-        # unknown key, so the upstream sockets cancels hold stay bounded
+        # unknown key, so the upstream sockets cancels hold stay bounded. Its
+        # engine's own share of the budget first (R298): a database holding
+        # its cancel connections open uses up its own engine's places only
+        engine = route.engine_id
+        if self._engine_cancel_forwards.get(engine, 0) >= MAX_ENGINE_CANCEL_FORWARDS:
+            _log.info(
+                "A postgres cancel request was dropped: %s of its engine's cancels are already forwarding",
+                MAX_ENGINE_CANCEL_FORWARDS,
+            )
+            return
         if self._cancel_forwards >= MAX_CANCEL_FORWARDS:
             _log.info('A postgres cancel request was dropped: %s cancels are already forwarding', MAX_CANCEL_FORWARDS)
             return
@@ -785,6 +812,7 @@ class PostgresTerminator:
         forwarded = struct.pack('!I', CANCEL_REQUEST) + route.backend_key
         up_writer: Optional[asyncio.StreamWriter] = None
         self._cancel_forwards += 1
+        self._engine_cancel_forwards[engine] = self._engine_cancel_forwards.get(engine, 0) + 1
         try:
             up_reader, up_writer = await self._lane.open(target)
             await _negotiate_tls(up_reader, up_writer, target)
@@ -801,6 +829,11 @@ class PostgresTerminator:
             )
         finally:
             self._cancel_forwards -= 1
+            left = self._engine_cancel_forwards.get(engine, 1) - 1
+            if left > 0:
+                self._engine_cancel_forwards[engine] = left
+            else:
+                self._engine_cancel_forwards.pop(engine, None)
             if up_writer is not None:
                 up_writer.close()
 

@@ -23,11 +23,26 @@ Both functions return `success`, `chat_id`, primary `code`, all `files`, and `de
 
 ## Configuration
 
-The only configuration is the API key. The server name comes from the service prefix and does not need routine adjustment.
+The node takes no configuration of its own: choose a v0 connection for it (see Authentication). The server name comes from the service prefix and does not need routine adjustment.
 
 ## Authentication
 
-Set `apikey` to the Vercel v0 API key used in the Authorization Bearer header. Keep it secret; without it the node cannot call the API.
+The node has no `apikey` field and holds no key. Its service declares a `v0` credential,
+so the key is the one held by an **Agent Connections** connection of the v0 type: add one
+in Settings → Agent Connections with your Vercel v0 API key, then choose it for the node
+(for yourself, your team or the workspace). The node reaches the v0 Platform API through
+the egress proxy, which writes the connection's key into the `Authorization: Bearer <key>`
+header of each request; the node's requests carry no key, and `ROCKETRIDE_V0_APIKEY` is
+not read. A pipeline started with no connection chosen for the node is refused with
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
+connections existed still opens: the `apikey` it stored is dropped when it is converted.
+
+Each request attempt has a 120-second timeout; timeouts, connection errors, 429 and 5xx
+responses are retried (four attempts in all, with exponential waits). A redirect is not
+followed: a 3xx from v0 raises as a tool error. The `chat_id` a refinement sends is
+escaped as one path segment, so it can only ever name a chat.
+
+A request the egress proxy refuses itself (a path or method the connection does not allow, a private address the server does not reach) fails as `v0 request refused by the egress proxy: <reason>`, the proxy's own sentence, which names the connection's type and what was refused, never the key or the proxy's address. Any other failure is the provider's.
 
 ## Upstream docs
 
@@ -38,13 +53,11 @@ Set `apikey` to the Vercel v0 API key used in the Authorization Bearer header. K
 
 ## Schema
 
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `tool_v0.apikey` | `string` | **API Key**<br/>Vercel v0 API key | `""` |
+_No configuration fields._
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

@@ -80,7 +80,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Callable, Mapping, Optional, Tuple
+from typing import Any, Callable, Iterable, Mapping, Optional, Tuple
 
 import httpx
 
@@ -265,10 +265,12 @@ class GoogleServiceAccount(CachedTokenFlow):
         name: ``google-service-account-<scope>`` (a key of :data:`SCOPES`).
         scope: The scope its tokens are minted with.
         required: ``serviceAccountKey``.
+        secret: ``serviceAccountKey``.
         provides: ``accessToken``.
     """
 
     required = frozenset({KEY_FIELD})
+    secret = frozenset({KEY_FIELD})
     provides = frozenset({'accessToken'})
     issuer = 'Google'
     secret_noun = 'service account key'
@@ -322,7 +324,7 @@ class GoogleServiceAccount(CachedTokenFlow):
             return None
         return key_problem(secrets[KEY_FIELD])
 
-    def _credentials(self, grant: Grant) -> Tuple[Key, Tuple[str, str, Optional[str]]]:
+    def _credentials(self, grant: Grant) -> Tuple[Key, Tuple[str, str, Optional[str], Grant]]:
         """
         The key file read and checked, and the key a token is kept under.
 
@@ -330,20 +332,27 @@ class GoogleServiceAccount(CachedTokenFlow):
             grant: The connection's grant.
 
         Returns:
-            ``((client_email, sha256(private_key), private_key_id or ''), (client_email, private_key, private_key_id))``.
+            ``((client_email, sha256(private_key), private_key_id or ''), (client_email, private_key, private_key_id, grant))``:
+            the grant goes with the mint, so a key loaded for a grant read
+            before its row's forget is not kept (:meth:`_signing_key`).
 
         Raises:
             FlowError: 403 ``credential_incomplete`` when the connection holds
-                no key file; 403 ``unsupported_credential`` for one that cannot
-                be used. The message names the field, never a value.
+                no key file among its secret fields, saying to save it again;
+                403 ``unsupported_credential`` for one that cannot be used.
+                The message names the field, never a value.
         """
-        # The key file is read from the connection's SECRET fields only: one a
-        # type declared as a plain field would be stored unsealed and listed,
-        # and was never checked at save, so it mints nothing (fail closed)
+        # The key file is read from the connection's SECRET fields only: the
+        # loader refuses a type declaring it plain (a value there would be
+        # stored unsealed and listed, never checked at save), so one among the
+        # plain fields mints nothing (fail closed)
         text = grant.secrets.get(KEY_FIELD)
         if not isinstance(text, str) or not text:
             raise FlowError(
-                403, 'credential_incomplete', f'The {grant.provider} connection has no secret {KEY_FIELD} field'
+                403,
+                'credential_incomplete',
+                f'The {grant.provider} connection has no secret {KEY_FIELD} field: save the connection again '
+                f'with its key file',
             )
         read, problem = _read_key(text)
         if problem is not None:
@@ -352,14 +361,28 @@ class GoogleServiceAccount(CachedTokenFlow):
         # signed as: its account, its key and the key ID it names (kid). The
         # parsed key stays per PEM digest (_signing_key): the ID does not change parsing
         email, private_key, key_id = read
-        return (email, digest(private_key), key_id or ''), read
+        return (email, digest(private_key), key_id or ''), (email, private_key, key_id, grant)
 
-    def _signing_key(self, private_key: str) -> Optional[Any]:
+    def _forget_keys(self, keys: Iterable[Key]) -> None:
+        """
+        Drop the loaded private keys of a forgotten keyring row: a key is kept by its PEM's digest, a token key's second part.
+
+        Another row with the same key file loads it again at its next mint.
+
+        Args:
+            keys: The token keys :meth:`forget_row` dropped: ``(client_email, sha256(private_key), key_id)``.
+        """
+        with self._keys_lock:
+            for key in keys:
+                self._keys.pop(key[1], None)
+
+    def _signing_key(self, private_key: str, grant: Grant) -> Optional[Any]:
         """
         A key file's private key, read once and kept by a digest of its PEM.
 
         Args:
             private_key: The PEM text.
+            grant: The mint's grant (:meth:`_credentials`).
 
         Returns:
             The key, or None when it is no unencrypted RSA key of a size taken.
@@ -375,12 +398,18 @@ class GoogleServiceAccount(CachedTokenFlow):
         except ValueError:
             return None
         with self._keys_lock:
+            # A grant read before its row's forget may be the row's old key:
+            # this mint signs with it, nothing keeps it (forget_row records
+            # the forget before it drops, so a forget after this check drops
+            # it here, and _settle drops it once the mint ends)
+            if self._forgotten_since(grant.row_id, grant.read):
+                return key
             self._keys[name] = key
             while len(self._keys) > _LOADED_KEYS:
                 self._keys.popitem(last=False)
         return key
 
-    def _assertion(self, provider: str, email: str, private_key: str, key_id: Optional[str]) -> str:
+    def _assertion(self, provider: str, email: str, private_key: str, key_id: Optional[str], grant: Grant) -> str:
         """
         The signed assertion for one mint: a credential for an hour, handed straight to the request.
 
@@ -392,6 +421,7 @@ class GoogleServiceAccount(CachedTokenFlow):
             email: The account's address.
             private_key: The key's PEM text.
             key_id: The key's ID, or None.
+            grant: The mint's grant, whose row and read decide whether a loaded key is kept.
 
         Returns:
             The JWT.
@@ -401,7 +431,7 @@ class GoogleServiceAccount(CachedTokenFlow):
                 cannot sign. Raised with no parser error as its cause or
                 context.
         """
-        key = self._signing_key(private_key)
+        key = self._signing_key(private_key, grant)
         if key is None:
             raise FlowError(
                 403,
@@ -427,7 +457,7 @@ class GoogleServiceAccount(CachedTokenFlow):
 
         Args:
             provider: The connection's type.
-            material: ``(client_email, private_key, private_key_id)``, checked.
+            material: ``(client_email, private_key, private_key_id, grant)``, checked (:meth:`_credentials`).
             client: The relay's upstream client.
 
         Returns:
@@ -438,8 +468,8 @@ class GoogleServiceAccount(CachedTokenFlow):
             ValueError: An answer longer than ``_cached.MAX_ANSWER``.
             Exception: Whatever sending or reading raised.
         """
-        email, private_key, key_id = material
-        assertion = await asyncio.to_thread(self._assertion, provider, email, private_key, key_id)
+        email, private_key, key_id, grant = material
+        assertion = await asyncio.to_thread(self._assertion, provider, email, private_key, key_id, grant)
         request = client.build_request(
             'POST',
             TOKEN_URI,

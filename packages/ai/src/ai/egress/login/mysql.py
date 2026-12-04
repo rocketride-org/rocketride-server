@@ -752,8 +752,12 @@ class _Session:
         # (no await between), so no cut can fall in between
         reader, writer = await self._lane.open(upstream)
         channel = self._upstream = _Channel(reader, writer)
-        untrack_upstream = self._lane.track(upstream.engine_id, upstream.control_id, writer, since=since)
-        untrack_node = self._lane.track(upstream.engine_id, upstream.control_id, self._node.writer)
+        untrack_upstream = self._lane.track(
+            upstream.engine_id, upstream.control_id, writer, since=since, row_id=upstream.row_id
+        )
+        untrack_node = self._lane.track(
+            upstream.engine_id, upstream.control_id, self._node.writer, row_id=upstream.row_id
+        )
 
         def untrack() -> None:
             untrack_upstream()

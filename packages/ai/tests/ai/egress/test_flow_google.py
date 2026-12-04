@@ -34,6 +34,7 @@ import asyncio
 import base64
 import json
 import logging
+from dataclasses import replace
 from typing import Any, List, Optional
 from urllib.parse import parse_qsl
 
@@ -314,6 +315,231 @@ def test_a_refusal_is_kept_per_key_id_so_correcting_only_the_id_asks_again():
     assert len(flow._keys) == 1
 
 
+def test_forgetting_a_row_drops_its_token_refusal_and_loaded_key_and_another_rows_forget_leaves_them():
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+
+    async def ask(row_id):
+        async with _client(endpoint) as client:
+            return (await flow.fields(replace(grant(), row_id=row_id), client))['accessToken']
+
+    # Row A mints and its key is loaded; forgetting row B (or none) leaves both
+    assert asyncio.run(ask('A')) == f'{MINTED}1'
+    assert len(flow._keys) == 1
+    flow.forget_row('B')
+    flow.forget_row('')
+    assert asyncio.run(ask('A')) == f'{MINTED}1'
+    assert len(flow._keys) == 1
+
+    # Forgetting row A drops the token and the loaded key: the next request signs and mints anew
+    flow.forget_row('A')
+    assert len(flow._keys) == 0
+    assert asyncio.run(ask('A')) == f'{MINTED}2'
+    assert len(flow._keys) == 1
+    assert len(endpoint.forms) == 2
+
+
+def test_a_key_loaded_while_its_row_is_forgotten_signs_its_mint_and_is_not_kept(monkeypatch):
+    # the independent review of R312: the row is forgotten while its key file
+    # is parsed on a worker thread; that mint signs with it, nothing keeps it
+    from ai.egress.flows import google as module
+
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+    original = module._load_signing_key
+
+    def forgotten_meanwhile(text):
+        key = original(text)
+        flow.forget_row('A')
+        return key
+
+    monkeypatch.setattr(module, '_load_signing_key', forgotten_meanwhile)
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await flow.fields(replace(grant(), row_id='A'), client)
+
+    assert asyncio.run(ask()) == {'accessToken': f'{MINTED}1'}
+    assert len(flow._keys) == 0
+    assert len(flow._tokens) == 0
+
+
+def test_forgetting_a_row_drops_a_refusal_of_its_key_so_the_next_request_asks_at_once():
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+    endpoint.answers = [httpx.Response(400, json={'error': 'invalid_grant'})]
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await flow.fields(replace(grant(), row_id='A'), client)
+
+    with pytest.raises(FlowError):
+        asyncio.run(ask())
+    with pytest.raises(FlowError):
+        asyncio.run(ask())
+    assert len(endpoint.forms) == 1
+    flow.forget_row('A')
+    assert asyncio.run(ask()) == {'accessToken': f'{MINTED}1'}
+    assert len(endpoint.forms) == 2
+
+
+def test_the_rows_table_of_a_google_flow_is_bounded_at_its_capacity():
+    clock, endpoint = Clock(), Endpoint()
+    flow = GoogleServiceAccount('google-service-account-datastore', clock=clock, wall=lambda: WALL, capacity=2)
+
+    async def ask(row_id):
+        async with _client(endpoint) as client:
+            await flow.fields(replace(grant(), row_id=row_id), client)
+
+    for row in ('A', 'B', 'C'):
+        asyncio.run(ask(row))
+    assert list(flow._rows) == ['B', 'C']
+    # Row A left the table, and what it kept went with it (a later forget of A
+    # could not find it): C, sharing its key file, minted once more
+    assert len(endpoint.forms) == 2
+    flow.forget_row('A')
+    asyncio.run(ask('C'))
+    assert len(endpoint.forms) == 2
+
+
+def test_a_row_forgotten_after_its_mint_was_accepted_keeps_no_loaded_key():
+    # CodeRabbit on #3692: the forget lands after the request's mint was
+    # accepted, before its worker loads the key; the key is not kept
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+    real = flow._exchange
+
+    async def forgotten_first(*args):
+        flow.forget_row('A')
+        return await real(*args)
+
+    flow._exchange = forgotten_first
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await flow.fields(replace(grant(), row_id='A'), client)
+
+    assert asyncio.run(ask()) == {'accessToken': f'{MINTED}1'}
+    assert len(flow._keys) == 0 and len(flow._tokens) == 0
+
+
+def test_a_grant_held_across_its_rows_forget_signs_but_keeps_neither_its_key_nor_its_token():
+    # R339: the grant was read before its row's forget; its mint loads the key
+    # after it and signs with it, and keeps nothing
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+    held = replace(grant(), row_id='A')
+    flow.forget_row('A')
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await flow.fields(held, client)
+
+    assert asyncio.run(ask()) == {'accessToken': f'{MINTED}1'}
+    assert len(flow._keys) == 0 and len(flow._tokens) == 0
+
+
+def test_a_key_loaded_for_a_row_evicted_then_forgotten_during_its_mint_is_dropped_as_the_mint_ends():
+    # R339 (thread T3 on #3692): A leaves the rows table before its worker
+    # loads the key, and A's forget comes after the load, so the forget cannot
+    # find the key; the mint, ending stale, drops it
+    clock, endpoint = Clock(), Endpoint()
+    flow = GoogleServiceAccount('google-service-account-datastore', clock=clock, wall=lambda: WALL, capacity=1)
+    real = flow._exchange
+
+    async def evicted_then_forgotten(*args):
+        flow._note_row('B', ('b@example.com', 'b-digest', ''))
+        assert 'A' not in flow._rows
+        result = await real(*args)
+        assert len(flow._keys) == 1
+        flow.forget_row('A')
+        return result
+
+    flow._exchange = evicted_then_forgotten
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await flow.fields(replace(grant(), row_id='A'), client)
+
+    assert asyncio.run(ask()) == {'accessToken': f'{MINTED}1'}
+    assert len(flow._keys) == 0 and len(flow._tokens) == 0
+
+
+def test_a_forget_never_leaves_a_rows_marker_absent_nor_trims_one_the_floor_does_not_cover():
+    # CodeRabbit on #3704: a worker reads the marker with no lock; a pop then a
+    # reinsert left a moment with no marker and the old floor, and a trimmed
+    # marker went before the floor rose. A check must see one or the other
+    from collections import OrderedDict
+
+    flow = GoogleServiceAccount('google-service-account-datastore', clock=Clock(), wall=lambda: WALL, capacity=2)
+
+    class _Watched(OrderedDict):
+        def pop(self, *args):
+            raise AssertionError('a marker is never popped: it would be absent while it moves')
+
+        def popitem(self, last=True):
+            raise AssertionError('a marker is trimmed only once the floor covers it')
+
+        def __delitem__(self, row_id):
+            assert flow._floor >= self[row_id], 'the floor rises before the marker goes'
+            super().__delitem__(row_id)
+
+    flow._forgot = _Watched()
+    for row_id in ('A', 'B', 'A', 'C', 'D'):
+        flow.forget_row(row_id)
+    # The newest two are kept, newest last; the trimmed ones are under the floor
+    assert list(flow._forgot) == ['C', 'D']
+    assert flow._forgotten_since('A', 0) and flow._forgotten_since('B', 0)
+
+
+def _cancelled_after_loading(flow, then=None):
+    """Wrap the flow's exchange: A leaves the rows table, the real exchange loads the key, ``then`` runs, the mint is cancelled."""
+    real = flow._exchange
+
+    async def exchange(*args):
+        flow._note_row('B', ('b@example.com', 'b-digest', ''))
+        assert 'A' not in flow._rows
+        await real(*args)
+        assert len(flow._keys) == 1
+        if then is not None:
+            then()
+        raise asyncio.CancelledError
+
+    flow._exchange = exchange
+
+
+def _ask_cancelled(flow, endpoint):
+    async def ask():
+        async with _client(endpoint) as client:
+            return await flow.fields(replace(grant(), row_id='A'), client)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(ask())
+
+
+def test_a_cancelled_mint_whose_row_was_forgotten_keeps_no_loaded_key():
+    # The review of #244: a cancelled mint skipped _settle, while the worker had
+    # stored the key; A was evicted, then forgotten, so nothing would find it
+    clock, endpoint = Clock(), Endpoint()
+    flow = GoogleServiceAccount('google-service-account-datastore', clock=clock, wall=lambda: WALL, capacity=1)
+    _cancelled_after_loading(flow, then=lambda: flow.forget_row('A'))
+
+    _ask_cancelled(flow, endpoint)
+    assert len(flow._keys) == 0 and len(flow._tokens) == 0
+
+
+def test_a_cancelled_mints_loaded_key_is_filed_under_its_row_so_a_later_forget_drops_it():
+    clock, endpoint = Clock(), Endpoint()
+    flow = GoogleServiceAccount('google-service-account-datastore', clock=clock, wall=lambda: WALL, capacity=1)
+    _cancelled_after_loading(flow)
+
+    _ask_cancelled(flow, endpoint)
+    # Settled as the cancellation passed: the key the worker loaded is A's again
+    assert 'A' in flow._rows and len(flow._keys) == 1 and len(flow._tokens) == 0
+    flow.forget_row('A')
+    assert len(flow._keys) == 0
+
+
 def test_a_key_file_held_as_a_plain_field_mints_nothing():
     # a type that declares the key file without secret: true would store it
     # unsealed and list it, and the save check never sees it; the flow reads
@@ -336,6 +562,7 @@ def test_a_key_file_held_as_a_plain_field_mints_nothing():
         asyncio.run(ask())
     assert (refused.value.status, refused.value.code) == (403, 'credential_incomplete')
     assert 'secret serviceAccountKey' in str(refused.value)
+    assert 'save the connection again' in str(refused.value)
     assert endpoint.forms == []
 
 

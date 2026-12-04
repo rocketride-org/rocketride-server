@@ -147,7 +147,7 @@ SCHEMAS = {
     'extract_data': (['fields'], [], {}),
     'preprocessor_llm': (['numberOfTokens'], [], {}),
     'twelvelabs': (['instructions'], [], {}),
-    'tool_crustdata': (['defaultLimit'], [], {'apikey': 'k1'}),
+    'tool_crustdata': (['defaultLimit'], [], {}),
     'aparavi_aql': (['db_description'], ['db_description'], {'url': 'https://aql.example'}),
     'tool_pipe': (['tool_description', 'return_type'], ['tool_description', 'return_type'], {}),
     'mcp_client': (
@@ -163,8 +163,8 @@ SCHEMAS = {
         {},
     ),
     'tool_deepl': (['targetLang', 'formality', 'modelType'], [], {'apikey': 'k1'}),
-    'tool_tavily': (['maxResults', 'searchDepth', 'topic'], [], {'apikey': 'k1'}),
-    'tool_exa_search': (['numResults', 'useAutoprompt', 'searchType', 'includeText'], [], {'apikey': 'k1'}),
+    'tool_tavily': (['maxResults', 'searchDepth', 'topic'], [], {}),
+    'tool_exa_search': (['numResults', 'useAutoprompt', 'searchType', 'includeText'], [], {}),
     'summarization': (
         ['numberOfSummaries', 'numberOfSummaryWords', 'numberOfKeyPointWords', 'numberOfEntities'],
         [],
@@ -251,7 +251,7 @@ SCHEMAS = {
         ['systemPrompt'],
         {},
     ),
-    'search_exa': (['type', 'numResults', 'includeHighlights', 'highlightChars'], [], {'apikey': 'k1'}),
+    'search_exa': (['type', 'numResults', 'includeHighlights', 'highlightChars'], [], {}),
     'llamaparse': (
         ['configMode', 'advanced.advanced_config', 'simple.parse_mode', 'simple.spreadsheet_extract_sub_tables']
         + [f'simple.{mode}.lvm_model' for mode in ('agentic', 'agentic_plus', 'parse_page_with_lvm')]

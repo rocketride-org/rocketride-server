@@ -47,6 +47,11 @@ The rest is here, once:
 - Anything else that keeps a token from being minted is ``502
   token_unavailable``.
 - :meth:`CachedTokenFlow.forget` drops the token a provider just refused.
+- :meth:`CachedTokenFlow.forget_row` drops every token and refusal kept for
+  a keyring row that was deleted or changed (the keys of each row's grants
+  are noted as they are used, :data:`CAPACITY` rows at most). Nothing is
+  kept for a grant read before its row's last forget (:attr:`Grant.read`):
+  not a token, a refusal, a failure shared with a waiter or a loaded key.
 
 A message names the connection's type and at most the provider's error
 code: never a secret, a token, an assertion or the endpoint's answer. An
@@ -64,11 +69,11 @@ import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, FrozenSet, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Mapping, Optional, Set, Tuple
 
 import httpx
 
-from ..identity import Grant
+from ..identity import Grant, ticket
 from . import FlowError, TokenFlow
 
 
@@ -127,6 +132,9 @@ class _Slot:
         failure: The last mint's failure as ``(status, code, message)``, or
             None when it minted. Kept as values, not as the error: an
             error's traceback holds the frames the secret was a local of.
+        failed: The keyring row and the read ticket of the grant whose mint
+            failed: a waiter shares the failure only when neither that row
+            nor its own was forgotten since (R340).
     """
 
     def __init__(self) -> None:
@@ -135,6 +143,7 @@ class _Slot:
         self.users = 0
         self.attempts = 0
         self.failure: Optional[Tuple[int, str, str]] = None
+        self.failed: Tuple[str, int] = ('', 0)
 
 
 class CachedTokenFlow(TokenFlow):
@@ -175,6 +184,14 @@ class CachedTokenFlow(TokenFlow):
         self._slots: Dict[Key, _Slot] = {}
         # Each key the endpoint refused: the refusal, and until when it is answered again
         self._refused: 'OrderedDict[Key, Tuple[Tuple[int, str, str], float]]' = OrderedDict()
+        # The keys each keyring row's grants were kept under, so the row's
+        # deletion or change finds them (forget_row); the oldest row goes first
+        self._rows: 'OrderedDict[str, Set[Key]]' = OrderedDict()
+        # The ticket of each row's last forget, the capacity's newest rows: a
+        # grant read before it keeps nothing. A row that falls out raises the
+        # floor, the forget every other row is taken to have had (fail closed)
+        self._forgot: 'OrderedDict[str, int]' = OrderedDict()
+        self._floor = 0
 
     # ---------------------------------------------------------------------------------------
     # The steps a flow supplies
@@ -235,8 +252,10 @@ class CachedTokenFlow(TokenFlow):
                 when the endpoint refuses the connection's secret; 502
                 ``token_unavailable`` for any other failure.
         """
-        # Step 1: the connection's secret, checked, and the key its token is kept under
+        # Step 1: the connection's secret, checked, and the key its token is
+        # kept under, filed under the grant's keyring row for forget_row
         key, material = self._credentials(grant)
+        self._note_row(grant.row_id, key)
 
         # Step 2: a token kept from before; a refusal of this very secret
         # answered again for a while, without asking the endpoint
@@ -260,12 +279,17 @@ class CachedTokenFlow(TokenFlow):
         try:
             async with slot.lock:
                 # Step 4: what a mint finished while this request waited came
-                # to: its token, or its failure
+                # to: its token, or its failure. A failure is shared only when
+                # no forget of the failed grant's row, or of this one's, came
+                # after the failed grant was read: one may have changed what
+                # the endpoint would answer (R340)
                 kept = self._kept(key)
                 if kept is not None:
                     return {'accessToken': kept}
                 if slot.attempts != seen and slot.failure is not None:
-                    raise FlowError(*slot.failure)
+                    row, read = slot.failed
+                    if not self._forgotten_since(row, read) and not self._forgotten_since(grant.row_id, read):
+                        raise FlowError(*slot.failure)
 
                 # Step 5: this request mints; a cancelled one counts as no attempt.
                 # The token's life is counted from when it was asked for: the
@@ -281,16 +305,31 @@ class CachedTokenFlow(TokenFlow):
                         )
                 except FlowError as error:
                     slot.failure = (error.status, error.code, str(error))
-                    if error.code == 'auth_required':
+                    slot.failed = (grant.row_id, grant.read)
+                    # a refusal for a grant read before its row's forget is not
+                    # kept either: the row's next request asks the endpoint again
+                    if self._settle(grant, key) and error.code == 'auth_required':
                         self._refused.pop(key, None)
                         self._refused[key] = (slot.failure, self._clock() + REFUSED_FOR)
                         while len(self._refused) > self._capacity:
                             self._refused.popitem(last=False)
                     slot.attempts += 1
                     raise
+                except BaseException:
+                    # A cancelled mint (or one that failed otherwise) counts as no
+                    # attempt, but settles too: the flow's worker thread may still be
+                    # loading for this key (a key file parsed off the loop), and what
+                    # it stores must be filed under the grant's row, or dropped when
+                    # the row was forgotten, as after any mint
+                    self._settle(grant, key)
+                    raise
                 slot.failure = None
                 slot.attempts += 1
-                self._keep(key, token, lifetime, asked)
+                # A grant read before its row's forget (a lookup joined before
+                # it, a grant held across it, a mint running through it) may be
+                # the row's old state: the request gets its token, nothing keeps it
+                if self._settle(grant, key):
+                    self._keep(key, token, lifetime, asked)
                 return {'accessToken': token}
         finally:
             # Step 6: the slot goes with its last request, so slots never pile up
@@ -317,6 +356,110 @@ class CachedTokenFlow(TokenFlow):
         refused = grant.secrets.get('accessToken')
         if kept is not None and (refused is None or refused == kept.token):
             del self._tokens[key]
+
+    def forget_row(self, row_id: str) -> None:
+        """
+        Drop every token and refusal kept under a keyring row's keys: the row was deleted or changed.
+
+        A key another row shares (the same secret saved twice) loses its
+        token too, and mints once more at that row's next request.
+
+        Args:
+            row_id: The row's id; an empty one, or one never seen, drops nothing.
+        """
+        if not row_id:
+            return
+        # Recorded first, even for a row never seen (its first mint may be
+        # under way), so a worker that stores after checking it is dropped below.
+        # A worker thread reads the marker with no lock (_forgotten_since), so it
+        # is never absent while it moves: set in place, then moved to the newest
+        # end, and a marker trimmed off the oldest end raises the floor BEFORE it
+        # goes. A check sees the marker or a floor at least as high, never neither
+        self._forgot[row_id] = ticket()
+        self._forgot.move_to_end(row_id)
+        while len(self._forgot) > self._capacity:
+            oldest = next(iter(self._forgot))
+            self._floor = max(self._floor, self._forgot[oldest])
+            del self._forgot[oldest]
+        keys = self._rows.pop(row_id, None)
+        if not keys:
+            return
+        for key in keys:
+            self._tokens.pop(key, None)
+            self._refused.pop(key, None)
+        self._forget_keys(keys)
+
+    def _forgotten_since(self, row_id: str, read: int) -> bool:
+        """
+        Whether a keyring row was forgotten after a grant of it was read: then nothing is kept for that grant.
+
+        A plain read of two values, safe from a worker thread (a flow's key
+        loader checks it before it stores).
+
+        Args:
+            row_id: The grant's row; a grant from no row is never forgotten.
+            read: The grant's read ticket (:attr:`Grant.read`).
+
+        Returns:
+            True when the row's last forget, or the floor for a row no longer
+            recorded, came after the read.
+        """
+        return bool(row_id) and self._forgot.get(row_id, self._floor) > read
+
+    def _settle(self, grant: Grant, key: Key) -> bool:
+        """
+        After a mint, on the proxy's loop: whether what it came to may be kept.
+
+        When it may, its key is filed under the grant's row again, so a row
+        that left the bounded rows table while it minted can still be
+        forgotten (what the mint keeps is found). When it may not, whatever
+        else the flow stored for the key during the mint (a loaded key) goes.
+
+        Args:
+            grant: The mint's grant.
+            key: The key its token is kept under.
+
+        Returns:
+            True when the grant's row was not forgotten after it was read.
+        """
+        if self._forgotten_since(grant.row_id, grant.read):
+            self._forget_keys((key,))
+            return False
+        self._note_row(grant.row_id, key)
+        return True
+
+    def _forget_keys(self, keys: Iterable[Key]) -> None:
+        """
+        Drop whatever else a flow keeps under a forgotten row's keys; the base keeps nothing else.
+
+        Args:
+            keys: The keys :meth:`forget_row` dropped, or a stale mint's key (:meth:`_settle`).
+        """
+
+    def _note_row(self, row_id: str, key: Key) -> None:
+        """
+        File a key under the keyring row whose grant it came from, :attr:`_capacity` rows at most, the oldest dropped first.
+
+        Args:
+            row_id: The grant's row; an empty one (a grant from no row) files nothing.
+            key: The key the grant's token is kept under.
+        """
+        if not row_id:
+            return
+        keys = self._rows.get(row_id)
+        if keys is None:
+            keys = self._rows[row_id] = set()
+        else:
+            self._rows.move_to_end(row_id)
+        keys.add(key)
+        while len(self._rows) > self._capacity:
+            # A row no longer filed could not be forgotten later: what it kept
+            # goes now. Another row sharing a key mints once more
+            _, evicted = self._rows.popitem(last=False)
+            for old in evicted:
+                self._tokens.pop(old, None)
+                self._refused.pop(old, None)
+            self._forget_keys(evicted)
 
     # ---------------------------------------------------------------------------------------
     # The kept tokens

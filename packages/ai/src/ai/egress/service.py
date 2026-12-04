@@ -32,9 +32,10 @@ the few calls it needs:
   engine's per-launch token, and :meth:`~EgressService.task_file_block`, the
   task file's ``egress`` section carrying it (read in the engine by
   ``ProxyEndpoints.from_task_file``);
-- :meth:`~EgressService.revoke_engine` when the engine ends, and
+- :meth:`~EgressService.revoke_engine` when the engine ends,
   :meth:`~EgressService.forget_control` when a control releases its engine or
-  its credentials are resolved again;
+  its credentials are resolved again, and :meth:`~EgressService.forget_row`
+  when a keyring row is deleted or changed;
 - :meth:`~EgressService.credential_value` when a control starts: the value a
   node with a credential finds under ``credential`` in its config.
 
@@ -57,7 +58,7 @@ import ipaddress
 import logging
 import secrets
 import threading
-from typing import Any, Callable, Dict, FrozenSet, Iterable, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import httpx
 
@@ -65,13 +66,13 @@ from .connect import DefaultPolicy, connect_handler, default_checker
 from .credential_types import CredentialTypes, credential_types
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
 from .grpc_relay import GrpcRelay
-from .http_relay import Meter, create_http_app, create_upstream_client
+from .http_relay import Meter, TlsClients, create_http_app, create_upstream_client
 from .identity import CachedIdentity
 from .label import Label
 from .login.lane import SERVED_PROTOCOLS, LoginLane
 from .target import TargetGuard
 from .task_identity import AccountStore, Holds, TaskIdentity
-from .ws_relay import install_websocket_relay
+from .ws_relay import SocketCuts, install_websocket_relay
 
 #: The listeners this service opens; a configured port is used as is, else the system picks one.
 #: The gRPC listener (E4) opens only when a served type's transport is grpc, and
@@ -326,6 +327,9 @@ class EgressService:
         self._sweeper: Optional[asyncio.Task] = None
         self._lane: Optional[LoginLane] = None
         self._grpc: Optional[GrpcRelay] = None
+        self._tls_clients: Optional[TlsClients] = None
+        # The WebSocket relay's sockets whose key went in the handshake, so a cut closes them (R328)
+        self._sockets: Optional[SocketCuts] = None
 
     # ==== Lifecycle ===================================================================
 
@@ -374,8 +378,27 @@ class EgressService:
                 # app behind the target guard (R310). Its own authorities are
                 # given once the listener is bound, since only then is its port
                 # known; until then every absolute-form target and Host is refused
-                app = create_http_app(identity=self._identity, types=self._types, client=http_client, meter=self._meter)
-                install_websocket_relay(app, identity=self._identity, types=self._types, client=ws_client)
+                # A connection with its own CA, or the check off (O7), gets a client
+                # with the shared one's settings and its own TLS context
+                def tls_factory(verify: Any) -> httpx.AsyncClient:
+                    return create_upstream_client(
+                        public_only=True,
+                        allow_private=self._allow_private,
+                        extra_refused=self._extra_refused,
+                        verify=verify,
+                    )
+
+                # Kept, so a connection's Test uses the same clients (R344 group 4b)
+                tls_clients = self._tls_clients = TlsClients(http_client, tls_factory)
+                app = create_http_app(
+                    identity=self._identity,
+                    types=self._types,
+                    client=http_client,
+                    meter=self._meter,
+                    tls_clients=tls_clients,
+                )
+                sockets = self._sockets = SocketCuts()
+                install_websocket_relay(app, identity=self._identity, types=self._types, client=ws_client, cuts=sockets)
                 guard = TargetGuard(app)
                 http = core.add_http_app('http', guard, self._host, self._configured['http'])
                 guard.allow(own_authorities(self._engine_host, http.port))
@@ -451,7 +474,7 @@ class EgressService:
         # Step 1: nothing running
         core, clients, sweeper = self._core, self._clients, self._sweeper
         self._core, self._clients, self._ports, self._sweeper = None, (), {}, None
-        self._lane, self._grpc = None, None
+        self._lane, self._grpc, self._sockets, self._tls_clients = None, None, None, None
         if core is None:
             return
 
@@ -566,7 +589,7 @@ class EgressService:
 
     def _withdraw(self, kind: str, key: str) -> None:
         """
-        Drop what the cache holds for one engine or control, then cut its login lane sessions and gRPC streams, on the proxy's loop.
+        Drop what the cache holds for one engine or control, then cut its login lane sessions, gRPC streams and handshake-key WebSockets, on the proxy's loop.
 
         All of it happens in this one call: a caller that times out waiting on
         the loop leaves it queued, and when it runs it cuts the sessions and
@@ -598,6 +621,163 @@ class EgressService:
                 relay.close_engine(key)
             else:
                 relay.close_control(key)
+
+        # Step 4: the WebSocket relay's sockets whose key went in the handshake (R328)
+        sockets = self._sockets
+        if sockets is not None:
+            if kind == 'engine':
+                sockets.close_engine(key)
+            else:
+                sockets.close_control(key)
+
+    def forget_row(self, row_id: str) -> None:
+        """
+        Drop everything the proxy kept from one keyring row, which was deleted or whose secret, fields, scopes or status changed.
+
+        The server calls it after the keyring's write (``rrext_credentials``
+        ``delete`` and ``update``). The row's cached grants go, so its next
+        request reads the row as it is now (a deleted one is refused); each
+        token flow drops the tokens, refusals and loaded keys it kept for the
+        row; and the row's open database sessions on the login lane are cut,
+        a login in progress on it refused at ``track``; and its gRPC streams
+        are reset.
+
+        It waits until the change is done on the proxy's loop, as
+        :meth:`revoke_engine` does: when it returns, the row's old secret
+        serves no new request.
+
+        Args:
+            row_id: The row's id; an empty one does nothing.
+
+        Raises:
+            TimeoutError: The proxy's loop did not run the change in time; it
+                still runs when the loop gets to it.
+        """
+        if not row_id:
+            return
+        self._on_proxy_loop(self._withdraw_row, row_id)
+
+    def _withdraw_row(self, row_id: str) -> None:
+        """
+        Drop a keyring row's cached grants, its flows' tokens, its login lane sessions and its gRPC streams, on the proxy's loop.
+
+        All of it happens in this one call, for the reason in :meth:`_withdraw`.
+        Each step runs whatever an earlier one raised, so one failing never
+        leaves a session or a stream on the row relaying; the first failure
+        is raised once all have run.
+
+        Args:
+            row_id: The row's id.
+
+        Raises:
+            Exception: The first step that failed, after the others ran.
+        """
+        failures: List[BaseException] = []
+
+        def step(fn: Callable[..., None], *args: Any) -> None:
+            try:
+                fn(*args)
+            except Exception as error:  # noqa: BLE001 - raised after the other steps
+                failures.append(error)
+
+        # Step 1: the cache, so the row's next request or login reads the row again
+        step(self._identity.forget_row, row_id)
+
+        # Step 2: each token flow a served type mints with, once: types may share one
+        seen = set()
+        for ctype in self._types:
+            flow = getattr(ctype, 'token_flow', None)
+            if flow is None or id(flow) in seen:
+                continue
+            seen.add(id(flow))
+            step(flow.forget_row, row_id)
+
+        # Step 3: the open database sessions
+        lane = self._lane
+        if lane is not None:
+            step(lane.close_row, row_id)
+
+        # Step 4: the gRPC streams relaying on the row's key
+        relay = self._grpc
+        if relay is not None:
+            step(relay.close_row, row_id)
+
+        # Step 5: the WebSocket relay's sockets on the row's key (R328)
+        sockets = self._sockets
+        if sockets is not None:
+            step(sockets.close_row, row_id)
+
+        if failures:
+            raise failures[0]
+
+    async def test_connection(
+        self,
+        provider: str,
+        row_id: str,
+        targets: Sequence[str] = (),
+        *,
+        listing: bool = False,
+        audit: Callable[[str], None] = lambda _line: None,
+    ) -> Dict[str, Any]:
+        """
+        Run a connection's Test on the proxy's loop, with the listener's upstream client and TLS clients (R344 group 4b).
+
+        Awaited from the server's loop. See :func:`~ai.egress.connection_test.run_connection_test`.
+
+        Args:
+            provider: The connection's credential type.
+            row_id: Its keyring row.
+            targets: The targets a scoped test is run for.
+            listing: Run the type's ``testList``.
+            audit: Where each request's audit line goes, marked as a test.
+
+        Returns:
+            The Test's answer.
+
+        Raises:
+            ProxyCoreError: The service is not running.
+            ValueError: The proxy serves no such type.
+        """
+        from .connection_test import row_grants, run_connection_test
+
+        core, clients = self._core, self._clients
+        if core is None or clients is None:
+            raise ProxyCoreError('The egress proxy is not running')
+        ctype = self._types.get(provider)
+        if ctype is None:
+            raise ValueError(f'The egress proxy knows no {provider!r} credential type')
+
+        # A gRPC test's relay is made as the listener's is: the same upstream TLS, destinations and token flow
+        served = self._grpc
+        grpc_relay = None
+        if served is not None:
+
+            def grpc_relay(identity: Any, types: CredentialTypes, meter: Meter) -> GrpcRelay:
+                return GrpcRelay(
+                    identity=identity,
+                    types=types,
+                    flow_client=served.flow_client,
+                    meter=meter,
+                    allow_private=served.allow_private,
+                    extra_refused=served.extra_refused,
+                    resolver=served.resolver,
+                    context=served.context,
+                )
+
+        pending = asyncio.run_coroutine_threadsafe(
+            run_connection_test(
+                ctype,
+                targets,
+                grant_for=row_grants(ctype, row_id),
+                client=clients[0],
+                tls_clients=self._tls_clients,
+                grpc_relay=grpc_relay,
+                listing=listing,
+                audit=audit,
+            ),
+            core.loop,
+        )
+        return await asyncio.wrap_future(pending)
 
     def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:
         """
@@ -782,7 +962,7 @@ class EgressService:
                 pass
 
         # Step 2: from another thread, under the lifecycle lock so the core
-        # cannot stop meanwhile; with no core, nothing reads the cache
+        # cannot stop before the change is queued; with no core, nothing reads the cache
         with self._lifecycle:
             core = self._core
             if core is None:
@@ -798,4 +978,9 @@ class EgressService:
             async def change() -> None:
                 fn(*args)
 
-            core.call(change(), _CALL_WAIT)
+            pending = asyncio.run_coroutine_threadsafe(change(), core.loop)
+
+        # Step 4: the wait, outside the lock: a worker thread waiting here
+        # (forget_row) must not hold the lock that a change queued from the
+        # server's loop (forget_control) takes, or that loop stalls behind it
+        pending.result(_CALL_WAIT)

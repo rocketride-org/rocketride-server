@@ -61,7 +61,8 @@ from ai.egress.task_identity import KeyringAccountStore
 from ai.egress.usage import Usage
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_metrics import TaskMetrics
-from ai.modules.task.task_server import ControlRegistry, TaskServer
+from ai.modules.task import task_credentials
+from ai.modules.task.task_server import ControlRegistry, EgressStartError, TaskServer
 
 from . import test_task_engine as engine_tests
 
@@ -303,6 +304,32 @@ async def test_a_revoke_that_fails_does_not_stop_the_teardown():
     t._teardown.assert_awaited_once()
 
 
+def test_forgetting_a_keyring_row_with_no_proxy_running_does_nothing():
+    """OSS without a proxy: a deleted or changed connection has nothing to tell."""
+    _server().egress_forget_row('row-1')
+
+
+def test_forgetting_a_keyring_row_reaches_the_proxy_and_a_failure_is_logged_naming_the_row_and_swallowed(
+    monkeypatch,
+):
+    """The proxy is told the row's id; one that cannot be told is a warning, never a failure of the caller."""
+    told = []
+    service = SimpleNamespace(forget_row=told.append)
+    _server(service).egress_forget_row('row-1')
+    assert told == ['row-1']
+
+    said = []
+    monkeypatch.setattr('ai.modules.task.task_server.warning', said.append)
+
+    def failing(row_id):
+        raise TimeoutError('the proxy loop is busy: sk-SECRET-in-text')  # gitleaks:allow (a fixture)
+
+    _server(SimpleNamespace(forget_row=failing)).egress_forget_row('row-2')
+    # its type alone: an error's text could quote what the row held
+    assert len(said) == 1 and 'row-2' in said[0] and 'TimeoutError' in said[0]
+    assert 'sk-SECRET' not in said[0] and 'busy' not in said[0]
+
+
 # ---------------------------------------------------------------------------
 # holds, and the release of a hold
 # ---------------------------------------------------------------------------
@@ -411,13 +438,14 @@ async def test_private_addresses_are_reachable_off_the_hosted_server_and_by_the_
 
 
 @pytest.mark.parametrize('value', ['yes', 1, 0, 'false', []])
-async def test_an_allow_private_setting_that_is_no_boolean_starts_no_proxy(monkeypatch, value):
-    """A typo must not open the provider's network, nor close an operator's without saying: the proxy does not start."""
+async def test_an_allow_private_setting_that_is_no_boolean_stops_the_boot(monkeypatch, value):
+    """A typo must not open the provider's network, nor close an operator's without saying: the server does not boot (R344 L11)."""
     built = MagicMock()
     monkeypatch.setattr(ai.egress.service, 'EgressService', built)
     ts = _server(config={'egress': {'allow_private': value}})
 
-    ts.start_egress()
+    with pytest.raises(EgressStartError, match=r'"egress\.allow_private" setting must be true or false'):
+        ts.start_egress()
 
     built.assert_not_called()
     assert ts._egress is None
@@ -444,16 +472,78 @@ async def test_the_operators_refused_ranges_reach_the_service(monkeypatch, confi
 
 
 @pytest.mark.parametrize('value', ['10.0.0.0/8', {'a': 1}, 8, '', {}, 0, False])
-async def test_refused_ranges_that_are_no_list_start_no_proxy(monkeypatch, value):
-    """A typo must not leave the cluster reachable without saying: the proxy does not start."""
+async def test_refused_ranges_that_are_no_list_stop_the_boot(monkeypatch, value):
+    """A typo must not leave the cluster reachable without saying: the server does not boot (R344 L11)."""
     built = MagicMock()
     monkeypatch.setattr(ai.egress.service, 'EgressService', built)
     ts = _server(config={'egress': {'refused_ranges': value}})
 
-    ts.start_egress()
+    with pytest.raises(EgressStartError, match=r'"egress\.refused_ranges" setting must be a list of CIDR blocks'):
+        ts.start_egress()
 
     built.assert_not_called()
     assert ts._egress is None
+
+
+@pytest.mark.parametrize(
+    ('config', 'cause'),
+    [
+        ({'egress': 'on'}, 'the "egress" setting must be an object, not str'),
+        ({'egress': []}, 'the "egress" setting must be an object, not list'),
+        ({'egress': {'enabled': 'false'}}, 'the "egress.enabled" setting must be true or false'),
+        ({'egress': {'enabled': 0}}, 'the "egress.enabled" setting must be true or false'),
+    ],
+)
+async def test_a_malformed_egress_setting_stops_the_boot_naming_it(monkeypatch, config, cause):
+    # R344 L11: never a log line and a server that refuses every credentialed node
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config=config)
+
+    with pytest.raises(EgressStartError) as stopped:
+        ts.start_egress()
+
+    assert str(stopped.value).startswith(f'The egress proxy cannot start: {cause}.')
+    assert '"egress": {"enabled": false}' in str(stopped.value)
+    built.assert_not_called()
+
+
+async def test_a_proxy_that_fails_to_build_or_start_stops_the_boot_with_its_error(monkeypatch):
+    # A port in use, a library missing: the error's kind and text, never "engines run without it"
+    class _PortInUse:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            raise OSError(10048, 'only one usage of each socket address is normally permitted')
+
+    monkeypatch.setattr(ai.egress.service, 'EgressService', _PortInUse)
+    ts = _server(config={})
+
+    with pytest.raises(
+        EgressStartError, match=r'cannot start: OSError: .*only one usage of each socket address'
+    ) as stopped:
+        ts.start_egress()
+
+    assert isinstance(stopped.value.__cause__, OSError)
+    assert ts._egress is None
+
+
+async def test_turned_off_by_its_operator_the_server_boots_and_a_credentialed_node_is_refused_naming_the_setting(
+    monkeypatch,
+):
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config={'egress': {'enabled': False}})
+
+    ts.start_egress()  # no error: the operator chose it
+
+    built.assert_not_called()
+    assert ts._egress is None and ts._credential_value_of() is None
+    assert task_credentials.EGRESS_OFF == 'egress_off'
+    assert task_credentials.EGRESS_OFF_MESSAGE == (
+        "this server's egress proxy is turned off (egress.enabled is false); nodes that need a credential cannot run here"
+    )
 
 
 async def test_the_hosted_server_without_refused_ranges_says_so(monkeypatch):
@@ -472,20 +562,17 @@ async def test_the_hosted_server_without_refused_ranges_says_so(monkeypatch):
     await ts.shutdown()
 
 
-async def test_a_proxy_that_cannot_start_leaves_the_server_running_without_it(monkeypatch):
-    """The listeners could not bind: the error is logged, the server goes on, and its launches get no block."""
+async def test_a_proxy_whose_listeners_cannot_bind_stops_the_boot(monkeypatch):
+    """The listeners could not bind: the server does not boot, naming the error (R344 L11; it used to run on without one)."""
     built = MagicMock()
     built.return_value.start.side_effect = OSError('address already in use')
     monkeypatch.setattr(ai.egress.service, 'EgressService', built)
     ts = _server()
 
-    ts.start_egress()
+    with pytest.raises(EgressStartError, match='cannot start: OSError: address already in use'):
+        ts.start_egress()
 
     assert ts._egress is None
-    t, launches = _launchable(ts)
-    with pytest.raises(_LaunchStop):
-        await TaskEngine.start_task(t)
-    assert 'egress' not in json.loads(launches[0].task_file)
     await ts.shutdown()
 
 
