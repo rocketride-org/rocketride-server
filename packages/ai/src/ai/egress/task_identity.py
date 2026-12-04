@@ -569,6 +569,31 @@ async def grant_for_row(
     )
 
 
+def routed_origin(row: AccountRef, ctype: CredentialType) -> Optional[str]:
+    """
+    Where the proxy sends a row's requests, as :func:`grant_for_row` decides it, or None when it would refuse the row.
+
+    The row's fields as its type reads them (a saved origin read into an
+    empty origin field, :func:`~ai.egress.origins.effective_fields`), then
+    the type's own choice among them (a connection's ``customOrigin``, a
+    region, a host template, a fixed origin, the origin field).
+
+    Args:
+        row: The keyring row (its non-secret fields and saved origin).
+        ctype: Its credential type.
+
+    Returns:
+        The origin, or None when the proxy would refuse the row's origin
+        (``saved_origin``, ``no_origin``, ``bad_origin``, ``bad_region``).
+    """
+    if origin_problem(row, ctype) is not None:
+        return None
+    try:
+        return _origin(ctype, _plain_fields(effective_fields(row, ctype)))
+    except IdentityError:
+        return None
+
+
 #: What a login origin's host may not hold: a scheme, a path, a query, a user part, a backslash, a
 #: bracket, or anything outside printable ASCII (a space, a control, or a character such as a
 #: fullwidth colon that the URL parser refuses); checked on the bare host, after an IPv6 literal's

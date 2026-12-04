@@ -1399,6 +1399,44 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
     assert entries[2] == {'buckets': ['photos']}
 
 
+def test_a_pin_follows_the_endpoint_the_proxy_routes_to_and_fills_the_access_key_id_only(monkeypatch):
+    """The store a pin holds for is judged where the proxy sends the connection; a pin naming another field gives no key."""
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_credentials import fill_state_key
+
+    monkeypatch.setattr(
+        task_credentials,
+        'load_credential_types',
+        lambda: {
+            's3': {
+                'properties': [
+                    {'name': 'endpoint', 'path': 'endpoint'},
+                    {'name': 'region', 'path': 'region'},
+                    {'name': 'accessKeyId', 'path': 'accessKeyId'},
+                    {'name': 'secretAccessKey', 'path': 'secretAccessKey', 'secret': True},
+                ]
+            }
+        },
+    )
+    pin = {'key': 'http://127.0.0.1:9000/{=accessKeyId}', 'store': ['127.0.0.1:9000']}
+
+    def connection(origin, **fields):
+        return AccountRef(
+            row_id='r', scope='user', provider='s3', name='Store', origin=origin, fields=fields, scopes=()
+        )
+
+    # Saved with its endpoint in a field and no origin of its own: the proxy sends it there, so the pin holds
+    fresh = connection('', endpoint='http://127.0.0.1:9000', accessKeyId='minio-id')
+    assert fill_state_key(pin, fresh) == 'http://127.0.0.1:9000/minio-id'
+    # The endpoint field wins over a saved origin, as at the proxy: another store, no key
+    moved = connection('http://127.0.0.1:9000', endpoint='http://127.0.0.1:9001', accessKeyId='minio-id')
+    assert fill_state_key(pin, moved) is None
+    # A pin naming any field but the access key ID gives no key, even a plain one the connection holds
+    other = {'key': 'http://127.0.0.1:9000/{=region}', 'store': ['127.0.0.1:9000']}
+    assert fill_state_key(other, connection('', endpoint='http://127.0.0.1:9000', region='us-east-1')) is None
+
+
 #: A secure parameter's value once the deployment secret decrypts it: what no task file may ever hold.
 PLAIN_SECRET = 'decrypted-api-key-5ec7e7-never-in-a-task-file'
 
