@@ -42,19 +42,24 @@ from ..types import SessionChanged, require_session, require_standing, session_s
 _STORE_CHANGES = frozenset({'fs_write', 'fs_close', 'fs_delete', 'fs_mkdir', 'fs_rmdir', 'fs_rename', 'fs_put_json'})
 
 
-def _store_session_changed(subcommand: str) -> str:
+def _store_session_changed(subcommand: str, args: Dict[str, Any]) -> str:
     """
     The refusal of a store request whose session was replaced while it ran (R324).
 
+    A write open counts as a change: an open that spans a session change
+    closes its write handle, which can commit an empty file
+    (``_store_fs_open``).
+
     Args:
         subcommand: The store subcommand that ran.
+        args: Its arguments (an open's ``mode``).
 
     Returns:
         For a change, that it may have been made and how to see it (sending
         it again could make it twice); for a read, that its answer was not
         sent.
     """
-    if subcommand in _STORE_CHANGES:
+    if subcommand in _STORE_CHANGES or (subcommand == 'fs_open' and args.get('mode', 'r') == 'w'):
         return (
             'The session changed while the request ran, so its answer was not sent: look at the file to see what stands'
         )
@@ -163,9 +168,9 @@ class StoreCommands(DAPConn):
                     raise
                 except Exception:
                     if session_standing(getattr(self, '_account_info', None)) != standing:
-                        raise SessionChanged(_store_session_changed(subcommand)) from None
+                        raise SessionChanged(_store_session_changed(subcommand, args)) from None
                     raise
-                require_standing(self, standing, _store_session_changed(subcommand))
+                require_standing(self, standing, _store_session_changed(subcommand, args))
                 return response
             else:
                 raise ValueError(f'Unknown subcommand: {subcommand}')
