@@ -164,51 +164,43 @@ def shared_instance():
 # ---------------------------------------------------------------------------
 
 
+# id: (setup DDL, the call, the exact message or None, text it must carry, text it must not)
+_EXECUTE_ERRORS = {
+    'names-the-missing-table': (
+        None,
+        {'sql': 'SELECT * FROM no_such_table'},
+        None,
+        ('no_such_table', 'no such table'),
+        (),
+    ),
+    'names-the-offending-column': (
+        'CREATE TABLE widgets (id INTEGER PRIMARY KEY)',
+        {'sql': 'SELECT no_such_column FROM widgets'},
+        None,
+        ('no_such_column',),
+        (),
+    ),
+    'does-not-point-at-server-logs': (None, {'sql': 'THIS IS NOT SQL'}, None, (), ('check server logs',)),
+    'no-statement-or-parameter-echo': (
+        'CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)',
+        {'sql': 'SELECT no_such_column FROM users WHERE email = $1', 'params': ['ada@example.com']},
+        'SQL execution failed: no such column: no_such_column',
+        (),
+        ('ada@example.com', *_ECHO),
+    ),
+    # The driver's own sentence may quote the fragment it stopped on; only the echo tail is cut.
+    'primary-sentence-verbatim': (
+        'CREATE TABLE widgets (label TEXT)',
+        {'sql': "INSERT INTO widgets VALUES 'hunter2'"},
+        'SQL execution failed: near "\'hunter2\'": syntax error',
+        ('hunter2',),
+        _ECHO,
+    ),
+}
+
+
 @pytest.mark.parametrize(
-    'setup, call, exact, present, absent',
-    [
-        pytest.param(
-            None,
-            {'sql': 'SELECT * FROM no_such_table'},
-            None,
-            ('no_such_table', 'no such table'),
-            (),
-            id='names-the-missing-table',
-        ),
-        pytest.param(
-            'CREATE TABLE widgets (id INTEGER PRIMARY KEY)',
-            {'sql': 'SELECT no_such_column FROM widgets'},
-            None,
-            ('no_such_column',),
-            (),
-            id='names-the-offending-column',
-        ),
-        pytest.param(
-            None,
-            {'sql': 'THIS IS NOT SQL'},
-            None,
-            (),
-            ('check server logs',),
-            id='does-not-point-at-server-logs',
-        ),
-        pytest.param(
-            'CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)',
-            {'sql': 'SELECT no_such_column FROM users WHERE email = $1', 'params': ['ada@example.com']},
-            'SQL execution failed: no such column: no_such_column',
-            (),
-            ('ada@example.com', *_ECHO),
-            id='no-statement-or-parameter-echo',
-        ),
-        # The driver's own sentence may quote the fragment it stopped on; only the echo tail is cut.
-        pytest.param(
-            'CREATE TABLE widgets (label TEXT)',
-            {'sql': "INSERT INTO widgets VALUES 'hunter2'"},
-            'SQL execution failed: near "\'hunter2\'": syntax error',
-            ('hunter2',),
-            _ECHO,
-            id='primary-sentence-verbatim',
-        ),
-    ],
+    'setup, call, exact, present, absent', list(_EXECUTE_ERRORS.values()), ids=list(_EXECUTE_ERRORS)
 )
 def test_execute_error_text(instance, setup, call, exact, present, absent):
     """A failed statement raises with the driver's message and without SQLAlchemy's echo."""
@@ -236,136 +228,6 @@ def test_execute_still_refuses_when_the_gate_is_off(instance):
     instance.IGlobal.allow_execute = False
     with pytest.raises(ValueError, match='allow_execute'):
         instance.execute({'sql': 'SELECT 1'})
-
-
-def test_execute_raw_query_returns_a_dict_for_ddl_and_select(instance):
-    """_executeRawQuery returns the shaped dict or raises; never None."""
-    ddl = instance._executeRawQuery('CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)')
-    assert isinstance(ddl, dict)
-    assert set(ddl) == {'rows', 'affected_rows'}
-
-    select = instance._executeRawQuery('SELECT label FROM widgets')
-    assert isinstance(select, dict)
-    assert select == {'rows': [], 'affected_rows': 0}
-
-
-# ---------------------------------------------------------------------------
-# _validateQuery's error text on the ungated get_sql / get_data lanes
-# ---------------------------------------------------------------------------
-
-_SECRET_QUERY = "SELECT secret FROM no_such_table WHERE token = 'hunter2'"
-
-
-def _always_generates(query):
-    """Stub _buildSQLQueryOnce with an LLM that keeps proposing one query."""
-
-    def _once(self, question_text, *, limit=250, previous_sql=None, error=None):
-        return {'isValid': True, 'query': query}
-
-    return _once
-
-
-def test_validate_query_reports_the_driver_message_without_the_statement_echo(instance):
-    with instance.IGlobal.engine.connect() as conn:
-        ok, message = instance.IGlobal._validateQuery(conn, _SECRET_QUERY)
-
-    assert ok is False
-    assert 'no such table' in message.lower()
-    for text in (*_ECHO, 'hunter2'):
-        assert text not in message
-
-
-def test_validate_query_accepts_a_statement_the_database_can_plan(instance):
-    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY)'})
-
-    with instance.IGlobal.engine.connect() as conn:
-        assert instance.IGlobal._validateQuery(conn, 'SELECT id FROM widgets') == (True, '')
-
-
-@pytest.mark.parametrize('lane', ['get_sql', 'get_data'])
-def test_rejection_carries_no_statement_echo(instance, monkeypatch, lane):
-    """Neither lane consults allow_execute, so it is off here; the rejection must still be formatted."""
-    instance.IGlobal.allow_execute = False
-    instance.IGlobal.max_validation_attempts = 1
-    monkeypatch.setattr(_TestableInstance, '_buildSQLQueryOnce', _always_generates(_SECRET_QUERY))
-
-    result = getattr(instance, lane)({'question': 'show me the secrets'})
-
-    assert result['valid'] is False
-    assert 'no such table' in result['error'].lower()
-    for text in ('[SQL:', '[parameters:', 'hunter2'):
-        assert text not in result['error']
-
-
-# ---------------------------------------------------------------------------
-# _isDbFailure and _format_table
-# ---------------------------------------------------------------------------
-
-
-def _clickhouse_style_error():
-    """clickhouse-sqlalchemy's shape: a plain Exception carrying ``.orig``."""
-
-    class _DatabaseException(Exception):
-        pass
-
-    exc = _DatabaseException('Code: 47.')
-    exc.orig = Exception('Code: 47.')
-    return exc
-
-
-@pytest.mark.parametrize(
-    'exc, expected',
-    [
-        pytest.param(NoSuchTableError('widgets'), True, id='sqlalchemy-error'),
-        pytest.param(
-            DBAPIError.instance(
-                'INSERT INTO t (v) VALUES (%(b1)s)', {'b1': 'x'}, Exception('boom'), dbapi_base_err=Exception
-            ),
-            True,
-            id='dbapi-error',
-        ),
-        pytest.param(_clickhouse_style_error(), True, id='clickhouse-orig'),
-        # The max_execute_rows overflow must stay a re-raise.
-        pytest.param(RuntimeError('EXECUTE query exceeded max_execute_rows=1000'), False, id='row-limit-overflow'),
-        pytest.param(KeyError('table'), False, id='key-error'),
-        pytest.param(ValueError('bad params'), False, id='value-error'),
-    ],
-)
-def test_is_db_failure(exc, expected):
-    assert _isDbFailure(exc) is expected
-
-
-_FK = {'columns': ['maker_id'], 'referred_table': 'makers', 'referred_columns': ['id']}
-
-
-@pytest.mark.parametrize(
-    'reflected, expected',
-    [
-        pytest.param(
-            {'columns': [('id', 'INTEGER'), ('maker_id', 'INTEGER')], 'primary_key': ['id'], 'foreign_keys': [_FK]},
-            {
-                'columns': [{'column': 'id', 'type': 'INTEGER'}, {'column': 'maker_id', 'type': 'INTEGER'}],
-                'primary_key': ['id'],
-                'foreign_keys': [_FK],
-            },
-            id='full',
-        ),
-        pytest.param(
-            {'columns': [('label', 'TEXT')], 'primary_key': [], 'foreign_keys': []},
-            {'columns': [{'column': 'label', 'type': 'TEXT'}]},
-            id='empty-keys-omitted',
-        ),
-        pytest.param(
-            {'columns': [('label', 'TEXT')]},
-            {'columns': [{'column': 'label', 'type': 'TEXT'}]},
-            id='missing-keys-omitted',
-        ),
-        pytest.param({'columns': []}, {'columns': []}, id='no-columns'),
-    ],
-)
-def test_format_table(reflected, expected):
-    """The per-table shape get_schema and refresh_schema share."""
-    assert _format_table(reflected) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -401,7 +263,42 @@ def test_refresh_schema_matches_get_schema_shape(instance):
     assert refreshed.pop('refreshed_at')
     assert refreshed == instance.get_schema({})
     assert refreshed['tables']['widgets']['primary_key'] == ['id']
-    assert refreshed['tables']['widgets']['foreign_keys'] == [_FK]
+    assert refreshed['tables']['widgets']['foreign_keys'] == [_fk()]
+
+
+def _fk():
+    """A fresh foreign key each call: _format_table must not change its input in place."""
+    return {'columns': ['maker_id'], 'referred_table': 'makers', 'referred_columns': ['id']}
+
+
+@pytest.mark.parametrize(
+    'reflected, expected',
+    [
+        pytest.param(
+            {'columns': [('id', 'INTEGER'), ('maker_id', 'INTEGER')], 'primary_key': ['id'], 'foreign_keys': [_fk()]},
+            {
+                'columns': [{'column': 'id', 'type': 'INTEGER'}, {'column': 'maker_id', 'type': 'INTEGER'}],
+                'primary_key': ['id'],
+                'foreign_keys': [_fk()],
+            },
+            id='full',
+        ),
+        pytest.param(
+            {'columns': [('label', 'TEXT')], 'primary_key': [], 'foreign_keys': []},
+            {'columns': [{'column': 'label', 'type': 'TEXT'}]},
+            id='empty-keys-omitted',
+        ),
+        pytest.param(
+            {'columns': [('label', 'TEXT')]},
+            {'columns': [{'column': 'label', 'type': 'TEXT'}]},
+            id='missing-keys-omitted',
+        ),
+        pytest.param({'columns': []}, {'columns': []}, id='no-columns'),
+    ],
+)
+def test_format_table(reflected, expected):
+    """The per-table shape get_schema and refresh_schema share."""
+    assert _format_table(reflected) == expected
 
 
 @pytest.mark.parametrize('args', [None, {}, {'unexpected': 1}], ids=['none', 'empty', 'unexpected-key'])
@@ -604,23 +501,6 @@ def test_refresh_schema_empties_the_column_map_when_the_table_is_gone(instance):
     instance.refresh_schema({})
 
     assert iglobal.schema == {}
-
-
-def test_insert_follows_a_column_added_and_then_dropped(instance):
-    _create_and_reflect(instance, 'CREATE TABLE widgets (label TEXT)')
-
-    instance.execute({'sql': 'ALTER TABLE widgets ADD COLUMN size INTEGER'})
-    instance.refresh_schema({})
-    assert _compiled_insert_columns(instance, [{'label': 'a', 'size': 7}]) == ['label', 'size']
-    assert instance.execute({'sql': 'SELECT label, size FROM widgets'})['rows'] == [{'label': 'a', 'size': 7}]
-
-    instance.execute({'sql': 'ALTER TABLE widgets DROP COLUMN size'})
-    instance.refresh_schema({})
-    assert _compiled_insert_columns(instance, [{'label': 'b', 'size': 7}]) == ['label']
-    assert instance.execute({'sql': 'SELECT label FROM widgets ORDER BY label'})['rows'] == [
-        {'label': 'a'},
-        {'label': 'b'},
-    ]
 
 
 # ---------------------------------------------------------------------------
@@ -844,6 +724,23 @@ def test_a_failed_reflection_leaves_the_previous_column_map_in_place(file_instan
     assert iglobal.schema == stale
 
 
+def test_insert_follows_a_column_added_and_then_dropped(instance):
+    _create_and_reflect(instance, 'CREATE TABLE widgets (label TEXT)')
+
+    instance.execute({'sql': 'ALTER TABLE widgets ADD COLUMN size INTEGER'})
+    instance.refresh_schema({})
+    assert _compiled_insert_columns(instance, [{'label': 'a', 'size': 7}]) == ['label', 'size']
+    assert instance.execute({'sql': 'SELECT label, size FROM widgets'})['rows'] == [{'label': 'a', 'size': 7}]
+
+    instance.execute({'sql': 'ALTER TABLE widgets DROP COLUMN size'})
+    instance.refresh_schema({})
+    assert _compiled_insert_columns(instance, [{'label': 'b', 'size': 7}]) == ['label']
+    assert instance.execute({'sql': 'SELECT label FROM widgets ORDER BY label'})['rows'] == [
+        {'label': 'a'},
+        {'label': 'b'},
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Insert lane column selection
 # ---------------------------------------------------------------------------
@@ -879,162 +776,6 @@ def _compiled_insert_columns(instance, items):
     captured = _captured_inserts(instance, items)
     assert captured, 'no INSERT reached the driver'
     return _statement_columns(captured[0][0])
-
-
-@pytest.mark.parametrize(
-    'ddl, rows, statements, stored',
-    [
-        # The reflected map holds the key; the INSERT still leaves it to the database.
-        pytest.param(
-            'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)',
-            [{'label': 'a'}],
-            [['label']],
-            [{'id': 1, 'label': 'a'}],
-            id='integer-pk-generates-itself',
-        ),
-        pytest.param(
-            'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)',
-            [{'id': 42, 'label': 'a'}],
-            [['id', 'label']],
-            [{'id': 42, 'label': 'a'}],
-            id='supplied-pk-is-bound',
-        ),
-        pytest.param(
-            'CREATE TABLE ids (id INTEGER PRIMARY KEY)',
-            [{'label': 'ignored'}],
-            [[]],
-            [{'id': 1}],
-            id='generated-only-table-default-values',
-        ),
-        pytest.param(
-            'CREATE TABLE ids (id INTEGER PRIMARY KEY)',
-            [{}, {}, {}],
-            [[], [], []],
-            [{'id': 1}, {'id': 2}, {'id': 3}],
-            id='generated-only-table-one-statement-per-row',
-        ),
-        # Reflection cannot see triggers, so an ungenerated sole key is still the database's call.
-        pytest.param(
-            'CREATE TABLE codes (code TEXT PRIMARY KEY)',
-            [{'label': 'ignored'}],
-            [[]],
-            [{'code': None}],
-            id='ungenerated-sole-pk-default-values',
-        ),
-        # Key presence is decided per row: three runs, input order kept.
-        pytest.param(
-            'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)',
-            [{'label': 'a'}, {'id': 42, 'label': 'b'}, {'label': 'c'}],
-            [['label'], ['id', 'label'], ['label']],
-            [{'id': 1, 'label': 'a'}, {'id': 42, 'label': 'b'}, {'id': 43, 'label': 'c'}],
-            id='mixed-supplied-and-generated-keys',
-        ),
-        # An explicit null on a database-owned column means "no value".
-        pytest.param(
-            'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)',
-            [{'id': None, 'label': 'a'}],
-            [['label']],
-            [{'id': 1, 'label': 'a'}],
-            id='explicit-null-generated-key-omitted',
-        ),
-        pytest.param(
-            "CREATE TABLE notes (label TEXT, created_at TEXT NOT NULL DEFAULT 'now')",
-            [{'label': 'a', 'created_at': None}],
-            [['label']],
-            [{'label': 'a', 'created_at': 'now'}],
-            id='explicit-null-not-null-default-omitted',
-        ),
-        pytest.param(
-            "CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT, note TEXT DEFAULT 'unset')",
-            [{'label': 'a', 'note': None}],
-            [['label']],
-            [{'id': 1, 'label': 'a', 'note': 'unset'}],
-            id='explicit-null-nullable-default-omitted',
-        ),
-        pytest.param(
-            'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT, note TEXT)',
-            [{'label': 'a', 'note': None}],
-            [['label', 'note']],
-            [{'id': 1, 'label': 'a', 'note': None}],
-            id='explicit-null-plain-column-bound',
-        ),
-        pytest.param(
-            "CREATE TABLE notes (label TEXT, created_at TEXT NOT NULL DEFAULT 'now')",
-            [{'label': 'a', 'created_at': None}, {'label': 'b'}, {'label': 'c', 'created_at': None}],
-            [['label']],
-            [
-                {'label': 'a', 'created_at': 'now'},
-                {'label': 'b', 'created_at': 'now'},
-                {'label': 'c', 'created_at': 'now'},
-            ],
-            id='explicit-null-and-omission-one-run',
-        ),
-        pytest.param(
-            "CREATE TABLE notes (label TEXT, created_at TEXT NOT NULL DEFAULT 'now')",
-            [{'label': 'a', 'created_at': 'yesterday'}],
-            [['label', 'created_at']],
-            [{'label': 'a', 'created_at': 'yesterday'}],
-            id='supplied-value-beats-server-default',
-        ),
-        pytest.param(
-            'CREATE TABLE widgets (label TEXT, note TEXT)',
-            [{'label': 'a'}],
-            [['label', 'note']],
-            [{'label': 'a', 'note': None}],
-            id='omitted-plain-column-bound-null',
-        ),
-        pytest.param(
-            'CREATE TABLE pairs (a INTEGER, b INTEGER, PRIMARY KEY (a, b))',
-            [{'a': 1, 'b': 2}, {'a': 3}],
-            [['a', 'b'], ['a']],
-            [{'a': 1, 'b': 2}, {'a': 3, 'b': None}],
-            id='composite-pk-half-omitted',
-        ),
-        # A trigger-filled uuid key reflects like this; SQLite can only show the omission.
-        pytest.param(
-            'CREATE TABLE codes (code TEXT PRIMARY KEY, label TEXT)',
-            [{'label': 'a'}],
-            [['label']],
-            [{'code': None, 'label': 'a'}],
-            id='text-pk-left-for-a-trigger',
-        ),
-        pytest.param(
-            "CREATE TABLE codes (code TEXT PRIMARY KEY DEFAULT 'generated', label TEXT)",
-            [{'label': 'a'}],
-            [['label']],
-            [{'code': 'generated', 'label': 'a'}],
-            id='server-default-pk-generates-itself',
-        ),
-    ],
-)
-def test_insert_column_selection(instance, ddl, rows, statements, stored):
-    """Each run binds only the columns the caller owns; the database fills in the rest."""
-    iglobal = _create_and_reflect(instance, ddl)
-
-    captured = _captured_inserts(instance, rows)
-
-    assert [_statement_columns(statement) for statement, _ in captured] == statements
-    for statement, parameters in captured:
-        if not _statement_columns(statement):
-            assert 'DEFAULT VALUES' in statement.upper()
-            assert not parameters
-    if len(rows) == 1 and len(captured) == 1:
-        assert list(captured[0][1]) == [rows[0].get(column) for column in statements[0]]
-    assert instance.execute({'sql': f'SELECT * FROM {iglobal.table} ORDER BY rowid'})['rows'] == stored
-    # The reflected map covers every column, so what is left out was left out by the insert.
-    assert set(iglobal.schema) == set(stored[0])
-
-
-def test_default_values_insert_compiles_for_postgres_mysql_and_sqlite(instance):
-    """Compile-only: no live PostgreSQL or MySQL here."""
-    instance.execute({'sql': 'CREATE TABLE ids (id INTEGER PRIMARY KEY)'})
-    statement = insert(SQLTable('ids', MetaData(), autoload_with=instance.IGlobal.engine))
-
-    assert str(statement.compile(dialect=postgresql.dialect(), column_keys=[])) == (
-        'INSERT INTO ids DEFAULT VALUES RETURNING ids.id'
-    )
-    assert str(statement.compile(dialect=mysql.dialect(), column_keys=[])) == 'INSERT INTO ids () VALUES ()'
-    assert str(statement.compile(dialect=sqlite.dialect(), column_keys=[])) == 'INSERT INTO ids DEFAULT VALUES'
 
 
 def test_insert_after_refresh_does_not_bind_the_generated_primary_key(instance):
@@ -1083,6 +824,127 @@ def test_a_supplied_id_is_dropped_before_a_refresh_and_bound_after(instance):
     assert [(row['id'], row['q']) for row in rows] == [(1, 'why'), (2, 'how'), (501, 'when')]
 
 
+_WIDGETS = 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'
+_IDS = 'CREATE TABLE ids (id INTEGER PRIMARY KEY)'
+_NOTES = "CREATE TABLE notes (label TEXT, created_at TEXT NOT NULL DEFAULT 'now')"
+
+# id: (ddl, rows, the columns each INSERT binds, the rows stored)
+_INSERT_CASES = {
+    # The reflected map holds the key; the INSERT still leaves it to the database.
+    'integer-pk-generates-itself': (_WIDGETS, [{'label': 'a'}], [['label']], [{'id': 1, 'label': 'a'}]),
+    'supplied-pk-is-bound': (_WIDGETS, [{'id': 42, 'label': 'a'}], [['id', 'label']], [{'id': 42, 'label': 'a'}]),
+    'generated-only-table-default-values': (_IDS, [{'label': 'ignored'}], [[]], [{'id': 1}]),
+    'generated-only-table-one-statement-per-row': (_IDS, [{}, {}, {}], [[], [], []], [{'id': 1}, {'id': 2}, {'id': 3}]),
+    # Reflection cannot see triggers, so an ungenerated sole key is still the database's call.
+    'ungenerated-sole-pk-default-values': (
+        'CREATE TABLE codes (code TEXT PRIMARY KEY)',
+        [{'label': 'ignored'}],
+        [[]],
+        [{'code': None}],
+    ),
+    # Key presence is decided per row: three runs, input order kept.
+    'mixed-supplied-and-generated-keys': (
+        _WIDGETS,
+        [{'label': 'a'}, {'id': 42, 'label': 'b'}, {'label': 'c'}],
+        [['label'], ['id', 'label'], ['label']],
+        [{'id': 1, 'label': 'a'}, {'id': 42, 'label': 'b'}, {'id': 43, 'label': 'c'}],
+    ),
+    # An explicit null on a database-owned column means "no value".
+    'explicit-null-generated-key-omitted': (
+        _WIDGETS,
+        [{'id': None, 'label': 'a'}],
+        [['label']],
+        [{'id': 1, 'label': 'a'}],
+    ),
+    'explicit-null-not-null-default-omitted': (
+        _NOTES,
+        [{'label': 'a', 'created_at': None}],
+        [['label']],
+        [{'label': 'a', 'created_at': 'now'}],
+    ),
+    'explicit-null-nullable-default-omitted': (
+        "CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT, note TEXT DEFAULT 'unset')",
+        [{'label': 'a', 'note': None}],
+        [['label']],
+        [{'id': 1, 'label': 'a', 'note': 'unset'}],
+    ),
+    'explicit-null-plain-column-bound': (
+        'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT, note TEXT)',
+        [{'label': 'a', 'note': None}],
+        [['label', 'note']],
+        [{'id': 1, 'label': 'a', 'note': None}],
+    ),
+    'explicit-null-and-omission-one-run': (
+        _NOTES,
+        [{'label': 'a', 'created_at': None}, {'label': 'b'}, {'label': 'c', 'created_at': None}],
+        [['label']],
+        [{'label': label, 'created_at': 'now'} for label in 'abc'],
+    ),
+    'supplied-value-beats-server-default': (
+        _NOTES,
+        [{'label': 'a', 'created_at': 'yesterday'}],
+        [['label', 'created_at']],
+        [{'label': 'a', 'created_at': 'yesterday'}],
+    ),
+    'omitted-plain-column-bound-null': (
+        'CREATE TABLE widgets (label TEXT, note TEXT)',
+        [{'label': 'a'}],
+        [['label', 'note']],
+        [{'label': 'a', 'note': None}],
+    ),
+    'composite-pk-half-omitted': (
+        'CREATE TABLE pairs (a INTEGER, b INTEGER, PRIMARY KEY (a, b))',
+        [{'a': 1, 'b': 2}, {'a': 3}],
+        [['a', 'b'], ['a']],
+        [{'a': 1, 'b': 2}, {'a': 3, 'b': None}],
+    ),
+    # A trigger-filled uuid key reflects like this; SQLite can only show the omission.
+    'text-pk-left-for-a-trigger': (
+        'CREATE TABLE codes (code TEXT PRIMARY KEY, label TEXT)',
+        [{'label': 'a'}],
+        [['label']],
+        [{'code': None, 'label': 'a'}],
+    ),
+    'server-default-pk-generates-itself': (
+        "CREATE TABLE codes (code TEXT PRIMARY KEY DEFAULT 'generated', label TEXT)",
+        [{'label': 'a'}],
+        [['label']],
+        [{'code': 'generated', 'label': 'a'}],
+    ),
+}
+
+
+@pytest.mark.parametrize('ddl, rows, statements, stored', list(_INSERT_CASES.values()), ids=list(_INSERT_CASES))
+def test_insert_column_selection(instance, ddl, rows, statements, stored):
+    """Each run binds only the columns the caller owns; the database fills in the rest."""
+    iglobal = _create_and_reflect(instance, ddl)
+
+    captured = _captured_inserts(instance, rows)
+
+    assert [_statement_columns(statement) for statement, _ in captured] == statements
+    for statement, parameters in captured:
+        if not _statement_columns(statement):
+            assert 'DEFAULT VALUES' in statement.upper()
+            assert not parameters
+    if len(rows) == 1 and len(captured) == 1:
+        assert list(captured[0][1]) == [rows[0].get(column) for column in statements[0]]
+    assert instance.execute({'sql': f'SELECT * FROM {iglobal.table} ORDER BY rowid'})['rows'] == stored
+    # The reflected map covers every column, so what is left out was left out by the insert.
+    assert set(iglobal.schema) == set(stored[0])
+
+
+def test_default_values_insert_compiles_for_postgres_mysql_and_sqlite(instance):
+    """Compile-only: no live PostgreSQL or MySQL here."""
+    instance.execute({'sql': 'CREATE TABLE ids (id INTEGER PRIMARY KEY)'})
+    statement = insert(SQLTable('ids', MetaData(), autoload_with=instance.IGlobal.engine))
+
+    assert str(statement.compile(dialect=postgresql.dialect(), column_keys=[])) == (
+        'INSERT INTO ids DEFAULT VALUES RETURNING ids.id'
+    )
+    assert str(statement.compile(dialect=mysql.dialect(), column_keys=[])) == 'INSERT INTO ids () VALUES ()'
+    assert str(statement.compile(dialect=sqlite.dialect(), column_keys=[])) == 'INSERT INTO ids DEFAULT VALUES'
+
+
 def test_insert_leaves_a_new_not_null_default_column_to_the_database(instance):
     """A NOT NULL DEFAULT column added by DDL and picked up by refresh_schema is not bound NULL."""
     iglobal = instance.IGlobal
@@ -1129,3 +991,105 @@ def test_a_failing_run_rolls_back_the_rows_of_every_other_run(instance):
 
     rows = instance.execute({'sql': 'SELECT label FROM widgets ORDER BY label'})['rows']
     assert rows == [{'label': 'taken'}]
+
+
+# ---------------------------------------------------------------------------
+# _executeRawQuery always returns a dict or raises
+# ---------------------------------------------------------------------------
+
+
+def test_execute_raw_query_returns_a_dict_for_ddl_and_select(instance):
+    """_executeRawQuery returns the shaped dict or raises; never None."""
+    ddl = instance._executeRawQuery('CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)')
+    assert isinstance(ddl, dict)
+    assert set(ddl) == {'rows', 'affected_rows'}
+
+    select = instance._executeRawQuery('SELECT label FROM widgets')
+    assert isinstance(select, dict)
+    assert select == {'rows': [], 'affected_rows': 0}
+
+
+# ---------------------------------------------------------------------------
+# _validateQuery's error text on the ungated get_sql / get_data lanes
+# ---------------------------------------------------------------------------
+
+_SECRET_QUERY = "SELECT secret FROM no_such_table WHERE token = 'hunter2'"
+
+
+def _always_generates(query):
+    """Stub _buildSQLQueryOnce with an LLM that keeps proposing one query."""
+
+    def _once(self, question_text, *, limit=250, previous_sql=None, error=None):
+        return {'isValid': True, 'query': query}
+
+    return _once
+
+
+def test_validate_query_reports_the_driver_message_without_the_statement_echo(instance):
+    with instance.IGlobal.engine.connect() as conn:
+        ok, message = instance.IGlobal._validateQuery(conn, _SECRET_QUERY)
+
+    assert ok is False
+    assert 'no such table' in message.lower()
+    for text in (*_ECHO, 'hunter2'):
+        assert text not in message
+
+
+def test_validate_query_accepts_a_statement_the_database_can_plan(instance):
+    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY)'})
+
+    with instance.IGlobal.engine.connect() as conn:
+        assert instance.IGlobal._validateQuery(conn, 'SELECT id FROM widgets') == (True, '')
+
+
+@pytest.mark.parametrize('lane', ['get_sql', 'get_data'])
+def test_rejection_carries_no_statement_echo(instance, monkeypatch, lane):
+    """Neither lane consults allow_execute, so it is off here; the rejection must still be formatted."""
+    instance.IGlobal.allow_execute = False
+    instance.IGlobal.max_validation_attempts = 1
+    monkeypatch.setattr(_TestableInstance, '_buildSQLQueryOnce', _always_generates(_SECRET_QUERY))
+
+    result = getattr(instance, lane)({'question': 'show me the secrets'})
+
+    assert result['valid'] is False
+    assert 'no such table' in result['error'].lower()
+    for text in ('[SQL:', '[parameters:', 'hunter2'):
+        assert text not in result['error']
+
+
+# ---------------------------------------------------------------------------
+# The database-failure predicate the three except sites share
+# ---------------------------------------------------------------------------
+
+
+def _clickhouse_style_error():
+    """clickhouse-sqlalchemy's shape: a plain Exception carrying ``.orig``."""
+
+    class _DatabaseException(Exception):
+        pass
+
+    exc = _DatabaseException('Code: 47.')
+    exc.orig = Exception('Code: 47.')
+    return exc
+
+
+@pytest.mark.parametrize(
+    'exc, expected',
+    [
+        pytest.param(NoSuchTableError('widgets'), True, id='sqlalchemy-error'),
+        pytest.param(
+            DBAPIError.instance(
+                'INSERT INTO t (v) VALUES (%(b1)s)', {'b1': 'x'}, Exception('boom'), dbapi_base_err=Exception
+            ),
+            True,
+            id='dbapi-error',
+        ),
+        pytest.param(_clickhouse_style_error(), True, id='clickhouse-orig'),
+        # The max_execute_rows overflow must stay a re-raise.
+        pytest.param(RuntimeError('EXECUTE query exceeded max_execute_rows=1000'), False, id='row-limit-overflow'),
+        pytest.param(KeyError('table'), False, id='key-error'),
+        pytest.param(ValueError('bad params'), False, id='value-error'),
+    ],
+)
+def test_is_db_failure(exc, expected):
+    assert _isDbFailure(exc) is expected
