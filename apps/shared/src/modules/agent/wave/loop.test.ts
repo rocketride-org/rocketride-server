@@ -295,6 +295,22 @@ test('show_view and check_app hold their app like use_app: each waits for an ear
 	assert.ok(at(events, 'check local.other start') < at(events, 'show end'), 'a check by id holds nothing and ran alongside');
 });
 
+test('deploy_app waits for an earlier edit of its app in the wave, and publish_app waits for the deploy before it', async () => {
+	const events: string[] = [];
+	const edit = loggedEdit(events, () => sleep(20));
+	const held = (name: string): AgentTool =>
+		stub(name, async () => {
+			events.push(`${name} start`);
+			await sleep(20);
+			events.push(`${name} end`);
+			return 'ok';
+		});
+	const wave = plan(['edit_file', { path: 'apps/daybook-ui/src/App.tsx', n: 0 }], ['deploy_app', { app: 'daybook-ui' }], ['publish_app', { app: 'daybook-ui' }]);
+	await loop(scripted([wave, new Error('stop'), done('stopped')], true), [edit, held('deploy_app'), held('publish_app')]);
+	assert.ok(at(events, 'write 0') < at(events, 'deploy_app start'), 'the deploy packed the app after the edit');
+	assert.ok(at(events, 'deploy_app end') < at(events, 'publish_app start'), 'the publish picked a version after the deploy');
+});
+
 test('two use_app calls on one app run in planned order, even when the first waits on a card, and calls on two apps overlap', async () => {
 	const events: string[] = [];
 	const use = prepared('use_app', async ({ app, n }) => ({

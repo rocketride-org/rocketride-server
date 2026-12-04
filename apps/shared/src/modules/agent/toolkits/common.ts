@@ -164,14 +164,19 @@ export function secretKind(name: string): SecretKind | null {
 }
 
 /** Copies a value, hiding its strings when `secret` (a secret-named key sits above it). */
-function redactValue(value: unknown, secret: boolean): unknown {
-	if (typeof value === 'string') return secret && !PLACEHOLDER.test(value) ? REDACTED : value;
-	if (Array.isArray(value)) return value.map((item) => redactValue(item, secret));
+function redactValue(value: unknown, secret: boolean, hide: (text: string) => string): unknown {
+	if (typeof value === 'string') {
+		if (!secret || PLACEHOLDER.test(value)) return value;
+		// a marker stands for the value as its file wrote it, which a .pipe writes JSON-escaped
+		const marked = hide(JSON.stringify(value).slice(1, -1));
+		return MARKER.test(marked) ? marked : REDACTED;
+	}
+	if (Array.isArray(value)) return value.map((item) => redactValue(item, secret, hide));
 	if (!isWalkable(value)) return value;
 
 	const out: Record<string, unknown> = {};
 	for (const [key, child] of Object.entries(value)) {
-		out[key] = redactValue(child, secret || secretKind(key) !== null);
+		out[key] = redactValue(child, secret || secretKind(key) !== null, hide);
 	}
 	return out;
 }
@@ -179,10 +184,14 @@ function redactValue(value: unknown, secret: boolean): unknown {
 /**
  * Copies a value with every string under a secret-named key (see `secretKind`) replaced by
  * `[redacted]`. That includes `token`: node configs use it for real secrets. `${NAME}`
- * placeholders stay. Returns a deep copy; the input is not changed.
+ * placeholders and file markers stay, and a value `hide` turns into a marker shows as that
+ * marker: `[redacted]` copied into a file would be saved over the key. Returns a deep copy;
+ * the input is not changed.
+ *
+ * @param hide - Hides the values the run's file tools hid.
  */
-export function redactSecrets<T>(value: T): T {
-	return redactValue(value, false) as T;
+export function redactSecrets<T>(value: T, hide: (text: string) => string = (text) => text): T {
+	return redactValue(value, false, hide) as T;
 }
 
 // =============================================================================
@@ -382,7 +391,7 @@ export function looksLikeCredential(text: string): string | null {
  * pretty-printed, and clipped.
  */
 export function toolText(value: unknown, hint: string, hide = (text: string): string => text): string {
-	return clip(hide(JSON.stringify(redactSecrets(value), null, 1) ?? 'null'), hint);
+	return clip(hide(JSON.stringify(redactSecrets(value, hide), null, 1) ?? 'null'), hint);
 }
 
 // =============================================================================

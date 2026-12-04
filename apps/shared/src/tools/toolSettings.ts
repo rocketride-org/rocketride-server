@@ -85,7 +85,7 @@ const GRANT_SETTINGS: Readonly<Record<Grant, { readonly key: string; readonly or
 	fileDeletes: {
 		key: 'rocketride.pipeBuilder.agentAllowFileDeletes',
 		order: 14,
-		description: 'Let the agent delete files and folders in your workspace without asking. Always allow on a card turns this on.',
+		description: 'Let the agent delete files in your workspace without asking. Always allow on a card turns this on. Deleting a folder always asks.',
 	},
 	appDeploys: {
 		key: 'rocketride.pipeBuilder.agentAllowAppDeploys',

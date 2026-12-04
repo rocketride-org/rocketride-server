@@ -182,13 +182,18 @@ const PROVIDER_REFUSAL = /\b40[13]\b|authentication|unauthori[sz]ed|forbidden|in
 /** The provider is busy or down: asking again now would bill again and likely fail. */
 const PROVIDER_BUSY = /\b429\b|\b5\d\d\b|overloaded|rate[ _-]?limit|timeout|timed out/i;
 
+/** The codes of a refused submit() that one fresh send gets past: the control's engine was stopped, or never confirmed running (packages/ai/src/ai/modules/task/types.py). */
+const ENGINE_GONE_CODES: ReadonlySet<string> = new Set(['TASK_ENGINE_UNAVAILABLE', 'TASK_ENGINE_START_FAILED']);
+
 /**
  * The one place provider and engine failures get a meaning.
  *
  *   what happened                                retryable  billed  key
  *   no client (the send)                         no         no      -
  *   submit() threw TASK_AUTH_REQUIRED            no         no      missing
- *   submit() threw anything else                 yes        yes     -
+ *   submit() threw an ENGINE_GONE_CODES code     yes        no      -
+ *   submit() threw any other server code         no         no      -
+ *   submit() threw with no code                  yes        yes     -
  *   a refusal in the answer                      yes        no      rejected
  *   the provider is busy or down                 no         yes     -
  *   any other **LLM error**                      yes        yes     -
@@ -196,8 +201,10 @@ const PROVIDER_BUSY = /\b429\b|\b5\d\d\b|overloaded|rate[ _-]?limit|timeout|time
  *   a turn the engine refused (invalid_request)  no         no      -
  *   a turn the provider failed (provider_error)  as any other answer's text: it names the exception type
  *
- * A thrown submit() counts as billed because it hides whether the start or the request failed, and
- * keeping the meter's reservation is the safe side. Retrying a refusal is what makes a fixed key
+ * A server code (OUT_OF_CREDITS, for one) is a refusal before the request reached the provider, so
+ * nothing was billed and the server's own message says why. A thrown submit() with no code counts
+ * as billed because it hides whether the start or the request failed, and keeping the meter's
+ * reservation is the safe side. Retrying a refusal is what makes a fixed key
  * work: the fresh send restarts the control that refused, which reads the connection again, so a
  * refusal is not believed until the restarted control repeats it. "Any other" is retryable for the
  * same reason: a key error this list fails to recognise costs one restart and cannot strand the user
@@ -210,6 +217,8 @@ function failureOf(provider: ProviderId, cause: { thrown: unknown } | { answer: 
 			const section = agentConnectionsSection(pipelineKeyOf(cause.thrown) || agentKeyOf(provider));
 			return new ModelFailure(`Choose an ${title} connection for the agent.`, { retryable: false, billed: false, key: { state: 'missing', provider: title, section } });
 		}
+		const code = typeof cause.thrown === 'object' && cause.thrown !== null && 'code' in cause.thrown ? cause.thrown.code : undefined;
+		if (typeof code === 'string') return new ModelFailure(messageOf(cause.thrown), { retryable: ENGINE_GONE_CODES.has(code), billed: false });
 		return new ModelFailure(`The model pipeline stopped responding: ${messageOf(cause.thrown)}`, { retryable: true, billed: true });
 	}
 	if (PROVIDER_REFUSAL.test(cause.answer)) {

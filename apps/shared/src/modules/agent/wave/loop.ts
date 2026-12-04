@@ -378,6 +378,8 @@ function cleanPath(value: unknown): string[] {
  * the page under it, and two calls on one app run in planned order, before either one's clock starts.
  * check_app holds its app's folder for the same reason: it builds the app's preview, maybe the one
  * the user has open, which a show_view of the app can move and restart.
+ * deploy_app and publish_app hold it too: a deploy packs the app's files, so an edit planned before
+ * it is in the version, and a publish picks the newest built version, so a deploy planned before it is.
  * show_view holds the app folder or pipeline file it shows: an edit planned before it is in place
  * when the view opens, and one planned after it lands while the user watches.
  */
@@ -394,10 +396,12 @@ function writePaths(call: ToolCall): string[] {
 		case 'create_app':
 			return typeof args.appName === 'string' ? cleanPath(`apps/${args.appName}-ui`) : [];
 		// use_app refuses anything but the app's folder, bare or as apps/<folder>, so its key always matches.
-		// check_app also takes a manifest id or a name; that key (apps/local.daybook) holds no real path, so
-		// such a call orders against nothing
+		// check_app, deploy_app and publish_app also take a manifest id or a name; that key (apps/local.daybook)
+		// holds no real path, so such a call orders against nothing
 		case 'use_app':
 		case 'check_app':
+		case 'deploy_app':
+		case 'publish_app':
 			return typeof args.app === 'string' ? cleanPath(`apps/${stripAppsPrefix(args.app)}`) : [];
 		// show_view refuses any path but apps/<folder> or a pipelines/ .pipe file, spelled as here, so the key is the view's own
 		case 'show_view':

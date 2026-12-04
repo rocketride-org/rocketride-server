@@ -482,6 +482,17 @@ test('publish_app and delete_file name their exact act, and only an approved one
 	assert.equal(ws.files.has('apps/a-ui/a.ts'), false);
 });
 
+test('the file-delete grant lets a file delete run with no card, but a folder delete still asks and offers no Always allow', async () => {
+	const ws = new MemoryWorkspace({ 'apps/a-ui/a.ts': 'a', 'apps/b-ui/b.ts': 'b' });
+	const asked = fakeAsk(['deny']);
+	const remove = (args: Record<string, unknown>) => toolOf(new FilesystemTools(ws), 'delete_file', approvalsFor(null, asked.ask, fakeSettings('ask', ['fileDeletes']))).execute(args);
+	await remove({ path: 'apps/a-ui/a.ts' });
+	assert.equal(asked.cards.length, 0, 'the grant skips the file card');
+	await assert.rejects(remove({ path: 'apps/b-ui', recursive: true }), /declined/);
+	assert.equal(asked.cards[0]?.alwaysLabel, undefined, 'the folder card offers no Always allow');
+	assert.equal(ws.files.has('apps/b-ui/b.ts'), true, 'the denied folder delete deleted nothing');
+});
+
 test('an asked call runs only after Approve; Deny and Stop run nothing', async () => {
 	const { client, calls } = scriptedClient({ 'deploy.remove': {} });
 	const remove = (answer: ChatAskAnswer) => clientTool(client, fakeAsk([answer]).ask).execute({ method: 'deploy.remove', params: ['p1', 't1'] });
@@ -620,6 +631,24 @@ test('read_file and search_files put a marker, never the key, in the next questi
 	const again = await run(ws, 'read_file', { path: 'pipelines/a.pipe' });
 	await run(ws, 'write_file', { path: 'pipelines/a.pipe', content: again.slice(0, again.lastIndexOf('\n[')).replace('gpt-5', 'gpt-5-mini') });
 	assert.deepEqual(config(), { apikey: pipeKey, model: 'gpt-5-mini', fallback: '${ROCKETRIDE_OPENAI_KEY}' });
+});
+
+test('a client result shows a key a file read hid as its marker, not [redacted], so the pipeline it returns saves back with the key', async () => {
+	const key = 'canary-inline-4d1f9a';
+	const ws = new MemoryWorkspace({ 'pipelines/a.pipe': inlineKeyPipe(key) });
+	const marker = markerIn(await run(ws, 'read_file', { path: 'pipelines/a.pipe' }));
+	const { secrets } = toolkits.get(ws) as FilesystemTools;
+	const running = JSON.parse(inlineKeyPipe(key));
+	const { client } = scriptedClient({ getTaskPipeline: running, use: { token: 'tk_run_0001', pipeline: running } });
+	const hide = (text: string): string => secrets.hideKnown(text);
+	const tool = toolOf(new RocketRideClientToolkit(() => client, ws, hide), 'rocketride_client');
+
+	const used = JSON.parse(await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/a.pipe' }] }));
+	assert.equal(used.pipeline.components[1].config.apikey, marker, 'a run token result shows the marker too');
+	const shown = await tool.execute({ method: 'getTaskPipeline', params: ['tk_run_0001'] });
+	assert.doesNotMatch(shown, /\[redacted\]/);
+	await run(ws, 'write_file', { path: 'pipelines/a.pipe', content: shown });
+	assert.equal(JSON.parse(ws.files.get('pipelines/a.pipe') ?? '').components[1].config.apikey, key);
 });
 
 test('a marker read from .env is refused in app source and goes back only into .env', async () => {

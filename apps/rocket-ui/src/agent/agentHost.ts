@@ -44,7 +44,7 @@ import { findDevSession, type WebDevSession } from '../surfaces/preview/session/
 import { packAppSource } from '../surfaces/preview/session/pack';
 import { openWorkspaceFile } from '../surfaces/workspace/vfs/openWorkspaceFile';
 import { getWorkspace, type Workspace } from '../surfaces/workspace/vfs/workspace';
-import { openAppPage } from './appPage';
+import { openAppPage, RunRecorder, STOP_RUNS_LIMIT_MS } from './appPage';
 import { editorControl } from './editorControls';
 import { bootHiddenPreview } from './hiddenPreview';
 import { showBeside } from './userView';
@@ -224,8 +224,11 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 			const open = findDevSession(app.id, ws.view);
 			if (open?.previewAttached) return { ok: true, session: agentDevSession(open), release: () => {} };
 			try {
-				const hidden = await bootHiddenPreview(client, app, { signal });
-				return { ok: true, session: agentDevSession(hidden.session), release: hidden.dispose };
+				const runs = new RunRecorder();
+				const hidden = await bootHiddenPreview(client, app, { signal, onDevReady: (win) => runs.watch(win) });
+				// the runs are stopped before the frame goes, so the preview's own connection can stop what it started
+				const release = (): void => void runs.stopAll(hidden.frame.contentWindow, client, STOP_RUNS_LIMIT_MS).finally(hidden.dispose);
+				return { ok: true, session: agentDevSession(hidden.session), release };
 			} catch (err) {
 				return { ok: false, why: messageOf(err) };
 			}

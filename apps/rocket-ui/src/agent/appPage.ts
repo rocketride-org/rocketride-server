@@ -63,7 +63,7 @@ const QUIET_CAP_MS = 3_000;
 const WAIT_POLL_MS = 100;
 
 /** How long closing may spend stopping the app's pipelines before it takes the preview down anyway. */
-const STOP_RUNS_LIMIT_MS = 3_000;
+export const STOP_RUNS_LIMIT_MS = 3_000;
 
 /** Console rows the builder writes into the same feed: they are about the build, not the app. */
 const BUILD_LINE = /^\[(?:link|deps|hmr|types)\]/;
@@ -459,9 +459,9 @@ interface Terminator {
 type UseCall = (...args: unknown[]) => Promise<{ token?: unknown; reused?: unknown } | undefined>;
 
 /**
- * The pipelines the app started in this page, stopped when it closes. A pipeline the app starts with
- * client.use() is an EXECUTE task that outlives the page's connection (up to 15 min idle), so closing the
- * frame alone leaves it running.
+ * The pipelines the app started in a hidden preview (use_app's page, or check_app's), stopped before the
+ * preview is taken down. A pipeline the app starts with client.use() is an EXECUTE task that outlives the
+ * page's connection (up to 15 min idle), so closing the frame alone leaves it running.
  *
  * Recording: the preview shell shares its `rocketride` SDK module with the app through
  * `__rrShellDev.getShareScope()`, and its own connection builds its client from that same module.
@@ -474,7 +474,7 @@ type UseCall = (...args: unknown[]) => Promise<{ token?: unknown; reused?: unkno
  * passes), then the builder's for any it couldn't stop (a page that left the app has no client).
  * Best effort, capped, never throws.
  */
-class RunRecorder {
+export class RunRecorder {
 	private readonly tokens = new Set<string>();
 
 	/** Records from now on in the window's current realm. Safe to call again: a realm already wrapped is skipped. */

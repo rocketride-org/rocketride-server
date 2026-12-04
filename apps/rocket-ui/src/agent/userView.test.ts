@@ -29,6 +29,7 @@ import { ConnectionManager, Documents, type LayoutNode, type RocketRideClient } 
 import { WebDevSession } from '../surfaces/preview/session/devSession';
 import { createWorkspace } from '../surfaces/workspace/vfs/workspace';
 import { createRocketAgentHost } from './agentHost';
+import { RunRecorder } from './appPage';
 import { showBeside } from './userView';
 
 const CHAT = 'tool:agent/c1';
@@ -160,4 +161,30 @@ test("the agent uses only its own team's open app: a session still open in anoth
 	assert.notEqual(host.devSession(id), null, "team B's run gets team B's session");
 	teamA.dispose();
 	teamB.dispose();
+});
+
+test("a hidden preview's runs are stopped when it goes: one the app started through the preview's own client, one that client refuses through the builder's, and one the app found already running not at all", async () => {
+	const stopped: string[] = [];
+	class AppClient {
+		async use(token: string, reused = false): Promise<{ token: string; reused: boolean }> {
+			return { token, reused };
+		}
+	}
+	const preview = {
+		terminate: async (token: string) => {
+			if (token === 'refused') throw new Error('not this connection');
+			stopped.push(`preview:${token}`);
+		},
+	};
+	const builder = { terminate: async (token: string) => void stopped.push(`builder:${token}`) };
+	const win = { __rrShellDev: { getShareScope: () => ({ rocketride: { RocketRideClient: AppClient }, shell: { getClient: () => preview } }) } } as unknown as Window;
+
+	const runs = new RunRecorder();
+	runs.watch(win);
+	const app = new AppClient();
+	await app.use('started');
+	await app.use('refused');
+	await app.use('users-own', true);
+	await runs.stopAll(win, builder, 1_000);
+	assert.deepEqual(stopped.sort(), ['builder:refused', 'preview:started']);
 });

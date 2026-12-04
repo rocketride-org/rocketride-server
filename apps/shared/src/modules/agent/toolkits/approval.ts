@@ -310,7 +310,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	getTaskToken: FREE,
 	getTaskPipeline: FREE,
 	addMonitor: never(MONITORS),
-	setEvents: FREE,
+	setEvents: never(MONITORS),
 	terminate: ask(async ([token], n) => ({ title: `Stop the pipeline run ${await n.run({ token: text(token) })}` }), { grant: 'runStops', target: ([token]) => byToken(token) }),
 	restart: ask(async ([o], n) => ({ title: `Restart the pipeline run ${await n.run(restartTarget(o))}`, detail: 'It stops and starts again with the pipeline sent.' }), { grant: 'runRestarts', target: ([o]) => restartTarget(o) }),
 	removeMonitor: never(MONITORS),
@@ -487,8 +487,9 @@ const CLIENT_RULES: Readonly<Record<string, Rule>> = CLIENT_POLICY;
 
 /** The tool acts: tools rated by their own name, not by a client method (delete_file skips the client; deploy_app's deploy.add is free). Their params are their target. */
 const TOOL_LIST: Readonly<Record<string, Rule>> = {
-	// the turn's Undo puts a deleted file back, but a turn that deletes a folder can't be undone (undo.ts)
-	delete_file: ask(async ([path, type]) => (type === 'dir' ? { title: `Delete the folder ${text(path)} and everything in it`, detail: 'There is no undo.' } : { title: `Delete ${text(path)}`, detail: "The turn's Undo can put it back." }), { grant: 'fileDeletes' }),
+	// the turn's Undo puts a deleted file back, but a turn that deletes a folder can't be undone (undo.ts), so a folder has no grant
+	delete_file: ask(async ([path]) => ({ title: `Delete ${text(path)}`, detail: "The turn's Undo can put it back." }), { grant: 'fileDeletes' }),
+	delete_folder: ask(async ([path]) => ({ title: `Delete the folder ${text(path)} and everything in it`, detail: 'There is no undo.' })),
 	deploy_app: ask(async ([appId], n) => ({ title: `Deploy ${await n.app(appId)} as a new version`, detail: 'The server builds it.' }), { grant: 'appDeploys' }),
 	// params are [appId, ...action kinds] (appUse.ts actOf): a read (no kinds), or only waiting for text, changes nothing on the page, so it is free; a click, type, select or press asks
 	use_app: ask(async ([appId], n) => ({ title: `Use ${await n.app(appId)}`, detail: 'Rocket will click and type in its own copy of the app. Buttons run your real pipelines and can change your data.' }), {

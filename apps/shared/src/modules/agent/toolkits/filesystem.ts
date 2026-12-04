@@ -854,7 +854,7 @@ export class FilesystemTools extends AgentToolkit {
 		}
 		if (!this.canSettle([path])) this.refuseDirty([path], 'delete_file');
 		return {
-			act: { name: 'delete_file', params: [path, type] },
+			act: { name: type === 'dir' ? 'delete_folder' : 'delete_file', params: [path] },
 			run: () => this.undo.track(this.deleteNow(path, type)),
 		};
 	}

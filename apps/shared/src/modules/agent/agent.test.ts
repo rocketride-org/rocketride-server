@@ -47,7 +47,7 @@ import { PRICES } from './usage';
 import type { AgentSessionFile } from './sessions';
 import { FilesystemTools } from './toolkits/filesystem';
 import type { UndoRecord } from './toolkits/undo';
-import { CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, UNDO, usageMeta } from './turn';
+import { CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, TurnError, UNDO, usageMeta } from './turn';
 
 // =============================================================================
 // HELPERS
@@ -478,6 +478,23 @@ test("with no connection the turn ends on the connection card: Choose connection
 	assert.deepEqual(opened, [agentConnectionsSection('dev:rocket-agent-anthropic')]);
 	assert.equal(session.cardAction(row.id, { kind: 'action', id: CONTINUE }, press), true);
 	assert.deepEqual(sent, [CONTINUE_TEXT]);
+});
+
+test("a server refusal with a code, such as out of credit, is sent once, keeps nothing on the meter, and the turn shows the server's own words", async () => {
+	const refusal = 'Out of credits: add capacity on the Billing page (dev:rocket-agent-anthropic)';
+	let submits = 0;
+	store({
+		submit: async () => {
+			submits++;
+			throw new PipeException({ message: refusal, code: 'OUT_OF_CREDITS' });
+		},
+	});
+	setAgentHost(hostOver(workspace({}).vfs));
+	const session = AgentSession.newSession();
+	const failed = await session.execute('Build it.', undefined, turn()).catch((error: unknown) => error);
+	assert.ok(failed instanceof TurnError);
+	assert.equal(submits, 1, 'a coded refusal is not tried again');
+	assert.deepEqual({ shown: failed.message, requests: failed.turn.usage.modelRequests, uncounted: failed.turn.usage.uncounted }, { shown: refusal, requests: 0, uncounted: undefined });
 });
 
 test('a refusal a restarted control repeats ends on the refused card, and after the fix Continue restarts the control, which answers', async () => {

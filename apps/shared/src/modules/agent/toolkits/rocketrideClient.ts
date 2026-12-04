@@ -255,7 +255,7 @@ function resultText(method: string, result: unknown, hide: (text: string) => str
 
 	if (RUN_TOKEN_METHODS.has(method) && isJsonObject(result) && typeof result.token === 'string') {
 		const { token, ...rest } = result;
-		return clip(hide(JSON.stringify({ token, ...redactSecrets(rest) }, null, 1)), RESULT_HINT);
+		return clip(hide(JSON.stringify({ token, ...redactSecrets(rest, hide) }, null, 1)), RESULT_HINT);
 	}
 	return toolText(result, RESULT_HINT, hide);
 }
