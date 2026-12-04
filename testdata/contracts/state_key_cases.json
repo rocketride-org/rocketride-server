@@ -1,0 +1,102 @@
+{
+	"comment": "O14/A9: the old endpoint key a converted store node keeps, byte for byte. Each case is an old pipe's parameters group, the inputs the OLD node made its key from (url and accessKey as it read them, the access key resolved from its env when the pipe named one; accountName and endpointSuffix with the old default), and the run's connection (its origin and plain accessKeyId). stateKey is what the conversion and the server's fill give the engine (null: the pin does not hold, the connection is for another store). The Python half (nodes/test/objstore/test_objstore_convert.py, nodes/test/azure/test_azure_convert.py) checks convert + fill_state_key give stateKey; the C++ half (engine-mod/test/tests/objstore.cpp, azure.cpp) builds the old key with the old formula, copied from base.cpp:173-181 @ ae8ec0dd78 and blob.cpp:102-109 @ a4a7e1e2c2, and checks the node keyed by stateKey makes that key, for a source and for a target.",
+	"cases": [
+		{
+			"name": "aws with no url: the public endpoint",
+			"service": "aws",
+			"parameters": { "accessKey": "AKIAIOSFODNN7EXAMPLE", "secretKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "region": "us-east-1" },
+			"old": { "url": "", "accessKey": "AKIAIOSFODNN7EXAMPLE" },
+			"connection": { "origin": "https://s3.us-east-1.amazonaws.com", "accessKeyId": "AKIAIOSFODNN7EXAMPLE" },
+			"stateKey": "/AKIAIOSFODNN7EXAMPLE"
+		},
+		{
+			"name": "aws with its access key from ROCKETRIDE_AWS_ACCESS_KEY",
+			"service": "aws",
+			"parameters": { "accessKey": "${ROCKETRIDE_AWS_ACCESS_KEY}", "secretKey": "${ROCKETRIDE_AWS_SECRET_KEY}", "region": "eu-west-1" },
+			"old": { "url": "", "accessKey": "AKIAENVSUPPLIED00000" },
+			"connection": { "origin": "https://s3.eu-west-1.amazonaws.com", "accessKeyId": "AKIAENVSUPPLIED00000" },
+			"stateKey": "/AKIAENVSUPPLIED00000"
+		},
+		{
+			"name": "aws with a custom url, as written",
+			"service": "aws",
+			"parameters": { "url": "https://s3.us-west-2.amazonaws.com", "accessKey": "AKIACUSTOMURL0000000", "secretKey": "secret", "region": "us-west-2" },
+			"old": { "url": "https://s3.us-west-2.amazonaws.com", "accessKey": "AKIACUSTOMURL0000000" },
+			"connection": { "origin": "https://s3.us-west-2.amazonaws.com", "accessKeyId": "AKIACUSTOMURL0000000" },
+			"stateKey": "https://s3.us-west-2.amazonaws.com/AKIACUSTOMURL0000000"
+		},
+		{
+			"name": "objstore with a trailing slash on its url: kept, as the old concatenation kept it",
+			"service": "objstore",
+			"parameters": { "url": "https://minio.example.com/", "accessKey": "minio-id", "secretKey": "minio-secret" },
+			"old": { "url": "https://minio.example.com/", "accessKey": "minio-id" },
+			"connection": { "origin": "https://minio.example.com", "accessKeyId": "minio-id" },
+			"stateKey": "https://minio.example.com//minio-id"
+		},
+		{
+			"name": "objstore with a port",
+			"service": "objstore",
+			"parameters": { "url": "http://127.0.0.1:9000", "accessKey": "minio-id", "secretKey": "minio-secret" },
+			"old": { "url": "http://127.0.0.1:9000", "accessKey": "minio-id" },
+			"connection": { "origin": "http://127.0.0.1:9000", "accessKeyId": "minio-id" },
+			"stateKey": "http://127.0.0.1:9000/minio-id"
+		},
+		{
+			"name": "objstore with a url written without its scheme (useSSL chose it)",
+			"service": "objstore",
+			"parameters": { "url": "minio.internal:9000", "accessKey": "minio-id", "secretKey": "minio-secret", "useSSL": true },
+			"old": { "url": "minio.internal:9000", "accessKey": "minio-id" },
+			"connection": { "origin": "https://minio.internal:9000", "accessKeyId": "minio-id" },
+			"stateKey": "minio.internal:9000/minio-id"
+		},
+		{
+			"name": "objstore whose connection is for another port: another store, no pin",
+			"service": "objstore",
+			"parameters": { "url": "http://127.0.0.1:9000", "accessKey": "minio-id", "secretKey": "minio-secret" },
+			"old": { "url": "http://127.0.0.1:9000", "accessKey": "minio-id" },
+			"connection": { "origin": "http://127.0.0.1:9001", "accessKeyId": "minio-id" },
+			"stateKey": null
+		},
+		{
+			"name": "aws with no url whose connection is a MinIO: another store, no pin",
+			"service": "aws",
+			"parameters": { "accessKey": "AKIAIOSFODNN7EXAMPLE", "secretKey": "secret", "region": "us-east-1" },
+			"old": { "url": "", "accessKey": "AKIAIOSFODNN7EXAMPLE" },
+			"connection": { "origin": "http://127.0.0.1:9000", "accessKeyId": "AKIAIOSFODNN7EXAMPLE" },
+			"stateKey": null
+		},
+		{
+			"name": "aws whose connection holds another access key: its key, so one full scan, as changing the key did",
+			"service": "aws",
+			"parameters": { "accessKey": "AKIAIOSFODNN7EXAMPLE", "secretKey": "secret", "region": "us-east-1" },
+			"old": { "url": "", "accessKey": "AKIAIOSFODNN7EXAMPLE" },
+			"connection": { "origin": "https://s3.us-east-1.amazonaws.com", "accessKeyId": "AKIAROTATEDKEY000000" },
+			"stateKey": "/AKIAROTATEDKEY000000",
+			"oldDiffers": true
+		},
+		{
+			"name": "azure with the default endpoint suffix",
+			"service": "azure",
+			"parameters": { "accountName": "acmedata", "accountKey": "a2V5" },
+			"old": { "accountName": "acmedata", "endpointSuffix": "blob.core.windows.net" },
+			"connection": { "origin": "https://acmedata.blob.core.windows.net" },
+			"stateKey": "acmedata/blob.core.windows.net"
+		},
+		{
+			"name": "azure in a sovereign cloud",
+			"service": "azure",
+			"parameters": { "accountName": "acmedata", "accountKey": "a2V5", "endpointSuffix": "blob.core.chinacloudapi.cn" },
+			"old": { "accountName": "acmedata", "endpointSuffix": "blob.core.chinacloudapi.cn" },
+			"connection": { "origin": "https://acmedata.blob.core.chinacloudapi.cn" },
+			"stateKey": "acmedata/blob.core.chinacloudapi.cn"
+		},
+		{
+			"name": "azure whose connection is for another account: no pin",
+			"service": "azure",
+			"parameters": { "accountName": "acmedata", "accountKey": "a2V5" },
+			"old": { "accountName": "acmedata", "endpointSuffix": "blob.core.windows.net" },
+			"connection": { "origin": "https://otheraccount.blob.core.windows.net" },
+			"stateKey": null
+		}
+	]
+}

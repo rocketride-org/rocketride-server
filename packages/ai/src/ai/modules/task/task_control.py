@@ -72,6 +72,7 @@ from ai.constants import CONST_SPEND_ALLOW_SECONDS
 
 from .engine_key import EngineContent, IndexMap, index_map_of
 from .pipeline import resolve_pipeline_env
+from .task_convert import STATE_KEY_FIELD
 from .types import EngineState, LAUNCH_TYPE, TaskError
 
 # A config value that IS one ``${ROCKETRIDE_*}`` placeholder and nothing else:
@@ -1444,6 +1445,9 @@ class TaskControl:
                 break
             credential = self.credentials.get(str(component.get('id') or ''))
             entry = entries[index]
+            # A converted store node's pinned endpoint key (O14/A9) goes to the engine only as the
+            # key its run's connection fills it to, never as stored (fill_state_key)
+            pin = entry.pop(STATE_KEY_FIELD, None) if isinstance(entry, dict) else None
             if credential is None:
                 if isinstance(entry, dict):
                     entry.pop(CREDENTIAL_KEY, None)
@@ -1452,6 +1456,12 @@ class TaskControl:
             if not isinstance(entry, dict):
                 entry = entries[index] = {}
             entry[CREDENTIAL_KEY] = copy.deepcopy(credential.value)
+            # Deferred: task_credentials reads the egress types, which this module's importers need not load
+            from .task_credentials import fill_state_key
+
+            key = fill_state_key(pin, credential.account) if pin is not None else None
+            if key is not None:
+                entry[STATE_KEY_FIELD] = key
         return entries
 
     def refresh_global_key(self) -> str:

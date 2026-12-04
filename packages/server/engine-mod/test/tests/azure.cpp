@@ -1203,4 +1203,85 @@ TEST_CASE(
     REQUIRE(trap.requests().empty());
 }
 
+//-------------------------------------------------------------------------
+/// @details
+///		The OLD node's endpoint key, copied as written from blob.cpp:102-109
+///		@ a4a7e1e2c2 (getConfigSubKey), over the inputs it read: the account
+///		name, the endpoint suffix (its default when unset) and a target's
+///		store path
+//-------------------------------------------------------------------------
+Text oldBlobEndpointKey(SERVICE_MODE serviceMode, TextView accountName,
+                        TextView endpointSuffix, TextView storePath) {
+    Text key;
+    if (serviceMode == SERVICE_MODE::SOURCE) {
+        key = _ts(accountName, "/", endpointSuffix);
+    } else {
+        key = _ts(accountName, "/", endpointSuffix, "/", storePath);
+    }
+    return key;
+}
+
+TEST_CASE(
+    "azure: a converted node makes the old node's endpoint key, byte for "
+    "byte, as a source and as a target") {
+    // A9: the endpoint key is the authority of every object URL, so a
+    // converted node keyed by the stateKey the server passed makes exactly the
+    // key the old node made from the same pipe (the shared cases in
+    // testdata/contracts/state_key_cases.json; the Python half checks the
+    // conversion gives each case's stateKey); a node with none keys as before
+    Rig rig;
+    auto contents = file::fetchString(application::execDir() / "datasets" /
+                                      "state_key_cases.json");
+    REQUIRE(contents);
+    auto table = json::parse(*contents);
+    REQUIRE_NO_ERROR(table);
+
+    auto keyOf = [&](bool target, const json::Value &stateKey) {
+        auto node = rig.settings(target ? "target" : "source");
+        if (!stateKey.isNull()) node["stateKey"] = stateKey;
+        if (target) node["parameters"]["storePath"] = "alpha/exports";
+        if (!target) node["include"].append("alpha/docs");
+        auto job = Rig::taskOf(node);
+        auto config = job["config"];
+        auto service = config["service"];
+        auto endpoint =
+            target ? IServiceEndpoint::getTargetEndpoint(
+                         {.jobConfig = job,
+                          .taskConfig = config,
+                          .serviceConfig = service,
+                          .openMode = OPEN_MODE::TARGET})
+                   : IServiceEndpoint::getSourceEndpoint(
+                         {.jobConfig = job,
+                          .taskConfig = config,
+                          .serviceConfig = service,
+                          .openMode = OPEN_MODE::SOURCE});
+        REQUIRE_NO_ERROR(endpoint);
+        Text key;
+        REQUIRE_NO_ERROR((*endpoint)->getConfigSubKey(key));
+        return key;
+    };
+
+    size_t checked = 0;
+    for (const auto &one : (*table)["cases"]) {
+        if (one["service"].asString() != "azure" || one["stateKey"].isNull())
+            continue;
+        INFO(one["name"].asString());
+        const auto accountName = one["old"]["accountName"].asString();
+        const auto suffix = one["old"]["endpointSuffix"].asString();
+
+        REQUIRE(keyOf(false, one["stateKey"]) ==
+                oldBlobEndpointKey(SERVICE_MODE::SOURCE, accountName, suffix,
+                                   {}));
+        REQUIRE(keyOf(true, one["stateKey"]) ==
+                oldBlobEndpointKey(SERVICE_MODE::TARGET, accountName, suffix,
+                                   "alpha/exports"));
+        ++checked;
+    }
+    REQUIRE(checked >= 2);
+
+    // A node never converted keys by its account label and node, as before
+    REQUIRE(keyOf(false, {}) == _ts(Account, "/azure_1"));
+    REQUIRE(rig.proxy.requests().empty());
+}
+
 }  // namespace azure_test

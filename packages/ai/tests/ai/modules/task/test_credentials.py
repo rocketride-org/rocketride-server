@@ -1347,6 +1347,57 @@ async def test_the_node_carries_its_resolved_value_and_the_stored_config_never_d
     assert all('credential' not in (component.get('config') or {}) for component in control.pipeline['components'])
 
 
+def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_it(monkeypatch):
+    """O14/A9: the stored pin never goes to the engine as stored; the key goes while the connection is the old store."""
+    from types import SimpleNamespace
+
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_control import TaskControl
+
+    monkeypatch.setattr(
+        task_credentials,
+        'load_credential_types',
+        lambda: {
+            's3': {
+                'properties': [
+                    {'name': 'accessKeyId', 'path': 'accessKeyId'},
+                    {'name': 'secretAccessKey', 'path': 'secretAccessKey', 'secret': True},
+                ]
+            }
+        },
+    )
+    pin = {'key': 'http://127.0.0.1:9000/{=accessKeyId}', 'store': ['127.0.0.1:9000']}
+
+    def connection(origin):
+        return AccountRef(
+            row_id='r',
+            scope='user',
+            provider='s3',
+            name='Store',
+            origin=origin,
+            fields={'accessKeyId': 'minio-id'},
+            scopes=(),
+        )
+
+    control = SimpleNamespace(
+        credentials={
+            'same_1': NodeCredential(connection('http://127.0.0.1:9000'), NodeScopes((), ('photos',)), {'url': 'x'}),
+            'moved_1': NodeCredential(connection('http://127.0.0.1:9001'), NodeScopes((), ('photos',)), {'url': 'x'}),
+        }
+    )
+    components = [{'id': 'same_1'}, {'id': 'moved_1'}, {'id': 'plain_1'}]
+    entries = [{'buckets': ['photos'], 'stateKey': dict(pin)} for _ in components]
+
+    TaskControl._with_credentials(control, entries, components)
+
+    # The old store: the key the old node made; another store: no key, so the node keys by its buckets
+    assert entries[0]['stateKey'] == 'http://127.0.0.1:9000/minio-id'
+    assert 'stateKey' not in entries[1]
+    # A node with no credential carries neither the pin nor a key
+    assert entries[2] == {'buckets': ['photos']}
+
+
 #: A secure parameter's value once the deployment secret decrypts it: what no task file may ever hold.
 PLAIN_SECRET = 'decrypted-api-key-5ec7e7-never-in-a-task-file'
 

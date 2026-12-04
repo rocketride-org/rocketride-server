@@ -243,10 +243,23 @@ Error IBaseEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 ///		connection's now, which the node never sees, so the key is the
 ///		buckets the node reaches, sorted (and a target's store path):
 ///		it keys the endpoint's URL and its key store. A node converted
-///		from the old url and access key gets a new key, and so one full
-///		scan
+///		from the old url and access key keeps its old key instead (the
+///		server fills its stateKey), so it neither scans in full again nor
+///		names its objects anew
 //-----------------------------------------------------------------
 Error IBaseEndpoint::getConfigSubKey(Text &key) noexcept {
+    // A converted node keeps its old key (O14/A9), as the old node made it
+    // (base.cpp:173-181 @ ae8ec0dd78): the url and access key the server
+    // filled in, and a target's store path after them. Its delta state and
+    // every object URL stay where they were
+    if (m_storeConfig.stateKey) {
+        if (config.serviceMode == SERVICE_MODE::SOURCE)
+            key = m_storeConfig.stateKey;
+        else
+            key = _ts(m_storeConfig.stateKey, "/", config.storePath);
+        return {};
+    }
+
     auto buckets = m_storeConfig.buckets;
     std::sort(buckets.begin(), buckets.end());
     Text joined;

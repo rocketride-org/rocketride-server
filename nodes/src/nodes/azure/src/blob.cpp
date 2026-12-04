@@ -343,12 +343,23 @@ bool IFilterEndpoint::blobGone(
 ///		Make static, finalized configs
 //-----------------------------------------------------------------
 Error IFilterEndpoint::getConfigSubKey(Text &key) noexcept {
+    // A converted node keeps its old key (O14/A9), as the old node made it
+    // (blob.cpp:102-109 @ a4a7e1e2c2): the account name and endpoint suffix
+    // the server passed, and a target's store path after them. Every object
+    // URL stays what it was
+    if (m_blobConfig.stateKey) {
+        if (config.serviceMode == SERVICE_MODE::SOURCE)
+            key = m_blobConfig.stateKey;
+        else
+            key = _ts(m_blobConfig.stateKey, "/", config.storePath);
+        return {};
+    }
+
     // The account label and the node the credential names: the account
     // and its endpoint suffix are the connection's now, which the engine
     // never sees, so two nodes on one label still key two endpoints. Not
     // the whole label: its control part is a new id for every control, and
-    // would re-key the endpoint on every start. A converted pipe keys a new
-    // endpoint (it was account/suffix)
+    // would re-key the endpoint on every start
     key = m_blobConfig.account;
     if (m_blobConfig.credentialNode)
         key = _ts(key, "/", m_blobConfig.credentialNode);
