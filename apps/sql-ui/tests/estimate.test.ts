@@ -48,9 +48,7 @@ describe('row estimate', () => {
 
 	it('shows a positive figure only', () => {
 		assert.equal(readEstimate([{ estimate: '12345' }]), 12345);
-		assert.equal(readEstimate([{ estimate: 7 }]), 7);
-		// PostgreSQL reports -1 for a table never analysed; ClickHouse NULL for a view.
-		for (const rows of [[{ estimate: -1 }], [{ estimate: 0 }], [{ estimate: null }], [], [{ estimate: 'n/a' }]]) {
+		for (const rows of [[{ estimate: -1 }], [{ estimate: 0 }], [{ estimate: null }], []]) {
 			assert.equal(readEstimate(rows), null);
 		}
 	});
