@@ -26,10 +26,40 @@ from typing import Any, Dict, Mapping, Optional, List
 import httpx
 from rocketlib import debug
 
-from ai.egress.client import PLACEHOLDER_KEY
+from ai.egress.client import PLACEHOLDER_KEY, proxy_refusal
 
 #: Each request's timeout: reductoai 0.27's own default (DEFAULT_TIMEOUT), one hour with five seconds to connect.
 REQUEST_TIMEOUT = httpx.Timeout(timeout=3600, connect=5.0)
+
+
+def failure_reason(error: BaseException) -> str:
+    """
+    Why a parse failed, in words a person reads: the egress proxy's own reason, Reducto's status, or the failure's kind.
+
+    Never the error's own text: an SDK error can quote the request it was
+    sent with (the proxy's address among it), and a person can act on none of that.
+
+    Args:
+        error: What the SDK (or the upload) raised. The SDK's errors carry
+            ``response`` and ``status_code`` (``reducto.APIStatusError``);
+            its timeouts and connection errors are named by their class.
+
+    Returns:
+        A short phrase.
+    """
+    response = getattr(error, 'response', None)
+    refused = proxy_refusal(response)
+    if refused:
+        return f'the egress proxy refused it: {refused}'
+    status = getattr(error, 'status_code', None) or getattr(response, 'status_code', None)
+    if isinstance(status, int):
+        return f'Reducto answered HTTP {status}'
+    name = type(error).__name__
+    if 'Timeout' in name:
+        return 'Reducto did not answer in time'
+    if 'Connection' in name:
+        return 'Reducto could not be reached'
+    return name
 
 
 class Parser:
@@ -204,11 +234,11 @@ class Parser:
             return text_content, table_content
 
         except Exception as e:
-            debug(f'Error parsing document with Reducto: {str(e)}')
-            import traceback
-
-            debug(f'Full traceback: {traceback.format_exc()}')
-            return '', []
+            # Never swallowed (R344): an empty parse used to hide a refusal, a
+            # timeout or a wrong key as a document with no text. The object
+            # fails, naming why (IInstance marks its completion code with it)
+            debug(f'Reducto Parser: the parse failed ({type(e).__name__})')
+            raise RuntimeError(f'Reducto could not parse {file_name or "the document"}: {failure_reason(e)}') from None
 
     def extract_content(self, parse_response: Any, summarize_figures: bool = False) -> tuple[str, List[str]]:
         """Extract text and table content from parse result.

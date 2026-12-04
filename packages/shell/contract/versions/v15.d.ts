@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-03T16:30:19.745Z
-// Source commit: 6de448eb9cbbaeb03fbbfda8f345bbad8bb653ec
+// Generated:     2026-12-04T11:30:32.960Z
+// Source commit: 98091e91327a5e22afe6d7dedc71648d55f4265c
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -212,9 +212,16 @@ export declare class DAPException extends Error {
      */
     readonly pipelineKey?: string;
     /**
+     * The argument a `TASK_INVALID_ARGUMENT` refusal names, by its name
+     * (`name`, `scopes`, a node's id), never its value: the input a form
+     * shows the refusal at, as for a connection name another connection of
+     * the type already has.
+     */
+    readonly field?: string;
+    /**
      * Wraps a DAP error packet: its `message` becomes the error message, and
-     * its `code`, `hint`, `names`, `missing`, `authUrl` and `pipelineKey` are
-     * read into typed fields.
+     * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey` and
+     * `field` are read into typed fields.
      *
      * @param dapResult - The server's error packet (or one the SDK built).
      */
@@ -1773,6 +1780,28 @@ export interface UpdateCredentialParams {
     secretFields?: Record<string, string>;
     /** Enable or disable it (`auth_required` is the keyring's to set). */
     status?: "active" | "disabled";
+    /**
+     * With `scopes` among the fields: the scopes as read before this edit (what
+     * a form loaded). Then only this edit's removals and additions are applied,
+     * to the scopes stored when the server writes, so a scope allowed meanwhile
+     * by someone else is kept.
+     */
+    scopesLoaded?: string[];
+}
+/** One request of a credential's test: for one target of a type with targets, else the one request. */
+export interface CredentialTargetResult {
+    /** The target it was run for; absent for a type with no targets. */
+    scope?: string;
+    /** Whether it passed: the provider answered one of the statuses the type expects. */
+    ok: boolean;
+    /** The HTTP status the provider or the proxy answered; absent when none came back. */
+    status?: number;
+    /** The provider's own error code (`ContainerNotFound`, `NoSuchBucket`, a gRPC status's name such as `NOT_FOUND`, `status_field`), or `timed_out` / `unreachable`. */
+    code?: string;
+    /** The proxy's refusal code when the proxy refused it before the provider saw it (`request_not_allowed`; for gRPC, the status's name). */
+    refusal?: string;
+    /** What it found, in words a person reads; never a body, a header's value or a secret. */
+    message: string;
 }
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
 export interface CredentialTestResult {
@@ -1786,6 +1815,10 @@ export interface CredentialTestResult {
     available?: boolean;
     /** What the test found or why it failed, in words a person reads. */
     message?: string;
+    /** One per request sent, in order; absent from a server that predates them. */
+    results?: CredentialTargetResult[];
+    /** The targets past the most one test runs for, which were not tested. */
+    untested?: string[];
 }
 /** A team, as the Agent Connections screens name it. */
 export interface ConnectionsTeam {
@@ -4044,6 +4077,56 @@ export interface ValidationError {
     id?: string;
 }
 /**
+ * Why a node's credential is not bound, or was not looked up.
+ *
+ * Not bound: `none_chosen` (a connection of the type is open to the caller,
+ * none is chosen for the node), `no_connection_of_type` (none of the type is
+ * open to them), `disabled` (the chosen connection is disabled or was
+ * deleted), `chosen_unusable` (the chosen one moved level, changed type, or
+ * names an address its type no longer takes), `no_keyring` (the server keeps
+ * no connections), `connection_mismatch` (the chosen connection is for another
+ * account than the node's config names: it comes with `level` and `connection`),
+ * `lists_no_target` (a per-call node's chosen connection lists no target of
+ * its own to choose from per call: it comes with `level` and `connection`).
+ * Not looked up: `no_project_id`, `single_component`,
+ * `signed_out`, `keyring_silent`, `session_changed`, `scope_from_environment`,
+ * `pipeline_key_too_long`, `node_error` (the node's own credential settings
+ * are refused in `errors`).
+ */
+export type CredentialBindingReason = "none_chosen" | "no_connection_of_type" | "disabled" | "chosen_unusable" | "no_keyring" | "connection_mismatch" | "lists_no_target" | "no_project_id" | "single_component" | "signed_out" | "keyring_silent" | "session_changed" | "scope_from_environment" | "pipeline_key_too_long" | "node_error";
+/**
+ * Whether one node that needs a credential has one bound for the caller, as
+ * `validate()` found it: the lookup a start makes, stopped before any secret
+ * is opened.
+ */
+export interface CredentialBinding {
+    /** The node's id. */
+    id: string;
+    /** The node's provider. */
+    provider: string;
+    /** The credential type it needs. */
+    type: string;
+    /**
+     * `bound`: a connection is chosen and allows what the node asks for.
+     * `insufficient`: one is chosen but lacks `missing`. `unbound`: none is
+     * usable (`reason`). `unchecked`: not looked up (`reason`).
+     */
+    status: "bound" | "unbound" | "insufficient" | "unchecked";
+    /** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
+    level?: "user" | "team" | "org";
+    /** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
+    connection?: {
+        id: string;
+        name: string;
+    };
+    /** The scopes the node needs beyond the connection's: present when insufficient. */
+    missing?: string[];
+    /** Why: present when unbound or unchecked. */
+    reason?: CredentialBindingReason;
+    /** A sentence saying why: present with `reason`. */
+    message?: string;
+}
+/**
  * Result of a pipeline validation via `validate()`.
  *
  * The engine checks required fields and component references, then the
@@ -4059,6 +4142,12 @@ export interface ValidationResult {
     converted?: Record<string, unknown>;
     /** What the conversion changed or dropped, present when it ran. */
     conversion?: ValidationError[];
+    /**
+     * Each node that needs a credential, bound or not for the caller, in the
+     * pipeline's order: present when any node needs one. The errors say the
+     * same of each unbound node, word for word.
+     */
+    credentials?: CredentialBinding[];
     /** Additional fields from the engine response. */
     [key: string]: unknown;
 }
@@ -5495,12 +5584,14 @@ declare class CredentialsApi {
      */
     allow(credentialId: string, scopes: string[]): Promise<CredentialRecord>;
     /**
-     * Runs a credential's test: one cheap request to its provider.
+     * Runs a credential's test: one cheap request to its provider, through the
+     * egress proxy, for each target (at most ten).
      *
      * @param credentialId - An active connection of one of the person's levels.
-     * @returns Whether the provider accepted it, and why not; `available: false` when its type has no test yet.
+     * @param scopes - The targets to test (a node's own); omitted, the connection's own. A pattern among them runs the type's listing test.
+     * @returns Whether the provider accepted it, and why not, per target; `available: false` when its type has no test.
      */
-    test(credentialId: string): Promise<CredentialTestResult>;
+    test(credentialId: string, scopes?: string[]): Promise<CredentialTestResult>;
     /**
      * Adds a connection for the person, a team they administer or their org. A
      * team connection needs `team.admin` on that team, an org connection an org admin.
@@ -7084,7 +7175,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell `{ pipe }`)
      * @param options.source - Optional override for the source component ID
      * @returns Promise resolving to validation result with errors, warnings,
-     *          and resolved component
+     *          and resolved component; `credentials` (when any node needs one) says, per node,
+     *          whether a credential is bound for the caller, and if not why (`CredentialBinding`)
      * @throws Error when not exactly one of pipeline or app is given, or `app` lacks `appId` or `version`
      * @throws CommandException if the server refuses the command (`code` says why, when it sends one);
      *         a pipeline that fails validation resolves, with its problems in `errors`
@@ -12813,6 +12905,24 @@ export interface ShellPrefsMap {
     sidebarMode?: string;
     /** DataGrid layout blobs: tableId -> { persistence type -> blob }. */
     tableLayouts?: Record<string, Record<string, unknown>>;
+    /** What this workspace remembers about first use (see {@link FirstUseRecord}). */
+    firstUse?: FirstUseRecord;
+}
+/**
+ * The first-use record of one workspace: how its owner said they use
+ * RocketRide, plus one flag per app whose first-run introduction is done.
+ *
+ * It lives in the workspace file and not in a database, so it follows the
+ * account to every device and needs no schema. An app id always contains a
+ * dot, so it can never collide with `mode`.
+ *
+ * @example { mode: 'builder', 'rocketride.home': true, 'rocketride.pipeBuilder': true }
+ */
+export interface FirstUseRecord {
+    /** The answer to the desktop's first-use question; absent until it is answered. */
+    mode?: "builder" | "user";
+    /** True once the named app's first-run introduction has been finished or skipped. */
+    [appId: string]: boolean | "builder" | "user" | undefined;
 }
 /** A strict-typed view over a store: keys and value types from one map. */
 export interface TypedPrefsStore<M> {
@@ -15015,6 +15125,125 @@ export interface SettingsSectionSource {
  *   nothing once a later registration of the same id replaced this one.
  */
 export declare function registerSettingsSections(source: SettingsSectionSource): () => void;
+/** How the workspace's owner said they use RocketRide. */
+export type FirstUseMode = NonNullable<FirstUseRecord["mode"]>;
+/** What {@link useFirstUse} returns. */
+export interface IFirstUse {
+    /**
+     * True once the workspace file has been read. Until then every answer
+     * below is unknown, and a first-run introduction must not be shown: a
+     * returning user would see it flash before their record arrives.
+     */
+    ready: boolean;
+    /** The first-use answer, or undefined while it has not been given. */
+    mode: FirstUseMode | undefined;
+    /** Records the first-use answer. */
+    setMode: (mode: FirstUseMode) => void;
+    /** True when the app's first-run introduction has not been shown yet. */
+    isFirstUse: (appId: string) => boolean;
+    /** Records that the app's first-run introduction was finished or skipped. */
+    markUsed: (appId: string) => void;
+    /** Forgets that the app's introduction was seen, so it shows again. */
+    resetUsed: (appId: string) => void;
+}
+/** What {@link useAppTour} returns. */
+export interface IAppTour {
+    /** True while the app's tour should be on screen. */
+    open: boolean;
+    /** Call when the tour ends, finished or skipped. */
+    close: () => void;
+}
+/** What {@link useTourMenu} returns. */
+export interface ITourMenu {
+    /** True when the app on screen has a tour to show. */
+    available: boolean;
+    /** Shows that tour again. */
+    replay: () => void;
+}
+/**
+ * The workspace's first-use record, live.
+ *
+ * Outside a workspace (a host with no `WorkspaceProvider`, or before sign-in)
+ * `ready` stays false, so callers show no introduction there.
+ *
+ * @returns The record's readers and writers.
+ */
+export declare function useFirstUse(): IFirstUse;
+/**
+ * An app's guided tour: when to show it, and how to end it.
+ *
+ * Mounting this is also what puts "Tour" in the account menus for the app,
+ * so it is called wherever the tour itself is rendered.
+ *
+ * @param appId - The app the tour belongs to; '' while it is not known yet.
+ * @param hold - True while something must come before the tour (a question
+ *   still to be answered): the tour stays closed, but the app still has one.
+ * @returns Whether the tour is open, and the function that closes it.
+ */
+export declare function useAppTour(appId: string, hold?: boolean): IAppTour;
+/**
+ * The "Tour" entry of an account menu, for the app on screen.
+ *
+ * @returns Whether that app has a tour, and the function that shows it again.
+ */
+export declare function useTourMenu(): ITourMenu;
+/** One stop of a tour: an element of the screen and what to say about it. */
+export interface IGuidedTourStop {
+    /** Stable id, reported through `onStop` while this stop is shown. */
+    id: string;
+    /** CSS selector of the element; when several match, one spotlight frames them all. */
+    selector: string;
+    /** The card's heading. */
+    title: string;
+    /** One or two sentences about the element. */
+    text: string;
+    /** A small icon beside the heading. */
+    icon?: React$1.ReactNode;
+}
+/** The card that opens or closes a tour. */
+export interface IGuidedTourCard {
+    /** The card's heading. */
+    title: string;
+    /** One or two sentences under it. */
+    text: string;
+    /** A large icon above the heading. */
+    icon?: React$1.ReactNode;
+    /** Short labels naming what the tour covers. */
+    chips?: readonly string[];
+    /** Label of the card's one button. */
+    action: string;
+    /** Label of the quiet "not now" link; omitted, the card has none. */
+    dismiss?: string;
+}
+/** Props for {@link GuidedTour}. */
+export interface IGuidedTourProps {
+    /** The stops, in order. */
+    stops: readonly IGuidedTourStop[];
+    /** Opening card; omitted, the tour starts on its first stop. */
+    welcome?: IGuidedTourCard;
+    /** Closing card; omitted, the last stop's button ends the tour. */
+    finish?: IGuidedTourCard;
+    /**
+     * Called with the id of the stop being shown, and with null on the
+     * welcome and finish cards. A host uses it to prepare the screen for a
+     * stop, such as opening the hover card the stop points at.
+     */
+    onStop?: (stopId: string | null) => void;
+    /**
+     * Called once when the tour ends.
+     *
+     * @param completed - True when the user went through to the end, false when they skipped.
+     */
+    onClose: (completed: boolean) => void;
+}
+/**
+ * A guided tour over the current screen. Mount it to start the tour; it calls
+ * `onClose` when the user finishes or skips, and the host unmounts it.
+ *
+ * @param props - {@link IGuidedTourProps}.
+ * @returns The tour, drawn over the whole page.
+ */
+export declare function GuidedTour({ stops, welcome, finish, onStop, onClose }: IGuidedTourProps): React$1.ReactElement | null;
 /** The bus surface the client needs (realm or root ConnectionManager). */
 export interface IWorkspaceFsBus {
     request(op: string, params: unknown): Promise<unknown>;
@@ -18387,12 +18616,29 @@ export interface DesktopAdapter {
      * 'reload-required' when only a fresh boot can register the change.
      */
     applyVersionOverride?(appId: string, moduleId: string, override: DesktopVersionOverride | null): string | void;
+    /** Add a reachable app to the user's desktop (the first-use answer starts a desktop with this). */
+    addApp?(appId: string): void;
     /** Remove an app from the user's desktop (keeps any subscription). */
     removeApp?(appId: string): void;
     /** Cancel a paid app's subscription (also removes it from the desktop). */
     unsubscribeApp?(appId: string): void;
     /** Subscription status for an app ('past_due' blocks launch). */
     getStatus?(appId: string): string | undefined;
+}
+/**
+ * What a host turns on for a user's first visit to the desktop. The guided
+ * tour always runs, once; what the workspace remembers about it is the
+ * shell's first-use record (components/workspace/firstUse).
+ */
+export interface DesktopFirstUse {
+    /**
+     * Ask "How will you use RocketRide?" before the tour and start the
+     * desktop from the answer (firstUseApps.ts). A host whose server already
+     * fills a new desktop with everything it has leaves this off.
+     */
+    askMode?: boolean;
+    /** Tour stops for the HOST's own chrome (its nav, its account menu), shown after the desktop's own. */
+    tourStops?: readonly IGuidedTourStop[];
 }
 /** Props for the shared DesktopView component. */
 export interface DesktopViewProps {
@@ -18431,8 +18677,18 @@ export interface DesktopViewProps {
      * placing the version drop list (absent → the viewport top).
      */
     popoverBoundarySelector?: string;
+    /** The line under the greeting while the desktop has tiles (default: "What do you want to do today?"). */
+    subtitle?: string;
     /** Message for the zero-apps state. */
     emptyMessage?: string;
+    /**
+     * Opens the host's Catalog. Given, the grid ends with an "Add apps and
+     * agents" tile that calls it, so an empty desktop still shows the way to
+     * fill it.
+     */
+    onAddApps?: () => void;
+    /** The first-run experience; omitted, the desktop shows none. */
+    firstUse?: DesktopFirstUse;
     /**
      * Extra attributes spread onto the greeting heading — the one element
      * that carries the user's real first name. Hosts whose telemetry uses
@@ -18783,6 +19039,10 @@ export declare const shellApi: {
     readonly createPrefsHub: typeof createPrefsHub;
     readonly realmPrefsHub: typeof realmPrefsHub;
     readonly usePref: typeof usePref;
+    readonly useFirstUse: typeof useFirstUse;
+    readonly useAppTour: typeof useAppTour;
+    readonly useTourMenu: typeof useTourMenu;
+    readonly GuidedTour: typeof GuidedTour;
     readonly applyContainerOrder: typeof applyContainerOrder;
     readonly containerIdOf: typeof containerIdOf;
     readonly readDevToolPins: typeof readDevToolPins;
