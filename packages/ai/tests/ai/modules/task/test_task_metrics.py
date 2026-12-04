@@ -730,6 +730,7 @@ def test_a_closed_trees_gpu_becomes_an_increment_of_its_paying_unit(fake_psutil,
     tm, _ = _make_metrics(fake_psutil)
     tm._attribute = lambda trace_id: _usage(trace_id)
     tm.usage_sink = sink
+    tm.end_tree(7)  # the server ended its binding (R327)
     tm.merge_subprocess_metrics(
         {
             'timers': {'hold_time': 500.0, 'gpu_compute': 100.0},
@@ -1343,6 +1344,19 @@ def _busy_cpu(tm, ms):
     tm._accumulate_sample(0.25)
 
 
+def _ended(tm, snapshot):
+    """The server ends the binding of every tree the snapshot carries closed (R327), as an honest engine's close goes.
+
+    The engine marks a tree's copy closed when its binding's close puts the
+    pipe back; the server ends the binding when that close answers. The
+    mark alone closes nothing, so a test whose trees close says both.
+    """
+    for raw_id, bucket in (snapshot.get('traces') or {}).items():
+        if bucket.get('closed'):
+            tm.end_tree(int(raw_id))
+    return snapshot
+
+
 def _window(tm, busy_ms, children_ms, **traces):
     """A window of work: the server's busy CPU so far, ``busy_ms + children_ms`` in all, and the snapshot of it.
 
@@ -1350,14 +1364,15 @@ def _window(tm, busy_ms, children_ms, **traces):
     server measured since the previous call is booked as one busy sample
     (a figure lower than one before books nothing), and the snapshot
     carries the same figures in its engine block, as an honest engine
-    reports them.
+    reports them. A tree it carries closed had its binding ended by the
+    server too (``_ended``).
     """
     total = busy_ms + children_ms
     seen = tm.__dict__.get('_test_cpu_seen', 0.0)
     if total > seen:
         _busy_cpu(tm, total - seen)
         tm._test_cpu_seen = total
-    tm.merge_subprocess_metrics(_snapshot(busy_ms, children_ms, **traces))
+    tm.merge_subprocess_metrics(_ended(tm, _snapshot(busy_ms, children_ms, **traces)))
 
 
 def _in_flight_for(tm, **in_flight_ms):
@@ -1534,7 +1549,7 @@ def test_a_requests_gpu_comes_off_the_owners_gpu_lines_not_its_cpu(fake_psutil, 
     snapshot = _snapshot(2000.0, 500.0)
     snapshot['timers'] = {'gpu_compute': 600.0}
     snapshot['traces'] = {'1': {'timers': {'gpu_compute': 600.0}, 'counters': {}, 'closed': True}}
-    tm.merge_subprocess_metrics(snapshot)
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
     debit = _report(tm, monkeypatch)
 
     # 600 ms at 0.005 tokens/ms, on the request's row; requests are counted per binding, not per tree
@@ -1989,11 +2004,115 @@ def test_a_late_open_copy_of_a_closed_tree_never_opens_it_again(fake_psutil, no_
 def test_a_closed_tree_is_forgotten_after_its_window(fake_psutil, no_gpu, monkeypatch):
     """The closed trees are remembered for CONST_CLOSED_TREE_SECONDS, not for the engine's life."""
     tm, _, _ = _engine_metrics(fake_psutil, {1: 'a', 2: 'a'})
-    _clock(monkeypatch, 1000.0, 1000.0 + task_metrics.CONST_CLOSED_TREE_SECONDS)  # tree 1 closes, then tree 2
-    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(0.0, 0.0, 0.0, True)))
-    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t2=(0.0, 0.0, 0.0, True)))
+    now = [1000.0]
+    monkeypatch.setattr(task_metrics.time, 'time', lambda: now[0])
+    tm.merge_subprocess_metrics(_ended(tm, _snapshot(0.0, 0.0, t1=(0.0, 0.0, 0.0, True))))  # tree 1 closes
+    now[0] += task_metrics.CONST_CLOSED_TREE_SECONDS
+    tm.merge_subprocess_metrics(_ended(tm, _snapshot(0.0, 0.0, t2=(0.0, 0.0, 0.0, True))))  # then tree 2
 
     assert tm._closed_trees == {2}
+
+
+# ---------------------------------------------------------------------------
+# R327: a tree is final when the server ends its binding, never on the snapshot's own mark
+# ---------------------------------------------------------------------------
+
+
+def _gpu_copy(trace_id, gpu_ms, closed):
+    """A snapshot carrying one tree's copy with ``gpu_ms`` of GPU, marked closed or not."""
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['traces'] = {str(trace_id): {'timers': {'gpu_compute': gpu_ms}, 'counters': {}, 'closed': closed}}
+    return snapshot
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+def test_a_forged_closed_mark_closes_nothing(fake_psutil, no_gpu, monkeypatch, shared):
+    """A node marks A's tree closed mid-request (R299): nothing is posted, and A's later GPU still counts, once.
+
+    A's copy arrives marked closed with 600 ms of GPU while the server has
+    not ended A's binding: the tree stays open and takes the next copy's
+    800 ms. The server's end then waits for the engine's own last copy (the
+    forged mark was not it), and A is charged the 800 ms (4 tokens), once.
+    On the code before, the forged mark posted 3 tokens at once and dropped
+    the tree, so the later 200 ms was never charged.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=shared)
+    tm.merge_subprocess_metrics(_gpu_copy(1, 600.0, closed=True))
+    assert posts == [] and 1 in tm.traces
+
+    tm.merge_subprocess_metrics(_gpu_copy(1, 800.0, closed=False))  # the request goes on
+    tm.end_tree(1)  # the server ends its binding
+    assert posts == [] and 1 in tm.traces
+    tm.merge_subprocess_metrics(_gpu_copy(1, 800.0, closed=True))  # the engine's own close
+    assert posts == [('a', {'tokens': 4.0}, 0)] and 1 not in tm.traces
+
+    # Its end and any copy after it are nothing more
+    tm.end_tree(1)
+    tm.merge_subprocess_metrics(_gpu_copy(1, 900.0, closed=True))
+    assert posts == [('a', {'tokens': 4.0}, 0)]
+
+
+def test_the_servers_end_waits_for_the_engines_last_copy_of_the_tree(fake_psutil, no_gpu, monkeypatch):
+    """The server ends A's binding before the engine's last copy arrives: the tree is final with that copy, not before.
+
+    An open copy (200 ms) after the end posts nothing; the copy the engine
+    marks closed (600 ms) makes it final: A is charged 3 tokens, once.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.end_tree(1)
+    tm.merge_subprocess_metrics(_gpu_copy(1, 200.0, closed=False))
+    assert posts == [] and 1 in tm.traces
+
+    tm.merge_subprocess_metrics(_gpu_copy(1, 600.0, closed=True))
+    assert posts == [('a', {'tokens': 3.0}, 0)] and 1 not in tm.traces
+
+
+def test_a_tree_the_server_ended_is_final_once_its_wait_is_over(fake_psutil, no_gpu, monkeypatch):
+    """No closed copy comes (a node's thread still holds the tree): the report after the wait takes it final as it is.
+
+    The wait runs from the end or from the tree's last copy, whichever is
+    later, so a copy arriving meanwhile pushes it back.
+    """
+    now = [1000.0]
+    monkeypatch.setattr(task_metrics.time, 'time', lambda: now[0])
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_gpu_copy(1, 200.0, closed=False))
+    tm.end_tree(1)
+    now[0] += task_metrics.CONST_ENDED_TREE_SECONDS - 1.0
+    tm.merge_subprocess_metrics(_gpu_copy(1, 400.0, closed=False))  # a copy: the wait starts again
+    now[0] += task_metrics.CONST_ENDED_TREE_SECONDS - 1.0
+    _report(tm, monkeypatch)
+    assert [post for post in posts if post[1]] == []
+
+    now[0] += 1.0
+    _report(tm, monkeypatch)
+    assert ('a', {'tokens': 2.0}, 0) in posts and 1 not in tm.traces
+
+
+def test_the_engines_end_makes_every_claimed_tree_final(fake_psutil, no_gpu, monkeypatch):
+    """A tree still open when the engine ends (it stopped under the request) is final then: its GPU is charged.
+
+    On the code before, only a copy marked closed was ever posted, so this
+    tree's 3 tokens were charged to nobody.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_gpu_copy(1, 600.0, closed=False))  # no last copy, binding never ended
+    monkeypatch.setattr(sys.modules['ai.account'].account, 'apply_debit', AsyncMock(return_value=True))
+    asyncio.run(tm.stop_monitoring())
+
+    assert ('a', {'tokens': 3.0}, 0) in posts and tm.traces == {}
+
+
+def test_an_end_for_a_tree_never_seen_is_forgotten_after_the_wait(fake_psutil, no_gpu, monkeypatch):
+    """A binding whose tree booked nothing: its end is kept for the wait, then forgotten (no entry per binding for the engine's life)."""
+    now = [1000.0]
+    monkeypatch.setattr(task_metrics.time, 'time', lambda: now[0])
+    tm, _, posts = _engine_metrics(fake_psutil, {})
+    tm.end_tree(5)
+    assert 5 in tm._ending
+    now[0] += task_metrics.CONST_ENDED_TREE_SECONDS
+    _report(tm, monkeypatch)
+    assert tm._ending == {} and posts == []
 
 
 def test_a_report_walks_the_open_trees_once_whatever_the_number_of_controls(fake_psutil, no_gpu, monkeypatch):
@@ -2077,7 +2196,7 @@ def test_a_shared_engines_status_shows_the_viewers_own_share(fake_psutil, no_gpu
     _busy_cpu(tm, 1000.0)
     snapshot = _snapshot(1000.0, 0.0, t1=(200.0, 0.0, 0.0, True), t2=(800.0, 0.0, 0.0, False))
     snapshot['traces']['1']['timers']['gpu_compute'] = 200.0  # its own request's GPU: charged to A
-    tm.merge_subprocess_metrics(snapshot)
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
     tm.add_control_usage('a', timers={'gpu_compute': 200.0})
     _report(tm, monkeypatch)
 
@@ -2445,7 +2564,7 @@ def test_a_requests_gpu_charges_its_own_caller_on_every_engine(
     snapshot = _snapshot(2000.0, 500.0, t1=(500.0, 0.0, 0.0, True), t2=(500.0, 0.0, 0.0, True))
     snapshot['timers'][name] = 2 * value
     snapshot['traces']['1']['timers'][name] = value
-    tm.merge_subprocess_metrics(snapshot)
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
     debit = _report(tm, monkeypatch)
 
     assert ('a', {'tokens': pytest.approx(value * rate)}, 0) in posts
@@ -2560,7 +2679,7 @@ def test_a_shared_engine_shows_none_of_what_rounded_to_no_charge(fake_psutil, no
     """
     tm, status, posts = _engine_metrics(fake_psutil, {n: 'a' for n in range(1, 2501)})
     # 0.008 ms at 0.005 tokens/ms, and 0.04 ms held at 0.001 tokens/ms: 0.00004 tokens each
-    tm.merge_subprocess_metrics(_gpu_requests(2500, 0.008, 0.04))
+    tm.merge_subprocess_metrics(_ended(tm, _gpu_requests(2500, 0.008, 0.04)))
     _report(tm, monkeypatch)
 
     assert _posted_tokens(posts) == 0.0
@@ -2576,7 +2695,7 @@ def test_every_engine_posts_its_requests_gpu_rounded_and_shows_what_it_posted(fa
     posts it rounded now, as a private engine does, and shows what it posted.
     """
     tm, status, posts = _engine_metrics(fake_psutil, {n: 'a' for n in range(1, 2501)})
-    tm.merge_subprocess_metrics(_gpu_requests(2500, 0.032))  # 0.032 ms at 0.005 tokens/ms
+    tm.merge_subprocess_metrics(_ended(tm, _gpu_requests(2500, 0.032)))  # 0.032 ms at 0.005 tokens/ms
     _report(tm, monkeypatch)
 
     assert _posted_tokens(posts) == pytest.approx(0.5)
@@ -2585,7 +2704,7 @@ def test_every_engine_posts_its_requests_gpu_rounded_and_shows_what_it_posted(fa
     assert status.tokens.gpu_inference == pytest.approx(0.5) and status.tokens.total == pytest.approx(0.5)
 
     tm, _, posts = _engine_metrics(fake_psutil, {n: 'a' for n in range(1, 2501)}, shared=False)
-    tm.merge_subprocess_metrics(_gpu_requests(2500, 0.032))
+    tm.merge_subprocess_metrics(_ended(tm, _gpu_requests(2500, 0.032)))
     assert _posted_tokens(posts) == pytest.approx(0.5)
 
 
@@ -2622,7 +2741,7 @@ def test_an_engine_shows_a_metered_name_as_posted_under_its_own_resource(fake_ps
             'closed': True,
         }
     }
-    tm.merge_subprocess_metrics(snapshot)
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
 
     assert posts == [('a', {'tokens': 1.0}, 0)]
     a = tm.control_tokens('a')
@@ -2683,7 +2802,7 @@ def test_usage_added_for_a_control_shows_what_was_posted(fake_psutil, no_gpu, mo
 def test_a_private_engine_shows_the_gpu_its_owner_is_debited(fake_psutil, no_gpu, monkeypatch):
     """The same 2,500 requests on a private engine: their rows carry 0, the owner's GPU line the 0.1, and the task shows that 0.1."""
     tm, status, posts = _engine_metrics(fake_psutil, {n: 'a' for n in range(1, 2501)}, shared=False)
-    tm.merge_subprocess_metrics(_gpu_requests(2500, 0.008))
+    tm.merge_subprocess_metrics(_ended(tm, _gpu_requests(2500, 0.008)))
     debit = _report(tm, monkeypatch)
 
     assert _posted_tokens(posts) == 0.0
@@ -3434,6 +3553,40 @@ def test_a_released_controls_bindings_end_with_its_hold():
     assert engine.release('c-a') == 1
     assert (engine.bindings_of('c-a'), engine.bindings_of('c-b')) == (0, 1)
     assert engine.binding_control('cid-1') is None and engine.binding_caller('cid-2') is None
+
+
+def test_a_bindings_tree_is_final_when_the_server_ends_the_binding():
+    """R327: the server maps a binding to the tree its engine answered with; ending the binding ends that tree.
+
+    A tree id of another launch is not this engine's; a tree bound after
+    its binding ended is ended at once; a released control's bindings end
+    their trees too. On the code before, the engine had no such map and the
+    snapshot's own mark was what closed a tree.
+    """
+    from ai.modules.task.task_engine import TaskEngine
+
+    engine = TaskEngine.__new__(TaskEngine)
+    engine._server = SimpleNamespace(node_id='n1', egress_forget_control=lambda key: None)
+    engine.engine_id = 3
+    engine._bindings = {}
+    engine._holds = {'c-a': True}
+    engine._task_metrics = MagicMock()
+    engine._attribute_control = lambda key: None
+    engine.admit_binding('cid-1', 'c-a', None)
+    engine.bind_tree('cid-1', 'n1.3.7')
+    engine.bind_tree('cid-1', 'n1.2.8')  # another launch's tree: not this engine's
+    engine._task_metrics.end_tree.assert_not_called()
+    engine.end_binding('cid-1')
+    engine._task_metrics.end_tree.assert_called_once_with(7)
+
+    engine.bind_tree('cid-1', 'n1.3.9')  # its binding already ended: the tree ends at once
+    engine._task_metrics.end_tree.assert_called_with(9)
+
+    engine.admit_binding('cid-2', 'c-a', None)
+    engine.bind_tree('cid-2', 'n1.3.10')
+    engine.release('c-a')
+    engine._task_metrics.end_tree.assert_called_with(10)
+    assert engine._task_metrics.end_tree.call_count == 3
 
 
 @pytest.mark.parametrize(

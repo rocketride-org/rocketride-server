@@ -344,6 +344,9 @@ class SubmitCommands(DAPConn):
                 version=version,
                 app_id=control.app_id,
             )
+            # The tree is the round trip's binding's on the engine: it is
+            # final when the binding ends (R327)
+            task.bind_tree(correlation_id, trace_id)
             control.stats.totalCount += 1
             succeeded = False
             try:

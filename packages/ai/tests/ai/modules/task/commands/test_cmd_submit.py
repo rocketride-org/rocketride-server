@@ -245,6 +245,23 @@ async def test_a_submits_round_trip_is_in_flight_from_its_open_to_its_close(cata
 
 
 @pytest.mark.asyncio
+async def test_a_submits_tree_is_bound_to_its_binding(catalog, engines, deployments, data_path, monkeypatch):
+    """R327: the round trip's tree is its binding's on the engine, so the binding's end makes it final.
+
+    On the code before, the server kept no binding-to-tree map.
+    """
+    bound: List[tuple] = []
+    monkeypatch.setattr(
+        TaskEngine, 'bind_tree', lambda self, correlation_id, trace_ref: bound.append((correlation_id, trace_ref))
+    )
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    await _submit(_conn(ts, _caller()), name=ADDRESS, data=b'hello')
+
+    assert bound == [(data_path[0][2]['correlationId'], '99')]
+
+
+@pytest.mark.asyncio
 async def test_without_data_the_call_returns_the_control_id_for_streaming(catalog, engines, deployments, data_path):
     """No inline data (on_sse, or a large payload): stamps and the control id, nothing delivered."""
     ts = _server()

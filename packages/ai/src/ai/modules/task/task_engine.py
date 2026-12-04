@@ -210,10 +210,14 @@ class AdmittedBinding(NamedTuple):
         control_key: The registry key of the control the binding runs under.
         caller: The account of the request that opened it; None for a binding
             the server opens with no caller.
+        trace_id: The engine's bare traceId of the request tree the binding
+            opened, once the engine has answered with it (``bind_tree``);
+            the tree is final when the binding ends (R327).
     """
 
     control_key: str
     caller: Optional['AccountInfo']
+    trace_id: Optional[int] = None
 
 
 # Environment the task subprocess inherits from the engine. The engine process
@@ -2452,14 +2456,68 @@ class TaskEngine(DAPBase):
         if self._task_metrics is not None:
             self._task_metrics.open_binding(control_key, self._attribute_control(control_key))
 
+    def bind_tree(self, correlation_id: str, trace_ref: Any) -> None:
+        """
+        Record the request tree a binding opened, as the engine answered its open or its tool call (R327).
+
+        The server's own map from a binding to its tree: when the binding
+        ends (``end_binding``), its tree is final in the metrics. A tree
+        never closes on the snapshot's own ``closed`` mark, which node code
+        can set on any tree. A tree id of another launch is not this
+        engine's tree and is ignored; a binding that already ended has its
+        tree ended at once.
+
+        Args:
+            correlation_id: The binding's request id.
+            trace_ref: The tree the engine answered with: the wire traceId
+                (``trace_ref``), or the engine's bare counter.
+        """
+        # Step 1: one of THIS launch's trees, or nothing
+        trace_id = self._own_trace(trace_ref)
+        if trace_id is None:
+            return
+
+        # Step 2: on the binding while it is open; a binding already ended ends its tree now
+        binding = self._bindings.get(correlation_id)
+        if binding is not None:
+            self._bindings[correlation_id] = binding._replace(trace_id=trace_id)
+        elif self._task_metrics is not None:
+            self._task_metrics.end_tree(trace_id)
+
+    def _own_trace(self, trace_ref: Any) -> Optional[int]:
+        """
+        The engine's bare traceId a tree reference names, when it is one of this launch's.
+
+        Args:
+            trace_ref: A wire traceId (``{nodeId}.{engineId}.{n}``) or a bare counter.
+
+        Returns:
+            The bare counter, or None for another launch's id or anything else.
+        """
+        if isinstance(trace_ref, bool):
+            return None
+        if isinstance(trace_ref, int):
+            return trace_ref
+        if not isinstance(trace_ref, str):
+            return None
+        prefix = self.trace_ref(0)[:-1]
+        rest = trace_ref[len(prefix) :] if trace_ref.startswith(prefix) else ''
+        return int(rest) if rest.isascii() and rest.isdigit() else None
+
     def end_binding(self, correlation_id: str) -> None:
         """
-        Forget a binding that closed (or never opened): its nodes reach no state or files after this.
+        Forget a binding that closed (or never opened): its nodes reach no state or files after this, and its tree is final.
+
+        The tree the binding opened (``bind_tree``) is final in the metrics
+        from here (R327): the server's end of the binding, never the
+        snapshot's own mark, closes it.
 
         Args:
             correlation_id: The binding's request id.
         """
-        self._bindings.pop(correlation_id, None)
+        binding = self._bindings.pop(correlation_id, None)
+        if binding is not None and binding.trace_id is not None and self._task_metrics is not None:
+            self._task_metrics.end_tree(binding.trace_id)
 
     @contextlib.contextmanager
     def request_in_flight(self, control_key: str) -> Iterator[None]:
@@ -4394,8 +4452,9 @@ class TaskEngine(DAPBase):
         The control's bindings here end with its hold: a drain lets go only
         once none is open, so what is left is a binding the server never
         heard end (a pipe the engine reaped idle). Its nodes reach no state or
-        files after this (``end_binding``). Billing never read it: a binding
-        makes nothing busy (``request_in_flight``).
+        files after this, and its request tree is final (``end_binding``).
+        Billing's busy never read it: a binding makes nothing busy
+        (``request_in_flight``).
 
         Args:
             control_key: The releasing control's registry key.

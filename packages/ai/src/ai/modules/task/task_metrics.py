@@ -79,6 +79,13 @@ CONST_ORPHAN_BUCKET_SECONDS = 60.0
 #: copy has no owner to be attributed to anyway)
 CONST_CLOSED_TREE_SECONDS = 60.0
 
+#: How long a tree whose binding the server ended waits for the engine's own
+#: final copy of it (R327), counted from the end or from the last copy that
+#: arrived since, whichever is later: past it, the tree is final with the
+#: figures it has. The engine sends an open tree's copy at least every billing
+#: report interval, so a tree still open there is not cut short
+CONST_ENDED_TREE_SECONDS = 60.0
+
 #: The request timers each report reads per control: the request's own thread
 #: CPU, the weight a shared engine's CPU is split by, and its child processes'
 #: CPU, which only the health line reads. A per-trace child figure charges
@@ -645,6 +652,14 @@ class TaskMetrics:
         # a late, older copy of one is ignored for CONST_CLOSED_TREE_SECONDS
         self._closed_trees: set = set()
         self._closed_order: deque = deque()
+        # A tree is final only when the SERVER ended its binding (R327,
+        # end_tree): the trees it ended, with when (the end, or the last copy
+        # of the tree since, epoch seconds), and the trees whose copy the
+        # engine marked closed. That mark alone closes nothing: it is reported
+        # from inside the engine process, where node code can set it on any
+        # tree (R299); it only says no later copy is coming
+        self._ending: Dict[int, float] = {}
+        self._engine_final: set = set()
         # What the sink has already posted per resource, so the engine owner's
         # cumulative debit never charges a caller's request a second time
         self._attributed: Dict[str, float] = {}
@@ -2023,6 +2038,9 @@ class TaskMetrics:
         # private engine's owner (the line below), split across the controls
         # of a shared one (posted to their usage rows here)
         try:
+            # A tree the server ended whose wait for the engine's last copy is
+            # over is final first: its GPU is posted, its figures its control's
+            self._settle_trees()
             self._bill_cpu()
             # Everything a control that released the engine used is posted
             # now: its entry goes (never after a split that failed part way)
@@ -2228,10 +2246,15 @@ class TaskMetrics:
 
     def _merge_traces(self, traces: Dict[str, Dict[str, Any]]) -> None:
         """
-        Take the snapshot's per-tree buckets: cumulative while a tree is open, final when it closed.
+        Take the snapshot's per-tree buckets: cumulative running totals, kept at their highest.
 
-        A closed tree is converted to tokens at the rates and posted to the
-        usage sink as one request of its paying unit (plan 8.2), then dropped.
+        A tree is final when the server ended its binding (``end_tree``) and
+        the engine's own final copy has arrived, or the wait for it is over
+        (``_settle_trees``): its GPU is then converted at the rates and
+        posted to the usage sink under its paying unit (plan 8.2), and it is
+        dropped. The ``closed`` mark a copy carries closes nothing by itself
+        (R327): node code can set it on any tree, so it only says no later
+        copy of that tree will come.
 
         Args:
             traces: ``{traceId: {'timers', 'counters', 'closed'}}`` from the engine.
@@ -2245,9 +2268,12 @@ class TaskMetrics:
             if self._take_bucket(trace_id, bucket):
                 self._unclaimed.pop(trace_id, None)
             elif bucket.get('closed'):
-                # Nobody has claimed the tree yet: a closed bucket waits for
-                # the claim (a borrowed tool pipe's arrives with the tool
-                # response)
+                # Nobody has claimed the tree yet: its last copy waits for the
+                # claim (a borrowed tool pipe's arrives with the tool
+                # response). Forged on a tree a claim is still to come for,
+                # the mark only starts that wait early (its claimer may then
+                # never pay its reserved share: a skew among that engine's
+                # callers, never a charge to anyone outside the window)
                 self._orphans[trace_id] = (bucket, time.time())
                 self._unclaimed.pop(trace_id, None)
             elif trace_id not in self._orphans:
@@ -2257,6 +2283,84 @@ class TaskMetrics:
                 held = self._unclaimed.setdefault(trace_id, {})
                 for name in CONST_SPLIT_TIMERS:
                     held[name] = max(float(timers.get(name, 0.0)), held.get(name, 0.0))
+        # The trees the server ended whose final copy is in now
+        self._settle_trees()
+
+    def end_tree(self, trace_id: int) -> None:
+        """
+        The server ended the binding a request tree runs under (``TaskEngine.end_binding``): the tree is final (R327).
+
+        From the server's own record of which tree a binding opened, never
+        from the snapshot: a tree closes only here, so a ``closed`` mark a
+        node forges on any tree closes nothing. The tree's figures are taken
+        as final once the engine's own last copy of it has arrived (it marks
+        that copy closed), or once ``CONST_ENDED_TREE_SECONDS`` pass with no
+        copy of it, so figures still on their way are counted, once.
+
+        Args:
+            trace_id: The engine's bare traceId of the binding's tree.
+        """
+        # A tree already final (or given up) is done: an end that comes after is nothing
+        if trace_id in self._closed_trees:
+            return
+        self._ending[trace_id] = max(time.time(), self._ending.get(trace_id, 0.0))
+        # Its last copy already in: final now (the rest wait for the next snapshot or report, _settle_trees)
+        if trace_id in self.traces and trace_id in self._engine_final:
+            self._finalize_tree(trace_id)
+
+    def _settle_trees(self, final: bool = False) -> None:
+        """
+        Take the final figures of every tree the server ended that is ready: its last copy is in, or its wait is over.
+
+        A tree the server ended that nobody has claimed yet waits for its
+        claim (``_orphans``, ``_unclaimed``); one no copy of was ever seen is
+        forgotten after the wait.
+
+        Args:
+            final: The engine is ending: no later copy can come, so every
+                claimed tree is final now, the server's end or not.
+        """
+        now = time.time()
+        if final:
+            for trace_id in list(self.traces):
+                self._finalize_tree(trace_id)
+            return
+        for trace_id, since in list(self._ending.items()):
+            waited = now - since >= CONST_ENDED_TREE_SECONDS
+            if trace_id in self.traces:
+                if trace_id in self._engine_final or waited:
+                    self._finalize_tree(trace_id)
+            elif waited and trace_id not in self._orphans and trace_id not in self._unclaimed:
+                del self._ending[trace_id]
+                self._engine_final.discard(trace_id)
+
+    def _finalize_tree(self, trace_id: int) -> None:
+        """
+        A claimed tree is final: post what ``_trace_priced`` charges for it, keep its split figures with its control, drop it.
+
+        Its GPU figures at the rates, on every engine, counting no request
+        (the server counts those, one per binding it admitted). Its split
+        timers stay with its control for the shared engine's CPU split.
+
+        Args:
+            trace_id: The engine's bare traceId of a tree in ``traces``.
+        """
+        usage = self.traces.pop(trace_id, None)
+        self._ending.pop(trace_id, None)
+        self._engine_final.discard(trace_id)
+        if usage is None:
+            return
+        control = self._control(usage)
+        priced = self._trace_priced(usage)
+        tokens = self._by_resource(priced)
+        self.usage_sink.post(usage, tokens, requests=0)
+        self._show(control, usage, priced)
+        for resource, amount in tokens.items():
+            self._attributed[resource] = self._attributed.get(resource, 0.0) + float(amount)
+        # Its final split figures stay with its control for the reports to come
+        for name in CONST_SPLIT_TIMERS:
+            control.closed[name] = control.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
+        self._remember_closed(trace_id)
 
     def _unclaimed_trees(self) -> Dict[int, Dict[str, float]]:
         """
@@ -2325,9 +2429,11 @@ class TaskMetrics:
         Args:
             trace_id: The engine's bare traceId.
         """
-        # Step 1: what was held for it, and its place in every window, go
+        # Step 1: what was held for it, and its place in every window, go; an end the server sent for it is done
         self._reserved.pop(trace_id, None)
         self._weighed.pop(trace_id, None)
+        self._ending.pop(trace_id, None)
+        self._engine_final.discard(trace_id)
         held = self._held.pop(trace_id, None) or {}
         for parties in self._windows.values():
             parties['trees'].pop(trace_id, None)
@@ -2374,13 +2480,12 @@ class TaskMetrics:
 
     def _take_bucket(self, trace_id: int, bucket: Dict[str, Any]) -> bool:
         """
-        Merge one tree's bucket into its accumulator; post and drop it when closed.
+        Merge one tree's bucket into its accumulator, its figures kept at their highest.
 
-        A closed tree posts what ``_trace_priced`` charges for it: its GPU
-        figures at the rates, on every engine, counting no request (the
-        server counts those, one per binding it admitted). Its accumulator
-        keeps every figure, and its split timers stay with its control for
-        the shared engine's CPU split.
+        Nothing is posted here: a tree is final only when the server ended
+        its binding (``end_tree``, ``_finalize_tree``). A copy the engine
+        marked closed is noted as its last one (``_engine_final``), and a
+        copy of a tree the server ended restarts that tree's wait for it.
 
         Args:
             trace_id: The engine's bare traceId.
@@ -2422,23 +2527,21 @@ class TaskMetrics:
         control = self._control(usage)
         if claimed:
             self._settle_claim(trace_id, control, usage.control_key)
+        # The engine's last copy of the tree (a mark node code can forge: it
+        # closes nothing, R327). An open copy after a marked one shows that
+        # mark was not the last, so the end waits for the next one; a copy of
+        # a tree the server ended means more may follow, so its wait starts
+        # again
         if bucket.get('closed'):
-            # Its GPU only (_trace_priced); its request was counted when the server admitted its binding
-            priced = self._trace_priced(usage)
-            tokens = self._by_resource(priced)
-            self.usage_sink.post(usage, tokens, requests=0)
-            self._show(control, usage, priced)
-            for resource, amount in tokens.items():
-                self._attributed[resource] = self._attributed.get(resource, 0.0) + float(amount)
-            # Its final split figures stay with its control for the reports to come
-            for name in CONST_SPLIT_TIMERS:
-                control.closed[name] = control.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
-            self.traces.pop(trace_id, None)
-            self._remember_closed(trace_id)
+            self._engine_final.add(trace_id)
+        else:
+            self._engine_final.discard(trace_id)
+        if trace_id in self._ending:
+            self._ending[trace_id] = max(self._ending[trace_id], time.time())
         return True
 
     def _remember_closed(self, trace_id: int) -> None:
-        """Remember a tree that is done (taken closed, or given up) while a late copy could still arrive; forget older ones."""
+        """Remember a tree that is done (final, or given up) while a late copy could still arrive; forget older ones."""
         now = time.time()
         self._closed_trees.add(trace_id)
         self._closed_order.append((now, trace_id))
@@ -2663,6 +2766,9 @@ class TaskMetrics:
                 self._give_up(trace_id)
             self._orphans.clear()
             self._unclaimed.clear()
+            # No later copy can come either: every claimed tree is final now,
+            # whether or not the server ended its binding (R327)
+            self._settle_trees(final=True)
             await self._report_to_billing_system()
             await self.usage_sink.flush()
 
