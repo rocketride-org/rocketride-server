@@ -55,6 +55,7 @@ import logging
 import re
 import threading
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Protocol, Sequence, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 from .credential_types import (
     REGION_FIELD,
@@ -366,7 +367,35 @@ def _origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
         raise IdentityError(
             403, 'bad_origin', f"The {ctype.name} connection's {ctype.origin_field} is not an http or https URL"
         )
+    # A URL that names no port goes to the type's own for its scheme
+    # (defaultPort: Qdrant's 6333, Milvus's 19530 for http), else its scheme's.
+    # A connection's customOrigin above wins over all of this; no type that
+    # takes a defaultPort ("$url") takes one today
+    if ctype.default_port:
+        origin = with_default_port(origin, ctype)
     return origin
+
+
+def with_default_port(origin: str, ctype: CredentialType) -> str:
+    """
+    An origin with the type's port for its scheme written in when it names none; one that names a port is kept.
+
+    Args:
+        origin: A checked connection origin (``check_connection_origin``): ``http(s)://host[:port][/base path]``.
+        ctype: The connection's type (``defaultPort``).
+
+    Returns:
+        The origin, its scheme, host (an IPv6 address in brackets) and base
+        path unchanged; as it is when it names a port, or the type sets none
+        for its scheme.
+    """
+    parts = urlsplit(origin)
+    port = ctype.default_port_for(parts.scheme)
+    if parts.port is not None or port is None:
+        return origin
+    # The netloc as written: an IPv6 address keeps its brackets ([::1]), and a
+    # checked origin holds no user information, so the port follows it directly
+    return urlunsplit((parts.scheme, f'{parts.netloc}:{port}', parts.path, parts.query, parts.fragment))
 
 
 class KeyringAccountStore:
