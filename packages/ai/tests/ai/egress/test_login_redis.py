@@ -29,7 +29,8 @@ answers are the test's, its admit, open, track and close_engine the real
 ones) and an in-test fake Redis that speaks RESP2 and RESP3: AUTH as an ACL
 user or with the password alone, a server before 6.0 that takes the password
 alone, HELLO, TLS when given a context, and a few commands (PING, SELECT,
-SET, GET, SLOW: a reply that takes its time, CLIENT REPLY).
+SET, GET, SLOW: a reply that takes its time, EXEC: an array with a push
+between its elements, sent in two parts, CLIENT REPLY).
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime
+import hashlib
 import ipaddress
 import logging
 import ssl
@@ -62,12 +64,20 @@ from ai.egress.login.redis import (
     AUTH_AFTER_LOGIN,
     BUSY,
     INLINE,
+    LOGIN_FAILED,
+    MAX_NAME,
+    NAME_NUL,
+    NAME_TOO_LONG,
     NEEDS_USER,
     NOT_LOCAL,
     RESET_REFUSED,
-    SELECT_FIRST,
+    SCRIPT_LIBRARY,
+    SCRIPTS,
+    SELECT_FAILED,
+    SERVER_EGRESS,
     UPSTREAM_REFUSALS,
     RedisTerminator,
+    _check,
     _Replies,
 )
 
@@ -156,8 +166,13 @@ class FakeRedis:
     password alone, or the user ``default``); ``user`` and ``password`` both
     empty, a server that asks for no login. ``old`` is a server before 6.0:
     AUTH with two arguments is ``wrong number of arguments``. ``refusal``, when
-    given, is the error line every AUTH and HELLO is answered with.
+    given, is the error line every AUTH and HELLO is answered with;
+    ``select_refusal``, the one every SELECT is answered with.
     """
+
+    #: EXEC's answer: a two-element array with a push between its elements, in two parts
+    EXEC_FIRST = b'*2\r\n+OK\r\n>2\r\n$10\r\ninvalidate\r\n*1\r\n$1\r\nk\r\n'
+    EXEC_REST = b':1\r\n'
 
     def __init__(
         self,
@@ -167,12 +182,14 @@ class FakeRedis:
         old: bool = False,
         tls: Optional[ssl.SSLContext] = None,
         refusal: Optional[bytes] = None,
+        select_refusal: Optional[bytes] = None,
     ) -> None:
         self.user = user.encode()
         self.password = password.encode()
         self.old = old
         self.tls = tls
         self.refusal = refusal
+        self.select_refusal = select_refusal
         self.auths: List[List[bytes]] = []
         self.hellos: List[List[bytes]] = []
         self.commands: List[List[bytes]] = []
@@ -238,8 +255,15 @@ class FakeRedis:
                     self.commands.append(args)
                     if name == b'PING':
                         out = b'+PONG\r\n'
+                    elif name == b'SELECT' and self.select_refusal is not None:
+                        out = self.select_refusal
                     elif name == b'SELECT':
                         db, out = args[1], b'+OK\r\n'
+                    elif name == b'EXEC':
+                        writer.write(self.EXEC_FIRST)
+                        await writer.drain()
+                        await asyncio.sleep(0.3)
+                        out = self.EXEC_REST
                     elif name == b'SET':
                         self.data[(db, args[1])], out = args[2], b'+OK\r\n'
                     elif name == b'GET':
@@ -482,6 +506,39 @@ def test_the_databases_refusal_reaches_the_node_in_the_lanes_words_never_its_own
     assert UPSTREAM_PASSWORD not in caplog.text and TOKEN not in caplog.text and LOGIN_USER not in caplog.text
 
 
+#: A password longer than the log keeps of an error: hex, so nothing else in the log matches 8 characters of it
+LONG_PASSWORD = ''.join(hashlib.sha256(str(index).encode()).hexdigest() for index in range(24))
+
+
+@pytest.mark.parametrize(
+    'refusal',
+    [
+        # the whole password, past the log's cut
+        f'-WRONGPASS bad password {LONG_PASSWORD}\r\n',
+        # an unknown command's error echoes its arguments, cut short by Redis: the cut password escapes the blanking
+        f"-ERR unknown command 'AUTH', with args beginning with: '{UPSTREAM_USER}' '{LONG_PASSWORD[:100]}' \r\n",
+    ],
+)
+def test_no_part_of_a_long_password_in_the_databases_error_reaches_the_log(caplog, refusal):
+    caplog.set_level(logging.INFO, logger='ai.egress.login.redis')
+
+    async def scenario():
+        server = FakeRedis(password=LONG_PASSWORD, refusal=refusal.encode())
+        async with stack(server, password=LONG_PASSWORD) as s:
+            reader, writer = await node(s.port, command('AUTH', LOGIN_USER, TOKEN))
+            answer = await frame(reader)
+            assert answer in (f'WRONGPASS {UPSTREAM_REFUSALS["WRONGPASS"]}', f'ERR {LOGIN_FAILED}')
+            writer.close()
+
+    run(scenario())
+    assert 'refused a login lane login' in caplog.text
+    assert 'with args beginning with' not in caplog.text
+    leaked = [
+        LONG_PASSWORD[at : at + 8] for at in range(len(LONG_PASSWORD) - 7) if LONG_PASSWORD[at : at + 8] in caplog.text
+    ]
+    assert leaked == []
+
+
 def test_an_error_code_the_lane_does_not_name_is_err_with_its_fixed_words():
     async def scenario():
         async with stack(FakeRedis(refusal=b'-WEIRD something about realuser_writer\r\n')) as s:
@@ -520,62 +577,61 @@ def test_a_database_with_no_login_gets_no_auth():
     run(scenario())
 
 
-def test_a_grant_without_db_0_logs_in_and_its_select_to_a_granted_db_is_relayed():
-    # The login is admitted for the grant's first db; it stays on db 0 until the node selects
+@pytest.mark.parametrize('hello', [False, True])
+def test_a_grant_without_db_0_logs_in_with_a_select_of_its_first_granted_db(hello):
+    # The login is admitted for the grant's first db index and selects it itself:
+    # the node's first command already runs there
     async def scenario():
-        async with stack(targets=('3',)) as s:
-            reader, writer = await logged_in(s.port)
+        async with stack(targets=('sales', '5', '3')) as s:
+            if hello:
+                reader, writer = await node(s.port, command('HELLO', 3, 'AUTH', LOGIN_USER, TOKEN))
+                assert (await frame(reader))['proto'] == 3
+            else:
+                reader, writer = await logged_in(s.port)
             assert s.lane.logins == [('redis', LOGIN_USER, '0', ENGINE)]
-            # redis-py's order after AUTH: CLIENT SETINFO (twice), then SELECT n
-            writer.write(
-                command('CLIENT', 'SETINFO', 'LIB-NAME', 'redis-py')
-                + command('CLIENT', 'SETINFO', 'LIB-VER', '7.4.1')
-                + command('SELECT', 3)
-                + command('SET', 'k', 'v')
-                + command('GET', 'k')
-            )
-            answers = [await frame(reader) for _ in range(5)]
-            assert answers[2:] == ['OK', 'OK', b'v']
-            assert [args[0] for args in s.server.commands] == [b'CLIENT', b'CLIENT', b'SELECT', b'SET', b'GET']
-            assert s.server.data == {(b'3', b'k'): b'v'}
+            assert s.server.commands == [[b'SELECT', b'5']]
+            writer.write(command('SET', 'k', 'v') + command('GET', 'k'))
+            assert [await frame(reader), await frame(reader)] == ['OK', b'v']
+            assert s.server.data == {(b'5', b'k'): b'v'}
             writer.close()
 
     run(scenario())
 
 
 @pytest.mark.parametrize(
-    'first, words',
+    'refusal, answer',
     [
-        (command('GET', 'k'), SELECT_FIRST),
-        (command('PING'), SELECT_FIRST),
-        (command('CLIENT', 'LIST'), SELECT_FIRST),
-        (command('SELECT', 'a', 'b'), SELECT_FIRST),
-        (command('SELECT', 5), 'the connection does not allow database 5: the session ends'),
-        (command('SELECT', 0), 'the connection does not allow database 0: the session ends'),
+        (b'-ERR DB index is out of range\r\n', f'ERR {SELECT_FAILED}'),
+        (b'-ERR SELECT is not allowed in cluster mode\r\n', f'ERR {SELECT_FAILED}'),
+        (
+            b"-NOPERM this user has no permissions to run the 'select' command\r\n",
+            f'NOPERM {UPSTREAM_REFUSALS["NOPERM"]}',
+        ),
     ],
 )
-def test_a_grant_without_db_0_must_select_a_granted_db_before_anything_that_reaches_one(first, words):
+def test_a_grant_without_db_0_whose_login_select_is_refused_is_refused_the_login(refusal, answer):
     async def scenario():
-        async with stack(targets=('3',)) as s:
-            reader, writer = await logged_in(s.port)
-            writer.write(first)
-            assert await frame(reader) == f'ERR {words}'
+        async with stack(FakeRedis(select_refusal=refusal), targets=('3',)) as s:
+            # a command pipelined behind the login never reaches the database
+            reader, writer = await node(s.port, command('AUTH', LOGIN_USER, TOKEN), command('SET', 'k', 'v'))
+            assert await frame(reader) == answer
             assert await closed(reader)
-            assert s.server.commands == []
+            assert s.server.commands == [[b'SELECT', b'3']] and s.server.data == {}
             writer.close()
 
     run(scenario())
 
 
-def test_a_refusal_before_the_owed_select_comes_after_the_replies_owed():
+def test_a_grant_without_db_0_relays_a_select_to_a_granted_db_and_refuses_any_other():
     async def scenario():
-        async with stack(targets=('3',)) as s:
+        async with stack(targets=('3', '7')) as s:
             reader, writer = await logged_in(s.port)
-            writer.write(command('CLIENT', 'SETNAME', 'node-7') + command('GET', 'k'))
-            assert await frame(reader) == 'ERR unknown command'
-            assert await frame(reader) == f'ERR {SELECT_FIRST}'
+            writer.write(command('SELECT', 7))
+            assert await frame(reader) == 'OK'
+            writer.write(command('SELECT', 0))
+            assert await frame(reader) == 'ERR the connection does not allow database 0: the session ends'
             assert await closed(reader)
-            assert s.server.commands == [[b'CLIENT', b'SETNAME', b'node-7']]
+            assert s.server.commands == [[b'SELECT', b'3'], [b'SELECT', b'7']]
             writer.close()
 
     run(scenario())
@@ -733,6 +789,16 @@ def test_move_and_copy_to_a_granted_db_are_relayed():
         (command('RESET'), RESET_REFUSED),
         (command('FLUSHALL'), 'FLUSHALL reaches every database'),
         (command('PSYNC', '?', -1), 'PSYNC reaches every database'),
+        (command('SENTINEL', 'MONITOR', 'm', 'evil.example.com', 6379, 1), f'SENTINEL {SERVER_EGRESS}'),
+        (command('module', 'LOAD', '/tmp/evil.so'), f'MODULE {SERVER_EGRESS}'),
+        (command('EVAL', "return redis.call('SELECT', 9)", 0), f'EVAL {SCRIPTS}'),
+        (command('EVALSHA', 'a' * 40, 0), f'EVALSHA {SCRIPTS}'),
+        (command('EVAL_RO', 'return 1', 0), f'EVAL_RO {SCRIPTS}'),
+        (command('EVALSHA_RO', 'a' * 40, 0), f'EVALSHA_RO {SCRIPTS}'),
+        (command('FCALL', 'f', 0), f'FCALL {SCRIPTS}'),
+        (command('fcall_ro', 'f', 0), f'FCALL_RO {SCRIPTS}'),
+        (command('SCRIPT', 'LOAD', 'return 1'), f'SCRIPT {SCRIPT_LIBRARY}'),
+        (command('FUNCTION', 'RESTORE', b'\x00'), f'FUNCTION {SCRIPT_LIBRARY}'),
     ],
 )
 def test_commands_the_lane_never_relays_end_the_session(sent, words):
@@ -756,6 +822,53 @@ def test_an_inline_command_after_the_login_is_refused():
             assert await frame(reader) == f'ERR {INLINE}'
             assert await closed(reader)
             assert s.server.commands == []
+            writer.close()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize(
+    'sent, words',
+    [
+        # Redis reads a name up to its first NUL: these would be SELECT, MIGRATE and GET to it
+        (command(b'SELECT\x00ab', 9), NAME_NUL),
+        (command(b'migrate\x00ab', 'evil.example.com', 6379, 'k', 0, 1000), NAME_NUL),
+        (command(b'GET\x00', 'k'), NAME_NUL),
+        # no Redis command is this long; refused at its header, before its bytes come
+        (command(b'X' * (MAX_NAME + 1), 'k'), NAME_TOO_LONG),
+        (b'*2\r\n$1000000\r\n', NAME_TOO_LONG),
+        # a checked word is read up to its first NUL, as Redis reads it
+        (command('HELLO', 3, b'AUTH\x00', 'default', 'x'), AUTH_AFTER_LOGIN),
+        (command('COPY', 'a', 'b', b'db\x00x', 7), 'the connection does not allow database 7: the session ends'),
+        (command('CLUSTER', b'MEET\x00', '10.0.0.1', 6379), f'CLUSTER MEET {SERVER_EGRESS}'),
+    ],
+)
+def test_a_name_or_a_checked_word_holding_a_nul_byte_is_read_as_redis_reads_it(sent, words):
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await logged_in(s.port)
+            writer.write(sent)
+            assert await frame(reader) == f'ERR {words}'
+            assert await closed(reader)
+            assert s.server.commands == []
+            writer.close()
+
+    run(scenario())
+
+
+def test_client_reply_holding_a_nul_byte_still_stops_the_reply_count():
+    replies = _Replies()
+    assert _check(b'CLIENT', [b'CLIENT', b'reply\x00x', b'OFF'], frozenset({'0'}), replies) is None
+    assert not replies.counted
+
+
+def test_keys_and_values_holding_nul_bytes_are_relayed():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await logged_in(s.port)
+            writer.write(command('SET', b'k\x00ey', b'DB\x00 7') + command('GET', b'k\x00ey'))
+            assert [await frame(reader), await frame(reader)] == ['OK', b'DB\x00 7']
+            assert s.server.data == {(b'0', b'k\x00ey'): b'DB\x00 7'}
             writer.close()
 
     run(scenario())
@@ -790,6 +903,21 @@ def test_a_refusal_where_replies_cannot_be_counted_closes_without_a_word():
     run(scenario())
 
 
+def test_a_push_between_an_exec_arrays_elements_keeps_a_refusal_after_the_whole_array():
+    async def scenario():
+        async with stack() as s:
+            reader, writer = await logged_in(s.port)
+            # EXEC's array comes in two parts, a push after its first element
+            writer.write(command('EXEC') + command('SELECT', 9))
+            whole = FakeRedis.EXEC_FIRST + FakeRedis.EXEC_REST
+            assert await asyncio.wait_for(reader.readexactly(len(whole)), 5) == whole
+            assert await frame(reader) == 'ERR the connection does not allow database 9: the session ends'
+            assert await closed(reader)
+            writer.close()
+
+    run(scenario())
+
+
 def test_a_large_value_streams_through_unchanged():
     async def scenario():
         async with stack() as s:
@@ -799,6 +927,37 @@ def test_a_large_value_streams_through_unchanged():
             assert await frame(reader) == 'OK'
             assert await frame(reader) == value
             writer.close()
+
+    run(scenario())
+
+
+def test_a_stream_of_empty_arguments_waits_on_the_database_after_each():
+    class Writer:
+        """A database's stream that counts what was written since it was last waited on."""
+
+        def __init__(self) -> None:
+            self.since_drain = 0
+            self.most = 0
+            self.drains = 0
+
+        def write(self, data: bytes) -> None:
+            self.since_drain += len(data)
+            self.most = max(self.most, self.since_drain)
+
+        async def drain(self) -> None:
+            self.drains += 1
+            self.since_drain = 0
+
+    argument = b'$0\r\n\r\n'
+
+    async def scenario():
+        reader = asyncio.StreamReader()
+        reader.feed_data(argument * 1000)
+        reader.feed_eof()
+        writer = Writer()
+        await redis_login._stream_args(reader, writer, 1000)  # type: ignore[arg-type]
+        # never more than one argument buffered toward the database
+        assert writer.drains == 1000 and writer.most == len(argument)
 
     run(scenario())
 
@@ -1025,6 +1184,15 @@ def test_more_replies_than_commands_stops_the_count():
     replies.sent = 1
     replies.feed(b'+OK\r\n+OK\r\n')
     assert not replies.counted and not replies.settled()
+
+
+def test_a_push_inside_an_aggregate_is_no_element_of_it():
+    replies = _Replies()
+    replies.sent = 1
+    replies.feed(FakeRedis.EXEC_FIRST)
+    assert replies.replies == 0 and not replies.settled()
+    replies.feed(FakeRedis.EXEC_REST)
+    assert replies.replies == 1 and replies.counted and replies.settled()
 
 
 # =============================================================================

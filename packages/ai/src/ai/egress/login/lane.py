@@ -688,8 +688,8 @@ class LoginLane:
 
         # Steps 3 and 4: the database the connection allows, and the tier (admit).
         # A redis login names no db (every session starts in db 0): a grant
-        # without "0" is admitted for its first db index, and the terminator
-        # then takes a SELECT to a granted db before any command that reaches one
+        # without "0" is admitted for its first db index, which the terminator's
+        # upstream login then selects (a refused SELECT refuses the login)
         if protocol == 'redis':
             database = redis_login_database(grant.targets, database)
         tier = self.admit(grant, database)

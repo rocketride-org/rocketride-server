@@ -58,11 +58,9 @@ Toward the node (the proxy as the server):
    (:data:`LOGIN_DATABASE`): a Redis login names no database, and every
    session starts in db 0. A grant that does not list ``"0"`` is admitted
    for its first db index (``lane.redis_login_database``; one listing no db
-   is refused), and the session must then ``SELECT`` a db it allows before
-   any command that reaches one: only ``CLIENT SETINFO`` and ``CLIENT
-   SETNAME`` (which redis-py sends after AUTH and before its ``SELECT``)
-   may come first; anything else ends the session (:data:`SELECT_FIRST`).
-   Every later ``SELECT n`` is checked against the grant's targets (step 8).
+   is refused), and the login itself selects that db (step 6), so the
+   session never sits in a db the grant does not list. Every later
+   ``SELECT n`` is checked against the grant's targets (step 8).
 
 Toward the database (the proxy as the client):
 
@@ -76,13 +74,15 @@ Toward the database (the proxy as the client):
    no user; a server before 6.0 that refuses two arguments is asked again
    with the password alone, as redis-py does), or, for a node that said
    ``HELLO``, ``HELLO <ver> AUTH <user> <password> [SETNAME <name>]``. No
-   user and no password: no ``AUTH``. The node then gets ``+OK``, or the
-   database's own ``HELLO`` reply, so RESP3 is negotiated end to end. An
-   error is a failed login: the node gets the lane's fixed words under the
-   error's own code where it is one the lane names
-   (:data:`UPSTREAM_REFUSALS`: ``WRONGPASS`` ...), else ``-ERR``
-   (:data:`LOGIN_FAILED`); the database's text goes to the server log only,
-   the password and token blanked in it.
+   user and no password: no ``AUTH``. Then ``SELECT <db>`` when the db of
+   step 4 is not 0; a refused ``SELECT`` refuses the login
+   (:data:`SELECT_FAILED`). The node then gets ``+OK``, or the database's
+   own ``HELLO`` reply, so RESP3 is negotiated end to end. An error is a
+   failed login: the node gets the lane's fixed words under the error's own
+   code where it is one the lane names (:data:`UPSTREAM_REFUSALS`:
+   ``WRONGPASS`` ...), else ``-ERR`` (:data:`LOGIN_FAILED`); the database's
+   text goes to the server log only, the password and token blanked in it
+   before it is cut short, and any arguments it echoes cut off.
 
 After the login:
 
@@ -90,14 +90,24 @@ After the login:
    node's are read command by command (pipelining included) and pass
    unchanged unless refused: their framing is read strictly, so the lane and
    Redis split them alike, and a bulk the lane does not need to read
-   streams through.
+   streams through, waiting on the database after each argument. Redis
+   reads a command name, a subcommand and an option word only up to its
+   first NUL byte (C ``strcasecmp``), so the lane reads every word it
+   checks the same way (``DB\\x00`` is ``DB``), and refuses a command name
+   holding a NUL byte (:data:`NAME_NUL`) or longer than any Redis command
+   (:data:`MAX_NAME`, :data:`NAME_TOO_LONG`). Keys and values may hold NUL
+   bytes, and pass.
 8. Refused, never relayed: ``AUTH``, ``HELLO`` carrying ``AUTH`` (another
    login), ``RESET`` (it logs the session out, to Redis's default user and
    db 0), ``SELECT``, ``MOVE``, ``SWAPDB`` or ``COPY ... DB`` naming a db the
-   grant does not list, ``MIGRATE``, ``REPLICAOF``, ``SLAVEOF`` and
-   ``CLUSTER MEET`` (the database would connect to a host the lane never
-   checked), ``SYNC``, ``PSYNC`` and ``FLUSHALL`` (they reach every db), an
-   inline command, and a malformed one.
+   grant does not list, ``MIGRATE``, ``REPLICAOF``, ``SLAVEOF``, ``CLUSTER
+   MEET``, ``SENTINEL`` and ``MODULE`` (the database would connect to a
+   host the lane never checked, or run code that can), ``SYNC``, ``PSYNC``
+   and ``FLUSHALL`` (they reach every db), ``EVAL``, ``EVALSHA``,
+   ``EVAL_RO``, ``EVALSHA_RO``, ``FCALL`` and ``FCALL_RO`` (they run
+   commands inside the database that the lane never sees), ``SCRIPT`` and
+   ``FUNCTION`` (they load what those run), an inline command, and a
+   malformed one.
 9. A refusal ends the session. Pipelining leaves replies owed for the
    commands relayed before it, so the refusal is never put among them: the
    lane counts the database's replies (:class:`_Replies`) and writes
@@ -109,11 +119,10 @@ After the login:
 10. A revoked engine, an ended hold or a changed keyring row cuts the
     session (:meth:`LoginLane.track`).
 
-The db check is on the commands the node sends. A script or a function
-(``EVAL``, ``FCALL``) runs commands inside the database that the lane never
-sees; there, as for MySQL's ``USE``, the connection's Redis ACL user is the
-boundary. Neither the token nor the connection's password is ever logged or
-put in an error, and neither outlives the login.
+The db check is on the commands the node sends, which is why a command that
+runs others inside the database is refused. Neither the token nor the
+connection's password is ever logged or put in an error, and neither
+outlives the login.
 """
 
 from __future__ import annotations
@@ -158,7 +167,7 @@ MAX_BULK = 512 * 1024 * 1024
 #: The most arguments in one command (Redis's own bound, INT_MAX)
 MAX_ARGS = 0x7FFFFFFF
 
-#: A command name longer than this is no command the lane checks, and streams through unread
+#: The longest command name the lane takes: no Redis command's name (a module's included) is this long
 MAX_NAME = 64
 
 #: The most arguments, and bytes, of a command the lane reads whole to check it (SELECT, HELLO ...)
@@ -170,6 +179,13 @@ MAX_LOGIN_REPLY = 1 << 20
 
 #: Seconds a refused session waits for the replies owed to the node before its last error
 REFUSAL_DRAIN = 5.0
+
+#: The most characters of a database's error the server log keeps, cut only after the secrets are blanked
+_MAX_LOGGED_ERROR = 512
+
+#: Where a database's error starts to echo the command's arguments (an unknown command's): cut from the log,
+#: since Redis cuts the arguments short, and a secret cut short escapes the blanking
+_ARGS_ECHO = ', with args beginning with'
 
 #: How deep a reply's aggregates may nest before the lane stops following them
 _MAX_DEPTH = 64
@@ -245,7 +261,7 @@ BUSY = 'max number of clients reached'
 #: A database's refusal of the login under a code the lane does not name (-ERR)
 LOGIN_FAILED = "the database refused the connection's login"
 
-#: A database's refusal of the SELECT a login names (a Test's, for a db other than 0)
+#: A database's refusal of the SELECT a login names (a grant without db 0, or a Test's, for a db other than 0)
 SELECT_FAILED = 'the database refused to select the db index the login names'
 
 #: A database's refusal of the login by its error code: the node gets the code and these words, never the database's
@@ -265,17 +281,21 @@ _NOPERM_CODES = frozenset(
 
 #: After the login, why a command ends the session (-ERR), by the lane's code
 AUTH_AFTER_LOGIN = 'the login lane takes no AUTH, and no HELLO with AUTH, after the login: the session ends'
-#: A session whose grant does not list db 0, sent a command that reaches a db before its SELECT
-SELECT_FIRST = 'the connection does not allow database 0: SELECT one it allows first: the session ends'
-
-#: What such a session may send before its SELECT: connection metadata only, which reaches no db
-_BEFORE_SELECT = frozenset({b'SETINFO', b'SETNAME'})
-
 RESET_REFUSED = (
     'RESET logs the session out, to the default user and db 0, which the login lane does not allow: the session ends'
 )
 SERVER_EGRESS = 'makes the database connect to a host the login lane never checked: the session ends'
 EVERY_DATABASE = 'reaches every database, ones the connection does not allow too: the session ends'
+
+#: A script or a function call (EVAL, FCALL ...): what it runs inside the database never passes the lane
+SCRIPTS = 'runs commands inside the database that the login lane never sees: the session ends'
+#: SCRIPT and FUNCTION: they load the scripts and functions those calls run
+SCRIPT_LIBRARY = 'loads code that runs commands inside the database that the login lane never sees: the session ends'
+
+#: A command name holding a NUL byte: Redis reads a name only up to its first one, so it is not the name the lane read
+NAME_NUL = 'the login lane takes no command name holding a NUL byte: the session ends'
+#: A command name longer than any Redis command's
+NAME_TOO_LONG = f'the login lane takes no command name longer than {MAX_NAME} bytes: the session ends'
 
 #: Commands refused by their name alone, with the code logged and the words the node is told
 _REFUSED: Dict[bytes, Tuple[str, str]] = {
@@ -284,9 +304,19 @@ _REFUSED: Dict[bytes, Tuple[str, str]] = {
     b'MIGRATE': ('server_egress', f'MIGRATE {SERVER_EGRESS}'),
     b'REPLICAOF': ('server_egress', f'REPLICAOF {SERVER_EGRESS}'),
     b'SLAVEOF': ('server_egress', f'SLAVEOF {SERVER_EGRESS}'),
+    b'SENTINEL': ('server_egress', f'SENTINEL {SERVER_EGRESS}'),
+    b'MODULE': ('server_egress', f'MODULE {SERVER_EGRESS}'),
     b'SYNC': ('every_database', f'SYNC {EVERY_DATABASE}'),
     b'PSYNC': ('every_database', f'PSYNC {EVERY_DATABASE}'),
     b'FLUSHALL': ('every_database', f'FLUSHALL {EVERY_DATABASE}'),
+    b'EVAL': ('scripts', f'EVAL {SCRIPTS}'),
+    b'EVALSHA': ('scripts', f'EVALSHA {SCRIPTS}'),
+    b'EVAL_RO': ('scripts', f'EVAL_RO {SCRIPTS}'),
+    b'EVALSHA_RO': ('scripts', f'EVALSHA_RO {SCRIPTS}'),
+    b'FCALL': ('scripts', f'FCALL {SCRIPTS}'),
+    b'FCALL_RO': ('scripts', f'FCALL_RO {SCRIPTS}'),
+    b'SCRIPT': ('scripts', f'SCRIPT {SCRIPT_LIBRARY}'),
+    b'FUNCTION': ('scripts', f'FUNCTION {SCRIPT_LIBRARY}'),
 }
 
 #: Commands read whole and checked before they are relayed
@@ -385,8 +415,6 @@ class _Session:
         upstream_writer: The database's stream, write side, once open.
         untrack: The lane's untrack for the session's sockets, once tracked.
         targets: The db indexes the grant lists, which a SELECT may name.
-        must_select: True until a session whose grant does not list db 0 has
-            selected one it does (only connection metadata may come first).
         secrets: The token and the upstream password, scrubbed from every
             message and log line while the login lasts, and dropped when it ends.
         waiting: True while the login waits for one of its engine's places.
@@ -400,7 +428,6 @@ class _Session:
     upstream_writer: Optional[asyncio.StreamWriter] = None
     untrack: Optional[Callable[[], None]] = None
     targets: FrozenSet[str] = frozenset()
-    must_select: bool = False
     secrets: List[str] = field(default_factory=list, repr=False)
     waiting: bool = False
 
@@ -628,16 +655,12 @@ class RedisTerminator:
                 codes), or the database could not be reached as the policy says.
             _Fail: The database refused the login.
         """
-        # Step 1: the grant names the upstream, the user to log in as, and the dbs a SELECT may name
+        # Step 1: the grant names the upstream, the user to log in as, and the
+        # dbs a SELECT may name; a grant without db 0 was admitted for its
+        # first db index, which the database's login selects (upstream_login)
         grant, upstream = await self._lane.authorize(PROTOCOL, proof.user, LOGIN_DATABASE, proof.engine)
         session.secrets.append(upstream.password)
         session.targets = frozenset(grant.targets)
-
-        # A grant without db 0 was admitted for another of its dbs: the login
-        # itself stays on db 0, and the node must SELECT one it allows first
-        session.must_select = upstream.database != LOGIN_DATABASE
-        if session.must_select:
-            upstream = dataclasses.replace(upstream, database=LOGIN_DATABASE)
         session.upstream = upstream
 
         # Step 2: the database, tracked at once so a revocation cuts the login
@@ -714,7 +737,8 @@ class RedisTerminator:
         assert writer is not None
         try:
             while True:
-                # Step 1: an array of bulk strings, never inline; its name read when it is short
+                # Step 1: an array of bulk strings, never inline; its name read
+                # whole, and no longer than any Redis command's
                 if await reader.readexactly(1) != b'*':
                     return _Refused('inline', INLINE)
                 count_line, count = await _count(reader, MAX_ARGS, MALFORMED)
@@ -722,24 +746,17 @@ class RedisTerminator:
                 size_line, size = await _bulk_header(reader, MAX_BULK, MALFORMED)
                 head += size_line
                 if size > MAX_NAME:
-                    # No command the lane checks: relayed as it streams (after a SELECT, where one is owed)
-                    if session.must_select:
-                        return _Refused('select_first', SELECT_FIRST)
-                    replies.sent += 1
-                    writer.write(bytes(head))
-                    await _stream_bulk(reader, writer, size)
-                    await _stream_args(reader, writer, count - 1)
-                    await writer.drain()
-                    continue
+                    return _Refused('bad_name', NAME_TOO_LONG)
                 name_bytes = await _bulk_data(reader, size)
                 head += name_bytes + _CRLF
                 name = name_bytes.upper()
 
-                # Step 2: refused by its name alone; before an owed SELECT, all but SELECT and CLIENT
+                # Step 2: a name Redis would read only up to a NUL byte is not
+                # the name the lane read; then refused by its name alone
+                if b'\x00' in name:
+                    return _Refused('bad_name', NAME_NUL)
                 if name in _REFUSED:
                     return _Refused(*_REFUSED[name])
-                if session.must_select and name not in (b'SELECT', b'CLIENT'):
-                    return _Refused('select_first', SELECT_FIRST)
 
                 # Step 3: read whole and checked, or relayed as it streams
                 if name in _CHECKED:
@@ -753,11 +770,9 @@ class RedisTerminator:
                         if len(head) > MAX_CHECKED_BYTES:
                             return _Refused('too_large', _too_large(name))
                         args.append(data)
-                    refused = _check(name, args, session.targets, replies, session.must_select)
+                    refused = _check(name, args, session.targets, replies)
                     if refused is not None:
                         return refused
-                    if name == b'SELECT':
-                        session.must_select = False
                     replies.sent += 1
                     writer.write(bytes(head))
                 else:
@@ -831,31 +846,23 @@ class RedisTerminator:
                 stream.close()
 
 
-def _check(
-    name: bytes, args: List[bytes], targets: FrozenSet[str], replies: '_Replies', must_select: bool = False
-) -> Optional[_Refused]:
+def _check(name: bytes, args: List[bytes], targets: FrozenSet[str], replies: '_Replies') -> Optional[_Refused]:
     """
     Whether a command the lane reads whole may be relayed.
+
+    Every subcommand and option word is read as Redis reads it (:func:`_word`:
+    up to its first NUL byte, any case), so ``DB\\x00`` is checked as ``DB``.
 
     Args:
         name: Its name, upper case.
         args: Its arguments, the name first.
         targets: The db indexes the grant lists.
         replies: The reply count, which ``CLIENT REPLY`` stops.
-        must_select: The session still owes its SELECT: only a well-formed
-            SELECT, ``CLIENT SETINFO`` and ``CLIENT SETNAME`` pass.
 
     Returns:
         The refusal; None to relay it. A command of the wrong shape is
-        relayed: Redis refuses it itself, and it reaches no db (but not
-        before an owed SELECT, which must be one that selects).
+        relayed: Redis refuses it itself, and it reaches no db.
     """
-    if must_select:
-        if name == b'SELECT' and len(args) == 2:
-            return _database(args[1], targets)
-        if name == b'CLIENT' and len(args) >= 2 and args[1].upper() in _BEFORE_SELECT:
-            return None
-        return _Refused('select_first', SELECT_FIRST)
     if name == b'SELECT' and len(args) == 2:
         return _database(args[1], targets)
     if name == b'MOVE' and len(args) == 3:
@@ -865,19 +872,32 @@ def _check(
     if name == b'COPY':
         # COPY source destination [DB destination-db] [REPLACE]
         for index in range(3, len(args) - 1):
-            if args[index].upper() == b'DB':
+            if _word(args[index]) == b'DB':
                 refused = _database(args[index + 1], targets)
                 if refused is not None:
                     return refused
         return None
-    if name == b'HELLO' and any(arg.upper() == b'AUTH' for arg in args[1:]):
+    if name == b'HELLO' and any(_word(arg) == b'AUTH' for arg in args[1:]):
         return _Refused('auth_after_login', AUTH_AFTER_LOGIN)
-    if name == b'CLIENT' and len(args) >= 2 and args[1].upper() == b'REPLY':
+    if name == b'CLIENT' and len(args) >= 2 and _word(args[1]) == b'REPLY':
         # A reply turned off or skipped: no longer one per command
         replies.counted = False
-    if name == b'CLUSTER' and len(args) >= 2 and args[1].upper() == b'MEET':
+    if name == b'CLUSTER' and len(args) >= 2 and _word(args[1]) == b'MEET':
         return _Refused('server_egress', f'CLUSTER MEET {SERVER_EGRESS}')
     return None
+
+
+def _word(arg: bytes) -> bytes:
+    """
+    A subcommand or option word as Redis compares it: up to its first NUL byte (C ``strcasecmp``), upper case.
+
+    Args:
+        arg: The argument, as the node sent it.
+
+    Returns:
+        The word.
+    """
+    return arg.split(b'\x00', 1)[0].upper()
 
 
 def _database(value: bytes, targets: FrozenSet[str]) -> Optional[_Refused]:
@@ -1057,7 +1077,9 @@ async def upstream_login(
             if reply != b'+OK\r\n':
                 raise LoginRefused('upstream_protocol', 'The database answered AUTH with something other than OK')
 
-    # Step 3: the db, when the login names another than 0 (a connection's Test, per db)
+    # Step 3: the db, when the login names another than 0 (a grant without db
+    # 0, or a connection's Test, per db): a refused SELECT refuses the login,
+    # so a session never sits in a db the grant does not list
     if upstream.database not in ('', LOGIN_DATABASE):
         kind, reply = await _call(reader, writer, [b'SELECT', upstream.database.encode('utf-8')])
         if kind in (b'-', b'!'):
@@ -1087,14 +1109,17 @@ def _upstream_refusal(reply: bytes, upstream: Upstream, scrubbed: Iterable[str])
     word = text.split(b' ', 1)[0]
     code = word.decode('ascii') if _ERROR_CODE.fullmatch(word) else 'ERR'
 
-    # Step 2: the whole error, to the server log only, the secrets blanked (a
-    # server's "unknown command" error repeats the arguments it was sent)
+    # Step 2: the error, to the server log only: the secrets blanked in the
+    # whole text first, then the arguments it echoes (an "unknown command"
+    # error's, cut short by Redis, so a secret among them may be cut too)
+    # cut off, then the rest cut to its length
+    logged = _scrub(text.decode('utf-8', 'replace'), scrubbed).split(_ARGS_ECHO, 1)[0]
     _log.warning(
         'The redis database at %s:%s refused a login lane login (%s): %s',
         upstream.host,
         upstream.port,
         code,
-        _scrub(text[:512].decode('utf-8', 'replace'), scrubbed),
+        logged[:_MAX_LOGGED_ERROR],
     )
 
     # Step 3: what the node may see: the code and the lane's words
@@ -1137,7 +1162,8 @@ async def _read_reply(reader: asyncio.StreamReader, limit: int = MAX_LOGIN_REPLY
     One whole reply of the database during the login, RESP2 or RESP3, bounded.
 
     An attribute (``|``) before it is kept with it, as it came; a push
-    (``>``) before it is read and dropped (it answers no command of the login).
+    (``>``) before it is read and dropped (it answers no command of the
+    login), and one inside it is kept as it came but is no element of it.
 
     Args:
         reader: The database's stream, read side.
@@ -1188,8 +1214,9 @@ async def _read_reply(reader: asyncio.StreamReader, limit: int = MAX_LOGIN_REPLY
             elements = count * 2 if kind in (b'%', b'|') else count
             got = 0
             while got < elements:
-                # an attribute annotates the element after it, and is no element itself
-                if await frame(depth + 1) != b'|':
+                # an attribute annotates the element after it, and a push
+                # answers no command: neither is an element itself
+                if await frame(depth + 1) not in (b'|', b'>'):
                     got += 1
             return kind
         raise unreadable
@@ -1337,15 +1364,20 @@ async def _stream_bulk(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
             raise asyncio.IncompleteReadError(b'', left)
         writer.write(chunk)
         left -= len(chunk)
-        await writer.drain()
+        if left:
+            await writer.drain()
     if await reader.readexactly(2) != _CRLF:
         raise _Protocol('protocol', MALFORMED)
     writer.write(_CRLF)
 
+    # Drained whatever its size: a stream of empty arguments waits on a slow
+    # database as a large one does, so the relay never buffers without bound
+    await writer.drain()
+
 
 async def _stream_args(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, count: int) -> None:
     """
-    Relay a command's remaining arguments, each header checked, each bulk streamed.
+    Relay a command's remaining arguments, each header checked, each bulk streamed, the database waited on after each.
 
     Raises:
         _Protocol: A malformed argument (the session ends).
@@ -1367,8 +1399,9 @@ class _Replies:
     The commands relayed and the database's replies seen, so a refusal is written only once every reply owed is through.
 
     The database's bytes are followed as RESP2 or RESP3 frames as they pass
-    (never changed or held): a top-level frame is one reply, a push (``>``)
-    none, an attribute (``|``) none of its own. Anything the count cannot
+    (never changed or held): a top-level frame is one reply; a push (``>``)
+    and an attribute (``|``) are no reply, and no element of an aggregate
+    they come inside. Anything the count cannot
     follow (a malformed or too deep frame, more replies than commands, a
     command after which replies are not one each) stops it for good, and a
     refusal then closes the session without a word.
@@ -1471,12 +1504,13 @@ class _Replies:
     def _done(self, kind: bytes) -> None:
         """A frame of this type is complete: an element of the aggregate around it, or a reply."""
         while True:
-            if kind == b'|':
-                # an attribute annotates what follows, and is not counted itself
+            if kind in (b'|', b'>'):
+                # an attribute annotates what follows, and a push (Redis 6 may
+                # send one between an EXEC array's elements) answers no
+                # command: neither is an element of what holds it, nor a reply
                 return
             if not self._stack:
-                if kind != b'>':
-                    self.replies += 1
+                self.replies += 1
                 return
             top = self._stack[-1]
             top[0] -= 1
@@ -1567,9 +1601,12 @@ __all__: List[str] = [
     'LOGIN_DATABASE',
     'LOGIN_FAILED',
     'LOGIN_TIMEOUT',
+    'MAX_NAME',
     'MAX_PRE_AUTH_ARGS',
     'MAX_PRE_AUTH_BULK',
     'MAX_PRE_AUTH_COMMANDS',
+    'NAME_NUL',
+    'NAME_TOO_LONG',
     'NEEDS_USER',
     'NOAUTH',
     'NOT_LOCAL',
@@ -1577,8 +1614,9 @@ __all__: List[str] = [
     'PROTOCOL',
     'REFUSAL_DRAIN',
     'RESET_REFUSED',
+    'SCRIPTS',
+    'SCRIPT_LIBRARY',
     'SELECT_FAILED',
-    'SELECT_FIRST',
     'SERVER_EGRESS',
     'UPSTREAM_REFUSALS',
     'RedisTerminator',
