@@ -69,6 +69,13 @@ _AUTO_COMMIT_ONLY = re.compile(
 )
 
 
+# Errors that mean a schema procedure is unavailable to this server or user, so
+# a refresh falls back to bare names as start does; any other error fails it.
+_SCHEMA_FALLBACK_CODES = frozenset(
+    {'Neo.ClientError.Procedure.ProcedureNotFound', 'Neo.ClientError.Security.Forbidden'}
+)
+
+
 class IGlobal(GraphGlobalBase):
     """Neo4J-specific global connection state."""
 
@@ -222,15 +229,17 @@ class IGlobal(GraphGlobalBase):
         except Exception as e:
             return False, str(e)
 
-    def _reflect_schema(self, graph: Optional[str] = None) -> Dict[str, Any]:
+    def _reflect_schema(self, graph: Optional[str] = None, *, strict: bool = False) -> Dict[str, Any]:
         """Reflect node labels, their properties, and relationship types of the control's database."""
         schema: Dict[str, Any] = {'nodes': {}, 'relationships': []}
 
         try:
             with self.driver.session(database=self.database) as session:
-                schema['nodes'] = self._reflect_nodes(session)
-                schema['relationships'] = self._reflect_relationships(session)
+                schema['nodes'] = self._reflect_nodes(session, strict)
+                schema['relationships'] = self._reflect_relationships(session, strict)
         except Exception as e:
+            if strict:
+                raise
             warning(f'Neo4J schema reflection failed: {e}')
 
         return schema
@@ -240,8 +249,11 @@ class IGlobal(GraphGlobalBase):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _reflect_nodes(session) -> Dict[str, List[Tuple[str, str]]]:
-        """Read labels and their property types, falling back to bare labels."""
+    def _reflect_nodes(session, strict: bool) -> Dict[str, List[Tuple[str, str]]]:
+        """Read labels and their property types, falling back to bare labels.
+
+        ``strict`` falls back only when the procedure is unavailable and raises when neither works.
+        """
         node_props: Dict[str, List[Tuple[str, str]]] = {}
         try:
             for record in session.run('CALL db.schema.nodeTypeProperties()'):
@@ -254,19 +266,25 @@ class IGlobal(GraphGlobalBase):
                 if prop:
                     types = record.get('propertyTypes') or []
                     node_props[label].append((prop, types[0] if types else 'ANY'))
-        except Neo4jError:
+        except Neo4jError as e:
+            if strict and getattr(e, 'code', None) not in _SCHEMA_FALLBACK_CODES:
+                raise
             try:
                 for record in session.run('CALL db.labels()'):
                     label = record.get('label') or ''
                     if label:
                         node_props[label] = []
             except Neo4jError:
-                pass
+                if strict:
+                    raise
         return node_props
 
     @staticmethod
-    def _reflect_relationships(session) -> List[Dict[str, str]]:
-        """Read relationship types with endpoints, falling back to bare types."""
+    def _reflect_relationships(session, strict: bool) -> List[Dict[str, str]]:
+        """Read relationship types with endpoints, falling back to bare types.
+
+        ``strict`` falls back only when the procedure is unavailable and raises when neither works.
+        """
         try:
             rels = []
             for record in session.run('CALL db.schema.visualization()'):
@@ -283,7 +301,9 @@ class IGlobal(GraphGlobalBase):
                             }
                         )
             return rels
-        except Neo4jError:
+        except Neo4jError as e:
+            if strict and getattr(e, 'code', None) not in _SCHEMA_FALLBACK_CODES:
+                raise
             try:
                 return [
                     {'type': r.get('relationshipType', ''), 'start': '', 'end': ''}
@@ -291,6 +311,8 @@ class IGlobal(GraphGlobalBase):
                     if r.get('relationshipType')
                 ]
             except Neo4jError:
+                if strict:
+                    raise
                 return []
 
     @staticmethod
