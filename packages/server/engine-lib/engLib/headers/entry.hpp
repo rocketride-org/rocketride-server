@@ -642,6 +642,15 @@ public:
     static ErrorOr<Entry> makeEntry(const Url &parentUrl,
                                     const json::Value &val,
                                     bool allFields = false) noexcept {
+        // The json getters throw on a field of the wrong type (an object
+        // for the name, a negative size, text for the flags), so return
+        // that as an error
+        return _call([&] { return __makeEntry(parentUrl, val, allFields); });
+    }
+
+    static ErrorOr<Entry> __makeEntry(const Url &parentUrl,
+                                      const json::Value &val,
+                                      bool allFields) noexcept(false) {
         // Get the name
         Text name;
         if (auto value = val.getKey("name")) name = value->asString();
@@ -703,6 +712,14 @@ public:
     //-----------------------------------------------------------------
     static Error __fromJson(Entry &entry, const json::Value &val,
                             bool allFields) noexcept {
+        // The json getters throw on a field of the wrong type (an object
+        // for the name, a negative size, text for the flags), so return
+        // that as an error
+        return _callChk([&] { return __readJson(entry, val, allFields); });
+    }
+
+    static Error __readJson(Entry &entry, const json::Value &val,
+                            bool allFields) noexcept(false) {
         // Get the caps of the protocol
         uint32_t caps = 0;
         if (auto ccode = Url::getCaps(entry.url(), caps)) return ccode;
