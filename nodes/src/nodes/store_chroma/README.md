@@ -102,6 +102,8 @@ The proxy verifies the server's certificate, against the connection's CA certifi
 
 A pipe saved before the node took a connection converts when it is opened, validated, started or published: its API key is dropped, and its host type, host, port and Use TLS switch are dropped with a warning naming each, so you can make the connection for the server the pipe used. Its tenant and database are kept.
 
+The node no longer reads `ROCKETRIDE_CHROMA_APIKEY`. A pipe whose API key was `${ROCKETRIDE_CHROMA_APIKEY}` (from a `.env` or an account variable) loses it on conversion, and the conversion's warning for its server names the variable: put that key on the Chroma connection, as its API key or token.
+
 A failed connection names the tenant and database, says to check the node's Chroma connection, and gives the reason: the proxy's own refusal, Chroma's message, or what failed.
 
 ## Notes

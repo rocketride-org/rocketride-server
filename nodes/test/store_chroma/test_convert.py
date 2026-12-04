@@ -170,6 +170,35 @@ def test_a_key_left_as_a_variable_is_dropped():
     assert 'apikey' not in json.dumps(kept)
 
 
+#: The notice that names the variable (R121 entry 4, option (a)), as it reads for a server.
+VARIABLE_NOTICE = (
+    "if this pipe's key for {} was the variable ROCKETRIDE_CHROMA_APIKEY, give its value to that Chroma "
+    'connection: the pipe no longer reads the variable'
+)
+
+
+def test_the_variable_the_key_may_have_come_from_is_named_by_the_server_never_by_the_key():
+    """Entry 4 (a): the notice hangs on the host, so a key stored as is is never echoed while the variable is named."""
+    for apikey in ('${ROCKETRIDE_CHROMA_APIKEY}', KEY):
+        result, _ = _convert({'profile': 'cloud', 'cloud': {'host': 'api.trychroma.com', 'apikey': apikey}})
+
+        assert not result.errors
+        messages = _messages(result.warnings)
+        assert VARIABLE_NOTICE.format('api.trychroma.com') in messages
+        assert any('key for its cloud Chroma server was the variable ROCKETRIDE_CHROMA_APIKEY' in m for m in messages)
+        _no_key_named(result)
+
+
+def test_a_local_pipe_that_stored_no_host_is_named_by_its_host_type():
+    result, _ = _convert({'profile': 'local', 'collection': 'docs'})
+
+    assert not result.errors
+    assert any(
+        "if this pipe's key for its local Chroma server was the variable ROCKETRIDE_CHROMA_APIKEY" in m
+        for m in _messages(result.warnings)
+    )
+
+
 def test_a_current_pipe_is_left_as_it_is():
     result, kept = _convert({'tenant': 't1', 'database': 'db1', 'collection': 'docs', 'score': 0.8})
 

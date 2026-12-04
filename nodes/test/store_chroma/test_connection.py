@@ -75,7 +75,9 @@ def test_an_old_config_loses_the_server_and_key_it_carried_and_names_where_it_we
 
     assert {'host', 'port', 'apikey', 'ssl'} <= set(legacy['dropped'])
     assert not {'tenant', 'database', 'collection'} & set(legacy['dropped'])
-    assert [rule['key'] for rule in legacy['warn']] == ['profile', 'host', 'port', 'ssl']
+    # The last two name the variable the key may have come from (entry 4), by the server: never by the key
+    assert [rule['key'] for rule in legacy['warn']] == ['profile', 'host', 'port', 'ssl', 'host', 'profile']
+    assert all('apikey' not in rule['key'] for rule in legacy['warn'])
     assert 'refuse' not in legacy
     assert set(legacy['profiles']) == {'local', 'cloud'}
 
