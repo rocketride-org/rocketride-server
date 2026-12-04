@@ -218,7 +218,9 @@ def test_the_engine_resolves_the_type_and_the_proxy_serves_it():
         '',
         'customEndpoint',
     )
-    assert hydradb.fields == ('apikey', 'customEndpoint')
+    assert hydradb.fields == ('apikey', 'customEndpoint', 'caCertificate')
+    # A private deployment's own CA, trusted beside the usual roots (REQUESTS_CA_BUNDLE before)
+    assert (hydradb.tls.ca, hydradb.tls.verify) == ('caCertificate', '')
     (placement,) = hydradb.auth
     assert (placement.kind, placement.name, placement.value.text, placement.optional) == (
         'header',
