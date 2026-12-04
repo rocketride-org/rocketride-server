@@ -110,7 +110,7 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 29> TypeKeys{
+static constexpr std::array<const char *, 30> TypeKeys{
     "label",       "description",  "properties",   "origin",
     "auth",        "allow",        "deny",         "bodyTargets",
     "usage",       "includeUsage", "clientBase",   "authorize",
@@ -1620,7 +1620,7 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 20> HttpOnlyKeys{
+static constexpr std::array<const char *, 21> HttpOnlyKeys{
     "allow",        "deny",         "bodyTargets",   "clientBase",
     "usage",        "includeUsage", "authorize",     "token",
     "refresh",      "transport",    "grpcServices",  "unprefixed",
