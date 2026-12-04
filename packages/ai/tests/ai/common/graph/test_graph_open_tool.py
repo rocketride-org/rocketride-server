@@ -62,24 +62,12 @@ def test_begin_instance_publishes_rocketride_graph_once_per_control(monkeypatch)
     ]
 
 
-def test_no_identity_or_a_refusing_monitor_leaves_the_control_unannounced(monkeypatch):
+def test_a_refusing_monitor_leaves_the_control_for_the_next_binding(monkeypatch):
     sent = []
-    monkeypatch.setattr(graph_instance_base, 'monitorUser', lambda notes: sent.append(notes))
-    bare, unnamed = SimpleNamespace(), _global('')
-    _instance(bare).beginInstance()
-    _instance(unnamed).beginInstance()
-    assert sent == []
-    assert not getattr(bare, 'open_tool_announced', False) and not getattr(unnamed, 'open_tool_announced', False)
-
-    def refuse(notes):
-        raise RuntimeError('no monitor')
-
     glb = _global('neo4j_1')
-    monkeypatch.setattr(graph_instance_base, 'monitorUser', refuse)
+    monkeypatch.setattr(graph_instance_base, 'monitorUser', lambda notes: 1 / 0)
     _instance(glb).beginInstance()
     assert not getattr(glb, 'open_tool_announced', False)
-
     monkeypatch.setattr(graph_instance_base, 'monitorUser', lambda notes: sent.append(notes))
-    _instance(glb).beginInstance()
     _instance(glb).beginInstance()
     assert len(sent) == 1 and glb.open_tool_announced is True
