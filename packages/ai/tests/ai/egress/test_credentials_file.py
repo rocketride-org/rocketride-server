@@ -53,6 +53,7 @@ from ai.egress.credentials_file import (
     FileKeyringBackend,
     StoredAccount,
 )
+from ai.egress.keyring import ScopeEdit
 from ai.egress.rules import target_refusal
 
 KEY = 'sk-live-0123456789-THIS-IS-THE-SECRET'  # gitleaks:allow (a fixture: the tests prove it never reaches the disk)
@@ -791,6 +792,81 @@ def test_add_scopes_from_two_writers_at_once_loses_none(path):
 
     assert failures == []
     assert set(first.get(stored.id).scopes) == {'docs', *(f'{p}-{n}' for p in 'ab' for n in range(15))}
+
+
+# ==== update's scope_edit: only a form's own changes, in one write (R254) ===============
+
+
+def test_an_edit_keeps_a_scope_allowed_after_the_form_loaded_and_drops_only_its_own_removal(ring):
+    stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs', 'invoices'])
+    # The form loads docs and invoices; meanwhile a run's "allow" adds reports
+    ring.add_scopes(ORG, stored.id, ['reports'])
+
+    # The form saves docs and archive: it removed invoices and added archive
+    edited = ring.update(
+        stored.id,
+        org_id=ORG,
+        fields={'url': 'https://q'},
+        scope_edit=ScopeEdit.between(['docs', 'invoices'], ['docs', 'archive']),
+    )
+
+    assert edited.scopes == ('archive', 'docs', 'reports')
+    assert ring.get(stored.id).scopes == edited.scopes and dict(edited.fields) == {'url': 'https://q'}
+
+
+def test_an_edit_never_brings_back_a_scope_removed_after_the_form_loaded(ring):
+    stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs', 'invoices'])
+    # Another save takes invoices away after this form loaded it
+    ring.update(stored.id, org_id=ORG, scopes=['docs'])
+
+    # This form kept invoices (loaded and saved): that is no edit of it
+    edited = ring.update(
+        stored.id, org_id=ORG, scope_edit=ScopeEdit.between(['docs', 'invoices'], ['docs', 'invoices', 'new'])
+    )
+
+    assert edited.scopes == ('docs', 'new')
+
+
+def test_an_edit_holds_the_limit_inside_the_write_and_then_writes_nothing(ring, path):
+    stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['a'])
+    ring.add_scopes(ORG, stored.id, ['b'])
+    before = _load(path)
+
+    with pytest.raises(CredentialsInvalid) as refused:
+        ring.update(stored.id, org_id=ORG, name='renamed', scope_edit=ScopeEdit(added=('c', 'd'), limit=3))
+
+    assert refused.value.field == 'scopes' and 'at most 3' in str(refused.value)
+    assert _load(path) == before  # the rename went nowhere either: one write
+
+
+def test_an_edit_and_a_replacement_together_are_refused_and_an_added_target_is_checked(ring):
+    stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs'])
+    with pytest.raises(CredentialsInvalid) as both:
+        ring.update(stored.id, org_id=ORG, scopes=['a'], scope_edit=ScopeEdit(added=('b',)))
+    assert both.value.field == 'scopes'
+    with pytest.raises(CredentialsInvalid) as unusable:
+        ring.update(stored.id, org_id=ORG, scope_edit=ScopeEdit(added=('a/b',)))
+    assert str(unusable.value) == target_refusal('scopes')
+    assert ring.get(stored.id).scopes == ('docs',)
+
+
+def test_an_edit_removes_a_scope_stored_before_the_proxy_check(ring, path):
+    # A scope the proxy never matches, stored before the check: an edit may take it away
+    stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs'])
+    content = _load(path)
+    content['accounts'][0]['scopes'] = ['a/b', 'docs']
+    _save(path, content)
+
+    assert ring.update(stored.id, org_id=ORG, scope_edit=ScopeEdit(removed=('a/b',))).scopes == ('docs',)
+
+
+def test_scope_edit_between_and_apply():
+    edit = ScopeEdit.between(['a', 'b', 'b'], ['b', 'c', 'c'], limit=5)
+    assert (edit.added, edit.removed) == (('c',), ('a',))
+    # applied to what is stored then: d (added meanwhile) stays, a goes, c comes
+    assert edit.apply(['a', 'b', 'd']) == ['b', 'd', 'c']
+    with pytest.raises(ValueError, match='at most 2'):
+        ScopeEdit(added=('x', 'y'), limit=2).apply(['a'])
 
 
 # =============================================================================

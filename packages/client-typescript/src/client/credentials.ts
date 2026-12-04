@@ -122,13 +122,15 @@ export class CredentialsApi {
 	}
 
 	/**
-	 * Runs a credential's test: one cheap request to its provider.
+	 * Runs a credential's test: one cheap request to its provider, through the
+	 * egress proxy, for each target (at most ten).
 	 *
 	 * @param credentialId - An active connection of one of the person's levels.
-	 * @returns Whether the provider accepted it, and why not; `available: false` when its type has no test yet.
+	 * @param scopes - The targets to test (a node's own); omitted, the connection's own. A pattern among them runs the type's listing test.
+	 * @returns Whether the provider accepted it, and why not, per target; `available: false` when its type has no test.
 	 */
-	async test(credentialId: string): Promise<CredentialTestResult> {
-		return this.client.call<CredentialTestResult>('rrext_credentials', { subcommand: 'test', credentialId });
+	async test(credentialId: string, scopes?: string[]): Promise<CredentialTestResult> {
+		return this.client.call<CredentialTestResult>('rrext_credentials', { subcommand: 'test', credentialId, ...(scopes ? { scopes } : {}) });
 	}
 
 	// =========================================================================
@@ -186,7 +188,7 @@ export class CredentialsApi {
 	 * @returns The credential as it now is; it never carries a secret.
 	 */
 	async update(credentialId: string, changes: UpdateCredentialParams): Promise<CredentialRecord> {
-		const { name, fields, secretFields, status } = changes;
+		const { name, fields, secretFields, status, scopesLoaded } = changes;
 		return this.client.call<CredentialRecord>('rrext_credentials', {
 			subcommand: 'update',
 			credentialId,
@@ -194,6 +196,7 @@ export class CredentialsApi {
 			...(fields !== undefined && { fields }),
 			...(secretFields !== undefined && { secretFields }),
 			...(status !== undefined && { status }),
+			...(scopesLoaded !== undefined && { scopesLoaded: [...scopesLoaded] }),
 		});
 	}
 

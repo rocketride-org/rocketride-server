@@ -101,6 +101,67 @@ class AccountRef:
         object.__setattr__(self, 'scopes', tuple(self.scopes or ()))
 
 
+@dataclass(frozen=True)
+class ScopeEdit:
+    """
+    One edit of what a row allows, from a form: the scopes it took away and those it added (R254).
+
+    The form sends the list it loaded beside the list it saves, and the
+    difference is this edit. A store applies it to the scopes it holds AT
+    the write, inside :meth:`KeyringAdmin.update`'s one write, so a scope
+    another call allowed after the form loaded stays allowed, and one it
+    removed stays removed: only what this edit changed changes.
+
+    Attributes:
+        added: The scopes the edit added, each once.
+        removed: The scopes the edit took away, each once.
+        limit: The most the row may allow once the edit is applied.
+    """
+
+    added: Tuple[str, ...] = ()
+    removed: Tuple[str, ...] = ()
+    limit: int = 256
+
+    @classmethod
+    def between(cls, loaded: Iterable[str], saved: Iterable[str], limit: int = 256) -> 'ScopeEdit':
+        """
+        The edit that turns the list a form loaded into the list it saves.
+
+        Args:
+            loaded: What the form loaded.
+            saved: What it saves.
+            limit: The most the row may allow once the edit is applied.
+
+        Returns:
+            The edit: the saved names not loaded, and the loaded names not saved.
+        """
+        loaded, saved = list(dict.fromkeys(loaded)), list(dict.fromkeys(saved))
+        return cls(
+            added=tuple(name for name in saved if name not in loaded),
+            removed=tuple(name for name in loaded if name not in saved),
+            limit=limit,
+        )
+
+    def apply(self, stored: Iterable[str]) -> List[str]:
+        """
+        The scopes a row allows after this edit: the stored ones it did not remove, then the ones it added, each once.
+
+        Args:
+            stored: What the row allows at the write.
+
+        Returns:
+            The new list (a store keeps it in its own canonical order).
+
+        Raises:
+            ValueError: The list would hold more than :attr:`limit`.
+        """
+        removed = set(self.removed)
+        result = list(dict.fromkeys([*(name for name in stored if name not in removed), *self.added]))
+        if len(result) > self.limit:
+            raise ValueError(f'A connection allows at most {self.limit} scopes, and this would make it {len(result)}')
+        return result
+
+
 class KeyringBackend(Protocol):
     """
     A keyring store: the server's database in the cloud, a file on OSS.
@@ -401,6 +462,7 @@ class KeyringAdmin(Protocol):
         origin: str = '',
         fields: Optional[Mapping[str, Any]] = None,
         scopes: Iterable[str] = (),
+        created_by: Optional[str] = None,
     ) -> CreatedRow:
         """
         Add a row, active, with its secret sealed.
@@ -421,6 +483,9 @@ class KeyringAdmin(Protocol):
                 a type's origin field instead.
             fields: Its non-secret fields.
             scopes: The scopes it holds.
+            created_by: The user adding it, for a store that records who
+                added a row (the SaaS keyring does; the file keyring keeps
+                no creator), or None when no person is known.
 
         Returns:
             The new row (its ``id`` at least).
@@ -442,6 +507,7 @@ class KeyringAdmin(Protocol):
         fields: Optional[Mapping[str, Any]] = None,
         scopes: Optional[Iterable[str]] = None,
         status: Optional[str] = None,
+        scope_edit: Optional[ScopeEdit] = None,
     ) -> StoredRow:
         """
         Change a row. Each argument left as None keeps its value.
@@ -460,13 +526,19 @@ class KeyringAdmin(Protocol):
             fields: New non-secret fields, replacing the old; ``{}`` clears them.
             scopes: New scopes, replacing the old.
             status: A new status: ``active``, ``disabled`` or ``auth_required``.
+            scope_edit: An edit of the scopes, applied to those stored at the
+                write, in this same write (:meth:`ScopeEdit.apply`); never
+                given with ``scopes``.
 
         Returns:
             The row as it is now.
 
         Raises:
             KeyError: No row of that org has this id.
-            ValueError: An argument is not well formed, or the new name is taken.
+            ValueError: An argument is not well formed, the new name is
+                taken, ``scopes`` and ``scope_edit`` are both given, or the
+                edit would hold more than its limit (with ``field``
+                ``scopes``). Nothing is written.
         """
         ...
 
