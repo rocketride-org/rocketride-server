@@ -146,16 +146,22 @@ struct AWSConfig {
                             "Connections"));
             }
         } else {
-            // Step 2: a target's bucket, from its store path
+            // Step 2: a target's bucket, from its store path, which buckets
+            // must list. The proxy grants the buckets the server reads from
+            // the node's saved buckets, never this list, so adding the store
+            // path's bucket here could not widen the grant: the first write
+            // would be refused. Named here instead, before anything is sent
+            // (R333)
             if (serviceConfig.storePath.empty())
                 return APERR(Ec::InvalidParam, "Missing required store path");
             Text bucket = Path{serviceConfig.storePath[0]}.gen();
-            if (awsConfig.buckets.empty())
-                awsConfig.buckets.push_back(bucket);
-            else if (!awsConfig.lists(bucket))
-                return APERR(Ec::InvalidParam,
-                             _ts("The store path is in the bucket '", bucket,
-                                 "', which is not in buckets"));
+            if (!awsConfig.lists(bucket))
+                return APERR(
+                    Ec::InvalidParam,
+                    _ts("The store path is in the bucket '", bucket,
+                        "', which is not in buckets: list it there, and in "
+                        "the node's S3 connection in Settings > Agent "
+                        "Connections"));
         }
 
         auto res =
@@ -298,26 +304,57 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     Text msg;
 
     // The egress proxy's own refusal names what the connection does not
-    // grant (a bucket it does not list, an operation its rules refuse, a
-    // key it cannot read one way only), never the store's error
+    // grant (a bucket it does not list, an operation its rules refuse) or
+    // why a key cannot be sent safely (R261: it climbs above its bucket
+    // with "..", it holds an escaped NUL), never the store's error
     if (refusedByProxy(e)) {
-        // Its code and sentence, as the proxy wrote them (ProxyS3Client::
-        // BuildAWSError): they name what the connection does not allow
-        Text detail = e.GetExceptionName();
-        if (auto &message = e.GetMessage(); !message.empty())
-            detail += _ts(detail ? ": " : "", message);
+        // Its sentence (its code when it gave none), as the proxy wrote it
+        // (ProxyS3Client::BuildAWSError): worded as the Python nodes word
+        // it (ai.egress.client.proxy_refusal), never the transport's text
+        const Text code = e.GetExceptionName();
+        Text detail = e.GetMessage().empty() ? code : Text{e.GetMessage()};
+
+        // The connection's scope is the cause only when the proxy's code
+        // says so: a request its rules refuse (request_not_allowed: a bucket
+        // the connection does not list, an operation) or a scope it does not
+        // grant. An unreachable or slow store, a refused destination, TLS or
+        // a missing credential is the proxy's sentence alone, never a hint
+        // that points at the bucket (R344 O16)
+        const bool aboutScope =
+            code == "request_not_allowed" || code == "scope_not_granted";
+
+        // A store the proxy could not reach, or that did not answer in time,
+        // was never refused: said so, with the proxy's cause (O16: a TLS
+        // check, DNS, a refused connection, a timeout). A failed TLS check
+        // names the connection's two fields that settle it (O7)
+        if (code == "upstream_unreachable" || code == "upstream_timeout") {
+            const bool tls = detail.find("TLS") != Text::npos;
+            return APERRLL(
+                ServiceObjectStore, Ec::RequestFailed, _location,
+                _ts("The S3 store could not be reached through the egress "
+                    "proxy (HTTP ",
+                    _cast<int>(e.GetResponseCode()),
+                    detail ? _ts(", ", detail) : Text{}, ")",
+                    tls ? _ts(". For a store behind a private CA, give that "
+                              "CA in its S3 connection's CA certificate "
+                              "(optional) field in Settings > Agent "
+                              "Connections; only for a self-signed store, "
+                              "turn off Verify the store's certificate")
+                        : Text{}));
+        }
+
         return APERRLL(
             ServiceObjectStore, Ec::RequestFailed, _location,
             _ts("The egress proxy refused the request (HTTP ",
                 _cast<int>(e.GetResponseCode()),
-                detail ? _ts(", ", detail) : Text{},
-                "). The node reaches only what its S3 connection in Settings "
-                "> Agent Connections allows",
-                bucketName ? _ts(": check that it lists the bucket '",
-                                 bucketName, "'")
-                           : Text{},
-                ". An object key holding an escaped '/', a '%' or '\\', or "
-                "an empty or '.' segment, is refused too"));
+                detail ? _ts(", ", detail) : Text{}, ")",
+                aboutScope
+                    ? _ts(". The node reaches only what its S3 connection in "
+                          "Settings > Agent Connections allows",
+                          bucketName ? _ts(": check that it lists the bucket '",
+                                           bucketName, "'")
+                                     : Text{})
+                    : Text{}));
     }
 
     // See https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html
@@ -332,8 +369,15 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
             errorCode = Ec::RequestFailed;
         }
 
-        // If it is a sig problem, it is probably an issue with the secret key
-        if (exceptionName == "SignatureDoesNotMatch") msg = "InvalidSecretKey";
+        // The store refused the signature the proxy made with the
+        // connection's values: a wrong secret, or a region other than the
+        // one the store checks, so both are named (R344 O3)
+        if (exceptionName == "SignatureDoesNotMatch")
+            msg =
+                "SignatureDoesNotMatch (the store refused the signature: "
+                "check the access key and secret of the node's S3 "
+                "connection, and its region, which the store checks the "
+                "signature against)";
     }
 
     // Add the message text

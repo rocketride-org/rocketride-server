@@ -208,8 +208,27 @@ def test_where_private_addresses_are_allowed_loopback_and_the_private_ranges_pas
     ],
 )
 def test_where_private_addresses_are_allowed_metadata_and_link_local_still_are_not(address):
-    with pytest.raises(DestinationRefused):
+    with pytest.raises(DestinationRefused) as refused:
         resolve_destination('inward.example', 80, resolver=_answers(address), allow_private=True)
+    # Refused whatever the setting: the refusal names no setting
+    assert 'allow_private' not in str(refused.value)
+
+
+@pytest.mark.parametrize('address', ['127.0.0.1', '10.0.0.1', 'fd12:3456::1'])
+def test_a_private_address_refused_by_the_setting_names_the_setting(address):
+    # R344: a self-hosted server on a private address, refused where the
+    # server does not allow private addresses: the refusal says which setting
+    for host, resolver in (('lan.example', _answers(address)), (address, _never)):
+        with pytest.raises(DestinationRefused) as refused:
+            resolve_destination(host, 80, resolver=resolver)
+        assert '"egress.allow_private" setting' in str(refused.value)
+
+
+@pytest.mark.parametrize('address', ['169.254.169.254', 'fe80::1', '8.8.8.8'])
+def test_an_address_no_setting_would_let_through_names_no_setting(address):
+    with pytest.raises(DestinationRefused) as refused:
+        resolve_destination('inward.example', 80, resolver=_answers(address), extra_refused=['8.8.8.0/24'])
+    assert 'allow_private' not in str(refused.value)
 
 
 def _never(*_a, **_k):

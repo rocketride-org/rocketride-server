@@ -483,6 +483,7 @@ class TransportStdio(TransportBase):
         """
         # Setup for termination handling
         exc = None
+        cancelled = False
 
         try:
             self._debug_message(f'Starting to read {stream_name} stream')
@@ -520,6 +521,7 @@ class TransportStdio(TransportBase):
 
         except asyncio.CancelledError:
             # Output a trace message
+            cancelled = True
             self._debug_message(f'{stream_name} reading cancelled')
 
         except Exception as e:
@@ -532,6 +534,25 @@ class TransportStdio(TransportBase):
         finally:
             # Only stdout generates shutdown sequence to avoid duplicates
             if stream_name == 'stdout':
+                # An exit line read on the way is judged before the end of the
+                # stream ends the run (R348): an engine can exit right behind
+                # its exit line (on Linux a crash's abort() follows its crash
+                # frame at once), and ending the run first would drop the
+                # exit the line reported, leaving only the operating system's
+                # signal. The judge is bounded by CONST_EXIT_FRAME_WAIT_SECONDS.
+                # Not when the reader was cancelled: that is disconnect(),
+                # which terminates the process only once this reader is done,
+                # so the judge would wait out its bound on a process nobody
+                # has stopped yet
+                judging = self._exit_judging
+                if not cancelled and judging is not None and not judging.done():
+                    try:
+                        await asyncio.wait_for(asyncio.shield(judging), CONST_EXIT_FRAME_WAIT_SECONDS + 1)
+                    except (asyncio.TimeoutError, asyncio.CancelledError):
+                        self._debug_message('The end of stdout did not wait longer for its exit line to be judged')
+                    except Exception as e:
+                        self._debug_message(f'Judging the exit line failed: {e}')
+
                 self._debug_message('Generating shutdown sequence for stdout')
 
                 try:

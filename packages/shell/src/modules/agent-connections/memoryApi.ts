@@ -162,6 +162,21 @@ function scopesField(fields: Record<string, unknown>): string[] | undefined {
 }
 
 /**
+ * The scopes after a form's save, as the server applies them (R254): what is
+ * held now, less what the form removed, then what it added, each once.
+ *
+ * @param held - What the connection allows now.
+ * @param loaded - What it allowed when the form loaded.
+ * @param saved - What the form saves.
+ * @returns The scopes the connection allows after the save.
+ */
+function editedScopes(held: string[], loaded: string[], saved: string[]): string[] {
+	const removed = new Set(loaded.filter((scope) => !saved.includes(scope)));
+	const added = saved.filter((scope) => !loaded.includes(scope));
+	return [...new Set([...held.filter((scope) => !removed.has(scope)), ...added])];
+}
+
+/**
  * What is wrong with the secret fields a create or update sends, by the
  * server's rule (`_sealed_secret`): an object of non-empty text, and one
  * field at most, the one key the proxy places. `{}` is well formed: a
@@ -396,7 +411,11 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 				// Scopes among the fields replace what it allows; none named keeps it, in the field too (as the server answers it)
 				const fields = copy(changes.fields);
 				const scopes = scopesField(fields);
-				if (scopes !== undefined) row.connection.grants = scopes;
+				if (scopes !== undefined && changes.scopesLoaded !== undefined) {
+					// As the server does (R254): only this save's removals and additions, applied to what is held now
+					row.connection.grants = editedScopes(row.connection.grants ?? [], changes.scopesLoaded, scopes);
+					fields[SCOPES_FIELD] = [...row.connection.grants];
+				} else if (scopes !== undefined) row.connection.grants = scopes;
 				else if (scopesField(row.connection.fields) !== undefined) fields[SCOPES_FIELD] = [...(row.connection.grants ?? [])];
 				row.connection.fields = fields;
 			}

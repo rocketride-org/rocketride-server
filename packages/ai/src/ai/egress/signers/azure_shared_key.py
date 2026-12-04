@@ -76,7 +76,7 @@ import ipaddress
 import re
 import time
 from email.utils import formatdate
-from typing import Callable, Dict, FrozenSet, List, Mapping, Sequence, Tuple
+from typing import Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import unquote, urlsplit
 
 import httpx
@@ -159,24 +159,26 @@ def header_order(name: str) -> Tuple[Tuple[int, ...], Tuple[int, ...]]:
     return first, second
 
 
-def _canonicalized_resource(url: httpx.URL, account: str) -> str:
+def _canonicalized_resource(url: httpx.URL, account: str, target: Optional[bytes] = None) -> str:
     """
     The string to sign's last part: the account, the path as sent, and the query decoded.
 
     Args:
         url: The URL as it is sent.
         account: The storage account's name.
+        target: The request line's target as it goes on the wire; None: the URL's.
 
     Returns:
         ``/<account><path>`` and a ``\\nname:value`` line per query parameter.
     """
     # Step 1: the path as encoded on the wire (httpx sends only ASCII), "/" when it has none
-    path = url.raw_path.split(b'?', 1)[0].decode('ascii') or '/'
+    sent = url.raw_path if target is None else target
+    path = sent.split(b'?', 1)[0].decode('ascii') or '/'
     resource = f'/{account}{path}'
 
     # Step 2: the query's parameters, each name lower case and decoded, its values decoded
     values: Dict[str, List[str]] = {}
-    for part in url.query.decode('ascii').split('&'):
+    for part in sent.partition(b'?')[2].decode('ascii').split('&'):
         if not part:
             continue
         name, _, value = part.partition('=')
@@ -226,7 +228,12 @@ def _canonical_value(value: str) -> str:
 
 
 def string_to_sign(
-    method: str, url: httpx.URL, headers: Sequence[Tuple[str, str]], account: str, version: str = EMPTY_SIGNED_FROM
+    method: str,
+    url: httpx.URL,
+    headers: Sequence[Tuple[str, str]],
+    account: str,
+    version: str = EMPTY_SIGNED_FROM,
+    target: Optional[bytes] = None,
 ) -> bytes:
     """
     What Shared Key signs for one request, as the Blob service rebuilds it from the request it receives.
@@ -238,6 +245,7 @@ def string_to_sign(
         account: The storage account's name.
         version: The request's ``x-ms-version``: before :data:`EMPTY_SIGNED_FROM`
             an ``x-ms-*`` header with an empty value is left out.
+        target: The request line's target as it goes on the wire; None: the URL's.
 
     Returns:
         The string to sign, as bytes: the header lines in the bytes they are
@@ -275,7 +283,7 @@ def string_to_sign(
         head = ('\n'.join(lines) + '\n').encode('latin-1')
     except UnicodeEncodeError:
         raise SigningError('a signed header holds a character no header can carry') from None
-    return head + _canonicalized_resource(url, account).encode('utf-8')
+    return head + _canonicalized_resource(url, account, target).encode('utf-8')
 
 
 def _account_key(text: str) -> bytes:
@@ -358,7 +366,13 @@ class AzureSharedKey(Signer):
             )
 
     def sign(
-        self, method: str, url: httpx.URL, headers: List[Tuple[str, str]], values: Mapping[str, str]
+        self,
+        method: str,
+        url: httpx.URL,
+        headers: List[Tuple[str, str]],
+        values: Mapping[str, str],
+        *,
+        target: Optional[bytes] = None,
     ) -> List[Tuple[str, str]]:
         """
         The headers to send: these, less the engine's signature and dates, with ``x-ms-date`` and the signature.
@@ -369,6 +383,9 @@ class AzureSharedKey(Signer):
             headers: The headers going upstream, Content-Length final;
                 ``x-ms-version`` among them.
             values: ``account`` and ``accountKey``, rendered from the connection.
+            target: The request line's target as it goes on the wire (the
+                relay sends it verbatim: httpx would resolve a dot segment and
+                escape characters again); None: the URL's own path and query.
 
         Returns:
             The header list to send: the engine's (less :attr:`drops`), then
@@ -400,7 +417,7 @@ class AzureSharedKey(Signer):
         kept.append(('x-ms-date', formatdate(self._clock(), usegmt=True)))
 
         # Step 4: the signature over the request as it is sent
-        digest = hmac.new(key, string_to_sign(method, url, kept, account, versions[0]), hashlib.sha256).digest()
+        digest = hmac.new(key, string_to_sign(method, url, kept, account, versions[0], target), hashlib.sha256).digest()
         kept.append(('authorization', f'SharedKey {account}:{base64.b64encode(digest).decode("ascii")}'))
         return kept
 

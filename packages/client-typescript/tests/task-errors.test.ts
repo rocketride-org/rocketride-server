@@ -108,6 +108,15 @@ describe('task error codes', () => {
 		expect(new DAPException({ message: 'boom', missing: 'qdrant_1', authUrl: 7, pipelineKey: '' }).missing).toEqual([]);
 	});
 
+	it('names the argument an invalid-argument refusal names (R307), and nothing else', () => {
+		const e = new CommandException({ message: 'taken', code: 'TASK_INVALID_ARGUMENT', field: 'name' });
+		expect(e.code).toBe('TASK_INVALID_ARGUMENT');
+		expect(e.field).toBe('name');
+		expect(new DAPException({ message: 'boom' }).field).toBeUndefined();
+		expect(new DAPException({ message: 'boom', field: 7 }).field).toBeUndefined();
+		expect(new DAPException({ message: 'boom', field: '' }).field).toBeUndefined();
+	});
+
 	it('keeps only the well-formed missing entries, with only their declared fields', () => {
 		const e = new DAPException({
 			message: 'refused',

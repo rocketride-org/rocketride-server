@@ -1222,6 +1222,78 @@ TEST_CASE("store::Services::credentialTypes") {
         REQUIRE_ERROR(badName, Ec::InvalidParam, "names no \"type\"");
     }
 
+    SECTION(
+        "a type's test is one fixed request of a form the proxy can send, "
+        "as the shared case table says") {
+        // R344 group 4b: this parser and the proxy's (credential_types.py
+        // _read_test) take and refuse the same tests with the same words,
+        // from testdata/contracts/type_test_cases.json (synced into the
+        // datasets folder); whether the type's own rules permit a test is
+        // the proxy's alone
+        auto contents =
+            file::fetchString(datasetsPath() / "type_test_cases.json");
+        REQUIRE(contents);
+        auto table = json::parse(*contents);
+        REQUIRE_NO_ERROR(table);
+        const auto &reasons = (*table)["reasons"];
+        const auto &cases = (*table)["cases"];
+        REQUIRE(cases.size() > 50);
+
+        for (const auto &one : cases) {
+            const auto name = one["name"].asString();
+            INFO(name);
+            auto type = ownType();
+            // The proxy's half judges a test against rules: here they
+            // allow everything, as the table's types do
+            type["allow"] = json::parse(R"js([{ "url": "^/" }])js").value();
+            type.removeMember("deny");
+            if (one["transport"].asString() == "grpc") {
+                type["transport"] = "grpc";
+                type["grpcServices"] =
+                    json::parse(
+                        R"js(["p.S", "milvus.proto.milvus.MilvusService"])js")
+                        .value();
+                type.removeMember("allow");
+                type.removeMember("scopes");
+                type["properties"] =
+                    json::parse(R"js(["fx.url", "fx.apikey"])js").value();
+            }
+            type["test"] = one["test"];
+            auto resolved = resolveDefinition(credentialNode(type));
+            if (one["refused"].isNull()) {
+                REQUIRE_NO_ERROR(resolved);
+                continue;
+            }
+            auto reason = reasons[one["refused"].asString()].asString();
+            if (const auto at = reason.find("{member}");
+                at != std::string::npos)
+                reason.replace(at, 8, one["member"].asString());
+            REQUIRE_ERROR(resolved, Ec::InvalidParam, _ts("test: ", reason));
+        }
+    }
+
+    SECTION("a node's matches pairs a connection field with a config path") {
+        // azure's account label and its connection's account (R344 A2): the
+        // server compares them; the engine takes the member and checks its
+        // shape
+        auto taken = resolveDefinition(credentialNode(
+            R"js({ "type": "qdrant", "matches": { "url": "parameters.url" } })js"_json));
+        REQUIRE_NO_ERROR(taken);
+
+        for (const auto *block : {
+                 R"js({ "type": "qdrant", "matches": "url" })js",
+                 R"js({ "type": "qdrant", "matches": {} })js",
+                 R"js({ "type": "qdrant", "matches": { "url": "" } })js",
+                 R"js({ "type": "qdrant", "matches": { "url": "   " } })js",
+                 R"js({ "type": "qdrant", "matches": { "url": 7 } })js",
+             }) {
+            INFO(block);
+            auto refused =
+                resolveDefinition(credentialNode(json::parse(block).value()));
+            REQUIRE_ERROR(refused, Ec::InvalidParam, "has \"matches\"");
+        }
+    }
+
     SECTION("a node that declares a shared type again is refused") {
         auto again = ownType();
         again["type"] = "openai";
@@ -1306,10 +1378,11 @@ TEST_CASE("store::Services::credentialTypes") {
              "leaves a group or a class open"},
             {R"js({ "allow": [{ "url": "^/c/[z-a]" }] })js"_json,
              "has a url \"^/c/[z-a]\" has a reversed range z-a in a class"},
-            // A range ending in a class escape: MSVC's, libc++'s and RE2 all
-            // refuse it, so the compile check speaks
+            // A range ending in a class escape: the grammar refuses it
+            // (patternGrammar) before any library is asked
             {R"js({ "allow": [{ "url": "^/c/[a-\\d]" }] })js"_json,
-             "has a url \"^/c/[a-\\d]\" is not a regular expression"},
+             "has a url \"^/c/[a-\\d]\" has a range with a class escape "
+             "such as \\d at one end"},
             {R"js({ "deny": [{ "method": "delete" }] })js"_json,
              "upper-case METHOD"},
             {R"js({ "deny": [{ "method": [] }] })js"_json,
@@ -1418,20 +1491,23 @@ TEST_CASE("store::Services::credentialTypes") {
              "has an origin that is neither"},
             // "encoding": base64, on a header only
             {R"js({ "auth": [{ "type": "header", "name": "a", "value": "$apikey", "encoding": "hex" }] })js"_json,
-             "has an auth entry that has an \"encoding\" that is not \"base64\""},
+             "has an auth entry that has an \"encoding\" that is not "
+             "\"base64\""},
             {R"js({ "auth": [{ "type": "header", "name": "a", "value": "$apikey", "encoding": true }] })js"_json,
              "has an \"encoding\" that is not \"base64\""},
             {R"js({ "auth": [{ "type": "query", "name": "k", "value": "$apikey", "encoding": "base64" }] })js"_json,
              "of type query has the unknown member \"encoding\""},
             {R"js({ "auth": [{ "type": "url", "value": "/bot$apikey", "encoding": "base64" }] })js"_json,
              "of type url has the unknown member \"encoding\""},
-            // "transport" and "grpcServices": a gRPC type is metadata on fixed method paths
+            // "transport" and "grpcServices": a gRPC type is metadata on fixed
+            // method paths
             {R"js({ "transport": "websocket" })js"_json,
              "has a \"transport\" that is not \"http\" or \"grpc\""},
             {R"js({ "transport": 1 })js"_json,
              "has a \"transport\" that is not \"http\" or \"grpc\""},
             {R"js({ "grpcServices": ["pkg.Service"] })js"_json,
-             "has \"grpcServices\", which only a type whose transport is grpc has"},
+             "has \"grpcServices\", which only a type whose transport is grpc "
+             "has"},
             {R"js({ "transport": "http", "grpcServices": ["pkg.Service"] })js"_json,
              "which only a type whose transport is grpc has"},
             {R"js({ "transport": "grpc" })js"_json,
@@ -1448,7 +1524,8 @@ TEST_CASE("store::Services::credentialTypes") {
              "names a service twice in \"grpcServices\""},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"],
                     "auth": [{ "type": "query", "name": "k", "value": "$apikey" }] })js"_json,
-             "has the transport grpc, so it takes its credential in headers only"},
+             "has the transport grpc, so it takes its credential in headers "
+             "only"},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "clientBase": "/v1" })js"_json,
              "has the transport grpc, which has no \"clientBase\""},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "usage": "openai" })js"_json,
@@ -1468,11 +1545,14 @@ TEST_CASE("store::Services::credentialTypes") {
              "has the transport grpc, which takes no regions or host template"},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "origin": "https://$url.example.com" })js"_json,
              "has the transport grpc, which takes no regions or host template"},
-            // "grpcMetadata": the engine metadata a gRPC type lets through beyond gRPC's own
+            // "grpcMetadata": the engine metadata a gRPC type lets through
+            // beyond gRPC's own
             {R"js({ "grpcMetadata": ["x-custom"] })js"_json,
-             "has \"grpcMetadata\", which only a type whose transport is grpc has"},
+             "has \"grpcMetadata\", which only a type whose transport is grpc "
+             "has"},
             {R"js({ "transport": "http", "grpcMetadata": [] })js"_json,
-             "has \"grpcMetadata\", which only a type whose transport is grpc has"},
+             "has \"grpcMetadata\", which only a type whose transport is grpc "
+             "has"},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": "x-custom" })js"_json,
              "has a \"grpcMetadata\" that is not a list of header names"},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["x custom"] })js"_json,
@@ -1486,13 +1566,15 @@ TEST_CASE("store::Services::credentialTypes") {
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["cookie"] })js"_json,
              "naming \"cookie\", a credential"},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["x-rr-engine"] })js"_json,
-             "naming \"x-rr-engine\", a credential, one of its slots or a header the proxy writes"},
+             "naming \"x-rr-engine\", a credential, one of its slots or a "
+             "header the proxy writes"},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["x-key"],
                     "auth": [{ "type": "header", "name": "X-Key", "value": "$apikey" }] })js"_json,
              "naming \"x-key\", a credential, one of its slots"},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["x-a", "x-a"] })js"_json,
              "names a header twice in \"grpcMetadata\""},
-            // "unprefixed": a flag, on a type whose credential goes in headers only
+            // "unprefixed": a flag, on a type whose credential goes in headers
+            // only
             {R"js({ "unprefixed": "yes" })js"_json,
              "has an \"unprefixed\" that is not true or false"},
             {R"js({ "unprefixed": true, "auth": [{ "type": "query", "name": "k", "value": "$apikey" }] })js"_json,
@@ -2549,21 +2631,363 @@ TEST_CASE("store::Services::credentialTypes") {
                       "has queryNames \"^[z-a]$\" has a reversed range z-a");
 
         // What still loads: an escaped "-" is no range, an escaped "]"
-        // starts one, "-" first or last is itself, a "-" after a range is
-        // itself, a negated class, an escaped "[" opens no class
+        // starts one, "-" first or last is itself, a negated class, an
+        // escaped "[" opens no class
         auto valid = ownType();
         valid["allow"] = json::Value{json::arrayValue};
         for (const auto *pattern :
              {R"(^/c/[a\-z])", R"(^/c/[\]-a])", R"(^/c/[\]a])", R"(^/c/[-a])",
-              R"(^/c/[a-])", R"(^/c/[a-z-0])", R"(^/c/[^/]+$)",
-              R"(^/c/[\--/])", R"(^/c/[+--])", R"(^/c/[\x41-\x5a])",
-              R"(^/c/[a-a])", R"(^/c/\[z-a\])", R"(^/c/[[:alpha:]a-z])",
-              R"(^/c/[[:digit:]])"}) {
+              R"(^/c/[a-])", R"(^/c/[^/]+$)", R"(^/c/[\--/])", R"(^/c/[+--])",
+              R"(^/c/[\x41-\x5a])", R"(^/c/[a-a])", R"(^/c/\[z-a\])"}) {
             json::Value rule{json::objectValue};
             rule["url"] = pattern;
             valid["allow"].append(rule);
         }
         REQUIRE_NO_ERROR(resolveDefinition(credentialNode(valid)));
+
+        // No reversed range, but outside the grammar (R330): a "-" after a
+        // range, and a POSIX class. The proxy's CLASSES_OUTSIDE_THE_GRAMMAR
+        // (test_rules.py) holds the same ones
+        const std::vector<std::pair<std::string, std::string>> outside{
+            {"^/c/[a-z-0]",
+             "has a - in a class that is neither a range nor its first or last "
+             "member"},
+            {"^/c/[[:alpha:]a-z]", "has a [ inside a class"},
+            {"^/c/[[:digit:]]", "has a [ inside a class"},
+        };
+        for (const auto &[pattern, refusal] : outside) {
+            INFO(pattern);
+            auto type = ownType();
+            type["allow"][0]["url"] = pattern.c_str();
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam,
+                          _ts("has a url \"", pattern, "\" ", refusal));
+        }
+    }
+
+    SECTION("a pattern outside the grammar is refused in the proxy's words") {
+        // The grammar both regex engines read alike (patternGrammar, R330).
+        // The proxy's GRAMMAR_TAKES and GRAMMAR_REFUSES (test_rules.py) are
+        // the same lists, and its pattern_grammar refuses each in these
+        // words
+        const std::vector<std::string> takes{
+            "^/",
+            "^/a.b$",
+            "^/v1\\.0/\\(x\\)\\[y\\]\\{z\\}\\*\\+\\?\\|\\^\\$\\/\\-\\!\\#",
+            "^/\\d+\\D\\w*\\W?\\bx\\B",
+            "^/\\n\\r\\t\\f\\v\\x41\\x7f",
+            "^/(a|b)(?:c|)()",
+            "^/(?:a(b(c)))",
+            "^/a*?b+?c??d{2}e{2,}f{2,5}g{0,1000}?",
+            "^/[^/"
+            "]+[$][a-z0-9_.-][-a][a-][\\]\\[\\-\\\\][\\d\\w\\D\\W][\\n-\\r]["
+            "\\x00-\\x7f][.$|()*+?{}^]",
+            "^/c/($scopes)(/|$)",
+            "^/c/(?:$scopes)/?$",
+            "^(/a)?$",
+            "^ x",
+        };
+        auto valid = ownType();
+        valid["allow"] = json::Value{json::arrayValue};
+        for (const auto &pattern : takes) {
+            json::Value rule{json::objectValue};
+            rule["url"] = pattern.c_str();
+            valid["allow"].append(rule);
+        }
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(valid)));
+        for (const auto &pattern : takes) {
+            INFO(pattern);
+            auto type = ownType();
+            type["allow"][0]["url"] = pattern.c_str();
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::vector<std::pair<std::string, std::string>> refuses{
+            {"^/\x01"
+             "",
+             "holds a control or non-ASCII character"},
+            {"^/\x09"
+             "",
+             "holds a control or non-ASCII character"},
+            {"^/\xC3"
+             "\xA9"
+             "",
+             "holds a control or non-ASCII character"},
+            {"^/[\xC3"
+             "\xA9"
+             "]",
+             "holds a control or non-ASCII character"},
+            {"^/\\\xC3"
+             "\xA9"
+             "",
+             "holds a control or non-ASCII character"},
+            {"^/\\", "ends with a lone \\"},
+            {"^/(a)\\1", "uses a backreference"},
+            {"^/(?<n>a)\\k<n>",
+             "uses a (? form other than (?:, which a linear-time engine "
+             "refuses"},
+            {"^/\\s",
+             "uses the escape \\s, which not every regex engine reads alike"},
+            {"^/\\S",
+             "uses the escape \\S, which not every regex engine reads alike"},
+            {"^/\\p{L}",
+             "uses the escape \\p, which not every regex engine reads alike"},
+            {"^/\\Qa\\E",
+             "uses the escape \\Q, which not every regex engine reads alike"},
+            {"^/a\\z",
+             "uses the escape \\z, which not every regex engine reads alike"},
+            {"^/\\Aa",
+             "uses the escape \\A, which not every regex engine reads alike"},
+            {"^/\\a",
+             "uses the escape \\a, which not every regex engine reads alike"},
+            {"^/\\u0041",
+             "uses the escape \\u, which not every regex engine reads alike"},
+            {"^/\\cJ",
+             "uses the escape \\c, which not every regex engine reads alike"},
+            {"^/\\012",
+             "uses the escape \\0, which not every regex engine reads alike"},
+            {"^/\\_",
+             "uses the escape \\_, which not every regex engine reads alike"},
+            {"^/[\\b]",
+             "uses the escape \\b, which not every regex engine reads alike"},
+            {"^/[\\1]",
+             "uses the escape \\1, which not every regex engine reads alike"},
+            {"^/\\x{41}",
+             "has a \\x escape that is not two hex digits of an ASCII "
+             "character"},
+            {"^/\\x80",
+             "has a \\x escape that is not two hex digits of an ASCII "
+             "character"},
+            {"^/\\x4",
+             "has a \\x escape that is not two hex digits of an ASCII "
+             "character"},
+            {"^/\\$scopes",
+             "escapes a $ before a name: write [$] for the character"},
+            {"^/c/$scopes", "must hold $scopes as a whole group: ($scopes)"},
+            {"^/c/[$scopes]", "must hold $scopes as a whole group: ($scopes)"},
+            {"^/c/($scopes|x)",
+             "must hold $scopes as a whole group: ($scopes)"},
+            {"^/c/($apikey)", "names $apikey: a rule may name only $scopes"},
+            {"^/(?i)a",
+             "uses a (? form other than (?:, which a linear-time engine "
+             "refuses"},
+            {"^/(?s:.)",
+             "uses a (? form other than (?:, which a linear-time engine "
+             "refuses"},
+            {"^/(?P<n>a)",
+             "uses a (? form other than (?:, which a linear-time engine "
+             "refuses"},
+            {"^/(?",
+             "uses a (? form other than (?:, which a linear-time engine "
+             "refuses"},
+            {"^/"
+             "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((("
+             "))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))"
+             ")",
+             "nests groups deeper than 64 levels"},
+            {"^/a)", "closes a group it never opened"},
+            {"^/a|b",
+             "has an alternative outside a group, which is not anchored"},
+            {"^/(a", "leaves a group or a class open"},
+            {"^/[a", "leaves a group or a class open"},
+            {"^/[^", "leaves a group or a class open"},
+            {"^*", "has a repeat with nothing before it to repeat"},
+            {"^/a$*", "has a repeat with nothing before it to repeat"},
+            {"^/\\b+", "has a repeat with nothing before it to repeat"},
+            {"^/(*a)", "has a repeat with nothing before it to repeat"},
+            {"^/(a|*)", "has a repeat with nothing before it to repeat"},
+            {"^/a**", "has a repeat with nothing before it to repeat"},
+            {"^/a*+", "has a repeat with nothing before it to repeat"},
+            {"^/a{2}{3}", "has a repeat with nothing before it to repeat"},
+            {"^/a???", "has a repeat with nothing before it to repeat"},
+            {"^{2}", "has a repeat with nothing before it to repeat"},
+            {"^/a{", "has a lone {: write \\{ for the character"},
+            {"^/a{,3}", "has a lone {: write \\{ for the character"},
+            {"^/a{x}", "has a lone {: write \\{ for the character"},
+            {"^/a{2,3", "has a lone {: write \\{ for the character"},
+            {"^/a}", "has a lone }: write \\} for the character"},
+            {"^/a]", "has a lone ]: write \\] for the character"},
+            {"^/a{1001}",
+             "has a repeat count above 1000, or with its least above its most"},
+            {"^/a{2,1001}",
+             "has a repeat count above 1000, or with its least above its most"},
+            {"^/a{99999999999999999999}",
+             "has a repeat count above 1000, or with its least above its most"},
+            {"^/a{3,2}",
+             "has a repeat count above 1000, or with its least above its most"},
+            {"^/[]a]",
+             "has a class that is empty or starts with ] (write \\] for the "
+             "character)"},
+            {"^/[^]a]",
+             "has a class that is empty or starts with ] (write \\] for the "
+             "character)"},
+            {"^/[]",
+             "has a class that is empty or starts with ] (write \\] for the "
+             "character)"},
+            {"^/[[:alpha:]]",
+             "has a [ inside a class (write \\[ for the character; a POSIX "
+             "class such as [:alpha:] is not read alike)"},
+            {"^/[a[]",
+             "has a [ inside a class (write \\[ for the character; a POSIX "
+             "class such as [:alpha:] is not read alike)"},
+            {"^/[a-c-e]",
+             "has a - in a class that is neither a range nor its first or last "
+             "member (write \\- for the character)"},
+            {"^/[\\d-z]",
+             "has a range with a class escape such as \\d at one end"},
+            {"^/[a-\\w]",
+             "has a range with a class escape such as \\d at one end"},
+        };
+        for (const auto &[pattern, refusal] : refuses) {
+            INFO(pattern);
+            auto type = ownType();
+            type["allow"][0]["url"] = pattern.c_str();
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam,
+                          _ts("has a url \"", pattern, "\" ", refusal));
+        }
+
+        // A header's, a query parameter's and queryNames' patterns too
+        auto header = ownType();
+        header["deny"][0]["header"]["x-mode"] = R"(^\s)";
+        REQUIRE_ERROR(resolveDefinition(credentialNode(header)),
+                      Ec::InvalidParam,
+                      "has a header x-mode \"^\\s\" uses the escape \\s, which "
+                      "not every regex engine reads alike");
+        auto query = ownType();
+        query["deny"][0]["query"]["comp"] = R"(^\s)";
+        REQUIRE_ERROR(resolveDefinition(credentialNode(query)),
+                      Ec::InvalidParam,
+                      "\"^\\s\" uses the escape \\s, which not every regex "
+                      "engine reads alike");
+        auto names = ownType();
+        names["deny"][0]["queryNames"] = R"(^\s)";
+        REQUIRE_ERROR(resolveDefinition(credentialNode(names)),
+                      Ec::InvalidParam,
+                      "has queryNames \"^\\s\" uses the escape \\s");
+    }
+
+    SECTION("an objectPaths member is checked in the proxy's words") {
+        // R261: where a provider takes an object's name as data after a
+        // scope. The proxy's OBJECT_PATHS_TAKEN and OBJECT_PATHS_REFUSED
+        // (test_rules.py) are the same lists, and its parse_object_paths
+        // refuses each in these words
+        const std::vector<json::Value> taken{
+            R"js(["/{scope}/{object*}"])js"_json,
+            R"js(["/storage/v1/b/{scope}/o/{object}", "/download/storage/v1/b/{scope}/o/{object}"])js"_json,
+            R"js(["/a.b~c_d-e/{scope}/{object}"])js"_json,
+            R"js(["/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}"])js"_json,
+        };
+        for (const auto &paths : taken) {
+            INFO(paths.toStyledString());
+            auto type = ownType();
+            type["objectPaths"] = paths;
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js([])js"_json, "it lists 1 to 8 path templates"},
+            {R"js("/{scope}/{object*}")js"_json,
+             "it lists 1 to 8 path templates"},
+            {R"js(["/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}"])js"_json,
+             "it lists 1 to 8 path templates"},
+            {R"js([7])js"_json, "each template starts with \"/\""},
+            {R"js(["{scope}/{object}"])js"_json,
+             "each template starts with \"/\""},
+            {R"js(["/b/{object}"])js"_json,
+             "\"/b/{object}\" holds {scope} exactly once"},
+            {R"js(["/{scope}/{scope}/{object}"])js"_json,
+             "\"/{scope}/{scope}/{object}\" holds {scope} exactly once"},
+            {R"js(["/{scope}/o"])js"_json,
+             "\"/{scope}/o\" ends with {object} or {object*}"},
+            {R"js(["/{scope}"])js"_json,
+             "\"/{scope}\" ends with {object} or {object*}"},
+            {R"js(["/{object}/{scope}/{object}"])js"_json,
+             "\"/{object}/{scope}/{object}\" has the segment \"{object}\", "
+             "which is neither {scope}, {object} nor a literal of letters, "
+             "digits, \"-\", \".\", \"_\" or \"~\""},
+            {R"js(["/a/../{scope}/{object}"])js"_json,
+             "\"/a/../{scope}/{object}\" has the segment \"..\", which is "
+             "neither {scope}, {object} nor a literal of letters, digits, "
+             "\"-\", \".\", \"_\" or \"~\""},
+            {R"js(["/a b/{scope}/{object}"])js"_json,
+             "\"/a b/{scope}/{object}\" has the segment \"a b\", which is "
+             "neither {scope}, {object} nor a literal of letters, digits, "
+             "\"-\", \".\", \"_\" or \"~\""},
+            {R"js(["//{scope}/{object}"])js"_json,
+             "\"//{scope}/{object}\" has the segment \"\", which is neither "
+             "{scope}, {object} nor a literal of letters, digits, \"-\", "
+             "\".\", \"_\" or \"~\""},
+        };
+        for (const auto &[paths, refusal] : refused) {
+            INFO(paths.toStyledString());
+            auto type = ownType();
+            type["objectPaths"] = paths;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam,
+                          _ts("has an \"objectPaths\" list where ", refusal));
+        }
+
+        // Only where there are scopes: the scope a name follows is one the
+        // connection lists
+        auto unscoped = ownType();
+        unscoped.removeMember("allow");
+        unscoped["properties"] = R"js(["fx.url", "fx.apikey"])js"_json;
+        unscoped.removeMember("scopes");
+        unscoped["objectPaths"] = R"js(["/{scope}/{object*}"])js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(unscoped)),
+                      Ec::InvalidParam,
+                      "has \"objectPaths\" but no \"scopes\" field");
+    }
+
+    SECTION("a tls member is checked in the proxy's words") {
+        // O7: a store's own TLS. The proxy's TLS_TAKEN and TLS_REFUSED
+        // (test_credential_types.py) are the same lists, and its _tls refuses
+        // each in these words. The fixture type is a plain one (url, apikey
+        // secret): verify is refused on it, as on any type that does not sign
+        const std::vector<json::Value> taken{
+            R"js({"ca": "$url"})js"_json,
+        };
+        for (const auto &tls : taken) {
+            INFO(tls.toStyledString());
+            auto type = ownType();
+            type["tls"] = tls;
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js({"x": "$url"})js"_json,
+             "has a \"tls\" that is not {\"ca\": \"$field\", \"verify\": "
+             "\"$field\"}"},
+            {R"js({})js"_json,
+             "has a \"tls\" that is not {\"ca\": \"$field\", \"verify\": "
+             "\"$field\"}"},
+            {R"js([])js"_json,
+             "has a \"tls\" that is not {\"ca\": \"$field\", \"verify\": "
+             "\"$field\"}"},
+            {R"js({"ca": "url"})js"_json,
+             "has a \"tls\" that is not {\"ca\": \"$field\", \"verify\": "
+             "\"$field\"}"},
+            {R"js({"ca": "$"})js"_json,
+             "has a \"tls\" that is not {\"ca\": \"$field\", \"verify\": "
+             "\"$field\"}"},
+            {R"js({"verify": "$url"})js"_json,
+             "has a \"tls\" verify, which only a type whose requests are "
+             "signed may name: any other would send its secret to whoever "
+             "answers"},
+            {R"js({"ca": "$nope"})js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js({"ca": "$apikey"})js"_json,
+             "has a \"tls\" that reads $apikey, a field with \"secret\": true "
+             "- a CA and the verify switch are plain fields"},
+        };
+        for (const auto &[tls, refusal] : refused) {
+            INFO(tls.toStyledString());
+            auto type = ownType();
+            type["tls"] = tls;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
     }
 
     SECTION("every shared type's rules pass the checks") {
