@@ -21,17 +21,19 @@ The real, observed mistakes when building RocketRide pipelines (condensed from t
 7. **Lane types match across every edge** — output lane type of `from` = input lane type here, or
    a converter sits between them.
 8. **Acyclic, no orphans** — no loops; every node reachable from the source.
-9. **Secrets via `${ROCKETRIDE_*}` substitution** — never literal API keys. The task server only
-   resolves env vars whose names start with `ROCKETRIDE_` (e.g. `${ROCKETRIDE_OPENAI_KEY}`); any
-   non-prefixed `${VAR}` is replaced with `<REDACTED>`.
+9. **No keys in the pipeline** — never literal API keys. A provider node's key is a connection,
+   chosen in Settings > Agent Connections; only a node whose schema still declares its own key
+   field takes it as `${ROCKETRIDE_*}`. The task server only resolves env vars whose names start
+   with `ROCKETRIDE_`; any non-prefixed `${VAR}` is replaced with `<REDACTED>`.
 
 ## Configuration anti-patterns
 - **Empty source config.** Source nodes need the full block, not `{}`:
   `{ "hideForm": true, "mode": "Source", "parameters": {}, "type": "<provider>" }` (use the
   provider name as `type`: `"webhook"`, `"chat"`, `"dropper"`, …). `memory_internal` needs
   `{ "type": "memory_internal" }`.
-- **Missing required LLM config.** LLM nodes need a profile + apikey:
-  `{ "profile": "openai-5", "openai-5": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }, "parameters": {} }`.
+- **Missing required LLM config.** LLM nodes need a profile:
+  `{ "profile": "openai-5", "openai-5": {}, "parameters": {} }`. Their key is not config but a
+  connection, chosen for the node in Settings > Agent Connections (`list_integrations` over MCP).
   Read the schema's `Pipe.schema.dependencies.profile.oneOf` for the available profiles.
 - **Guessing field names.** Fetch the schema; e.g. LLM token limit is `modelTotalTokens`, not
   `max_tokens`. Profile keys are provider-specific.

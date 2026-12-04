@@ -271,6 +271,7 @@ async def _send_grpc(
     audit: Callable[[str], None],
     deadline: float,
     token: str,
+    linger: Optional[Callable[['asyncio.Future[Any]'], None]] = None,
 ) -> Dict[str, Any]:
     """
     Make the one gRPC call through a relay holding the Test's grant alone; its answer, read for its status only.
@@ -297,11 +298,17 @@ async def _send_grpc(
 
     relay = relay_for(_OneGrant(grant, token), CredentialTypes([ctype]), meter)
     server = await asyncio.start_server(relay.handle, '127.0.0.1', 0)
+    worker: Optional['asyncio.Future[Tuple[Optional[grpc.StatusCode], bytes]]'] = None
     try:
         port = server.sockets[0].getsockname()[1]
-        status, response = await asyncio.wait_for(
-            loop.run_in_executor(None, call, port), timeout=max(0.0, deadline - loop.time())
-        )
+        worker = loop.run_in_executor(None, call, port)
+        # Shielded: a wait that times out, or a Test cancelled, leaves the thread to end on
+        # its own deadline, and hands it to the caller, who holds the Test's guard until then
+        status, response = await asyncio.wait_for(asyncio.shield(worker), timeout=max(0.0, deadline - loop.time()))
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        if worker is not None and not worker.done() and linger is not None:
+            linger(worker)
+        raise
     finally:
         server.close()
         for conn in list(relay.connections):
@@ -355,6 +362,7 @@ async def run_connection_test(
     grpc_relay: Optional[GrpcRelayFor] = None,
     listing: bool = False,
     audit: Callable[[str], None] = lambda _line: None,
+    linger: Optional[Callable[['asyncio.Future[Any]'], None]] = None,
 ) -> Dict[str, Any]:
     """
     Run a connection's Test: its type's request, once per target, through the relay.
@@ -376,6 +384,10 @@ async def run_connection_test(
             listener, when a gRPC test is not available.
         listing: Run ``testList``, for a scope no single target stands for.
         audit: Where each request's audit line goes, marked as a test.
+        linger: Given each gRPC Test's worker thread still running when the Test
+            stops waiting for it (its time ran out, or the Test was cancelled):
+            the thread ends on its call's own deadline, and the caller holds the
+            connection's one-at-a-time guard until it has.
 
     Returns:
         ``{ok, available, message, results}``: ``available`` False when the
@@ -441,7 +453,7 @@ async def run_connection_test(
             continue
         try:
             if test.grpc and grpc_relay is not None:
-                results.append(await _send_grpc(ctype, test, grant, grpc_relay, audit, deadline, token))
+                results.append(await _send_grpc(ctype, test, grant, grpc_relay, audit, deadline, token, linger))
             else:
                 results.append(
                     await asyncio.wait_for(

@@ -50,6 +50,7 @@ from ai.egress.connection_test import (
     run_connection_test,
 )
 from ai.egress.grpc_relay import GrpcRelay
+from ai.egress.http_relay import TlsLease
 from ai.egress.identity import Grant
 from ai.egress.keyring import AccountRef, set_keyring_backend
 
@@ -312,9 +313,9 @@ def test_the_request_goes_upstream_on_the_client_the_listeners_tls_clients_pick(
         def __init__(self, client):
             self.client = client
 
-        def client_for(self, ctype, grant):
+        def lease(self, ctype, grant):
             picked.append((ctype.name, grant.row_id))
-            return self.client
+            return TlsLease(self.client, None)
 
     async def run():
         async with _upstream({}, []) as shared, _upstream({'/alpha': (200, {})}, seen) as own:
@@ -458,3 +459,38 @@ def test_a_grpc_test_where_the_proxy_runs_no_grpc_listener_is_not_available(keyr
             return await _run(_grpc_type(), 'row-1', [], client=client)
 
     assert asyncio.run(run())['available'] is False
+
+
+def test_a_grpc_worker_that_outlives_the_test_is_handed_over_until_it_ends(keyring, monkeypatch):
+    # R357: the Test stops waiting at its deadline; the thread runs on to its own, and the caller,
+    # handed it, holds the connection's guard until it has ended
+    import threading
+
+    finished = threading.Event()
+
+    def slow_call(port, test, timeout, token):
+        finished.wait(timeout=5)
+        return None, b''
+
+    monkeypatch.setattr(connection_test_module, '_call_grpc', slow_call)
+    monkeypatch.setattr(connection_test_module, 'TEST_TOTAL', 0.2)
+    keyring.row = AccountRef('row-1', 'user', 'milvus', 'work', '', {'url': 'http://127.0.0.1:1'}, ())
+    ctype = _grpc_type()
+    handed = []
+
+    def relay_for(identity, types, meter):
+        return GrpcRelay(identity=identity, types=types, meter=meter, allow_private=True)
+
+    async def run():
+        async with _upstream({}, []) as client:
+            answer = await _run(ctype, 'row-1', [], client=client, grpc_relay=relay_for, linger=handed.append)
+            (worker,) = handed
+            still_running = not worker.done()
+            finished.set()
+            await worker
+            return answer, still_running, worker.done()
+
+    answer, still_running, done_later = asyncio.run(run())
+    (result,) = answer['results']
+    assert (result['ok'], result['code']) == (False, 'timed_out')
+    assert still_running and done_later

@@ -412,25 +412,34 @@ server-side when the pipeline starts.
 4. `project_id` never takes a variable (Pitfall 3).
 5. **A field a credential scope reads is a literal, never `${...}`.** A node that reaches a
    service through a connection names, in its `services.json` `credentials` block, the config
-   fields its access is scoped by (`qdrant`'s `collection`). Write the value itself
-   (`"collection": "documents"`): start, restart and validate refuse a pipeline that sets such a
+   fields its access is scoped by (`azure`'s `containers`). Write the value itself
+   (`"containers": ["reports"]`): start, restart and validate refuse a pipeline that sets such a
    field from the environment (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"), so
-   the collection is the same for every caller and the connection can list it. The service's
-   server and key are the connection's, chosen in Settings > Agent Connections, never the
-   pipeline's.
+   the value is the same for every caller and the connection can list it. A scope chosen per
+   call is the exception: `qdrant`'s `collection` is granted from the connection's whole list,
+   so it may be a per-call parameter, and the proxy judges each request's collection. The
+   service's server and key are the connection's, chosen in Settings > Agent Connections, never
+   the pipeline's.
+6. **A connection's key is never a variable.** A node that takes its credentials from a
+   connection (its schema has no key field: the LLM, embedding and store nodes, among others)
+   reaches its service through the connection chosen for it (Settings > Agent Connections; over
+   MCP, `list_integrations` gives the setup steps). A node that still declares its own key field
+   (`tool_masky`'s `apikey`, `tool_n8n`'s `apiKey`, `telegram`'s `botToken`) takes it as a
+   `${ROCKETRIDE_*}` reference, never a literal.
 
 ```env
 ROCKETRIDE_URI=http://localhost:54123   # auto-filled by the extension for self-hosted dev engines
-ROCKETRIDE_APIKEY=MYAPIKEY              # set your own for cloud
-ROCKETRIDE_OPENAI_KEY=sk-...
+ROCKETRIDE_APIKEY=MYAPIKEY              # the key the client signs in with
+ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 ```
 
 Keep `.env` gitignored; mirror variable names with placeholders in `.env.example`. When a
 pipeline references `${ROCKETRIDE_*}` variables, add them to `.env` in the same change so it
 can run immediately.
 
-> **Pitfall 6 — wrong prefix.** `"apikey": "${OPENAI_KEY}"` does not substitute (it arrives as
-> `<REDACTED>`). Name it `ROCKETRIDE_OPENAI_KEY` and reference `${ROCKETRIDE_OPENAI_KEY}`.
+> **Pitfall 6 — wrong prefix.** `"instructions": ["${SUPPORT_PROMPT}"]` does not substitute (it
+> arrives as `<REDACTED>`). Name it `ROCKETRIDE_SUPPORT_PROMPT` and reference
+> `${ROCKETRIDE_SUPPORT_PROMPT}`.
 
 ---
 
@@ -1340,8 +1349,11 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 ```
 
 The Qdrant server and its key are not in the file: add a Qdrant connection that lists the
-collection (`documents`) and choose it for `qdrant_1` in Settings > Agent Connections. The
-collection is written in, never `${...}` (rule 5 of the substitution rules above).
+collection (`documents`) and choose it for `qdrant_1` in Settings > Agent Connections. A call
+may choose another collection the connection lists, through the pipeline's `parameters` map.
+The OpenAI key is not in the file either: add an OpenAI connection and choose it for
+`llm_openai_1` the same way. A run with no connection chosen for either node does not start,
+and the refusal names the node.
 
 For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` and wire
 `{ "lane": "questions", "from": "chat_1" }` straight into the LLM (Pattern 2).

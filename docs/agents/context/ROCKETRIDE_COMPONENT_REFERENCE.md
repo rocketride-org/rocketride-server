@@ -273,7 +273,7 @@ Some components require control-plane connections: typically an LLM, tools, or m
 {
   "id": "llm_openai_1",
   "provider": "llm_openai",
-  "config": { "profile": "openai-4o", "openai-4o": {"apikey": "${ROCKETRIDE_OPENAI_KEY}"} },
+  "config": { "profile": "openai-4o", "openai-4o": {} },
   "control": [{"classType": "llm", "from": "agent_rocketride_1"}]
 }
 
@@ -371,12 +371,12 @@ Replace `"chat"` with the actual provider name (`"webhook"`, `"dropper"`, etc.).
 
 ### LLM Nodes: Profile-Based
 
-The `profile` field selects the model. API keys nest under the profile key. Include `"parameters": {}`. Read the schema file for available profiles.
+The `profile` field selects the model. The key is not config: the node reaches its provider through a connection, chosen for the node in Settings > Agent Connections (over MCP, `list_integrations` gives the setup steps). A pipeline that still writes an `apikey` has it dropped on conversion, with a warning. Include `"parameters": {}`. Read the schema file for available profiles.
 
 ```json
 "config": {
   "profile": "openai-4o",
-  "openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },
+  "openai-4o": {},
   "parameters": {}
 }
 ```
@@ -437,31 +437,33 @@ Agent config is flat: `instructions` and `max_waves` go directly in `config`, pl
 
 ### Environment Variable Substitution
 
-Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject values from the environment or `.env` file at runtime:
+Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject a non-secret value from the environment or `.env` file at runtime:
 
 ```json
 "config": {
-  "profile": "openai-4o",
-  "openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }
+  "instructions": ["${ROCKETRIDE_SUPPORT_PROMPT}"],
+  "parameters": {}
 }
 ```
+
+A node that takes its credentials from a connection (its schema has no key field: the LLM, embedding and store nodes, among others) gets its API key or password from the connection chosen for it in Settings > Agent Connections, never from a variable; a field its credential scope reads (such as Qdrant's `collection`) must be written in. A node that still declares its own key field (`tool_masky`'s `apikey`, `tool_n8n`'s `apiKey`, `telegram`'s `botToken`) takes it as a `${ROCKETRIDE_*}` reference, never a literal.
 
 **When creating a pipeline with environment variables, you MUST also:**
 
 1. **Update `.env`** in the project with all injected variables and their values so the pipeline can run immediately:
 
    ```env
-   ROCKETRIDE_OPENAI_KEY=sk-...
+   ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
    ```
 
-2. **Update `.env.example`** with the same variable names but placeholder values. Unlike `.env` — which holds the real key and must stay gitignored — this file is safe to commit so other developers know what to configure:
+2. **Update `.env.example`** with the same variable names and placeholder values, so other developers know what to configure:
    ```env
-   ROCKETRIDE_OPENAI_KEY=your-openai-api-key-here
+   ROCKETRIDE_SUPPORT_PROMPT=Your system prompt here
    ```
 
 Only variables prefixed with `ROCKETRIDE_` are substituted. Unknown variables are left unchanged.
 
-**A field a credential scope reads is never a variable.** A node that reaches a service through a connection (Qdrant) is scoped by the config fields its `services.json` `credentials` block names, such as Qdrant's `collection`. Write the value in: start, restart and validate refuse `${...}` there (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"). Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
+**A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by the config fields its `services.json` `credentials` block names, such as Azure Blob Storage's `containers`. Write the value in: start, restart and validate refuse `${...}` there (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"). A scope chosen per call (`"perCall": true`) is the exception: Qdrant's `collection` reads no value at start, since the node is granted every collection its connection lists, so it may be a per-call parameter and the proxy judges each request's collection instead. Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
 
 **For MCP callers**: the `list_integrations` tool reports per-integration
 credential readiness (`configured`/`unconfirmed`/`available`) plus which

@@ -55,6 +55,7 @@ import logging
 import re
 import threading
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Protocol, Sequence, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 from .credential_types import (
     REGION_FIELD,
@@ -70,6 +71,7 @@ from .identity import EngineRef, Grant, Identity, IdentityError, ticket
 from .keyring import AccountRef, KeyringBackend, keyring_backend, secret_fields
 from .label import Label
 from .origins import effective_fields, origin_problem
+from .rules import scopes_admit
 
 _log = logging.getLogger(__name__)
 
@@ -229,7 +231,10 @@ def granted_scopes(
         raise IdentityError(403, 'scope_not_granted', f'The {ctype.name} connection does not allow {", ".join(beyond)}')
     if targets is None:
         return asking, tuple(sorted(scope for scope in allows if scope not in names))
-    return asking, tuple(target for target in targets if target in allows)
+    # A name its connection lists or a pattern of it names; a node's own
+    # pattern (a converted pipe's path) only when the connection holds it or "*"
+    patterns = ctype.scope_patterns
+    return asking, tuple(target for target in targets if scopes_admit(allows, target, patterns=patterns))
 
 
 def _plain_fields(fields: Mapping[str, Any]) -> Dict[str, str]:
@@ -316,7 +321,7 @@ def _template_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
 
 def _origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
     """
-    Where a connection's requests go: the type's fixed origin, its region's, its host template's, or the connection's field that holds one.
+    Where a connection's requests go: its own (``customOrigin``), the type's fixed origin, its region's, its host template's, or the connection's field that holds one.
 
     Args:
         ctype: The connection's type.
@@ -334,6 +339,18 @@ def _origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
     """
     if getattr(ctype, 'protocol', None):
         return _login_origin(ctype, fields)
+    # A connection's own origin (customOrigin), when it names one, in place of the type's
+    if ctype.custom_origin_field:
+        held = fields.get(ctype.custom_origin_field)
+        if isinstance(held, str) and held.strip():
+            origin = check_connection_origin(held.strip())
+            if origin is None:
+                raise IdentityError(
+                    403,
+                    'bad_origin',
+                    f"The {ctype.name} connection's {ctype.custom_origin_field} is not an http or https URL",
+                )
+            return origin
     if ctype.regions:
         return _region_origin(ctype, fields)
     if ctype.host_template is not None:
@@ -350,7 +367,38 @@ def _origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
         raise IdentityError(
             403, 'bad_origin', f"The {ctype.name} connection's {ctype.origin_field} is not an http or https URL"
         )
+    # A URL that names no port goes to the type's own for its scheme
+    # (defaultPort: Qdrant's 6333, Milvus's 19530 for http), else its scheme's.
+    # A connection's customOrigin above wins over all of this; no type that
+    # takes a defaultPort ("$url") takes one today
+    if ctype.default_port:
+        origin = with_default_port(origin, ctype)
     return origin
+
+
+def with_default_port(origin: str, ctype: CredentialType) -> str:
+    """
+    An origin with the type's port for its scheme written in when it names none; one that names a port is kept.
+
+    Args:
+        origin: A checked connection origin (``check_connection_origin``): ``http(s)://host[:port][/base path]``.
+        ctype: The connection's type (``defaultPort``).
+
+    Returns:
+        The origin, its scheme, host (an IPv6 address in brackets) and base
+        path unchanged; as it is when it names a port, or the type sets none
+        for its scheme.
+    """
+    parts = urlsplit(origin)
+    port = ctype.default_port_for(parts.scheme)
+    if parts.port is not None or port is None:
+        return origin
+    # The netloc as written: an IPv6 address keeps its brackets ([::1]), and a
+    # checked origin holds no user information, so the port follows it directly.
+    # An empty port (host:, which urlsplit reads as no port) loses its colon
+    # first, so the default never makes host::6333
+    netloc = parts.netloc[:-1] if parts.netloc.endswith(':') else parts.netloc
+    return urlunsplit((parts.scheme, f'{netloc}:{port}', parts.path, parts.query, parts.fragment))
 
 
 class KeyringAccountStore:
@@ -492,7 +540,8 @@ async def grant_for_row(
     granted, granted_targets = granted_scopes(ctype, row.scopes, names, targets, asked)
 
     # Step 5: a row saved with its own origin before the types existed
-    # (R198): refused where its type's origin is fixed and another, read
+    # (R198): refused where its type's origin is fixed and another (unless
+    # the connection names its own, customOrigin, which wins in _origin), read
     # into its type's origin field where that is empty, mapped to a region
     # or a host template's labels where it is one of them (ai.egress.origins)
     problem = origin_problem(row, ctype)
@@ -520,7 +569,33 @@ async def grant_for_row(
         granted_targets,
         row_id=row_id,
         read=read,
+        whole_list=targets is None,
     )
+
+
+def routed_origin(row: AccountRef, ctype: CredentialType) -> Optional[str]:
+    """
+    Where the proxy sends a row's requests, as :func:`grant_for_row` decides it, or None when it would refuse the row.
+
+    The row's fields as its type reads them (a saved origin read into an
+    empty origin field, :func:`~ai.egress.origins.effective_fields`), then
+    the type's own choice among them (a connection's ``customOrigin``, a
+    region, a host template, a fixed origin, the origin field).
+
+    Args:
+        row: The keyring row (its non-secret fields and saved origin).
+        ctype: Its credential type.
+
+    Returns:
+        The origin, or None when the proxy would refuse the row's origin
+        (``saved_origin``, ``no_origin``, ``bad_origin``, ``bad_region``).
+    """
+    if origin_problem(row, ctype) is not None:
+        return None
+    try:
+        return _origin(ctype, _plain_fields(effective_fields(row, ctype)))
+    except IdentityError:
+        return None
 
 
 #: What a login origin's host may not hold: a scheme, a path, a query, a user part, a backslash, a

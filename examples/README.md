@@ -99,6 +99,8 @@ webhook -> tool_n8n (triggers n8n workflow "rocketride-demo") -> response
 
 The [`n8n/`](n8n/) subfolder has runnable test pipes covering every mode — `n8n-fanout.pipe` (sync + async + sequential), `n8n-agent.pipe` (agent calls n8n as a tool), and `n8n-roundtrip.pipe` + `n8n-roundtrip-target.pipe` (the full RR→n8n→RR loop).
 
+`n8n-agent.pipe` also has an LLM node (`llm_openai`), which takes its key from a connection, not an env var: before you start it, create or choose an OpenAI connection in Settings > Agent Connections and choose it for that node. Without one the run stops with `TASK_AUTH_REQUIRED`.
+
 ---
 
 ### agent-llamaindex.pipe

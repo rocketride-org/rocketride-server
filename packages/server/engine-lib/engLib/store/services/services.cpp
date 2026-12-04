@@ -110,13 +110,15 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 26> TypeKeys{
-    "label",      "description",  "properties",  "origin",    "auth",
-    "allow",      "deny",         "bodyTargets", "usage",     "includeUsage",
-    "clientBase", "authorize",    "token",       "refresh",   "protocol",
-    "tiers",      "regions",      "hostLabels",  "transport", "grpcServices",
-    "unprefixed", "grpcMetadata", "objectPaths", "tls",       "test",
-    "testList"};
+static constexpr std::array<const char *, 30> TypeKeys{
+    "label",       "description",  "properties",   "origin",
+    "auth",        "allow",        "deny",         "bodyTargets",
+    "usage",       "includeUsage", "clientBase",   "authorize",
+    "token",       "refresh",      "protocol",     "tiers",
+    "regions",     "hostLabels",   "transport",    "grpcServices",
+    "unprefixed",  "grpcMetadata", "objectPaths",  "tls",
+    "test",        "testList",     "customOrigin", "scopePatterns",
+    "scopeListing", "defaultPort"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1618,11 +1620,12 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 17> HttpOnlyKeys{
-    "allow",        "deny",       "bodyTargets",  "clientBase",  "usage",
-    "includeUsage", "authorize",  "token",        "refresh",     "transport",
-    "grpcServices", "unprefixed", "grpcMetadata", "objectPaths", "tls",
-    "test",         "testList"};
+static constexpr std::array<const char *, 21> HttpOnlyKeys{
+    "allow",        "deny",         "bodyTargets",   "clientBase",
+    "usage",        "includeUsage", "authorize",     "token",
+    "refresh",      "transport",    "grpcServices",  "unprefixed",
+    "grpcMetadata", "objectPaths",  "tls",           "test",
+    "testList",     "customOrigin", "scopePatterns", "scopeListing", "defaultPort"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -2042,6 +2045,12 @@ static Text checkTransport(const json::Value &decl) {
                "paths are fixed methods)";
     if (decl.isMember("tls"))
         return "has the transport grpc, which has no \"tls\"";
+    if (decl.isMember("customOrigin"))
+        return "has the transport grpc, which has no \"customOrigin\"";
+    if (decl.isMember("scopePatterns"))
+        return "has the transport grpc, which has no \"scopePatterns\"";
+    if (decl.isMember("scopeListing"))
+        return "has the transport grpc, which has no \"scopeListing\"";
     if (decl.isMember("usage") && !decl["usage"].asString().empty())
         return "has the transport grpc, which has no \"usage\" parser";
     for (const auto *key : {"allow", "deny"})
@@ -2466,11 +2475,43 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
             return _ts("has an \"objectPaths\" list where ", wrong);
     }
 
+    // Whether a connection's targets may be patterns (logs-*, *): true or
+    // false, and true only where a scope is a path segment an object path
+    // judges strictly before any rule. The same check as the proxy's
+    // parse_type (credential_types.py), in the same words
+    if (decl.isMember("scopePatterns")) {
+        if (!decl["scopePatterns"].isBool())
+            return "has a \"scopePatterns\" that is not true or false";
+        if (decl["scopePatterns"].asBool() && !decl.isMember("objectPaths"))
+            return "has \"scopePatterns\" but no \"objectPaths\": a pattern "
+                   "names the scope an object path starts with";
+    }
+
+    // The account's listing the proxy filters to a connection's patterns: one
+    // it knows, on a type that takes patterns. The same check as the proxy's
+    // parse_type (credential_types.py, listing.LISTINGS), in the same words
+    if (decl.isMember("scopeListing")) {
+        const auto &listing = decl["scopeListing"];
+        const bool known = listing.isString() &&
+                           (listing.asString().empty() ||
+                            listing.asString() == "s3-list-buckets" ||
+                            listing.asString() == "azure-list-containers");
+        if (!known)
+            return "has a \"scopeListing\" that names no listing the proxy "
+                   "filters (s3-list-buckets or azure-list-containers)";
+        if (!listing.asString().empty() &&
+            !(decl.isMember("scopePatterns") &&
+              decl["scopePatterns"].isBool() && decl["scopePatterns"].asBool()))
+            return "has \"scopeListing\" but no \"scopePatterns\": a listing "
+                   "is filtered to the connection's patterns";
+    }
+
     // The store's own TLS (O7): {"ca": "$field", "verify": "$field"}, each a
     // field of the type (collected into refs, checked once the fields are
-    // expanded); "verify" only on a type whose requests are signed, since
-    // any other would send its secret to whoever answers. The same check as
-    // the proxy's _tls (credential_types.py), in the same words
+    // expanded), and two (a CA's text and a switch); "verify" only on a type
+    // whose requests are signed, since any other would send its secret to
+    // whoever answers. The same check as the proxy's _tls
+    // (credential_types.py), in the same words
     if (decl.isMember("tls")) {
         const auto &tls = decl["tls"];
         const char *form =
@@ -2489,6 +2530,11 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
                 return form;
             refs.push_back(Text{value.asString().substr(1)});
         }
+        if (tls.isMember("ca") && tls.isMember("verify") &&
+            tls["ca"].asString() == tls["verify"].asString())
+            return _ts("has a \"tls\" whose ca and verify both read ",
+                       tls["ca"].asString(),
+                       ": a CA's text and the verify switch are two fields");
         bool signs = false;
         for (const auto &entry : decl["auth"])
             if (entry.isObject() && entry["type"].isString() &&
@@ -2498,6 +2544,62 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
             return "has a \"tls\" verify, which only a type whose requests "
                    "are signed may name: any other would send its secret to "
                    "whoever answers";
+    }
+
+    // A field where a connection may name its own origin (a self-hosted
+    // endpoint, an emulator): "$field", a plain field of the type (collected
+    // into refs, checked once the fields are expanded), never on a frame
+    // type. The same check as the proxy's _custom_origin, in the same words
+    if (decl.isMember("customOrigin")) {
+        const auto &custom = decl["customOrigin"];
+        if (!custom.isString() || custom.asString().size() < 2 ||
+            custom.asString()[0] != '$')
+            return "has a \"customOrigin\" that is not \"$field\"";
+        if (frames)
+            return "takes its credential in a frame, so it has no "
+                   "\"customOrigin\"";
+        refs.push_back(Text{custom.asString().substr(1)});
+    }
+
+    // The port a connection's own URL goes to when it names none: one port
+    // for every scheme (Qdrant's 6333), or an object of ports by scheme, a
+    // scheme it does not name keeping its own 443 or 80 (Milvus's
+    // {"http": 19530}). A port is a whole number from 1 to 65535 (a JSON
+    // integer: a real or a bool is none). Only on a type whose origin is a
+    // connection's field ("$field"), never on a frame type; a login type
+    // takes none (HttpOnlyKeys). The same check as the proxy's _default_port,
+    // in the same words and order
+    if (decl.isMember("defaultPort")) {
+        const auto isPort = [](const json::Value &value) {
+            return (value.type() == json::ValueType::intValue &&
+                    value.asInt64() >= 1 && value.asInt64() <= 65535) ||
+                   (value.type() == json::ValueType::uintValue &&
+                    value.asUInt64() >= 1 && value.asUInt64() <= 65535);
+        };
+        const auto &port = decl["defaultPort"];
+        if (port.isObject()) {
+            if (port.empty())
+                return "has a \"defaultPort\" whose schemes are not one or "
+                       "both of http and https";
+            for (const auto &scheme : port.getMemberNames())
+                if (scheme != "http" && scheme != "https")
+                    return "has a \"defaultPort\" whose schemes are not one "
+                           "or both of http and https";
+            for (const auto *scheme : {"http", "https"})
+                if (port.isMember(scheme) && !isPort(port[scheme]))
+                    return _ts("has a \"defaultPort\" whose port for ", scheme,
+                               " is not one from 1 to 65535");
+        } else if (!isPort(port))
+            return "has a \"defaultPort\" that is neither a port from 1 to "
+                   "65535 nor an object of them by scheme";
+        if (frames)
+            return "takes its credential in a frame, so it has no "
+                   "\"defaultPort\"";
+        const auto &origin = decl["origin"];
+        if (!origin.isString() || origin.asString().size() < 2 ||
+            origin.asString()[0] != '$')
+            return "has a \"defaultPort\", which only a type whose origin is "
+                   "a connection's field (\"$field\") takes";
     }
 
     // The named built-ins: a usage parser the proxy runs (an empty one is
@@ -3107,11 +3209,26 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			alternation - only in a url, only as a whole group,
 //			"^/collections/($scopes)(/|$)", and only in a type with that
 //			"scopes" field.
+//		"customOrigin" (optional):
+//			"$field": an optional plain field, at the type's top level,
+//			where a connection may name its own origin (a self-hosted or
+//			private endpoint, an emulator):
+//			filled, its requests go there in place of the type's origin,
+//			region or host template, under the proxy's destination check.
 //		"tls" (optional):
 //			{"ca": "$field", "verify": "$field"}: the store's own TLS (O7),
 //			each a plain field of the type: a CA's PEM text its certificate
 //			is checked against beside the usual roots, and (on a type whose
 //			requests are signed only) a boolean that turns the check off.
+//		"scopePatterns" (optional):
+//			true on a type with "objectPaths" whose scopes are names that
+//			never hold *, ?, [ or ] (buckets, containers): a connection's or a
+//			node's target may then be a pattern (logs-*, *, [ab]*). The proxy
+//			reads them; the engine checks the member.
+//		"scopeListing" (optional):
+//			on a type with "scopePatterns", the account listing the proxy lets
+//			through for a grant holding a pattern, its answer filtered to what
+//			the patterns name: "s3-list-buckets" or "azure-list-containers".
 //		"objectPaths" (optional):
 //			["/{scope}/{object*}", "/storage/v1/b/{scope}/o/{object}", ...]:
 //			1 to 8 paths where the provider takes an object's name as data
@@ -4179,6 +4296,31 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
                                   ", a field with \"secret\": true - a CA and "
                                   "the verify switch are plain fields"));
         }
+    }
+    if (decl.isMember("customOrigin")) {
+        std::vector<Text> secret;
+        collectSecretNames(*fields, secret);
+        const Text field{decl["customOrigin"].asString().substr(1)};
+        if (std::find(secret.begin(), secret.end(), field) != secret.end())
+            return refuse(_ts("has a \"customOrigin\" that reads $", field,
+                              ", a field with \"secret\": true - an origin is "
+                              "a plain field"));
+        // One field at the type's top level: a connection's fields are kept
+        // by path, and the proxy reads the origin at the field's name, so
+        // one in a group would never be read (the proxy's _custom_origin, in
+        // the same words)
+        std::vector<const json::Value *> found;
+        collectFieldsNamed(*fields, field, found);
+        bool topLevel = false;
+        if (found.size() == 1)
+            for (const auto &property : *fields)
+                if (&property == found[0] &&
+                    property.lookup<Text>("path") == field)
+                    topLevel = true;
+        if (!topLevel)
+            return refuse(_ts("has a \"customOrigin\" that reads $", field,
+                              ", which is not one top-level field of the "
+                              "type"));
     }
 
     // The region field is the engine's to add; a host template reads a

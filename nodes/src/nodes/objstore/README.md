@@ -105,8 +105,21 @@ A target writes into the bucket its store path names, and `buckets` must list
 it: the proxy grants the buckets the node's saved `buckets` names, so a store
 path outside them is refused when the node starts, before anything is sent.
 
-The node's key store and endpoint URL are keyed by its buckets now, not by the
-old URL and access key, so a converted node scans once in full.
+A new node's key store and endpoint URL are keyed by its buckets. A converted
+node keeps the key the old node made, its old URL and access key, so it neither
+scans everything again nor gives its objects new URLs. The conversion writes the
+old URL into the node's hidden `stateKey`, and at each run the server completes
+it with the access key ID of the node's S3 connection, a plain field of the
+connection. It holds while that connection is for the store the pipe used and
+holds the access key ID the pipe used. When the pipe set no URL, the store is any
+endpoint under `amazonaws.com` or `amazonaws.com.cn` on port 443 or 80, either
+of which counts as default whatever the scheme. An endpoint on another port, or in another AWS partition (such
+as an ISO region's `s3.us-iso-west-1.c2s.ic.gov`), keys the node by its buckets.
+A connection for another store keys the node by its buckets instead, and it
+scans in full once, as changing the URL did before. A connection with another
+access key ID (a rotated key) completes the key with that one: the node scans in
+full once and its objects get new URLs, as rotating the key in the pipe did
+before.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->

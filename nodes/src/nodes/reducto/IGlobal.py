@@ -30,11 +30,12 @@ from ai.egress.sdk import sdk_http_client
 #: The variable that once chose this node's Reducto endpoint (the EU or AU platform, or your own Reducto).
 BASE_URL_ENV = 'REDUCTO_BASE_URL'
 
-#: Why the node will not start while that variable is set: fixed, it names no value.
+#: Why the node will not start while that variable is set, and how the endpoint it chose is kept: fixed, it names no value.
 BASE_URL_ENV_REFUSED = (
     "REDUCTO_BASE_URL is set in the engine's environment: it chose this node's Reducto endpoint (the EU or "
-    "AU platform, or your own Reducto), and the node's connection reaches only https://platform.reducto.ai "
-    'for now, so its documents would go there instead. Unset it to run the node on that platform.'
+    "AU platform, or your own Reducto), which is now the Custom endpoint of the node's Reducto connection "
+    '(Settings > Agent Connections). Set that address there, then unset REDUCTO_BASE_URL; with it unset '
+    'and no Custom endpoint, the node uses https://platform.reducto.ai.'
 )
 
 
@@ -65,8 +66,10 @@ class IGlobal(IGlobalBase):
         """
         debug('Reducto Global: Starting global initialization')
 
-        # The variable once chose the endpoint; the connection's origin is the US
-        # platform until the type takes a region (R344 L7): refuse, never move
+        # The variable once chose the endpoint; now the connection's Custom endpoint
+        # does. The node cannot see which endpoint its connection names, so while the
+        # variable is set it refuses rather than risk sending documents to another
+        # platform; the message says where the address goes (R344 L7)
         if os.getenv(BASE_URL_ENV):
             raise RuntimeError(BASE_URL_ENV_REFUSED)
 
