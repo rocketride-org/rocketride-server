@@ -119,12 +119,6 @@ export interface LoopOptions {
 	endTurn?: () => string | null;
 	/** Drops the question endTurn gave, so the model can ask again. */
 	withdrawAsk?: () => void;
-	/**
-	 * The step limit: the most waves the run takes. Once that many have run,
-	 * it plans no more, answers from what it gathered, and stops with
-	 * 'limited'. 0 or unset means no limit.
-	 */
-	maxWaves?: number;
 	/** Hears each tool call the model planned, as `agent_tool:call`, bound to the turn (default: nothing). */
 	report?: TurnReport;
 }
@@ -310,11 +304,6 @@ function partialReport(cause: string, lines: string[]): string {
 	const parts = [`I could not finish: ${cause}.`];
 	if (lines.length) parts.push('', 'What I gathered:', ...lines);
 	return parts.join('\n');
-}
-
-/** Whether a run that ends this way pauses at a limit, for Continue. */
-function pauses(reason: StopReason): boolean {
-	return reason === 'limited' || reason === 'cost_limit';
 }
 
 // =============================================================================
@@ -893,33 +882,23 @@ class WaveRun {
 	/**
 	 * Ends the run with a final answer asked of the conversation (Wave's `_synthesize`), after `round`,
 	 * what the model has not been told yet. If that ask fails or returns nothing, the answer is the
-	 * gathered facts as they stand; a cost-limit refusal of it ends the run at `cost_limit`, and a
-	 * stop during it ends the run stopped. A pausing run takes the user's queued messages before and
-	 * after the ask, so none starts its own turn with a fresh budget before Continue.
+	 * gathered facts as they stand, and a stop during it ends the run stopped.
 	 */
 	async conclude(reason: StopReason, round: Round, waves: number): Promise<LoopResult> {
-		const heard = pauses(reason) ? heardNotes(this.hear()) : [];
-		const concluded = await this.o.session.conclude({ results: round.results, notes: [...round.notes, ...heard] });
+		const concluded = await this.o.session.conclude(round);
 		// step: the user stopped the run while the model answered
 		if (this.o.signal.aborted || concluded.kind === 'stopped') return this.stopped(waves);
 		const lines = this.entries.map(gatheredLine);
-		let stopReason = reason;
 		let answer: string;
 		switch (concluded.kind) {
 			case 'answer':
 				answer = concluded.answer.trim() ? resolveAnswerRefs(concluded.answer, this.memory) : partialReport('the model returned no text', lines);
 				break;
-			case 'cost_limit':
-				// step: the cost limit refused this request too, so it was never sent
-				stopReason = 'cost_limit';
-				answer = partialReport(concluded.error.message, lines);
-				break;
 			case 'failed':
 				answer = partialReport(`the model call failed (${concluded.error.name}: ${concluded.error.message})`, lines);
 				break;
 		}
-		if (pauses(stopReason)) this.hear();
-		return this.finish(stopReason, answer, waves);
+		return this.finish(reason, answer, waves);
 	}
 }
 
@@ -929,9 +908,8 @@ class WaveRun {
 
 /**
  * Runs waves until the answer is accepted, a call asks the user (`needs_input`), a reply stays
- * unusable after the session's one retry (`empty_plan`), the model cannot be reached (`error`), the
- * run is stopped (`stopped`), the step limit is reached (`limited`), or the cost limit refuses a
- * request (`cost_limit`); all but the first three and `stopped` end with a final answer asked of the
+ * unusable after the session's one retry (`empty_plan`), the model cannot be reached (`error`), or the
+ * run is stopped (`stopped`); `empty_plan` and `error` end with a final answer asked of the
  * conversation. An answer is sent back while a timed-out call runs or ended unread, while the
  * finish rule finds something unchecked, or while a mid-run user message is unread.
  * @throws The model's error when it fails before anything was gathered.
@@ -942,8 +920,6 @@ export async function runLoop(o: LoopOptions): Promise<LoopResult> {
 	let round = run.opening();
 	for (let wave = 0; ; wave++) {
 		if (o.signal.aborted) return run.stopped(wave);
-		// step: the step limit: no next reply; the answer is asked of the conversation
-		if (o.maxWaves !== undefined && o.maxWaves > 0 && wave >= o.maxWaves) return run.conclude('limited', round, wave);
 		o.finish.beginWave(wave);
 		const reply = await o.session.next(round);
 		round = NO_ROUND;
@@ -951,8 +927,6 @@ export async function runLoop(o: LoopOptions): Promise<LoopResult> {
 		switch (reply.kind) {
 			case 'stopped':
 				return run.stopped(wave + 1);
-			case 'cost_limit':
-				return run.conclude('cost_limit', round, wave + 1);
 			case 'failed':
 				// Nothing gathered: the cause (a bad key, a stopped pipeline) is the useful part.
 				if (!run.gathered) throw reply.error;

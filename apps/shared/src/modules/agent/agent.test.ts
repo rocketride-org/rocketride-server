@@ -21,9 +21,9 @@
 // SOFTWARE.
 
 // =============================================================================
-// AGENT TESTS — a conversation stays in its team, keys stay out of saves, the
-// step and cost limits pause a turn, Undo never loses or overwrites work, and a
-// turn reports what it did with no user content
+// AGENT TESTS — a conversation stays in its team, keys stay out of saves, Undo
+// never loses or overwrites work, and a turn reports what it did with no user
+// content
 // =============================================================================
 
 import assert from 'node:assert/strict';
@@ -40,7 +40,7 @@ import type { IVirtualFileSystem } from 'shell/src/modules/explorer/types';
 import { agentConnectionsSection, PipeException } from 'rocketride';
 import { StagedFileSystem } from '../vfs/stagedFileSystem';
 import { AgentSession } from './agent';
-import { grantsFrom, setAgentHost, type AgentHost, type AgentLimits, type ApprovalSettings } from './host';
+import { setAgentHost, type AgentHost } from './host';
 import { DEFAULT_MODEL, ModelFailure, PROVIDER_IDS } from './model';
 import { openChatModel, readModelOffers } from './modelEngine';
 import { PRICES } from './usage';
@@ -138,9 +138,9 @@ function hostIn(scopeKey: string): AgentHost {
 	return { vfs: undefined as never, scopeKey, scaffoldApp: async () => ({ appId: 'x', folder: 'x-ui' }), packApp: async () => new Uint8Array(), devSession: () => null, leasePreview: async () => ({ ok: false, why: 'no preview in this test' }) };
 }
 
-/** A host in team a over a workspace, with the given limits. */
-function hostOver(vfs: StagedFileSystem, limits: AgentLimits = { steps: 60, costUsd: 2 }): AgentHost {
-	return { ...hostIn('team-a'), vfs, limits: { read: () => limits } };
+/** A host in team a over a workspace. */
+function hostOver(vfs: StagedFileSystem): AgentHost {
+	return { ...hostIn('team-a'), vfs };
 }
 
 /** A chat turn with no messages sent during it and nobody to answer a card. */
@@ -234,40 +234,6 @@ test('a key in a stored turn, its card or a run record is redacted when the sess
 	const file = written.get(sessionPath(SAVED_SESSION)) as AgentSessionFile;
 	assert.ok(!JSON.stringify(file).includes(key), 'the file holds the key');
 	assert.equal(file.runsStarted?.[0].token, 'tk_owned_run_token', 'the run token stays readable, so the conversation can still stop its run');
-});
-
-// =============================================================================
-// LIMITS
-// =============================================================================
-
-test('at the step limit the turn plans no more, answers with the best effort, and pauses for Continue', async () => {
-	const read = planReply(['read_file', { path: 'a.txt' }]);
-	store(scripted([read, read, 'I read a.txt twice; the rest is left.']));
-	setAgentHost(hostOver(workspace({ 'a.txt': 'alpha' }).vfs, { steps: 2, costUsd: 0 }));
-	const { turn: ended } = await AgentSession.newSession().execute('Read a lot.', undefined, turn());
-	assert.deepEqual({ outcome: ended.outcome, reason: ended.reason, waves: ended.usage.waves, finalText: ended.finalText, request: ended.request?.kind }, { outcome: 'needs_input', reason: 'limited', waves: 2, finalText: 'I read a.txt twice; the rest is left.', request: 'continue' });
-});
-
-test('a request that could pass the cost limit is never sent, and the turn pauses for Continue, even in Auto', async () => {
-	const replies = [planReply(['read_file', { path: 'a.txt' }])];
-	store(scripted(replies));
-	const auto: ApprovalSettings = { read: () => ({ mode: 'auto', grants: grantsFrom(() => false) }), subscribe: () => () => undefined, grant: () => undefined };
-	setAgentHost({ ...hostIn('team-a'), limits: { read: () => ({ steps: 60, costUsd: 0.01 }) }, approvals: { run: auto, controls: { ...auto, setMode: () => undefined } } });
-	const { turn: ended } = await AgentSession.newSession().execute('Read the files.', undefined, turn());
-	assert.equal(replies.length, 1, 'no model request was sent: neither the plan nor the best-effort summary');
-	assert.deepEqual({ outcome: ended.outcome, reason: ended.reason, request: ended.request?.kind }, { outcome: 'needs_input', reason: 'cost_limit', request: 'continue' });
-});
-
-test('a model with no known price pauses at the limit too, and no invented dollar figure is shown', async () => {
-	const replies = [planReply(['read_file', { path: 'a.txt' }])];
-	store(scripted(replies));
-	setAgentHost(hostOver(workspace({}).vfs, { steps: 60, costUsd: 0.01 }));
-	const session = AgentSession.newSession();
-	session.setModel({ provider: 'openai', model: 'model-with-no-row' });
-	const { turn: ended } = await session.execute('Read the files.', undefined, turn());
-	assert.equal(replies.length, 1, 'no model request was sent');
-	assert.deepEqual({ reason: ended.reason, cost: ended.usage.cost, request: ended.request?.kind }, { reason: 'cost_limit', cost: undefined, request: 'continue' });
-	assert.ok(!/est\./.test(ended.finalText), ended.finalText);
 });
 
 // =============================================================================

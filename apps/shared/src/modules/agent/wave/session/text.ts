@@ -33,12 +33,12 @@
  * ids: this file mints them, and shows results in call order.
  */
 
-import type { ModelResponse } from '../../model';
+import type { ModelRequest, ModelResponse } from '../../model';
 import { TEXT_RESPONSE_FORMAT } from '../../prompts';
 import { isJsonObject } from '../../toolkits/common';
 import { tryParse, type Parsed } from '../memory';
 import type { QuestionSpec, ToolCall, ToolSpec } from '../plan';
-import type { CallId, Conversation, Opening, Outgoing, PlannedCall, Reading, Round } from './index';
+import type { CallId, Conversation, Opening, PlannedCall, Reading, Round } from './index';
 
 /** The question of every step's request. */
 const NEXT_QUESTION = 'Plan the next set of tool calls, or set done=true if the goal is already met.';
@@ -95,7 +95,7 @@ class TextConversation implements Conversation {
 		this.concluding = true;
 	}
 
-	request(): Outgoing {
+	request(): ModelRequest {
 		const { prefix, history, request } = this.o;
 		const asked = { history: [...history], goals: [request], context: [...this.items], expectJson: false };
 		const spec: QuestionSpec = this.concluding
@@ -107,7 +107,7 @@ class TextConversation implements Conversation {
 					question: NEXT_QUESTION,
 					cachePrefix: true,
 				};
-		return { request: { kind: 'text', spec }, size: sizeOf(spec) };
+		return { kind: 'text', spec };
 	}
 
 	take(response: ModelResponse): Reading {
@@ -137,13 +137,6 @@ class TextConversation implements Conversation {
 /** Writes the tool catalog: one compact JSON line per tool, memory.peek last. */
 function catalog(tools: readonly ToolSpec[]): string {
 	return tools.map(({ name, description, parameters }) => JSON.stringify({ name, description, parameters })).join('\n');
-}
-
-/** A question's size for the meter: role, instructions and history are the start the host can cache; goals, context and the question follow it. */
-function sizeOf(q: QuestionSpec): { cachedChars: number; freshChars: number; cacheable: boolean } {
-	const cachedChars = q.role.length + q.instructions.reduce((n, i) => n + i.title.length + i.text.length, 0) + q.history.reduce((n, turn) => n + turn.content.length, 0);
-	const freshChars = q.goals.reduce((n, goal) => n + goal.length, 0) + q.context.reduce((n, item) => n + item.length, 0) + q.question.length;
-	return { cachedChars, freshChars, cacheable: q.cachePrefix };
 }
 
 // =============================================================================

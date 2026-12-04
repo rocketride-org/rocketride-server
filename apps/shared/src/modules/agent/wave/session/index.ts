@@ -31,14 +31,14 @@
  * the text question with a JSON reply once the model refuses tools), the call ids that tie results
  * to calls, the answers to calls the loop never gets, one retry of an unusable reply, continuing a
  * reply cut at the output limit, one fresh retry of a failed send, the send time limit, Stop and
- * the meter. A stop, the cost limit and a failed model come back as values, so the loop handles
- * every outcome in one exhaustive switch. native.ts and text.ts are its two adapters; nothing
+ * the meter. A stop and a failed model come back as values, so the loop handles every outcome in
+ * one exhaustive switch. native.ts and text.ts are its two adapters; nothing
  * outside this folder imports them.
  */
 
 import { ModelFailure, type ChatModel, type KeyTrouble, type ModelRequest, type ModelResponse } from '../../model';
 import { tokenProps, type AgentEvents, type TurnReport } from '../../turn';
-import { CostLimitError, type Meter, type RequestSize, type Tokens } from '../../usage';
+import type { Meter, Tokens } from '../../usage';
 import type { HistoryTurn, PromptPrefix, ResultEntry, ToolCall } from '../plan';
 import { nativeConversation } from './native';
 import { textConversation } from './text';
@@ -79,8 +79,6 @@ export const NO_ROUND: Round = { results: [], notes: [] };
 export type Interrupted =
 	/** The run's signal aborted while the model was asked; whatever it answers later is dropped. */
 	| { readonly kind: 'stopped' }
-	/** The meter refused the request before it was sent. */
-	| { readonly kind: 'cost_limit'; readonly error: CostLimitError }
 	/** The model failed after its one fresh retry (a ModelFailure, or anything else that threw). */
 	| { readonly kind: 'failed'; readonly error: Error };
 
@@ -136,7 +134,7 @@ export interface SessionOptions {
 	request: string;
 	/** Aborted when the user stops the run: a send that fails after it does not retry, so it cannot restart the task the next turn is about to use. */
 	signal: AbortSignal;
-	/** Reserves each send before it goes, the retry included, and ends it with what the provider counted. */
+	/** Reserves each send before it goes, the retry included, and settles it with what the provider counted. */
 	meter?: Meter;
 	/** Hears a send's final failure when a key is the cause. The loop swallows failures once it has gathered something, so it cannot tell the run. */
 	onKeyTrouble?: (trouble: KeyTrouble) => void;
@@ -170,12 +168,6 @@ export interface Opening {
 	readonly request: string;
 }
 
-/** What a conversation asks the session to send, and its size for the meter. */
-export interface Outgoing {
-	readonly request: ModelRequest;
-	readonly size: RequestSize;
-}
-
 /**
  * One answer as an adapter read it, before the session's retry and continuation rules. `cut` is
  * true when the provider stopped at the output limit. Runnable calls are never cut: a reply cut
@@ -204,7 +196,7 @@ export interface Conversation {
 	/** From now on, asks for the final answer with no tool calls. */
 	conclude(): void;
 	/** The request to send now. */
-	request(): Outgoing;
+	request(): ModelRequest;
 	/** Reads an answer to `request()` and adds the model's message to the conversation. */
 	take(response: ModelResponse): Reading;
 }
@@ -280,7 +272,6 @@ class Session implements ModelSession {
 			const sent = await this.send(this.conversation.request(), continued > 0 ? 'continue' : purpose);
 			switch (sent.kind) {
 				case 'stopped':
-				case 'cost_limit':
 				case 'failed':
 					return sent;
 				case 'unsupported': {
@@ -333,20 +324,19 @@ class Session implements ModelSession {
 	/**
 	 * One request through the meter, the time limit, Stop and one fresh retry. A retryable
 	 * ModelFailure gets one fresh try, none after Stop, and a send with no answer inside the limit is
-	 * one. A CostLimitError comes from reserve, before anything is sent.
+	 * one.
 	 */
-	private async send(out: Outgoing, purpose: RequestEvent['purpose']): Promise<ModelResponse | Interrupted> {
+	private async send(request: ModelRequest, purpose: RequestEvent['purpose']): Promise<ModelResponse | Interrupted> {
 		const { signal } = this.o;
 		try {
 			try {
-				return await this.attempt(out, false, purpose);
+				return await this.attempt(request, false, purpose);
 			} catch (first) {
 				if (!(first instanceof ModelFailure) || !first.retryable || signal.aborted) throw first;
-				return await this.attempt(out, true, purpose);
+				return await this.attempt(request, true, purpose);
 			}
 		} catch (error) {
 			if (error instanceof RunStopped || signal.aborted) return { kind: 'stopped' };
-			if (error instanceof CostLimitError) return { kind: 'cost_limit', error };
 			if (error instanceof ModelFailure && error.key) this.o.onKeyTrouble?.(error.key);
 			return { kind: 'failed', error: error instanceof Error ? error : new Error(String(error)) };
 		}
@@ -355,15 +345,15 @@ class Session implements ModelSession {
 	/**
 	 * One send, reserved just before it goes, timed and reported. Real counts settle it, from an
 	 * answer or from a failure the provider billed; a failure the provider cannot have billed
-	 * releases it; an answer with no counts, a timeout, a thrown chat and a stop keep it. One event
-	 * per reservation, so a CostLimitError from reserve, with nothing sent, reports nothing.
+	 * releases it; anything else leaves it uncounted. One event per reservation.
 	 */
-	private async attempt(out: Outgoing, fresh: boolean, purpose: RequestEvent['purpose']): Promise<ModelResponse> {
-		const held = this.o.meter?.reserve(out.size);
+	private async attempt(request: ModelRequest, fresh: boolean, purpose: RequestEvent['purpose']): Promise<ModelResponse> {
+		const held = this.o.meter?.reserve();
 		const started = performance.now();
 		const sent = { adapter: this.conversation.adapter, purpose, fresh };
+		const sending = this.o.model.send(request, fresh ? { fresh } : undefined);
 		try {
-			const response = await answerOrStop(this.o.model.send(out.request, fresh ? { fresh } : undefined), MODEL_CALL_LIMIT_MS, this.o.signal);
+			const response = await answerOrStop(sending, MODEL_CALL_LIMIT_MS, this.o.signal);
 			if (response.kind === 'unsupported') {
 				held?.release();
 				this.reported(sent, started, { outcome: 'unsupported', billed: false });
@@ -371,7 +361,6 @@ class Session implements ModelSession {
 			}
 			let usd: number | undefined;
 			if (response.tokens) usd = held?.settle(response.tokens);
-			else held?.keep();
 			this.reported(sent, started, { outcome: 'answered', billed: true, stop: response.kind === 'turn' ? response.stop : 'none' }, response.tokens, usd);
 			return response;
 		} catch (error) {
@@ -379,7 +368,14 @@ class Session implements ModelSession {
 			let usd: number | undefined;
 			if (failure?.tokens) usd = held?.settle(failure.tokens);
 			else if (failure && !failure.billed) held?.release();
-			else held?.keep();
+			// step: a send the session stopped waiting for runs on in the engine; its counts settle it when they come.
+			// The turn reads the meter once, when it ends, so counts that come after that are not shown
+			if (error instanceof RunStopped || error instanceof NoAnswerInTime) {
+				void sending.then(
+					(late) => late.kind !== 'unsupported' && late.tokens && held?.settle(late.tokens),
+					(late: unknown) => late instanceof ModelFailure && late.tokens && held?.settle(late.tokens)
+				);
+			}
 			const outcome = error instanceof RunStopped || this.o.signal.aborted ? 'stopped' : error instanceof NoAnswerInTime ? 'timeout' : 'failed';
 			const billed = !failure || failure.billed || failure.tokens !== undefined;
 			this.reported(sent, started, { outcome, billed, ...(outcome === 'stopped' ? {} : { retryable: failure?.retryable ?? false }), key: failure?.key?.state ?? 'none' }, failure?.tokens, usd);

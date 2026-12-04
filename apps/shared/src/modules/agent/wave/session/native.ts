@@ -36,10 +36,10 @@
 
 import type { AssistantMessage, Message, TextBlock, Tool, ToolCallBlock, ToolResultBlock } from 'rocketride';
 
-import type { ModelResponse } from '../../model';
+import type { ModelRequest, ModelResponse } from '../../model';
 import { NATIVE_RESPONSE_FORMAT } from '../../prompts';
 import type { HistoryTurn, ResultEntry, ToolSpec } from '../plan';
-import type { CallId, Conversation, Opening, Outgoing, PlannedCall, Reading, Round } from './index';
+import type { CallId, Conversation, Opening, PlannedCall, Reading, Round } from './index';
 
 /** The note that asks for the final answer when the run stops unfinished. */
 const CONCLUDE_NOTE = 'Based on the above, provide a complete and accurate final answer now, without calling tools. The work stopped before it was finished: if something the goal needs is still unknown, say what is missing rather than guessing.';
@@ -64,12 +64,10 @@ type Pending = { readonly id: CallId; readonly own?: string };
 class NativeConversation implements Conversation {
 	readonly adapter = 'native' as const;
 	private readonly messages: Message[];
-	private readonly system: Extract<Outgoing['request'], { kind: 'turn' }>['system'];
+	private readonly system: Extract<ModelRequest, { kind: 'turn' }>['system'];
 	private readonly tools: readonly Tool[];
 	private pending: Pending[] = [];
 	private concluding = false;
-	/** The characters sent up to the end of the last request, which the provider can read from its cache on the next. */
-	private sentChars = 0;
 
 	constructor(o: Opening) {
 		this.messages = openingMessages(o.history, o.request);
@@ -105,13 +103,9 @@ class NativeConversation implements Conversation {
 		this.answer({ results: [], notes: [CONCLUDE_NOTE] });
 	}
 
-	request(): Outgoing {
+	request(): ModelRequest {
 		// step: the tools stay on a conclusion, because a provider refuses tool calls in messages without their definitions
-		const request = { kind: 'turn', system: this.system, messages: [...this.messages], tools: this.tools } as const;
-		const chars = JSON.stringify(request).length;
-		const size = { cachedChars: Math.min(this.sentChars, chars), freshChars: Math.max(0, chars - this.sentChars), cacheable: true };
-		this.sentChars = chars;
-		return { request, size };
+		return { kind: 'turn', system: this.system, messages: [...this.messages], tools: this.tools };
 	}
 
 	take(response: ModelResponse): Reading {

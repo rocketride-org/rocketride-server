@@ -57,9 +57,8 @@ export type TurnOutcome = 'done' | 'needs_input' | 'stopped' | 'failed' | 'incom
 
 /**
  * Why, in one word: the loop's stop reason ('done', 'needs_input',
- * 'empty_plan', 'error', 'stopped', 'limited' at the step limit, 'cost_limit'
- * when the cost limit refused a model request), 'unmounted' for a turn the
- * Agent tab closed on, or 'refused' for a message the session would not run.
+ * 'empty_plan', 'error', 'stopped'), 'unmounted' for a turn the Agent tab
+ * closed on, or 'refused' for a message the session would not run.
  */
 export type TurnReason = LoopStop | 'unmounted' | 'refused';
 
@@ -85,8 +84,8 @@ export interface TurnCheck {
 }
 
 /**
- * What the turn used. The step limit counts waves, and the cost limit the cost; the rest is for diagnostics.
- * Every number here comes from the provider's counts; none from characters.
+ * What the turn used. The chat shows the cost; the rest is for diagnostics.
+ * Every token and dollar here comes from the provider's counts.
  */
 export interface TurnUsage {
 	/** Waves run, counting the one the turn ended in. */
@@ -99,7 +98,7 @@ export interface TurnUsage {
 	tokens?: Tokens;
 	/** Their cost at the model's price; unset for a model with no price or when no request had counts. */
 	cost?: { usd: number };
-	/** Requests that came back with no counts; the cost limit held each at its whole reservation. Unset when none. */
+	/** Requests that came back with no counts. Unset when none. */
 	uncounted?: number;
 	/** The adapter the turn's session ended on; unset for a turn that ended before it had one. */
 	adapter?: Adapter;
@@ -108,12 +107,12 @@ export interface TurnUsage {
 /**
  * What a needs_input turn asks of the user. `question` and `variable` come
  * from ask_user; `connection` from a model whose agent has no usable
- * connection; `continue` is the kind a turn paused by a limit uses.
+ * connection.
  */
 export interface NeedsInputRequest {
 	/** A short id; the reply that answers it says "(answering request <id>)" to the model. */
 	id: string;
-	kind: 'question' | 'variable' | 'connection' | 'continue';
+	kind: 'question' | 'variable' | 'connection';
 	/** What the user is asked, as the turn's answer shows it. */
 	question: string;
 	/** For a question: the answers offered, each a button that sends it. */
@@ -240,8 +239,7 @@ export type AgentEvents = {
 		};
 	/**
 	 * One per model request sent, which is one meter reservation: a fresh retry, a resend of an
-	 * unusable reply, a continuation and the final answer each send their own. A request the cost
-	 * limit refused was never sent and has none (the turn end says cost_limit).
+	 * unusable reply, a continuation and the final answer each send their own.
 	 */
 	'agent_model:request': TurnKeys &
 		Partial<TokenProps> & {
@@ -371,15 +369,13 @@ export function turnEvent(turn: TurnResult, at: { ms: number; mode: ApprovalMode
 /**
  * The outcome a loop stop reason stands for.
  *
- * @returns done when the finish rule accepted the answer; needs_input when ask_user ended the turn or a limit paused it; stopped for Stop; failed when the model could not be reached; incomplete when its replies stayed unusable.
+ * @returns done when the finish rule accepted the answer; needs_input when ask_user ended the turn; stopped for Stop; failed when the model could not be reached; incomplete when its replies stayed unusable.
  */
 export function outcomeOf(reason: LoopStop): TurnOutcome {
 	switch (reason) {
 		case 'done':
 			return 'done';
 		case 'needs_input':
-		case 'limited':
-		case 'cost_limit':
 			return 'needs_input';
 		case 'stopped':
 			return 'stopped';
@@ -433,7 +429,7 @@ export const OPEN_VARIABLES = 'open-variables';
 /** The button that opens Settings where the agent's connection is chosen. */
 export const OPEN_CONNECTIONS = 'open-connections';
 
-/** The button that answers a continue request. */
+/** The Continue button of a variable or connection request. */
 export const CONTINUE = 'continue';
 
 /** The text the Continue button sends. */
@@ -441,9 +437,6 @@ export const CONTINUE_TEXT = 'Continue.';
 
 /** The button that undoes the latest turn's file changes. */
 export const UNDO = 'undo';
-
-/** The card line under a paused turn: what Continue does. */
-const FRESH_BUDGET = 'Continue starts a new turn with a fresh budget.';
 
 /** The id of the button for a question's choice. */
 export function choiceAction(index: number): string {
@@ -456,21 +449,18 @@ export function choiceAction(index: number): string {
  * - done: "Done", the changed files and every check.
  * - failed and incomplete: "Not finished", the failing checks or the error.
  * - needs_input: "Needs you", with a button per choice, Open Variables and
- *   Continue for a variable, Choose connections and Continue for a connection,
- *   or Continue. An answered request's buttons are disabled. A turn
- *   a limit paused says so in its title ("Paused after 60 steps").
+ *   Continue for a variable, or Choose connections and Continue for a
+ *   connection. An answered request's buttons are disabled.
  * - stopped: "Stopped", the files changed so far.
  *
- * Files the turn left in place are links; deleted ones are lines. A turn
- * whose model has no known price says the limit counts it at an assumed rate.
+ * Files the turn left in place are links; deleted ones are lines.
  */
 export function turnCard(turn: TurnResult): ChatCard {
 	const files = turn.files.filter((f) => f.change !== 'deleted').map((f) => f.path);
 	const deleted = turn.files.filter((f) => f.change === 'deleted').map((f) => `Deleted ${f.path}`);
 	const checkLine = (c: TurnCheck): string => `${c.target}: ${c.summary || c.status.replace('_', ' ')}`;
-	const unpriced = turn.usage.tokens && !turn.usage.cost ? ['No known price for this model. The cost limit counts it at an assumed rate.'] : [];
 	const withFiles = ({ lines: own = [], ...card }: ChatCard): ChatCard => {
-		const lines = [...own, ...deleted, ...unpriced];
+		const lines = [...own, ...deleted];
 		return { ...card, ...(lines.length ? { lines } : {}), ...(files.length ? { files } : {}) };
 	};
 	switch (turn.outcome) {
@@ -484,11 +474,6 @@ export function turnCard(turn: TurnResult): ChatCard {
 			return withFiles({ tone: 'danger', title: 'Not finished', lines: turn.error ? [turn.error, ...failing] : failing });
 		}
 		case 'needs_input':
-			if (turn.reason === 'limited' || turn.reason === 'cost_limit') {
-				const { cost, uncounted } = turn.usage;
-				const spent = turn.reason === 'cost_limit' && cost ? [`${costText(cost.usd)} so far${uncounted ? `, ${uncountedText(uncounted)}` : ''}.`] : [];
-				return withFiles({ tone: 'info', title: turn.request?.question ?? 'Paused', lines: [...spent, FRESH_BUDGET], ...requestParts(turn.request) });
-			}
 			return withFiles({ tone: 'info', title: 'Needs you', ...requestParts(turn.request) });
 	}
 }
@@ -539,7 +524,5 @@ function requestParts(request: NeedsInputRequest | undefined): Pick<ChatCard, 'l
 		}
 		case 'connection':
 			return { actions: [{ id: OPEN_CONNECTIONS, label: CHOOSE_CONNECTIONS }, { id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };
-		case 'continue':
-			return { actions: [{ id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };
 	}
 }

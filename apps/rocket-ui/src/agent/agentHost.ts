@@ -31,12 +31,12 @@
 
 import { scopedPrefs, type PrefsStore, type RocketRideClient } from 'shell';
 import { DEFAULT_MODEL, modelSetting, parseModelChoice, type ModelChoice } from 'shared/modules/agent/model';
-import { DEFAULT_LIMITS, GRANTS, grantsFrom, type AgentDevSession, type AgentHost, type AgentLimits, type ApprovalControls, type ApprovalPrefs, type ApprovalSettings } from 'shared/modules/agent/host';
+import { GRANTS, grantsFrom, type AgentDevSession, type AgentHost, type ApprovalControls, type ApprovalPrefs, type ApprovalSettings } from 'shared/modules/agent/host';
 import { messageOf } from 'shared/modules/agent/toolkits/common';
 import type { AgentReport } from 'shared/modules/agent/turn';
 import type { AppBuilderStage, FrameOptions } from 'shared/tools/appdev';
 import { STAGE_PREF_KEY } from 'shared/tools/appdev/views/builder/AppBuilderScreen';
-import { AGENT_LIMIT_KEYS, AGENT_MODEL_KEY, APPROVAL_SETTING_KEYS } from 'shared/tools/toolSettings';
+import { AGENT_MODEL_KEY, APPROVAL_SETTING_KEYS } from 'shared/tools/toolSettings';
 import { getDocs } from '../docs';
 import { appPrefsStore } from '../surfaces/devtools/devToolPins';
 import { scaffoldApp } from '../surfaces/preview/session/appStore';
@@ -143,19 +143,6 @@ class ApprovalFeed {
 const approvalFeed = new ApprovalFeed();
 
 // =============================================================================
-// LIMITS — how far one agent turn goes before it pauses
-// =============================================================================
-
-/** One limit (0 means off); a missing, negative or garbled value reads as the default, so it fails safe. */
-function limitOf(settings: Readonly<Record<string, unknown>>, key: keyof AgentLimits): number {
-	const value = settings[AGENT_LIMIT_KEYS[key]];
-	return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : DEFAULT_LIMITS[key];
-}
-
-/** The limits as the settings now stand; a turn reads them when it starts. */
-let limits: AgentLimits = DEFAULT_LIMITS;
-
-// =============================================================================
 // THE LAST MODEL — what a new agent chat starts with
 // =============================================================================
 
@@ -163,13 +150,12 @@ let limits: AgentLimits = DEFAULT_LIMITS;
 let lastModel: ModelChoice = DEFAULT_MODEL;
 
 /**
- * Pushes the workspace settings into the agent's approvals, limits and last model.
+ * Pushes the workspace settings into the agent's approvals and last model.
  * RocketApp calls it on every settings change.
  */
 export function feedApprovalSettings(settings: Readonly<Record<string, unknown>>, write: SettingWriter): void {
 	writeSetting = write;
 	approvalFeed.push(settings);
-	limits = { steps: Math.floor(limitOf(settings, 'steps')), costUsd: limitOf(settings, 'costUsd') };
 	lastModel = parseModelChoice(settings[AGENT_MODEL_KEY]) ?? DEFAULT_MODEL;
 }
 
@@ -268,7 +254,6 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 			return stop;
 		},
 		approvals: { run: approvalFeed.run, controls: approvalFeed.controls },
-		limits: { read: () => limits },
 		lastModel: { read: () => lastModel, write: (choice) => writeSetting?.(AGENT_MODEL_KEY, modelSetting(choice)) },
 		// step: while another team's workspace is current an old run finds no editor, so it opens no
 		// dialog, and an answer given after a switch saves and discards nothing

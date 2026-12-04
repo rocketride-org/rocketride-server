@@ -34,7 +34,7 @@
 import type { AgentWatchPlace, AppErrorRow, ConsoleRow, WatchStatus } from '../../tools/appdev/types';
 import type { IWorkspaceFileSystem } from '../vfs/vfsTypes';
 import { GRANTS, type Grant } from './grants';
-import type { AgentLimits, ModelChoice } from './model';
+import type { ModelChoice } from './model';
 import type { AgentReport } from './turn';
 
 // =============================================================================
@@ -316,11 +316,6 @@ export interface AgentHost {
 	 */
 	approvals?: HostApprovals;
 	/**
-	 * The user's limits for one turn, read when a turn starts. Without it a
-	 * turn gets DEFAULT_LIMITS.
-	 */
-	limits?: { read(): AgentLimits };
-	/**
 	 * The user's last pick of a model, which a new conversation starts from. read() always returns a
 	 * choice, the default for a garbled value. Without it a new conversation uses DEFAULT_MODEL.
 	 */
@@ -340,8 +335,6 @@ export interface AgentHost {
 	 */
 	readonly report?: AgentReport;
 }
-
-export { DEFAULT_LIMITS, type AgentLimits } from './model';
 
 // =============================================================================
 // APPROVAL SETTINGS — the user's mode and grants, as the agent reads them

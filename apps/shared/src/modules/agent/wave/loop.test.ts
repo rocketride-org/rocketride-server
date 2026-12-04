@@ -150,11 +150,10 @@ both('done after a change is refused until a check passes in a later wave', asyn
 	assert.deepEqual({ answer: result.answer, stopReason: result.stopReason }, { answer: 'checked', stopReason: 'done' });
 	assert.match(notesIn(model.asked[2]).join('\n'), /^Not finished: call check_app on a-ui/m, "the refusal went back as the user's text");
 	const used = meter.snapshot();
-	if (native) assert.deepEqual({ uncounted: used.uncounted, spent: meter.spentUsd }, { uncounted: 0, spent: used.usd }, "a native turn is priced at the provider's counts");
+	if (native) assert.ok(used.uncounted === 0 && used.usd !== undefined && used.usd > 0, "a native turn is priced at the provider's counts");
 	else {
 		assert.equal(used.uncounted, used.requests, 'the scripted text model reports no counts, so every request is uncounted');
 		assert.equal(used.usd, 0, 'no dollar figure comes from characters');
-		assert.ok(meter.spentUsd > 0, 'the limit still counts each uncounted request at its reservation');
 	}
 });
 
@@ -539,7 +538,7 @@ both('a reference in the final answer pastes at most 32,000 characters and says 
 
 both('the partial report shows a path peek cut by characters with its real counts', async (native) => {
 	const model = scripted([plan(['big']), plan(['memory.peek', { key: 'wave-0.r0', path: 'note' }]), new Error('down')], native);
-	const result = await loop(model, [stub('big', () => JSON.stringify({ note: 'y'.repeat(40_000) }))], { maxWaves: 2 });
+	const result = await loop(model, [stub('big', () => JSON.stringify({ note: 'y'.repeat(40_000) }))]);
 	assert.match(result.answer, /note = y{2000} \.\.\. \(cut at 2,000 of 32,000 characters\) \(characters 0 to 32,000 of 40,000\)$/m);
 	assert.doesNotMatch(result.answer, /undefined/);
 });

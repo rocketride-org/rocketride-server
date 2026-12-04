@@ -27,8 +27,7 @@
 /**
  * `runAgent` builds what one run needs and drives the Wave loop. It streams each
  * wave's progress as `thinking` chunks and the answer as one `content` chunk with
- * the code-built checks line; a stopped run sends no `content`.
- * The step limit and the cost limit both end the turn as needs_input. The Undo
+ * the code-built checks line; a stopped run sends no `content`. The Undo
  * record holds file content, so it goes to `options.undo`, never the result.
  * The model comes in through `options.chatModel` and browser-only parts (Monaco
  * markers) through `deps`, so tests run without a browser. One `Approvals` per run
@@ -38,7 +37,7 @@
 import type { ChatMessage } from 'shell';
 import type { ChatAskCard, ChatAsking } from 'shell/src/components/chat/types';
 
-import { DEFAULT_LIMITS, findAgentHost, type AgentHost } from './host';
+import { findAgentHost, type AgentHost } from './host';
 import type { ChatModel, KeyTrouble } from './model';
 import { CORE_PROMPT } from './prompts';
 import { APP_CHECK_TOOL, AppCheckToolkit, monacoMarkerSource, reportPassed, typesNote } from './toolkits/appCheck';
@@ -56,7 +55,7 @@ import { ShowViewToolkit } from './toolkits/showView';
 import { UNDO_ROW, type UndoRecord } from './toolkits/undo';
 import { composeToolkits, UserTime } from './tools';
 import { keyRequest, outcomeOf, TurnError, type NeedsInputRequest, type RunRecord, type TurnCheck, type TurnReport, type TurnResult, type TurnUsage } from './turn';
-import { dollars, UsageMeter } from './usage';
+import { UsageMeter } from './usage';
 import { runLoop, TOOL_TIMEOUT_MS, type FinishRule, type LoopResult, type RanCall } from './wave/loop';
 import { buildPrefix } from './wave/plan';
 import type { AppPrompts, HistoryTurn } from './wave/plan';
@@ -490,9 +489,8 @@ function changedFilesNote(tracker: FileTracker, vfs: { version(path: string): nu
 export async function runAgent(request: string, callback: (type: string, content: string) => void, options: AgentRunOptions, deps: AgentDeps): Promise<TurnResult> {
 	const { host, client } = deps;
 	const turnId = options.turnId ?? crypto.randomUUID();
-	// step: the turn's limits, read once; the meter counts every model request sent, so a turn that throws still reports them
-	const limits = host.limits?.read() ?? DEFAULT_LIMITS;
-	const meter = new UsageMeter({ model: options.chatModel.name, limitUsd: limits.costUsd });
+	// step: the meter counts every model request sent, so a turn that throws still reports them
+	const meter = new UsageMeter({ model: options.chatModel.name });
 	let keyTrouble: KeyTrouble | undefined;
 	const choose = deps.choose ?? shellChoice();
 	const markers = deps.markers ?? editorMarkers;
@@ -633,7 +631,6 @@ export async function runAgent(request: string, callback: (type: string, content
 			withdrawAsk: () => {
 				askUser.request = null;
 			},
-			maxWaves: limits.steps,
 			report: options.report,
 		});
 	} catch (error) {
@@ -648,12 +645,6 @@ export async function runAgent(request: string, callback: (type: string, content
 	}
 
 	if (keyTrouble && result.stopReason === 'error') return endForKey(keyTrouble, finalText(result, checks, shown), result.waves, result.toolCalls);
-
-	// step: a limit paused the turn: it asks the user to continue, in a new turn with a fresh budget
-	if (result.stopReason === 'limited' || result.stopReason === 'cost_limit') {
-		const question = result.stopReason === 'limited' ? `Paused after ${result.waves} ${result.waves === 1 ? 'step' : 'steps'}` : `Paused at the cost limit of ${dollars(meter.limitUsd)}`;
-		paused = { id: crypto.randomUUID().slice(0, 8), kind: 'continue', question };
-	}
 
 	// step: a stopped run writes no answer: the chat closes the turn with its stop row, and this adds the one fact that row can't know
 	const text = result.stopReason === 'stopped' ? '' : finalText(result, checks, shown);
