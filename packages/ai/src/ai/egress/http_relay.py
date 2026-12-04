@@ -1859,14 +1859,29 @@ def create_http_app(
         except DestinationRefused as error:
             lease.done()
             return unreached(_error(403, 'destination_refused', str(error)))
-        except httpx.TimeoutException:
+        # Whether the request reached the provider decides the code, so a node can tell a
+        # request safe to send again (nothing went out) from one that may have been acted on:
+        # its own client before the conversion retried a POST only when it never connected
+        except (httpx.ConnectTimeout, httpx.PoolTimeout):
             lease.done()
             return unreached(_error(504, 'upstream_timeout', f'{provider.name} did not answer in time'))
-        except httpx.TransportError as error:
+        except httpx.TimeoutException:
+            lease.done()
+            # Read or write: the request had begun to go out
+            return unreached(
+                _error(504, 'upstream_slow', f'{provider.name} did not answer in time once the request was sent')
+            )
+        except httpx.ConnectError as error:
             lease.done()
             # Its cause named (O7, O16): a TLS failure is not a network fault, and says what to fix
             return unreached(
                 _error(502, 'upstream_unreachable', f'{provider.name} could not be reached: {unreachable_cause(error)}')
+            )
+        except httpx.TransportError as error:
+            lease.done()
+            # The connection was made and the request began to go out, then broke
+            return unreached(
+                _error(502, 'upstream_broken', f'{provider.name} broke off the request: {unreachable_cause(error)}')
             )
         except BaseException:
             lease.done()
