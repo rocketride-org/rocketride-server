@@ -55,9 +55,12 @@ import asyncio
 import contextlib
 import functools
 import ipaddress
+import logging
+import os
 import re
 import socket
 import ssl
+import tempfile
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
@@ -117,8 +120,14 @@ MAX_ENGINE_LOGINS = 32
 #: (each held until its login timeout) on the proxy every tenant shares
 MAX_ENGINE_WAITERS = 256
 
-#: The largest root certificate a connection may carry (PEM text)
+#: The largest root certificate a connection may carry (PEM text); a client certificate chain too
 MAX_ROOTCERT = 64 * 1024
+
+#: The largest client key a connection may carry (PEM text, a secret field): RSA-4096 is about 3.3 KB, and
+#: the whole sealed secret must fit every keyring (the hosted one keeps 49,120 bytes, the OSS file 65,536)
+MAX_CLIENT_KEY = 32 * 1024
+
+_log = logging.getLogger(__name__)
 
 #: The longest options a postgres connection may carry (``options``, libpq's PGOPTIONS), in bytes
 MAX_OPTIONS = 1024
@@ -196,6 +205,7 @@ class TlsPolicy:
         sslmode: Optional[str],
         hosted: bool,
         rootcert: Optional[str] = None,
+        client: Optional['ClientCert'] = None,
     ) -> 'TlsPolicy':
         """
         The policy for one upstream (R75; D5).
@@ -216,32 +226,43 @@ class TlsPolicy:
             sslmode: The connection's ``sslmode`` field, or None.
             hosted: True on the hosted (SaaS) server.
             rootcert: The connection's ``sslrootcert`` field (PEM), or None.
+            client: The connection's client certificate (``sslcert``,
+                ``sslkey``, ``sslpassword``), presented on the TLS hop; None for none.
 
         Returns:
             The policy.
 
         Raises:
-            LoginRefused: ``bad_sslmode`` for a value that is no sslmode,
-                ``bad_sslrootcert`` for a root certificate that does not load.
+            LoginRefused: ``bad_sslmode`` for a value that is no sslmode, or a
+                client certificate with ``disable`` or ``allow`` (which may
+                not use TLS); ``bad_sslrootcert`` for a root certificate that
+                does not load; ``bad_sslcert`` for a client certificate and
+                key that do not.
         """
         mode = sslmode or 'prefer'
         if mode not in SSLMODES:
             raise LoginRefused('bad_sslmode', f"The connection's sslmode {mode!r} is not one of {', '.join(SSLMODES)}")
+        # A client certificate is presented on TLS only: a mode that may not use it would drop it unsaid
+        if client is not None and mode in ('disable', 'allow'):
+            raise LoginRefused('bad_sslmode', f'A client certificate needs TLS: sslmode {mode} may not use it')
         if hosted and any(address.is_global for address in addresses):
             mode = 'verify-full'
         # A root certificate given with require means the CA is checked, as libpq reads it
         if mode == 'require' and rootcert:
             mode = 'verify-ca'
-        return cls(mode, _context(mode, rootcert), host if mode != 'disable' else None)
+        return cls(mode, _context(mode, rootcert, client), host if mode != 'disable' else None)
 
 
-def _context(mode: str, rootcert: Optional[str] = None) -> Optional[ssl.SSLContext]:
+def _context(
+    mode: str, rootcert: Optional[str] = None, client: Optional['ClientCert'] = None
+) -> Optional[ssl.SSLContext]:
     """
     The SSL context for one sslmode.
 
     Args:
         mode: One of :data:`SSLMODES`.
         rootcert: PEM certificates trusted beside the system's roots, where the certificate is checked.
+        client: The connection's client certificate and key, presented to the database; None for none.
 
     Returns:
         ``verify-full``: the default context, the certificate and its name
@@ -249,27 +270,118 @@ def _context(mode: str, rootcert: Optional[str] = None) -> Optional[ssl.SSLConte
         others that use TLS: encryption with no check. ``disable``: None.
 
     Raises:
-        LoginRefused: ``bad_sslrootcert`` when the root certificate does not load.
+        LoginRefused: ``bad_sslrootcert`` when the root certificate does not
+            load, ``bad_sslcert`` when the client certificate and key do not.
     """
     if mode == 'disable':
         return None
-    # Without a root certificate of its own, a login shares the mode's one
-    # context, built once (loading the system's roots costs milliseconds on
-    # the proxy's loop); one with its own gets a context of its own, never shared
-    if not rootcert or mode not in ('verify-ca', 'verify-full'):
+    custom_root = bool(rootcert) and mode in ('verify-ca', 'verify-full')
+    # Without a root certificate or a client certificate of its own, a login
+    # shares the mode's one context, built once (loading the system's roots
+    # costs milliseconds on the proxy's loop); one with either gets a context
+    # of its own, never shared: a client key must never serve another login
+    if not custom_root and client is None:
         shared = _SHARED_CONTEXTS.get(mode)
         if shared is None:
             shared = _SHARED_CONTEXTS[mode] = _build_context(mode)
         return shared
-    if not isinstance(rootcert, str) or len(rootcert) > MAX_ROOTCERT:
-        raise LoginRefused('bad_sslrootcert', rootcert_problem(rootcert) or 'sslrootcert is not usable')
     context = _build_context(mode)
-    # Text holding a non-ASCII character is refused by the loader with a TypeError
-    try:
-        context.load_verify_locations(cadata=rootcert)
-    except (ssl.SSLError, ValueError, TypeError):
-        raise LoginRefused('bad_sslrootcert', 'sslrootcert is not the PEM text of a certificate') from None
+    if custom_root:
+        if not isinstance(rootcert, str) or len(rootcert) > MAX_ROOTCERT:
+            raise LoginRefused('bad_sslrootcert', rootcert_problem(rootcert) or 'sslrootcert is not usable')
+        # Text holding a non-ASCII character is refused by the loader with a TypeError
+        try:
+            context.load_verify_locations(cadata=rootcert)
+        except (ssl.SSLError, ValueError, TypeError):
+            raise LoginRefused('bad_sslrootcert', 'sslrootcert is not the PEM text of a certificate') from None
+    if client is not None:
+        problem = load_client_cert(context, client)
+        if problem is not None:
+            raise LoginRefused('bad_sslcert', problem)
     return context
+
+
+@dataclass(frozen=True)
+class ClientCert:
+    """
+    A connection's client certificate for its database (libpq's sslcert, sslkey and sslpassword).
+
+    Attributes:
+        cert: The certificate chain's PEM text.
+        key: The private key's PEM text, exactly as given (encrypted or not). Never printed.
+        password: The key's password; empty for an unencrypted key. Never printed.
+    """
+
+    cert: str
+    key: str = field(repr=False)
+    password: str = field(default='', repr=False)
+
+
+def load_client_cert(context: ssl.SSLContext, client: ClientCert) -> Optional[str]:
+    """
+    Load a client certificate and its key into one login's context, through files that exist only while it loads.
+
+    Python's ``ssl`` module loads a certificate chain and a private key from
+    files only: ``SSLContext.load_cert_chain`` takes paths, and the standard
+    library (the dist's CPython 3.12) has no in-memory form for them
+    (``cadata`` exists for trusted roots alone). So the two are written to a
+    directory made for this one load (``mkdtemp``: owner-only on POSIX, in the
+    user's own temp folder on Windows), each file created exclusively with
+    owner-only mode, the key exactly as given (an encrypted key stays
+    encrypted on disk; its password goes to the loader, never a decrypted
+    copy). Both files and the directory are removed in a ``finally``, on
+    every path: a load that fails, and one interrupted (a cancelled login).
+    A removal that fails is logged naming the directory, never what it held.
+    The password is passed as a callable, so OpenSSL never prompts on a
+    console for an encrypted key given none.
+
+    Args:
+        context: The login's own context (never a shared one).
+        client: The certificate, the key and its password.
+
+    Returns:
+        None when both loaded; else a sentence naming the fields, never their text.
+    """
+    for name, text, most in (('sslcert', client.cert, MAX_ROOTCERT), ('sslkey', client.key, MAX_CLIENT_KEY)):
+        if not isinstance(text, str) or not text.strip():
+            return f'{name} is the PEM text of a client certificate and sslkey of its key, both or neither'
+        if len(text) > most:
+            return f'{name} is over {most // 1024} KB'
+    directory = tempfile.mkdtemp(prefix='rr-login-cert-')
+    paths = [os.path.join(directory, 'client.crt'), os.path.join(directory, 'client.key')]
+    try:
+        for path, text in zip(paths, (client.cert, client.key)):
+            handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
+            with os.fdopen(handle, 'wb') as out:
+                out.write(text.encode('utf-8'))
+        password = client.password or ''
+        try:
+            context.load_cert_chain(paths[0], paths[1], password=lambda: password)
+        except (ssl.SSLError, ValueError, TypeError, OSError):
+            return (
+                'sslcert and sslkey do not load as a client certificate and its key '
+                '(an encrypted key needs its sslpassword, and the two must match)'
+            )
+        return None
+    finally:
+        _remove_cert_directory(directory, paths)
+
+
+def _remove_cert_directory(directory: str, paths: Iterable[str]) -> None:
+    """
+    Remove a client certificate's files and their directory; a failure is logged naming the directory only.
+
+    Args:
+        directory: The directory made for one load.
+        paths: The files that may be in it.
+    """
+    try:
+        for path in paths:
+            if os.path.exists(path):
+                os.remove(path)
+        os.rmdir(directory)
+    except OSError:
+        _log.error('The login lane could not remove its client certificate directory %s', directory)
 
 
 #: The one context per mode for logins with no root certificate of their own (never holds a custom root)
@@ -582,7 +694,9 @@ class LoginLane:
         # Step 6: the TLS policy for the hop, with the connection's own root
         # certificate (in this login's context only, never a shared one)
         rootcert = grant.value('sslrootcert') or None
-        tls = TlsPolicy.for_upstream(host, addresses, grant.value('sslmode'), self._hosted, rootcert)
+        tls = TlsPolicy.for_upstream(
+            host, addresses, grant.value('sslmode'), self._hosted, rootcert, client_cert_of(grant.value)
+        )
 
         # Step 7: a postgres connection's options, the StartupMessage's options
         # parameter as libpq sends PGOPTIONS: the owner's only (the node pins its own empty)
@@ -883,6 +997,49 @@ def _host_and_port(origin: str, protocol: str, name: str) -> Tuple[str, int]:
     return parts.hostname, port
 
 
+def client_cert_of(value_of: Callable[[str], Optional[str]]) -> Optional[ClientCert]:
+    """
+    A connection's client certificate (``sslcert``, ``sslkey``, ``sslpassword``), or None when it holds none.
+
+    Args:
+        value_of: A field's value by short name, secret or plain (``Grant.value``).
+
+    Returns:
+        The certificate; None when neither ``sslcert`` nor ``sslkey`` is set.
+
+    Raises:
+        LoginRefused: ``bad_sslcert`` when one is set without the other.
+    """
+    cert, key = value_of('sslcert') or '', value_of('sslkey') or ''
+    if not cert.strip() and not key.strip():
+        return None
+    if not cert.strip() or not key.strip():
+        raise LoginRefused('bad_sslcert', 'sslcert and sslkey are a client certificate and its key: both or neither')
+    return ClientCert(cert, key, value_of('sslpassword') or '')
+
+
+def client_cert_problem(cert: Any, key: Any, password: Any = '') -> Optional[str]:
+    """
+    What is wrong with a client certificate and its key, or None when they load together: the save-time check.
+
+    The same load a login makes (:func:`load_client_cert`, its files removed
+    on every path), into a context of its own that is then dropped.
+
+    Args:
+        cert: The ``sslcert`` field's value.
+        key: The ``sslkey`` secret's value.
+        password: The ``sslpassword`` secret's value; empty for an unencrypted key.
+
+    Returns:
+        A sentence naming the fields, never their text; None when they load.
+    """
+    if not all(isinstance(value, str) for value in (cert, key, password or '')):
+        return 'sslcert, sslkey and sslpassword are text'
+    if not cert.strip() or not key.strip():
+        return 'sslcert and sslkey are a client certificate and its key: both or neither'
+    return load_client_cert(_build_context('verify-full'), ClientCert(cert, key, password or ''))
+
+
 def rootcert_problem(value: Any) -> Optional[str]:
     """
     What is wrong with a connection's root certificate (``sslrootcert``), or None when it loads.
@@ -1047,6 +1204,7 @@ __all__: List[str] = [
     'MAX_ENGINE_LOGINS',
     'MAX_ENGINE_WAITERS',
     'MAX_PENDING_LOGINS',
+    'MAX_CLIENT_KEY',
     'MAX_OPTIONS',
     'MAX_ROOTCERT',
     'PRE_PROOF_TIMEOUT',
@@ -1058,10 +1216,14 @@ __all__: List[str] = [
     'WRITE_SCOPE',
     'LoginLane',
     'LoginRefused',
+    'ClientCert',
     'TlsPolicy',
     'Upstream',
     'buffered',
+    'client_cert_of',
+    'client_cert_problem',
     'is_ip_literal',
+    'load_client_cert',
     'options_problem',
     'rootcert_problem',
     'is_loopback',

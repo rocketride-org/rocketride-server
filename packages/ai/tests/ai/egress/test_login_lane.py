@@ -728,3 +728,214 @@ async def test_open_waits_the_types_own_connect_timeout_not_the_lanes(monkeypatc
     with pytest.raises(LoginRefused) as refused:
         await _lane().open(upstream)
     assert refused.value.code == 'upstream_unreachable' and time.monotonic() - started < 2
+
+
+# ==== A client certificate (R121 store_postgres item 6: libpq's sslcert, sslkey, sslpassword) ====
+
+
+def _client_pair(password: str = ''):
+    """A self-signed client certificate and its key, as PEM text; the key encrypted with ``password`` when given."""
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'app')])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    encryption = serialization.BestAvailableEncryption(password.encode()) if password else serialization.NoEncryption()
+    key_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, encryption).decode()
+    return cert.public_bytes(serialization.Encoding.PEM).decode(), key_pem
+
+
+@pytest.fixture
+def cert_dirs(monkeypatch):
+    """Every directory the lane makes for a client certificate, and what each file held when it was loaded."""
+    from ai.egress.login import lane as lane_module
+
+    made, seen = [], []
+    real_mkdtemp = lane_module.tempfile.mkdtemp
+
+    def mkdtemp(*args, **kwargs):
+        made.append(real_mkdtemp(*args, **kwargs))
+        return made[-1]
+
+    real_load = ssl.SSLContext.load_cert_chain
+
+    def load(context, certfile, keyfile=None, password=None):
+        import os
+        import stat
+
+        for path in (certfile, keyfile):
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+            with open(path, 'rb') as held:
+                seen.append((path, mode, held.read()))
+        return real_load(context, certfile, keyfile, password)
+
+    monkeypatch.setattr(lane_module.tempfile, 'mkdtemp', mkdtemp)
+    monkeypatch.setattr(ssl.SSLContext, 'load_cert_chain', load)
+    return SimpleNamespace(made=made, seen=seen)
+
+
+def _with_cert(cert, key, password='', sslmode='require', **identity):
+    """A connection holding a client certificate."""
+    secrets = {'sslkey': key, **({'sslpassword': password} if password else {})}
+    return _Identity(fields={'sslmode': sslmode, 'sslcert': cert}, secrets=secrets, **identity)
+
+
+async def test_a_client_certificate_is_loaded_into_the_logins_own_context_and_its_files_removed(cert_dirs):
+    import os
+
+    from ai.egress.login.lane import _SHARED_CONTEXTS
+
+    cert, key = _client_pair()
+    _, upstream = await _lane(_with_cert(cert, key)).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+
+    # A context of its own, never the mode's shared one: the key serves this login only
+    assert upstream.tls.mode == 'require' and upstream.tls.context is not None
+    assert upstream.tls.context is not _SHARED_CONTEXTS.get('require')
+    # Written exactly as given, owner-only where the platform has modes, then removed with its directory
+    ((cert_path, _, cert_held), (key_path, key_mode, key_held)) = cert_dirs.seen
+    assert (cert_held, key_held) == (cert.encode(), key.encode())
+    if os.name == 'posix':
+        assert key_mode == 0o600
+    (directory,) = cert_dirs.made
+    assert not os.path.exists(directory) and os.path.dirname(key_path) == directory
+
+
+async def test_an_encrypted_key_stays_encrypted_on_disk_and_loads_with_its_password(cert_dirs):
+    import os
+
+    cert, key = _client_pair(password='pass word')
+    _, upstream = await _lane(_with_cert(cert, key, password='pass word')).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    assert upstream.tls.context is not None
+    # The file held the encrypted key as given, never a decrypted copy
+    (_, (_, _, key_held)) = cert_dirs.seen
+    assert key_held == key.encode() and b'ENCRYPTED' in key_held
+    assert not any(os.path.exists(directory) for directory in cert_dirs.made)
+
+
+@pytest.mark.parametrize('password', ['', 'wrong'], ids=['no password', 'wrong password'])
+async def test_an_encrypted_key_without_its_password_refuses_the_login_and_its_files_are_removed(cert_dirs, password):
+    import os
+
+    cert, key = _client_pair(password='right')
+    with pytest.raises(LoginRefused) as refused:
+        await _lane(_with_cert(cert, key, password=password)).authorize(
+            'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+        )
+    # Never a console prompt (the password goes in as a callable), never the key's text
+    assert refused.value.code == 'bad_sslcert' and 'needs its sslpassword' in refused.value.message
+    assert 'PRIVATE KEY' not in refused.value.message
+    assert cert_dirs.made and not any(os.path.exists(directory) for directory in cert_dirs.made)
+
+
+async def test_a_key_that_is_not_the_certificates_refuses_the_login():
+    cert, _ = _client_pair()
+    _, other = _client_pair()
+    with pytest.raises(LoginRefused) as refused:
+        await _lane(_with_cert(cert, other)).authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
+    assert refused.value.code == 'bad_sslcert'
+
+
+async def test_a_cancelled_login_still_removes_its_client_certificate_files(monkeypatch):
+    import os
+
+    from ai.egress.login import lane as lane_module
+
+    made = []
+    real_mkdtemp = lane_module.tempfile.mkdtemp
+    monkeypatch.setattr(lane_module.tempfile, 'mkdtemp', lambda *a, **k: made.append(real_mkdtemp(*a, **k)) or made[-1])
+
+    def cancelled(*args, **kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(ssl.SSLContext, 'load_cert_chain', cancelled)
+    cert, key = _client_pair()
+    with pytest.raises(asyncio.CancelledError):
+        await _lane(_with_cert(cert, key)).authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
+    (directory,) = made
+    assert not os.path.exists(directory)
+
+
+async def test_a_directory_that_cannot_be_removed_is_logged_by_its_name_never_its_content(monkeypatch, caplog):
+    import logging
+    import os
+
+    from ai.egress.login import lane as lane_module
+
+    def refuse(path):
+        raise OSError('busy')
+
+    monkeypatch.setattr(lane_module.os, 'rmdir', refuse)
+    cert, key = _client_pair()
+    caplog.set_level(logging.ERROR, logger='ai.egress.login.lane')
+    _, upstream = await _lane(_with_cert(cert, key)).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    assert upstream.tls.context is not None
+    (record,) = [r for r in caplog.records if 'client certificate directory' in r.getMessage()]
+    directory = record.args[0]
+    assert directory in record.getMessage() and 'PRIVATE KEY' not in record.getMessage()
+    # The files themselves were removed before the directory refused; the empty directory is left behind
+    assert os.listdir(directory) == []
+    monkeypatch.undo()
+    os.rmdir(directory)
+
+
+@pytest.mark.parametrize(
+    'fields, secrets, code',
+    [
+        ({'sslcert': 'CERT'}, {}, 'bad_sslcert'),
+        ({}, {'sslkey': 'KEY'}, 'bad_sslcert'),
+        ({'sslmode': 'disable', 'sslcert': 'CERT'}, {'sslkey': 'KEY'}, 'bad_sslmode'),
+        ({'sslmode': 'allow', 'sslcert': 'CERT'}, {'sslkey': 'KEY'}, 'bad_sslmode'),
+    ],
+    ids=['a certificate alone', 'a key alone', 'with disable', 'with allow'],
+)
+async def test_a_client_certificate_the_lane_cannot_present_refuses_the_login(fields, secrets, code):
+    with pytest.raises(LoginRefused) as refused:
+        await _lane(_Identity(fields=fields, secrets=secrets)).authorize(
+            'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+        )
+    assert refused.value.code == code and 'KEY' not in refused.value.message
+
+
+async def test_a_mysql_connection_presents_its_client_certificate_too():
+    cert, key = _client_pair()
+    identity = _with_cert(cert, key, origin='mysql://127.0.0.1:3306')
+    lane = _lane(identity, _Types(_ctype(name='mysql', protocol='mysql')))
+    _, upstream = await lane.authorize('mysql', f'mysql/{_label("write")}', 'sales', ENGINE)
+    assert upstream.tls.context is not None and upstream.protocol == 'mysql'
+
+
+def test_a_client_key_over_32_kb_or_a_chain_over_64_kb_is_refused_before_any_file_is_written(monkeypatch):
+    """The key is a secret field, and the whole secret must fit every keyring (the hosted one keeps 49,120 bytes)."""
+    from ai.egress.login import lane as lane_module
+
+    def no_files(*args, **kwargs):
+        raise AssertionError('no directory is made for a refused certificate')
+
+    monkeypatch.setattr(lane_module.tempfile, 'mkdtemp', no_files)
+    context = ssl.create_default_context()
+    cert, key = _client_pair()
+    big_key = lane_module.ClientCert(cert, key + 'x' * (32 * 1024))
+    big_chain = lane_module.ClientCert(cert + 'x' * (64 * 1024), key)
+    assert lane_module.load_client_cert(context, big_key) == 'sslkey is over 32 KB'
+    assert lane_module.load_client_cert(context, big_chain) == 'sslcert is over 64 KB'

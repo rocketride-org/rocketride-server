@@ -201,6 +201,9 @@ def test_the_login_types_come_back_resolved():
             'readPassword',
             'sslmode',
             'sslrootcert',
+            'sslcert',
+            'sslkey',
+            'sslpassword',
             *(['options'] if name == 'postgres' else []),
             'scopes',
         ]

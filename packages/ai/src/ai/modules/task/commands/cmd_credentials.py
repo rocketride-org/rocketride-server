@@ -153,7 +153,7 @@ from ai.egress.keyring import (
     keyring_backend,
     secret_fields,
 )
-from ai.egress.login.lane import options_problem, rootcert_problem
+from ai.egress.login.lane import client_cert_problem, options_problem, rootcert_problem
 from ai.egress.origins import effective_fields, origin_problem
 from ai.egress.rules import target_refusal, usable_target
 from ai.egress.signers import SigningError
@@ -764,6 +764,14 @@ def _check_declared(
         problem = options_problem(options)
         if problem is not None:
             raise _refuse('fields', problem)
+    # A database login's client certificate and key: loaded together as a login
+    # would, refused here so the form says so. Checked when this call carries
+    # both (an update that sends one keeps the other, and the login checks the pair)
+    cert, key = (fields or {}).get('sslcert'), (secrets or {}).get('sslkey')
+    if cert not in (None, '') and key not in (None, ''):
+        problem = client_cert_problem(cert, key, (secrets or {}).get('sslpassword') or '')
+        if problem is not None:
+            raise _refuse('secretFields', problem)
 
     # A region the type offers; a host template's field as its labels, from what a person pasted.
     # On an update, a field resent with the value the connection holds is kept as it is

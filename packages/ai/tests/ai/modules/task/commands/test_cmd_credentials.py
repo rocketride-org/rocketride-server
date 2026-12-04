@@ -1681,6 +1681,35 @@ async def test_a_database_connections_bad_root_certificate_is_refused_in_the_for
 
 
 @pytest.mark.asyncio
+async def test_a_database_connections_client_certificate_is_loaded_with_its_key_in_the_form(keyring, monkeypatch):
+    """R121 store_postgres item 6: a certificate and key that would not load together are refused when saved."""
+    from ....egress.test_login_lane import _client_pair
+    from ....egress.types_fixture import field, login
+
+    schema = login('postgres')
+    secret = [{**field(name), 'secret': True} for name in ('sslkey', 'sslpassword')]
+    schema['properties'] = [*schema['properties'], field('sslcert'), *secret]
+    schemas = {'postgres': {**schema, 'type': 'postgres'}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    cert, key = _client_pair(password='right')
+    fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'sslcert': cert, 'scopes': ['write']}
+
+    # An encrypted key given no password, and another certificate's key: refused, naming neither text
+    for secrets in ({'password': APIKEY, 'sslkey': key}, {'password': APIKEY, 'sslkey': _client_pair()[1]}):
+        with pytest.raises(TaskError, match='sslcert and sslkey do not load') as refused:
+            await _call(_conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields=secrets))
+        assert refused.value.field == 'secretFields' and 'PRIVATE KEY' not in str(refused.value)
+    assert keyring.created == []
+
+    # The pair with its password is kept
+    secrets = {'password': APIKEY, 'sslkey': key, 'sslpassword': 'right'}
+    await _call(_conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields=secrets))
+    assert keyring.created[0]['fields']['sslcert'] == cert
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'options, refusal',
     [
