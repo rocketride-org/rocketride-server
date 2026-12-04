@@ -523,6 +523,25 @@ def test_the_shipped_qdrant_test_asks_a_listed_collection_whether_it_exists_with
     assert KEY not in json.dumps(answer)
 
 
+def test_the_shipped_qdrant_test_of_a_url_naming_no_port_goes_to_6333(keyring):
+    """The Test goes where a run goes: a connection URL with no port reaches Qdrant's 6333 (defaultPort), not 443."""
+    seen = []
+    keyring.row = AccountRef('row-1', 'user', 'qdrant', 'work', '', {'url': 'https://abc.cloud.qdrant.io'}, ('docs',))
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.host, request.url.port, request.url.path))
+        return httpx.Response(200, stream=httpx.ByteStream(b'{"result":{"exists":true},"status":"ok"}'))
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await _run(fixture_types().get('qdrant'), 'row-1', ['docs'], client=client)
+
+    answer = asyncio.run(run())
+
+    assert answer['ok']
+    assert seen == [('abc.cloud.qdrant.io', 6333, '/collections/docs/exists')]
+
+
 def test_the_shipped_milvus_test_makes_one_connect_call_and_reads_its_status(keyring):
     """store_milvus item 9: Connect, as pymilvus opens a client; Milvus says a wrong key in the status."""
     passed = _grpc_run(_Milvus(answer=b''), keyring, ctype=fixture_types().get('milvus'))
