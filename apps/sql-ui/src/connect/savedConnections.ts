@@ -57,7 +57,7 @@ import { useSyncExternalStore } from 'react';
 // The client type comes from the rocketride module itself (an MF shared
 // singleton beside 'shell') — the full SDK surface, no barrel indirection.
 import type { RocketRideClient } from 'rocketride';
-import { forgetDirectPair, retiredPairs } from './directPipe';
+import { forgetDirectPair, isCurrentPair, retiredPairs } from './directPipe';
 import type { DirectPair } from './directPipe';
 
 // =============================================================================
@@ -186,12 +186,16 @@ function commit(next: SavedSqlConnection[]): Promise<void> {
 	notify();
 	// Once the list without them is durable, the pairs it retired (a direct
 	// record deleted, or naming another connection) are forgotten in the
-	// keyring, one after another; a write that failed retires nothing
+	// keyring, one after another; a write that failed retires nothing. A pair
+	// a later change brought back by then (A -> B -> A within one write) is
+	// current again and keeps its choice (R351)
 	const forget = forgetPair;
 	if (forget && retired.length > 0) {
 		void written.then(
 			async () => {
-				for (const pair of retired) await forget(pair);
+				for (const pair of retired) {
+					if (!isCurrentPair(pair, connections)) await forget(pair);
+				}
 			},
 			() => undefined
 		);

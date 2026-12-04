@@ -355,6 +355,10 @@ public:
     static inline std::function<Error()> pipeGate;
     virtual Error putPipe(ServicePipe &pipe) noexcept;
 
+    // Mark a pipe free for the next getPipe(): the end of putPipe(), or of
+    // the last late call into a pipe putPipe() quarantined (R351)
+    void releasePipe(const ServicePipe &pipe) noexcept;
+
     // Trace level names on the wire: none / metadata / summary / full
     static bool parseTraceLevel(TextView name,
                                 PIPELINE_TRACE_LEVEL &level) noexcept;

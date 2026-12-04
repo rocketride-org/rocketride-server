@@ -135,18 +135,21 @@ void close() noexcept;
 
 //-----------------------------------------------------------------------------
 /// @details
-///		For an end with no exit frame (a Java run turns it off): what the C
-///		runtime holds is flushed and everything written is drained, at most
-///		boundMs. Nothing once close() has run
+///		Before an exit frame, and at an end with none (a Java run turns it
+///		off): what the C runtime holds is flushed and everything written is
+///		drained, both within one bound of boundMs. The flush runs on a
+///		thread of its own, so a flush blocked on a full pipe is left there
+///		and the drain gets what is left of the time (R352). Nothing once
+///		close() has run
 //-----------------------------------------------------------------------------
 void settle(uint32_t boundMs) noexcept;
 
 //-----------------------------------------------------------------------------
 /// @details
 ///		Point fd 1 and fd 2 at the null device: the readers write nothing
-///		more, and a late writer never waits on them; then flush what the C
-///		runtime holds, into the null device. No drain: this runs after the
-///		exit frame, and nothing may delay the exit that follows it
+///		more, and a late writer never waits on them. No drain and no flush:
+///		this runs after the exit frame, and nothing may delay the exit that
+///		follows it (a flush could wait on a stalled writer's stream lock)
 //-----------------------------------------------------------------------------
 void uninstall() noexcept;
 

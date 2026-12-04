@@ -180,6 +180,12 @@ class IServiceEndpoint(Protocol):
                 never named by its id, and a tree no pipe holds any more is
                 refused. An instance kept after its call ended is refused
                 (RuntimeError, R325): it acts for no caller any more.
+
+        Returns:
+            The pipe, held to this binding as a node's ``self.instance`` is
+            (R351): kept and used after its ``putPipe`` it is refused
+            (RuntimeError), and a second ``putPipe`` of it is refused too, as
+            its slot may already serve another call.
         """
         ...
 

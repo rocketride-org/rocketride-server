@@ -486,6 +486,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
         // node's handle of it may call in again (R325)
         ++bound->generation;
         bound->closing = false;
+        bound->endingGeneration = 0;
     };
 
     // Find a pipe
@@ -599,6 +600,38 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
             if (!object->objectFailed()) object->completionCode(ccode);
     }
 
+    // Calls a node's handle started on another thread during this binding
+    // (a worker, a library's callback) are waited for, a bounded time,
+    // twice: here, so no node's endInstance runs while such a call is
+    // inside the chain (R351), and after the endInstance pass, for the
+    // calls admitted meanwhile (R325). Both share one 5 s budget, so
+    // putPipe() stays bounded as it was. A call that cannot finish meanwhile
+    // (one waiting on this thread) is let be, and reported; after the pass
+    // it keeps the pipe out of the pool until it ends (R351)
+    const auto until =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto waitForCalls = [&](const char *when) noexcept {
+        while (pipe->inflight.load() > 0) {
+            if (std::chrono::steady_clock::now() >= until) {
+                LOG(Always,
+                    "putPipe: a call into the pipe's instances from "
+                    "another thread did not finish in 5 seconds",
+                    when);
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
+    };
+    waitForCalls("before the endInstance pass; the pass runs with it");
+
+    // From here only this thread binds a node into the binding (R351): a
+    // node's endInstance may write on into the next node, which binds it
+    // then; another thread's call is refused before it constructs a node
+    // the pass has already passed
+    pipe->endingThread = std::this_thread::get_id();
+    pipe->endingGeneration = pipe->generation.load();
+
     // End the binding on every instance of the chain BEFORE the slot can
     // be handed out again (plan 4.1 rule 2): endInstance() runs and the
     // per-binding state is dropped. This calls into Python, so it runs
@@ -623,39 +656,42 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
     }
 
     // A call a node's handle started on another thread during this binding
-    // (a worker, a library's callback) finishes before the pipe can serve
-    // another binding (R325): new calls are refused from here, and those in
-    // flight are waited for. Bounded: a call that cannot finish meanwhile
-    // (one waiting on this thread) is let be, and reported
+    // finishes before the pipe can serve another binding (R325): new calls
+    // are refused from here, and those in flight are waited for
     pipe->closing = true;
-    _block() {
-        const auto until =
-            std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (pipe->inflight.load() > 0) {
-            if (std::chrono::steady_clock::now() >= until) {
-                LOG(Always, "putPipe: a call into the pipe's instances from "
-                            "another thread did not finish in 5 seconds; the "
-                            "pipe is given back with it still running");
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+    if (!waitForCalls("after the endInstance pass; the pipe is quarantined "
+                      "until it ends")) {
+        // A call still inside the chain keeps the pipe (R351): it stays
+        // busy, so the next getPipe() takes another or builds one, and the
+        // last call to end gives it back (BoundCall). One that ended since
+        // the wait gave up found no mark yet: looked at again, it is given
+        // back here, once, whoever takes the mark
+        pipe->quarantined = true;
+        if (pipe->inflight.load() > 0 || !pipe->quarantined.exchange(false))
+            return ccode;
     }
 
-    // Release this pipe
-    _block() {
-        // Lock the pipes - we probably don't have to lock here,
-        // but do so just in case
-        util::Guard stackGuard{[&] { m_stackLock.lock(); },
-                               [&] { m_stackLock.unlock(); }};
-
-        // Mark as not busy, and count it back in: every pipe returns here,
-        // one the idle reap returned or a cancelled request's included
-        if (pipe->busy) busy::pipeIdle();
-        pipe->busy = false;
-    }
-
+    releasePipe(pipe);
     return ccode;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Mark a pipe free: getPipe() may hand it out again
+///	@param[in]	pipe
+///		The pipe
+//-------------------------------------------------------------------------
+void IServiceEndpoint::releasePipe(const ServicePipe &pipe) noexcept {
+    // Lock the pipes - we probably don't have to lock here, but do so just
+    // in case
+    util::Guard stackGuard{[&] { m_stackLock.lock(); },
+                           [&] { m_stackLock.unlock(); }};
+
+    // Mark as not busy, and count it back in: every pipe returns here, one
+    // the idle reap returned, a cancelled request's or a quarantined one
+    // included
+    if (pipe->busy) busy::pipeIdle();
+    pipe->busy = false;
 }
 
 }  // namespace engine::store

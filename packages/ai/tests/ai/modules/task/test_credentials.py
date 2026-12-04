@@ -290,9 +290,23 @@ def stores(catalog, monkeypatch):
 
 
 @pytest.fixture
-def keyring():
-    """The registered keyring, holding ROW, which every person chose for every node; removed after."""
+def keyring(monkeypatch):
+    """
+    The registered keyring, holding ROW, which every person chose for every node; removed after.
+
+    A published or app key's rows are the served-versions recompute's
+    (``served_requirements``), which a run only asks for: each ask is
+    recorded in ``ring.recomputes`` as ``(org, key)``.
+    """
+    from ai.modules.task import served_requirements
+
     ring = _Keyring(ROW, everyone=ROW.row_id)
+    ring.recomputes = []
+
+    async def on_run(org_id, key):
+        ring.recomputes.append((org_id, key))
+
+    monkeypatch.setattr(served_requirements, 'on_run', on_run)
     set_keyring_backend(ring)
     yield ring
     set_keyring_backend(None)
@@ -810,15 +824,15 @@ async def _start_by_reference(ts, app_id: str) -> Dict[str, Any]:
 async def test_a_by_reference_run_reads_the_apps_choices_and_records_its_requirements_for_the_org(
     catalog, engines, stores, keyring
 ):
-    """R252: the server's own load of an app's pipe keys as app:<appId>/<project_id>, recorded for nobody."""
+    """R252: the server's own load of an app's pipe keys as app:<appId>/<project_id>; its rows are the org's recompute."""
     ts = _proxied()
     result = await _start_by_reference(ts, 'store.viewer')
 
     control = ts._task_control[result['token']]
     assert control.credentials['store_1'].account == ROW
     assert {call['pipeline_key'] for call in keyring.named('choice')} == {'app:store.viewer/docBrain'}
-    # (org, key) with no person: recorded for nobody, the org's
-    assert set(keyring.needs) == {('org-1', 'app:store.viewer/docBrain')}
+    # The run writes no rows of its own (R301): it asks for the served versions' recompute
+    assert keyring.recomputes == [('org-1', 'app:store.viewer/docBrain')] and keyring.needs == {}
 
 
 @pytest.mark.asyncio
@@ -1182,13 +1196,13 @@ async def test_a_run_whose_requirements_did_not_change_writes_nothing(catalog, e
     await _start(ts, _stored(_node(collection='other')))
     await _start(ts, _stored(_node(collection='other')))
 
-    # The first dev run (the person's), the publication's key (nobody's: the
-    # org's), and the dev pipeline again once its collection changed
+    # The first dev run (the person's) and the dev pipeline again once its
+    # collection changed; the publication's run writes none (its rows are the recompute's)
     assert [(call['pipeline_key'], call['recorded_by']) for call in keyring.named('put_requirements')] == [
         (DEV_KEY, 'user-a'),
-        ('acme.docBrain', None),
         (DEV_KEY, 'user-a'),
     ]
+    assert keyring.recomputes == [('org-1', 'acme.docBrain')]
 
 
 @pytest.mark.asyncio
@@ -1242,11 +1256,12 @@ async def test_recording_requirements_never_fails_a_run_and_needs_a_keyring_and_
 
 
 @pytest.mark.asyncio
-async def test_a_published_pipelines_requirements_are_recorded_for_nobody(stores, keyring):
+async def test_a_published_pipelines_run_writes_no_rows_and_asks_for_the_served_recompute(stores, keyring):
+    # R76 gap 1, R301: a published key's rows are a function of its served versions alone
     await record_requirements('org-1', 'acme.docBrain', [_need()], 'user-a')
 
-    assert keyring.named('put_requirements')[0]['recorded_by'] is None
-    assert keyring.needs == {('org-1', 'acme.docBrain'): [_need()]}
+    assert keyring.named('put_requirements') == []
+    assert keyring.recomputes == [('org-1', 'acme.docBrain')]
 
 
 @pytest.mark.asyncio
@@ -1557,7 +1572,8 @@ async def test_two_callers_with_a_credential_share_the_engine_and_never_the_key(
     # Each caller's own choice is read under the publication's registry name, the key its requirements are under
     asked = [(call['owner_id'], call['pipeline_key']) for call in keyring.named('choice')]
     assert asked == [('user-a', 'acme.docBrain'), ('user-b', 'acme.docBrain')]
-    assert ('org-1', 'acme.docBrain') in keyring.needs
+    # Its rows are the served versions' recompute, which each run asks for (once per process, there)
+    assert keyring.recomputes == [('org-1', 'acme.docBrain')] * 2 and keyring.needs == {}
 
 
 @pytest.mark.asyncio

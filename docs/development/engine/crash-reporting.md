@@ -15,6 +15,9 @@ turn it on.
 - **Linux & macOS:** [Crashpad](https://chromium.googlesource.com/crashpad/crashpad/)
   runs its handler (`crashpad_handler`) out-of-process. It ships next to the
   engine binary and is started at engine startup.
+- **Linux, a fatality that raised no signal** (an assertion, `_fatality`): with
+  `--dumps` the engine has Crashpad write the dump and reports it before it
+  writes its crash line, as for a signal and as on Windows.
 - **Windows:** the engine writes the dump in-process via the native DbgHelp
   `MiniDumpWriteDump` API. The handler is installed inside `engine.dll`, the
   shared module `engine.exe` loads and hands off to immediately -- so a crash
@@ -67,6 +70,32 @@ own `ROCKETRIDE_CRASHDB_DIR` to keep them apart.
 | --- | --- |
 | `ROCKETRIDE_CRASHPAD_HANDLER` | Override the handler path (relocated installs, containers). |
 | `ROCKETRIDE_CRASHDB_DIR` | Override the crash database directory. The same ownership and mode checks apply, so let the engine create it -- a directory you pre-create with the usual `0755` umask is rejected. `chmod 700` it if it must exist first. |
+
+## Kernel core dumps (Linux)
+
+On Linux the engine clears its dumpable flag (`prctl(PR_SET_DUMPABLE, 0)`) as
+it starts, with or without `--dumps`. So the kernel makes no core dump of it:
+not to a `core` file, and not through a piped `core_pattern` (systemd-coredump,
+apport, WSL's `wsl-capture-crash`). A piped pattern takes a dump whatever
+`RLIMIT_CORE` says, so `ulimit -c 0` does not stop it. A core holds the
+engine's whole memory. Every engine fatality ends in `abort()`, and before
+this the kernel held the dying process until all of its memory had streamed
+to the host's handler. That took seconds, longer than the server waits from
+an engine's crash line to its exit, so the server refused the crash line and
+reported `SIGABRT` instead. With `--dumps`, Crashpad still writes its minidump:
+it sets the flag for the dump and clears it again.
+
+The flag has other effects. While it is clear, the process's sensitive
+`/proc/<pid>` entries (`environ`, `fd`, `io`, `maps`, `mem`) are root-only, and
+a same-user debugger or profiler (`gdb -p`, `py-spy`) cannot attach. A debugger
+that starts the engine itself (`gdb --args engine ...`) still works.
+
+| Variable | Purpose |
+| --- | --- |
+| `RR_DUMPABLE` | `1` keeps the engine dumpable, for a developer who wants to attach to a running engine or get kernel cores. Read at native start, by the engine and by each task (it is passed to tasks). Ignored by an engine started `--saas` or `--hosted`, which always clears the flag. Off by default. |
+
+`RR_PROC_PRIVATE=1` (or a hosted engine) still clears the flag again from
+Python, so it wins over `RR_DUMPABLE`.
 
 ## What the server learns
 

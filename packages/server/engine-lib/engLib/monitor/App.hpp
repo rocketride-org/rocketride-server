@@ -114,8 +114,9 @@ public:
         if (!engine::monitor::getShowExitCode()) return ccode;
 
         // The node output written before the exit goes out before its frame,
-        // and none after it: the frame is the last line
-        sink::drain(1000);
+        // the C runtime's buffers included (R352), and none after it: the
+        // frame is the last line
+        sink::settle(1000);
         sink::close();
 
         // If there is an exist code, output it else output
