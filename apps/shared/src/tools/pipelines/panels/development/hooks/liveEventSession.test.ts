@@ -379,3 +379,22 @@ test('a play that rewinds takes the sink at once: an ingest during its seek neve
 	assert.equal(shown.length, shownBefore);
 	assert.deepEqual(seen, [first, arrival]);
 });
+
+test('a seek stops delivery until the next play: an arrival after it is not replayed to the callback before', async () => {
+	const session = createLiveEventSession();
+	const first = evt('apaevt_flow');
+	session.ingestLive(first);
+	const before = collector();
+	await session.play(undefined, 0, before.sink);
+	assert.deepEqual(before.seen, [first]);
+
+	// A seek only positions: delivery stops until play() or show() is called again
+	await session.seek(0);
+	const arrival = evt('apaevt_flow');
+	session.ingestLive(arrival);
+	assert.deepEqual(before.seen, [first]);
+
+	const after = collector();
+	await session.play(undefined, 0, after.sink);
+	assert.deepEqual(after.seen, [first, arrival]);
+});

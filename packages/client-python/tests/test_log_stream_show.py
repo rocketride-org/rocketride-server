@@ -412,6 +412,317 @@ def test_play_still_pauses_where_a_finished_recording_ends():
 
 
 # =============================================================================
+# OWNERSHIP: THE LAST TRANSPORT CALL WINS (the matrix in the class docstring)
+# =============================================================================
+
+# ---- a positioning still reading, and the call that lands meanwhile ----
+
+
+def test_a_later_seek_supersedes_a_seek_still_reading():
+    async def body():
+        client = _recorded_run()
+        session = LogEventStream(client, PROJECT, SOURCE)
+        release = client.stall()
+        first = asyncio.ensure_future(session.seek(BASE - 50))
+        await _settle(0.01)
+        await session.seek(BASE + 2.5)
+        release.set()
+        await first
+        assert abs(session.position() - (BASE + 2.5)) < 0.001
+        assert (await session.get_status())['completedCount'] == 1
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_seek_supersedes_a_show_still_reaching_its_position():
+    async def body():
+        client = _recorded_run()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        release = client.stall()
+        overtaken = asyncio.ensure_future(session.show(BASE - 50, 0, items.append))
+        await _settle(0.01)
+        await session.seek(BASE + 2.5)
+        release.set()
+        await overtaken
+        await _settle()
+        assert items == []
+        assert abs(session.position() - (BASE + 2.5)) < 0.001
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_positionless_play_supersedes_a_play_still_reaching_its_position_nothing_replays():
+    async def body():
+        client = _recorded_run()
+        session, items, rewound, resumed = LogEventStream(client, PROJECT, SOURCE), [], [], []
+        await session.show(BASE + 4.5, 0, items.append)
+        await _settle()
+
+        release = client.stall()
+        overtaken = asyncio.ensure_future(session.play(BASE - 50, 0, rewound.append))
+        await _settle(0.01)
+        await session.play(None, 0, resumed.append)
+        await _settle()
+        # The rewinding play's read answers only now: the position must stay where the resume found it
+        release.set()
+        await overtaken
+        await _settle()
+
+        client.push('output', _live(7, output='after the late answer\n'))
+        assert rewound == []
+        assert _seqs(resumed) == [7]
+        assert _seqs(items) == [6]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_pause_supersedes_a_play_still_reaching_its_position():
+    async def body():
+        client = _recorded_run()
+        session, played = LogEventStream(client, PROJECT, SOURCE), []
+        await session.seek(BASE + 2.5)
+        release = client.stall()
+        pending = asyncio.ensure_future(session.play(BASE - 50, 0, played.append))
+        await _settle(0.01)
+        session.pause()
+        release.set()
+        await pending
+        await _settle()
+        assert played == []
+        assert abs(session.position() - (BASE + 2.5)) < 0.001
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_close_supersedes_a_show_still_reaching_its_position():
+    async def body():
+        client = _recorded_run()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        release = client.stall()
+        pending = asyncio.ensure_future(session.show(BASE - 50, 0, items.append))
+        await _settle(0.01)
+        session.close_event_stream()
+        release.set()
+        await pending
+        await _settle()
+        assert items == []
+
+    asyncio.run(body())
+
+
+# ---- a show past its position: the snapshot handler, and a pending retry ----
+
+
+def _ignore(item):
+    """A callback that keeps nothing."""
+
+
+#: The calls that can replace a show, by name (a coroutine call is started as a task, as a handler would).
+_REPLACEMENTS = {
+    'seek(pos)': lambda session: asyncio.ensure_future(session.seek(BASE + 4.5)),
+    'show(pos)': lambda session: asyncio.ensure_future(session.show(BASE + 4.5, 0, _ignore)),
+    'play(pos)': lambda session: asyncio.ensure_future(session.play(BASE + 4.5, 0, _ignore)),
+    'play(None)': lambda session: asyncio.ensure_future(session.play(None, 0, _ignore)),
+    'pause()': lambda session: session.pause(),
+    'close': lambda session: session.close_event_stream(),
+}
+
+
+def test_a_show_replaced_from_its_own_snapshot_handler_delivers_no_events_whichever_call_replaces_it():
+    async def body():
+        for name, replace in _REPLACEMENTS.items():
+            session, items = LogEventStream(_recorded_run(), PROJECT, SOURCE), []
+
+            def on_item(item, session=session, items=items, replace=replace):
+                items.append(item)
+                if 'snapshot' in item:
+                    replace(session)
+
+            await session.show(BASE - 50, 0, on_item)
+            await _settle()
+            # Only the snapshot reached the show's own callback
+            assert (name, len(items), _seqs(items)) == (name, 1, [])
+            if name != 'close':
+                session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_pause_cancels_the_retry_of_a_show_that_could_not_reach_the_server():
+    async def body():
+        client = _recorded_run()
+        client.unreachable = True
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        await session.show(BASE + 2.5, 0, items.append)
+        session.pause()
+        client.unreachable = False
+        await _settle(1.3)
+        assert items == []
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_later_show_replaces_the_retry_of_a_show_that_could_not_reach_the_server():
+    async def body():
+        client = _recorded_run()
+        client.unreachable = True
+        session, first, second = LogEventStream(client, PROJECT, SOURCE), [], []
+        await session.show(BASE + 2.5, 0, first.append)
+        client.unreachable = False
+        await session.show(BASE + 4.5, 0, second.append)
+        await _settle(1.3)
+        assert first == []
+        assert len([item for item in second if 'snapshot' in item]) == 1
+        assert _seqs(second) == [6]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_every_other_call_cancels_that_retry_too_seek_play_and_close():
+    async def body():
+        shown = []
+        for name in ('seek(pos)', 'play(pos)', 'play(None)', 'close'):
+            client = _recorded_run()
+            client.unreachable = True
+            session, items = LogEventStream(client, PROJECT, SOURCE), []
+            await session.show(BASE + 2.5, 0, items.append)
+            # The server answers again, and another call takes the transport before the retry fires
+            client.unreachable = False
+            _REPLACEMENTS[name](session)
+            shown.append((name, session, items))
+        await _settle(1.3)
+        for name, session, items in shown:
+            assert (name, items) == (name, [])
+            if name != 'close':
+                session.close_event_stream()
+
+    asyncio.run(body())
+
+
+# ---- a delivery under way, and the call that lands on it ----
+
+
+def test_a_later_show_replaces_a_delivery_whose_read_is_being_retried():
+    async def body():
+        client = _recorded_run()
+        session, items, second = LogEventStream(client, PROJECT, SOURCE), [], []
+
+        def on_item(item):
+            items.append(item)
+            if 'snapshot' in item:
+                client.unreachable = True
+
+        await session.show(BASE - 50, 0, on_item)
+        await _settle()
+        assert _seqs(items) == [1, 2, 3, 4, 5, 6]
+
+        # The read is waiting to be made again when a new show takes over
+        client.segments[0] += _line('output', 7, 6, output='after the drop\n') + '\n'
+        client.unreachable = False
+        await session.show(BASE + 4.5, 0, second.append)
+        await _settle(1.3)
+        assert _seqs(items) == [1, 2, 3, 4, 5, 6]
+        assert len([item for item in second if 'snapshot' in item]) == 1
+        assert _seqs(second) == [6, 7]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_play_that_replaces_a_live_show_stops_it_at_once_an_arrival_during_the_wait_is_the_plays():
+    async def body():
+        client = _recorded_run()
+        session, items, played = LogEventStream(client, PROJECT, SOURCE), [], []
+        await session.show('live', 0, items.append)
+        await _settle()
+
+        release = client.stall()
+        pending = asyncio.ensure_future(session.play(BASE + 2.5, 0, played.append))
+        await _settle(0.01)
+        # The play is still reading its position: the arrival must not reach the show it replaced
+        client.push('output', _live(7, output='during the wait\n'))
+        assert _seqs(items) == []
+        release.set()
+        await pending
+        await _settle()
+        assert _seqs(items) == []
+        assert _seqs(played) == [4, 5, 6, 7]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_seek_stops_delivery_until_the_next_play():
+    async def body():
+        client = _recorded_run()
+        session, items, resumed = LogEventStream(client, PROJECT, SOURCE), [], []
+        await session.show('live', 0, items.append)
+        await _settle()
+
+        await session.seek('live')
+        client.push('output', _live(7, output='after the seek\n'))
+        assert _seqs(items) == []
+
+        # The next play() delivers what arrived meanwhile, then follows live
+        await session.play(None, 0, resumed.append)
+        await _settle()
+        assert _seqs(resumed) == [7]
+        client.push('output', _live(8, output='live again\n'))
+        assert _seqs(resumed) == [7, 8]
+        assert _seqs(items) == []
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_positionless_play_on_a_live_show_hands_delivery_to_the_new_callback():
+    async def body():
+        client = _recorded_run()
+        session, items, resumed = LogEventStream(client, PROJECT, SOURCE), [], []
+        await session.show(BASE + 4.5, 0, items.append)
+        await _settle()
+
+        await session.play(None, 0, resumed.append)
+        await _settle()
+        client.push('output', _live(7, output='to the new callback\n'))
+        assert _seqs(resumed) == [7]
+        assert _seqs(items) == [6]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_pause_cancels_the_retry_of_a_read_that_failed_mid_delivery():
+    async def body():
+        client = _recorded_run()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+
+        def on_item(item):
+            items.append(item)
+            if 'snapshot' in item:
+                client.unreachable = True
+
+        await session.show(BASE - 50, 0, on_item)
+        await _settle()
+        assert _seqs(items) == [1, 2, 3, 4, 5, 6]
+
+        session.pause()
+        client.segments[0] += _line('output', 7, 6, output='after the drop\n') + '\n'
+        client.unreachable = False
+        await _settle(1.3)
+        assert _seqs(items) == [1, 2, 3, 4, 5, 6]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+# =============================================================================
 # WHICH OF THE CONNECTION'S EVENTS ARE THIS STREAM'S
 # =============================================================================
 

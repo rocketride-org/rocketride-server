@@ -384,6 +384,270 @@ describe('LogEventStream.play', () => {
 });
 
 // =============================================================================
+// OWNERSHIP: THE LAST TRANSPORT CALL WINS (the matrix in the class comment)
+// =============================================================================
+
+describe('LogEventStream transport ownership', () => {
+	const seqsOf = (items: LogShowItem[]): number[] => items.filter((item) => item.event).map((item) => item.event!.body.logSeq);
+
+	// ---- a positioning still reading, and the call that lands meanwhile ----
+
+	it('a later seek supersedes a seek still reading', async () => {
+		const client = recordedRun();
+		const { session } = open(client);
+		const release = client.stall();
+		const first = session.seek(BASE - 50);
+		await session.seek(BASE + 2.5);
+		release();
+		await first;
+		expect(session.position()).toBeCloseTo(BASE + 2.5, 3);
+		expect(await session.getStatus()).toMatchObject({ completedCount: 1 });
+		session.closeEventStream();
+	});
+
+	it('a seek supersedes a show still reaching its position', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		const release = client.stall();
+		const overtaken = session.show(BASE - 50, 0, (item) => items.push(item));
+		await session.seek(BASE + 2.5);
+		release();
+		await overtaken;
+		await settle();
+		expect(items).toHaveLength(0);
+		expect(session.position()).toBeCloseTo(BASE + 2.5, 3);
+		session.closeEventStream();
+	});
+
+	it('a positionless play() supersedes a play(pos) still reaching its position: nothing replays', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show(BASE + 4.5, 0, (item) => items.push(item));
+		await settle();
+
+		const release = client.stall();
+		const rewound: number[] = [];
+		const overtaken = session.play(BASE - 50, 0, (item) => rewound.push(item.event.body.logSeq));
+		const resumed: number[] = [];
+		await session.play(undefined, 0, (item) => resumed.push(item.event.body.logSeq));
+		await settle();
+		// The rewinding play's read answers only now: the position must stay where the resume found it
+		release();
+		await overtaken;
+		await settle();
+
+		client.push('output', live(7, { output: 'after the late answer\n' }));
+		expect(rewound).toEqual([]);
+		expect(resumed).toEqual([7]);
+		expect(seqsOf(items)).toEqual([6]);
+		session.closeEventStream();
+	});
+
+	it('a pause supersedes a play(pos) still reaching its position', async () => {
+		const client = recordedRun();
+		const { session } = open(client);
+		await session.seek(BASE + 2.5);
+		const release = client.stall();
+		const played: number[] = [];
+		const pending = session.play(BASE - 50, 0, (item) => played.push(item.event.body.logSeq));
+		session.pause();
+		release();
+		await pending;
+		await settle();
+		expect(played).toEqual([]);
+		expect(session.position()).toBeCloseTo(BASE + 2.5, 3);
+		session.closeEventStream();
+	});
+
+	it('a close supersedes a show still reaching its position', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		const release = client.stall();
+		const pending = session.show(BASE - 50, 0, (item) => items.push(item));
+		session.closeEventStream();
+		release();
+		await pending;
+		await settle();
+		expect(items).toHaveLength(0);
+	});
+
+	// ---- a show past its position: the snapshot handler, and a pending retry ----
+
+	it('a show replaced from its own snapshot handler delivers no events, whichever call replaces it', async () => {
+		const replacements: Record<string, (session: LogEventStream) => void> = {
+			'seek(pos)': (session) => void session.seek(BASE + 2.5),
+			'show(pos)': (session) => void session.show(BASE + 4.5, 0, () => undefined),
+			'play(pos)': (session) => void session.play(BASE + 4.5, 0, () => undefined),
+			'play()': (session) => void session.play(undefined, 0, () => undefined),
+			'pause()': (session) => session.pause(),
+			close: (session) => session.closeEventStream(),
+		};
+		for (const [name, replace] of Object.entries(replacements)) {
+			const { session, items } = open(recordedRun());
+			await session.show(BASE - 50, 0, (item) => {
+				items.push(item);
+				if (item.snapshot) replace(session);
+			});
+			await settle();
+			// Only the snapshot reached the show's own callback
+			expect([name, items.length, seqsOf(items)]).toEqual([name, 1, []]);
+			if (name !== 'close') session.closeEventStream();
+		}
+	});
+
+	it('a pause cancels the retry of a show that could not reach the server', async () => {
+		const client = recordedRun();
+		client.unreachable = true;
+		const { session, items } = open(client);
+		await session.show(BASE + 2.5, 0, (item) => items.push(item));
+		session.pause();
+		client.unreachable = false;
+		await settle(1_300);
+		expect(items).toHaveLength(0);
+		session.closeEventStream();
+	});
+
+	it('a later show replaces the retry of a show that could not reach the server', async () => {
+		const client = recordedRun();
+		client.unreachable = true;
+		const { session } = open(client);
+		const first: LogShowItem[] = [];
+		const second: LogShowItem[] = [];
+		await session.show(BASE + 2.5, 0, (item) => first.push(item));
+		client.unreachable = false;
+		await session.show(BASE + 4.5, 0, (item) => second.push(item));
+		await settle(1_300);
+		expect(first).toHaveLength(0);
+		expect(second.filter((item) => item.snapshot)).toHaveLength(1);
+		expect(seqsOf(second)).toEqual([6]);
+		session.closeEventStream();
+	});
+
+	it('every other call cancels that retry too: seek, play(pos), play() and close', async () => {
+		const replacements: Record<string, (session: LogEventStream) => void> = {
+			'seek(pos)': (session) => void session.seek(BASE + 4.5),
+			'play(pos)': (session) => void session.play(BASE + 4.5, 0, () => undefined),
+			'play()': (session) => void session.play(undefined, 0, () => undefined),
+			close: (session) => session.closeEventStream(),
+		};
+		const shown: Array<{ name: string; session: LogEventStream; items: LogShowItem[] }> = [];
+		for (const [name, replace] of Object.entries(replacements)) {
+			const client = recordedRun();
+			client.unreachable = true;
+			const { session, items } = open(client);
+			await session.show(BASE + 2.5, 0, (item) => items.push(item));
+			// The server answers again, and another call takes the transport before the retry fires
+			client.unreachable = false;
+			replace(session);
+			shown.push({ name, session, items });
+		}
+		await settle(1_300);
+		for (const { name, session, items } of shown) {
+			expect([name, items.length]).toEqual([name, 0]);
+			if (name !== 'close') session.closeEventStream();
+		}
+	});
+
+	// ---- a delivery under way, and the call that lands on it ----
+
+	it('a later show replaces a delivery whose read is being retried', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show(BASE - 50, 0, (item) => {
+			items.push(item);
+			if (item.snapshot) client.unreachable = true;
+		});
+		await settle();
+		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
+
+		// The read is waiting to be made again when a new show takes over
+		client.segments.set(0, client.segments.get(0)! + line('output', 7, 6, { output: 'after the drop\n' }) + '\n');
+		client.unreachable = false;
+		const second: LogShowItem[] = [];
+		await session.show(BASE + 4.5, 0, (item) => second.push(item));
+		await settle(1_300);
+		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
+		expect(second.filter((item) => item.snapshot)).toHaveLength(1);
+		expect(seqsOf(second)).toEqual([6, 7]);
+		session.closeEventStream();
+	});
+
+	it("a play(pos) that replaces a live show stops it at once: an arrival during the wait is the play's", async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+
+		const release = client.stall();
+		const played: number[] = [];
+		const pending = session.play(BASE + 2.5, 0, (item) => played.push(item.event.body.logSeq));
+		// The play is still reading its position: the arrival must not reach the show it replaced
+		client.push('output', live(7, { output: 'during the wait\n' }));
+		expect(seqsOf(items)).toEqual([]);
+		release();
+		await pending;
+		await settle();
+		expect(seqsOf(items)).toEqual([]);
+		expect(played).toEqual([4, 5, 6, 7]);
+		session.closeEventStream();
+	});
+
+	it('a seek stops delivery until the next play()', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+
+		await session.seek('live');
+		client.push('output', live(7, { output: 'after the seek\n' }));
+		expect(seqsOf(items)).toEqual([]);
+
+		// The next play() delivers what arrived meanwhile, then follows live
+		const resumed: number[] = [];
+		await session.play(undefined, 0, (item) => resumed.push(item.event.body.logSeq));
+		await settle();
+		expect(resumed).toEqual([7]);
+		client.push('output', live(8, { output: 'live again\n' }));
+		expect(resumed).toEqual([7, 8]);
+		expect(seqsOf(items)).toEqual([]);
+		session.closeEventStream();
+	});
+
+	it('a positionless play() on a live show hands delivery to the new callback', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show(BASE + 4.5, 0, (item) => items.push(item));
+		await settle();
+
+		const resumed: number[] = [];
+		await session.play(undefined, 0, (item) => resumed.push(item.event.body.logSeq));
+		await settle();
+		client.push('output', live(7, { output: 'to the new callback\n' }));
+		expect(resumed).toEqual([7]);
+		expect(seqsOf(items)).toEqual([6]);
+		session.closeEventStream();
+	});
+
+	it('a pause cancels the retry of a read that failed mid-delivery', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show(BASE - 50, 0, (item) => {
+			items.push(item);
+			if (item.snapshot) client.unreachable = true;
+		});
+		await settle();
+		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
+
+		session.pause();
+		client.segments.set(0, client.segments.get(0)! + line('output', 7, 6, { output: 'after the drop\n' }) + '\n');
+		client.unreachable = false;
+		await settle(1_300);
+		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
+		session.closeEventStream();
+	});
+});
+
+// =============================================================================
 // WHICH OF THE CONNECTION'S EVENTS ARE THIS STREAM'S
 // =============================================================================
 

@@ -150,6 +150,64 @@ class LogEventStream:
     ``close_event_stream()``. Everything is relative to the session's
     position — a seek re-anchors it, the ``get_*()`` reads seed panels as
     of it, and ``play()`` streams forward from it.
+
+    OWNERSHIP: ONE generation, and the last transport call wins.
+
+    The transport calls are ``seek(pos)``, ``show(pos)``, ``play(pos)``,
+    ``play(None)`` (positionless: a resume), ``pause()`` and
+    ``close_event_stream()``. Each takes the session's one generation the
+    moment it is called (``_take()``). Whatever an earlier call still has in
+    flight compares its own generation after every await and stops when it
+    is no longer the newest, so a server answer that arrives late never
+    positions, snapshots, starts or re-pins anything. The ``get_*()`` reads
+    and ``ingest_live()`` take nothing.
+
+    What each call does at once, before its first await::
+
+        call         the position                   the delivery under way
+        -----------  -----------------------------  ---------------------------------
+        seek(pos)    unchanged until it is read     stopped; arrivals are kept
+        show(pos)    unchanged until it is read     stopped; arrivals are kept
+        play(pos)    unchanged until it is read     stopped; arrivals are kept
+        play(None)   kept, watermark included       restarted: ONE loop, the new
+                                                    callback and speed
+        pause()      frozen where it is, unpinned   stopped
+        close        (the session is unusable)      stopped
+
+    and then, only if it is still the newest call: ``seek`` commits the
+    position and delivers nothing (the next ``play()``/``show()`` does);
+    ``show`` commits the position, sends its ONE snapshot and starts
+    delivering, going live where the recording ends; ``play(pos)`` commits
+    the position and starts delivering, pausing where a finished recording
+    ends.
+
+    What a call still in flight does when a later call lands on it. The
+    later call is the column; every cell is pinned by a test in
+    ``tests/test_log_stream_show.py``::
+
+        in flight                  seek / show / play(pos)    play(None)               pause()                close
+        -------------------------  -------------------------  -----------------------  ---------------------  ---------------
+        a positioning read         commits nothing; a show    commits nothing: the     commits nothing: the   commits nothing
+        (seek, show, play(pos))    or play(pos) then never    position stays where     position stays frozen
+                                   starts                     the resume found it
+        a show positioned (before  delivers no event          delivers no event        delivers no event      delivers no event
+        or inside its snapshot
+        handler)
+        a show's retry (server     cancelled                  cancelled                cancelled              cancelled
+        unreachable)
+        a delivery (the history    stopped at once; arrivals  restarted with the new   stopped                stopped
+        loop, live arrivals, a     are kept and belong to     callback
+        read's retry)              the call that starts the
+                                   next delivery
+
+    A ``seek`` and a ``play(pos)`` have no window of their own after the
+    position: a seek ends when it commits, and a play(pos) starts delivering
+    in the same step.
+
+    A read that fails is not a replacement: a show's positioning is tried
+    again with the generation it took, and a delivery read is made again
+    from the delivered watermark, each every second until it succeeds or a
+    later call takes the transport.
     """
 
     def __init__(
@@ -228,22 +286,20 @@ class LogEventStream:
         self._monitor_registered = False
         self._closed = False
 
-        # Monotonic positioning generation: only the newest seek commits its
-        # position (see _reach).
-        self._seek_epoch = 0
-        # Monotonic TRANSPORT generation: every show(), play(), pause() and
-        # close takes one. A show or play still reaching its position when a
-        # later one lands sees its own generation is stale and neither
-        # delivers nor installs its callback; a show's pending retry is
-        # retired the same way.
-        self._transport_epoch = 0
+        # THE transport generation (see OWNERSHIP in the class docstring):
+        # every transport call (seek, show, play with or without a position,
+        # pause, close) takes a new one through _take(). Whatever an earlier
+        # call still has in flight compares its own generation after every
+        # await and stops when it is no longer the newest.
+        self._generation = 0
         # The pending retry of a show() whose position could not be read yet.
         self._retry_task: Optional[asyncio.Task] = None
         # show() keeps delivering past the end of the recording: where play()
         # pauses when a completed stream runs out, a shown stream goes live
-        # there, so the next arrival (a new run) is delivered as it lands. It
-        # stays set through pause() and a positionless play() (a resume), and
-        # is dropped by a play() that names a position.
+        # there, so the next arrival (a new run) is delivered as it lands.
+        # Set when a show starts delivering and cleared when a play(pos)
+        # does; it stays as it is through seek(), pause() and a positionless
+        # play().
         self._keep_watching = False
         # The session hears its own stream's live events from the client, so
         # no host has to route them in (a stub client without the hook is
@@ -382,45 +438,69 @@ class LogEventStream:
         Position the session. Subsequent ``get_*()`` calls answer as of
         this position; ``play()`` continues from it.
 
+        A seek only positions: it stops the current delivery at once (events
+        that arrive meanwhile are kept), and nothing is delivered until the
+        next ``play()`` or ``show()``. A later transport call supersedes a
+        seek still reading: it then positions nothing (see OWNERSHIP).
+
         Args:
             pos: Epoch seconds, or 'live' to pin to now.
         """
         self._assert_open()
-        await self._reach(pos)
+        generation = self._take()
+        self._playing = False
+        await self._reach(pos, generation)
 
-    async def _reach(self, pos: LogPosition) -> bool:
+    def _take(self) -> int:
         """
-        Position the session at ``pos``, unless a later positioning took over meanwhile.
+        Take the transport: THE entry of every transport call (see OWNERSHIP).
+
+        Bumps the generation, so whatever an earlier call still has in flight
+        (a positioning read, a show before its snapshot, a play before its
+        start) finds itself stale after its next await and stops; cancels a
+        show's pending retry; and cancels the delivery task (the history
+        loop, or its wait before a read is made again), which would
+        otherwise resume against the old position and move the watermark or
+        fire a stale callback.
+
+        Returns:
+            The generation the caller now owns.
+        """
+        self._stop_retry()
+        self._stop_pump()
+        self._generation += 1
+        return self._generation
+
+    async def _reach(self, pos: LogPosition, generation: int) -> bool:
+        """
+        Position the session at ``pos`` for the call that owns ``generation``.
 
         The position (pinned, base, watermark) is read first and COMMITTED in
-        one step at the end, and only by the positioning that is still the
-        newest: a seek that was still reading when a later one started (a
-        show replaced by another, a slow answer arriving late) commits
-        nothing, so it can never move the position the later one set, replay
-        or skip its events, or unpin it from live. A ``pause()`` supersedes
-        it the same way: the position it froze stays where it is.
+        one step at the end, and only while ``generation`` is still the
+        newest: a positioning that was still reading when any later transport
+        call landed (a slow answer arriving late) commits nothing, so it can
+        never move the position that call set or froze, replay or skip its
+        events, or re-pin it to live.
 
         Args:
             pos: Epoch seconds, or 'live' to pin to now.
+            generation: The generation the calling transport call took.
 
         Returns:
-            True when this call positioned the session; False when a later
-            positioning, a pause or a close superseded it.
+            True when the session was positioned; False when a later call
+            (or a close) superseded this one.
         """
-        self._seek_epoch += 1
-        owner = self._seek_epoch
         await self._ensure_monitor()
-        if owner != self._seek_epoch or self._closed:
+        if generation != self._generation or self._closed:
             return False
-        self._stop_pump()
         await self._refresh_timeline(force=True)
-        if owner != self._seek_epoch or self._closed:
+        if generation != self._generation or self._closed:
             return False
 
         live = pos == 'live'
         base = time.time() if live else float(pos)
         seg = await self._ensure_covering_segment(base)
-        if owner != self._seek_epoch or self._closed:
+        if generation != self._generation or self._closed:
             return False
 
         self._pinned = live
@@ -665,22 +745,28 @@ class LogEventStream:
             cb: Receives ``{'event': ...}`` items.
         """
         self._assert_open()
-        # A play() takes the transport from any show() still reaching its
-        # position: that show's retries stop. With a position it is the
-        # seed-then-stream protocol again (it pauses where a completed
-        # recording ends); without one it resumes what was being
-        # delivered, a shown stream included.
-        self._transport_epoch += 1
-        epoch = self._transport_epoch
-        self._stop_retry()
-        if pos is not None:
-            self._keep_watching = False
-            # A show, play, pause or close that landed while this play was
-            # still reaching its position owns the transport now (and a
-            # later positioning owns the position): this play starts
-            # nothing, so its callback never replaces the newer one's
-            if not await self._reach(pos) or epoch != self._transport_epoch or self._closed:
-                return
+        # Either form takes the transport (see OWNERSHIP): whatever an
+        # earlier call still has in flight is superseded, a positionless
+        # resume included, so a late answer never moves the position this
+        # play delivers from.
+        generation = self._take()
+        if pos is None:
+            # A resume: the position and the watermark stay as they are, and
+            # THE delivery loop restarts with this callback and speed (a
+            # shown stream stays one: it still goes live where its
+            # recording ends)
+            self._start_delivery(speed, cb)
+            return
+        # With a position it is the seed-then-stream protocol: the current
+        # delivery stops at once, so an event that arrives while the
+        # position is being read is kept for THIS play and never reaches the
+        # callback it replaces. A later call that lands meanwhile owns the
+        # transport: this play then starts nothing.
+        self._playing = False
+        if not await self._reach(pos, generation):
+            return
+        # It pauses where a completed recording ends
+        self._keep_watching = False
         self._start_delivery(speed, cb)
 
     async def show(self, pos: LogPosition, speed: float, cb: Callable[[LogShowItem], None]) -> None:
@@ -710,9 +796,9 @@ class LogEventStream:
           made again every second from the last event delivered: delivery
           resumes there, with no second snapshot.
 
-        A later ``show()`` (or ``play()``, ``pause()``,
-        ``close_event_stream()``) replaces this one: nothing of it reaches
-        its callback afterwards.
+        Any later transport call (``seek()``, ``show()``, ``play()``,
+        ``pause()``, ``close_event_stream()``) replaces this one: nothing of
+        it reaches its callback afterwards (see OWNERSHIP).
 
         Args:
             pos: Epoch seconds, or 'live' for now.
@@ -720,28 +806,28 @@ class LogEventStream:
             cb: Receives one ``{'snapshot': ...}``, then ``{'event': ...}`` items.
         """
         self._assert_open()
-        self._transport_epoch += 1
-        epoch = self._transport_epoch
-        # Retire what was being delivered, so nothing of it reaches the new callback
-        self._stop_retry()
-        self._stop_pump()
+        generation = self._take()
+        # The current delivery stops at once: nothing of it reaches the new
+        # callback, and what arrives meanwhile is kept for this show
         self._playing = False
-        await self._show_from(epoch, pos, speed, cb)
+        await self._show_from(generation, pos, speed, cb)
 
-    async def _show_from(self, epoch: int, pos: LogPosition, speed: float, cb: Callable[[LogShowItem], None]) -> None:
+    async def _show_from(
+        self, generation: int, pos: LogPosition, speed: float, cb: Callable[[LogShowItem], None]
+    ) -> None:
         """
         One attempt of a show(): reach the position, deliver its snapshot and start delivery; on failure, try again later.
 
         Args:
-            epoch: The show generation this attempt belongs to.
+            generation: The generation the show took; a retry keeps it.
             pos: The position to show.
             speed: The playback speed.
             cb: The show callback.
         """
         try:
-            # A positioning that started later (another show, a seek) owns
-            # the session now: this show ends without touching it
-            if not await self._reach(pos) or epoch != self._transport_epoch or self._closed:
+            # A call that landed later owns the session now: this show ends
+            # without touching it
+            if not await self._reach(pos, generation):
                 return
             status = await self.get_status()
         except asyncio.CancelledError:
@@ -750,22 +836,22 @@ class LogEventStream:
             # The position could not be read (the server is not reachable
             # yet): nothing is delivered, arrivals are kept, and the attempt
             # repeats
-            if epoch != self._transport_epoch or self._closed:
+            if generation != self._generation or self._closed:
                 return
 
             async def retry() -> None:
                 """Wait, then make the next attempt of the same show."""
                 await asyncio.sleep(_SHOW_RETRY_S)
                 self._retry_task = None
-                await self._show_from(epoch, pos, speed, cb)
+                await self._show_from(generation, pos, speed, cb)
 
             self._retry_task = asyncio.get_running_loop().create_task(retry())
             return
-        if epoch != self._transport_epoch or self._closed:
+        if generation != self._generation or self._closed:
             return
         cb({'snapshot': {'position': self.position(), 'status': status}})
-        # The snapshot handler may have replaced this show (a re-show, a close)
-        if epoch != self._transport_epoch or self._closed:
+        # The snapshot handler may have replaced this show (a re-show, a pause, a close)
+        if generation != self._generation or self._closed:
             return
         self._keep_watching = True
         self._start_delivery(speed, cb)
@@ -792,17 +878,13 @@ class LogEventStream:
 
         Frozen means frozen: a show, play or seek still reaching a position
         when the pause lands is superseded, so its late answer never moves
-        the position afterwards (nor starts delivery, nor re-pins to live).
+        the position afterwards (nor starts delivery, nor re-pins to live);
+        a show's pending retry and a delivery read's retry are dropped too.
         """
-        # A pending show() retry would start delivery again: it is dropped too
-        self._transport_epoch += 1
-        self._stop_retry()
-        # A positioning still in flight commits nothing after this (_reach)
-        self._seek_epoch += 1
+        self._take()
         self._base_pos = self.position()
         self._pinned = False
         self._playing = False
-        self._stop_pump()
 
     def ingest_live(self, msg: LogEvent) -> None:
         """
@@ -853,10 +935,8 @@ class LogEventStream:
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
-        self._transport_epoch += 1
-        self._stop_retry()
+        self._take()
         self._playing = False
-        self._stop_pump()
         self._cache.clear()
         self._live.events = []
         self._live_bytes = 0

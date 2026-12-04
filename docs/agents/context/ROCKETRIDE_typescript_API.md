@@ -874,7 +874,8 @@ await stream.show('live', 0, (item) => {       // or an epoch-seconds number
 - It works whether or not a log exists at `pos`: a stream that never logged, or a position before the first run, gives a `null` status and then the first run's events when one starts.
 - Where `play()` pauses at the end of a finished recording, a shown stream goes live there, so the next run is delivered as it starts.
 - A server that cannot be reached yet is retried every second; nothing is delivered before the snapshot.
-- A later `show()`, `play(pos, ...)`, `pause()` or `closeEventStream()` replaces it. `play(undefined, speed, cb)` after a `pause()` resumes it.
+- A read that fails after the snapshot (the connection dropped) is made again every second from the last event delivered; there is no second snapshot.
+- **The last transport call wins.** `seek`, `show`, `play` (with or without a position), `pause` and `closeEventStream` each take the session's one generation when called; whatever an earlier call still has in flight (a position being read, a show before its snapshot, a pending retry) stops, so a late server answer never positions, snapshots or starts anything. `seek(pos)`, `show(pos)` and `play(pos)` stop the current delivery at once and keep what arrives for the delivery that follows; after a bare `seek` nothing is delivered until the next `play()`/`show()`. `play(undefined, speed, cb)` keeps the position and restarts delivery with the new callback, so after a `pause()` it resumes a shown stream.
 - The session takes its own stream's live events from the client, so you route nothing in. `ingestLive(event)` is only for a host whose transport cannot hand the session the client's events; duplicates are dropped.
 
 ---
