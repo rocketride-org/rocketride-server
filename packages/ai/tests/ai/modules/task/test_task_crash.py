@@ -152,9 +152,37 @@ class _Lines(list):
         self.times = []
 
 
+def _log_tail(path: Path, count: int = 60) -> str:
+    """The last lines of the server's log, for a failure's message."""
+    try:
+        return '\n'.join(path.read_text(encoding='utf-8', errors='replace').splitlines()[-count:])
+    except OSError as e:
+        return f'(the server log could not be read: {e})'
+
+
 async def _run(server, text: Optional[str], restart: bool = False):
-    """Send the text to the crash node (none: stop the running task); return the final status and the console lines."""
-    lines = _Lines()
+    """
+    Send the text to the crash node (none: stop the running task); return the final status and the console lines.
+
+    A run that does not start or end in time fails with the server's log tail
+    and the run's console in the message (R319): the timeouts seen on a loaded
+    machine left nothing to read once the temporary directory was reused.
+    """
+    started_at = time.monotonic()
+    console = _Lines()
+    try:
+        return await _run_once(server, text, restart, console)
+    except AssertionError as e:
+        raise AssertionError(
+            f'{e}\n--- after {time.monotonic() - started_at:.1f} s; the run console ---\n'
+            + '\n'.join(line.rstrip() for line in console[-40:])
+            + f'\n--- the server log, last lines ({server["log"]}) ---\n'
+            + _log_tail(server['log'])
+        ) from e
+
+
+async def _run_once(server, text: Optional[str], restart: bool, lines: _Lines):
+    """One run for :func:`_run`; ``lines`` collects the console, and when each line came, as it arrives."""
     statuses = []
 
     async def on_event(message):
