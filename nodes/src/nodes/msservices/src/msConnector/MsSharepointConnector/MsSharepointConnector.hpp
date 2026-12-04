@@ -89,7 +89,7 @@ struct SharePointCppConfig : public MsConfig {
     ///		Parse the service information from the given json
     ///	@param[in]	serviceConfig
     ///		json to parse from
-    ///	@param[out]	outlookConfig
+    ///	@param[out]	msConfig
     ///		configuration object to set
     ///	@returns
     //---------------------------------------------------------------------

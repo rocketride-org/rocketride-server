@@ -126,10 +126,17 @@ export interface DesktopAdapter {
 	 * 'reload-required' when only a fresh boot can register the change.
 	 */
 	applyVersionOverride?(appId: string, moduleId: string, override: DesktopVersionOverride | null): string | void;
-	/** Add a reachable app to the user's desktop (the first-use answer starts a desktop with this). */
-	addApp?(appId: string): void;
-	/** Remove an app from the user's desktop (keeps any subscription). */
-	removeApp?(appId: string): void;
+	/**
+	 * Add a reachable app to the user's desktop (the first-use answer starts a
+	 * desktop with this). A returned promise that rejects tells the desktop the
+	 * add failed, and it names the app to the person.
+	 */
+	addApp?(appId: string): void | Promise<void>;
+	/**
+	 * Remove an app from the user's desktop (keeps any subscription). The
+	 * first-use answer waits for a returned promise; the tile's Remove does not.
+	 */
+	removeApp?(appId: string): void | Promise<void>;
 	/** Cancel a paid app's subscription (also removes it from the desktop). */
 	unsubscribeApp?(appId: string): void;
 	/** Subscription status for an app ('past_due' blocks launch). */

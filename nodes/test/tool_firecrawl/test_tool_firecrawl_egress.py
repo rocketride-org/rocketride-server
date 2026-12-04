@@ -22,9 +22,9 @@ response shapes:
   links of either shape);
 - the errors read as firecrawl-py worded them: a 402 is raised at once; a 429
   is tried five times at most, waiting its Retry-After (60 s at most) or 5 s,
-  then raised; a 5xx is retried five times, a 502 first by the SDK's own three
-  attempts; and a scrape whose document keeps processing is re-sent after the
-  delay Firecrawl names.
+  then raised; a 5xx is retried five times, but a 502 only by the SDK's own
+  three attempts, three requests in all (R331); and a scrape whose document
+  keeps processing is re-sent after the delay Firecrawl names.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Tuple
 
+import httpx
 import pytest
 import rocketlib
 from rocketlib import GatewayError
@@ -367,6 +368,51 @@ def test_a_bad_gateway_is_first_retried_as_firecrawl_py_did(monkeypatch, sleeps)
 
     assert result['links'] == ['https://example.com/a', 'https://example.com/b']
     assert len(upstream.requests) == 2 and sleeps == [0.5]
+
+
+def _counted(monkeypatch, *statuses: int) -> Tuple[Any, List[httpx.Request]]:
+    """
+    One call's instance whose client answers on a fake transport, and the list of requests it was sent.
+
+    Each request is answered with the next status (the last repeating): a 200
+    with the call's success body, anything else with an error body.
+    """
+    sent: List[httpx.Request] = []
+    answers = list(statuses)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        status = answers.pop(0) if len(answers) > 1 else answers[0]
+        if status != 200:
+            return httpx.Response(status, json={'success': False, 'error': 'Bad gateway'})
+        return httpx.Response(200, json=_SCRAPED if request.url.path.endswith('/v2/scrape') else _MAPPED)
+
+    iglobal = _iglobal(monkeypatch)
+    iglobal.client = httpx.Client(base_url=f'http://firecrawl.test{_BASE}', transport=httpx.MockTransport(answer))
+    return bind_call(_instance_mod.IInstance(), iglobal), sent
+
+
+@pytest.mark.parametrize('action', ['scrape_url', 'map_url'])
+def test_a_persistent_bad_gateway_makes_three_requests_in_all(monkeypatch, sleeps, action):
+    # R331: one retry layer for a 502, the transport retry's three attempts;
+    # the wrapper retrying it as well made 6 x 3 = 18 requests per call
+    tools, sent = _counted(monkeypatch, 502)
+    with pytest.raises(_api.FirecrawlError) as raised:
+        getattr(tools, action)({'url': 'https://example.com'})
+
+    assert raised.value.status_code == 502
+    assert len(sent) == 3
+    # The transport retry's own backoff, and no other wait
+    assert sleeps == [0.5, 1.0]
+
+
+@pytest.mark.parametrize('action', ['scrape_url', 'map_url'])
+def test_a_success_after_one_bad_gateway_makes_two_requests(monkeypatch, sleeps, action):
+    tools, sent = _counted(monkeypatch, 502, 200)
+    result = getattr(tools, action)({'url': 'https://example.com'})
+
+    assert result['success'] is True
+    assert len(sent) == 2 and sleeps == [0.5]
 
 
 def test_a_non_json_error_is_worded_as_firecrawl_py_worded_it(monkeypatch, sleeps):

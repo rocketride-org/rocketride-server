@@ -22,13 +22,12 @@
 // SOFTWARE.
 // =============================================================================
 
-// msservices (SharePoint, Outlook) against a local stand-in for Microsoft
-// Graph and its sign-in, which the node reaches through its test seam
+// msservices (SharePoint) against a local stand-in for Microsoft Graph and
+// its sign-in, which the node reaches through its test seam
 // (RR_TEST_MS_GRAPH_URL, RR_TEST_MS_LOGIN_URL): the node's own requests, in
 // the shapes it sends them, answered as Graph answers them. These pin the
-// pre-existing bugs fixed beside them (D1 to D4): a site past the first page
-// of sites, the target update check's item path, the Outlook change check's
-// message id, and an Outlook scan whose mail request fails
+// pre-existing bugs fixed beside them (D1, D4): a site past the first page
+// of sites, and the target update check's item path
 
 #include "../test.h"
 #include "egress/standin.hpp"
@@ -195,17 +194,17 @@ TEST_CASE(
 namespace msservices_test {
 //-------------------------------------------------------------------------
 /// @details
-///		An Outlook Enterprise source endpoint on the stand-in
+///		A SharePoint source endpoint on the stand-in
 //-------------------------------------------------------------------------
-ErrorOr<ServiceEndpoint> outlookSource() {
+ErrorOr<ServiceEndpoint> sharepointSource() {
     json::Value job;
     job["taskId"] = "5de21787-1b81-44da-a5e5-eb64e9a49832";
     job["nodeId"] = "fa880af7-0299-471a-aa92-dca1062f1f7f";
     job["config"]["service"] = json::parse(_ts(
-        R"({"type": "outlook-enterprise", "name": "Outlook",
+        R"({"type": "ms-sharepointcpp", "name": "SharePoint",
             "mode": "source", "parameters": {"tenant": ")",
         Tenant, R"(", "clientId": "client", "clientSecret": "secret"},
-            "include": [{"path": "user@contoso.com"}]})")).value();
+            "include": [{"path": "Archive/Documents"}]})")).value();
     return IServiceEndpoint::getSourceEndpoint(
         {.jobConfig = job,
          .taskConfig = job["config"],
@@ -214,111 +213,11 @@ ErrorOr<ServiceEndpoint> outlookSource() {
 }
 }  // namespace msservices_test
 
-TEST_CASE("outlook: the change check looks a message up by its Graph id") {
-    // D2: it looked the message up by its name, <subject>-<crc32>.eml, which
-    // no message has, so an edited message was never seen as changed
-    using namespace msservices_test;
-    test::StandInProxy graph{[](const test::StandInRequest &request) {
-        if (isSignIn(request)) return token();
-        if (request.method == "GET" &&
-            request.path ==
-                "/v1.0/users/user%40contoso.com/messages/AAMkMessage1")
-            return reply(200, R"({"id": "AAMkMessage1", "subject": "Hello",
-                "parentFolderId": "inbox-1",
-                "createdDateTime": "2026-01-01T00:00:00Z",
-                "lastModifiedDateTime": "2026-02-01T00:00:00Z",
-                "sentDateTime": "2026-01-01T00:00:00Z",
-                "singleValueExtendedProperties": [
-                    {"id": "Long 0xe08", "value": "42"}]})");
-        return reply(404, R"({"error": {"code": "ErrorItemNotFound"}})");
-    }};
-    REQUIRE(graph);
-    StandInEndpoints endpoints{graph};
-
-    auto endpoint = outlookSource();
-    REQUIRE_NO_ERROR(endpoint);
-    auto pipe = (*endpoint)->getPipe();
-    REQUIRE_NO_ERROR(pipe);
-
-    // The message as the scan named it: its Graph id, and its .eml name
-    Url url;
-    REQUIRE_NO_ERROR(Url::toUrl("outlook-enterprise"_itv,
-                                engine::store::Path{
-                                    "user@contoso.com/Inbox/Hello-1a2b3c4d.eml"},
-                                url));
-    Entry entry{url};
-    entry.uniqueName("AAMkMessage1");
-    entry.modifyTime(1767225600);  // 2026-01-01: edited since
-
-    REQUIRE_NO_ERROR((*pipe)->checkChanged(entry));
-    (*endpoint)->putPipe(*pipe);
-
-    std::vector<test::StandInRequest> lookups;
-    for (const auto &request : graph.requests())
-        if (request.path.find("/messages/") != Text::npos)
-            lookups.push_back(request);
-    REQUIRE(lookups.size() == 1);
-    REQUIRE(lookups[0].path ==
-            "/v1.0/users/user%40contoso.com/messages/AAMkMessage1");
-    REQUIRE(entry.changed());
-}
-
-TEST_CASE(
-    "outlook: a scan whose mail request fails stops there, reading no "
-    "result from the failure") {
-    // D3: a failed mail request's result was read for its sync token
-    // (undefined on an error) and the scan went on to the child folders; it
-    // is the scan's error now, as a child folder's already was, never an empty
-    // mailbox's success. The request
-    // fails as Graph throttling with Retry-After: 0, which the node gives up
-    // on after its retries without waiting; a transport failure or any other
-    // status is retried 15 s apart, for about 25 minutes
-    using namespace msservices_test;
-    test::StandInProxy graph{[](const test::StandInRequest &request) {
-        if (isSignIn(request)) return token();
-        if (request.path.ends_with("/mailBoxsettings/"))
-            return reply(200, R"({"timeZone": "UTC"})");
-        if (request.path == "/v1.0/users/user%40contoso.com/mailFolders")
-            return reply(200, R"({"value": [{"id": "inbox-1",
-                "displayName": "Inbox", "parentFolderId": "root-1",
-                "childFolderCount": 0}]})");
-        if (request.path.find("/messages/delta") != Text::npos)
-            return test::StandInReply{
-                429,
-                {{"Content-Type", "application/json"}, {"Retry-After", "0"}},
-                R"({"error": {"code": "TooManyRequests"}})"};
-        return reply(404, R"({"error": {"code": "ErrorItemNotFound"}})");
-    }};
-    REQUIRE(graph);
-    StandInEndpoints endpoints{graph};
-
-    auto endpoint = outlookSource();
-    REQUIRE_NO_ERROR(endpoint);
-
-    size_t added = 0;
-    engine::store::Path path{"user@contoso.com"};
-    auto scanned = (*endpoint)->scanObjects(path, [&](Entry &) -> Error {
-        ++added;
-        return {};
-    });
-    REQUIRE(scanned);
-
-    auto requests = graph.requests();
-    // The mail request was made (and retried), and nothing after it
-    REQUIRE(std::any_of(requests.begin(), requests.end(), [](const auto &r) {
-        return r.path.find("/messages/delta") != Text::npos;
-    }));
-    REQUIRE(std::none_of(requests.begin(), requests.end(), [](const auto &r) {
-        return r.path.find("childFolders") != Text::npos;
-    }));
-    REQUIRE(added == 0);
-}
-
 TEST_CASE(
     "msservices: a Graph or sign-in stand-in that is not a loopback address "
     "is refused, and nothing is sent") {
-    // The test seam redirects where a client secret and a refresh token go,
-    // so only an exact loopback origin is taken: anything else (another
+    // The test seam redirects where a client secret goes, so only an exact
+    // loopback origin is taken: anything else (another
     // host, userinfo ahead of one, localhost, no port, no path) refuses the
     // client before any request, never falls back silently
     using namespace msservices_test;
@@ -339,7 +238,7 @@ TEST_CASE(
             StandInEndpoints endpoints{
                 signIn ? graph.url("/v1.0/") : Text{refused},
                 signIn ? Text{refused} : loopback};
-            auto endpoint = outlookSource();
+            auto endpoint = sharepointSource();
             REQUIRE(!endpoint);
             REQUIRE(endpoint.ccode().message().find(
                         "is not a loopback address") != Text::npos);
@@ -349,6 +248,6 @@ TEST_CASE(
 
     // The stand-in itself, on loopback, is taken
     StandInEndpoints endpoints{graph};
-    REQUIRE_NO_ERROR(outlookSource());
+    REQUIRE_NO_ERROR(sharepointSource());
     REQUIRE(graph.requests().size() == 1);
 }

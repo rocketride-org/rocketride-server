@@ -218,8 +218,19 @@ def _echo(params: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+#: The LLM component's id in every fake-model pipeline: the ``fake_llm`` fixture's connection is chosen for it.
+FAKE_LLM_NODE_ID = 'llm_1'
+
+
 def _fake(params: Dict[str, Any], fake: FakeLLM) -> Dict[str, Any]:
-    """Discord -> prompt -> llm_openai_api (the scripted fake) -> answers."""
+    """Discord -> prompt -> llm_openai_api (the scripted fake) -> answers.
+
+    The LLM node holds neither the fake's URL nor a key: its service declares
+    an ``openai_compatible`` credential, so it runs on the connection to the
+    fake that the ``fake_llm`` fixture added and chose for it. ``fake`` is
+    that fixture's server: passing it keeps each caller on the fixture, so
+    the connection is in place whenever the pipeline runs.
+    """
     return {
         'project_id': PROJECT_ID,
         'version': 1,
@@ -232,15 +243,13 @@ def _fake(params: Dict[str, Any], fake: FakeLLM) -> Dict[str, Any]:
                 'input': [{'lane': 'text', 'from': 'discord_1'}],
             },
             {
-                'id': 'llm_1',
+                'id': FAKE_LLM_NODE_ID,
                 'provider': 'llm_openai_api',
                 'config': {
                     'profile': 'custom',
                     'custom': {
                         'model': 'fake-e2e',
-                        'base_url': fake.base_url,
                         'modelTotalTokens': 32768,
-                        'apikey': 'sk-fake-e2e',
                     },
                 },
                 'input': [{'lane': 'questions', 'from': 'prompt_1'}],
@@ -249,7 +258,7 @@ def _fake(params: Dict[str, Any], fake: FakeLLM) -> Dict[str, Any]:
                 'id': 'answers_1',
                 'provider': 'response_answers',
                 'config': {'laneName': 'answers'},
-                'input': [{'lane': 'answers', 'from': 'llm_1'}],
+                'input': [{'lane': 'answers', 'from': FAKE_LLM_NODE_ID}],
             },
         ],
     }
@@ -477,11 +486,49 @@ def _files(*paths: str) -> List[discord.File]:
 
 
 @pytest.fixture(scope='module')
-def fake_llm():
+def fake_llm(engine):
+    """The scripted fake model, and the keyring connection every fake-model pipeline's LLM node runs on.
+
+    The connection (``openai_compatible``: the fake's URL and a dummy key) is
+    added and chosen for ``FAKE_LLM_NODE_ID`` at the person's own level under
+    the key the pipeline's dev run reads (``dev:<PROJECT_ID>``), as the node
+    test framework's runner does (``framework/runner.py``). One choice serves
+    the module: every ``_fake`` pipeline has the same project id and node id.
+    Plain http to the loopback fake passes the egress proxy on a server of
+    your own (``egress.allow_private``, on by default there). The connection
+    is deleted after the module, also when a case fails.
+    """
     server = FakeLLM().start()
+    connection_id = None
     try:
+        created = engine.run(
+            engine.client.credentials.create(
+                type='openai_compatible',
+                scope='user',
+                name=f'discord-e2e-fake-llm-{uuid.uuid4().hex[:12]}',
+                fields={'url': server.base_url},
+                secret_fields={'apikey': 'sk-fake-e2e'},
+            ),
+            timeout=60,
+        )
+        connection_id = created['id']
+        engine.run(
+            engine.client.credentials.choose(
+                f'dev:{PROJECT_ID}',
+                FAKE_LLM_NODE_ID,
+                [{'level': {'kind': 'user'}, 'connectionId': connection_id}],
+            ),
+            timeout=60,
+        )
         yield server
     finally:
+        # The task first, then the connection, as the node test framework tears down
+        engine.terminate()
+        if connection_id:
+            try:
+                engine.run(engine.client.credentials.delete(connection_id), timeout=60)
+            except Exception:
+                pass  # Ignore errors during teardown
         server.close()
         # The request log is the evidence for every fake-model case.
         os.makedirs(os.path.dirname(RESULTS_PATH), exist_ok=True)

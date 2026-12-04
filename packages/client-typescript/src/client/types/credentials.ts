@@ -144,6 +144,10 @@ export interface CredentialTargetResult {
 	refusal?: string;
 	/** What it found, in words a person reads; never a body, a header's value or a secret. */
 	message: string;
+	/** A database login's user: the connection's (`write`) or its read-only user (`read`). */
+	tier?: 'write' | 'read';
+	/** Whether pgvector is installed in the database (a Postgres connection's test). */
+	pgvector?: boolean;
 }
 
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */

@@ -806,8 +806,10 @@ def test_objstore_writes_lists_reads_and_removes_an_object_through_the_real_prox
         assert s['path'].startswith(f'/{BUCKET}'), s['path']
         assert not {'x-rr-credential', 'x-rr-engine', 'x-amz-security-token'} & set(s['headers'])
         assert SECRET_KEY not in ''.join(s['headers'].values())
-    # Seen deleted: its HeadObject's 404, then a HeadBucket the store answered
-    assert [s['method'] for s in s3.seen[-2:]] == ['HEAD', 'HEAD'] and key not in s3.objects
+    # Seen deleted: its HeadObject's 404, then a GET of its first byte that the
+    # store answered NoSuchKey (R335: the key itself is named missing)
+    assert [s['method'] for s in s3.seen[-2:]] == ['HEAD', 'GET'] and key not in s3.objects
+    assert s3.seen[-1]['headers'].get('range') == 'bytes=0-0'
 
 
 def test_objstore_writes_reads_and_removes_an_object_whose_name_holds_percent_signs(stores, tmp_path):

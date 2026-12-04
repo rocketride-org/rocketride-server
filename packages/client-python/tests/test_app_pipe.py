@@ -125,3 +125,15 @@ def test_app_is_refused_with_what_it_cannot_ride_with_before_any_request(call, m
     with pytest.raises(ValueError, match=message.replace('[', r'\[').replace(']', r'\]')):
         _run(call(client))
     assert client.calls == []
+
+
+def test_app_without_a_version_names_what_to_pass_and_claims_no_one_fills_it():
+    """R300: a dev preview has no version, so the refusal says what to pass, as the TypeScript client's does."""
+    client = _Client()
+    with pytest.raises(ValueError) as refused:
+        _run(client.use(app={'pipe': APP['pipe'], 'appId': APP['appId']}))
+    message = str(refused.value)
+    assert "pass the app's registry name (developerId.slug) and a deployed version the server serves you" in message
+    assert 'a dev preview has no version unless the app names one' in message
+    assert 'fills' not in message
+    assert client.calls == []
