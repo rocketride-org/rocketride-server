@@ -71,6 +71,10 @@ A resolved type holds, as the engine hands it over:
   ``[ab]*``), standing in ``$scopes`` for every name it names
   (``rules.scope_pattern_regex``). On any other type a target is a name,
   whatever it holds.
+- ``scopeListing``: on a type with ``scopePatterns``, the account listing
+  the relay lets through for a grant holding a pattern, its answer filtered
+  to what the patterns name (``listing.LISTINGS``: ``s3-list-buckets``,
+  ``azure-list-containers``).
 - ``tls``: ``{"ca": "$field", "verify": "$field"}``, the store's own TLS
   (O7): a plain field holding a CA its certificate is checked against (beside
   the usual roots), and, on a type whose requests are signed only, a plain
@@ -168,6 +172,7 @@ from .rules import (
     scope_pattern_problem,
 )
 from .flows import FLOWS, TokenFlow
+from .listing import LISTINGS
 from .signers import SIGNERS, Signer
 from .usage import USAGE_KINDS
 
@@ -210,6 +215,7 @@ SCHEMA_KEYS = frozenset(
         'testList',
         'customOrigin',
         'scopePatterns',
+        'scopeListing',
     }
 )
 
@@ -340,6 +346,7 @@ _HTTP_ONLY_KEYS = frozenset(
         'testList',
         'customOrigin',
         'scopePatterns',
+        'scopeListing',
     }
 )
 
@@ -783,6 +790,9 @@ class CredentialType:
         custom_origin_field: The optional plain field where a connection may
             name its own origin (``customOrigin``); ``''`` when the type
             takes none.
+        scope_listing: The account listing the relay filters to a grant's
+            patterns (``scopeListing``, a ``listing.LISTINGS`` name); ``''``
+            when the type has none.
         object_paths: The paths where its provider takes an object's name
             as data after a scope (``objectPaths``, R261): on them the
             scope is judged strictly and the name forwarded untouched
@@ -832,6 +842,7 @@ class CredentialType:
     object_paths: Tuple[ObjectPath, ...] = ()
     tls: Optional[TlsFields] = None
     custom_origin_field: str = ''
+    scope_listing: str = ''
     origin: str = ''
     origin_field: str = ''
     client_base: str = ''
@@ -1851,6 +1862,17 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         raise CredentialTypeError(
             f'{where} has "scopePatterns" but no "objectPaths": a pattern names the scope an object path starts with'
         )
+    # The account's listing, filtered to a grant's patterns: one the relay knows, on a type that takes patterns
+    scope_listing = schema.get('scopeListing', '')
+    if not isinstance(scope_listing, str) or (scope_listing and scope_listing not in LISTINGS):
+        raise CredentialTypeError(
+            f'{where} has a "scopeListing" that names no listing the proxy filters '
+            '(s3-list-buckets or azure-list-containers)'
+        )
+    if scope_listing and not scope_patterns:
+        raise CredentialTypeError(
+            f'{where} has "scopeListing" but no "scopePatterns": a listing is filtered to the connection\'s patterns'
+        )
 
     # Step 7: the named built-ins: its usage parser, whether it asks a stream
     # for its usage, and its OAuth flows
@@ -1978,6 +2000,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         object_paths=object_paths,
         tls=tls,
         custom_origin_field=custom_origin_field,
+        scope_listing=scope_listing,
         origin=fixed,
         origin_field=origin_field,
         client_base=client_base,
@@ -2635,6 +2658,8 @@ def _transport(
         raise CredentialTypeError(f'{where} has the transport grpc, which has no "customOrigin"')
     if 'scopePatterns' in schema:
         raise CredentialTypeError(f'{where} has the transport grpc, which has no "scopePatterns"')
+    if 'scopeListing' in schema:
+        raise CredentialTypeError(f'{where} has the transport grpc, which has no "scopeListing"')
     if usage:
         raise CredentialTypeError(f'{where}: a grpc type has no usage parser')
     if any(rule.query or rule.query_names is not None for rule in (*(allow or ()), *deny)):

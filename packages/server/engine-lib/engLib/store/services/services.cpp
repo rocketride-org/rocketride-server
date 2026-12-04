@@ -110,13 +110,15 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 28> TypeKeys{
-    "label",      "description",  "properties",   "origin",    "auth",
-    "allow",      "deny",         "bodyTargets",  "usage",     "includeUsage",
-    "clientBase", "authorize",    "token",        "refresh",   "protocol",
-    "tiers",      "regions",      "hostLabels",   "transport", "grpcServices",
-    "unprefixed", "grpcMetadata", "objectPaths",  "tls",       "test",
-    "testList",   "customOrigin", "scopePatterns"};
+static constexpr std::array<const char *, 29> TypeKeys{
+    "label",       "description",  "properties",   "origin",
+    "auth",        "allow",        "deny",         "bodyTargets",
+    "usage",       "includeUsage", "clientBase",   "authorize",
+    "token",       "refresh",      "protocol",     "tiers",
+    "regions",     "hostLabels",   "transport",    "grpcServices",
+    "unprefixed",  "grpcMetadata", "objectPaths",  "tls",
+    "test",        "testList",     "customOrigin", "scopePatterns",
+    "scopeListing"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1618,11 +1620,12 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 19> HttpOnlyKeys{
-    "allow",        "deny",         "bodyTargets",  "clientBase",  "usage",
-    "includeUsage", "authorize",    "token",        "refresh",     "transport",
-    "grpcServices", "unprefixed",   "grpcMetadata", "objectPaths", "tls",
-    "test",         "testList",     "customOrigin", "scopePatterns"};
+static constexpr std::array<const char *, 20> HttpOnlyKeys{
+    "allow",        "deny",         "bodyTargets",   "clientBase",
+    "usage",        "includeUsage", "authorize",     "token",
+    "refresh",      "transport",    "grpcServices",  "unprefixed",
+    "grpcMetadata", "objectPaths",  "tls",           "test",
+    "testList",     "customOrigin", "scopePatterns", "scopeListing"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -2046,6 +2049,8 @@ static Text checkTransport(const json::Value &decl) {
         return "has the transport grpc, which has no \"customOrigin\"";
     if (decl.isMember("scopePatterns"))
         return "has the transport grpc, which has no \"scopePatterns\"";
+    if (decl.isMember("scopeListing"))
+        return "has the transport grpc, which has no \"scopeListing\"";
     if (decl.isMember("usage") && !decl["usage"].asString().empty())
         return "has the transport grpc, which has no \"usage\" parser";
     for (const auto *key : {"allow", "deny"})
@@ -2480,6 +2485,25 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
         if (decl["scopePatterns"].asBool() && !decl.isMember("objectPaths"))
             return "has \"scopePatterns\" but no \"objectPaths\": a pattern "
                    "names the scope an object path starts with";
+    }
+
+    // The account's listing the proxy filters to a connection's patterns: one
+    // it knows, on a type that takes patterns. The same check as the proxy's
+    // parse_type (credential_types.py, listing.LISTINGS), in the same words
+    if (decl.isMember("scopeListing")) {
+        const auto &listing = decl["scopeListing"];
+        const bool known = listing.isString() &&
+                           (listing.asString().empty() ||
+                            listing.asString() == "s3-list-buckets" ||
+                            listing.asString() == "azure-list-containers");
+        if (!known)
+            return "has a \"scopeListing\" that names no listing the proxy "
+                   "filters (s3-list-buckets or azure-list-containers)";
+        if (!listing.asString().empty() &&
+            !(decl.isMember("scopePatterns") &&
+              decl["scopePatterns"].isBool() && decl["scopePatterns"].asBool()))
+            return "has \"scopeListing\" but no \"scopePatterns\": a listing "
+                   "is filtered to the connection's patterns";
     }
 
     // The store's own TLS (O7): {"ca": "$field", "verify": "$field"}, each a
@@ -3159,6 +3183,10 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			never hold *, ?, [ or ] (buckets, containers): a connection's or a
 //			node's target may then be a pattern (logs-*, *, [ab]*). The proxy
 //			reads them; the engine checks the member.
+//		"scopeListing" (optional):
+//			on a type with "scopePatterns", the account listing the proxy lets
+//			through for a grant holding a pattern, its answer filtered to what
+//			the patterns name: "s3-list-buckets" or "azure-list-containers".
 //		"objectPaths" (optional):
 //			["/{scope}/{object*}", "/storage/v1/b/{scope}/o/{object}", ...]:
 //			1 to 8 paths where the provider takes an object's name as data
