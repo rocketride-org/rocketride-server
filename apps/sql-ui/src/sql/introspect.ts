@@ -92,7 +92,7 @@ export async function fetchForeignKeyNames(session: SqlSession, dialect: SqlDial
 		return [];
 	}
 
-	const result = await session.execute(sql, { params: [table] });
+	const result = await session.execute(sql, { params: [table], idempotent: true });
 	return result.rows.map((row) => ({
 		name: String((row as { name?: unknown }).name ?? ''),
 		column: String((row as { col?: unknown }).col ?? ''),
