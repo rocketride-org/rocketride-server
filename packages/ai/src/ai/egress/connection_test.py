@@ -42,10 +42,14 @@ all run as for an engine.
 A login type (a database: postgres, mysql, mariadb) takes no ``test``
 member: its Test is the protocol's own (:func:`_run_login_test`, postgres
 item 14 and the old database nodes' save-time probe). For each database
-the connection lists it logs in through the login lane's own code
-(``LoginLane.upstream_for`` and ``open``, the lane's TLS policy and the
-database's own login, exactly as a run), as the connection's user and, when
-it has one, its read-only user (each reported apart), and runs ``SELECT 1``;
+the connection lists it logs in through the login lane's own code, exactly
+as a run: the run's decision first (``LoginLane.admit``: a database the
+connection does not allow, or a tier its scopes do not, is refused with no
+login), then ``upstream_for`` and ``open``, the lane's TLS policy, the
+database's own login (its key derived in the lane's one pool, under the
+lane's gate for a Test's logins) and a host list walked as the terminator
+walks it. It logs in as the connection's user and, when it has one, its
+read-only user (each reported apart), and runs ``SELECT 1``;
 on Postgres also ``SELECT NULL::vector``, reporting whether pgvector is
 installed. A database fails for lacking pgvector only when the Test runs
 for a node that needs it (``needs``). The answer names the lane's fixed
@@ -81,8 +85,9 @@ from .login import postgres as postgres_login
 from .login.lane import LOGIN_TIERS, READ_SCOPE, WRITE_SCOPE, LoginLane, LoginRefused
 from .task_identity import grant_for_row
 
-#: The grant one test request is sent on, for the target it is run for (None: an unscoped test's one request).
-GrantFor = Callable[[Optional[str]], Awaitable[Optional[Grant]]]
+#: The grant one test request is sent on: ``grant_for(target)`` for the target it is run for (None: an
+#: unscoped test's one request), and ``grant_for(database, tier)`` for a login Test's one tier.
+GrantFor = Callable[..., Awaitable[Optional[Grant]]]
 
 #: A gRPC relay made as the service's own is, for a Test's identity, types and meter.
 GrpcRelayFor = Callable[[Identity, CredentialTypes, Meter], GrpcRelay]
@@ -407,29 +412,11 @@ async def _run_login_test(
     deadline = loop.time() + TEST_TOTAL
     results: List[Dict[str, Any]] = []
     for database in databases:
-        remaining = deadline - loop.time()
-        if remaining <= 0:
-            results.append(
-                _result(database, ok=False, code='timed_out', message='The Test ran out of time before this')
-            )
-            continue
-        try:
-            grant = await asyncio.wait_for(grant_for(database), timeout=remaining)
-        except asyncio.TimeoutError:
-            results.append(
-                _result(database, ok=False, code='timed_out', message='The connection could not be read in time')
-            )
-            continue
-        except IdentityError as error:
-            results.append(_result(database, ok=False, refusal=error.code, message=str(error)))
-            continue
-        if grant is None:
-            return {'ok': False, 'available': True, 'message': 'The connection is gone or disabled', 'results': results}
-
-        # The connection's user, and its read-only user when it has one: each reported apart
-        for tier in (WRITE_SCOPE, READ_SCOPE):
-            if tier == READ_SCOPE and ctype.read_tier is None:
-                continue
+        # The connection's user, and its read-only user when it has one: each
+        # reported apart, each only where a run could take it
+        tiers = [tier for tier in (WRITE_SCOPE, READ_SCOPE) if tier == WRITE_SCOPE or ctype.read_tier is not None]
+        refused_tiers: List[str] = []
+        for tier in tiers:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 results.append(
@@ -438,27 +425,97 @@ async def _run_login_test(
                     )
                 )
                 continue
+            # The grant for this database and tier, as a run's label asks for one tier
             try:
-                upstream = await lane.upstream_for(ctype, grant, protocol, database, tier)
+                grant = await asyncio.wait_for(grant_for(database, tier), timeout=remaining)
+            except asyncio.TimeoutError:
+                results.append(
+                    _result(
+                        database,
+                        tier=tier,
+                        ok=False,
+                        code='timed_out',
+                        message='The connection could not be read in time',
+                    )
+                )
+                continue
+            except IdentityError as error:
+                if error.code == 'scope_not_granted':
+                    # B2: a tier the connection's scopes do not allow: no login, reported once below
+                    refused_tiers.append(tier)
+                    continue
+                results.append(_result(database, tier=tier, ok=False, refusal=error.code, message=str(error)))
+                continue
+            if grant is None:
+                return {
+                    'ok': False,
+                    'available': True,
+                    'message': 'The connection is gone or disabled',
+                    'results': results,
+                }
+            tried: List[Tuple[str, Optional[str]]] = []
+            try:
+                # B1: the run's own decision (a database the connection does not allow: refused, no login)
+                taken = lane.admit(grant, database)
+                upstream = await lane.upstream_for(ctype, grant, protocol, database, taken)
                 states = await asyncio.wait_for(
-                    probe(lane.open, upstream, _LOGIN_STATEMENTS[protocol]), timeout=min(TEST_TIMEOUT, remaining)
+                    _gated_probe(lane, probe, upstream, _LOGIN_STATEMENTS[protocol], tried),
+                    timeout=min(TEST_TIMEOUT, remaining),
                 )
             except LoginRefused as refused:
                 # a connection with no read-only user has no such tier to test
                 if tier == READ_SCOPE and refused.code == 'no_read_user':
                     continue
-                results.append(_result(database, tier=tier, ok=False, refusal=refused.code, message=refused.message))
+                results.append(
+                    _result(
+                        database,
+                        tier=tier,
+                        ok=False,
+                        refusal=refused.code,
+                        message=refused.message + _skipped_words(tried),
+                    )
+                )
                 audit(f'connection test: {protocol} {database} as {tier}: {refused.code}')
                 continue
             except asyncio.TimeoutError:
                 results.append(
                     _result(
-                        database, tier=tier, ok=False, code='timed_out', message='The database did not answer in time'
+                        database,
+                        tier=tier,
+                        ok=False,
+                        code='timed_out',
+                        message='The database did not answer in time' + _skipped_words(tried),
                     )
                 )
                 continue
-            results.append(_login_result(database, tier, protocol, states, needs))
+            answered = next((where for where, why in tried if why is None), None) if upstream.alternates else None
+            row = _login_result(database, tier, protocol, states, needs, answered=answered)
+            row['message'] += _skipped_words(tried)
+            results.append(row)
             audit(f'connection test: {protocol} {database} as {tier}: {"ok" if results[-1]["ok"] else "failed"}')
+        if refused_tiers and len(refused_tiers) == len(tiers):
+            # Neither tier: a run's login would be refused, so the Test fails as it would
+            results.append(
+                _result(
+                    database,
+                    ok=False,
+                    refusal='no_scope',
+                    message='The connection allows neither write nor read logins',
+                )
+            )
+        else:
+            for tier in refused_tiers:
+                # A tier the connection does not allow is no failure of the database: it is not tested
+                who = 'Read-only' if tier == READ_SCOPE else 'Write'
+                results.append(
+                    _result(
+                        database,
+                        tier=tier,
+                        ok=True,
+                        code='tier_not_allowed',
+                        message=f"{who} logins are not allowed by the connection's scopes: not tested",
+                    )
+                )
 
     passed = bool(results) and all(result['ok'] for result in results)
     answer: Dict[str, Any] = {
@@ -472,11 +529,42 @@ async def _run_login_test(
     return answer
 
 
+async def _gated_probe(
+    lane: LoginLane,
+    probe: Callable[..., Awaitable[List[Optional[str]]]],
+    upstream: Any,
+    statements: Sequence[bytes],
+    tried: List[Tuple[str, Optional[str]]],
+) -> List[Optional[str]]:
+    """One tier's login under the lane's gate, as a run's holds its engine's (every Test shares one)."""
+    async with lane.engine_login(_TEST_ENGINE):
+        return await probe(lane, upstream, statements, tried=tried)
+
+
+def _skipped_words(tried: Sequence[Tuple[str, Optional[str]]]) -> str:
+    """The hosts of a list a Test skipped, each with the lane's words for why; empty when none was."""
+    skipped = [f'{where}: {why}' for where, why in tried if why is not None]
+    return f' (skipped {"; ".join(skipped)})' if skipped else ''
+
+
 def _login_result(
-    database: str, tier: str, protocol: str, states: Sequence[Optional[str]], needs: Sequence[str]
+    database: str,
+    tier: str,
+    protocol: str,
+    states: Sequence[Optional[str]],
+    needs: Sequence[str],
+    *,
+    answered: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """One database's result for one tier, from its statements' SQLSTATEs (None: ran)."""
+    """
+    One database's result for one tier, from its statements' SQLSTATEs (None: ran).
+
+    ``answered`` names a host list's host that answered (the connection's
+    owner wrote the list: the Test's answer goes to the owner only, never to a node).
+    """
     who = 'the read-only user' if tier == READ_SCOPE else "the connection's user"
+    if answered is not None:
+        who = f'{who}, on {answered},'
     if states[0] is not None:
         return _result(
             database,
@@ -522,13 +610,17 @@ def row_grants(ctype: CredentialType, row_id: str) -> GrantFor:
         The ``grant_for`` :func:`run_connection_test` takes: None when the row is gone or disabled.
     """
 
-    async def grant_for(scope: Optional[str]) -> Optional[Grant]:
+    async def grant_for(scope: Optional[str], tier: Optional[str] = None) -> Optional[Grant]:
+        # A login Test asks for one tier, as a run's label does: a tier the
+        # connection's scopes do not allow is refused here (scope_not_granted)
         return await grant_for_row(
             ctype,
             row_id,
             control_id=TEST_CONTROL_ID,
             account=TEST_ACCOUNT,
+            names=(tier,) if tier else (),
             targets=(scope,) if scope is not None else (),
+            asked=(tier,) if tier else (),
         )
 
     return grant_for

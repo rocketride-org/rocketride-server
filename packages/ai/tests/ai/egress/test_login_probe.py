@@ -41,7 +41,7 @@ import pytest
 
 from ai.egress.connection_test import NEED_PGVECTOR, run_connection_test
 from ai.egress.credential_types import Template, TypeTimeouts
-from ai.egress.identity import Grant
+from ai.egress.identity import Grant, IdentityError
 from ai.egress.login import mysql as mysql_login
 from ai.egress.login import postgres as postgres_login
 from ai.egress.login.lane import LoginLane, LoginRefused, TlsPolicy, Upstream
@@ -70,7 +70,8 @@ def _pg_error(sqlstate: str, text: str) -> bytes:
 class PgDatabase:
     """A Postgres for one test: trust or a refused login, then SELECT 1, and the vector type when pgvector is in."""
 
-    def __init__(self, *, pgvector: bool = True, refuse: bool = False, deny_select: bool = False):
+    def __init__(self, *, pgvector: bool = True, refuse: bool = False, deny_select: bool = False, params: dict = None):
+        self.params = params or {}
         self.pgvector = pgvector
         self.refuse = refuse
         self.deny_select = deny_select
@@ -99,7 +100,10 @@ class PgDatabase:
                 writer.write(_pg_error('28P01', 'password authentication failed for user "secret-user"'))
                 await writer.drain()
                 return
-            writer.write(_pg(b'R', struct.pack('!I', 0)) + _pg(b'Z', b'I'))
+            status = b''.join(
+                _pg(b'S', name.encode() + b'\x00' + value.encode() + b'\x00') for name, value in self.params.items()
+            )
+            writer.write(_pg(b'R', struct.pack('!I', 0)) + status + _pg(b'Z', b'I'))
             await writer.drain()
             while True:
                 kind = await reader.readexactly(1)
@@ -140,6 +144,14 @@ async def _open(upstream):
     return await asyncio.open_connection('127.0.0.1', upstream.port)
 
 
+async def _derive(work):
+    return await asyncio.get_running_loop().run_in_executor(None, work)
+
+
+#: The lane's two doors a probe uses, without a lane: open on this machine, derive on the pool
+_DIRECT = SimpleNamespace(open=_open, derive=_derive)
+
+
 async def _settled(condition, seconds=2.0):
     """Wait for the stand-in database to have seen what the client already sent."""
     for _ in range(int(seconds / 0.01)):
@@ -155,7 +167,7 @@ async def _settled(condition, seconds=2.0):
 async def test_the_postgres_probe_logs_in_runs_each_statement_and_logs_out():
     database = await PgDatabase(pgvector=False).start()
     states = await postgres_login.probe(
-        _open, _upstream('postgres', database.port, 'app', PASSWORD), [b'SELECT 1', b'SELECT NULL::vector']
+        _DIRECT, _upstream('postgres', database.port, 'app', PASSWORD), [b'SELECT 1', b'SELECT NULL::vector']
     )
     assert states == [None, '42704']
     assert database.startups[0][b'user'] == b'app' and database.startups[0][b'database'] == b'sales'
@@ -167,7 +179,7 @@ async def test_the_postgres_probe_logs_in_runs_each_statement_and_logs_out():
 async def test_a_refused_postgres_login_is_named_in_the_lanes_words_never_the_databases():
     database = await PgDatabase(refuse=True).start()
     with pytest.raises(LoginRefused) as refused:
-        await postgres_login.probe(_open, _upstream('postgres', database.port, 'app', PASSWORD), [b'SELECT 1'])
+        await postgres_login.probe(_DIRECT, _upstream('postgres', database.port, 'app', PASSWORD), [b'SELECT 1'])
     assert refused.value.code == 'login_refused' and 'SQLSTATE 28P01' in refused.value.message
     assert 'secret-user' not in refused.value.message
 
@@ -179,7 +191,7 @@ async def test_the_mysql_probe_logs_in_as_a_run_does_and_runs_select_1(auth):
     server = await asyncio.start_server(database.serve, '127.0.0.1', 0)
     port = server.sockets[0].getsockname()[1]
     async with server:
-        states = await mysql_login.probe(_open, _upstream('mysql', port, DB_USER, DB_PASSWORD), [b'SELECT 1'])
+        states = await mysql_login.probe(_DIRECT, _upstream('mysql', port, DB_USER, DB_PASSWORD), [b'SELECT 1'])
     assert states == [None] and database.queries == [b'SELECT 1'] and database.quits == 1
     assert database.seen[0]['database'] == 'sales'
 
@@ -190,7 +202,7 @@ async def test_a_refused_mysql_login_is_named_by_number_and_sqlstate_only():
     port = server.sockets[0].getsockname()[1]
     async with server:
         with pytest.raises(LoginRefused) as refused:
-            await mysql_login.probe(_open, _upstream('mysql', port, DB_USER, DB_PASSWORD), [b'SELECT 1'])
+            await mysql_login.probe(_DIRECT, _upstream('mysql', port, DB_USER, DB_PASSWORD), [b'SELECT 1'])
     assert refused.value.code == 'login_refused'
     assert refused.value.message == 'The database refused the login (1045, SQLSTATE 28000)'
 
@@ -223,16 +235,21 @@ class TestLane(LoginLane):
         )  # type: ignore[arg-type]
 
 
-def _grants(port, fields, protocol='postgres'):
-    async def grant_for(database):
+def _grants(port, fields, protocol='postgres', *, tiers=('write', 'read'), databases=None):
+    """A connection's grants as its keyring row gives them: the tiers its scopes allow, the databases it lists."""
+
+    async def grant_for(database, tier=None):
+        if tier is not None and tier not in tiers:
+            raise IdentityError(403, 'scope_not_granted', f'The {protocol} connection does not allow {tier}')
         return Grant(
             '=control/' + '0' * 32,
             'connection-test',
             protocol,
             f'{protocol}://127.0.0.1:{port}',
             {},
+            scopes=(tier,) if tier else (),
             fields=fields,
-            targets=(database,),
+            targets=(database,) if databases is None or database in databases else (),
         )
 
     return grant_for
@@ -347,7 +364,7 @@ async def test_a_database_that_refuses_select_1_fails_the_test_naming_its_sqlsta
     server = await asyncio.start_server(mysql.serve, '127.0.0.1', 0)
     port = server.sockets[0].getsockname()[1]
     async with server:
-        states = await mysql_login.probe(_open, _upstream('mysql', port, DB_USER, DB_PASSWORD), [b'SELECT 1'])
+        states = await mysql_login.probe(_DIRECT, _upstream('mysql', port, DB_USER, DB_PASSWORD), [b'SELECT 1'])
     assert states == ['42000']
 
 
@@ -397,13 +414,14 @@ async def test_a_login_goes_direct_whatever_the_proxy_variables_say(monkeypatch)
                 resolver=lambda host, port, *a, **k: [(2, 1, 6, '', ('93.184.216.34', port))],
             )  # type: ignore[arg-type]
 
-    async def grant_for(scope):
+    async def grant_for(scope, tier=None):
         return Grant(
             '=control/' + '0' * 32,
             'connection-test',
             'postgres',
             'postgres://db.example.com:5432',
             {},
+            scopes=(tier,) if tier else (),
             fields={'user': 'app', 'password': PASSWORD},
             targets=(scope,),
         )
@@ -414,3 +432,185 @@ async def test_a_login_goes_direct_whatever_the_proxy_variables_say(monkeypatch)
     assert answer['ok'] is True, answer
     # The checked address itself, on the database's port: never the proxy's 127.0.0.1:9
     assert dialled == [('93.184.216.34', 5432)]
+
+
+# ==== The run's own decision: databases and tiers (B1, B2) ====================================
+
+
+async def test_a_database_the_connection_does_not_list_is_refused_in_the_runs_words_with_no_login():
+    """B1: a member who may use a connection listing sales cannot probe payroll through its Test."""
+    database = await PgDatabase().start()
+    answer = await run_connection_test(
+        _login_type(read_tier=False),
+        ('payroll',),
+        grant_for=_grants(database.port, {'user': 'app', 'password': PASSWORD}, databases=('sales',)),
+        client=None,
+        lane=TestLane(),
+    )
+    (result,) = answer['results']
+    assert (result['ok'], result['refusal']) == (False, 'database_not_allowed')
+    assert result['message'] == "The connection does not allow the database 'payroll'"
+    # Nothing reached the database: no existence, no pgvector, read through the connection's user
+    assert database.startups == [] and database.queries == []
+
+
+async def test_a_tier_the_connections_scopes_do_not_allow_is_not_logged_in_on():
+    """B2: a connection allowing read only: its read-only user is tested; its write user never logs in."""
+    database = await PgDatabase().start()
+    fields = {'user': 'app', 'password': PASSWORD, 'readUser': 'reader', 'readPassword': 'r-pass'}
+    answer = await run_connection_test(
+        _login_type(),
+        ('sales',),
+        grant_for=_grants(database.port, fields, tiers=('read',)),
+        client=None,
+        lane=TestLane(),
+    )
+    assert [(r['tier'], r['ok'], r.get('code')) for r in answer['results']] == [
+        ('read', True, None),
+        ('write', True, 'tier_not_allowed'),
+    ]
+    assert answer['results'][1]['message'] == "Write logins are not allowed by the connection's scopes: not tested"
+    assert [startup[b'user'] for startup in database.startups] == [b'reader']
+
+    # Neither tier: a run's login would be refused, so the Test fails, with no login
+    none = await run_connection_test(
+        _login_type(), ('sales',), grant_for=_grants(database.port, fields, tiers=()), client=None, lane=TestLane()
+    )
+    (result,) = none['results']
+    assert (none['ok'], result['refusal']) == (False, 'no_scope')
+    assert [startup[b'user'] for startup in database.startups] == [b'reader']
+
+
+# ==== One door for a Test's login (B3) ======================================================
+
+
+async def test_a_tests_scram_derives_in_the_lanes_one_pool():
+    """B3: the probe's key derivation goes through the lane's derive (its MAX_DERIVATIONS semaphore), not around it."""
+    from .test_login_postgres import UPSTREAM_PASSWORD, FakePostgres
+
+    server = await FakePostgres('scram').start()
+    derived = []
+
+    async def derive(work):
+        derived.append(work)
+        return await _derive(work)
+
+    upstream = _upstream('postgres', server.port, 'app', UPSTREAM_PASSWORD)
+    states = await postgres_login.probe(SimpleNamespace(open=_open, derive=derive), upstream, [])
+    assert states == [] and len(derived) == 1
+
+
+async def test_every_tests_login_holds_the_lanes_gate_as_a_runs_does():
+    """B3: a Test's login waits for a place under the lane's gate (one for every Test), as a run's holds its engine's."""
+    database = await PgDatabase().start()
+    gated = []
+
+    class GatedLane(TestLane):
+        __test__ = False
+
+        def engine_login(self, engine_id):
+            gated.append(engine_id)
+            return super().engine_login(engine_id)
+
+    await run_connection_test(
+        _login_type(read_tier=False),
+        ('sales', 'hr'),
+        grant_for=_grants(database.port, {'user': 'app', 'password': PASSWORD}),
+        client=None,
+        lane=GatedLane(),
+    )
+    assert gated == ['connection-test', 'connection-test']
+
+
+# ==== A host list, walked as a run walks it ==================================================
+
+
+def _dead_port():
+    import socket
+
+    closed = socket.socket()
+    closed.bind(('127.0.0.1', 0))
+    port = closed.getsockname()[1]
+    closed.close()
+    return port
+
+
+def _hosts_grants(ports, fields, attrs=None):
+    """A postgres connection listing several hosts (each this machine, on its own port)."""
+
+    async def grant_for(database, tier=None):
+        return Grant(
+            '=control/' + '0' * 32,
+            'connection-test',
+            'postgres',
+            'postgres://' + ','.join(f'127.0.0.1:{port}' for port in ports),
+            {},
+            scopes=(tier,) if tier else (),
+            fields={**fields, **({'targetSessionAttrs': attrs} if attrs else {})},
+            targets=(database,),
+        )
+
+    return grant_for
+
+
+async def test_a_host_list_is_walked_and_the_answer_names_the_host_that_answered():
+    """The first host does not answer: the Test goes on to the next, as a run's login does, and says so."""
+    database = await PgDatabase().start()
+    dead = _dead_port()
+    answer = await run_connection_test(
+        _login_type(read_tier=False),
+        ('sales',),
+        grant_for=_hosts_grants([dead, database.port], {'user': 'app', 'password': PASSWORD}),
+        client=None,
+        lane=TestLane(),
+    )
+    (result,) = answer['results']
+    assert answer['ok'] is True
+    assert result['message'] == (
+        f"the connection's user, on 127.0.0.1:{database.port}, logged in and ran SELECT 1; pgvector is installed"
+        f' (skipped 127.0.0.1:{dead}: The database at 127.0.0.1:{dead} does not answer)'
+    )
+
+
+async def test_a_host_that_is_not_the_server_asked_for_is_passed_over_as_a_run_passes_it():
+    """A connection asking for read-write: a standby answers first and is skipped; the primary is tested."""
+    standby = await PgDatabase(params={'in_hot_standby': 'on', 'default_transaction_read_only': 'on'}).start()
+    primary = await PgDatabase(params={'in_hot_standby': 'off', 'default_transaction_read_only': 'off'}).start()
+    answer = await run_connection_test(
+        _login_type(read_tier=False),
+        ('sales',),
+        grant_for=_hosts_grants([standby.port, primary.port], {'user': 'app', 'password': PASSWORD}, 'read-write'),
+        client=None,
+        lane=TestLane(),
+    )
+    (result,) = answer['results']
+    assert answer['ok'] is True and f'on 127.0.0.1:{primary.port},' in result['message']
+    assert f'skipped 127.0.0.1:{standby.port}: is not a read-write server' in result['message']
+    # The statements ran on the primary only
+    assert standby.queries == [] and primary.queries == [b'SELECT 1', b'SELECT NULL::vector']
+
+    # No host is one: the run's refusal, each host's words beside it
+    none = await run_connection_test(
+        _login_type(read_tier=False),
+        ('sales',),
+        grant_for=_hosts_grants([standby.port], {'user': 'app', 'password': PASSWORD}, 'primary'),
+        client=None,
+        lane=TestLane(),
+    )
+    (result,) = none['results']
+    assert result['refusal'] == 'no_suitable_host'
+
+
+async def test_a_host_list_none_of_which_answers_fails_naming_each_host():
+    dead, other = _dead_port(), _dead_port()
+    answer = await run_connection_test(
+        _login_type(read_tier=False),
+        ('sales',),
+        grant_for=_hosts_grants([dead, other], {'user': 'app', 'password': PASSWORD}),
+        client=None,
+        lane=TestLane(),
+    )
+    (result,) = answer['results']
+    assert (result['ok'], result['refusal']) == (False, 'upstream_unreachable')
+    assert result['message'].startswith('No host of the connection answers (skipped ')
+    assert f'127.0.0.1:{dead}:' in result['message'] and f'127.0.0.1:{other}:' in result['message']

@@ -122,7 +122,7 @@ import secrets
 import ssl
 import struct
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from ..identity import EngineRef
 from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered, is_loopback
@@ -1598,9 +1598,11 @@ _PROBE_COLLATION = 45
 
 
 async def probe(
-    open_upstream: Callable[[Upstream], Awaitable[Tuple[asyncio.StreamReader, asyncio.StreamWriter]]],
+    lane: LoginLane,
     upstream: Upstream,
     statements: Sequence[bytes],
+    *,
+    tried: Optional[List[Tuple[str, Optional[str]]]] = None,
 ) -> List[Optional[str]]:
     """
     Log in to a database exactly as a run does, run each statement, and quit (a connection's Test).
@@ -1611,9 +1613,11 @@ async def probe(
     judged: an ERR fails it, anything else ran.
 
     Args:
-        open_upstream: The lane's ``open``.
+        lane: The login lane (its ``open``).
         upstream: Where and as whom (``LoginLane.upstream_for``).
         statements: The statements to run.
+        tried: As postgres's probe takes it; a MySQL connection names one
+            host, so nothing is skipped and it is left as given.
 
     Returns:
         Per statement, None when it ran, else the SQLSTATE it failed with;
@@ -1624,7 +1628,7 @@ async def probe(
             number and SQLSTATE when the database refused the login,
             ``upstream_lost`` when it broke off.
     """
-    reader, writer = await open_upstream(upstream)
+    reader, writer = await lane.open(upstream)
     channel = _Channel(reader, writer)
     flags = _PROBE_FLAGS | (CLIENT_CONNECT_WITH_DB if upstream.database else 0)
     login = _NodeLogin(flags, 1 << 24, _PROBE_COLLATION, '', b'', upstream.database, CACHING_SHA2, b'')

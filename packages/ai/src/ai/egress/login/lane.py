@@ -122,6 +122,10 @@ MAX_ENGINE_LOGINS = 32
 #: (each held until its login timeout) on the proxy every tenant shares
 MAX_ENGINE_WAITERS = 256
 
+#: PBKDF2 derivations the lane runs at once, for every login it makes (a node's
+#: or a connection Test's), so its logins never take the shared pool's every worker
+MAX_DERIVATIONS = 4
+
 #: The largest root certificate a connection may carry (PEM text); a client certificate chain too
 MAX_ROOTCERT = 64 * 1024
 
@@ -538,6 +542,8 @@ class LoginLane:
         self._pending: Dict[int, asyncio.StreamWriter] = {}
         self._pending_seq = 0
         self._engine_gates: Dict[str, List[Any]] = {}
+        # Every login's key derivation, a run's or a Test's, at most MAX_DERIVATIONS at once
+        self._derivations = asyncio.Semaphore(MAX_DERIVATIONS)
 
     # -------------------------------------------------------------------------
     # The engine
@@ -640,6 +646,31 @@ class LoginLane:
         except IdentityError as error:
             raise LoginRefused(error.code, str(error)) from None
 
+        # Steps 3 and 4: the database the connection allows, and the tier (admit)
+        tier = self.admit(grant, database)
+        upstream = await self.upstream_for(ctype, grant, protocol, database, tier, engine_id=engine.engine_id)
+        return grant, upstream
+
+    def admit(self, grant: Grant, database: str) -> str:
+        """
+        Whether a login on a grant may reach a database, and as which user: steps 3 and 4 of :meth:`authorize`.
+
+        The one decision a node's login and a connection's Test both take
+        (``connection_test``), so a Test never logs in where a run could not.
+
+        Args:
+            grant: The grant: its targets (the databases the connection
+                allows of those asked) and its scopes (the tier names).
+            database: The database to log in to.
+
+        Returns:
+            The tier: ``write`` (the connection's user) when the grant holds
+            it, else ``read`` (its read-only user).
+
+        Raises:
+            LoginRefused: ``tier_name_database`` (a tier's name as a
+                database), ``database_not_allowed``, ``no_scope``.
+        """
         # Step 3: the database must be one the connection allows (D1), always:
         # a node declares its database as a target, and a connection that
         # allows none reaches none. Postgres fixes it for the connection; on
@@ -653,13 +684,30 @@ class LoginLane:
         # Step 4: the tier: write logs in as the connection's user, read as its
         # read-only user, never falling back to the write user (R75)
         if WRITE_SCOPE in grant.scopes:
-            tier = WRITE_SCOPE
-        elif READ_SCOPE in grant.scopes:
-            tier = READ_SCOPE
-        else:
-            raise LoginRefused('no_scope', 'The approval grants neither read nor write')
-        upstream = await self.upstream_for(ctype, grant, protocol, database, tier, engine_id=engine.engine_id)
-        return grant, upstream
+            return WRITE_SCOPE
+        if READ_SCOPE in grant.scopes:
+            return READ_SCOPE
+        raise LoginRefused('no_scope', 'The approval grants neither read nor write')
+
+    async def derive(self, work: Callable[[], bytes]) -> bytes:
+        """
+        A login's key derivation (SCRAM's PBKDF2) on the worker pool, at most :data:`MAX_DERIVATIONS` at once.
+
+        Every login the lane makes derives here, a node's or a connection
+        Test's. A derivation keeps its slot until its worker is done, even
+        when its login is cut meanwhile (a running worker cannot be stopped),
+        so the lane never has more than that many workers busy.
+
+        Args:
+            work: The derivation, run on the worker pool.
+
+        Returns:
+            What it returns.
+        """
+        await self._derivations.acquire()
+        future = asyncio.get_running_loop().run_in_executor(None, work)
+        future.add_done_callback(lambda _: self._derivations.release())
+        return await asyncio.shield(future)
 
     async def upstream_for(
         self, ctype: CredentialType, grant: Grant, protocol: str, database: str, tier: str, *, engine_id: str = ''
@@ -1329,6 +1377,7 @@ def host_order(upstream: Upstream) -> Iterator[Tuple[str, Upstream]]:
 
 __all__: List[str] = [
     'CONNECT_TIMEOUT',
+    'MAX_DERIVATIONS',
     'MAX_ENGINE_LOGINS',
     'MAX_ENGINE_WAITERS',
     'MAX_PENDING_LOGINS',
