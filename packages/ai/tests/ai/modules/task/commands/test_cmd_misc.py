@@ -20,7 +20,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import rocketlib
 
+from ai.common import node_config
 from ai.egress.credential_types import load_credential_types
 from ai.egress.keyring import AccountRef, keyring_backend, set_keyring_backend
 from ai.egress.rules import target_refusal
@@ -2476,11 +2478,35 @@ class _Connections:
 
 @pytest.fixture
 def connections(monkeypatch):
-    """The registered keyring for the validation tests, Qdrant's scopes field taking lowercase names only; removed after."""
+    """
+    The registered keyring for the validation tests, Qdrant's scopes field taking lowercase names only; removed after.
+
+    The node reads its collection as a FIELD scope, as store_qdrant did before R121 A1 made it a
+    per-call one (whose value takes no part in the grant, so none of these checks reads it): the
+    checks of a field a scope reads (V2-V4, rule 6) are what these tests are about.
+    """
     schemas = copy.deepcopy(dict(load_credential_types()))
     [scopes] = [prop for prop in schemas['qdrant']['properties'] if prop['path'] == 'scopes']
     scopes['item']['pattern'] = '^[a-z_]+$'
     monkeypatch.setattr(task_credentials, 'load_credential_types', lambda: schemas)
+    served, schema_of = rocketlib.getServiceDefinition, node_config.node_schema
+
+    def field_scoped(provider):
+        service = served(provider)
+        if provider == 'qdrant' and service:
+            service = {**service, 'credentials': {'type': 'qdrant', 'scopes': [{'field': 'collection'}]}}
+        return service
+
+    def configured(provider):
+        # the collection is configuration again, not a parameter (a field scope's rule, D3)
+        schema = schema_of(provider)
+        if provider == 'qdrant' and isinstance(schema, dict):
+            params = [param for param in schema.get('params') or [] if param.get('field') != 'collection']
+            schema = {**schema, 'params': params}
+        return schema
+
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', field_scoped)
+    monkeypatch.setattr(node_config, 'node_schema', configured)
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {**payload, 'errors': [], 'warnings': []})
     monkeypatch.setattr(cmd_misc, 'record_requirements', AsyncMock())
     before = keyring_backend()

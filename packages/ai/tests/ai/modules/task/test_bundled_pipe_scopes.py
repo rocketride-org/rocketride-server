@@ -163,23 +163,56 @@ def _qdrant_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _postgres_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
+    """A webhook -> PostgreSQL pipeline, the database node configured with ``config``."""
+    return {
+        'project_id': 'scopeGuard',
+        'source': 'hook',
+        'components': [
+            {'id': 'hook', 'provider': 'webhook', 'config': {}},
+            {
+                'id': 'db_1',
+                'provider': 'db_postgres',
+                'config': config,
+                'input': [{'lane': 'questions', 'from': 'hook'}],
+            },
+        ],
+    }
+
+
 @pytest.mark.parametrize(
     'config',
     [
         # The current shape
+        {'database': '${ROCKETRIDE_DATABASE}'},
+        # An old profile shape, which the conversion rewrites and keeps the database of
+        {
+            'profile': 'default',
+            'default': {'database': '${ROCKETRIDE_DATABASE}', 'host': 'db.example.com', 'password': 'old-password'},
+        },
+    ],
+    ids=['current', 'old-profile'],
+)
+def test_a_scope_field_set_from_the_environment_is_still_refused_after_the_conversion(config):
+    """The conversion never makes a scope field from the environment pass: the guard still names it."""
+    problems = _scope_problems('guard', _postgres_pipeline(config))
+
+    # The scope read refuses it, not the conversion: the converted config kept the placeholder
+    assert len(problems) == 1 and problems[0].startswith('guard db_1: ')
+    assert 'conversion:' not in problems[0] and 'database' in problems[0]
+
+
+@pytest.mark.parametrize(
+    'config',
+    [
         {'collection': '${ROCKETRIDE_COLLECTION}'},
-        # An old profile shape, which the conversion rewrites and keeps the collection of
         {'profile': 'cloud', 'cloud': {'collection': '${ROCKETRIDE_COLLECTION}', 'apikey': 'old-key'}},
     ],
     ids=['current', 'old-profile'],
 )
-def test_a_collection_set_from_the_environment_is_still_refused_after_the_conversion(config):
-    """The conversion never makes a scope field from the environment pass: the guard still names it."""
-    problems = _scope_problems('guard', _qdrant_pipeline(config))
-
-    # The scope read refuses it, not the conversion: the converted config kept the placeholder
-    assert len(problems) == 1 and problems[0].startswith('guard store_1: ')
-    assert 'conversion:' not in problems[0] and 'collection' in problems[0]
+def test_a_per_call_collection_set_from_the_environment_passes_the_guard(config):
+    """Qdrant's collection is a per-call scope (R121 A1): its value takes no part in the grant, so it may come from anywhere (R344)."""
+    assert _scope_problems('guard', _qdrant_pipeline(config)) == []
 
 
 @pytest.mark.parametrize('relpath', [path for path in _bundled() if path.endswith('.pipe')])

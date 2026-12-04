@@ -593,13 +593,15 @@ async def test_types_lists_each_type_with_its_label_and_fields_and_never_where_i
     qdrant = by_type['qdrant']
     assert set(qdrant) == {'type', 'label', 'description', 'fields'}
     assert qdrant['label'] == 'Qdrant' and qdrant['description']
-    assert [field['path'] for field in qdrant['fields']] == ['url', 'apikey', 'scopes']
-    assert [bool(field.get('secret')) for field in qdrant['fields']] == [False, True, False]
+    assert [field['path'] for field in qdrant['fields']] == ['url', 'apikey', 'scopes', 'caCertificate']
+    assert [bool(field.get('secret')) for field in qdrant['fields']] == [False, True, False, False]
     assert 'openai' in by_type
     labels = [kind['label'].lower() for kind in body['types']]
     assert labels == sorted(labels)
     # Where a credential is sent and what it may reach stay on the server
-    assert 'auth' not in json.dumps(body) and '$apikey' not in json.dumps(body)
+    # (no type's member: a description may well say "authentication")
+    assert not [kind['type'] for kind in body['types'] if {'auth', 'allow', 'deny', 'origin'} & set(kind)]
+    assert '$apikey' not in json.dumps(body)
     assert keyring.calls == []
 
 
@@ -1589,10 +1591,16 @@ def _pem_root() -> str:
     [
         {'type': 'openai', 'fields': {}, 'secretFields': {}},
         {'type': 'openai', 'fields': {}, 'secretFields': None},
-        {'type': 'qdrant', 'secretFields': {}},
-        {'type': 'qdrant', 'secretFields': None},
+        # A type with an address field as well (qdrant's key is optional since R121 A1)
+        {'type': 'dashscope', 'fields': {'url': 'https://dashscope.example.com'}, 'secretFields': {}},
+        {'type': 'dashscope', 'fields': {'url': 'https://dashscope.example.com'}, 'secretFields': None},
     ],
-    ids=['openai with empty secretFields', 'openai with secretFields omitted', 'qdrant with empty', 'qdrant omitted'],
+    ids=[
+        'openai with empty secretFields',
+        'openai with secretFields omitted',
+        'dashscope with empty',
+        'dashscope omitted',
+    ],
 )
 async def test_a_type_that_requires_its_key_refuses_a_connection_without_it_naming_apikey(keyring, over):
     args = _create_args(**over)
@@ -1624,12 +1632,17 @@ async def test_an_update_with_empty_secret_fields_clears_an_optional_key_and_is_
     assert secret_fields(keyring.secrets['own-local']) == {'apikey': ROTATED}
 
     # A type that requires its key keeps it: the update is refused, naming the field
+    keyring.add('own-dashscope', ORG, 'user', USER, provider='dashscope')
     before = len(keyring.updated)
     with pytest.raises(TaskError) as refused:
-        await _call(conn, 'update', credentialId='own', secretFields={})
+        await _call(conn, 'update', credentialId='own-dashscope', secretFields={})
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
-    assert str(refused.value) == 'A qdrant connection needs apikey in secretFields'
-    assert len(keyring.updated) == before and 'own' not in keyring.secrets
+    assert str(refused.value) == 'A dashscope connection needs apikey in secretFields'
+    assert len(keyring.updated) == before and 'own-dashscope' not in keyring.secrets
+
+    # A qdrant connection's key is optional (a keyless Qdrant, R121 A1): cleared as well
+    listed = await _call(conn, 'update', credentialId='own', secretFields={})
+    assert keyring.secrets['own'] == '{}' and listed['type'] == 'qdrant'
 
 
 @pytest.mark.asyncio
@@ -3306,14 +3319,16 @@ async def test_a_connection_saved_through_the_command_is_one_the_proxy_can_use(f
     lookup a node's request makes finds where to send and what to place.
     """
     conn = _conn()
-    created = await _call(conn, 'create', **_create_args(fields={'url': 'https://q.example.com', 'scopes': ['docs']}))
+    # The port written: the lookup is what this is about, not a type's default port
+    url = 'https://q.example.com:6333'
+    created = await _call(conn, 'create', **_create_args(fields={'url': url, 'scopes': ['docs']}))
     ref = file_keyring.get(created['id'])
     store = KeyringAccountStore(lambda control_id, node_id: (ref, (), ('docs',)) if node_id == 'qdrant_1' else None)
     control = '=control/' + 'a' * 32
 
     grant = await store.lookup(control, 'qdrant_1', 'qdrant')
 
-    assert grant is not None and grant.origin == 'https://q.example.com'
+    assert grant is not None and grant.origin == url
     assert dict(grant.secrets) == {'apikey': APIKEY} and grant.targets == ('docs',)
     assert render_auth(credential_types().get('qdrant'), grant).headers == (('api-key', APIKEY),)
 
