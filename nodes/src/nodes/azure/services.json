@@ -166,11 +166,14 @@
 	//		request goes to the egress proxy, which signs it with the key
 	//		(Shared Key); the node holds no key. The containers are the node's
 	//		scope, so they are configuration, and the connection must list
-	//		each.
+	//		each. The account label the node's paths start with must be the
+	//		connection's account: a start and a validation refuse a node whose
+	//		chosen connection is for another account, naming both (matches)
 	//
 	"credentials": {
 		"type": "azure_blob",
-		"scopes": [{ "field": "containers" }]
+		"scopes": [{ "field": "containers" }],
+		"matches": { "account": "parameters.account" }
 	},
 	"legacy": {
 		"profiles": {},
