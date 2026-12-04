@@ -54,6 +54,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import re
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Iterable, List, Optional, Protocol, Tuple, Union
 from urllib.parse import urlsplit
@@ -330,6 +331,21 @@ def _forward_head(method: str, target: str, head: bytes) -> Tuple[str, int, byte
 #: The longest chunk-size line of a chunked request body (its size in hex, any extensions).
 _MAX_CHUNK_LINE = 4096
 
+#: A chunk-size line, its CRLF taken off: 1 to 16 hex digits, then any extensions in
+#: visible ASCII (never Python's int(text, 16) leniency: 0x10, 1_0, +10)
+_CHUNK_LINE = re.compile(rb'[0-9A-Fa-f]{1,16}(?:;[\x20-\x7e\t]*)?')
+
+
+def _strict_line(line: bytes) -> None:
+    """
+    Refuse a line (its CRLF taken off) holding a bare CR or LF: a downstream that ends a line there frames another request.
+
+    Raises:
+        ValueError: The line holds one.
+    """
+    if b'\r' in line or b'\n' in line:
+        raise ValueError('A request line or header holds a bare CR or LF')
+
 
 def _body_framing(head: bytes) -> Tuple[str, int]:
     """
@@ -349,6 +365,13 @@ def _body_framing(head: bytes) -> Tuple[str, int]:
     """
     lengths: List[str] = []
     codings: List[str] = []
+    lines = head.split(b'\r\n')
+    # Every line exactly as a strict downstream reads it: no bare CR or LF inside
+    # one, and no obs-fold (a header continued on a line starting with SP or HTAB)
+    for raw in lines:
+        _strict_line(raw)
+    if any(raw[:1] in (b' ', b'\t') for raw in lines[1:]):
+        raise ValueError('A header continued on another line (obs-fold) is not forwarded')
     for line in head.decode('latin-1').split('\r\n')[1:]:
         name, _, value = line.partition(':')
         name = name.strip().lower()
@@ -371,14 +394,16 @@ def _body_framing(head: bytes) -> Tuple[str, int]:
 
 async def _forward_body(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, framing: Tuple[str, int]) -> None:
     """
-    Send on exactly one request's body, as its head framed it, then half-close: the engine's side is read no more.
+    Send on exactly one request's body, as its head framed it; the engine's side is read no more.
 
     A second request pipelined after it (or bytes a disagreeing framing
     would read as one) never reaches the destination: through the
     operator's proxy it would be routed by its own request line, unchecked;
     direct, its own Host could name another site on the checked address.
-    A body that breaks off or breaks its framing closes the destination's
-    side, so it never sees a partial request as whole.
+    A body that breaks off or breaks its framing (a chunk size that is not
+    1 to 16 hex digits, a bare CR or LF in a line) closes the destination's
+    side, so it never sees a partial request as whole. No FIN follows a
+    whole body: the destination's side stays open for its response.
 
     Args:
         reader: The engine's connection, past the request head.
@@ -399,15 +424,17 @@ async def _forward_body(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
         else:
             while True:
                 line = await reader.readuntil(b'\r\n')
-                size_text = line[:-2].split(b';', 1)[0].strip()
-                if not 0 < len(size_text) <= 16 or len(line) > _MAX_CHUNK_LINE:
+                if len(line) > _MAX_CHUNK_LINE or not _CHUNK_LINE.fullmatch(line[:-2]):
                     raise ValueError('a chunk size line')
-                size = int(size_text, 16)
+                size = int(line[:-2].split(b';', 1)[0], 16)
                 writer.write(line)
                 if size == 0:
-                    # the trailer section, up to its blank line
+                    # the trailer section, up to its blank line, each line strict
                     while True:
                         trailer = await reader.readuntil(b'\r\n')
+                        _strict_line(trailer[:-2])
+                        if trailer[:1] in (b' ', b'\t'):
+                            raise ValueError('a trailer continued on another line')
                         writer.write(trailer)
                         if trailer == b'\r\n':
                             break
@@ -417,9 +444,11 @@ async def _forward_body(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                     raise ValueError('a chunk ends with CRLF')
                 writer.write(data)
                 await writer.drain()
+        # No FIN after the body: nginx (proxy_ignore_client_abort off) and Squid
+        # (half_closed_clients off) read one as the client gone and drop the
+        # response. The engine's side is read no more; the destination's stays
+        # open until its response ends (the handler closes it then)
         await writer.drain()
-        if writer.can_write_eof():
-            writer.write_eof()
     except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError, ConnectionError, OSError):
         writer.close()
 

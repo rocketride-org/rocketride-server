@@ -65,6 +65,21 @@ class _Identity:
             raise IdentityError(403, 'not_held', 'no')
 
 
+async def _quiet_read(reader, quiet=0.5):
+    """Every byte that arrives until none has for ``quiet`` seconds, or the sender closes: what reached a destination."""
+    import asyncio
+
+    data = b''
+    while True:
+        try:
+            chunk = await asyncio.wait_for(reader.read(65536), quiet)
+        except asyncio.TimeoutError:
+            return data
+        if not chunk:
+            return data
+        data += chunk
+
+
 @pytest.fixture(scope='module')
 def stack():
     core = ProxyCore(workers=2, name='egress-connect-test')
@@ -97,8 +112,8 @@ def stack():
     http_port = core.add_tcp_listener('http-echo', http_echo, '127.0.0.1').port
 
     async def http_all(reader, writer):
-        # a plain-HTTP destination that answers, once its sender half-closes, with every byte it received
-        data = await reader.read(-1)
+        # a plain-HTTP destination that answers, once the bytes stop coming, with every byte it received
+        data = await _quiet_read(reader)
         writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n' % len(data) + data)
         await writer.drain()
         writer.close()
@@ -438,8 +453,8 @@ def behind_proxy(stack):
             await asyncio.gather(pipe(reader, up_writer), pipe(up_reader, writer))
             writer.close()
             return
-        # a request in absolute form: answered here, once its sender half-closes, with every byte received
-        body = head.encode('latin-1') + await reader.read(-1)
+        # a request in absolute form: answered here, once the bytes stop coming, with every byte received
+        body = head.encode('latin-1') + await _quiet_read(reader)
         writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n' % len(body) + body)
         await writer.drain()
         writer.close()
@@ -672,3 +687,84 @@ def test_a_request_whose_body_framing_is_ambiguous_is_refused_before_anything_is
     status, body = _forwarded(port, _request('POST', host, *headers) + 'hello' + _SMUGGLED)
     assert status.startswith('HTTP/1.1 400') and words in body
     assert behind_proxy['heads'][before:] == []
+
+
+def test_no_fin_follows_a_forwarded_body_so_a_destination_that_drops_a_half_closed_client_still_answers(stack):
+    """Egres's audit, gap 1: nginx and Squid by default drop a client that half-closes; the listener sends no FIN."""
+    import asyncio
+
+    from ai.egress.core import ProxyCore
+
+    core = ProxyCore(workers=1, name='egress-connect-nofin-test')
+    core.start()
+
+    async def strict(reader, writer):
+        # answers only while its client has not half-closed: a FIN first and it drops the request, as nginx does
+        head = await reader.readuntil(b'\r\n\r\n')
+        body = await reader.readexactly(5)
+        try:
+            await asyncio.wait_for(reader.read(1), 0.5)
+            writer.close()  # EOF (or a byte): the client is taken as gone
+            return
+        except asyncio.TimeoutError:
+            pass
+        writer.write(
+            b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n' % len(head + body) + head + body
+        )
+        await writer.drain()
+        writer.close()
+
+    strict_port = core.add_tcp_listener('nginx-like', strict, '127.0.0.1').port
+    try:
+        conn = socket.create_connection(('127.0.0.1', stack['port']), timeout=10)
+        with conn:
+            conn.sendall((_request('POST', f'echo.test:{strict_port}', 'Content-Length: 5') + 'hello').encode())
+            data = b''
+            while chunk := conn.recv(65536):
+                data += chunk
+        assert data.startswith(b'HTTP/1.1 200') and data.endswith(b'hello')
+    finally:
+        core.stop()
+
+
+@pytest.mark.parametrize(
+    'payload',
+    [
+        # a bare LF hides a Transfer-Encoding a lenient downstream would read beside Content-Length
+        'POST http://{host}/ HTTP/1.1\r\nHost: a\r\nContent-Length: 60\r\nX: y\nTransfer-Encoding: chunked\r\n\r\n'
+        '0\r\n\r\n',
+        'POST http://{host}/ HTTP/1.1\r\nHost: a\r\nX: y\rTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\nx',
+        # obs-fold: a header continued on the next line
+        'POST http://{host}/ HTTP/1.1\r\nHost: a\r\nX: y\r\n Transfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\nx',
+    ],
+    ids=['bare lf in the head', 'bare cr in the head', 'obs-fold'],
+)
+def test_a_head_a_downstream_could_frame_otherwise_is_refused_before_anything_is_sent(
+    forward_path, behind_proxy, payload
+):
+    port, host = forward_path
+    before = len(behind_proxy['heads'])
+    head, rest = payload.format(host=host).split('\r\n\r\n', 1)
+    # the node's credentials, so the refusal is the framing's, never the policy's
+    head += f'\r\nProxy-Authorization: Bearer {LABEL}\r\nx-rr-engine: {TOKEN}'
+    status, body = _forwarded(port, head + '\r\n\r\n' + rest + _SMUGGLED)
+    assert status.startswith('HTTP/1.1 400') and ('bare CR or LF' in body or 'obs-fold' in body)
+    assert behind_proxy['heads'][before:] == []
+
+
+@pytest.mark.parametrize(
+    'chunks',
+    [
+        '0x5\r\nhello\r\n0\r\n\r\n',
+        '+5\r\nhello\r\n0\r\n\r\n',
+        '0_5\r\nhello\r\n0\r\n\r\n',
+        '5\r\nhello\r\n0\r\nX: a\nY: b\r\n\r\n',
+    ],
+    ids=['0x prefix', 'plus sign', 'underscore', 'bare lf in a trailer'],
+)
+def test_a_chunked_body_framed_loosely_never_reaches_the_destination_as_a_request(forward_path, chunks):
+    port, host = forward_path
+    status, seen = _forwarded(port, _request('POST', host, 'Transfer-Encoding: chunked') + chunks + _SMUGGLED)
+    # the destination's side is closed mid-body: no answer, or nothing past the head; never the second request
+    assert '169.254.169.254' not in seen and 'meta-data' not in seen
+    assert 'hello' not in seen or chunks.startswith('5\r\n')
