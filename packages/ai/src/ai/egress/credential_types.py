@@ -4046,9 +4046,21 @@ def _ask_engine() -> Mapping[str, Any]:
     """
     Ask the engine for its credential types: the one place that does.
 
+    The list of custom services is always explicit: the definitions of the
+    nodes the server serves (``ai.modules.task.node_store.custom()``), the
+    list validation passes. An empty list would not mean "none": the engine
+    reads it as a call that brings no custom services, and keeps the custom
+    services of any call already active on the asking thread (services.cpp,
+    "Custom services"). Asked with the served list, which replaces whatever
+    is active there, the proxy's table is the shared types, the registered
+    nodes' and the served nodes' own, whichever thread asks first: what
+    validation sees, so a served node's own type is in it. Only a server
+    serving no node still passes an empty list.
+
     Returns:
-        ``rocketlib.getCredentialTypes([])`` as plain dicts; ``{}`` in a
-        process with no engine (the egress package run on its own).
+        ``rocketlib.getCredentialTypes(node_store.custom())`` as plain
+        dicts; ``{}`` in a process with no engine (the egress package run
+        on its own).
     """
     # Imported here: the egress package stands alone, and rocketlib's binding
     # exists only inside the engine's process
@@ -4056,7 +4068,16 @@ def _ask_engine() -> Mapping[str, Any]:
         from rocketlib import IJson, getCredentialTypes
     except ImportError:
         return {}
-    return IJson.toDict(getCredentialTypes([]))
+
+    # The served nodes' definitions, imported here as well: none when the
+    # egress package runs without the server's task module
+    try:
+        from ai.modules.task import node_store
+
+        served = node_store.custom()
+    except ImportError:
+        served = []
+    return IJson.toDict(getCredentialTypes(served))
 
 
 def load_credential_types() -> Mapping[str, Any]:

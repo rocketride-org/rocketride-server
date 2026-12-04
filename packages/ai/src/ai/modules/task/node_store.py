@@ -89,6 +89,13 @@ def start() -> None:
     _definitions.update(definitions)
     _schemas.update(schemas)
 
+    # The egress proxy started before this (it reads the credential types as it starts) and asked the engine
+    # with no served nodes yet: its table is asked again, now with them, so a served node's own credential
+    # type is served too (R384). Its holders read the table at each lookup, so they all see the new one
+    from ai.egress.credential_types import forget_credential_types
+
+    forget_credential_types()
+
 
 def _schemas_of(listed: Any, providers: Iterable[str]) -> Dict[str, Dict[str, Any]]:
     """The resolved schema the engine made of each served definition: provider -> what `resolveConfig` consumes.

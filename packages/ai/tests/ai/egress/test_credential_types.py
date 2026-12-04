@@ -2431,6 +2431,72 @@ def test_an_empty_answer_is_not_kept_so_a_table_held_from_before_the_registry_fi
     assert len(asked) == kept
 
 
+def _served_nodes(monkeypatch, node_store):
+    """Stand ``node_store`` in for ``ai.modules.task.node_store``, as ``_ask_engine`` imports it; None makes it unimportable."""
+    import sys
+    from types import ModuleType
+
+    monkeypatch.setitem(sys.modules, 'ai.modules.task.node_store', node_store)
+    package = sys.modules.get('ai.modules.task')
+    if package is None:
+        # A package, so the import looks for the submodule (and finds None) rather than the attribute
+        package = ModuleType('ai.modules.task')
+        package.__path__ = []
+        monkeypatch.setitem(sys.modules, 'ai.modules.task', package)
+    if node_store is None:
+        monkeypatch.delattr(package, 'node_store', raising=False)
+    else:
+        monkeypatch.setattr(package, 'node_store', node_store, raising=False)
+
+
+def _engine(monkeypatch, answer):
+    """A ``rocketlib`` whose ``getCredentialTypes`` records each list it is asked with and answers ``answer``."""
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    asked = []
+
+    def get_credential_types(custom):
+        asked.append(custom)
+        return answer
+
+    rocketlib = ModuleType('rocketlib')
+    rocketlib.getCredentialTypes = get_credential_types
+    rocketlib.IJson = SimpleNamespace(toDict=lambda value: value)
+    monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib)
+    return asked
+
+
+def test_the_engine_is_asked_with_the_served_nodes_list_never_an_empty_one_and_once(monkeypatch):
+    # An empty list keeps the custom services of a call already active on the asking thread
+    # (services.cpp, "Custom services"), so the table is asked for with the served nodes'
+    # definitions, the list validation passes, whatever thread asks first
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(module, '_answer', None)
+    monkeypatch.setattr(module, '_built', None)
+    served = [{'protocol': 'served_node://', 'properties': []}]
+    store = SimpleNamespace(custom=lambda: list(served))
+    _served_nodes(monkeypatch, store)
+    asked = _engine(monkeypatch, fixture_schemas())
+
+    answer = load_credential_types()
+    assert 'qdrant' in answer and 'qdrant' in credential_types()
+    assert load_credential_types() is answer
+    assert asked == [served]
+
+
+def test_without_the_task_module_the_engine_is_asked_with_an_empty_list(monkeypatch):
+    # The egress package standing alone: no served nodes to name
+    monkeypatch.setattr(module, '_answer', None)
+    monkeypatch.setattr(module, '_built', None)
+    _served_nodes(monkeypatch, None)
+    asked = _engine(monkeypatch, fixture_schemas())
+
+    assert 'qdrant' in load_credential_types()
+    assert asked == [[]]
+
+
 # ==== gRPC types and base64 placements ===================================================
 
 
