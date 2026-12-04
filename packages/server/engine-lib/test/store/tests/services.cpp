@@ -3228,6 +3228,63 @@ TEST_CASE("store::Services::credentialTypes") {
         }
     }
 
+    SECTION("a checks member is checked in the proxy's words") {
+        // The checks made of a secret field's value when a connection is
+        // saved. The proxy's CHECKS_TAKEN and CHECKS_REFUSED
+        // (test_credential_types.py) are the same lists, and its _checks
+        // refuses each in these words. The fixture type is a plain one (url,
+        // apikey secret); the known checks are its SECRET_CHECKS
+        const std::vector<json::Value> taken{
+            R"js({ "apikey": "arangodb-jwt" })js"_json,
+        };
+        for (const auto &checks : taken) {
+            INFO(checks.toStyledString());
+            auto type = ownType();
+            type["checks"] = checks;
+            auto loaded = resolveDefinition(credentialNode(type));
+            REQUIRE_NO_ERROR(loaded);
+            // It rides the resolved type to the proxy
+            CHECK(loaded->serviceSchema["credentials"]["checks"] == checks);
+        }
+
+        const auto form = "has a \"checks\" that is not an object of its "
+                          "secret fields, each naming a check";
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js({})js"_json, form},
+            {R"js([])js"_json, form},
+            {R"js("arangodb-jwt")js"_json, form},
+            {R"js({ "apikey": 7 })js"_json, form},
+            {R"js({ "apikey": ["arangodb-jwt"] })js"_json, form},
+            {R"js({ "apikey": "jwt" })js"_json,
+             "has a \"checks\" naming jwt, which is no check the proxy makes "
+             "(arangodb-jwt)"},
+            {R"js({ "nope": "arangodb-jwt" })js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js({ "url": "arangodb-jwt" })js"_json,
+             "has a \"checks\" on $url, a field without \"secret\": true - "
+             "a check is made of a secret field only"},
+        };
+        for (const auto &[checks, refusal] : refused) {
+            INFO(checks.toStyledString());
+            auto type = ownType();
+            type["checks"] = checks;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+
+        // A login type may name one, of a secret field only (the proxy's
+        // test_a_type_names_no_checks_by_default_and_a_login_type_may_name_one)
+        auto login = loginType();
+        login["checks"] = R"js({ "password": "arangodb-jwt" })js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(login)));
+        login["checks"] = R"js({ "user": "arangodb-jwt" })js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(login)),
+                      Ec::InvalidParam,
+                      "has a \"checks\" on $user, a field without "
+                      "\"secret\": true - a check is made of a secret field "
+                      "only");
+    }
+
     SECTION("a defaultPort member is checked in the proxy's words") {
         // The port a connection's own URL goes to when it names none. The
         // proxy's DEFAULT_PORT_TAKEN and DEFAULT_PORT_REFUSED

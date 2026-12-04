@@ -36,6 +36,7 @@ from ai.egress import credential_types as module
 from ai.egress.credential_types import (
     LOGIN_BUDGETS,
     LOGIN_PROTOCOLS,
+    SECRET_CHECKS,
     UNBUILT_PROTOCOLS,
     ConnectionFieldError,
     CredentialType,
@@ -864,6 +865,53 @@ def test_a_custom_origin_form_both_parsers_take_is_read(custom):
 @pytest.mark.parametrize('custom, refusal', CUSTOM_ORIGIN_REFUSED)
 def test_a_custom_origin_form_both_parsers_refuse_is_refused_in_the_engines_words(custom, refusal):
     assert refusal in str(_refused(bearer('https://api.example.com', names=('url', 'apikey'), customOrigin=custom)))
+
+
+#: Forms of ``checks`` both parsers take on a plain type (url, apikey secret). The engine's test
+#: "a checks member is checked in the proxy's words" reads the same lists, on the same type.
+CHECKS_TAKEN = [{'apikey': 'arangodb-jwt'}]
+
+_CHECKS_FORM = 'has a "checks" that is not an object of its secret fields, each naming a check'
+
+#: Forms both refuse on that type, and the refusal each gets.
+CHECKS_REFUSED = [
+    ({}, _CHECKS_FORM),
+    ([], _CHECKS_FORM),
+    ('arangodb-jwt', _CHECKS_FORM),
+    ({'apikey': 7}, _CHECKS_FORM),
+    ({'apikey': ['arangodb-jwt']}, _CHECKS_FORM),
+    ({'apikey': 'jwt'}, 'has a "checks" naming jwt, which is no check the proxy makes (arangodb-jwt)'),
+    ({'nope': 'arangodb-jwt'}, 'reads $nope, which is none of its fields'),
+    (
+        {'url': 'arangodb-jwt'},
+        'has a "checks" on $url, a field without "secret": true - a check is made of a secret field only',
+    ),
+]
+
+
+@pytest.mark.parametrize('checks', CHECKS_TAKEN)
+def test_a_checks_form_both_parsers_take_is_read_by_field(checks):
+    ctype = parse_type('acme', bearer('https://api.example.com', names=('url', 'apikey'), checks=checks))
+    assert ctype.checks == tuple(sorted(checks.items()))
+
+
+@pytest.mark.parametrize('checks, refusal', CHECKS_REFUSED)
+def test_a_checks_form_both_parsers_refuse_is_refused_in_the_engines_words(checks, refusal):
+    assert refusal in str(_refused(bearer('https://api.example.com', names=('url', 'apikey'), checks=checks)))
+
+
+def test_a_type_names_no_checks_by_default_and_a_login_type_may_name_one():
+    assert parse_type('acme', bearer('https://api.example.com', names=('url', 'apikey'))).checks == ()
+    assert parse_type('acme_db', login('postgres', checks={'password': 'arangodb-jwt'})).checks == (
+        ('password', 'arangodb-jwt'),
+    )
+    refusal = 'has a "checks" on $user, a field without "secret": true - a check is made of a secret field only'
+    assert refusal in str(_refused(login('postgres', checks={'user': 'arangodb-jwt'}), name='acme_db'))
+
+
+def test_the_checks_a_type_may_name_are_the_engines_list():
+    # services.cpp's SecretChecks is the same list; ai.egress.secret_checks holds what each does
+    assert SECRET_CHECKS == frozenset({'arangodb-jwt'})
 
 
 #: Values of ``defaultPort`` both parsers take on a connection-origin type (url, apikey), and

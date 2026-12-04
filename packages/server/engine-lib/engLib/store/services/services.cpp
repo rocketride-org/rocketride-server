@@ -110,7 +110,7 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 33> TypeKeys{
+static constexpr std::array<const char *, 34> TypeKeys{
     "label",        "description",  "properties",    "origin",
     "auth",         "allow",        "deny",          "bodyTargets",
     "usage",        "includeUsage", "clientBase",    "authorize",
@@ -119,7 +119,7 @@ static constexpr std::array<const char *, 33> TypeKeys{
     "unprefixed",   "grpcMetadata", "objectPaths",   "tls",
     "test",         "testList",     "customOrigin",  "scopePatterns",
     "scopeListing", "defaultPort",  "timeouts",
-    "oneOf",        "connect"};
+    "oneOf",        "connect",      "checks"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -2552,6 +2552,53 @@ static Text checkTypeTest(const json::Value &test, bool grpc) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The checks a type's "checks" may name, each made of one secret
+///		field's value when a connection is saved: the proxy's SECRET_CHECKS
+///		(credential_types.py; ai.egress.secret_checks holds what each
+///		does). A change to one is a change to both
+//-------------------------------------------------------------------------
+static constexpr std::array<const char *, 1> SecretChecks{"arangodb-jwt"};
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "checks": {"<secret field>": "<check>"}, one or more
+///		of its fields, each naming one of SecretChecks as text. The fields
+///		are collected into refs for the check once the type's fields are
+///		expanded, where each must be a secret one (resolveCredentialType).
+///		The proxy's _checks, in the same words and order: the member's
+///		shape, then each check's name, by field name
+///	@param[in] checks
+///		The member as authored
+///	@param[out] refs
+///		The fields it names
+//-------------------------------------------------------------------------
+static Text checkChecks(const json::Value &checks, std::vector<Text> &refs) {
+    const auto form = "has a \"checks\" that is not an object of its secret "
+                      "fields, each naming a check";
+    if (!checks.isObject() || checks.empty()) return form;
+    const auto names = checks.getMemberNames();
+    for (const auto &name : names)
+        if (!checks[name].isString()) return form;
+    for (const auto &name : names) {
+        const auto check = checks[name].asString();
+        if (std::find_if(SecretChecks.begin(), SecretChecks.end(),
+                         [&](const char *known) { return check == known; }) ==
+            SecretChecks.end()) {
+            Text listed;
+            for (size_t index = 0; index < SecretChecks.size(); ++index) {
+                if (index) listed += ", ";
+                listed += SecretChecks[index];
+            }
+            return _ts("has a \"checks\" naming ", check,
+                       ", which is no check the proxy makes (", listed, ")");
+        }
+    }
+    for (const auto &name : names) refs.push_back(Text{name});
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a type's "oneOf": two or more groups of its fields, of which
 ///		a connection holds exactly one (every field of it non-empty).
 ///			[["user"], ["token"]]
@@ -2725,6 +2772,11 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
     for (const auto &name : properties)
         if (!name.isString() || name.asString().empty())
             return "has \"properties\" that are not property definition names";
+
+    // The checks made of its secret fields when a connection is saved; any
+    // type may name them, a login type too
+    if (decl.isMember("checks"))
+        if (auto wrong = checkChecks(decl["checks"], refs)) return wrong;
 
     // A login type - one with a "protocol" - is read on its own from here;
     // a read tier is a login type's alone. The login lane resolves a login
@@ -3860,6 +3912,12 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			suffix of two or more labels. No scheme, port, path or "*". The
 //			proxy matches a field's value only when it is one DNS label, on
 //			port 443 only. A login type takes none.
+//		"checks" (optional):
+//			{"<secret field>": "<check>"}: one or more of the type's secret
+//			fields, each naming one of SecretChecks (arangodb-jwt), a check
+//			the proxy makes of its value when a connection is saved (a
+//			secret the node's client checked when it started, which a
+//			converted node never holds). Any type, a login type too.
 //		"objectPaths" (optional):
 //			["/{scope}/{object*}", "/storage/v1/b/{scope}/o/{object}", ...]:
 //			1 to 8 paths where the provider takes an object's name as data
@@ -5004,6 +5062,19 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
                                   ", a field with \"secret\": true - a host is "
                                   "read from a plain field"));
         }
+    }
+
+    // A check is made of a secret field's value (the proxy's _checks, in
+    // the same words): a plain field is no secret a node's client checked
+    if (decl.isMember("checks")) {
+        std::vector<Text> secret;
+        collectSecretNames(*fields, secret);
+        for (const auto &field : decl["checks"].getMemberNames())
+            if (std::find(secret.begin(), secret.end(), Text{field}) ==
+                secret.end())
+                return refuse(_ts("has a \"checks\" on $", field,
+                                  ", a field without \"secret\": true - a "
+                                  "check is made of a secret field only"));
     }
 
     // The region field is the engine's to add; a host template reads a

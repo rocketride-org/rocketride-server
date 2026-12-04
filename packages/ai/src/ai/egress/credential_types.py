@@ -177,6 +177,12 @@ host template (the login lane resolves its origin itself), and holds instead:
   Two header placements may write the same header only when both are
   optional and each reads every field of a different group, so no
   connection ever writes both (ArangoDB's Basic user or its JWT).
+- ``checks``: ``{"<secret field>": "<check>"}``, one or more of the type's
+  secret fields, each naming a check of :data:`SECRET_CHECKS` made of its
+  value when a connection is saved (``ai.egress.secret_checks``): a secret
+  the node's client checked when it started (ArangoDB's token, judged as
+  python-arango judged it) is checked there instead, since a converted
+  node never holds it. Any type may declare one, a login type too.
 """
 
 from __future__ import annotations
@@ -255,8 +261,17 @@ SCHEMA_KEYS = frozenset(
         'oneOf',
         # The hosts a labelled CONNECT tunnel for a connection of the type may reach (R295)
         'connect',
+        # The named checks made of a secret field's value when a connection is saved
+        'checks',
     }
 )
+
+#: The checks a type's ``checks`` may name, each made of one secret field's value when a
+#: connection is saved (``ai.egress.secret_checks`` holds what each does). The engine's
+#: SecretChecks (services.cpp) is the same list: a change to one is a change to both.
+SECRET_CHECKS: FrozenSet[str] = frozenset({'arangodb-jwt'})
+
+_CHECKS_FORM = 'has a "checks" that is not an object of its secret fields, each naming a check'
 
 #: The methods a type's HTTP test may send.
 TEST_METHODS = frozenset({'GET', 'HEAD', 'POST', 'PUT'})
@@ -1184,6 +1199,9 @@ class CredentialType:
             of the type may reach, and no other (``connect``, R295); empty
             when the type lists none, and open egress judges its tunnels as
             any label's.
+        checks: Each secret field a check is made of when a connection is
+            saved, with the check's name (``checks``, :data:`SECRET_CHECKS`),
+            by field; empty when it names none.
     """
 
     name: str
@@ -1220,6 +1238,7 @@ class CredentialType:
     test_list: Optional[TypeTest] = None
     one_of: Tuple[Tuple[str, ...], ...] = ()
     connect_hosts: Tuple[ConnectHost, ...] = ()
+    checks: Tuple[Tuple[str, str], ...] = ()
 
     def region(self, region_id: Any) -> Optional[Region]:
         """
@@ -2369,6 +2388,57 @@ def _fields_named(properties: Any, name: str, found: List[Mapping[str, Any]]) ->
                     _fields_named(branch['properties'], name, found)
 
 
+def _checks(
+    schema: Mapping[str, Any], where: str, fields: Tuple[str, ...], secret: FrozenSet[str]
+) -> Tuple[Tuple[str, str], ...]:
+    """
+    Read a type's ``checks``: ``{"<secret field>": "<check>"}``, each check one of :data:`SECRET_CHECKS`.
+
+    The same check as the engine's (services.cpp, checkChecks and
+    resolveCredentialType), in the same words and order: the member's
+    shape, then each check's name, then each field the type has, then each
+    one secret. Fields are read in name order, as the engine's JSON lists
+    an object's members.
+
+    Args:
+        schema: The type's schema.
+        where: What a refusal names.
+        fields: The type's fields' short names.
+        secret: The short names of its fields marked ``secret: true``.
+
+    Returns:
+        Each field and its check, by field; empty when the type names none.
+
+    Raises:
+        CredentialTypeError: Not an object of one or more fields, each
+            naming a check as text; a check that is none of
+            :data:`SECRET_CHECKS`; a field the type does not have, or one
+            that is not secret.
+    """
+    raw = schema.get('checks')
+    if raw is None:
+        return ()
+    if not isinstance(raw, Mapping) or not raw or any(not isinstance(check, str) for check in raw.values()):
+        raise CredentialTypeError(f'{where} {_CHECKS_FORM}')
+    names = sorted(raw)
+    for name in names:
+        if raw[name] not in SECRET_CHECKS:
+            raise CredentialTypeError(
+                f'{where} has a "checks" naming {raw[name]}, which is no check the proxy makes '
+                f'({", ".join(sorted(SECRET_CHECKS))})'
+            )
+    for name in names:
+        if name not in fields:
+            raise CredentialTypeError(f'{where} reads ${name}, which is none of its fields')
+    for name in names:
+        if name not in secret:
+            raise CredentialTypeError(
+                f'{where} has a "checks" on ${name}, a field without "secret": true - '
+                'a check is made of a secret field only'
+            )
+    return tuple((name, raw[name]) for name in names)
+
+
 def _one_of(
     schema: Mapping[str, Any], where: str, fields: Tuple[str, ...], required: FrozenSet[str]
 ) -> Tuple[Tuple[str, ...], ...]:
@@ -2685,6 +2755,9 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     one_of = _one_of(schema, where, fields, required)
     placements = _shared_headers(placements, one_of, where)
 
+    # Step 3c: the checks made of its secret fields when a connection is saved
+    checks = _checks(schema, where, fields, frozenset(sealed_fields))
+
     # Step 4: its origin, fixed or a connection's field; a frame socket opens before any grant, so it is fixed.
     # A type may instead offer regions, or build its host from a field (a host template)
     regions = _regions(schema, where, placements)
@@ -2915,6 +2988,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         unprefixed=unprefixed,
         one_of=one_of,
         connect_hosts=connect_hosts,
+        checks=checks,
     )
 
     # Step 10: each test judged by the very function a live request is, so a test
@@ -3548,6 +3622,9 @@ def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> Crede
     if protocol == 'redis':
         _redis_tls_field(schema['properties'], where)
 
+    # Step 3c: the checks made of its secret fields when a connection is saved
+    checks = _checks(schema, where, fields, frozenset(secret))
+
     # Step 4: where it logs in, as whom, and as whom to read only; each
     # password is read from a secret field that keeps its whitespace
     login_origin = _read_login_origin(schema.get('origin'), where, fields)
@@ -3576,6 +3653,7 @@ def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> Crede
         read_tier=read_tier,
         timeouts=_timeouts(schema, where, protocol=protocol),
         untrimmed=frozenset(untrimmed),
+        checks=checks,
     )
 
 
