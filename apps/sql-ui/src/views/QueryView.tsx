@@ -75,7 +75,7 @@ import {
 	maxRowsText,
 } from '../sql/failure';
 import type { FailureNotice } from '../sql/failure';
-import { clearExecuteOff, executeGate, learnExecuteOff, useExecuteGate } from '../sql/executeGate';
+import { clearExecuteOff, executeGate, gatedControl, learnExecuteOff, useExecuteGate } from '../sql/executeGate';
 import { inferColumnTypes } from '../sql/resultTypes';
 import { buildCompletionModel } from '../sql/completion';
 import { buildExplain } from '../sql/explain';
@@ -961,6 +961,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 							variant="secondary"
 							onClick={openExplain}
 							disabled={explainState.disabled}
+							disabledReason={explainState.disabled ? explainState.title : undefined}
 							ariaExpanded={explainOpen}
 							title={explainState.title}
 						>
@@ -974,8 +975,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 						<Button
 							variant="secondary"
 							onClick={runAll}
-							disabled={!canRun || gate.off}
-							disabledReason={gate.reason}
+							{...gatedControl(gate, !canRun)}
 							title={gate.reason ?? 'Run every statement in order, stop at the first error (Ctrl+Shift+Enter)'}
 						>
 							Run all
@@ -983,8 +983,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 						<Button
 							variant="primary"
 							onClick={runOne}
-							disabled={!canRun || gate.off}
-							disabledReason={gate.reason}
+							{...gatedControl(gate, !canRun)}
 							title={gate.reason ?? 'Run selection, or the statement at the cursor (Ctrl+Enter)'}
 						>
 							{running ? 'Running…' : 'Run'}

@@ -42,7 +42,7 @@ import { useSqlEnv } from '../sqlEnv';
 import type { AlterOp, ColumnSpec } from '../sql/ddl';
 import { FK_ACTIONS, describeOp, generateAlterStatements, generateCreateTable } from '../sql/ddl';
 import { ALLOW_EXECUTE_OFF_TEXT, DATABASE_SAID_LABEL, GENERIC_ERROR_TEXT, describeFailure } from '../sql/failure';
-import { clearExecuteOff, executeGate, learnExecuteOff, useExecuteGate } from '../sql/executeGate';
+import { clearExecuteOff, executeGate, gatedControl, learnExecuteOff, useExecuteGate } from '../sql/executeGate';
 import type { NamedForeignKey } from '../sql/introspect';
 import { fetchForeignKeyNames } from '../sql/introspect';
 import { DatabaseIcon } from '../icons';
@@ -708,8 +708,7 @@ export const TableDesignView: React.FC<TableDesignViewProps> = ({ endpoint, tabl
 						<Button
 							variant="primary"
 							onClick={() => setConfirmOpen(true)}
-							disabled={pendingCount === 0 || applying || !env.ready || gate.off}
-							disabledReason={gate.reason}
+							{...gatedControl(gate, pendingCount === 0 || applying || !env.ready)}
 						>
 							{applying ? 'Applying...' : 'Apply'}
 						</Button>

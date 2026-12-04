@@ -30,20 +30,33 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { clearExecuteOff, executeGate, learnExecuteOff, subscribeExecuteGate } from '../src/sql/executeGate';
+import { clearExecuteOff, executeGate, gatedControl, learnExecuteOff, subscribeExecuteGate } from '../src/sql/executeGate';
 import { ALLOW_EXECUTE_OFF_TEXT } from '../src/sql/failure';
 
 const REFUSAL = 'execute tool is disabled for this node (set allow_execute=true)';
 
 describe('execute gate', () => {
-	it('disables Apply with its reason once the node refuses execute', () => {
+	it('turns off once the node refuses execute', () => {
 		assert.deepEqual(executeGate('gate-a'), { off: false, reason: undefined });
-		assert.equal(learnExecuteOff('gate-a', REFUSAL), true);
+		assert.equal(learnExecuteOff('gate-a', `SQL execution failed: ${REFUSAL}`), true);
 		assert.deepEqual(executeGate('gate-a'), { off: true, reason: ALLOW_EXECUTE_OFF_TEXT });
 	});
 
-	it('learns nothing from other failures', () => {
-		assert.equal(learnExecuteOff('gate-b', 'relation "t" does not exist'), false);
+	it('disables Apply and Run with the reason while execute is off', () => {
+		assert.deepEqual(gatedControl(executeGate('gate-f'), false), { disabled: false, disabledReason: undefined });
+		assert.deepEqual(gatedControl(executeGate('gate-f'), true), { disabled: true, disabledReason: undefined });
+		learnExecuteOff('gate-f', REFUSAL);
+		assert.deepEqual(gatedControl(executeGate('gate-f'), false), { disabled: true, disabledReason: ALLOW_EXECUTE_OFF_TEXT });
+	});
+
+	it('learns nothing from other failures, even ones naming allow_execute', () => {
+		for (const message of [
+			'relation "t" does not exist',
+			'SQL execution failed: column "allow_execute" does not exist',
+			"SQL execution failed: Error 1054: Unknown column 'allow_execute' in 'field list'",
+		]) {
+			assert.equal(learnExecuteOff('gate-b', message), false);
+		}
 		assert.equal(executeGate('gate-b').off, false);
 	});
 

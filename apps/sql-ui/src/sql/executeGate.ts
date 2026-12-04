@@ -33,7 +33,7 @@
 // =============================================================================
 
 import { useSyncExternalStore } from 'react';
-import { ALLOW_EXECUTE_OFF_TEXT, describeFailure } from './failure';
+import { ALLOW_EXECUTE_OFF_TEXT } from './failure';
 
 /** Whether statements may be sent, and why not when they may not. */
 export interface ExecuteGate {
@@ -42,6 +42,18 @@ export interface ExecuteGate {
 	/** The disabled reason for controls that send statements. */
 	reason: string | undefined;
 }
+
+/** Disabled state for a Button that sends statements. */
+export interface GatedControl {
+	disabled: boolean;
+	/** The gate's reason; the other causes have none to give. */
+	disabledReason: string | undefined;
+}
+
+// The node's own refusal (db_instance_base.py, graph_instance_base.py). Not
+// just `allow_execute`: a driver error quoting a column of that name would
+// otherwise block every later statement.
+const NODE_REFUSAL = /execute tool is disabled/i;
 
 const OPEN: ExecuteGate = { off: false, reason: undefined };
 const OFF: ExecuteGate = { off: true, reason: ALLOW_EXECUTE_OFF_TEXT };
@@ -78,12 +90,23 @@ export function executeGate(key: string): ExecuteGate {
  * @returns True when the message was the node's `allow_execute` refusal.
  */
 export function learnExecuteOff(key: string, message: string): boolean {
-	if (!describeFailure(message).allowExecuteOff) return false;
+	if (!NODE_REFUSAL.test(message)) return false;
 	if (!offKeys.has(key)) {
 		offKeys.add(key);
 		listeners.forEach((fn) => fn());
 	}
 	return true;
+}
+
+/**
+ * Disable a control that sends statements while the gate is off.
+ *
+ * @param gate - The connection's gate.
+ * @param otherwise - Whether the control is disabled for another cause.
+ * @returns The Button's `disabled` and `disabledReason`.
+ */
+export function gatedControl(gate: ExecuteGate, otherwise: boolean): GatedControl {
+	return { disabled: otherwise || gate.off, disabledReason: gate.reason };
 }
 
 /**
