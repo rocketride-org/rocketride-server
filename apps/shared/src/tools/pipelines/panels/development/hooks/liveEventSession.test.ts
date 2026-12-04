@@ -355,3 +355,27 @@ test('a play takes over from a show still reaching its position', async () => {
 	assert.equal(shown.length, 0);
 	assert.deepEqual(seen, [first, arrival]);
 });
+
+test('a play that rewinds takes the sink at once: an ingest during its seek never replays to the show before it', async () => {
+	const store = createLiveEventStore();
+	const view = store.open();
+	const feeder = store.open();
+	const first = evt('apaevt_flow');
+	feeder.ingestLive(first);
+
+	// A show is active on the view and has delivered what the store holds
+	const shown: Array<{ event?: TaskEventMessage }> = [];
+	await view.show('live', 0, (item) => shown.push(item));
+	const shownBefore = shown.length;
+
+	// The play rewinds to the start; a sibling view's ingest lands while it is still seeking
+	const { seen, sink } = collector();
+	const pending = view.play(0, 0, sink);
+	const arrival = evt('apaevt_flow');
+	feeder.ingestLive(arrival);
+	await pending;
+
+	// Nothing more reached the show, and the play got everything from its position, once, in order
+	assert.equal(shown.length, shownBefore);
+	assert.deepEqual(seen, [first, arrival]);
+});

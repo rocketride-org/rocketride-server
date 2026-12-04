@@ -277,6 +277,48 @@ describe('LogEventStream.show', () => {
 		session.closeEventStream();
 	});
 
+	it('a superseded play never takes the transport back from the show that replaced it', async () => {
+		const client = recordedRun();
+		const { session } = open(client);
+		const played: number[] = [];
+		const shown: LogShowItem[] = [];
+
+		// The play is still reading its position when the show takes over
+		const release = client.stall();
+		const overtaken = session.play(BASE - 50, 0, (item) => played.push(item.event.body.logSeq));
+		await session.show(BASE + 4.5, 0, (item) => shown.push(item));
+		await settle();
+		// The play's read answers only now: it must not start delivering
+		release();
+		await overtaken;
+		await settle();
+
+		client.push('output', live(7, { output: 'after the late answer\n' }));
+		expect(played).toEqual([]);
+		expect(shown.filter((item) => item.event).map((item) => item.event!.body.logSeq)).toEqual([6, 7]);
+		session.closeEventStream();
+	});
+
+	it('a pause freezes the position: a show still reaching its own does not move it afterwards', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.seek(BASE + 2.5);
+
+		// The show is still reading its position when the pause lands
+		const release = client.stall();
+		const pending = session.show('live', 0, (item) => items.push(item));
+		session.pause();
+		release();
+		await pending;
+		await settle();
+
+		// Where the pause froze it, not pinned to now; and the show delivered nothing
+		expect(session.position()).toBeCloseTo(BASE + 2.5, 3);
+		client.push('output', live(7, { output: 'while paused\n' }));
+		expect(items).toHaveLength(0);
+		session.closeEventStream();
+	});
+
 	it('recovers from a read that fails after the snapshot, without a second snapshot', async () => {
 		const client = recordedRun();
 		const { session, items, seqs, snapshots } = open(client);

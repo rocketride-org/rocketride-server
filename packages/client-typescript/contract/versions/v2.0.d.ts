@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 41f8101ad0e6ec16a327ea60bb1462f58cf947e8
+// Source commit: 873b0dea38ccff1efb0aee2c260cf03e1f2b5123
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -6624,7 +6624,13 @@ export declare class LogEventStream {
      * @returns When the position was reached and delivery started, or the first attempt failed and a retry is pending.
      */
     show(pos: LogPosition, speed: number, cb: LogShowCallback): Promise<void>;
-    /** Freeze the position (unpins live; a later play resumes from here). */
+    /**
+     * Freeze the position (unpins live; a later play resumes from here).
+     *
+     * Frozen means frozen: a show, play or seek still reaching a position
+     * when the pause lands is superseded, so its late answer never moves
+     * the position afterwards (nor starts delivery, nor re-pins to live).
+     */
     pause(): void;
     /**
      * Feed one live event from the host's subscription. While pinned and

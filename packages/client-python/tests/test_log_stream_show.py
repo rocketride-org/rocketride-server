@@ -290,6 +290,54 @@ def test_a_superseded_show_never_moves_the_position_of_the_show_that_replaced_it
     asyncio.run(body())
 
 
+def test_a_superseded_play_never_takes_the_transport_back_from_the_show_that_replaced_it():
+    async def body():
+        client = _recorded_run()
+        session, played, shown = LogEventStream(client, PROJECT, SOURCE), [], []
+
+        # The play is still reading its position when the show takes over
+        release = client.stall()
+        overtaken = asyncio.ensure_future(session.play(BASE - 50, 0, played.append))
+        await _settle(0.01)
+        await session.show(BASE + 4.5, 0, shown.append)
+        await _settle()
+        # The play's read answers only now: it must not start delivering
+        release.set()
+        await overtaken
+        await _settle()
+
+        client.push('output', _live(7, output='after the late answer\n'))
+        assert played == []
+        assert _seqs(shown) == [6, 7]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_pause_freezes_the_position_a_show_still_reaching_its_own_does_not_move_it_afterwards():
+    async def body():
+        client = _recorded_run()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        await session.seek(BASE + 2.5)
+
+        # The show is still reading its position when the pause lands
+        release = client.stall()
+        pending = asyncio.ensure_future(session.show('live', 0, items.append))
+        await _settle(0.01)
+        session.pause()
+        release.set()
+        await pending
+        await _settle()
+
+        # Where the pause froze it, not pinned to now; and the show delivered nothing
+        assert abs(session.position() - (BASE + 2.5)) < 0.001
+        client.push('output', _live(7, output='while paused\n'))
+        assert items == []
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
 def test_show_recovers_from_a_read_that_fails_after_the_snapshot_without_a_second_snapshot():
     async def body():
         client = _recorded_run()

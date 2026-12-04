@@ -189,9 +189,18 @@ export function createLiveEventStore(): LiveEventStore {
 			 */
 			async play(pos: number | 'live' | undefined, _speed: number, cb: Sink): Promise<void> {
 				const token = ++transport;
-				if (pos !== undefined) await session.seek(pos);
-				// A pause, a close or a later play/show landed during the seek
-				if (token !== transport) return;
+				if (pos !== undefined) {
+					// A play that repositions takes the sink at once: the seek
+					// below rewinds the watermark, and an ingest that landed
+					// while it is awaited (a sibling view feeds the same store)
+					// would otherwise replay those events to the callback this
+					// play replaces, and move the watermark past them. A
+					// positionless play (a resume) has no such gap.
+					sink = null;
+					await session.seek(pos);
+					// A pause, a close or a later play/show landed during the seek
+					if (token !== transport) return;
+				}
 				sink = cb;
 				drain();
 			},
