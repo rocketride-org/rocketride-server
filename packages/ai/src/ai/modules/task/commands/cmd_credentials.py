@@ -1656,7 +1656,9 @@ class CredentialsCommands(DAPConn):
         # A type that declares no test has none: not a failure, which a person
         # would read as a bad credential
         ctype = credential_types().get(row.provider)
-        if ctype is None or (ctype.test is None and ctype.test_list is None):
+        # a login type's Test is the protocol's own (a login and SELECT 1 per database)
+        login = bool(getattr(ctype, 'protocol', None))
+        if ctype is None or (ctype.test is None and ctype.test_list is None and not login):
             return self.build_response(
                 request,
                 body={'ok': False, 'available': False, 'message': f'Testing is not available for {row.provider} yet'},

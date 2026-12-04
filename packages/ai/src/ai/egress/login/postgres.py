@@ -141,7 +141,7 @@ import stringprep
 import struct
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple, Union
+from typing import Awaitable, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 from ..identity import EngineRef
 from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered, host_order, is_loopback
@@ -1768,3 +1768,82 @@ __all__: List[str] = [
     'session_suits',
     'try_next_host',
 ]
+
+
+# =============================================================================
+# A CONNECTION'S TEST (postgres item 14)
+# =============================================================================
+
+#: The application name a connection's Test logs in with, so a database's own log can tell it apart.
+PROBE_APPLICATION = 'rocketride-connection-test'
+
+
+async def _probe_derive(password: bytes, salt: bytes, iterations: int) -> bytes:
+    """SCRAM's salted password for a Test's one login, on the worker pool (the rounds are bounded by _Scram)."""
+    return await asyncio.get_running_loop().run_in_executor(None, _pbkdf2, 'sha256', password, salt, iterations)
+
+
+async def probe(
+    open_upstream: Callable[[Upstream], Awaitable[Tuple[asyncio.StreamReader, asyncio.StreamWriter]]],
+    upstream: Upstream,
+    statements: Sequence[bytes],
+) -> List[Optional[str]]:
+    """
+    Log in to a database exactly as a run does, run each statement, and log out (a connection's Test).
+
+    The lane's own steps: :meth:`LoginLane.open` (the checked addresses, the
+    type's connect timeout), the TLS policy, the startup as the connection's
+    user, the database's own login (SCRAM, MD5 or cleartext, as for a run),
+    then each statement as a simple query, then Terminate.
+
+    Args:
+        open_upstream: The lane's ``open``.
+        upstream: Where and as whom (``LoginLane.upstream_for``).
+        statements: The statements to run, each one simple query.
+
+    Returns:
+        Per statement, None when it ran, else the SQLSTATE it failed with;
+        never the database's message.
+
+    Raises:
+        LoginRefused: The lane's own codes (``upstream_unreachable``,
+            ``tls_required``, ``tls_failed``), ``login_refused`` with the
+            database's SQLSTATE and the lane's fixed words when it refused the
+            login, ``upstream_lost`` when it broke off.
+    """
+    reader, writer = await open_upstream(upstream)
+    try:
+        try:
+            await _negotiate_tls(reader, writer, upstream)
+            writer.write(_startup_message(upstream, {'application_name': PROBE_APPLICATION}))
+            await writer.drain()
+            await _authenticate(reader, writer, upstream, [upstream.password], _probe_derive)
+            # the database's messages up to ReadyForQuery; a refusal here is the login's too
+            while True:
+                kind, body = await _upstream_message(reader)
+                if kind == b'E':
+                    raise _upstream_refusal(upstream, body, [upstream.password])
+                if kind == b'Z':
+                    break
+        except _Fail as fail:
+            raise LoginRefused('login_refused', f'{fail.message} (SQLSTATE {fail.sqlstate})') from None
+        states: List[Optional[str]] = []
+        for statement in statements:
+            writer.write(_message(b'Q', statement + b'\x00'))
+            await writer.drain()
+            state: Optional[str] = None
+            while True:
+                kind, body = await _upstream_message(reader)
+                if kind == b'E' and state is None:
+                    sent = _error_fields(body).get('C', '')
+                    state = sent if _SQLSTATE.fullmatch(sent) else 'XX000'
+                if kind == b'Z':
+                    break
+            states.append(state)
+        writer.write(_message(b'X', b''))
+        await writer.drain()
+        return states
+    except (asyncio.IncompleteReadError, ConnectionError, OSError, _Fail):
+        raise LoginRefused('upstream_lost', 'The database closed the connection during the test') from None
+    finally:
+        writer.close()

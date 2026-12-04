@@ -3758,3 +3758,25 @@ async def test_a_buckets_pattern_is_kept_and_one_that_is_not_a_pattern_is_refuse
         **_create_args(type='s3', fields={**base, 'scopes': ['logs-*', '*']}, secretFields={'secretAccessKey': APIKEY}),
     )
     assert keyring.created[0]['scopes'] == ('logs-*', '*')
+
+
+@pytest.mark.asyncio
+async def test_a_login_type_is_tested_though_it_declares_no_test(keyring, monkeypatch):
+    # postgres item 14: a login type's Test is the protocol's own (a login and SELECT 1 per database)
+    async def no_services():
+        return {'services': {}}
+
+    monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', no_services)
+    login = SimpleNamespace(test=None, test_list=None, protocol='postgres')
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: SimpleNamespace(get=lambda name: login))
+    keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], scopes=('write', 'sales'))
+    server = _Tester()
+    conn, _said = _tester_conn(server)
+
+    answer = await _call(conn, 'test', credentialId='own')
+
+    assert answer['available'] is True and server.calls == [('qdrant', 'own', ['write', 'sales'], False)]
+    # a type with neither a test nor a protocol still has none
+    plain = SimpleNamespace(test=None, test_list=None, protocol=None)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: SimpleNamespace(get=lambda name: plain))
+    assert (await _call(conn, 'test', credentialId='own'))['available'] is False

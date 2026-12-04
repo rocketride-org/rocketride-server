@@ -39,6 +39,18 @@ what its form holds (a ``grant_for`` of the caller's, never written to the
 keyring). The rules, the placement, the signing and the destination check
 all run as for an engine.
 
+A login type (a database: postgres, mysql, mariadb) takes no ``test``
+member: its Test is the protocol's own (:func:`_run_login_test`, postgres
+item 14 and the old database nodes' save-time probe). For each database
+the connection lists it logs in through the login lane's own code
+(``LoginLane.upstream_for`` and ``open``, the lane's TLS policy and the
+database's own login, exactly as a run), as the connection's user and, when
+it has one, its read-only user (each reported apart), and runs ``SELECT 1``;
+on Postgres also ``SELECT NULL::vector``, reporting whether pgvector is
+installed. A database fails for lacking pgvector only when the Test runs
+for a node that needs it (``needs``). The answer names the lane's fixed
+words and SQLSTATEs, never the database's own message.
+
 Bounded: :data:`TEST_TIMEOUT` seconds per request, at most
 :data:`TEST_MAX_TARGETS` targets and :data:`TEST_TOTAL` seconds in all, none
 retried. The answer names, per target, whether it passed, the status, the
@@ -64,6 +76,9 @@ from .grpc_relay import GrpcRelay
 from .http_relay import REFUSAL_HEADER, Meter, TlsClients, Traffic, create_http_app
 from .identity import EngineRef, Grant, Identity, IdentityError
 from .label import Label
+from .login import mysql as mysql_login
+from .login import postgres as postgres_login
+from .login.lane import LOGIN_TIERS, READ_SCOPE, WRITE_SCOPE, LoginLane, LoginRefused
 from .task_identity import grant_for_row
 
 #: The grant one test request is sent on, for the target it is run for (None: an unscoped test's one request).
@@ -87,6 +102,22 @@ TEST_ACCOUNT = 'connection-test'
 #: The engine a Test's request names: no engine's. Its token is drawn fresh for each Test
 #: (:func:`run_connection_test`), so no other process reaches a gRPC Test's loopback listener.
 _TEST_ENGINE = 'connection-test'
+
+#: The statements a login Test runs in each database, by protocol: a query; on Postgres, pgvector's presence.
+_LOGIN_STATEMENTS = {
+    'postgres': (b'SELECT 1', b'SELECT NULL::vector'),
+    'mysql': (b'SELECT 1',),
+    'mariadb': (b'SELECT 1',),
+}
+
+#: Each protocol's probe: logs in as a run does and runs the statements (``login.postgres.probe``, ``login.mysql.probe``).
+_LOGIN_PROBES = {'postgres': postgres_login.probe, 'mysql': mysql_login.probe, 'mariadb': mysql_login.probe}
+
+#: The SQLSTATE ``SELECT NULL::vector`` fails with where the vector type does not exist: pgvector is not installed.
+UNDEFINED_OBJECT = '42704'
+
+#: What a node declares it needs of its database, which a Test then fails a database for lacking.
+NEED_PGVECTOR = 'pgvector'
 
 #: How much of a provider's error body is read for its code (never returned).
 _CODE_BYTES = 4096
@@ -321,6 +352,164 @@ async def _send_grpc(
     return _result(None, ok=True, message='gRPC OK')
 
 
+async def _run_login_test(
+    ctype: CredentialType,
+    targets: Sequence[str],
+    *,
+    grant_for: GrantFor,
+    lane: Optional[LoginLane],
+    needs: Sequence[str],
+    audit: Callable[[str], None],
+) -> Dict[str, Any]:
+    """
+    A login type's Test: each listed database logged in to as a run would, as each tier, and ``SELECT 1`` run.
+
+    Args:
+        ctype: The login type.
+        targets: The databases to test (tier names are left out), first :data:`TEST_MAX_TARGETS`.
+        grant_for: The grant for each database (:func:`row_grants`, or a form's).
+        lane: The service's login lane; None where it runs none.
+        needs: What the node the Test runs for needs of its database
+            (:data:`NEED_PGVECTOR`); none for a connection's own Test.
+        audit: Where each login's audit line goes.
+
+    Returns:
+        As :func:`run_connection_test`: one result per database and tier,
+        ``{scope, tier, ok, refusal?, code?, pgvector?, message}``.
+    """
+    protocol = getattr(ctype, 'protocol', '')
+    probe = _LOGIN_PROBES.get(protocol)
+    if probe is None:
+        return {
+            'ok': False,
+            'available': False,
+            'message': f'A {protocol} connection cannot be tested yet',
+            'results': [],
+        }
+    if lane is None:
+        return {
+            'ok': False,
+            'available': False,
+            'message': 'This egress proxy runs no login lane, so a database connection cannot be tested here',
+            'results': [],
+        }
+    wanted = [target for target in targets if isinstance(target, str) and target and target not in LOGIN_TIERS]
+    databases = wanted[:TEST_MAX_TARGETS]
+    if not databases:
+        return {
+            'ok': False,
+            'available': True,
+            'message': f'The {ctype.name} connection lists no database to test: list one',
+            'results': [],
+        }
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + TEST_TOTAL
+    results: List[Dict[str, Any]] = []
+    for database in databases:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            results.append(
+                _result(database, ok=False, code='timed_out', message='The Test ran out of time before this')
+            )
+            continue
+        try:
+            grant = await asyncio.wait_for(grant_for(database), timeout=remaining)
+        except asyncio.TimeoutError:
+            results.append(
+                _result(database, ok=False, code='timed_out', message='The connection could not be read in time')
+            )
+            continue
+        except IdentityError as error:
+            results.append(_result(database, ok=False, refusal=error.code, message=str(error)))
+            continue
+        if grant is None:
+            return {'ok': False, 'available': True, 'message': 'The connection is gone or disabled', 'results': results}
+
+        # The connection's user, and its read-only user when it has one: each reported apart
+        for tier in (WRITE_SCOPE, READ_SCOPE):
+            if tier == READ_SCOPE and ctype.read_tier is None:
+                continue
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                results.append(
+                    _result(
+                        database, tier=tier, ok=False, code='timed_out', message='The Test ran out of time before this'
+                    )
+                )
+                continue
+            try:
+                upstream = await lane.upstream_for(ctype, grant, protocol, database, tier)
+                states = await asyncio.wait_for(
+                    probe(lane.open, upstream, _LOGIN_STATEMENTS[protocol]), timeout=min(TEST_TIMEOUT, remaining)
+                )
+            except LoginRefused as refused:
+                # a connection with no read-only user has no such tier to test
+                if tier == READ_SCOPE and refused.code == 'no_read_user':
+                    continue
+                results.append(_result(database, tier=tier, ok=False, refusal=refused.code, message=refused.message))
+                audit(f'connection test: {protocol} {database} as {tier}: {refused.code}')
+                continue
+            except asyncio.TimeoutError:
+                results.append(
+                    _result(
+                        database, tier=tier, ok=False, code='timed_out', message='The database did not answer in time'
+                    )
+                )
+                continue
+            results.append(_login_result(database, tier, protocol, states, needs))
+            audit(f'connection test: {protocol} {database} as {tier}: {"ok" if results[-1]["ok"] else "failed"}')
+
+    passed = bool(results) and all(result['ok'] for result in results)
+    answer: Dict[str, Any] = {
+        'ok': passed,
+        'available': True,
+        'message': 'passed' if passed else 'failed: ' + '; '.join(r['message'] for r in results if not r['ok']),
+        'results': results,
+    }
+    if wanted[TEST_MAX_TARGETS:]:
+        answer['untested'] = wanted[TEST_MAX_TARGETS:]
+    return answer
+
+
+def _login_result(
+    database: str, tier: str, protocol: str, states: Sequence[Optional[str]], needs: Sequence[str]
+) -> Dict[str, Any]:
+    """One database's result for one tier, from its statements' SQLSTATEs (None: ran)."""
+    who = 'the read-only user' if tier == READ_SCOPE else "the connection's user"
+    if states[0] is not None:
+        return _result(
+            database,
+            tier=tier,
+            ok=False,
+            code=states[0],
+            message=f'{who} logged in, but SELECT 1 failed (SQLSTATE {states[0]})',
+        )
+    if protocol != 'postgres':
+        return _result(database, tier=tier, ok=True, message=f'{who} logged in and ran SELECT 1')
+    # pgvector: a fact reported always; a failure only for a node that needs it
+    vector = states[1]
+    installed = vector is None
+    if installed:
+        said = 'pgvector is installed'
+    elif vector == UNDEFINED_OBJECT:
+        said = 'pgvector is not installed'
+    else:
+        said = f'pgvector could not be checked (SQLSTATE {vector})'
+    if NEED_PGVECTOR in needs and not installed:
+        return _result(
+            database,
+            tier=tier,
+            ok=False,
+            code='no_pgvector',
+            pgvector=False,
+            message=f'pgvector is not installed in {database}',
+        )
+    return _result(
+        database, tier=tier, ok=True, pgvector=installed, message=f'{who} logged in and ran SELECT 1; {said}'
+    )
+
+
 def row_grants(ctype: CredentialType, row_id: str) -> GrantFor:
     """
     A saved connection's grants for its Test: its keyring row's, as a run's are built.
@@ -355,6 +544,8 @@ async def run_connection_test(
     grpc_relay: Optional[GrpcRelayFor] = None,
     listing: bool = False,
     audit: Callable[[str], None] = lambda _line: None,
+    lane: Optional[LoginLane] = None,
+    needs: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """
     Run a connection's Test: its type's request, once per target, through the relay.
@@ -376,6 +567,9 @@ async def run_connection_test(
             listener, when a gRPC test is not available.
         listing: Run ``testList``, for a scope no single target stands for.
         audit: Where each request's audit line goes, marked as a test.
+        lane: The service's login lane, for a login type's Test (:func:`_run_login_test`).
+        needs: What the node the Test runs for needs of its database
+            (``pgvector``); none for a connection's own Test.
 
     Returns:
         ``{ok, available, message, results}``: ``available`` False when the
@@ -384,6 +578,9 @@ async def run_connection_test(
         code?, refusal?, message}``; ``untested`` the targets beyond
         :data:`TEST_MAX_TARGETS`, when there are any.
     """
+    # A login type's Test is the protocol's own: a login and a query per database
+    if getattr(ctype, 'protocol', None):
+        return await _run_login_test(ctype, targets, grant_for=grant_for, lane=lane, needs=needs, audit=audit)
     test = ctype.test_list if listing else ctype.test
     if test is None:
         which = 'a listing test' if listing else 'a test'

@@ -753,6 +753,7 @@ class EgressService:
         *,
         listing: bool = False,
         audit: Callable[[str], None] = lambda _line: None,
+        needs: Sequence[str] = (),
     ) -> Dict[str, Any]:
         """
         Run a connection's Test on the proxy's loop, with the listener's upstream client and TLS clients (R344 group 4b).
@@ -811,6 +812,8 @@ class EgressService:
                 grpc_relay=grpc_relay,
                 listing=listing,
                 audit=audit,
+                lane=self._lane,
+                needs=needs,
             ),
             core.loop,
         )
