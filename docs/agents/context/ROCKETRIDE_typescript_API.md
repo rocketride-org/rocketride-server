@@ -862,6 +862,23 @@ console.log(stream.position()); // epoch seconds; rides the wall clock when live
 stream.closeEventStream();      // dispose (stops playback, releases the monitor)
 ```
 
+**The one call: `show(pos, speed, cb)`.** "Show this time, and play forward": it does `seek`, the status seed and `play` for you. `cb` receives exactly one `{ snapshot: { position, status } }` first (the state at `pos`), then `{ event }` items in order, rolling into live. Use it for any view that follows a stream:
+
+```typescript
+await stream.show('live', 0, (item) => {       // or an epoch-seconds number
+	if (item.snapshot) render(item.snapshot.status);   // once, first; status is null when nothing is logged there
+	else append(item.event);                           // every later event, in order
+});
+```
+
+- It works whether or not a log exists at `pos`: a stream that never logged, or a position before the first run, gives a `null` status and then the first run's events when one starts.
+- Where `play()` pauses at the end of a finished recording, a shown stream goes live there, so the next run is delivered as it starts.
+- A server that cannot be reached yet is retried every second; nothing is delivered before the snapshot.
+- A read that fails after the snapshot (the connection dropped) is made again every second from the last event delivered; there is no second snapshot.
+- **The last transport call wins.** `seek`, `show`, `play` (with or without a position), `pause` and `closeEventStream` each take the session's one generation when called; whatever an earlier call still has in flight (a position being read, a show before its snapshot, a pending retry) stops, so a late server answer never positions, snapshots or starts anything. `seek(pos)`, `show(pos)` and `play(pos)` stop the current delivery at once and keep what arrives for the delivery that follows; after a bare `seek` nothing is delivered until the next `play()`/`show()`. `play(undefined, speed, cb)` keeps the position and restarts delivery with the new callback, so after a `pause()` it resumes a shown stream.
+- **Events arrive in order, once each.** A live event is handed to the callback as it lands only when delivery has caught up with the recording. While the session is still reading (a position, the history, a read being made again after a failure), a live event waits and is delivered in its turn, after everything recorded before it.
+- The session takes its own stream's live events from the client, so you route nothing in. `ingestLive(event)` is only for a host whose transport cannot hand the session the client's events; duplicates are dropped.
+
 ---
 
 ## 8. Events & Monitoring

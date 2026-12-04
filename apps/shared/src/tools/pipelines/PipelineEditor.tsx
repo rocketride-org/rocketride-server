@@ -47,6 +47,7 @@ import type { TaskLifecycleEvent } from './sidebar/taskFold';
 import type { TaskStatus, ViewState } from './types';
 import { PIPELINE_PARTITION } from './types';
 import type { TaskEventMessage, TaskEventSession, TaskTimeline } from './panels/development/hooks/useTaskEvents';
+import { showGate } from './panels/development/hooks/showRelay';
 import { DeploymentRecordPanel, TeamDeploymentRecordPanel } from './panels/deploy';
 import type { DeploySnapshot } from './panels/deploy';
 import { sourceKindIn } from './panels/deploy/sourceKind';
@@ -648,9 +649,21 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 		// Play items arrive on THIS realm's `log.event.<sessionId>` op —
 		// registration is the routing.
 		let offEvents: (() => void) | null = null;
+		// How many shows this session has started: each one's id (showGate)
+		let shows = 0;
 		cm.emitOp('client.log.openStream', { sessionId, projectId: projectIdRef.current, source, ...(teamId ? { teamId } : {}) });
 		const call = <T,>(method: 'seek' | 'getStatus' | 'getTrace', args: unknown[]): Promise<T> => cm.request('client.log.streamCall', { sessionId, method, args } as never, { timeoutMs: REQUEST_TIMEOUT_MS }) as Promise<T>;
 		return {
+			show: (pos, speed, cb) => {
+				// Each show names itself: items of the show (or play) before it
+				// that are still in flight on this session's channel carry
+				// another id, or none, and never reach the new callback
+				const showId = ++shows;
+				offEvents?.();
+				offEvents = cm.handle(`log.event.${sessionId}`, showGate(showId, cb));
+				// Resolves once the position is reached and delivery started
+				return cm.request('client.log.streamShow', { sessionId, pos, speed, showId } as never, { timeoutMs: REQUEST_TIMEOUT_MS }) as Promise<void>;
+			},
 			seek: (pos) => call<void>('seek', [pos]),
 			getStatus: () => call<Record<string, unknown> | null>('getStatus', []),
 			getTrace: (traceId) => call<{ events: TaskEventMessage[] }>('getTrace', [traceId]),
