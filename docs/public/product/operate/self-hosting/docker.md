@@ -6,7 +6,7 @@ description: The RocketRide engine ships as a published container image, the sam
 
 # Run the Engine in Docker
 
-The engine ships as a published container image — the same one the
+RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. The engine ships as a published container image — the same one the
 [VS Code extension's Docker mode](/clients/vscode) pulls:
 
 ```text

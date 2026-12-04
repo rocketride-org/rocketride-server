@@ -1,5 +1,5 @@
 ---
-title: Use RocketRide from a coding agent
+title: RocketRide for coding agents
 sidebar_label: Use from a coding agent
 description: Start page for coding agents. Run the engine locally in Docker, check it is up, use it from the CLI, SDK or MCP, and find the machine-readable docs.
 ---

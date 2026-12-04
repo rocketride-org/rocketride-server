@@ -2,6 +2,7 @@
 title: Usage Guide
 date: 2026-03-02
 sidebar_position: 3
+description: "How to use the RocketRide VS Code extension: create, run, debug and deploy pipelines, switch connection modes and monitor execution."
 ---
 
 ## Creating a Pipeline

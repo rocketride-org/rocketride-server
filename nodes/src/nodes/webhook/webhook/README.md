@@ -2,6 +2,7 @@
 title: Webhook
 date: 2026-04-09
 sidebar_position: 1
+description: "Webhook source node: exposes an HTTP POST endpoint so external tools and services can send files or data to start a pipeline."
 ---
 
 <head>

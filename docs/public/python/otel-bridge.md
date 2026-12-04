@@ -1,5 +1,5 @@
 ---
-title: OpenTelemetry Bridge (rocketride otel)
+title: OpenTelemetry Bridge
 sidebar_label: OpenTelemetry Bridge
 sidebar_position: 13
 ---
