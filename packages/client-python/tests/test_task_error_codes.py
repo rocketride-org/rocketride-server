@@ -310,6 +310,17 @@ def test_the_credential_refusal_fields_default_to_empty():
     assert DAPException({'message': 'boom', 'missing': 'qdrant_1', 'authUrl': 7, 'pipelineKey': ''}).missing == ()
 
 
+def test_an_invalid_argument_names_its_field():
+    """R307: the argument a TASK_INVALID_ARGUMENT names, by its name; none for a packet without one, or not a string."""
+    from rocketride.core.exceptions import CommandException
+
+    e = CommandException({'message': 'taken', 'code': 'TASK_INVALID_ARGUMENT', 'field': 'name'})
+    assert e.code == 'TASK_INVALID_ARGUMENT' and e.field == 'name'
+    assert DAPException({'message': 'boom'}).field is None
+    assert DAPException({'message': 'boom', 'field': 7}).field is None
+    assert DAPException({'message': 'boom', 'field': ''}).field is None
+
+
 def test_the_settings_sections_an_auth_url_opens_are_the_servers():
     """The landing and an agent's section, exactly as the server writes them (``CONNECTIONS_LANDING_SECTION``, ``connections_url``)."""
     from rocketride.core import CONNECTIONS_LANDING_SECTION, agent_connections_section

@@ -217,6 +217,9 @@ class TaskError(RuntimeError):
     WIRE_FIELDS: Dict[str, Tuple[str, ...]] = {
         ENV_CHANGED: ('names',),
         AUTH_REQUIRED: ('missing', 'pipelineKey', 'authUrl'),
+        # The argument refused, by its NAME (``name``, ``scopes``, a node's id),
+        # never its value: a form shows the refusal at that field (R307)
+        INVALID_ARGUMENT: ('field',),
     }
 
     def __init__(self, code: str, message: str, **fields: Any):

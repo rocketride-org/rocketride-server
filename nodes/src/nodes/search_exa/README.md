@@ -59,6 +59,7 @@ is dropped when it is converted.
 
 Exa HTTP errors are mapped to descriptive failures:
 
+- **Refused by the egress proxy**: `Exa request refused by the egress proxy: <reason>`, the proxy's own sentence (a request the connection does not allow, a private address), never the key or the proxy's address; a 401 the proxy answers says so here, not "Exa authentication failed"
 - **401**: `Exa authentication failed` -- Exa refused the connection's API key
 - **429**: `Exa rate limit exceeded`
 - Any other status that is not a 2xx, a redirect (3xx) included: `Exa request failed (<status>)` with the upstream message body. Redirects are not followed.

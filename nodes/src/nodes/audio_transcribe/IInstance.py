@@ -45,6 +45,10 @@ class IInstance(IInstanceBase):
         Args:
             segments (List[Tuple[float, str]]): A list of (timestamp, text) tuples
         """
+        # Text transcribed after the call ended goes nowhere (endInstance)
+        if getattr(self, '_ended', False):
+            return
+
         outputDocs = False
         if self.instance.hasListener('documents'):
             outputDocs = True
@@ -108,6 +112,20 @@ class IInstance(IInstanceBase):
             transcribe=lambda audio: self.IGlobal.transcribe(audio, settings),
             chunk_duration=settings.chunk_duration,
         )
+
+    def endInstance(self):
+        """
+        End the instance: its decoder stops, and text it still transcribes is dropped.
+
+        A stream that never got its END leaves ffmpeg running on the reader's
+        data thread. Its segments would arrive after the call's pipe was put
+        back, when the instance acts for no caller (R325), so they are dropped
+        here and ffmpeg is ended (end_decoding never waits).
+        """
+        transcribe, self._transcribe = getattr(self, '_transcribe', None), None
+        self._ended = True
+        if transcribe is not None:
+            transcribe.end_decoding()
 
     def open(self, object: Entry):
         """

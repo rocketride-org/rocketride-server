@@ -51,7 +51,7 @@ from ai.egress.label import Label, parse_label
 from ai.egress.signers import SIGNERS, SigningError, register
 from ai.egress.signers.aws_sigv4 import SIGNER, AwsSigV4
 
-from .types_fixture import kind, types_of
+from .types_fixture import RAW_PATH_HEADER, kind, raw_paths, types_of
 
 #: The instant every request is signed at, by the signer and by botocore.
 NOW = datetime(2026, 12, 2, 10, 11, 12, tzinfo=timezone.utc)
@@ -504,7 +504,7 @@ S3_AUTH = [
     }
 ]
 S3_ALLOW = [
-    {'url': '^/($scopes)/[^/]'},
+    {'url': '^/($scopes)/.'},
     {
         'url': '^/($scopes)/?$',
         'method': ['GET', 'HEAD'],
@@ -539,7 +539,17 @@ S3_DENY = [
 
 def _s3_types():
     """The table holding the ``s3`` type; built once the signer is registered."""
-    return types_of(s3=kind(S3_AUTH, '$endpoint', S3_FIELDS, scoped=True, allow=S3_ALLOW, deny=S3_DENY))
+    return types_of(
+        s3=kind(
+            S3_AUTH,
+            '$endpoint',
+            S3_FIELDS,
+            scoped=True,
+            allow=S3_ALLOW,
+            deny=S3_DENY,
+            objectPaths=['/{scope}/{object*}'],
+        )
+    )
 
 
 async def _relay(method, path, *, headers, content=None, origin=AWS, session=None, targets=('my-bucket',)):
@@ -561,19 +571,22 @@ async def _relay(method, path, *, headers, content=None, origin=AWS, session=Non
 
     class StandInS3(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request):
+            # The request line as it goes on the wire (R261): S3 signs the path it receives
             body = await request.aread()
             pairs = list(request.headers.multi_items())
-            params = parse_qsl(request.url.query.decode('ascii'), keep_blank_values=True) or None
+            target = request.extensions.get('target', request.url.raw_path).decode('ascii')
+            url = f'{request.url.scheme}://{request.url.netloc.decode("ascii")}{target}'
+            params = parse_qsl(target.partition('?')[2], keep_blank_values=True) or None
             expected = _botocore(
                 request.method,
-                request.url,
+                url,
                 pairs,
                 request.headers.get('x-amz-content-sha256'),
                 token=session,
                 params=params,
             )
             matched = request.headers.get('authorization') == expected
-            seen.append({'url': str(request.url), 'headers': pairs, 'body': body, 'matched': matched})
+            seen.append({'url': url, 'headers': pairs, 'body': body, 'matched': matched})
             # A stream, as a real transport's response is: the relay reads it raw
             if not matched:
                 return httpx.Response(
@@ -593,11 +606,81 @@ async def _relay(method, path, *, headers, content=None, origin=AWS, session=Non
             return Grant(label.control_id, label.account, name, origin, secrets, fields=fields, targets=targets)
 
     client = httpx.AsyncClient(transport=StandInS3())
-    app = create_http_app(identity=Identity(), types=_s3_types(), client=client)
+    app = raw_paths(create_http_app(identity=Identity(), types=_s3_types(), client=client))
+    raw = {RAW_PATH_HEADER: path.split('?', 1)[0]}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://proxy.test') as engine:
-        response = await engine.request(method, path, headers=headers, content=content)
+        response = await engine.request(method, path, headers={**headers, **raw}, content=content)
     await client.aclose()
     return response, seen
+
+
+#: Keys S3 takes that the proxy refused before R261, each sent as the SDK escapes it and
+#: reaching S3 byte for byte, signed over exactly that path.
+ODD_KEYS = [
+    'a%2Fb.txt',
+    'a%25b',
+    'a%5Cb',
+    'a\\b',
+    'a/./b',
+    'a/../b',
+    './x',
+    'a//b',
+    '/leading',
+    'a%20b+c',
+    'caf%C3%A9',
+    'a%7Eb',
+    'a%2F..%2Fb',
+    'trailing/.',
+]
+
+
+@pytest.mark.parametrize('key', ODD_KEYS)
+def test_an_odd_key_reaches_s3_byte_for_byte_and_signed_over_that_path(signer, key):
+    response, seen = asyncio.run(_relay('GET', f'/h/s3/my-bucket/{key}', headers=_engine_headers()))
+    assert response.status_code == 200, response.text
+    (sent,) = seen
+    assert sent['matched'] and sent['url'] == f'{AWS}/my-bucket/{key}'
+
+
+@pytest.mark.parametrize(
+    'query', ['list-type=2&prefix=a%20b%2Bc+d', 'list-type=2&prefix=docs/&delimiter=%2F', 'list-type=2&prefix=%7E']
+)
+def test_a_listings_query_reaches_s3_byte_for_byte_and_signed_over_it(signer, query):
+    # S3's canonical query decodes each parameter and encodes it again, from the bytes sent
+    response, seen = asyncio.run(_relay('GET', f'/h/s3/my-bucket?{query}', headers=_engine_headers()))
+    assert response.status_code == 200, response.text
+    (sent,) = seen
+    assert sent['matched'] and sent['url'] == f'{AWS}/my-bucket?{query}'
+
+
+@pytest.mark.parametrize(
+    'key, refusal',
+    [
+        ('../other/x', "climbs above its bucket with '..'"),
+        ('a/../../other/x', "climbs above its bucket with '..'"),
+        ('%2E%2E%2Fother', "climbs above its bucket with '..'"),
+        ('..%5Cother', "climbs above its bucket with '..'"),
+        ('%252E%252E/other', "climbs above its bucket with '..'"),
+        ('a%00b', 'an escaped NUL (%00)'),
+        ('a%2500b', 'an escaped NUL (%00)'),
+        ('a%zzb', 'a "%" that starts no escape'),
+    ],
+)
+def test_a_key_that_cannot_be_sent_safely_is_refused_naming_why(signer, key, refusal):
+    response, seen = asyncio.run(_relay('GET', f'/h/s3/my-bucket/{key}', headers=_engine_headers()))
+    assert (response.status_code, response.json()['error']) == (403, 'object_name_refused')
+    assert refusal in response.json()['message'] and response.headers['x-rr-proxy'] == 'refused'
+    assert seen == []
+
+
+def test_a_refused_head_names_its_reason_in_a_header_since_its_answer_has_no_body(signer):
+    # An SDK's stat is a HEAD: no body to read the proxy's JSON from, so the reason rides in a header too
+    response, seen = asyncio.run(_relay('HEAD', '/h/s3/my-bucket/../other/x', headers=_engine_headers()))
+    assert response.status_code == 403 and response.headers['x-rr-proxy'] == 'refused'
+    assert response.headers['x-rr-proxy-error'].startswith(
+        "object_name_refused: The object name climbs above its bucket with '..'"
+    )
+    assert seen == []
 
 
 def _assert_clean(sent):
@@ -698,8 +781,8 @@ def test_a_connections_session_token_goes_upstream_in_place_of_the_engines(signe
         ('PUT', '/h/s3/my-bucket/k?ACL'),
         ('PUT', '/h/s3/my-bucket/dir/k?x-id=PutObjectRetention&retention'),
         ('PUT', '/h/s3/my-bucket/k?legal-hold'),
-        # an escaped "/", which S3 decodes: refused before any rule
-        ('GET', '/h/s3/my-bucket/a%2Fb'),
+        # an escaped "/" in the bucket's own segment (in a key it is data, R261)
+        ('GET', '/h/s3/my-bucket%2Fother/a'),
     ],
 )
 def test_a_request_outside_the_grant_is_refused_and_never_reaches_the_provider(signer, method, path):
@@ -708,7 +791,7 @@ def test_a_request_outside_the_grant_is_refused_and_never_reaches_the_provider(s
     )
     assert response.status_code == 403 and response.headers['x-rr-proxy'] == 'refused'
     if method != 'HEAD':  # a HEAD answer has no body
-        assert response.json()['error'] == 'request_not_allowed'
+        assert response.json()['error'] in ('request_not_allowed', 'object_name_refused')
     assert seen == []
 
 
@@ -789,7 +872,14 @@ def test_the_tests_s3_type_is_the_shared_files(signer):
         S3_ALLOW,
         S3_DENY,
     )
-    assert [name.split('.', 1)[1] for name in declared['properties']] == [*S3_FIELDS, 'scopes']
+    # with the store's own TLS (O7): a CA, and the check's switch
+    assert [name.split('.', 1)[1] for name in declared['properties']] == [
+        *S3_FIELDS,
+        'caCertificate',
+        'verifyCertificate',
+        'scopes',
+    ]
+    assert declared['tls'] == {'ca': '$caCertificate', 'verify': '$verifyCertificate'}
 
 
 @pytest.mark.parametrize('token', [None, 'someone-else'])
@@ -836,6 +926,10 @@ def test_a_body_signed_in_chunks_is_refused_before_it_is_sent(signer):
         # a fully qualified name's trailing dot names the same host
         'https://s3.us-east-1.amazonaws.com.',
         MINIO,
+        # another store behind a reverse proxy at a path (O5): plain segments
+        MINIO + '/s3',
+        MINIO + '/s3/',
+        MINIO + '/a.b/c_d~e-f',
     ],
 )
 def test_a_service_endpoint_is_an_origin_the_signer_takes(origin):
@@ -853,14 +947,30 @@ def test_a_service_endpoint_is_an_origin_the_signer_takes(origin):
         'https://b.s3.dualstack.us-east-1.amazonaws.com',
         # the same with a trailing dot, which must not pass as another store's host
         'https://bucket-b.s3.us-east-1.amazonaws.com.',
-        # a path in front of every request's bucket
+        # a path in front of every request's bucket, on AWS's own domains
         'https://s3.us-east-1.amazonaws.com/other-bucket',
-        MINIO + '/base',
+        'https://s3.amazonaws.com/s3',
+        # another store's path that is not plain segments
+        MINIO + '/s3/../other',
+        MINIO + '/./s3',
+        MINIO + '/s3%2Fother',
+        MINIO + '/s3//x',
+        MINIO + '/a b',
     ],
 )
 def test_a_bucket_host_or_an_endpoint_with_a_path_is_refused(origin):
     with pytest.raises(SigningError):
         AwsSigV4().check_origin(origin, {})
+
+
+def test_a_store_behind_a_reverse_proxy_gets_its_prefix_signed_before_the_bucket(signer):
+    # O5: MinIO or Ceph at https://host/s3: the prefix is the connection's, the bucket after it the rules'
+    response, seen = asyncio.run(
+        _relay('GET', '/h/s3/my-bucket/docs/a%2Fb.csv', headers=_engine_headers(), origin=MINIO + '/s3')
+    )
+    assert response.status_code == 200, response.text
+    (sent,) = seen
+    assert sent['matched'] and sent['url'] == f'{MINIO}/s3/my-bucket/docs/a%2Fb.csv'
 
 
 @pytest.mark.parametrize('origin', ['https://bucket-b.s3.us-east-1.amazonaws.com', AWS + '/other-bucket'])

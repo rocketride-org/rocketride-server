@@ -44,7 +44,7 @@ Usage:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Sequence
 
 from .types.credentials import (
     AgentConnections,
@@ -168,18 +168,25 @@ class CredentialsApi:
             'rrext_credentials', subcommand='allow', credentialId=credential_id, scopes=list(scopes)
         )
 
-    async def test(self, credential_id: str) -> CredentialTestResult:
+    async def test(self, credential_id: str, scopes: Optional[Sequence[str]] = None) -> CredentialTestResult:
         """
-        Run a credential's test: one cheap request to its provider.
+        Run a credential's test: one cheap request to its provider, through the egress proxy, for each target (at most ten).
 
         Args:
             credential_id: An active connection of one of the person's levels.
+            scopes: The targets to test (a node's own); None, the
+                connection's own. A pattern among them runs the type's
+                listing test.
 
         Returns:
-            Whether the provider accepted it, and why not; ``available`` is
-            False when its type has no test yet.
+            Whether the provider accepted it, and why not, per target;
+            ``available`` is False when its type has no test.
         """
-        return await self._client.call('rrext_credentials', subcommand='test', credentialId=credential_id)
+        if scopes is None:
+            return await self._client.call('rrext_credentials', subcommand='test', credentialId=credential_id)
+        return await self._client.call(
+            'rrext_credentials', subcommand='test', credentialId=credential_id, scopes=list(scopes)
+        )
 
     # =========================================================================
     # MANAGING
@@ -264,6 +271,7 @@ class CredentialsApi:
         fields: Mapping[str, Any] | None = None,
         secret_fields: Mapping[str, str] | None = None,
         status: Literal['active', 'disabled'] | None = None,
+        scopes_loaded: Sequence[str] | None = None,
     ) -> CredentialRecord:
         """
         Change a credential: rename it, seal new secret fields, change its fields, or enable or disable it.
@@ -280,6 +288,11 @@ class CredentialsApi:
             secret_fields: New secret fields, replacing the old, each
                 non-empty; the keyring seals them together.
             status: ``active`` or ``disabled``.
+            scopes_loaded: With ``scopes`` among the fields: the scopes as
+                they were read before this edit (what a form loaded). Then
+                only this edit's removals and additions are applied, to the
+                scopes stored when the server writes, so a scope allowed
+                meanwhile by someone else is kept.
 
         Returns:
             The credential as it now is; it never carries a secret.
@@ -293,6 +306,8 @@ class CredentialsApi:
             kwargs['secretFields'] = dict(secret_fields)
         if status is not None:
             kwargs['status'] = status
+        if scopes_loaded is not None:
+            kwargs['scopesLoaded'] = list(scopes_loaded)
         return await self._client.call('rrext_credentials', **kwargs)
 
     async def delete(self, credential_id: str) -> None:
