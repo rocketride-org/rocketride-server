@@ -79,6 +79,7 @@ import { clearExecuteOff, executeGate, gatedControl, learnExecuteOff, useExecute
 import { inferColumnTypes } from '../sql/resultTypes';
 import { buildCompletionModel } from '../sql/completion';
 import { buildExplain } from '../sql/explain';
+import { invalidateCounts } from '../sql/countCache';
 import { emitRun } from '../history/runEvents';
 import type { HistoryEntry } from '../history/types';
 import { DatabaseIcon } from '../icons';
@@ -670,8 +671,12 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 
 			try {
 				// `idempotent` gates the session's one retry with a fresh token:
-				// a read may be sent twice harmlessly, a write may NOT.
-				const response = await session.execute(prepared.sql, { idempotent: results[i].kind === 'read' });
+				// a read may be sent twice harmlessly, a write may NOT. Typed SQL
+				// can write while it reads as a SELECT (a function call), so it
+				// always drops the connection's cached row counts.
+				const response = await session
+					.execute(prepared.sql, { idempotent: results[i].kind === 'read' })
+					.finally(() => invalidateCounts(endpoint.key));
 				if (runSeqRef.current !== seq) return;
 				const rows = response.rows ?? [];
 				const affected = response.affected_rows ?? 0;

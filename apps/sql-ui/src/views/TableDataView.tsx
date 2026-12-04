@@ -24,7 +24,7 @@
 // SQL-UI — TABLE DATA VIEW (server-paged data browser for one table)
 // =============================================================================
 
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { GridCellComponent } from 'shell';
 import { Banner, Card, ContentHeader, DataGrid, EmptyState, monoEl, mutedEl } from 'shell';
@@ -33,7 +33,8 @@ import { commonStyles } from 'shell';
 import type { SqlEndpoint } from '../connect';
 import { useSchema } from '../schema/schemaStore';
 import { useSqlEnv } from '../sqlEnv';
-import { buildPageStatements } from '../sql/paging';
+import { fetchPageWithTotal } from '../sql/countCache';
+import { buildEstimateStatement, readEstimate } from '../sql/estimate';
 import { DatabaseIcon } from '../icons';
 
 // =============================================================================
@@ -66,7 +67,7 @@ const styles = {
 		padding: '16px 24px 24px',
 	} as CSSProperties,
 
-	// One-line caveat above the grid (no primary key = no stable page order).
+	// One-line notes above the grid: no stable page order, the row estimate.
 	note: {
 		margin: '0 0 8px',
 		fontSize: 12,
@@ -125,10 +126,34 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table })
 	const seqRef = useRef(0);
 	const newestRef = useRef<Promise<IDataGridPage<Record<string, unknown>>> | null>(null);
 
+	// The connection and table the last page was read for. The first page of
+	// an open counts afresh, so a total cached before rows were written
+	// elsewhere does not outlive the tab.
+	const openedRef = useRef<string | null>(null);
+
 	// The table's reflected schema drives columns, search targets, and the
 	// default sort (primary key).
 	const tableDef = snapshot.schema?.tables?.[table] ?? null;
 	const dialect = snapshot.dialect;
+
+	// The table's size from catalog statistics, read once; none on failure
+	// or for a dialect without one.
+	const [estimate, setEstimate] = useState<number | null>(null);
+	useEffect(() => {
+		setEstimate(null);
+		const stmt = env.ready ? buildEstimateStatement(dialect, table) : null;
+		if (!stmt) return;
+		let live = true;
+		env.getSession(endpoint).execute(stmt.sql, { params: stmt.params, idempotent: true }).then(
+			(result) => {
+				if (live) setEstimate(readEstimate(result.rows));
+			},
+			() => undefined,
+		);
+		return () => {
+			live = false;
+		};
+	}, [env, endpoint, table, dialect]);
 
 	// Grid columns straight from the reflected schema.
 	const columns = useMemo<GridColumnDefinition[]>(() => {
@@ -146,8 +171,10 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table })
 	}, [tableDef]);
 
 	/**
-	 * REMOTE page fetcher: SELECT + COUNT per request through the session,
-	 * with every filter and search value bound as a `$n` parameter.
+	 * REMOTE page fetcher: SELECT per request through the session, plus a
+	 * COUNT on the first page of an open and when no cached total matches
+	 * the table and filter. Every filter and search value is bound as a `$n`
+	 * parameter.
 	 *
 	 * @param req - The grid's page request.
 	 * @returns The page rows and the matching total.
@@ -163,19 +190,15 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table })
 		const run = (async (): Promise<IDataGridPage<Record<string, unknown>>> => {
 			if (!env.ready || !tableDef) return { rows: [], total: 0 };
 			const session = env.getSession(endpoint);
-			const { select, count, params } = buildPageStatements(dialect, table, tableDef, req);
-
-			// Page rows + total over the same WHERE (drives the pager). The two
-			// statements are independent, so one round trip instead of two.
+			const opened = `${endpoint.key}\0${table}`;
+			const fresh = openedRef.current !== opened;
+			openedRef.current = opened;
+			// Page rows + total over the same WHERE (drives the pager), counted
+			// on open and when no cached total fits (see fetchPageWithTotal).
 			// Both statements are SELECTs: safe to re-run, so they opt in to the
 			// session's one retry with a re-resolved token (the task may have
 			// restarted since this view last paged).
-			const [pageResult, countResult] = await Promise.all([
-				session.execute(select, { params, idempotent: true }),
-				session.execute(count, { params, idempotent: true }),
-			]);
-			const total = Number((countResult.rows[0] as { total?: unknown } | undefined)?.total ?? pageResult.rows.length);
-			return { rows: pageResult.rows, total };
+			return fetchPageWithTotal(session, dialect, table, tableDef, req, fresh);
 		})();
 
 		// `newest` is assigned BEFORE any await settles, so a superseded
@@ -256,6 +279,9 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table })
 				)}
 				{unordered && (
 					<div style={styles.note}>No primary key: page order is not guaranteed by the database</div>
+				)}
+				{estimate !== null && (
+					<div style={styles.note}>About {estimate.toLocaleString()} rows in the table (catalog estimate)</div>
 				)}
 				<Card noBodyPadding fill>
 					<DataGrid<Record<string, unknown>>
