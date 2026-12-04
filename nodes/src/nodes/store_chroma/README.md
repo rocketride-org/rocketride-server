@@ -10,7 +10,7 @@ Chroma is a vector database used here through its HTTP client. This node keeps d
 
 The node stores pre-embedded chunks in a Chroma collection and retrieves them by vector similarity or keyword containment for incoming questions. It can also be connected as an agent tool. Choose it when a reachable Chroma server is the store for your pipeline and you need both pipeline lanes and agent access; choose a sibling store when the database you operate is not Chroma.
 
-The node uses the lightweight `chromadb-client` HTTP client and creates the collection on its first write. It requires an embedding on every incoming document, so wire an embedding node ahead of its document lane. It can use a self-managed server or a token-authenticated cloud server, but both are remote HTTP connections.
+The node uses the lightweight `chromadb-client` HTTP client and creates the collection on its first write. It requires an embedding on every incoming document, so wire an embedding node ahead of its document lane. It reaches Chroma Cloud or your own server through an Agent Connections connection (see Authentication): the node's config holds no server address and no token.
 
 ## Lanes
 
@@ -40,24 +40,13 @@ Pipeline agents address the functions below as `<node id>.<function>`. The confi
 
 `search` accepts an optional `filter` object honoring only `objectId`, `nodeId` and `parent`; any other key is rejected. `upsert` accepts an optional `metadata` object storing `nodeId`, `parent` and `chunkId`; `nodeId` defaults to `"vectordb_tool"`, `parent` to `"/"`, and `chunkId` to the document's position among the chunks sent for its object ID in the call (0 for the first), and an explicit `chunkId` may not repeat within the call.
 
-## Profiles
-
-Default: **Your own ChromaDB server** (`local`).
-
-| Profile | Connection | Authentication |
-| --- | --- | --- |
-| Your own ChromaDB server **(default)** | Host and port | None configured by the node |
-| ChromaDB Cloud Server | Host and port | Token authentication with the API key |
-
 ## Configuration
 
-Start with the local or cloud profile, then provide the host, port, collection, retrieval score, and—when using cloud—the API key, tenant, database, and TLS switch. Most fields can remain at their defaults after the server address is set. The distance metric is not a setting: new collections always use cosine.
+Name the tenant and database, the collection, and if needed the retrieval score and Top K. Where the server is, its token and its TLS belong to the node's connection (see Authentication). The distance metric is not a setting: new collections always use cosine.
 
-### Connection profile and port
+### Tenant and database
 
-The local profile creates a plain HTTP client. The cloud profile connects over TLS by default (**Use TLS**, `ssl`, on) and sends the API key, when one is set, in the `x-chroma-token` header, which suits ChromaDB Cloud or any TLS-protected remote server; turn **Use TLS** off for a self-hosted server reached over plain HTTP with token authentication. Chroma Cloud serves HTTPS only, so leave it on there. ChromaDB Cloud additionally requires `tenant` and `database`; its host is `api.trychroma.com`. Use the cloud profile only when you have the token that Chroma expects; the local profile deliberately supplies no credentials. The implementation removes an `http://` or `https://` prefix and trailing slash from the configured host before connecting, so enter the host once rather than trying to encode a path in it.
-
-Ports may be literal integers, numeric strings, or interpolated environment values. A whole-number value in the TCP range is used; a boolean, fractional value, unresolved placeholder, non-numeric value, or out-of-range value silently falls back to `8000`. This is useful for an environment placeholder, but it can also send a cloud connection to the wrong port: if a connection unexpectedly targets `8000`, check the resolved value first.
+**Tenant** (`tenant`, default `default_tenant`) and **Database** (`database`, default `default_database`) say where the collection is. Your own Chroma server has `default_tenant` and `default_database` unless it was given others; on Chroma Cloud they are your tenant's ID and your database's name. They are configuration, not per-call parameters, because the node's connection must list both: a run whose connection does not list the node's tenant and database does not start, and the refusal names what is missing. Write them as literal values; a `${...}` placeholder is refused.
 
 ### Collection and similarity
 
@@ -73,15 +62,13 @@ The retrieval score controls which semantic hits are emitted after distance conv
 
 **Top K** (`top_k`) sets how many candidate chunks Chroma fetches for a semantic or keyword question before score filtering. It overrides the caller's request limit in both directions rather than only widening it: on the data lane that limit is 25, so `50` doubles the candidate pool while `20` shrinks it. Leave it unset to use the caller's limit as-is. The `chroma.search` tool sets its own `top_k` (default 10, maximum 100), and whole-object fetches are unaffected.
 
-Valid values are `1` to `1000`, written as an integer (`50`) or an integer string (`"50"`). The string form exists because environment interpolation always resolves to a string, so a `${ROCKETRIDE_TOP_K}` placeholder validates; a placeholder still unresolved at run time falls back to the caller's limit rather than failing the node, the same way `port` falls back to its default. Any other non-integer value, or an integer outside that range, is rejected when the node starts instead of being silently clamped, so a mistyped value surfaces immediately rather than quietly changing how many documents you retrieve.
+Valid values are `1` to `1000`, written as an integer (`50`) or an integer string (`"50"`). The string form exists because environment interpolation always resolves to a string, so a `${ROCKETRIDE_TOP_K}` placeholder validates; a placeholder still unresolved at run time falls back to the caller's limit rather than failing the node. Any other non-integer value, or an integer outside that range, is rejected when the node starts instead of being silently clamped, so a mistyped value surfaces immediately rather than quietly changing how many documents you retrieve.
 
 To widen the pool for a reranker or for hard, specific questions, pick a value comfortably above the caller's limit, for example `50`, and place a `rerank_cohere` node after this one to reorder the candidates and keep a small, high-relevance set. A complete example is at [`examples/rag-rerank-pipeline.pipe`](../../../../examples/rag-rerank-pipeline.pipe).
 
-### Profile choice and collection creation
+### Collection creation
 
-Use **Your own ChromaDB server** when you control a reachable server and do not need token authentication. Use **ChromaDB Cloud Server** when that server expects the configured API key. The profile determines how the HTTP client is constructed, so switching profiles is not just a different display label for the same connection.
-
-The first document write calls Chroma's get-or-create collection operation and attaches the `cosine` `hnsw:space` metadata. An existing collection keeps the space it was created with; to move one to cosine, create and migrate to a new collection instead of expecting this node to alter the existing index.
+The collection is a per-call parameter: one node can serve calls that name different collections of its database. The first document write calls Chroma's get-or-create collection operation and attaches the `cosine` `hnsw:space` metadata. An existing collection keeps the space it was created with; to move one to cosine, create and migrate to a new collection instead of expecting this node to alter the existing index.
 
 ### Document lane and tool embeddings
 
@@ -95,7 +82,29 @@ The name defaults to `chroma` and labels this store in tool-response messages. P
 
 ## Authentication
 
-The cloud profile passes **API Key** to Chroma's token-authentication client. The local profile constructs the HTTP client without those authentication settings. A failed connection reports the host and port and points to connectivity, credentials, or an incompatible server as possible causes.
+The node's configuration names no server and no token. It declares that it needs a **Chroma connection**: a keyring entry that holds
+
+| Field           | What it is                                                                                                   |
+| --------------- | ------------------------------------------------------------------------------------------------------------ |
+| `url`           | Where the server runs, with its port: `https://api.trychroma.com` for Chroma Cloud, or your own server, such as `http://localhost:8000`. `https://` for a server over TLS, `http://` for one over plain HTTP |
+| `apikey`        | Optional (secret): a Chroma Cloud API key, or the token your own server's token authentication takes in `X-Chroma-Token`. Leave it empty for a server that takes no token |
+| `bearerToken`   | Optional (secret): for a server set to read its token from `Authorization` (`CHROMA_AUTH_TOKEN_TRANSPORT_HEADER=Authorization`), sent as `Authorization: Bearer <token>` |
+| `caCertificate` | Optional: the PEM certificate of the CA that issued your server's certificate, for a server behind a private CA |
+| `scopes`        | The tenants and databases the connection may reach. The node's tenant and database must both be listed. With none listed it reaches none |
+
+Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection does not list the node's tenant and database, does not start: the refusal names the node and what is missing.
+
+On a self-hosted (OSS) server a connection may point at `localhost` or an address on your own network, where the server allows private addresses. A public server is reached over TLS.
+
+The token is the connection's, kept encrypted in the server's keyring. The node never sees it: the node's client sends its requests to the egress proxy with a label naming the run and the node, and the proxy writes the token into `X-Chroma-Token` (or `Authorization: Bearer`) on the way out. The proxy lets through only the calls this node makes, under a tenant and a database the connection lists: the client opened (its identity, the tenant and the database checked), the server's version and limits read, the database's collections listed, a collection created or read by name, and a collection's records counted, read, queried, upserted, updated and deleted. Anything else (a tenant or database created or deleted, a collection deleted or forked, a reset) is refused before it leaves the server. Every collection of a listed database is reachable: Chroma names a collection by its ID in every call that reads or writes it, so the proxy does not judge a collection.
+
+The proxy verifies the server's certificate, against the connection's CA certificate when it has one; certificate checks cannot be turned off. The engine's `CHROMA_SERVER_SSL_VERIFY`, `CHROMA_CLIENT_AUTH_PROVIDER`, `CHROMA_CLIENT_AUTH_CREDENTIALS` and `CHROMA_AUTH_TOKEN_TRANSPORT_HEADER` no longer change the node: when one is set, the node logs a warning naming it. `HTTP_PROXY`, `HTTPS_PROXY` and `SSL_CERT_FILE` do not apply to the node's requests either, which go to the egress proxy only.
+
+A pipe saved before the node took a connection converts when it is opened, validated, started or published: its API key is dropped, and its host type, host, port and Use TLS switch are dropped with a warning naming each, so you can make the connection for the server the pipe used. Its tenant and database are kept.
+
+The node no longer reads `ROCKETRIDE_CHROMA_APIKEY`. A pipe whose API key was `${ROCKETRIDE_CHROMA_APIKEY}` (from a `.env` or an account variable) loses it on conversion, and the conversion's warning for its server names the variable: put that key on the Chroma connection, as its API key or token.
+
+A failed connection names the tenant and database, says to check the node's Chroma connection, and gives the reason: the proxy's own refusal, Chroma's message, or what failed.
 
 ## Notes
 
@@ -119,7 +128,7 @@ When semantic results are unexpectedly empty, verify the query embedding, the co
 
 ### Agent tool dependency
 
-Agent semantic search and automatic tool upserts require the node's bound embedding provider unless the tool request supplies an embedding itself. If a tool returns an embedding-related error while the pipeline path works, check the tool binding rather than the Chroma host configuration.
+Agent semantic search and automatic tool upserts require the node's bound embedding provider unless the tool request supplies an embedding itself. If a tool returns an embedding-related error while the pipeline path works, check the tool binding rather than the node's Chroma connection.
 
 ## Upstream docs
 

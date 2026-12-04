@@ -24,8 +24,7 @@
 """
 The Chroma retrieval limit (top_k) as the resolver hands it to the store.
 
-top_k is shared by both host types, optional (unset means the caller's own
-limit applies) and bounded to what Store._coerceTopK accepts, so the editor
+top_k is a root field, optional (unset means the caller's own limit applies) and bounded to what Store._coerceTopK accepts, so the editor
 and the node refuse the same values.
 """
 
@@ -80,22 +79,22 @@ def _leaves(properties, out):
 
 
 def _top_k_leaf() -> dict:
-    """The resolved top_k leaf: shared by both host types, so its path carries no branch prefix."""
+    """The resolved top_k leaf: a root field, so its path carries no branch prefix."""
     leaves = _leaves(rocketlib.getServiceSchema('chroma')['properties'], {})
-    assert 'top_k' in leaves, f'top_k must be hoisted above the host type; leaves: {sorted(leaves)}'
+    assert 'top_k' in leaves, f'top_k must be a root field; leaves: {sorted(leaves)}'
     return leaves['top_k']
 
 
 def test_top_k_is_unset_by_default():
-    """Unset means the caller's own retrieval limit applies, on both host types."""
+    """Unset means the caller's own retrieval limit applies, whatever the tenant and database."""
     assert _resolve({})['top_k'] is None
-    assert _resolve({'profile': 'cloud', 'cloud': {'host': 'h', 'apikey': 'k'}})['top_k'] is None
+    assert _resolve({'tenant': 't1', 'database': 'db1'})['top_k'] is None
 
 
-def test_top_k_is_an_integer_shared_by_both_host_types():
-    """One stored key serves both branches, and it is an integer: a fraction is refused by the resolver."""
+def test_top_k_is_an_integer_at_the_root():
+    """One stored key at the root, and it is an integer: a fraction is refused by the resolver."""
     assert _resolve({'top_k': 7})['top_k'] == 7
-    assert _resolve({'profile': 'cloud', 'cloud': {'host': 'h', 'apikey': 'k'}, 'top_k': 7})['top_k'] == 7
+    assert _resolve({'tenant': 't1', 'database': 'db1', 'top_k': 7})['top_k'] == 7
     with pytest.raises(ConfigError, match='top_k'):
         _resolve({'top_k': 7.5})
 

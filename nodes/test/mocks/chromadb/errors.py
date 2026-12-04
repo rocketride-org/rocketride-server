@@ -21,15 +21,17 @@
 # SOFTWARE.
 # =============================================================================
 
-"""Whether a store config talks to a local server, read the same way by the key check and the driver."""
+"""
+Mock ChromaDB errors module.
+"""
 
-from typing import Mapping
+
+class ChromaError(Exception):
+    """The base of the errors chromadb raises from a server's answer."""
 
 
-def is_local(config: Mapping) -> bool:
-    """True for a local server, which gets no key; False for a cloud server.
+class NotFoundError(ChromaError):
+    """A tenant, database or collection the server does not have."""
 
-    The resolved node config carries the host type in ``profile``, the
-    selector's own value.
-    """
-    return config['profile'] == 'local'
+
+__all__ = ['ChromaError', 'NotFoundError']

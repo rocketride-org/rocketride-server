@@ -1,2 +1,4 @@
-# ChromaDB HTTP client only (not the full embedded database)
-chromadb-client
+# ChromaDB HTTP client only (not the full embedded database). Pinned: the chroma
+# credential type allows exactly the calls this version makes, and client.py
+# puts the node's own httpx client where this version keeps its own
+chromadb-client==1.5.9
