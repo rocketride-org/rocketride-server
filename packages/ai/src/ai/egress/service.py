@@ -431,7 +431,14 @@ class EgressService:
                 # Step 4: the CONNECT listener for open egress, under the default
                 # policy until E8 wires each org's own
                 handler = connect_handler(
-                    identity=self._identity, policy=DefaultPolicy(), checker=default_checker(self._extra_refused)
+                    identity=self._identity,
+                    policy=DefaultPolicy(),
+                    checker=default_checker(self._extra_refused),
+                    # the operator's own proxy, as the nodes' libraries honoured it (R368)
+                    proxy=proxy,
+                    http_proxy=proxy_settings(for_scheme='http'),
+                    roots=roots,
+                    extra_refused=self._extra_refused,
                 )
                 connect = core.add_tcp_listener('connect', handler, self._host, self._configured['connect'])
 

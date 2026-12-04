@@ -99,6 +99,14 @@ def test_a_proxy_url_is_read_as_requests_reads_one():
     assert proxy_settings({'HTTPS_PROXY': 'http://[fd00::1]:3128'}).display == 'http://[fd00::1]:3128'
 
 
+def test_http_proxy_is_read_only_for_plain_http_else_all_proxy():
+    environ = {'HTTP_PROXY': 'http://plain:1', 'HTTPS_PROXY': 'http://tls:2', 'ALL_PROXY': 'http://all:3'}
+    assert proxy_settings(environ).host == 'tls'
+    assert proxy_settings(environ, for_scheme='http').host == 'plain'
+    assert proxy_settings({'HTTPS_PROXY': 'http://tls:2'}, for_scheme='http') is None
+    assert proxy_settings({'ALL_PROXY': 'http://all:3'}, for_scheme='http').host == 'all'
+
+
 def test_no_proxy_and_the_by_name_opt_in_are_read():
     proxy = proxy_settings({'HTTPS_PROXY': 'http://p:1', 'no_proxy': ' .Corp.Example , 10.0.0.0/8,', 'NO_PROXY': 'x'})
     assert proxy.no_proxy == ('.corp.example', '10.0.0.0/8') and proxy.by_name is False

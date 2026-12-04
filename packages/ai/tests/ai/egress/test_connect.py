@@ -388,3 +388,181 @@ async def test_the_default_checker_resolves_on_the_worker_pool_and_refuses_loopb
     with pytest.raises(DestinationRefused):
         await check('127.0.0.1', 80)
     assert await check('1.1.1.1', 443) == [ipaddress.ip_address('1.1.1.1')]
+
+
+# ==== Behind the operator's own proxy (R368, review item 2) ==================================
+
+#: A public address the listener's checker answers for far.test: never dialled, the stand-in proxy goes local.
+PUBLIC = '93.184.216.34'
+
+CRLF = chr(13) + chr(10)
+
+
+@pytest.fixture(scope='module')
+def behind_proxy(stack):
+    """A listener whose server sits behind an operator's proxy: a stand-in that records each head."""
+    from ai.egress.upstream_proxy import UpstreamProxy
+
+    core = ProxyCore(workers=1, name='egress-connect-proxy-test')
+    core.start()
+    heads = []
+
+    async def operator_proxy(reader, writer):
+        import asyncio
+
+        head = (await reader.readuntil(b'\r\n\r\n')).decode('latin-1')
+        heads.append(head)
+        if head.startswith('CONNECT '):
+            # every tunnel goes to the local echo server, whatever address it names
+            up_reader, up_writer = await asyncio.open_connection('127.0.0.1', stack['echo'])
+            writer.write(b'HTTP/1.1 200 Connection established\r\n\r\n')
+            await writer.drain()
+
+            async def pipe(source, sink):
+                while data := await source.read(65536):
+                    sink.write(data)
+                    await sink.drain()
+                if sink.can_write_eof():
+                    sink.write_eof()
+
+            await asyncio.gather(pipe(reader, up_writer), pipe(up_reader, writer))
+            writer.close()
+            return
+        # a request in absolute form: answered here, its head as the body
+        body = head.encode('latin-1')
+        writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n' % len(body) + body)
+        await writer.drain()
+        writer.close()
+
+    proxy_port = core.add_tcp_listener('operator-proxy', operator_proxy, '127.0.0.1').port
+
+    async def checker(host, port):
+        if host == 'far.test':
+            return [ipaddress.ip_address(PUBLIC)]
+        raise DestinationRefused(f'{host} is not a test host')
+
+    def listener(name, http=True, **fields):
+        settings = {
+            'variable': 'HTTPS_PROXY',
+            'scheme': 'http',
+            'host': '127.0.0.1',
+            'port': proxy_port,
+            'authorization': 'Basic dTpzZWNyZXQ=',
+        }
+        proxy = UpstreamProxy(**{**settings, **fields})
+        handler = connect_handler(
+            identity=_Identity(), checker=checker, proxy=proxy, http_proxy=proxy if http else None
+        )
+        return core.add_tcp_listener(name, handler, '127.0.0.1').port
+
+    try:
+        yield {
+            'port': listener('connect-proxied'),
+            'socks': listener(
+                'connect-socks', scheme='socks5', problem='the proxy in ALL_PROXY is socks5, which is not supported'
+            ),
+            'bypass': listener('connect-bypass', no_proxy=('93.184.216.0/24',)),
+            'https_only': listener('connect-https-only', http=False),
+            'heads': heads,
+            'echo': stack['echo'],
+        }
+    finally:
+        core.stop()
+
+
+def test_behind_the_operators_proxy_a_tunnel_connects_to_the_checked_address_through_it(behind_proxy):
+    before = len(behind_proxy['heads'])
+    conn, reply, rest = _send(behind_proxy['port'], _connect('far.test:443'))
+    with conn:
+        assert reply.startswith('HTTP/1.1 200')
+        conn.sendall(b'through both')
+        got = rest
+        while len(got) < len(b'THROUGH BOTH'):
+            got += conn.recv(4096)
+        assert got == b'THROUGH BOTH'
+    (head,) = behind_proxy['heads'][before:]
+    # the address the check let through, never the name; the operator's credentials on CONNECT only
+    assert head.startswith(f'CONNECT {PUBLIC}:443 HTTP/1.1\r\n') and 'far.test' not in head
+    assert 'Proxy-Authorization: Basic dTpzZWNyZXQ=' in head and LABEL not in head and TOKEN not in head
+
+
+def test_behind_the_operators_proxy_a_plain_http_request_goes_to_it_in_absolute_form(behind_proxy):
+    before = len(behind_proxy['heads'])
+    head = (
+        'GET http://far.test/path?q=1 HTTP/1.1\r\n'
+        'Host: far.test\r\n'
+        f'Proxy-Authorization: Bearer {LABEL}\r\n'
+        f'x-rr-engine: {TOKEN}\r\n'
+        'Accept: */*\r\n\r\n'
+    )
+    conn = socket.create_connection(('127.0.0.1', behind_proxy['port']), timeout=10)
+    with conn:
+        conn.sendall(head.encode())
+        data = b''
+        while chunk := conn.recv(65536):
+            data += chunk
+    assert data.startswith(b'HTTP/1.1 200')
+    (sent,) = behind_proxy['heads'][before:]
+    # the checked address in the request line, the site in Host, the operator's credentials; the node's never
+    assert sent.startswith(f'GET http://{PUBLIC}/path?q=1 HTTP/1.1\r\n')
+    assert 'Host: far.test\r\n' in sent and 'Proxy-Authorization: Basic dTpzZWNyZXQ=' in sent
+    for gone in (LABEL, TOKEN, 'x-rr-engine'):
+        assert gone not in sent
+
+
+def test_behind_a_socks_proxy_open_egress_is_refused_never_sent_around_it(behind_proxy):
+    before = len(behind_proxy['heads'])
+    status, body = _refusal(behind_proxy['socks'], _connect('far.test:443'))
+    assert (status, body['error']) == (502, 'upstream_unreachable')
+    assert body['message'] == 'the proxy in ALL_PROXY is socks5, which is not supported'
+    assert behind_proxy['heads'][before:] == []
+
+
+def test_no_proxy_sends_a_destination_direct(behind_proxy, monkeypatch):
+    import asyncio
+
+    import ai.egress.connect as connect_module
+
+    real_open = asyncio.open_connection
+    dialled = []
+
+    async def open_connection(host, port, *args, **kwargs):
+        # the listener's direct dial to the checked address, recorded and sent to the local echo server
+        if host == PUBLIC:
+            dialled.append((host, port))
+            return await real_open('127.0.0.1', behind_proxy['echo'], *args, **kwargs)
+        return await real_open(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(connect_module.asyncio, 'open_connection', open_connection)
+    before = len(behind_proxy['heads'])
+    conn, reply, _ = _send(behind_proxy['bypass'], _connect('far.test:443'))
+    conn.close()
+    # NO_PROXY names the checked address's block: direct, the operator's proxy never asked
+    assert reply.startswith('HTTP/1.1 200') and dialled == [(PUBLIC, 443)]
+    assert behind_proxy['heads'][before:] == []
+
+
+def test_a_plain_http_request_goes_direct_when_only_https_proxy_is_set(behind_proxy, monkeypatch):
+    """An http:// URL took HTTP_PROXY (else ALL_PROXY) in the nodes' libraries: HTTPS_PROXY alone sent it direct."""
+    import asyncio
+
+    import ai.egress.connect as connect_module
+
+    real_open = asyncio.open_connection
+    dialled = []
+
+    async def open_connection(host, port, *args, **kwargs):
+        if host == PUBLIC:
+            dialled.append((host, port))
+            return await real_open('127.0.0.1', behind_proxy['echo'], *args, **kwargs)
+        return await real_open(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(connect_module.asyncio, 'open_connection', open_connection)
+    before = len(behind_proxy['heads'])
+    head = 'GET http://far.test/x HTTP/1.1' + CRLF + 'Host: far.test' + CRLF
+    head += f'Proxy-Authorization: Bearer {LABEL}' + CRLF + f'x-rr-engine: {TOKEN}' + CRLF + CRLF
+    conn = socket.create_connection(('127.0.0.1', behind_proxy['https_only']), timeout=10)
+    with conn:
+        conn.sendall(head.encode())
+        conn.recv(65536)
+    assert dialled == [(PUBLIC, 80)] and behind_proxy['heads'][before:] == []

@@ -153,15 +153,19 @@ def _env(environ: Mapping[str, str], name: str) -> Tuple[str, str]:
     return '', ''
 
 
-def proxy_settings(environ: Optional[Mapping[str, str]] = None) -> Optional[UpstreamProxy]:
+def proxy_settings(environ: Optional[Mapping[str, str]] = None, for_scheme: str = 'https') -> Optional[UpstreamProxy]:
     """
     The operator's proxy from the environment: HTTPS_PROXY, else ALL_PROXY, with NO_PROXY.
 
-    HTTP_PROXY is not read: nothing reaches a provider in cleartext through
-    a proxy (cleartext goes to private addresses only, and those go direct).
+    For the relays HTTP_PROXY is not read: nothing reaches a provider in
+    cleartext through a proxy (cleartext goes to private addresses only, and
+    those go direct). Open egress's plain-HTTP requests (the CONNECT
+    listener's forwards) read it, as the nodes' libraries did for an
+    ``http://`` URL: ``for_scheme='http'``.
 
     Args:
         environ: The environment to read; the process's when None.
+        for_scheme: ``https`` (HTTPS_PROXY) or ``http`` (HTTP_PROXY), each else ALL_PROXY.
 
     Returns:
         The proxy, or None when none is set. One the relays cannot use (a
@@ -170,7 +174,7 @@ def proxy_settings(environ: Optional[Mapping[str, str]] = None) -> Optional[Upst
         refused, never sent around it.
     """
     environ = os.environ if environ is None else environ
-    variable, value = _env(environ, 'https_proxy')
+    variable, value = _env(environ, 'http_proxy' if for_scheme == 'http' else 'https_proxy')
     if not value:
         variable, value = _env(environ, 'all_proxy')
     if not value:
@@ -368,6 +372,73 @@ def _proxy_context(roots: OperatorRoots) -> ssl.SSLContext:
     return http_context(roots)
 
 
+async def open_proxy(
+    proxy: UpstreamProxy, timeout: Optional[float], roots: OperatorRoots
+) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """
+    A connection to the operator's proxy itself, TLS for an ``https://`` one.
+
+    Args:
+        proxy: The proxy.
+        timeout: The connect timeout.
+        roots: The operator's bundles, for an ``https://`` proxy.
+
+    Raises:
+        UpstreamProxyError: The proxy did not answer, or its certificate is not trusted.
+    """
+    secure = proxy.scheme == 'https'
+    try:
+        return await asyncio.wait_for(
+            asyncio.open_connection(
+                proxy.host,
+                proxy.port,
+                ssl=_proxy_context(roots) if secure else None,
+                server_hostname=proxy.host if secure else None,
+                limit=MAX_ANSWER,
+            ),
+            timeout,
+        )
+    except ssl.SSLCertVerificationError:
+        raise UpstreamProxyError(f'the proxy at {proxy.display} has a certificate that is not trusted') from None
+    except (OSError, asyncio.TimeoutError):
+        raise UpstreamProxyError(f'the proxy at {proxy.display} did not answer') from None
+
+
+def forward_request(proxy: UpstreamProxy, head: bytes, target: str, port: int) -> bytes:
+    """
+    A plain-HTTP request rewritten for the operator's proxy: absolute form, to the checked address, with its credentials.
+
+    The request line names the target (the checked address, or the host
+    under :data:`PROXY_RESOLVES`), so the proxy connects where the check
+    let it, never to the name again; the ``Host`` header still names the
+    site. The proxy's ``Proxy-Authorization`` is added (never sent upstream
+    by the proxy).
+
+    Args:
+        proxy: The proxy.
+        head: The request head in origin form (``METHOD /path HTTP/1.x``, its
+            headers, the blank line), as the listener rewrote it.
+        target: The checked address, or the provider's host by name.
+        port: The provider's port.
+
+    Returns:
+        The head to send to the proxy.
+    """
+    lines = head.decode('latin-1').split('\r\n')
+    method, path, version = lines[0].split(' ', 2)
+    try:
+        literal = ipaddress.ip_address(target)
+    except ValueError:
+        literal = None
+    host = f'[{literal}]' if literal is not None and literal.version == 6 else target
+    authority = host if port == 80 else f'{host}:{port}'
+    out = [f'{method} http://{authority}{path} {version}', *lines[1:]]
+    if proxy.authorization:
+        # before the blank line that ends the head
+        out.insert(len(out) - 2, f'Proxy-Authorization: {proxy.authorization}')
+    return '\r\n'.join(out).encode('latin-1')
+
+
 async def tunnel_streams(
     proxy: UpstreamProxy, target: str, port: int, timeout: Optional[float], roots: OperatorRoots
 ) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
@@ -385,22 +456,7 @@ async def tunnel_streams(
         UpstreamProxyError: The proxy did not answer, its certificate is not
             trusted, or it refused the tunnel.
     """
-    secure = proxy.scheme == 'https'
-    try:
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(
-                proxy.host,
-                proxy.port,
-                ssl=_proxy_context(roots) if secure else None,
-                server_hostname=proxy.host if secure else None,
-                limit=MAX_ANSWER,
-            ),
-            timeout,
-        )
-    except ssl.SSLCertVerificationError:
-        raise UpstreamProxyError(f'the proxy at {proxy.display} has a certificate that is not trusted') from None
-    except (OSError, asyncio.TimeoutError):
-        raise UpstreamProxyError(f'the proxy at {proxy.display} did not answer') from None
+    reader, writer = await open_proxy(proxy, timeout, roots)
     try:
         writer.write(connect_request(proxy, target, port))
         await writer.drain()

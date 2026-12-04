@@ -9,12 +9,14 @@ outside service, then goes through it, as the nodes' own libraries did before.
 | Variable                                  | What it does                                                             |
 | ----------------------------------------- | ------------------------------------------------------------------------ |
 | `HTTPS_PROXY` (or `https_proxy`)          | The proxy every TLS connection to a service goes through                |
-| `ALL_PROXY` (or `all_proxy`)              | Used when `HTTPS_PROXY` is not set                                       |
+| `HTTP_PROXY` (or `http_proxy`)            | A node's own plain `http://` request on the open web (open egress)      |
+| `ALL_PROXY` (or `all_proxy`)              | Used when `HTTPS_PROXY` (or, for `http://`, `HTTP_PROXY`) is not set   |
 | `NO_PROXY` (or `no_proxy`)                | Services that go direct, never through the proxy                         |
 | `RR_EGRESS_PROXY_RESOLVES`                | `true` only on a network where the proxy alone resolves public names: see below |
 
-The lower-case name wins when both are set, as requests reads them. `HTTP_PROXY` is not read: no service is
-reached in cleartext through a proxy.
+The lower-case name wins when both are set, as requests reads them. A connection's key never travels in
+cleartext through a proxy: `HTTP_PROXY` is read only for a node's own `http://` request with no key on the
+open web, as its library read it before.
 
 A proxy URL is `http://host:port` or `https://host:port`, with optional credentials:
 `http://user:password@proxy.corp:3128`. The credentials are sent to the proxy only, never to the service, and
@@ -27,6 +29,9 @@ request that would have gone through that proxy is refused, saying so: it is nev
 asked for.
 
 ## How a connection goes through it
+
+This holds for every service a connection's key reaches and for a node's own requests on the open web (open
+egress): a tunnel through `HTTPS_PROXY`, a plain `http://` request sent to `HTTP_PROXY` naming the address.
 
 The egress proxy looks up the service's name and checks every address it resolves to, as it always does
 (public addresses only, unless the workspace allows its own network). It then asks your proxy for a tunnel

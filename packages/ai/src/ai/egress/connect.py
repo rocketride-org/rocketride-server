@@ -52,12 +52,23 @@ import asyncio
 import ipaddress
 import json
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Iterable, List, Optional, Protocol, Tuple
+from typing import Awaitable, Callable, Iterable, List, Optional, Protocol, Tuple, Union
 from urllib.parse import urlsplit
 
-from .destination import DestinationRefused, IPAddress, resolve_destination
+from .destination import DestinationRefused, IPAddress, check_proxy_name, resolve_destination
 from .identity import EngineRef, Identity, IdentityError
 from .label import Label, LabelError, parse_label
+from .trust import OperatorRoots
+from .upstream_proxy import (
+    UpstreamProxy,
+    UpstreamProxyError,
+    bypasses,
+    forward_request,
+    open_proxy,
+    through_proxy,
+    tunnel_streams,
+    tunnels_by_name,
+)
 
 #: The longest request head the listener reads before giving up, in bytes.
 MAX_HEAD = 16 * 1024
@@ -247,6 +258,15 @@ _NOT_FORWARDED = frozenset(
 )
 
 
+def _is_literal(host: str) -> bool:
+    """Whether a host is an address, not a name."""
+    try:
+        ipaddress.ip_address(host.strip('[]'))
+    except ValueError:
+        return False
+    return True
+
+
 def _forward_head(method: str, target: str, head: bytes) -> Tuple[str, int, bytes]:
     """
     A plain-HTTP request in absolute form, rewritten for its destination.
@@ -330,20 +350,37 @@ def connect_handler(
     identity: Identity,
     policy: Optional[EgressPolicy] = None,
     checker: Optional[Checker] = None,
+    proxy: Optional[UpstreamProxy] = None,
+    http_proxy: Optional[UpstreamProxy] = None,
+    roots: OperatorRoots = OperatorRoots(),
+    extra_refused: Iterable[str] = (),
 ) -> Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]:
     """
     The CONNECT listener's connection handler, for ``ProxyCore.add_tcp_listener``.
+
+    Behind the operator's own proxy (R368), a destination its checks let
+    through goes on through that proxy, as the nodes' libraries sent it
+    before: a tunnel with CONNECT to the checked address (HTTPS_PROXY's), a
+    plain-HTTP request in absolute form naming it (HTTP_PROXY's); NO_PROXY honoured; a proxy that
+    cannot be used (socks5) refused, never gone around. Under
+    ``RR_EGRESS_PROXY_RESOLVES`` a name only the proxy resolves goes by name,
+    after :func:`~ai.egress.destination.check_proxy_name`.
 
     Args:
         identity: Recognises the calling engine.
         policy: Who may reach which host (:class:`DefaultPolicy` when None).
         checker: The destination check (:func:`default_checker` when None).
+        proxy: The operator's outbound proxy for a tunnel (HTTPS_PROXY, else ALL_PROXY), or None.
+        http_proxy: Its proxy for a plain-HTTP request (HTTP_PROXY, else ALL_PROXY), or None.
+        roots: The operator's bundles, for an ``https://`` proxy.
+        extra_refused: The cluster's own ranges, for a name checked by name.
 
     Returns:
         The handler.
     """
     policy = policy or DefaultPolicy()
     checker = checker or default_checker()
+    refused = tuple(extra_refused)
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         upstream_writer: Optional[asyncio.StreamWriter] = None
@@ -413,24 +450,58 @@ def connect_handler(
             if reason is not None:
                 writer.write(_reply(403, 'Forbidden', 'egress_refused', reason))
                 return
+            # The operator's proxy for this request: HTTPS_PROXY's for a tunnel,
+            # HTTP_PROXY's for a plain-HTTP request, as the nodes' libraries chose
+            chosen = proxy if forward is None else http_proxy
+            # (R368, Rod's decision b: where only the operator's proxy resolves
+            # public names, a name it alone resolves goes by name, after what
+            # this server can still check)
+            targets: List[Union[IPAddress, str]] = []
             try:
-                addresses = await checker(host, port)
+                if chosen is not None and chosen.by_name and not _is_literal(host) and not bypasses(chosen, host, port):
+                    loop = asyncio.get_running_loop()
+                    checked = await loop.run_in_executor(
+                        None, lambda: check_proxy_name(host, port, extra_refused=refused)
+                    )
+                    if tunnels_by_name(chosen, host, port, checked):
+                        targets = [host]
+                if not targets:
+                    targets = list(await checker(host, port))
             except DestinationRefused as error:
                 writer.write(_reply(403, 'Forbidden', 'destination_refused', str(error)))
                 return
 
-            # Step 5: connect to an address the proxy resolved, never to the name
+            # Step 5: connect to an address the proxy resolved, never to the name:
+            # direct, or through the operator's proxy (R368) to that very address
             upstream_reader = None
-            for address in addresses:
+            failure = f'{host}:{port} could not be reached'
+            for address in targets:
                 try:
-                    upstream_reader, upstream_writer = await asyncio.wait_for(
-                        asyncio.open_connection(str(address), port), CONNECT_TIMEOUT
-                    )
+                    tunnelled = through_proxy(chosen, host, port, None if isinstance(address, str) else address)
+                except UpstreamProxyError as error:
+                    # A proxy that cannot be used (socks5) is refused, never gone around
+                    writer.write(_reply(502, 'Bad Gateway', 'upstream_unreachable', str(error)))
+                    return
+                try:
+                    if tunnelled and forward is None:
+                        upstream_reader, upstream_writer = await tunnel_streams(
+                            chosen, str(address), port, CONNECT_TIMEOUT, roots
+                        )
+                    elif tunnelled:
+                        upstream_reader, upstream_writer = await open_proxy(chosen, CONNECT_TIMEOUT, roots)
+                        forward = forward_request(chosen, forward, str(address), port)
+                    else:
+                        upstream_reader, upstream_writer = await asyncio.wait_for(
+                            asyncio.open_connection(str(address), port), CONNECT_TIMEOUT
+                        )
                     break
+                except UpstreamProxyError as error:
+                    failure = str(error)
+                    continue
                 except (OSError, asyncio.TimeoutError):
                     continue
             if upstream_reader is None or upstream_writer is None:
-                writer.write(_reply(502, 'Bad Gateway', 'upstream_unreachable', f'{host}:{port} could not be reached'))
+                writer.write(_reply(502, 'Bad Gateway', 'upstream_unreachable', failure))
                 return
 
             # Step 6a: a tunnel: both directions until both have ended
