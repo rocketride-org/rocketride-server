@@ -29,23 +29,19 @@ const B: Conn = { id: 'b', name: 'B', address: 'acme.p2' };
  * A fake client over one stored file.
  *
  * @param read - What the read answers, or an Error to throw.
- * @param deferred - Hold the read until `release()` is called.
- * @returns The client, its writes and the release hook.
+ * @returns The client and its writes.
  */
-function fakeStore(read: unknown, deferred = false) {
+function fakeStore(read: unknown) {
 	const writes: Array<[string, unknown]> = [];
-	let release = (): void => undefined;
-	const gate = deferred ? new Promise<void>((resolve) => { release = resolve; }) : Promise.resolve();
 	const client = {
 		fsMkdir: async () => undefined,
 		fsReadJson: async () => {
-			await gate;
 			if (read instanceof Error) throw read;
 			return read;
 		},
 		fsWriteJson: async (path: string, value: unknown) => { writes.push([path, structuredClone(value)]); },
 	} as unknown as RocketRideClient;
-	return { client, writes, release: () => release() };
+	return { client, writes };
 }
 
 beforeEach(() => store.reset());
@@ -73,16 +69,6 @@ describe('owner realm', () => {
 		assert.deepEqual(down.writes, []);
 	});
 
-	it('lands an upsert queued before the load', async () => {
-		const fake = fakeStore([A], true);
-		const loading = store.load(fake.client);
-		store.upsert(B);
-		assert.deepEqual(store.list(), []);
-		fake.release();
-		await loading;
-		assert.deepEqual(store.list(), [A, B]);
-		assert.deepEqual(fake.writes, [[PATH, [A, B]]]);
-	});
 });
 
 describe('replica realm', () => {

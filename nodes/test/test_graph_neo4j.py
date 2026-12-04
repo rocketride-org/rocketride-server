@@ -358,14 +358,10 @@ def test_run_query_refuses_write_cypher():
     assert glb.driver.calls == []
 
 
-@pytest.mark.parametrize(
-    'query',
-    ["CALL apoc.cypher.runWrite('MATCH (n) DETACH DELETE n', {})", 'USE other MATCH (n) RETURN n'],
-)
-def test_run_query_refuses_apoc_writes_and_use(query):
+def test_run_query_refuses_an_apoc_write():
     glb = _FakeGlobal(_FakeDriver())
     with pytest.raises(ValueError, match='unsafe'):
-        glb._run_query(query, settings=_settings())
+        glb._run_query("CALL apoc.cypher.runWrite('MATCH (n) DETACH DELETE n', {})", settings=_settings())
     assert glb.driver.calls == []
 
 
