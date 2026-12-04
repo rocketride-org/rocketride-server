@@ -201,6 +201,23 @@ def test_the_flag_is_on_the_command_line_exactly_when_a_line_is_due_and_the_line
     assert _secrets_in(repr(_spec(launch_line=line)).encode('utf-8')) == []
 
 
+def test_the_specs_repr_holds_neither_the_task_file_nor_the_line():
+    """A self-driven engine's task file holds its component configs, env placeholders filled (R286): no repr shows it.
+
+    Today: ``task_file`` is in the repr, so a log line of the spec prints
+    the configs, the credential value among them.
+    """
+    task_file = json.dumps(
+        {'config': {'pipeline': {'components': [{'config': {'apikey': ENV['ROCKETRIDE_OPENAI_KEY']}}]}}}
+    )
+    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    shown = repr(_spec(task_file=task_file.encode('utf-8'), launch_line=line))
+
+    assert 'task_file' not in shown and 'launch_line' not in shown
+    assert _secrets_in(shown.encode('utf-8')) == []
+    assert 'task-1' in shown
+
+
 def test_a_runtime_that_does_not_say_it_delivers_the_line_is_refused_and_no_line_needs_nothing():
     """No fallback: a line the runtime cannot deliver refuses the start, naming the runtime; no line, no check."""
     docker = SimpleNamespace(name='docker')

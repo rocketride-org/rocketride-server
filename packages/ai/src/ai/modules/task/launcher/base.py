@@ -118,10 +118,10 @@ class LaunchSpec:
 
     # The task's id, for names and labels
     task_id: str
-    # The resolved task file; never logged (a self-driven engine's config is
-    # in it, R286). The egress token and the env values are not: they ride
-    # launch_line
-    task_file: bytes
+    # The resolved task file; never logged, and not in a repr (a self-driven
+    # engine's component configs are in it, R286). The egress token and the
+    # env values are not: they ride launch_line
+    task_file: bytes = field(repr=False)
     # SHA-256 of the run's /task/data token (the token itself never leaves Task)
     token_sha256: str
     # The task's environment, already filtered by the allowlist

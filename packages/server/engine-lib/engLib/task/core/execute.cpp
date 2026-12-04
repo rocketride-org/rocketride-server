@@ -218,6 +218,12 @@ Error executeTaskManifestFile(const file::Path &path) noexcept {
     if (manifestObject->isMember("egress"))
         taskObject["egress"] = (*manifestObject)["egress"];
 
+    // So does the launch line it expects (R293, R294): executeTask's
+    // launch::merge takes the line, or refuses the manifest without one,
+    // as it does a .json task
+    if (manifestObject->isMember("launchLine"))
+        taskObject["launchLine"] = (*manifestObject)["launchLine"];
+
     // The app may put the traces flags in the taskOptions section.
     // Copy the traces flags from the taskOptions to the task section in this
     // case.
