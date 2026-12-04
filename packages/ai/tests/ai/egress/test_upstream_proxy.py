@@ -705,3 +705,79 @@ def test_a_proxy_sending_bytes_after_its_answer_has_the_tunnel_refused():
     with pytest.raises(UpstreamProxyError, match='sent data before the tunnel opened'):
         asyncio.run(scenario(b'HTTP/1.1 200 Connection established\r\n\r\n\x16\x03\x01forged'))
     asyncio.run(scenario(b'HTTP/1.1 200 Connection established\r\n\r\n'))
+
+
+def test_a_dead_address_is_given_up_on_within_the_attempt_and_the_next_one_reached(tmp_path, monkeypatch):
+    """A2: each address waits at most ADDRESS_TIMEOUT (grpcio's own per-try bound) within the attempt's."""
+    from concurrent import futures
+
+    from ai.egress import grpc_relay
+    from ai.egress.core import ProxyCore
+    from ai.egress.grpc_relay import GrpcRelay, upstream_context
+    from ai.egress.identity import EngineRef, Grant
+    from ai.egress.label import Label
+
+    from .types_fixture import kind, types_of
+
+    monkeypatch.setattr(grpc_relay, 'CONNECT_TIMEOUT', 3.0)
+    monkeypatch.setattr(grpc_relay, 'ADDRESS_TIMEOUT', 0.5)
+    dead = PUBLIC  # never dialled: the intercept below holds it
+    real_open = asyncio.open_connection
+    dialled = []
+
+    async def open_connection(host, port, *args, **kwargs):
+        # the first address's packets are dropped: its dial never answers
+        dialled.append(host)
+        if host == dead:
+            await asyncio.sleep(3600)
+        return await real_open(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(grpc_relay.asyncio, 'open_connection', open_connection)
+    ca, leaf = _pki(tmp_path, 'milvus.example.com')
+    pem = leaf.read_bytes()
+    cert_pem = pem.split(b'-----END CERTIFICATE-----')[0] + b'-----END CERTIFICATE-----\n'
+    key_pem = pem[len(cert_pem) - 1 :].lstrip()
+
+    def unary(request, context):
+        return b'echo:' + request
+
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=2))
+    handler = grpc.method_handlers_generic_handler('pkg.Echo', {'Unary': grpc.unary_unary_rpc_method_handler(unary)})
+    server.add_generic_rpc_handlers((handler,))
+    provider_port = server.add_secure_port('127.0.0.1:0', grpc.ssl_server_credentials([(key_pem, cert_pem)]))
+    server.start()
+    core = ProxyCore(workers=1, name='egress-grpc-address-test')
+    core.start()
+    try:
+        origin = f'https://milvus.example.com:{provider_port}'
+
+        class Identity:
+            async def engine_for(self, token, peer):
+                return EngineRef('e1')
+
+            async def grant(self, engine, label, provider):
+                return Grant(label.control_id, label.account, provider, origin, {'apikey': 'k'}, targets=())
+
+            async def admits(self, engine, label):
+                return None
+
+        bearer = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
+        relay = GrpcRelay(
+            identity=Identity(),
+            types=types_of(echo=kind(bearer, transport='grpc', grpcServices=['pkg.Echo'])),
+            context=upstream_context(ca=str(ca)),
+            resolver=lambda host, port, *args, **kwargs: [
+                (2, 1, 6, '', (dead, port)),
+                (2, 1, 6, '', ('127.0.0.1', port)),
+            ],
+            allow_private=True,
+        )
+        port = core.add_tcp_listener('grpc-address', relay.handle, '127.0.0.1').port
+        label = str(Label('0123456789abcdef0123456789abcdef', 'store'))
+        with grpc.insecure_channel(f'127.0.0.1:{port}') as channel:
+            call = channel.unary_unary('/pkg.Echo/Unary')
+            answer = call(b'hi', metadata=(('x-rr-credential', label), ('x-rr-engine', 'token')), timeout=20)
+        assert answer == b'echo:hi' and dialled[:2] == [dead, '127.0.0.1']
+    finally:
+        core.stop()
+        server.stop(0).wait(5)

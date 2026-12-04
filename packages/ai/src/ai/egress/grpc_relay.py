@@ -173,6 +173,10 @@ IDLE_TIMEOUT = 300.0
 #: Seconds to resolve and connect to a provider.
 CONNECT_TIMEOUT = 10.0
 
+#: Seconds one address may take to connect (TCP, a tunnel, TLS) within an attempt's
+#: bound: grpcio's own MIN_CONNECT_TIMEOUT, what a node's channel gave each try (A2)
+ADDRESS_TIMEOUT = 20.0
+
 #: Seconds a connection that was sent a GOAWAY is drained before it closes.
 LINGER = 1.0
 
@@ -1611,29 +1615,59 @@ class _Upstream:
 
         # Step 2: connect to a checked address, never to the name again: direct, or
         # through the operator's proxy with CONNECT to that very address (R368)
+        # Each address waits at most ADDRESS_TIMEOUT, within what is left of the
+        # attempt's bound (A2): a dead one is given up on, the next one tried
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
         failure: Optional[BaseException] = None
         for address in addresses:
+            wait = ADDRESS_TIMEOUT if deadline is None else min(ADDRESS_TIMEOUT, deadline - loop.time())
+            if wait <= 0:
+                break
             tunnelled = through_proxy(proxy, host, port, address)
             try:
-                if tunnelled:
-                    self.reader, self.writer = await tunnel_streams(proxy, str(address), port, timeout, relay.roots)
-                    if secure:
-                        await self._tls_in_tunnel(host)
-                else:
-                    self.reader, self.writer = await asyncio.open_connection(
-                        str(address),
-                        port,
-                        ssl=self.context if secure else None,
-                        server_hostname=host if secure else None,
-                    )
+                await asyncio.wait_for(self._dial(address, host, port, secure, tunnelled, wait), wait)
                 break
             except UpstreamProxyError:
                 raise
-            except (OSError, ssl.SSLError) as error:
-                failure = error
+            except (OSError, ssl.SSLError, asyncio.TimeoutError) as error:
+                # an address given up on part way (its TLS, say) leaves nothing open
+                if self.writer is not None:
+                    self.writer.close()
+                self.reader = self.writer = None
+                failure = (
+                    error
+                    if not isinstance(error, asyncio.TimeoutError)
+                    else OSError(f'{host} at {address} did not answer in time')
+                )
         if self.writer is None:
             raise failure or OSError(f'{host} has no address to connect to')
         await self._speak_h2(host, secure)
+
+    async def _dial(self, address: Any, host: str, port: int, secure: bool, tunnelled: bool, wait: float) -> None:
+        """
+        One address: direct, or through the operator's proxy with CONNECT to it; TLS when the origin is https.
+
+        Args:
+            address: The checked address.
+            host: The provider's host, the name TLS checks.
+            port: Its port.
+            secure: TLS to the provider.
+            tunnelled: Through the operator's proxy.
+            wait: This address's bound, for the tunnel's own steps.
+        """
+        relay = self.relay
+        if tunnelled:
+            self.reader, self.writer = await tunnel_streams(relay.proxy, str(address), port, wait, relay.roots)
+            if secure:
+                await self._tls_in_tunnel(host)
+            return
+        self.reader, self.writer = await asyncio.open_connection(
+            str(address),
+            port,
+            ssl=self.context if secure else None,
+            server_hostname=host if secure else None,
+        )
 
     async def _tls_in_tunnel(self, host: str) -> None:
         """TLS to the provider inside the proxy's tunnel, naming and verifying its host as a direct connection does."""
