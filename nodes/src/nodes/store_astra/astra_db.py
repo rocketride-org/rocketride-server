@@ -31,13 +31,14 @@ from typing import List, Callable, Dict, Any, Mapping
 from uuid import uuid4
 import re
 
-from astrapy import DataAPIClient, Database
+from astrapy import Collection, DataAPIClient, Database
 from astrapy.data_types import DataAPIVector
 from astrapy.exceptions import TooManyDocumentsToCountException
 from astrapy.info import CollectionDefinition, CollectionVectorOptions, CollectionLexicalOptions
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import CONTROL_OBJECT_ID, DocumentStoreBase
+from ai.egress.client import PLACEHOLDER_KEY
 
 from rocketlib import warning
 
@@ -60,23 +61,64 @@ def _count_floor(exc: TooManyDocumentsToCountException) -> int:
     return int(match.group(1)) if match else _SERVER_COUNT_LIMIT
 
 
+def _through_proxy(handle: Any, http: Any) -> None:
+    """
+    Send an astrapy handle's requests through the control's client to the egress proxy.
+
+    astrapy 2.3.2 takes no httpx client from its caller: every handle builds
+    an ``APICommander`` (``_api_commander``) that builds its own
+    ``httpx.Client`` with ``trust_env`` on, which would route a request
+    through the engine's ``HTTPS_PROXY`` and send it without the proxy's
+    label. The commander sends every request with ``self.client.request``,
+    so its client is closed and replaced by the control's
+    (``IGlobal._connect``). The commander's ``async_client`` is left as
+    astrapy built it: the node calls astrapy synchronously only, so it sends
+    nothing.
+
+    A handle with no commander is left as it is: the node tests' astrapy
+    stand-in, which sends nothing. Were astrapy to drop the attribute, its
+    own client would reach the proxy's URL without the label, which the
+    proxy refuses; nothing would reach Astra around it.
+
+    Args:
+        handle: A ``Database`` or a ``Collection``.
+        http: The control's httpx client.
+    """
+    commander = getattr(handle, '_api_commander', None)
+    if commander is None:
+        return
+    own, commander.client = commander.client, http
+    own.close()
+
+
 class Store(DocumentStoreBase):
-    application_token: str | None = None
     node: str = 'astra_db'
     collection_name: str = ''
     api_endpoint: str = ''
     similarity: str = 'cosine'
     client: DataAPIClient | None = None
     database: Database | None = None
+    collection: Collection | None = None
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], endpoint: str, http: Any):
         """
         Initialize the astradb vector store.
+
+        The store holds no endpoint and no token: astrapy is aimed at the
+        egress proxy's URL for the node's connection with the placeholder
+        token, and sends through the control's client, built by
+        ``IGlobal.beginGlobal`` and shared by every store the control opens.
+        The proxy drops the placeholder and writes the connection's own token
+        into the ``Token`` header. The collection's handle is built once here
+        (astrapy sends no request for it) and kept, so every operation
+        reuses it.
 
         Args:
             provider: The node's logical type.
             config: The resolved node config (defaults applied, active branch flattened).
             bag: The endpoint's shared bag.
+            endpoint: The egress proxy's URL for the node's connection.
+            http: The control's httpx client; closed by the IGlobal, never here.
         """
         # Init the base
         super().__init__(provider, config, bag)
@@ -87,26 +129,28 @@ class Store(DocumentStoreBase):
         if not re.match(r'^[A-Za-z0-9][A-Za-z0-9_]*$', self.collection_name):
             raise Exception(f'Invalid collection name: {self.collection_name}')
 
-        self.api_endpoint = config['api_endpoint']
+        self.api_endpoint = endpoint
         self.threshold_search = config['score']
 
-        # Strip the token also
-        self.application_token = (config['application_token'] or '').strip()
-
-        # Init the store
+        # Init the store: the database (its keyspace's commands), the
+        # collection (its documents' commands), and the database the
+        # collection copies for itself, each sending through the proxy
         self.client = DataAPIClient()
-        self.database = self.client.get_database(self.api_endpoint, token=self.application_token)
+        self.database = self.client.get_database(self.api_endpoint, token=PLACEHOLDER_KEY)
+        self.collection = self.database.get_collection(self.collection_name)
+        for handle in (self.database, self.collection, getattr(self.collection, '_database', None)):
+            _through_proxy(handle, http)
         return
 
     def __del__(self):
         """
-        Deinitializes the AstraDB client.
+        Deinitializes the AstraDB client; the IGlobal closes the control's client.
         """
         # Deinit everything we did
-        self.application_token = None
         self.api_endpoint = ''
         self.client = None
         self.database = None
+        self.collection = None
         return
 
     def _doesCollectionExist(self) -> bool:
@@ -251,7 +295,7 @@ class Store(DocumentStoreBase):
             return 0
 
         # Get the collection
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
 
         try:
             return collection.count_documents({}, upper_bound=_COUNT_UPPER_BOUND)
@@ -275,7 +319,7 @@ class Store(DocumentStoreBase):
         filter_dict = self._convertFilter(docFilter)
 
         # Pure lexical search using $lexical sort
-        cursor = self.database.get_collection(self.collection_name).find(
+        cursor = self.collection.find(
             filter_dict,
             sort={'$lexical': query.text},  # Native BM25 lexical search
             limit=docFilter.limit,
@@ -298,7 +342,7 @@ class Store(DocumentStoreBase):
         filter_dict = self._convertFilter(docFilter)
 
         # Combine both lexical and vector search
-        cursor = self.database.get_collection(self.collection_name).find(
+        cursor = self.collection.find(
             filter_dict,
             sort={'$vector': query.embedding},  # Automatic embedding generation + search
             limit=docFilter.limit,
@@ -319,7 +363,7 @@ class Store(DocumentStoreBase):
         if checkCollection and not self._doesCollectionExist():
             return []
 
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
 
         filter_dict = self._convertFilter(docFilter)
 
@@ -347,7 +391,7 @@ class Store(DocumentStoreBase):
         if parent is not None:
             match_filter['meta.parent'] = parent
 
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
         results = collection.find(
             filter=match_filter, projection={'meta.parent': True, 'meta.objectId': True, '_id': False}
         )
@@ -385,7 +429,7 @@ class Store(DocumentStoreBase):
         if checkCollection and not self.createCollection(chunks):
             return
 
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
 
         # Clear the documents list
         documents: List[Dict] = []
@@ -459,7 +503,7 @@ class Store(DocumentStoreBase):
         # Build a filter for an object id
         filter_objectId = {'meta.objectId': {'$in': objectIds}}
 
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
         collection.delete_many(filter_objectId)
         return
 
@@ -478,7 +522,7 @@ class Store(DocumentStoreBase):
         filter_objectId = {'meta.objectId': {'$in': objectIds}}
 
         # Set all the objects with the given objectId to true
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
         collection.update_many(filter_objectId, {'$set': {'meta.isDeleted': True}})
         return
 
@@ -497,7 +541,7 @@ class Store(DocumentStoreBase):
         filter_objectId = {'meta.objectId': {'$in': objectIds}}
 
         # Set all the objects with the given objectId to true
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
         collection.update_many(filter_objectId, {'$set': {'meta.isDeleted': False}})
         return
 
@@ -517,7 +561,7 @@ class Store(DocumentStoreBase):
             return
 
         # Get the collection
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
 
         # Find all chunks for the objectId
         cursor = collection.find(
