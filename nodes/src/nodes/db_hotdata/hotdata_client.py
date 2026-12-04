@@ -144,8 +144,9 @@ class HotdataError(RuntimeError):
         status_code: Optional[int] = None,
         error_code: str = '',
         query_run_id: str = '',
+        error_message: str = '',
     ) -> None:
-        """Keep the HTTP status, API error code and query run id beside the message."""
+        """Keep the HTTP status, API error code, query run id and API error message beside the message."""
         super().__init__(message)
         self.status_code = status_code
         self.error_code = error_code
@@ -154,6 +155,10 @@ class HotdataError(RuntimeError):
         #: makes it the marker for "the SQL failed" as opposed to "the request
         #: was wrong" - both of which are plain 400s otherwise.
         self.query_run_id = query_run_id
+        #: The API's own ``error.message`` ("Database not found"), apart from the
+        #: request's path, which names "databases" on most calls: what a caller
+        #: reads to tell a missing database from a missing result or run
+        self.error_message = error_message
 
 
 class HotdataOverloadedError(HotdataError):
@@ -366,6 +371,7 @@ class HotdataClient:
                     status_code=status,
                     error_code=error_code,
                     query_run_id=_query_run_id(response),
+                    error_message=_error_message(response),
                 )
 
             # A redirect is not followed (the API client follows none, and one to
@@ -792,6 +798,26 @@ def _error_code(response: Any) -> str:
     if isinstance(error, dict):
         return str(error.get('code') or '')
     return str(body.get('code') or '')
+
+
+def _error_message(response: Any) -> str:
+    """The API's ``error.message`` on an error body (or ``message`` beside it), or '' if there isn't one.
+
+    Never the egress proxy's: a refusal it marks (``x-rr-proxy: refused``) is
+    not Hotdata's answer, whatever its body says.
+    """
+    if proxy_refusal(response):
+        return ''
+    try:
+        body = response.json()
+    except Exception:
+        return ''
+    if not isinstance(body, dict):
+        return ''
+    error = body.get('error')
+    if isinstance(error, dict):
+        return str(error.get('message') or '')
+    return str(body.get('message') or '')
 
 
 def _query_run_id(response: Any) -> str:

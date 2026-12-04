@@ -45,7 +45,7 @@ from ai.common.utils import normalize_tool_input
 from rocketlib import IInstanceBase, debug, error, tool_function, warning
 from rocketlib.types import IInvokeLLM
 
-from .hotdata_client import HotdataClient
+from .hotdata_client import HotdataClient, HotdataError
 from .IGlobal import TTL_SECONDS
 from .hotdata_schema import (
     format_schema_for_prompt,
@@ -311,6 +311,21 @@ def _is_sql_fixable(error: Exception) -> bool:
     if getattr(error, 'status_code', None) != 400:
         return False
     return bool(getattr(error, 'query_run_id', ''))
+
+
+def _is_database_gone(error: Exception) -> bool:
+    """Did Hotdata answer that the database the request named does not exist?
+
+    Its 404 with a message naming a database (openapi.yaml: "Database not
+    found"; "Database or schema not found" on a table's declaration). The code
+    is a generic ``NOT_FOUND`` and the request's path names "databases" on most
+    calls, so the API's own message is read, never the path. A 404 for a run,
+    a result or a workspace names none, and a refusal by the egress proxy is
+    never Hotdata's answer (``HotdataError.error_message`` is empty for one).
+    """
+    if not isinstance(error, HotdataError) or error.status_code != 404:
+        return False
+    return 'database' in (error.error_message or '').lower()
 
 
 def _is_missing_column(error: Exception) -> bool:
@@ -689,6 +704,54 @@ class IInstance(IInstanceBase):
         except Exception as e:
             warning(f'db_hotdata: could not delete database {created.get("id")}, which was never saved: {e}')
 
+    def _on_database(self, call: Any, replaceable: bool = True) -> Any:  # noqa: ANN401
+        """Run ``call(database)`` on this request's database; a scratch database Hotdata says is gone is replaced once.
+
+        The saved record names a database the caller's connection may not
+        reach: the node is not told which connection it runs on, so a caller
+        whose chosen connection moved to another workspace or key keeps the old
+        workspace's id, and a record can outlive its database. Hotdata then
+        answers that the database does not exist (``_is_database_gone``), and
+        the caller gets a new one, saved as any first database is, and the call
+        runs once more. An attached database is the configuration's and is
+        never replaced; a second failure is raised as it is.
+
+        Args:
+            call: Takes the database record; its result is returned.
+            replaceable: False where a 404 naming a database cannot be told from
+                one naming something the caller chose (a schema they named).
+
+        Returns:
+            What ``call`` returned.
+        """
+        database = self._database()
+        try:
+            return call(database)
+        except HotdataError as e:
+            if self.IGlobal.attached or not replaceable or not _is_database_gone(e):
+                raise
+            warning(f'db_hotdata: database {database.get("id")} no longer exists; starting a new one for the caller')
+            return call(self._replace_database(database))
+
+    def _replace_database(self, gone: Dict[str, Any]) -> Dict[str, Any]:
+        """Forget the caller's saved database ``gone`` and find or create the next one.
+
+        The record is deleted under the state lock only while it still names
+        ``gone``: a concurrent request that replaced it first has saved the new
+        one, which this request then finds instead of creating another.
+        """
+        # Step 1: forget the record, only if it is still the one that is gone
+        key = self._database_key()
+        with self._database_lock:
+            with self.state.lock(key):
+                saved = self.state.get(key)
+                if isinstance(saved, dict) and saved.get('id') == gone.get('id'):
+                    self.state.delete(key)
+            self._database_record = None
+
+        # Step 2: the saved one a concurrent request made, or a new one, claimed as a first database is
+        return self._database()
+
     def _seen_load(self, fingerprint: str) -> Optional[str]:
         """Reserve an append payload; return the prior outcome if there was one.
 
@@ -767,11 +830,18 @@ class IInstance(IInstanceBase):
 
     def _run_sql_once(self, sql: str, limit: int) -> Dict[str, Any]:
         """Execute one statement, following the async job if the server defers it."""
-        # Step 1: this request's database, found or created on first use
-        database = self._database()
-        database_id = database.get('id')
-        if not database_id:
-            raise RuntimeError('db_hotdata: database was created without an id')
+
+        # Step 1: this request's database, found or created on first use, and the
+        # statement sent to it (a saved scratch database that is gone is replaced once)
+        def send(database: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+            database_id = database.get('id')
+            if not database_id:
+                raise RuntimeError('db_hotdata: database was created without an id')
+            return database_id, self._client().query(
+                sql=sql,
+                database_id=database_id,
+                async_after_ms=self.settings['async_after_ms'],
+            )
 
         # Deliberately no "table not found -> clear the load cache" recovery here.
         # Agents fan out tool calls, so a query can race a load that is still in
@@ -780,11 +850,7 @@ class IInstance(IInstanceBase):
         # duplicate every row, which is precisely what the cache prevents. The
         # fingerprint is scoped to the database id, so a genuinely new database
         # already gets a fresh load without this.
-        response = self._client().query(
-            sql=sql,
-            database_id=database_id,
-            async_after_ms=self.settings['async_after_ms'],
-        )
+        database_id, response = self._on_database(send)
 
         # result_id names the WHOLE server-side result, while `rows` is only the
         # first `limit` of it. Surfacing the id next to a truncated window would
@@ -1585,13 +1651,21 @@ ORDER BY table_schema, table_name, ordinal_position"""
         if mode in _KEYED_MODES and not key:
             raise ValueError(f'db_hotdata: mode "{mode}" requires key columns')
 
-        # Step 3: this request's database, found or created on first use, and the table in it
-        database = self._database()
-        database_id = database.get('id')
-        schema = str(args.get('schema') or '').strip() or database.get('default_schema') or 'main'
-        if not database_id:
-            raise RuntimeError('db_hotdata: database was created without an id')
-        self._ensure_table(database_id, schema, table, key)
+        # Step 3: this request's database, found or created on first use, and the
+        # table in it. A saved scratch database that is gone is replaced once, but
+        # only on its own default schema: "Database or schema not found" for a
+        # schema the caller named is not the database's absence
+        named_schema = str(args.get('schema') or '').strip()
+
+        def declare(database: Dict[str, Any]) -> Tuple[str, str]:
+            database_id = database.get('id')
+            schema = named_schema or database.get('default_schema') or 'main'
+            if not database_id:
+                raise RuntimeError('db_hotdata: database was created without an id')
+            self._ensure_table(database_id, schema, table, key)
+            return database_id, schema
+
+        database_id, schema = self._on_database(declare, replaceable=not named_schema)
 
         # Step 4: an append is fingerprinted and reserved in the caller's
         # registry, so an identical one already sent is not sent again

@@ -807,6 +807,163 @@ def test_two_first_requests_of_one_caller_keep_one_database():
     assert deleted == ['db-mine'] and g.node_state.get(_database_key(g)) == {'id': 'db-other'}
 
 
+# ---------------------------------------------------------------------------
+# A saved scratch database Hotdata says is gone (another connection's, or past its own end)
+# ---------------------------------------------------------------------------
+
+
+def _gone(message='Database not found'):
+    """Hotdata's 404 for a database the request named that does not exist."""
+    return client_mod.HotdataError(
+        f'hotdata: POST /v1/query failed with HTTP 404: {message}',
+        status_code=404,
+        error_code='NOT_FOUND',
+        error_message=message,
+    )
+
+
+def _querying(missing, queried):
+    """A query that answers ``_gone`` for every database id in ``missing``, and no rows otherwise."""
+
+    def query(**kw):
+        queried.append(kw['database_id'])
+        if kw['database_id'] in missing:
+            raise _gone()
+        return {'rows': [], 'columns': []}
+
+    return query
+
+
+def test_a_saved_database_hotdata_says_is_gone_is_replaced_and_the_request_succeeds():
+    """The caller's connection moved to another workspace: the saved id is not there, so a new one is made."""
+    created, queried = [], []
+    g = _global()
+    _save_database(g, {'id': 'db-old'})
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(1) or {'id': 'db-new'},
+        query=_querying({'db-old'}, queried),
+    )
+    assert _instance(g)._run_sql('SELECT 1', 10)['rows'] == []
+    assert created == [1] and queried == ['db-old', 'db-new']
+    assert g.node_state.get(_database_key(g)) == {'id': 'db-new'}
+    # The caller's next request finds the new one and creates nothing
+    _instance(g)._run_sql('SELECT 2', 10)
+    assert created == [1] and queried[-1] == 'db-new'
+
+
+def test_a_second_failure_after_the_replacement_is_raised_as_it_is():
+    created, queried = [], []
+    g = _global()
+    _save_database(g, {'id': 'db-old'})
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(1) or {'id': 'db-new'},
+        query=_querying({'db-old', 'db-new'}, queried),
+    )
+    with pytest.raises(client_mod.HotdataError, match='HTTP 404'):
+        _instance(g)._run_sql('SELECT 1', 10)
+    assert created == [1] and queried == ['db-old', 'db-new']
+
+
+def test_an_attached_databases_not_found_is_never_replaced():
+    created, queried = [], []
+    g = _global(database_id='db-shared', attached=True)
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(1) or {'id': 'db-new'},
+        query=_querying({'db-shared'}, queried),
+    )
+    with pytest.raises(client_mod.HotdataError, match='HTTP 404'):
+        _instance(g)._run_sql('SELECT 1', 10)
+    assert created == [] and queried == ['db-shared']
+    assert g.node_state.values == {}
+
+
+@pytest.mark.parametrize('message', ['Query run not found', 'Result not found', 'workspace_not_found', ''])
+def test_a_404_that_names_no_database_replaces_nothing(message):
+    """A missing run, result or workspace (or a 404 with no message) is not the database's absence."""
+    created = []
+    g = _global()
+    _save_database(g, {'id': 'db-old'})
+
+    def query(**_kw):
+        raise client_mod.HotdataError('hotdata: failed with HTTP 404', status_code=404, error_message=message)
+
+    g.client = SimpleNamespace(create_database=lambda **_kw: created.append(1) or {'id': 'db-new'}, query=query)
+    with pytest.raises(client_mod.HotdataError):
+        _instance(g)._run_sql('SELECT 1', 10)
+    assert created == [] and g.node_state.get(_database_key(g)) == {'id': 'db-old'}
+
+
+def test_a_concurrent_replacement_is_claimed_once():
+    """Two requests of one caller both hit the gone database: the second finds the first's new one."""
+    created, queried = [], []
+    g = _global()
+    _save_database(g, {'id': 'db-old'})
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(1) or {'id': f'db-new-{len(created)}'},
+        query=_querying({'db-old'}, queried),
+    )
+    late = _instance(g)
+    # The late request resolved the old database before the other replaced it
+    assert late._database() == {'id': 'db-old'}
+    _instance(g)._run_sql('SELECT 1', 10)
+    assert g.node_state.get(_database_key(g)) == {'id': 'db-new-1'}
+
+    late._run_sql('SELECT 2', 10)
+    # The record named another database by then: it was kept, found, and nothing else was created
+    assert created == [1] and g.node_state.get(_database_key(g)) == {'id': 'db-new-1'}
+    assert queried == ['db-old', 'db-new-1', 'db-old', 'db-new-1']
+
+
+def test_a_load_into_a_gone_database_declares_its_table_in_a_new_one():
+    created, declared = [], []
+    g = _global()
+    _save_database(g, {'id': 'db-old', 'default_schema': 'main'})
+
+    def create_table(**kw):
+        declared.append(kw['database_id'])
+        if kw['database_id'] == 'db-old':
+            raise _gone('Database or schema not found')
+        return {}
+
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(1) or {'id': 'db-new', 'default_schema': 'main'},
+        create_table=create_table,
+    )
+    out = _instance(g).load_data({'table': 'orders', 'rows': []})
+    assert out == {'table': 'orders', 'row_count': 0, 'schema': 'main'}
+    assert created == [1] and declared == ['db-old', 'db-new']
+
+
+def test_a_load_into_a_schema_the_caller_named_never_replaces_the_database():
+    """A 'Database or schema not found' for a schema the caller chose is the schema's absence, not the database's."""
+    created = []
+    g = _global()
+    _save_database(g, {'id': 'db-old', 'default_schema': 'main'})
+
+    def create_table(**_kw):
+        raise _gone('Database or schema not found')
+
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(1) or {'id': 'db-new'}, create_table=create_table
+    )
+    with pytest.raises(client_mod.HotdataError):
+        _instance(g).load_data({'table': 'orders', 'rows': [], 'schema': 'staging'})
+    assert created == [] and g.node_state.get(_database_key(g)) == {'id': 'db-old', 'default_schema': 'main'}
+
+
+def test_the_clients_404_carries_hotdatas_message_and_never_the_proxys():
+    c, _ = _client([_Resp(404, {'error': {'code': 'NOT_FOUND', 'message': 'Database not found'}})])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.query('SELECT 1', 'db-1')
+    assert (raised.value.status_code, raised.value.error_message) == (404, 'Database not found')
+
+    refused = _Resp(404, {'error': 'x', 'message': 'database refused'}, headers={'x-rr-proxy': 'refused'})
+    c, _ = _client([refused])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.query('SELECT 1', 'db-1')
+    assert raised.value.error_message == ''
+
+
 class _RefusingState(_FakeState):
     """A caller's state whose save of the database record fails, after storing it or before."""
 
