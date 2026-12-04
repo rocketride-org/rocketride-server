@@ -22,12 +22,6 @@
 // =============================================================================
 // SESSION — tool calls by address, and the revival retry of direct connections
 // =============================================================================
-//
-// What SQL Explorer passes the shared session: its tool names and inputs, its
-// dialect mapping, its idempotent tools, its resolver's address and revival
-// hooks, and its refreshSchema fallback. The session's own addressing and
-// retry rules are proved in apps/shared/src/explorer/session.test.ts.
-// =============================================================================
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';

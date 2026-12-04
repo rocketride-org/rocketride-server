@@ -105,6 +105,13 @@ export function invalidateCounts(endpointKey: string): void {
 	counts.delete(endpointKey);
 }
 
+/** Drop every cached total for one table on one connection. */
+function forgetTable(endpointKey: string, table: string): void {
+	const byKey = counts.get(endpointKey);
+	if (!byKey) return;
+	for (const k of [...byKey.keys()]) if ((JSON.parse(k) as unknown[])[0] === table) byKey.delete(k);
+}
+
 /**
  * Whether a page agrees with a cached total. The page is read with one row
  * past its end: with that row there the total lies beyond the page, without
@@ -116,13 +123,6 @@ export function invalidateCounts(endpointKey: string): void {
  * @param size - The page size.
  * @returns True when the total still fits the page.
  */
-/** Drop every cached total for one table on one connection. */
-function forgetTable(endpointKey: string, table: string): void {
-	const byKey = counts.get(endpointKey);
-	if (!byKey) return;
-	for (const k of [...byKey.keys()]) if ((JSON.parse(k) as unknown[])[0] === table) byKey.delete(k);
-}
-
 function pageFits(total: number, offset: number, got: number, size: number): boolean {
 	return got > size ? offset + size < total : offset + got === total;
 }
