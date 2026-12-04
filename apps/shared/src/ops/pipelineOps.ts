@@ -96,8 +96,11 @@ export interface PipelineHostOpMap extends ShellOpMap {
 	'host.pipeline.openLink': ShellOpSpec<{ url: string }, void>;
 	/** Opens a node's front end (plan §3.6): the dev-tool panel of `appId`
 	 *  bound to the running control's `address` and the node `nodeId`
-	 *  (document key `<address>/<nodeId>`). No URL, no credential. */
-	'host.pipeline.openTool': ShellOpSpec<{ appId: string; address: string; nodeId: string }, void>;
+	 *  (document key `<address>/<nodeId>`). No URL, no credential. `doc` is
+	 *  the pipeline document the button was pressed in, for a host that reads
+	 *  the pipeline's name for the tab title from its own copy of it (the
+	 *  extension); without it the title is the address. */
+	'host.pipeline.openTool': ShellOpSpec<{ appId: string; address: string; nodeId: string; doc?: string }, void>;
 	/** Mints the owner's scoped API key for one endpoint address (`task.data`,
 	 *  that address, the home team; plan §2.4) — answered by the host that
 	 *  holds the client. A host that cannot mint keys (OSS) rejects. */

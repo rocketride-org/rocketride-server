@@ -38,7 +38,7 @@ import { getLogger } from '../shared/util/output';
 // into the extension-host compile; parse.ts is pure.
 import { parsePipelineContent } from 'shared/tools/pipelines/utils/parse';
 import { mintEndpointKey } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
-import { openToolDocKey, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
+import { openToolDocKey, openToolTitle, pipelineNameOfText } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import { isSubscribed } from '../shared/util/subscriptionGate';
 import { isDeployRunBody } from 'shared/tools/pipelines/runKind';
 import { handleMissingEnvVars } from '../shared/util/envVarCheck';
@@ -504,14 +504,12 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			// opened BESIDE the pipeline so the canvas stays in view (W2); an
 			// open panel is revealed where it is.
 			'host.pipeline.openTool': async (p) => {
-				// The tab names the pipeline by its own `name` (the address only when it has none)
-				let pipeName: string | undefined;
-				try {
-					const name = (JSON.parse(editorState.document.getText()) as { name?: unknown }).name;
-					if (typeof name === 'string') pipeName = name;
-				} catch {
-					// An unparsable document keeps the address title
-				}
+				// The tab names the pipeline by its own `name`, read from the
+				// document the button was pressed in. The address stays the
+				// title when no editor holds that document any more, or the
+				// pipeline has no name.
+				const editorState = p.doc ? this.findLiveEditorState(p.doc) : undefined;
+				const pipeName = editorState ? pipelineNameOfText(editorState.document.getText()) : undefined;
 				await vscode.commands.executeCommand('rocketride.devtool.open', p.appId, openToolDocKey(p.address, p.nodeId), openToolTitle(p.address, p.nodeId, pipeName), true);
 			},
 			// The endpoint modal's Create API key: the webview holds no client,

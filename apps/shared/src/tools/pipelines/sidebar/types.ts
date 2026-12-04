@@ -71,7 +71,7 @@ export interface DirEntry {
 	type: 'dir';
 }
 
-/** Runtime state for a single source (keyed by 'projectId.sourceId'). */
+/** Runtime state for one run: a local pipeline's source under 'projectId.sourceId', any other run under its full address (taskFold's taskKeyOf). */
 export interface ActiveTaskState {
 	running: boolean;
 	errors: string[];

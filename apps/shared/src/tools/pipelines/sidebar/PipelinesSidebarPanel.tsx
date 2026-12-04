@@ -178,7 +178,8 @@ export const PipelinesSidebarPanel: React.FC<IPipelinesSidebarPanelProps> = ({ i
 					</div>
 					{unknownExpanded &&
 						unknownTasks!.map((ut) => {
-							const utKey = `ut:${ut.projectId}:${ut.sourceId}`;
+							// One row per run: two developers' runs of one project and source are two rows
+							const utKey = `ut:${ut.address ?? `${ut.projectId}:${ut.sourceId}`}`;
 							return (
 								<div key={utKey} style={{ ...panelStyles.row, paddingLeft: 28, ...hoverBg(utKey) }} onMouseEnter={() => setHoveredRow(utKey)} onMouseLeave={() => setHoveredRow(null)} onClick={() => onOpenUnknownTask?.(ut.projectId, ut.sourceId, ut.displayName)} title={`Project: ${ut.projectId}\nSource: ${ut.sourceId}\nRunning (no local .pipe file)`}>
 									<div style={panelStyles.dot('var(--rr-color-success)')} />

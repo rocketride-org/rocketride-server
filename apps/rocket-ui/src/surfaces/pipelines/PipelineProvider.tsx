@@ -54,7 +54,7 @@ import { RestartOfferMessage } from 'shared/tools/pipelines/components/RestartOf
 import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired';
 import type { IAuthOffer } from 'shared/tools/pipelines/authRequired';
 import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
-import { openToolDocKey, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
+import { openToolDocKey, openToolDocument, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import { assertExternalUrl } from 'shared/ops/hostOps';
 import { isShortId, pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
 import type { NewPipelineIdentity } from 'shared/tools/pipelines/components/NewPipelineForm';
@@ -614,20 +614,14 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	 *  running control's address and the node, `tool:<appId>/<address>/<nodeId>`.
 	 *  It opens beside the canvas (W1): the first open splits the canvas's
 	 *  group to the right, later ones reuse that group while it exists. An
-	 *  already-open document is focused where it is. */
+	 *  already-open document is focused where it is, under the pipeline's
+	 *  name as it is now (it may have been renamed since the tab opened). */
 	const handleOpenTool = useCallback(
 		(appId: string, address: string, nodeId: string) => {
 			const docs = getDocs();
 			if (!docs) return;
 			const toolUri = toolDocUri(appId, openToolDocKey(address, nodeId));
-			const title = openToolTitle(address, nodeId, pipeName);
-			// Open anywhere already: Documents focuses it in its own group, no split
-			const state = docs.getState();
-			if (Object.values(state.editors).some((editor) => editor.documentUri === toolUri)) {
-				docs.openStaticDocument(toolUri, title);
-				return;
-			}
-			docs.openStaticDocument(toolUri, title, undefined, besideCanvasGroup(docs, uri));
+			openToolDocument(docs, toolUri, openToolTitle(address, nodeId, pipeName), () => besideCanvasGroup(docs, uri));
 		},
 		[uri, pipeName]
 	);
