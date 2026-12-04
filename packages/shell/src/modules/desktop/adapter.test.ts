@@ -93,9 +93,17 @@ test('removeApp returns its promise; a failed removal is logged and settles', as
 	assert.match(String(log.mock.calls[0].arguments[0]), /desktop_remove rocketride\.pipeBuilder failed/);
 });
 
-test('with no client, the writes resolve and send nothing', async () => {
+test('with no client, an add rejects: it was never sent, so the starter app did not land', async () => {
+	// Status's review of PR 4 (R-e): addApp resolved with no client, so the
+	// first-use answer reported every add as landed and the banner never showed
 	mock.method(ConnectionManager.getInstance(), 'getClient', () => null);
 	const adapter = createShellDesktopAdapter();
-	await adapter.addApp!('rocketride.monitor');
+	await assert.rejects(Promise.resolve(adapter.addApp!('rocketride.monitor')), /desktop_add rocketride\.monitor: not connected/);
+});
+
+test('with no client, a removal resolves and sends nothing', async () => {
+	// the tile's Remove ignores the result; a sign-up tile left in place is the person's to remove
+	mock.method(ConnectionManager.getInstance(), 'getClient', () => null);
+	const adapter = createShellDesktopAdapter();
 	await adapter.removeApp!('rocketride.pipeBuilder');
 });

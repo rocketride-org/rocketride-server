@@ -144,7 +144,13 @@ ErrorOr<bool> IBaseInstance::stat(Entry &entry) noexcept {
                          "deleted"));
 
     // Anything else (a 404 with no code, 401, 403, a 5xx, no response):
-    // the key is not known to be missing, so an error
+    // the key is not known to be missing, so an error. A GET's 404 with no
+    // <Code> is not the store's answer: Amazon S3, MinIO, Ceph RGW,
+    // Cloudflare R2 and GCS's XML API each name a missing key NoSuchKey in
+    // the body of a GET's 404. One without it comes from something in front
+    // of the store (a CDN's error page, a reverse proxy's), which may 404
+    // for reasons of its own, so a HeadBucket that finds the bucket would
+    // not make it a deletion (and a deletion drops the object downstream)
     return errorFromS3Error(m_streamClient, _location, getError, bucket);
 }
 }  // namespace engine::store::filter::baseObjectStore

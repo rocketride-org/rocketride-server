@@ -42,6 +42,7 @@ import re2
 from ai.egress import rules as rules_module
 from ai.egress.rules import (
     ANY_MEMBER,
+    ANY_TARGETS,
     BodyShapeError,
     Repeat,
     RuleError,
@@ -1765,6 +1766,26 @@ def test_scopes_stand_for_a_patterns_names_only_on_a_type_that_takes_patterns():
     assert re2.fullmatch(on, 'abc') and re2.fullmatch(on, 'b') and not re2.fullmatch(on, 'c')
     # a broken pattern stands for nothing; with nothing else, $scopes matches nothing
     assert scopes_alternation(['[ab'], patterns=True) is None
+
+
+# a name, its escapes as a client writes them, a pattern and the segments it names
+@pytest.mark.parametrize(
+    'targets, patterns, segments',
+    [
+        (['my docs'], False, ['my docs', 'my%20docs']),
+        (['$root'], False, ['$root', '%24root']),
+        (['logs-*', '[ab]?'], True, ['logs-2026', 'logs-%24', 'ax', 'b%24']),
+        (['*'], True, ['anything-at-all']),
+    ],
+)
+def test_any_targets_matches_every_segment_some_targets_scopes_match_and_no_slash(targets, patterns, segments):
+    # A frame type's handshake reads $scopes as ANY_TARGETS (Status's review of PR 4, R-g): sound only if
+    # it is never narrower than what a grant's targets make of it
+    alternation = scopes_alternation(targets, patterns=patterns)
+    for segment in segments:
+        assert re2.fullmatch(alternation, segment), segment
+        assert re2.fullmatch(ANY_TARGETS, segment), segment
+    assert not re2.fullmatch(ANY_TARGETS, 'a/b')
 
 
 def test_a_bucket_a_pattern_names_is_reached_and_one_it_does_not_is_named():

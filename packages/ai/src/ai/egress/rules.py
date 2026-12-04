@@ -101,6 +101,13 @@ import re2
 #: The token in a ``url`` rule that stands for the node's granted targets.
 SCOPES = '$scopes'
 
+#: What ``$scopes`` may stand for whatever the targets: any text in one path
+#: segment. Every form :func:`scopes_alternation` writes is such text (a usable
+#: target and its escapes hold no ``/``, and :func:`scope_pattern_regex` never
+#: reaches past the segment), so a rule with this in its place matches every
+#: path the rule matches for some grant, and only paths of the rule's shape.
+ANY_TARGETS = '[^/]*'
+
 #: The keys a rule may hold.
 RULE_KEYS = frozenset({'url', 'method', 'header', 'query', 'queryNames'})
 

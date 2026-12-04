@@ -24,9 +24,11 @@ import type React from 'react';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
 import type { FirstUseMode } from '../../components/workspace/firstUse';
+import { ConnectionManager } from '../../connection/connection';
 import { find } from '../../util/testShallow';
-import { StarterAddsNotice, startDesktop } from './DesktopView';
-import { SIGNUP_DESKTOP, START_APPS } from './firstUseApps';
+import { createShellDesktopAdapter } from './adapter';
+import { StarterAddsNotice, startDesktop, starterAddsMessage } from './DesktopView';
+import { SIGNUP_DESKTOP, START_APP_NAMES, START_APPS } from './firstUseApps';
 import type { DesktopAdapter } from './types';
 
 // =============================================================================
@@ -146,8 +148,10 @@ test('a rejected add is named in the banner; the answer stays recorded and the q
 		find(tree, (element) => element.type === Banner),
 		'the notice is not the shell Banner'
 	);
+	// By the app's name, never its id (Status's review of PR 4, R-e)
 	const text = noticeText(tree);
-	assert.ok(text.includes(refused), `the notice does not name ${refused}: ${text}`);
+	assert.ok(text.includes(START_APP_NAMES[refused]), `the notice does not name ${START_APP_NAMES[refused]}: ${text}`);
+	assert.ok(!text.includes(refused), `the notice shows the id ${refused}: ${text}`);
 	assert.ok(text.includes('Catalog'), `the notice does not point at the Catalog: ${text}`);
 
 	// It is dismissible, through the shell's Button
@@ -177,6 +181,27 @@ test('every add landing shows no banner', async () => {
 	const failed = await startDesktop('builder', [], adapter, record.setMode);
 	assert.deepEqual(failed, []);
 	assert.equal(StarterAddsNotice({ failed, onDismiss: () => {} }), null);
+});
+
+test('with no connection, the shell adapter fails every starter add and the banner names them all', async () => {
+	// Status's review of PR 4 (R-e): the shell's own adapter resolved an add it
+	// could not send, so the answer reported every add as landed and no banner showed
+	mock.method(console, 'log', () => {});
+	mock.method(ConnectionManager.getInstance(), 'getClient', () => null);
+	const record = freshRecord();
+	const failed = await startDesktop('builder', [], createShellDesktopAdapter(), record.setMode);
+	assert.deepEqual(failed, [...START_APPS.builder]);
+	assert.equal(record.mode, 'builder');
+
+	const tree = StarterAddsNotice({ failed, onDismiss: () => {} });
+	assert.ok(tree, 'no notice for adds that were never sent');
+	assert.equal(noticeText(tree), 'Rocket Builder and Server Monitor could not be added to your desktop. You can add them from the Catalog.');
+});
+
+test('every start app has a name for the banner', () => {
+	for (const id of [...START_APPS.builder, ...START_APPS.user]) assert.ok(START_APP_NAMES[id], `no name for ${id}`);
+	// one the list does not know is shown by its id rather than dropped
+	assert.equal(starterAddsMessage(['acme.finance']), 'acme.finance could not be added to your desktop. You can add it from the Catalog.');
 });
 
 test('a failed removal is not a failed starter add', async () => {

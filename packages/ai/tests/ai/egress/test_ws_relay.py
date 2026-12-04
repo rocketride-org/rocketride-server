@@ -44,6 +44,7 @@ from websockets.sync.client import connect as ws_connect
 from websockets.sync.server import serve as ws_serve
 
 from ai.egress import core as core_module
+from ai.egress import ws_relay
 from ai.egress.core import ProxyCore
 from ai.egress.http_relay import create_http_app, create_upstream_client
 from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
@@ -224,6 +225,16 @@ def stack():
             allow=[{'url': '^/open/($scopes)(/|$)'}],
             deny=[{'url': '^/blocked/'}],
         ),
+        # a gateway whose allow list mixes a plain rule and one naming the
+        # grant's targets: its handshake still holds the plain rule, beside
+        # the scoped rule's shape
+        mixedallowgw=kind(
+            [frame(2, 6)],
+            origin,
+            ('token',),
+            scoped=True,
+            allow=[{'url': '^/gateway$'}, {'url': '^/open/($scopes)(/|$)'}],
+        ),
         vanishing=kind([frame(2)], f'http://127.0.0.1:{vanishing.socket.getsockname()[1]}', ('token',)),
     )
 
@@ -375,6 +386,26 @@ def _suspended_frames(*modules):
     return found
 
 
+def _upstream_openers():
+    """
+    Every live context manager ``_connect_upstream`` returned, entered or not.
+
+    ``contextlib`` builds one per call around the generator, keeping the
+    call's arguments (the connect URL and the headers, which may hold the key)
+    until it is entered; it is what the relay's ``async with`` holds for the
+    socket's life, so what it still holds then outlives the handshake.
+    """
+    import gc
+    import types
+
+    code = ws_relay._connect_upstream.__wrapped__.__code__
+    return [
+        obj
+        for obj in gc.get_objects()
+        if isinstance(getattr(obj, 'gen', None), types.AsyncGeneratorType) and obj.gen.ag_code is code
+    ]
+
+
 def test_an_open_socket_holds_no_handshake_key(stack):
     # R98 item 31: once the provider's socket is open, the relay's frames and
     # httpx-ws's no longer hold the key written into the handshake. The
@@ -423,7 +454,10 @@ def test_an_open_socket_lets_go_of_a_url_placements_prefix(stack):
 def test_an_open_socket_keeps_no_request_or_url_holding_its_handshake_key(stack, provider, path):
     # httpx and httpcore keep the handshake's request (its URL and its headers)
     # while the upgraded response is open, which is the socket's life; httpx-ws
-    # kept the connect URL in its own frames as well. None may hold the key
+    # kept the connect URL in its own frames as well. None may hold the key:
+    # nor any Headers object (the relay's `wire` was the one httpx-ws kept), nor
+    # the context manager the relay's `async with` holds, whose call arguments
+    # (the URL string and `wire`) contextlib keeps until it is entered
     import gc
 
     with httpx.Client() as client:
@@ -436,13 +470,32 @@ def test_an_open_socket_keeps_no_request_or_url_holding_its_handshake_key(stack,
             kept = [
                 type(obj).__name__
                 for obj in gc.get_objects()
-                if isinstance(obj, (httpx.Request, httpcore.Request, httpx.URL, httpcore.URL))
+                if isinstance(obj, (httpx.Request, httpcore.Request, httpx.URL, httpcore.URL, httpx.Headers))
                 and _holds(obj, PROBE_KEY)
             ]
+            openers = _upstream_openers()
+            assert openers
+            opened = [name for opener in openers for name, v in vars(opener).items() if _holds(v, PROBE_KEY)]
             frames = _suspended_frames('ws_relay.py', 'httpx', 'httpcore')
             assert any(f.f_code.co_name == 'relay' for f in frames)
             held = [f.f_code.co_name for f in frames if any(_holds(v, PROBE_KEY) for v in f.f_locals.values())]
-            assert (kept, held) == ([], [])
+            assert (kept, opened, held) == ([], [], [])
+
+
+def test_the_opener_scan_sees_a_key_in_the_call_arguments_it_keeps():
+    # the scan above is only as good as its reach: an opener not yet entered
+    # keeps its call's URL and headers, and the scan finds the key in both
+    url = f'ws://p/x?key={APIKEY}'
+    headers = httpx.Headers({'authorization': f'Bearer {APIKEY}'})
+    # never entered, so its generator never runs (and is never awaited, so nothing warns)
+    opener = ws_relay._connect_upstream(None, url, headers, (), shown='ws://p/x', forget=['authorization'])
+    assert any(found is opener for found in _upstream_openers())
+    assert [name for name, v in vars(opener).items() if _holds(v, APIKEY)] == ['args']
+    del opener.args
+    assert not _holds(vars(opener), APIKEY)
+    # its keyword arguments are read as well
+    opener.kwds['shown'] = url
+    assert _holds(vars(opener), APIKEY)
 
 
 def test_the_frame_check_proves_it_sees_a_key_it_is_shown():
@@ -824,6 +877,34 @@ def test_a_frame_type_with_scoped_allow_rules_still_refuses_at_the_handshake_wha
             with connect_ws(f'{stack["proxy"]}/ws/scopedallowgw{target}', client, headers=_hooks(label=None)) as ws:
                 ws.receive_text()
     assert refused.value.response.status_code == 403
+
+
+# Status's review of PR 4 (R-g): an allow list mixing a plain rule and a $scopes rule let any
+# connect URL through its handshake, the plain rule unenforced. A URL neither the plain rule
+# nor the scoped rule's shape allows is refused before the provider. Each is a path the
+# stand-in accepts a socket on, so a handshake that let it through would open
+@pytest.mark.parametrize('target', ['/blocked/x', '/v1/realtime'])
+def test_a_frame_type_whose_allow_list_mixes_plain_and_scoped_rules_refuses_at_the_handshake_what_neither_allows(
+    stack, target
+):
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(f'{stack["proxy"]}/ws/mixedallowgw{target}', client, headers=_hooks(label=None)) as ws:
+                ws.receive_text()
+    assert refused.value.response.status_code == 403
+
+
+# the control: what the plain rule allows, and what the scoped rule allows for some grant, open
+@pytest.mark.parametrize('target', ['/gateway', '/open/docs'])
+def test_a_frame_type_whose_allow_list_mixes_plain_and_scoped_rules_opens_what_either_allows(stack, target):
+    frames = stack['state']['frames']
+    frames.clear()
+    identify = json.dumps({'op': 2, 'd': {'token': LABEL}})
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/mixedallowgw{target}', client, headers=_hooks(label=None)) as ws:
+            ws.send_text(identify)
+            assert ws.receive_text() == 'ack'
+    assert [json.loads(frame)['d']['token'] for frame in frames] == [BOT_TOKEN]
 
 
 def test_the_rules_judge_the_connect_query_with_the_credentials_own_slot(stack):

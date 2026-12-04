@@ -96,11 +96,12 @@ export function createShellDesktopAdapter(): DesktopAdapter {
 		applyVersionOverride: applyAppVersionOverride,
 
 		async addApp(appId: string): Promise<void> {
-			const client = ConnectionManager.getInstance().getClient();
-			if (!client) return;
 			// A failed add reaches the caller: the first-use answer names the
 			// starter apps that did not land, so the person can add them from
-			// the Catalog instead of finding them silently missing
+			// the Catalog instead of finding them silently missing. With no
+			// client the add was never sent, which is such a failure too
+			const client = ConnectionManager.getInstance().getClient();
+			if (!client) throw new Error(`desktop_add ${appId}: not connected`);
 			await client.call('rrext_app', { subcommand: 'desktop_add', appId });
 		},
 		async removeApp(appId: string): Promise<void> {

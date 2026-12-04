@@ -55,9 +55,10 @@ rules, a connect query whose decoded name or value holds a control character
 is refused before any rule is tried (``bad_query``). A refusal on the
 handshake rejects it (1008, which the engine sees as a 403) before the
 engine's socket is accepted and before anything reaches the provider. A frame type's
-handshake has no grant yet, so a rule naming ``$scopes`` is left out there,
-and an allow list holding one lets any connect URL through (it can refuse
-none before a grant is known); each grant a frame resolves checks the
+handshake has no grant yet, so a deny rule naming ``$scopes`` is left out
+there, and an allow rule naming it lets through any connect URL of its shape,
+``$scopes`` standing for any one-segment name, beside the plain allow rules
+(:func:`_handshake_type`); each grant a frame resolves checks the
 connect URL again with its targets against every rule before its key is
 written, and a refusal then closes the socket (1008) with that frame unsent.
 
@@ -99,7 +100,7 @@ from .http_relay import (
 )
 from .identity import EngineRef, Grant, Identity, IdentityError
 from .label import LabelError, parse_label
-from .rules import SCOPES, Rule, RuleSet
+from .rules import ANY_TARGETS, SCOPES, RuleSet
 
 _log = logging.getLogger(__name__)
 
@@ -477,9 +478,9 @@ def install_websocket_relay(
             """
             check_request(provider, targets, 'GET', node_path, sent, query)
 
-        # A frame type's handshake has no grant, so a rule naming $scopes is
-        # left out, and an allow list holding one is left to each frame's
-        # check (R185); the frames' check is the type's whole rule set
+        # A frame type's handshake has no grant, so a deny rule naming $scopes
+        # is left out, and an allow rule naming it is judged by its shape
+        # beside the plain ones (R185); the frames' check is the type's whole rule set
         try:
             if grant is not None:
                 check_connect(grant.targets)
@@ -569,29 +570,37 @@ def install_websocket_relay(
 
 def _handshake_type(provider: CredentialType) -> CredentialType:
     """
-    The type a frame type's handshake is judged as: its allow list left to the frames when a rule there names ``$scopes``.
+    The type a frame type's handshake is judged as: an allow rule naming ``$scopes`` judged by its shape alone.
 
     A frame type's handshake has no grant, so a rule naming ``$scopes`` has
     no target to stand for and is left out. Left out of the allow list, it
     refused every connect URL of a type whose allow rules all name them
-    (R185). An allow list holding such a rule can refuse nothing before a
-    grant is known (any URL may be one that rule lets through for some
-    grant), so the handshake judges the type's deny rules, its path and its
-    query as ever, with the allow list standing for any URL; each frame's
-    grant checks the whole rule set again, with its targets, before its key
-    is written (:func:`_substitute`).
+    (R185), and every URL of a mixed list that only it lets through. Before
+    a grant is known such a rule can refuse only what it lets through for
+    no grant at all, so at the handshake ``$scopes`` stands for any text in
+    one segment (:data:`ANY_TARGETS`): ``^/open/($scopes)(/|$)`` lets any
+    ``/open/<name>`` through and nothing else, and the type's plain allow
+    rules, its deny rules, its path and its query are judged as ever. A deny
+    rule naming ``$scopes`` stays left out: it would refuse what a grant may
+    allow. Each frame's grant checks the whole rule set again, with its
+    targets, before its key is written (:func:`_substitute`).
 
     Args:
         provider: The credential type.
 
     Returns:
         ``provider`` itself, unless it is a frame type whose allow list names
-        ``$scopes``: then the same type with an allow list that lets any URL through.
+        ``$scopes``: then the same type with ``$scopes`` in those allow rules
+        standing for any one-segment text.
     """
     rules = provider.rules
     if not provider.frames or rules.allow is None or not any(rule.url and SCOPES in rule.url for rule in rules.allow):
         return provider
-    return replace(provider, rules=RuleSet((Rule(),), rules.deny, rules.scoped))
+    allow = tuple(
+        replace(rule, url=rule.url.replace(SCOPES, ANY_TARGETS)) if rule.url and SCOPES in rule.url else rule
+        for rule in rules.allow
+    )
+    return replace(provider, rules=RuleSet(allow, rules.deny, rules.scoped, rules.patterns))
 
 
 @asynccontextmanager
@@ -621,6 +630,11 @@ async def _connect_upstream(
     Here this frame lets go of both once the request is sent, and each kept
     request is left holding ``shown`` and no header in ``forget``. httpcore's
     request is the one its ``trace`` extension names as it sends the headers.
+    The context manager the caller's ``async with`` holds keeps this call's
+    arguments only until it is entered: ``contextlib``'s
+    ``_AsyncGeneratorContextManager.__aenter__`` deletes them first (Python
+    3.10 and later), and the caller drops its own URL and headers once a
+    handshake key's socket is open.
 
     Args:
         client: The HTTP/1.1 upstream client.

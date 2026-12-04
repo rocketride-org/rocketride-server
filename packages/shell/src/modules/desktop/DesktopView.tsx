@@ -33,7 +33,7 @@ import { useOptionalWorkspace } from '../../components/workspace/WorkspaceContex
 import { DesktopAppCard } from './DesktopAppCard';
 import { FirstUseDialog } from './FirstUseDialog';
 import { ADD_ATTR, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from './desktopTour';
-import { startChanges } from './firstUseApps';
+import { startAppName, startChanges } from './firstUseApps';
 import { RevealText } from './RevealText';
 import { useStaggerReveal } from './useStaggerReveal';
 import { createShellDesktopAdapter, defaultLaunch, launchAgent } from './adapter';
@@ -218,13 +218,15 @@ export function startDesktop(mode: FirstUseMode, desktop: readonly string[], ada
 }
 
 /**
- * The sentence naming the starter apps that could not be added.
+ * The sentence naming the starter apps that could not be added, by the
+ * names the person knows them by.
  *
  * @param failed - Their ids (at least one).
  * @returns The message.
  */
 export function starterAddsMessage(failed: readonly string[]): string {
-	const names = failed.length === 1 ? failed[0] : `${failed.slice(0, -1).join(', ')} and ${failed[failed.length - 1]}`;
+	const named = failed.map(startAppName);
+	const names = named.length === 1 ? named[0] : `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}`;
 	const them = failed.length === 1 ? 'it' : 'them';
 	return `${names} could not be added to your desktop. You can add ${them} from the Catalog.`;
 }
