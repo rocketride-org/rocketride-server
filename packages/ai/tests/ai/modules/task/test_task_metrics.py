@@ -841,6 +841,10 @@ async def test_the_sink_coalesces_increments_and_retries_a_failed_write_under_it
     """Increments of one row add up in an OPEN entry; a flush detaches it and sends it under its increment id; a
     failed write is retried on the next flush with the SAME id (the ledger refuses a repeat), while increments
     posted meanwhile form a new entry with a new id.
+
+    Converted (R308): a failed write ends the flush, so the other row's entry
+    is never sent while the ledger is down and stays open, merging; it used
+    to be detached and sent too.
     """
     writes = []
     fail = {'on': True}
@@ -860,7 +864,8 @@ async def test_the_sink_coalesces_increments_and_retries_a_failed_write_under_it
     first_id = sink.pending[key]['increment_id']
 
     await sink.flush()
-    assert writes == [] and sink.pending == {} and len(sink.unconfirmed) == 2, 'detached, unconfirmed, nothing lost'
+    assert writes == [] and list(sink.pending) == [_key(resource='tokens')], 'the ledger is down: the rest waits'
+    assert [pending['increment_id'] for pending in sink.unconfirmed.values()] == [first_id], 'nothing lost'
     # Posted while the first write is out: a NEW entry under a new id
     sink.post(_usage(3), {'hold_time': 0.75}, requests=1)
     assert sink.pending[key]['increment_id'] != first_id
@@ -942,6 +947,127 @@ def test_a_failed_usage_write_is_logged_as_an_error(monkeypatch):
 
     assert len(errors) == 1 and 'ledger down' in errors[0] and _key() in errors[0]
     assert len(sink.unconfirmed) == 1
+
+
+def test_an_outage_merges_per_row_backs_off_logs_once_and_recovers_with_nothing_lost(monkeypatch):
+    """R308: 40 flushes (10 minutes) of one caller's usage with the ledger down, then it comes back.
+
+    What waits is one unanswered write (retried under its own id) and one
+    open entry that every later post merged into, not 40 entries; the
+    writes are tried 6 times, not 40 (the next flush, then after 2, 4, 8, 16
+    and 20 flushes); one error line marks the outage and one line its end;
+    and all 40 tokens and 40 requests are written, nothing dropped. On the
+    code before, every flush detached a new entry and retried them all, with
+    an error line per write.
+    """
+    errors, warnings = [], []
+    monkeypatch.setattr(task_metrics, 'error', errors.append)
+    monkeypatch.setattr(task_metrics, 'warning', warnings.append)
+    attempts, writes = [], []
+    down = {'on': True}
+
+    async def post(**row):
+        attempts.append(row['increment_id'])
+        if down['on']:
+            raise ConnectionError('ledger down')
+        writes.append(row)
+        return True
+
+    sink = task_metrics.UsageSink(post=post)
+
+    async def run():
+        for _ in range(40):
+            sink.post(_usage(1), {'tokens': 1.0}, requests=1)
+            await sink.flush()
+        assert len(sink.unconfirmed) == 1 and len(sink.pending) == 1, 'bounded by the row, not by the outage'
+        assert len(attempts) == 6 and set(attempts) == {attempts[0]}, 'backed off, the same increment each time'
+
+        down['on'] = False
+        for _ in range(30):
+            await sink.flush()
+            if not sink.waiting:
+                break
+
+    asyncio.run(run())
+
+    assert [(w['amount'], w['request_count']) for w in writes] == [(1.0, 1), (39.0, 39)]
+    assert writes[0]['increment_id'] == attempts[0]
+    assert len(errors) == 1 and 'ledger down' in errors[0]
+    assert len(warnings) == 1 and 'recovered' in warnings[0]
+
+
+def test_a_refused_increment_is_dropped_once_logged_and_named_on_the_ops_stream(fake_psutil, no_gpu, monkeypatch):
+    """R190 (23:22): the ledger refuses an increment for good (its validation): it is logged once, named, and dropped.
+
+    The other row's write goes through; the refused one is never retried.
+    On the code before, a refusal was retried at every flush for the
+    engine's life, and named nowhere.
+    """
+    errors = []
+    monkeypatch.setattr(task_metrics, 'error', errors.append)
+    attempts = []
+
+    async def post(**row):
+        attempts.append(row['resource'])
+        if row['resource'] == 'tokens':
+            raise ValueError('amount 0 with no request count')
+        return True
+
+    tm, _ = _make_metrics(fake_psutil)
+    tm.usage_sink = task_metrics.UsageSink(post=post)
+    lines = _ops_lines(tm)
+    tm.usage_sink.post(_usage(1), {'tokens': 1.0, 'hold_time': 0.5}, requests=1)
+
+    async def run():
+        await tm.usage_sink.flush()
+        await tm._send_refused()
+        await tm.usage_sink.flush()
+        await tm._send_refused()
+
+    asyncio.run(run())
+
+    assert attempts == ['tokens', 'hold_time']
+    assert not tm.usage_sink.waiting
+    assert len(errors) == 1 and 'refused' in errors[0] and _key(resource='tokens') in errors[0]
+    assert [kind for kind, _ in lines] == ['usage_refused']
+    body = lines[0][1]
+    assert (body['key'], body['amount'], body['requestCount']) == (_key(resource='tokens'), 1.0, 1)
+    assert body['reason'] == 'amount 0 with no request count'
+
+
+def test_usage_unwritten_at_the_engines_end_is_carried_on_and_written_later(fake_psutil, no_gpu, monkeypatch):
+    """R308, review #6: the ledger is down when the engine ends; its usage is handed to the carrier, which writes it once up.
+
+    On the code before, the unconfirmed increment went with the engine's metrics.
+    """
+    monkeypatch.setattr(task_metrics, '_CARRIED', None)
+    monkeypatch.setattr(task_metrics, '_CARRIER_TASK', None)
+    monkeypatch.setattr(task_metrics, 'CONST_BILLING_REPORT_INTERVAL', 0.01)
+    down = {'on': True}
+    writes = []
+
+    async def post(**row):
+        if down['on']:
+            raise ConnectionError('ledger down')
+        writes.append(row)
+        return True
+
+    tm, _ = _make_metrics(fake_psutil)
+    tm.usage_sink = task_metrics.UsageSink(post=post)
+    tm.usage_sink.post(_usage(1), {'tokens': 2.0}, requests=1)
+    monkeypatch.setattr(sys.modules['ai.account'].account, 'apply_debit', AsyncMock(return_value=True))
+
+    async def run():
+        await tm.stop_monitoring()
+        assert not tm.usage_sink.waiting, 'handed on, not dropped'
+        assert len(task_metrics._CARRIED.unconfirmed) == 1
+        down['on'] = False
+        await asyncio.wait_for(task_metrics._CARRIER_TASK, timeout=5)
+
+    asyncio.run(run())
+
+    assert [(w['amount'], w['request_count']) for w in writes] == [(2.0, 1)]
+    assert not task_metrics._CARRIED.waiting
 
 
 # ---------------------------------------------------------------------------

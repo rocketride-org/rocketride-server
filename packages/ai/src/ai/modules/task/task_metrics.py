@@ -31,6 +31,8 @@ from ai.constants import (
     CONST_METRICS_SAMPLE_INTERVAL,
     CONST_BILLING_REPORT_INTERVAL,
     CONST_METRICS_STOP_TIMEOUT,
+    CONST_USAGE_FINAL_FLUSH_SECONDS,
+    CONST_USAGE_RETRY_MAX_SECONDS,
 )
 
 if TYPE_CHECKING:
@@ -351,9 +353,24 @@ class UsageSink:
     attribute, and either may be absent: a run with no caller (a schedule, a
     run-now, a listener) has no user, an org-owned run no team either (plan
     8.3). Posting coalesces the increments of one row until ``flush`` (the
-    billing report interval, and engine end), an optimisation only: a buffered
-    increment is dropped when the database confirms the write, and a failed
-    write rides the next flush. Nothing here ever holds a row's total.
+    billing report interval, and engine end): a buffered increment is
+    dropped when the database confirms the write. Nothing here ever holds a
+    row's total.
+
+    Usage the ledger could not write is NEVER dropped (R308; dropping after a
+    time is a money decision, and not made here). During an outage what waits
+    stays bounded by the rows, not by the outage's length: a row holds at most
+    one increment whose write went unanswered (retried under its own id, as
+    it may have committed) and one open increment that every later post of
+    the row merges into; the open one is sent only once the unanswered one is
+    confirmed. Writes are retried with a backoff (the next flush, then every
+    2, 4, 8 ... flushes, up to ``CONST_USAGE_RETRY_MAX_SECONDS``), one error
+    line marks the outage's start and one line its recovery. An increment the
+    ledger REFUSES for good (its validation, a ``ValueError``) is logged
+    once, dropped, and handed to the owner to name on the ops stream
+    (``take_refused``). What is still unwritten when the engine ends is
+    handed to the server process's carrier (``carry_unwritten``), which
+    keeps retrying it.
     """
 
     def __init__(self, post: Optional[Callable[..., Any]] = None) -> None:
@@ -362,9 +379,17 @@ class UsageSink:
             post: The write, ``account.apply_usage`` by default (injectable for tests).
         """
         self._post = post
-        # Pending increments by ledger key: {key: {'amount', 'request_count', 'row'}}
+        # Open increments by ledger key, still taking posts: {key: {'increment_id', 'amount', 'request_count', 'row'}}
         self._pending: Dict[str, Dict[str, Any]] = {}
+        # Increments sent and not confirmed, by increment id: at most one per ledger key (flush)
         self._unconfirmed: Dict[str, Dict[str, Any]] = {}
+        # Increments the ledger refused for good, for the owner to name on the ops stream (take_refused)
+        self._refused: List[Dict[str, Any]] = []
+        # The outage, while writes fail: when it began (monotonic seconds) and the attempts that failed in it
+        self._outage: Optional[Dict[str, float]] = None
+        # The backoff: the flushes the last wait spans, and how many of them are still to be skipped
+        self._backoff: int = 0
+        self._skips: int = 0
 
     def post(self, usage: 'TraceUsage', tokens: Dict[str, float], requests: int = 0) -> None:
         """
@@ -446,47 +471,189 @@ class UsageSink:
             pending['amount'] += float(amount)
             pending['request_count'] += requests
 
-    async def flush(self) -> None:
+    async def flush(self, force: bool = False) -> None:
         """
-        Write every increment not yet confirmed.
+        Write what is waiting: first the writes that went unanswered, then the open entries, one ledger row at a time.
 
-        Each open entry is DETACHED before its write is awaited, so increments
-        posted meanwhile start a new entry (a new increment id) and are never
-        lost with the old one. A write that fails stays UNCONFIRMED and is
-        retried first on the next flush, with the same increment id: the
-        ledger records applied increment ids with the addition in one
+        A write that went unanswered is retried under its SAME increment id:
+        the ledger records applied increment ids with the addition in one
         transaction and refuses a second write of one, so a write that
-        committed but did not answer is never added twice (plan 8.2).
+        committed but did not answer is never added twice (plan 8.2). An open
+        entry is DETACHED before its write is awaited, so increments posted
+        meanwhile start a new entry (a new increment id) and are never lost
+        with it; a row whose earlier write is still unanswered keeps merging
+        into its open entry, so each row holds at most one of each, however
+        long an outage lasts.
+
+        The first write that fails ends the flush (the ledger is down; the
+        rest wait, merged per row) and backs the next attempt off: the next
+        flush, then after 2, 4, 8 ... flushes, up to
+        ``CONST_USAGE_RETRY_MAX_SECONDS``. Its first failure is one error line
+        for the whole outage, and the flush that writes everything waiting is
+        one line saying it recovered. An increment the ledger refuses for good
+        (``ValueError``: its validation would refuse every retry) is logged
+        once and dropped, for the owner to name on the ops stream
+        (``take_refused``). Nothing else is ever dropped.
+
+        Args:
+            force: Try now whatever the backoff (the engine's end).
         """
         if not self._pending and not self._unconfirmed:
+            return
+        # Step 1: within the backoff, nothing is tried; posts keep merging per row
+        if self._skips > 0 and not force:
+            self._skips -= 1
             return
         post = self._post
         if post is None:
             from ai.account import account
 
             post = account.apply_usage
-        # Step 1: the earlier failures first, then the open entries detached
-        for key in list(self._pending):
-            pending = self._pending.pop(key, None)
-            if pending is not None:
-                self._unconfirmed[pending['increment_id']] = pending
-        # Step 2: one write per increment; confirmed ones are forgotten
+
+        # Step 2: the writes that went unanswered, each under its own id
         for increment_id, pending in list(self._unconfirmed.items()):
-            try:
-                await post(
-                    amount=pending['amount'],
-                    request_count=pending['request_count'],
-                    increment_id=increment_id,
-                    **pending['row'],
-                )
-            except Exception as e:
-                # Unbilled usage until the retry lands: an operator must see it
-                error(
-                    f'[TaskMetrics] Usage increment {pending["row"]["idempotency_key"]} ({increment_id}) not '
-                    f'written, retried on the next flush: {e}'
-                )
+            if not await self._write(post, increment_id, pending):
+                return
+
+        # Step 3: the open entries, one row at a time, detached then written;
+        # a row whose earlier write is still unanswered keeps merging
+        waiting = {pending['row']['idempotency_key'] for pending in self._unconfirmed.values()}
+        for key in [key for key in self._pending if key not in waiting]:
+            pending = self._pending.pop(key, None)
+            if pending is None:
                 continue
+            self._unconfirmed[pending['increment_id']] = pending
+            if not await self._write(post, pending['increment_id'], pending):
+                return
+
+        # Step 4: every write went through: an outage is over
+        self._recovered()
+
+    async def _write(self, post: Callable[..., Any], increment_id: str, pending: Dict[str, Any]) -> bool:
+        """
+        One increment's write: confirmed, refused for good, or failed.
+
+        Args:
+            post: The ledger write.
+            increment_id: The increment's own id.
+            pending: The increment (in ``_unconfirmed``).
+
+        Returns:
+            False when the write failed (the ledger could not be reached): the
+            flush stops there. True when it is confirmed, or refused and dropped.
+        """
+        key = pending['row']['idempotency_key']
+        try:
+            await post(
+                amount=pending['amount'],
+                request_count=pending['request_count'],
+                increment_id=increment_id,
+                **pending['row'],
+            )
+        except ValueError as e:
+            # Refused for good (its validation): every retry would be refused
+            # again, for the engine's life. Logged once, dropped, and handed
+            # to the owner to name on the ops stream
             self._unconfirmed.pop(increment_id, None)
+            self._refused.append(
+                {
+                    'key': key,
+                    'incrementId': increment_id,
+                    'orgId': pending['row'].get('org_id'),
+                    'resource': pending['row'].get('resource'),
+                    'amount': pending['amount'],
+                    'requestCount': pending['request_count'],
+                    'reason': str(e),
+                }
+            )
+            error(
+                f'[TaskMetrics] Usage increment {key} ({increment_id}) refused by the ledger and dropped: '
+                f'{pending["amount"]} {pending["row"].get("resource")}, {pending["request_count"]} request(s): {e}'
+            )
+            return True
+        except Exception as e:
+            self._failed(key, increment_id, e)
+            return False
+        self._unconfirmed.pop(increment_id, None)
+        return True
+
+    def _failed(self, key: str, increment_id: str, failure: Exception) -> None:
+        """
+        A write failed: back the next attempt off, and say so once per outage.
+
+        Args:
+            key: The row's ledger key.
+            increment_id: The increment whose write failed.
+            failure: What the write raised.
+        """
+        # Step 1: the next wait, in flushes: the next one, then twice the last, up to the cap
+        cap = max(1, int(CONST_USAGE_RETRY_MAX_SECONDS // max(CONST_BILLING_REPORT_INTERVAL, 1e-9)))
+        self._backoff = min(max(1, self._backoff * 2), cap)
+        self._skips = self._backoff - 1
+
+        # Step 2: one error line for the outage (unbilled usage until it ends: an operator must see it)
+        if self._outage is None:
+            self._outage = {'since': time.monotonic(), 'failures': 1}
+            error(
+                f'[TaskMetrics] Usage ledger writes are failing: increment {key} ({increment_id}) not written: '
+                f'{failure}. Usage waiting to be written is kept, merged per ledger row, and retried with a '
+                'backoff; nothing is dropped. One line follows when the writes recover'
+            )
+            return
+        self._outage['failures'] += 1
+        debug(f'[TaskMetrics] Usage ledger still failing (attempt {int(self._outage["failures"])}): {failure}')
+
+    def _recovered(self) -> None:
+        """Every waiting write went through: the backoff resets, and an outage that was on is reported over."""
+        self._backoff, self._skips = 0, 0
+        if self._outage is None:
+            return
+        outage, self._outage = self._outage, None
+        warning(
+            f'[TaskMetrics] Usage ledger writes recovered after {int(outage["failures"])} failed attempt(s) over '
+            f'{time.monotonic() - outage["since"]:.0f} s: every waiting increment is written'
+        )
+
+    def take_refused(self) -> List[Dict[str, Any]]:
+        """
+        The increments the ledger refused for good since the last call, for the owner's ops line.
+
+        Returns:
+            Each as ``{'key', 'incrementId', 'orgId', 'resource', 'amount', 'requestCount', 'reason'}``.
+        """
+        refused, self._refused = self._refused, []
+        return refused
+
+    def adopt(self, other: 'UsageSink') -> int:
+        """
+        Take every increment another sink still holds (an ended engine's), leaving it empty.
+
+        Its unanswered writes keep their own ids (each may have committed);
+        its open entries, never sent, merge into this sink's open entry of
+        the same row.
+
+        Args:
+            other: The sink handing its increments on.
+
+        Returns:
+            How many increments were taken.
+        """
+        taken = len(other._unconfirmed) + len(other._pending)
+        self._unconfirmed.update(other._unconfirmed)
+        for key, pending in other._pending.items():
+            mine = self._pending.get(key)
+            if mine is None:
+                self._pending[key] = pending
+            else:
+                mine['amount'] += pending['amount']
+                mine['request_count'] += pending['request_count']
+        other._unconfirmed, other._pending = {}, {}
+        return taken
+
+    @property
+    def waiting(self) -> bool:
+        """Whether any increment is still to be written."""
+        return bool(self._pending or self._unconfirmed)
 
     @property
     def pending(self) -> Dict[str, Dict[str, Any]]:
@@ -495,8 +662,59 @@ class UsageSink:
 
     @property
     def unconfirmed(self) -> Dict[str, Dict[str, Any]]:
-        """The increments sent but not confirmed written, by increment id: retried on the next flush."""
+        """The increments sent but not confirmed written, by increment id: retried, at most one per ledger key."""
         return self._unconfirmed
+
+
+#: The usage ended engines could not write by their end (R308): one sink for
+#: the server process, retried on its own every billing report interval with
+#: its own backoff until it is all written, so an engine's end drops none.
+#: What it holds is bounded by the rows (one open entry each) and by the writes
+#: that went unanswered (one per row per engine that ended during an outage)
+_CARRIED: Optional[UsageSink] = None
+_CARRIER_TASK: Optional[asyncio.Task] = None
+
+
+def carry_unwritten(sink: UsageSink) -> int:
+    """
+    Hand what an ended engine's sink could not write to the server process's carrier, which keeps retrying it.
+
+    Must be called on the server's event loop: the carrier's retries run as
+    one task there, started when it has something to write.
+
+    Args:
+        sink: The ended engine's sink; it is left empty.
+
+    Returns:
+        How many increments were handed on.
+    """
+    global _CARRIED, _CARRIER_TASK
+    if _CARRIED is None:
+        _CARRIED = UsageSink(post=sink._post)
+    taken = _CARRIED.adopt(sink)
+    if taken:
+        warning(
+            f'[TaskMetrics] {taken} usage increment(s) not written by the end of their engine are carried on and retried'
+        )
+    if _CARRIED.waiting and (_CARRIER_TASK is None or _CARRIER_TASK.done()):
+        _CARRIER_TASK = asyncio.get_running_loop().create_task(_drive_carried())
+    return taken
+
+
+async def _drive_carried() -> None:
+    """Retry the carrier's increments every billing report interval (its own backoff applies) until all are written."""
+    carried = _CARRIED
+    while carried is not None and carried.waiting:
+        await asyncio.sleep(CONST_BILLING_REPORT_INTERVAL)
+        try:
+            await carried.flush()
+        except Exception as e:  # noqa: BLE001 - the carrier keeps going; flush logs each write's failure itself
+            error(f'[TaskMetrics] Error retrying carried usage: {e}')
+        # A refusal was logged as it happened; no engine is left to name it on an ops stream
+        carried.take_refused()
+        # A carrier replaced meanwhile (tests) is driven by its own task
+        if carried is not _CARRIED:
+            return
 
 
 class MetricsSampler(Protocol):
@@ -2220,6 +2438,7 @@ class TaskMetrics:
                         try:
                             await self._report_to_billing_system()
                             await self.usage_sink.flush()
+                            await self._send_refused()
                             self._last_report_time = current_time
                         except Exception as e:
                             # Log error but don't crash monitoring loop
@@ -2770,10 +2989,50 @@ class TaskMetrics:
             # whether or not the server ended its binding (R327)
             self._settle_trees(final=True)
             await self._report_to_billing_system()
-            await self.usage_sink.flush()
+            await self._final_flush()
 
         # Audit the final frozen usage totals for this task
         await self._audit_task_usage()
+
+    async def _final_flush(self) -> None:
+        """
+        The engine's last usage writes: tried at once whatever the backoff, then whatever is unwritten is carried on (R308).
+
+        The writes get ``CONST_USAGE_FINAL_FLUSH_SECONDS``: an engine's end
+        never waits on a ledger that is down. A write cut off by that wait
+        stays unanswered under its own id, so carrying it on never adds it
+        twice. What the sink still holds then goes to the server process's
+        carrier (``carry_unwritten``), which retries it until written: the
+        engine's end drops no usage.
+        """
+        try:
+            await asyncio.wait_for(self.usage_sink.flush(force=True), CONST_USAGE_FINAL_FLUSH_SECONDS)
+        except asyncio.TimeoutError:
+            debug('[TaskMetrics] The last usage writes did not finish in time: what is unwritten is carried on')
+        except Exception as e:
+            error(f'[TaskMetrics] Error writing the last usage: {e}')
+        await self._send_refused()
+        if self.usage_sink.waiting:
+            try:
+                carry_unwritten(self.usage_sink)
+            except Exception as e:
+                # Kept in this sink, unwritten: an operator must see it
+                error(f'[TaskMetrics] Usage not written by the end of the engine could not be carried on: {e}')
+
+    async def _send_refused(self) -> None:
+        """
+        Name every increment the ledger refused for good on the ops stream (``usage_refused``), once each.
+
+        The sink logged each and dropped it (``UsageSink._write``): this is
+        the line operations watch for usage that was charged to nobody.
+        """
+        for refused in self.usage_sink.take_refused():
+            if self._ops is None:
+                continue
+            try:
+                await self._ops('usage_refused', refused)
+            except Exception as e:
+                error(f'[TaskMetrics] Error sending the refused usage line for {refused["key"]}: {e}')
 
     async def _final_sample(self) -> None:
         """
