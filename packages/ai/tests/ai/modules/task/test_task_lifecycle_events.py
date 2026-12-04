@@ -878,3 +878,30 @@ async def test_an_event_numbered_above_its_continuum_keeps_its_number(catalog, e
 
     assert built_as >= 40
     assert [event['body']['logSeq'] for event in writer.appended] == [built_as]
+
+
+# =============================================================================
+# A SERVER STOPPED PROPERLY COMPLETES ITS LIVE RUNS' RECORDINGS
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_server_stop_completes_the_live_runs_recordings_first_and_goes_on_when_that_fails(monkeypatch):
+    """shutdown() ends the live runs (run_log.end_live_runs) before it stops anything, and a failure there never stops it."""
+    ts = _server()
+    order = []
+
+    async def end_runs():
+        """The run-log close, failing as a store that is already gone would."""
+        order.append('runs')
+        raise RuntimeError('the store is gone')
+
+    async def stop_egress():
+        order.append('egress')
+
+    monkeypatch.setattr(task_server_module, 'end_live_runs', end_runs)
+    ts._stop_egress = stop_egress
+
+    await asyncio.wait_for(ts.shutdown(), 5)
+
+    assert order == ['runs', 'egress']

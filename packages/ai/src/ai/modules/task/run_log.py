@@ -61,6 +61,7 @@ from ai.constants import (
     CONST_LOG_HISTORY_SECONDS_DEV,
     CONST_LOG_HISTORY_SECONDS_DEPLOY,
     CONST_LOG_STATUS_SAMPLE_SECONDS,
+    CONST_LOG_STOP_SEAL_SECONDS,
     CONST_LOG_READ_MAX_EVENTS,
     CONST_LOG_READ_MAX_BYTES,
     CONST_LOG_SEGMENT_FETCH_BYTES,
@@ -298,6 +299,56 @@ def live_writer(
     _prefix, scope_id = scope_paths(owner)
     writer = WRITERS.get(writer_key(scope_id, stream_name(project_id, source, run_kind, version)))
     return writer if writer is not None and (writer.is_live or writer.is_opening) else None
+
+
+# =============================================================================
+# GRACEFUL STOP
+# =============================================================================
+
+
+async def end_live_runs(bound_seconds: float = CONST_LOG_STOP_SEAL_SECONDS) -> int:
+    """
+    Complete every live run's recording when the server is stopped properly.
+
+    A run's unsealed tail lives only in the spool, and the spool is never
+    salvaged (see ``sweep_spool_root``): without this a server stopped with
+    a run in flight lost that run's recording even though nothing crashed.
+    Each live writer gets its run-end (outcome ``interrupted``, reason
+    ``shutdown``: what the next open would have written for it, with the
+    honest time), is sealed and uploaded, all of them at once and within
+    ``bound_seconds`` in total. A run that cannot be ended in the bound (a
+    store that does not answer) is left as it is: its chapter is closed as
+    interrupted by the next open of its stream, as after a kill, and the
+    stop never waits on it longer.
+
+    The engine that owns a writer may still end it too: ``end_run`` on a
+    closed writer does nothing, and an append to one is dropped.
+
+    Args:
+        bound_seconds: The total time the stop may spend here.
+
+    Returns:
+        The number of runs completed within the bound.
+    """
+    live = [writer for writer in {id(w): w for w in WRITERS.values()}.values() if writer.is_live]
+    if not live:
+        return 0
+
+    async def end(writer: 'RunLogWriter') -> bool:
+        """One writer's run-end; a failure is that run's alone."""
+        try:
+            await writer.end_run('interrupted', 'the server stopped', reason='shutdown')
+            return True
+        except Exception:
+            return False
+
+    ending = [asyncio.ensure_future(end(writer)) for writer in live]
+    done, late = await asyncio.wait(ending, timeout=max(0.0, bound_seconds))
+    for task in late:
+        task.cancel()
+    if late:
+        await asyncio.gather(*late, return_exceptions=True)
+    return sum(1 for task in done if not task.cancelled() and task.exception() is None and task.result())
 
 
 # =============================================================================
@@ -1307,11 +1358,13 @@ class RunLogWriter:
         simply no longer share a segment file.
 
         Args:
-            outcome: 'ok' | 'error' | 'cancelled'.
+            outcome: 'ok' | 'error' | 'cancelled', or 'interrupted' when the
+                server stopped under the run (``end_live_runs``).
             exit_message: Optional human detail for the end marker.
-            reason: WHY a requested stop happened ('user' | 'ttl'); kept on
-                the end marker and the chapter so the audit stays honest —
-                a ttl expiry arrives here as outcome 'ok', reason 'ttl'.
+            reason: WHY a requested stop happened ('user' | 'ttl', or
+                'shutdown' with 'interrupted'); kept on the end marker and
+                the chapter so the audit stays honest — a ttl expiry
+                arrives here as outcome 'ok', reason 'ttl'.
         """
         async with self._lock:
             if not self._open:

@@ -1001,3 +1001,64 @@ async def test_a_failed_open_leaves_no_writer_behind(istore, spool_root):
     assert writer.is_live is False and await writer.wait_opened() is False
     assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
     assert writer._active_file is None and writer._worker is None
+
+
+# =============================================================================
+# A GRACEFUL STOP COMPLETES THE LIVE RUNS' RECORDINGS
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_graceful_stop_ends_every_live_run_and_uploads_its_tail(istore, spool_root, monkeypatch):
+    """A server stopped with a run in flight keeps that run's recording: its tail is sealed and in the store."""
+    # Only this test's writers are live
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('before the stop')))
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is writer
+
+    assert await run_log.end_live_runs() == 1
+
+    # The run is completed as interrupted by the stop, with the time it happened
+    chapter = writer._control['chapters'][-1]
+    assert (chapter['outcome'], chapter['reason']) == ('interrupted', 'shutdown')
+    assert chapter['endTime'] is not None and writer._control['completed'] is True
+    assert writer.is_live is False and run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
+    # Nothing is left for the start-up sweep to delete: the whole run is in the store
+    assert read_spool_lines(spool_root) == []
+    lines = await read_stream_lines(istore, spool_root)
+    assert [line['body']['output'] for line in lines if line.get('event') == 'output'] == ['before the stop']
+    assert lines[-1]['body']['action'] == 'run-end'
+
+    # The engine's own end of the run, when it comes, changes nothing
+    await writer.end_run('cancelled', '', reason='user')
+    assert writer._control['chapters'][-1]['outcome'] == 'interrupted'
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_cannot_be_ended_in_the_bound_never_holds_the_stop(istore, spool_root, monkeypatch):
+    """A store that does not answer costs the stop its bound, no more; that run is closed by its stream's next open."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stuck = await open_writer(istore, spool_root)
+
+    async def never(*args, **kwargs):
+        """An end whose upload never completes."""
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(stuck, 'end_run', never)
+    started = time.monotonic()
+    assert await run_log.end_live_runs(bound_seconds=0.2) == 0
+    assert time.monotonic() - started < 2.0
+    # The writer was left as it was: still live, for the existing "interrupted" close at the next open
+    assert stuck.is_live is True
+
+    # Tidy: the real end, so no worker outlives the test
+    monkeypatch.undo()
+    await stuck.end_run('ok', '')
+
+
+@pytest.mark.asyncio
+async def test_a_graceful_stop_with_no_live_run_does_nothing(monkeypatch):
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    assert await run_log.end_live_runs() == 0

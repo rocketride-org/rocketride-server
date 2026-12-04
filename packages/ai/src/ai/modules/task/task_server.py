@@ -125,6 +125,7 @@ from ai.account.store import Store
 from .task_conn import TaskConn
 from .trace_owner import TraceOwners
 from . import store_gate
+from .run_log import end_live_runs
 from .task_control import (
     OWNER_KINDS,
     RESOLVE_ATTACH,
@@ -1151,7 +1152,14 @@ class TaskServer(DAPBase):
         return popped
 
     async def shutdown(self) -> None:
-        """Cancel all background tasks, pending listener restarts and IGlobal releases included, then stop the egress proxy."""
+        """Complete the live runs' recordings, cancel all background tasks (pending listener restarts and IGlobal releases included), then stop the egress proxy."""
+        # First, while the store is still served: a run in flight keeps its
+        # recording when the server is stopped properly (bounded; see
+        # end_live_runs). A failure here never stops the shutdown
+        try:
+            await end_live_runs()
+        except Exception as e:
+            debug(f'Run-log close at shutdown failed: {e}')
         bg_tasks = (
             getattr(self, '_bg_tasks', [])
             + list(getattr(self, '_restart_tasks', ()))
