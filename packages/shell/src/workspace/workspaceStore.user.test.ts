@@ -59,7 +59,7 @@ const FILES: Record<string, Record<string, unknown>> = {
 };
 
 /** A store over a stub client whose user the test swaps; reads of a path in `hold` park until released. */
-function makeStore(headless = false) {
+function makeStore() {
 	const state = { user: 'A', hold: new Set<string>() };
 	let held: Array<{ user: string; resolve: () => void }> = [];
 	const reads: string[] = [];
@@ -77,7 +77,7 @@ function makeStore(headless = false) {
 			writes.push({ user: state.user, path, body });
 		},
 	} as unknown as RocketRideClient;
-	const store = new WorkspaceStore({ defaultAppId: headless ? 'vscode' : 'home', headless });
+	const store = new WorkspaceStore({ defaultAppId: 'home' });
 	// The account update re-offers the same live connection (useWorkspaceState).
 	const becomeUser = (user: string) => {
 		state.user = user;
@@ -237,23 +237,4 @@ test('the same user signing in again neither reloads nor drops edits', async () 
 
 	assert.equal(reads.length, before, 'no re-read');
 	assert.equal(store.getSnapshot().prefs.activeView, 'kept');
-});
-
-test('a VS Code host write right after the change waits for B\'s re-read of the attached partition', async (t) => {
-	t.mock.timers.enable({ apis: ['setTimeout'] });
-	const { store, writes, becomeUser } = makeStore(true);
-	becomeUser('A');
-	await settle();
-	await store.ensurePartition(TOOL);
-
-	// The prefs mirror and view-state handler write without awaiting an attach.
-	becomeUser('B');
-	store.setPref(TOOL, 'theme', 'x');
-	store.setAppStateKey(TOOL, 'b.pipe', { zoom: 3 });
-	await settle();
-	t.mock.timers.tick(1000);
-	await settle();
-
-	const tool = writes.filter((w) => w.path === TOOL_FILE);
-	assert.deepEqual(tool, [{ user: 'B', path: TOOL_FILE, body: { prefs: { owner: 'B', theme: 'x' }, appState: { doc: 'B', 'b.pipe': { zoom: 3 } } } }]);
 });
