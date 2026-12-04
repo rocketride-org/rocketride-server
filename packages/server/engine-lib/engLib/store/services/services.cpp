@@ -2044,8 +2044,11 @@ static Text checkLoginTiers(const json::Value &tiers,
 ///		terminators' LOGIN_TIMEOUT; a change to one is a change to both.
 ///		A protocol with no terminator yet has none
 //-------------------------------------------------------------------------
-static constexpr std::array<std::pair<const char *, double>, 3> LoginBudgets{
-    {{"postgres", 120.0}, {"mysql", 30.0}, {"mariadb", 30.0}}};
+static constexpr std::array<std::pair<const char *, double>, 4> LoginBudgets{
+    {{"postgres", 120.0},
+     {"mysql", 30.0},
+     {"mariadb", 30.0},
+     {"redis", 30.0}}};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -3886,8 +3889,11 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			mariadb, clickhouse, redis, bolt, mongo, iggy). The egress
 //			proxy's login lane serves it: the node's own driver logs in to
 //			the proxy, which logs in to the database and relays the bytes.
-//			The proxy serves postgres, mysql and mariadb and keeps a type
-//			speaking another out of its table as not built yet. A login
+//			The proxy serves postgres, mysql, mariadb and redis and keeps a
+//			type speaking another out of its table as not built yet. A
+//			redis type's TLS is its plain boolean "tls" field (rediss), on
+//			or off: it takes no "sslmode" field, which would be shown and
+//			never read. A login
 //			type reads no request, so it takes none of "allow", "deny",
 //			"bodyTargets", "usage", "includeUsage", "clientBase",
 //			"authorize", "token" or "refresh" (HttpOnlyKeys), and its
@@ -4933,6 +4939,26 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
     if (decl.isMember("protocol"))
         if (auto wrong = checkLoginSecrets(decl, *fields))
             return refuse(wrong);
+
+    // A redis type's TLS is its boolean "tls" field (rediss), on or off: an
+    // "sslmode" field would be shown on the connection's form and never
+    // read, so its owner could pick verify-full and get plain text. The
+    // proxy's _redis_tls_field, in the same words
+    if (decl["protocol"].isString() && decl["protocol"].asString() == "redis") {
+        std::vector<const json::Value *> found;
+        collectFieldsNamed(*fields, Text{"sslmode"}, found);
+        if (!found.empty())
+            return refuse(
+                "speaks redis, whose TLS is its boolean tls field (rediss): it "
+                "takes no sslmode field");
+        collectFieldsNamed(*fields, Text{"tls"}, found);
+        for (const auto *field : found)
+            if (field->lookup<Text>("type") != "boolean" ||
+                ((*field)["secret"].isBool() && (*field)["secret"].asBool()))
+                return refuse(
+                    "has a tls field that is not a plain boolean: a redis "
+                    "type's TLS is on or off");
+    }
 
     // A store's CA and its verify switch are plain fields (O7): listed and
     // shown, as the proxy's _tls reads them

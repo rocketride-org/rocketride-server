@@ -3572,8 +3572,8 @@ TEST_CASE("store::Services::credentialTypes") {
         // LOGIN_TIMEOUTS_TAKEN and LOGIN_TIMEOUTS_REFUSED
         // (test_credential_types.py) are the same lists, each a protocol set
         // on the fixture login type with its connect, and its _timeouts
-        // refuses each in these words (budgets: postgres 120, mysql and
-        // mariadb 30, its LOGIN_BUDGETS)
+        // refuses each in these words (budgets: postgres 120, mysql,
+        // mariadb and redis 30, its LOGIN_BUDGETS)
         const auto speaking = [](const char *protocol, double connect) {
             auto type = loginType();
             type["protocol"] = protocol;
@@ -3582,7 +3582,7 @@ TEST_CASE("store::Services::credentialTypes") {
         };
         const std::vector<std::pair<const char *, double>> taken{
             {"postgres", 60}, {"postgres", 119}, {"mysql", 29},
-            {"mariadb", 1.5}};
+            {"mariadb", 1.5}, {"redis", 29}};
         for (const auto &[protocol, connect] : taken) {
             INFO(protocol << " " << connect);
             REQUIRE_NO_ERROR(
@@ -3607,6 +3607,9 @@ TEST_CASE("store::Services::credentialTypes") {
             {"mariadb", 45,
              "has a \"timeouts\" connect of 45 seconds, which a mariadb "
              "login cannot wait: its whole login has 30 seconds"},
+            {"redis", 30,
+             "has a \"timeouts\" connect of 30 seconds, which a redis login "
+             "cannot wait: its whole login has 30 seconds"},
         };
         for (const auto &one : refused) {
             INFO(one.protocol << " " << one.connect);
@@ -3619,7 +3622,59 @@ TEST_CASE("store::Services::credentialTypes") {
         // A protocol with no terminator yet has no budget: its connect is
         // checked for its range alone
         REQUIRE_NO_ERROR(
-            resolveDefinition(credentialNode(speaking("redis", 600))));
+            resolveDefinition(credentialNode(speaking("bolt", 600))));
+    }
+
+    SECTION(
+        "a redis type's TLS is its plain boolean tls field, and it takes no "
+        "sslmode field, in the proxy's words") {
+        // The proxy's test_a_redis_type_with_an_sslmode_field_is_refused...,
+        // test_a_redis_tls_field_that_is_not_a_plain_boolean_is_refused and
+        // test_a_redis_type_needs_no_tls_field_and_no_read_tier
+        // (test_credential_types.py): the fixture login type speaking redis,
+        // with a field fxdb.<name> of the given definition added
+        const auto redis = [](const char *name, const json::Value &definition) {
+            auto type = loginType();
+            type["protocol"] = "redis";
+            if (name) type["properties"].append(_ts("fxdb.", name).c_str());
+            auto node = credentialNode(type);
+            if (name)
+                node["propertyDefinitions"][_ts("fxdb.", name).c_str()] =
+                    definition;
+            return node;
+        };
+
+        // A boolean tls flag, or none at all
+        REQUIRE_NO_ERROR(resolveDefinition(
+            redis("tls", R"js({ "type": "boolean", "title": "TLS" })js"_json)));
+        REQUIRE_NO_ERROR(resolveDefinition(redis(nullptr, json::Value{})));
+
+        // An sslmode field, which the login lane would never read
+        REQUIRE_ERROR(
+            resolveDefinition(redis(
+                "sslmode", R"js({ "type": "string", "title": "SSL mode" })js"_json)),
+            Ec::InvalidParam,
+            "speaks redis, whose TLS is its boolean tls field (rediss): it "
+            "takes no sslmode field");
+
+        // A tls field that is not a plain boolean: text, or a secret one
+        for (const auto &definition :
+             {R"js({ "type": "string", "title": "TLS" })js"_json,
+              R"js({ "type": "boolean", "title": "TLS", "secret": true })js"_json}) {
+            INFO(definition.toStyledString());
+            REQUIRE_ERROR(resolveDefinition(redis("tls", definition)),
+                          Ec::InvalidParam,
+                          "has a tls field that is not a plain boolean: a "
+                          "redis type's TLS is on or off");
+        }
+
+        // The other login types keep their sslmode
+        auto postgres = loginType();
+        postgres["properties"].append("fxdb.sslmode");
+        auto node = credentialNode(postgres);
+        node["propertyDefinitions"]["fxdb.sslmode"] =
+            R"js({ "type": "string", "title": "SSL mode" })js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(node));
     }
 
     SECTION("a basic placement and a oneOf are checked in the proxy's words") {
