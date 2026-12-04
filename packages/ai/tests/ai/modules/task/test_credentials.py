@@ -2298,6 +2298,16 @@ async def test_a_second_component_of_the_same_id_keeps_its_own_errors_and_adds_n
 
 
 @pytest.mark.asyncio
+async def test_a_second_component_of_the_same_id_never_writes_its_lookup_into_the_firsts_entry(stores, keyring):
+    # The first is bound; the second, under the same id, asks for a collection the connection
+    # does not list. Its error stands, but the one entry the answer keeps is the first's own
+    check = await _bindings([_node('store_1'), _node('store_1', collection='elsewhere')])
+
+    assert check.bindings == [_entry(status='bound', level='user', connection={'id': 'row-1', 'name': 'work'})]
+    assert any('needs additional access' in error['message'] for error in check.errors)
+
+
+@pytest.mark.asyncio
 async def test_a_node_refused_for_its_own_settings_or_rule_6_is_not_looked_up(stores, keyring, monkeypatch):
     check = await _bindings([_node('store_1', collection='a/b'), _node('store_2')])
     assert [(entry['id'], entry['status'], entry.get('reason')) for entry in check.bindings] == [

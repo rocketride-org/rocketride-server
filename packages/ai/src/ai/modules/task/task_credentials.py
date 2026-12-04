@@ -1618,7 +1618,9 @@ async def check_credentials(
     """
     check = CredentialCheck()
     errors = check.errors
-    readable: List[Tuple[str, CredentialDecl, NodeScopes, Mapping[str, Any]]] = []
+    # Each readable node with the entry its lookup's result goes to: its own, or, for a
+    # second component of an id, one the answer never holds (so it cannot reach the first's)
+    readable: List[Tuple[str, CredentialDecl, NodeScopes, Mapping[str, Any], Dict[str, Any]]] = []
     listed = [component for component in components if isinstance(component, Mapping)]
     entries: Dict[str, Dict[str, Any]] = {}
 
@@ -1665,7 +1667,8 @@ async def check_credentials(
         if node_id in entries:
             # A second component of the same id (the engine's structural error names
             # it): its own checks still run, so the errors are what they always were,
-            # and the answer keeps one entry per id, the first's (R357)
+            # and the answer keeps one entry per id, the first's, which this one's
+            # lookup never writes to (R357)
             entry = {'id': node_id, 'provider': provider, 'type': decl.type}
         else:
             entry = binding(node_id, provider, decl)
@@ -1695,7 +1698,7 @@ async def check_credentials(
         except LabelError as exc:
             errors.append({'id': node_id, 'message': cannot_use(node_id, exc)})
             continue
-        readable.append((node_id, decl, scopes, stored or {}))
+        readable.append((node_id, decl, scopes, stored or {}, entry))
 
     # Step 4: the person's connection for each node, and what it allows (V4):
     # only for a person in an org, of a pipeline whose run has a key to read
@@ -1705,8 +1708,8 @@ async def check_credentials(
     # needs a connection, and no keyring is read under it either
     def none_looked_up(code: str) -> CredentialCheck:
         """Every looked-for node's entry says why no connection was looked up; the check as it stands."""
-        for node_id, *_ in readable:
-            _unchecked(entries[node_id], code)
+        for *_, entry in readable:
+            _unchecked(entry, code)
         return check
 
     if unchecked:
@@ -1723,11 +1726,12 @@ async def check_credentials(
         return none_looked_up('pipeline_key_too_long')
     types = credential_types()
     found: List[Dict[str, Any]] = []
-    # What each lookup found, for the node's entry: kept apart until the end, so a
-    # session that changed meanwhile is answered none of it, as the errors are not
-    looked: Dict[str, Dict[str, Any]] = {}
+    # What each lookup found, by its place in readable, for that lookup's own entry: kept
+    # apart until the end, so a session that changed meanwhile is answered none of it, as
+    # the errors are not
+    looked: Dict[int, Dict[str, Any]] = {}
     silent = False
-    for node_id, decl, scopes, stored in readable:
+    for index, (node_id, decl, scopes, stored, _entry) in enumerate(readable):
         # Each lookup awaits the keyring, so the session may be replaced
         # meanwhile: none is made, and none answered, once it is not this
         # person's (the last node's included); what the lookups found is dropped
@@ -1742,7 +1746,7 @@ async def check_credentials(
                 return none_looked_up('session_changed')
             message = f'The pipeline needs a credential for {missing_text(exc.entry)}'
             found.append({'id': node_id, 'message': message})
-            looked[node_id] = {'status': 'unbound', 'reason': exc.code, 'message': message}
+            looked[index] = {'status': 'unbound', 'reason': exc.code, 'message': message}
             continue
         except Exception as exc:
             # A keyring that cannot answer makes no more of these checks: a
@@ -1761,7 +1765,7 @@ async def check_credentials(
         mismatch = match_problem(node_id, decl, account, stored)
         if mismatch is not None:
             found.append({'id': node_id, 'message': mismatch})
-            looked[node_id] = {'status': 'unbound', **chosen, 'reason': 'connection_mismatch', 'message': mismatch}
+            looked[index] = {'status': 'unbound', **chosen, 'reason': 'connection_mismatch', 'message': mismatch}
             continue
         # A per-call node whose connection lists no target of its own: unbound for that
         # reason (the start's refusal), never "insufficient", since it has no targets to miss
@@ -1769,7 +1773,7 @@ async def check_credentials(
             entry = CredentialMissing(node_id, decl.type, REASON_LISTS_NOTHING, scopes=[PER_CALL_SCOPE]).entry
             message = f'The pipeline needs a credential for {missing_text(entry)}'
             found.append({'id': node_id, 'message': message})
-            looked[node_id] = {
+            looked[index] = {
                 'status': 'unbound',
                 **chosen,
                 'reason': REASON_CODES[REASON_LISTS_NOTHING],
@@ -1785,9 +1789,9 @@ async def check_credentials(
                     'message': f'The pipeline needs a credential for {missing_text(entry)}: {", ".join(beyond)}',
                 }
             )
-            looked[node_id] = {'status': 'insufficient', **chosen, 'missing': list(beyond)}
+            looked[index] = {'status': 'insufficient', **chosen, 'missing': list(beyond)}
         else:
-            looked[node_id] = {'status': 'bound', **chosen}
+            looked[index] = {'status': 'bound', **chosen}
     # Every way out, a keyring that failed included: what the lookups found,
     # and that one failed, is answered only while the session is still this person's
     if not current():
@@ -1795,12 +1799,11 @@ async def check_credentials(
     errors.extend(found)
     if silent:
         check.warnings.append({'message': KEYRING_SILENT})
-    for node_id, *_ in readable:
-        entry = entries[node_id]
-        if node_id in looked:
+    for index, (*_, entry) in enumerate(readable):
+        if index in looked:
             for stale in ('reason', 'message'):
                 entry.pop(stale, None)
-            entry.update(looked[node_id])
+            entry.update(looked[index])
         else:
             _unchecked(entry, 'keyring_silent')
     return check
