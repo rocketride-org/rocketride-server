@@ -1673,6 +1673,19 @@ TEST_CASE("store::Services::credentialTypes") {
         withMetadata["grpcMetadata"] = R"js(["x-custom", "x-request-id"])js"_json;
         REQUIRE_NO_ERROR(resolveDefinition(credentialNode(withMetadata)));
 
+        // ... and naming a CA its server's certificate is checked against
+        // (R365); never "verify", since a gRPC type never signs. The same
+        // check as the proxy's _tls, in the same words
+        auto withCa = grpcType;
+        withCa["tls"] = R"js({ "ca": "$url" })js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(withCa)));
+        auto withVerify = grpcType;
+        withVerify["tls"] = R"js({ "verify": "$url" })js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(withVerify)),
+                      Ec::InvalidParam,
+                      "has a \"tls\" verify, which only a type whose requests "
+                      "are signed may name");
+
         // An HTTP type may say so, and may base64 a header too (Basic auth)
         auto httpType = ownType();
         httpType["transport"] = "http";

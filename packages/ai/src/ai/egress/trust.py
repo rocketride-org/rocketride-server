@@ -1,0 +1,201 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+What the egress proxy's relays trust when they reach a provider over TLS (O7, R365).
+
+Every TLS context a relay uses toward a provider is built here, so none can
+miss a root:
+
+- the relay's usual roots: certifi's bundle for the HTTP relay (as httpx gives
+  it), the system store for the gRPC relay (as ``ssl.create_default_context``
+  gives it), unchanged;
+- beside them, the operator's own bundle: a deployment behind a private CA
+  sets it once for every connection. Its documented name is
+  :data:`OPERATOR_BUNDLE`; the names the libraries the nodes used before their
+  conversion read are honoured too (:data:`LEGACY_BUNDLES`), so a deployment
+  that set one of them keeps working with no change. Each relay trusts all of
+  them at once: a bundle is only ever added, so nothing that verified without
+  one stops verifying;
+- beside those, a connection's own CA (its type's ``tls.ca`` field), on that
+  connection's requests only.
+
+The bundles are read once, at the service's start (:func:`operator_roots`). A
+path in :data:`OPERATOR_BUNDLE` that does not load stops the start, naming the
+variable and the path; one in a legacy name is logged as an error and left
+out, since a stale variable a deployment never relied on (an
+``AWS_CA_BUNDLE`` where no S3 is used) did nothing before either.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import ssl
+from dataclasses import dataclass
+from typing import Mapping, Optional, Sequence, Tuple
+
+import httpx
+
+_log = logging.getLogger(__name__)
+
+#: The operator's CA bundle for the egress proxy: a PEM file, or a directory of hashed certificates.
+OPERATOR_BUNDLE = 'RR_EGRESS_CA_BUNDLE'
+
+#: The names the nodes' libraries read before their conversion, read too: OpenSSL's and httpx's
+#: (SSL_CERT_FILE, SSL_CERT_DIR), requests' (REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE), botocore's
+#: (AWS_CA_BUNDLE) and grpcio's (GRPC_DEFAULT_SSL_ROOTS_FILE_PATH).
+LEGACY_BUNDLES = (
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+    'REQUESTS_CA_BUNDLE',
+    'CURL_CA_BUNDLE',
+    'AWS_CA_BUNDLE',
+    'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
+)
+
+
+class OperatorBundleError(Exception):
+    """The operator's bundle (:data:`OPERATOR_BUNDLE`) names a path that does not load: the service does not start."""
+
+
+@dataclass(frozen=True)
+class OperatorRoots:
+    """
+    The operator's CA bundles, as read at the service's start.
+
+    Attributes:
+        files: PEM files, in the order read, each once.
+        directories: Directories of hashed certificates (OpenSSL's ``capath``), each once.
+    """
+
+    files: Tuple[str, ...] = ()
+    directories: Tuple[str, ...] = ()
+
+    def add_to(self, context: ssl.SSLContext) -> None:
+        """
+        Trust these beside whatever the context trusts already: a root is only added, never removed.
+
+        Args:
+            context: The context.
+        """
+        for path in self.files:
+            context.load_verify_locations(cafile=path)
+        for path in self.directories:
+            context.load_verify_locations(capath=path)
+
+
+def _load_problem(path: str) -> Optional[str]:
+    """Why a bundle's path cannot be trusted, as a phrase; None when it loads."""
+    if os.path.isdir(path):
+        return None
+    if not os.path.isfile(path):
+        return 'does not exist'
+    try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cafile=path)
+    except (ssl.SSLError, OSError, ValueError):
+        return 'holds no certificate the proxy can load'
+    return None
+
+
+def operator_roots(environ: Optional[Mapping[str, str]] = None) -> OperatorRoots:
+    """
+    The operator's CA bundles from the environment: :data:`OPERATOR_BUNDLE` and every :data:`LEGACY_BUNDLES` name set.
+
+    Args:
+        environ: The environment to read; the process's when None.
+
+    Returns:
+        The bundles that load.
+
+    Raises:
+        OperatorBundleError: :data:`OPERATOR_BUNDLE` names a path that does
+            not load. A legacy name that does is logged as an error, naming
+            the variable and the path, and left out.
+    """
+    environ = os.environ if environ is None else environ
+    files: list = []
+    directories: list = []
+    for name in (OPERATOR_BUNDLE, *LEGACY_BUNDLES):
+        path = (environ.get(name) or '').strip()
+        if not path:
+            continue
+        problem = _load_problem(path)
+        if problem is not None:
+            if name == OPERATOR_BUNDLE:
+                raise OperatorBundleError(f'{name} names {path}, which {problem}: the egress proxy does not start')
+            _log.error('%s names %s, which %s: the egress proxy does not trust it', name, path, problem)
+            continue
+        found = directories if os.path.isdir(path) else files
+        if path not in found:
+            found.append(path)
+    return OperatorRoots(tuple(files), tuple(directories))
+
+
+def http_context(roots: OperatorRoots, ca_pem: str = '', verify: bool = True) -> ssl.SSLContext:
+    """
+    A TLS context for the HTTP relay's upstream: certifi's roots, the operator's beside them, and a connection's CA.
+
+    httpcore sets its ALPN on the context each time it connects, so each
+    client gets a context of its own (an HTTP/2 and an HTTP/1.1 client never share one).
+
+    Args:
+        roots: The operator's bundles.
+        ca_pem: A connection's own CA, PEM text; ``''`` for none.
+        verify: False only for a connection that turned the check off (a
+            signing type, O7): then nothing is trusted or checked.
+
+    Returns:
+        The context.
+    """
+    context = httpx.create_ssl_context(verify=verify, trust_env=False)
+    if verify:
+        roots.add_to(context)
+        if ca_pem:
+            context.load_verify_locations(cadata=ca_pem)
+    return context
+
+
+def grpc_context(
+    roots: OperatorRoots, ca_pem: str = '', ca_file: Optional[str] = None, alpn: Sequence[str] = ('h2',)
+) -> ssl.SSLContext:
+    """
+    A TLS context for the gRPC relay's upstream: the system's roots, the operator's beside them, and a connection's CA.
+
+    Args:
+        roots: The operator's bundles.
+        ca_pem: A connection's own CA, PEM text; ``''`` for none.
+        ca_file: An extra CA file (a test's provider), or None.
+        alpn: The protocols offered: ``h2`` only, as gRPC speaks.
+
+    Returns:
+        The context.
+    """
+    context = ssl.create_default_context()
+    roots.add_to(context)
+    if ca_file:
+        context.load_verify_locations(cafile=ca_file)
+    if ca_pem:
+        context.load_verify_locations(cadata=ca_pem)
+    context.set_alpn_protocols(list(alpn))
+    return context

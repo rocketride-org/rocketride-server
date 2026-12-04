@@ -78,6 +78,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import collections
+import hashlib
 import ipaddress
 import logging
 import re
@@ -96,7 +97,7 @@ import h2.exceptions
 import h2.settings
 import httpx
 
-from .credential_types import CredentialType, CredentialTypes
+from .credential_types import CredentialType, CredentialTypes, pem_problem
 from .destination import DestinationRefused, Resolver, is_private, resolve_destination
 from .flows import FlowError
 from .http_relay import (
@@ -112,9 +113,11 @@ from .http_relay import (
     header_values_in,
     render_auth,
     secret_texts,
+    unreachable_cause,
 )
 from .identity import EngineRef, Grant, Identity, IdentityError
 from .label import LabelError, parse_label
+from .trust import OperatorRoots, grpc_context
 
 _log = logging.getLogger(__name__)
 
@@ -123,6 +126,9 @@ LISTENER = 'grpc'
 
 #: Connections that have not yet proven an engine, at most; past it the oldest is closed.
 MAX_PENDING_CONNECTIONS = 512
+
+#: How many connection CAs (a grpc type's tls.ca) the relay keeps a TLS context for; the oldest goes first.
+MAX_CA_CONTEXTS = 64
 
 #: Seconds a connection has to prove an engine (a stream whose engine token checks out).
 PRE_PROOF_TIMEOUT = 30.0
@@ -274,24 +280,22 @@ def is_loopback(peer: Optional[str]) -> bool:
     return address.is_loopback
 
 
-def upstream_context(ca: Optional[str] = None) -> ssl.SSLContext:
+def upstream_context(ca: Optional[str] = None, roots: Optional[OperatorRoots] = None) -> ssl.SSLContext:
     """
     The relay's own TLS context toward providers: certificates verified, ALPN ``h2`` only.
 
     It is never the engine's shared context (``client.shared_ssl_context``,
-    pinned to HTTP/1.1), and nothing but this relay uses it.
+    pinned to HTTP/1.1), and nothing but this relay uses it. Built by
+    ``trust.grpc_context``: the system's roots, and the operator's bundles beside them.
 
     Args:
         ca: An extra CA bundle to trust (a test's provider), or None.
+        roots: The operator's bundles (``trust.operator_roots``); none when None.
 
     Returns:
         The context.
     """
-    context = ssl.create_default_context()
-    if ca:
-        context.load_verify_locations(cafile=ca)
-    context.set_alpn_protocols(['h2'])
-    return context
+    return grpc_context(roots or OperatorRoots(), ca_file=ca)
 
 
 def _local_settings(conn: h2.connection.H2Connection, *, streams: int) -> None:
@@ -438,6 +442,7 @@ class GrpcRelay:
         resolver: Resolver = socket.getaddrinfo,
         context: Optional[ssl.SSLContext] = None,
         loopback_only: bool = True,
+        roots: Optional[OperatorRoots] = None,
     ) -> None:
         """
         Args:
@@ -456,6 +461,8 @@ class GrpcRelay:
             loopback_only: Refuse a peer that is not this machine's loopback,
                 at accept: the hop is cleartext and a slot carries the
                 engine's token, so it never crosses a network.
+            roots: The operator's CA bundles (``trust.operator_roots``), which
+                a connection's own CA context trusts beside its CA; none when None.
         """
         self.identity = identity
         self.types = types
@@ -464,7 +471,10 @@ class GrpcRelay:
         self.allow_private = allow_private
         self.extra_refused = tuple(extra_refused)
         self.resolver = resolver
-        self.context = context or upstream_context()
+        self.roots = roots or OperatorRoots()
+        self.context = context or upstream_context(roots=self.roots)
+        # A connection's own CA (its type's tls.ca), a context each, by its PEM's digest
+        self.ca_contexts: 'collections.OrderedDict[str, ssl.SSLContext]' = collections.OrderedDict()
         self.loopback_only = loopback_only
         self.pending = _PendingPool(MAX_PENDING_CONNECTIONS)
         self.connections: Set[_Downstream] = set()
@@ -472,6 +482,44 @@ class GrpcRelay:
         # grant lookup began before the cut is refused once it has the grant
         self.epoch = 0
         self.cut_rows: Dict[str, int] = {}
+
+    def context_for(self, provider: CredentialType, grant: Grant) -> Tuple[str, ssl.SSLContext]:
+        """
+        The TLS context a connection's calls go upstream with, and the key its connections are pooled by.
+
+        A connection whose type reads ``tls.ca`` and fills it gets a context of
+        its own (``trust.grpc_context``: the system's roots, the operator's,
+        and its CA), kept for :data:`MAX_CA_CONTEXTS` CAs at most. A context
+        needs no closing (each upstream connection holds its own), so one put
+        out cuts nothing. Any other connection uses the relay's context.
+
+        Args:
+            provider: The connection's type.
+            grant: Its grant: its plain fields hold the CA.
+
+        Returns:
+            ``('', the relay's context)``, or ``(the CA's SHA-256, its context)``.
+
+        Raises:
+            _Refusal: PERMISSION_DENIED for a CA that is not PEM (refused at
+                save; kept for a row saved before), before anything is sent.
+        """
+        tls = provider.tls
+        ca = grant.fields.get(tls.ca) if tls is not None and tls.ca else None
+        if not isinstance(ca, str) or not ca.strip():
+            return '', self.context
+        key = hashlib.sha256(ca.encode('utf-8')).hexdigest()
+        context = self.ca_contexts.get(key)
+        if context is not None:
+            self.ca_contexts.move_to_end(key)
+            return key, context
+        problem = pem_problem(tls.ca, ca)
+        if problem:
+            raise _Refusal(PERMISSION_DENIED, f'The {provider.name} connection cannot be used: {problem}')
+        context = self.ca_contexts[key] = grpc_context(self.roots, ca_pem=ca)
+        if len(self.ca_contexts) > MAX_CA_CONTEXTS:
+            self.ca_contexts.popitem(last=False)
+        return key, context
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """
@@ -555,7 +603,8 @@ class _Downstream:
             h2.config.H2Configuration(client_side=False, header_encoding=None, validate_inbound_headers=True)
         )
         self.streams: Dict[int, _Stream] = {}
-        self.upstreams: Dict[str, _Upstream] = {}
+        # By (origin, the CA's key): two connections to one host with unlike CAs never share a TLS session
+        self.upstreams: Dict[Tuple[str, str], _Upstream] = {}
         # Upstream connections replaced after a GOAWAY or a loss: closed once
         # their last stream ends, and with this connection at the latest
         self.retired: List[_Upstream] = []
@@ -854,15 +903,23 @@ class _Downstream:
 
     # ---- upstream connections -------------------------------------------------------
 
-    async def upstream_for(self, origin: str) -> '_Upstream':
+    async def upstream_for(
+        self, origin: str, tls_key: str = '', context: Optional[ssl.SSLContext] = None
+    ) -> '_Upstream':
         """
-        This connection's HTTP/2 connection to an origin, opened on first use.
+        This connection's HTTP/2 connection to an origin, with a TLS context, opened on first use.
+
+        Args:
+            origin: The provider's origin.
+            tls_key: The key its context is pooled by (``GrpcRelay.context_for``): ``''`` for the relay's own.
+            context: That context; the relay's own when None.
 
         Raises:
             DestinationRefused: The origin's address is refused.
             OSError: It could not be reached, or speaks no HTTP/2.
         """
-        upstream = self.upstreams.get(origin)
+        pool_key = (origin, tls_key)
+        upstream = self.upstreams.get(pool_key)
         if upstream is None or not upstream.usable:
             # One replaced after a GOAWAY or a loss still carries its own
             # streams: it is closed when the last of them ends (Stream.run's
@@ -873,8 +930,8 @@ class _Downstream:
                 self.retired = [old for old in self.retired if not old.closed]
                 self.retired.append(upstream)
                 upstream.retire()
-            upstream = _Upstream(self.relay, origin)
-            self.upstreams[origin] = upstream
+            upstream = _Upstream(self.relay, origin, context)
+            self.upstreams[pool_key] = upstream
             # The attempt is the connection's, not this stream's: it runs as a
             # task of its own, so a stream cancelled while it waits (its
             # engine gone, its control cut) leaves it to the others waiting on it
@@ -882,8 +939,8 @@ class _Downstream:
 
             def failed(done: 'asyncio.Task', upstream: '_Upstream' = upstream) -> None:
                 # a failed attempt leaves the map, whoever is still waiting
-                if (done.cancelled() or done.exception() is not None) and self.upstreams.get(origin) is upstream:
-                    del self.upstreams[origin]
+                if (done.cancelled() or done.exception() is not None) and self.upstreams.get(pool_key) is upstream:
+                    del self.upstreams[pool_key]
 
             attempt.add_done_callback(failed)
             await asyncio.shield(attempt)
@@ -1058,8 +1115,10 @@ class _Stream:
                 raise _refusal_of(error.status, str(error)) from None
             grant = replace(grant, secrets={**grant.secrets, **minted})
 
-        # Step 6: the request as it goes upstream, refused when the rules do not let it through
+        # Step 6: the request as it goes upstream, refused when the rules do not let it through;
+        # the TLS context its connection's CA asks for (a CA that is not PEM refused here, before sending)
         upstream_headers, origin = self._prepare(provider, grant, path)
+        tls_key, context = relay.context_for(provider, grant)
 
         # Step 7: the upstream connection and stream; from here the stream is sent on and metered
         self.grant = grant
@@ -1078,7 +1137,7 @@ class _Stream:
             # A connection that stops taking streams (a provider's GOAWAY) before
             # this call sent anything leaves it to a replacement, once
             for attempt in range(2):
-                self.up = await asyncio.wait_for(self.down.upstream_for(origin), CONNECT_TIMEOUT)
+                self.up = await asyncio.wait_for(self.down.upstream_for(origin, tls_key, context), CONNECT_TIMEOUT)
                 try:
                     self.up_id = await self.up.open_stream(upstream_headers)
                     break
@@ -1091,9 +1150,10 @@ class _Stream:
         except asyncio.TimeoutError:
             self.traffic.status = 504
             raise _Refusal(UNAVAILABLE, f'{provider.name} could not be reached in time') from None
-        except (OSError, ConnectionError, h2.exceptions.ProtocolError):
+        except (OSError, ConnectionError, h2.exceptions.ProtocolError) as error:
+            # Its cause named, as the HTTP relay names it (O16): a certificate the relay does not trust says so
             self.traffic.status = 502
-            raise _Refusal(UNAVAILABLE, f'{provider.name} could not be reached') from None
+            raise _Refusal(UNAVAILABLE, f'{provider.name} could not be reached: {unreachable_cause(error)}') from None
 
         # Step 8: both directions at once, until the response ends
         leaks = secret_texts(grant, provider)
@@ -1423,9 +1483,11 @@ def _grpc_status_of(headers: Iterable[Tuple[bytes, bytes]]) -> Optional[int]:
 class _Upstream:
     """One HTTP/2 client connection to a provider's origin, owned by one engine connection."""
 
-    def __init__(self, relay: GrpcRelay, origin: str) -> None:
+    def __init__(self, relay: GrpcRelay, origin: str, context: Optional[ssl.SSLContext] = None) -> None:
         self.relay = relay
         self.origin = origin
+        # The TLS context it connects with: the relay's own, or a connection's CA's (GrpcRelay.context_for)
+        self.context = context or relay.context
         # the streams a provider's GOAWAY lets finish are still read
         self.h2 = _DrainingConnection(
             h2.config.H2Configuration(client_side=True, header_encoding=None, validate_inbound_headers=True)
@@ -1502,7 +1564,7 @@ class _Upstream:
                 self.reader, self.writer = await asyncio.open_connection(
                     str(address),
                     port,
-                    ssl=relay.context if secure else None,
+                    ssl=self.context if secure else None,
                     server_hostname=host if secure else None,
                 )
                 break

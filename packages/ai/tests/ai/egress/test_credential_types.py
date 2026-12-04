@@ -2370,3 +2370,16 @@ def test_a_listing_test_names_no_target_and_only_a_scoped_type_has_one():
     _refused(bearer(testList=listing), match='testList lists what a scope names')
     # ... and a scoped type's own test names its target
     _refused(_scoped(test={'method': 'HEAD', 'path': '/'}), name='store', match=r"a scoped type's test names \$scope")
+
+
+def test_a_grpc_type_names_a_ca_and_never_turns_the_check_off():
+    # R365: a Milvus behind a private CA; a grpc type never signs, so its check stays on
+    ctype = parse_type('milvusish', _grpc(tls={'ca': '$url'}))
+    assert (ctype.tls.ca, ctype.tls.verify) == ('url', '')
+    refused = str(_refused(_grpc(tls={'verify': '$url'})))
+    assert 'has a "tls" verify, which only a type whose requests are signed may name' in refused
+
+
+def test_the_shipped_milvus_reads_its_ca_and_has_no_verify_switch():
+    milvus = fixture_types().get('milvus')
+    assert (milvus.tls.ca, milvus.tls.verify) == ('caCertificate', '')

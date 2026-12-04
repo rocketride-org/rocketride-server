@@ -1,0 +1,201 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+The operator's CA bundle (R365): what both relays trust beside their usual roots, by a real TLS handshake.
+
+Before the conversion, an operator behind a private CA set one variable on the
+engine and every node's library trusted it: requests' REQUESTS_CA_BUNDLE,
+httpx's SSL_CERT_FILE, botocore's AWS_CA_BUNDLE, grpcio's
+GRPC_DEFAULT_SSL_ROOTS_FILE_PATH. Both relays now read RR_EGRESS_CA_BUNDLE and
+every one of those names, and add them beside their own roots.
+"""
+
+import asyncio
+import datetime
+import logging
+import re
+import ssl
+from pathlib import Path
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+from ai.egress.trust import (
+    LEGACY_BUNDLES,
+    OPERATOR_BUNDLE,
+    OperatorBundleError,
+    OperatorRoots,
+    grpc_context,
+    http_context,
+    operator_roots,
+)
+
+EVERY_NAME = (OPERATOR_BUNDLE, *LEGACY_BUNDLES)
+
+
+def _pki(folder: Path, label: str):
+    """A private CA and a localhost certificate it signed: (the CA's PEM path, the leaf's PEM-with-key path)."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f'{label} private CA')])
+    ca = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), critical=True)
+        .sign(ca_key, hashes.SHA256())
+    )
+    key = ec.generate_private_key(ec.SECP256R1())
+    leaf = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost')]))
+        .issuer_name(ca_name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName('localhost')]), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    ca_path = folder / f'{label}-ca.pem'
+    leaf_path = folder / f'{label}-leaf.pem'
+    ca_path.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    leaf_path.write_bytes(
+        leaf.public_bytes(serialization.Encoding.PEM)
+        + key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    return ca_path, leaf_path
+
+
+async def _handshake(client: ssl.SSLContext, leaf: Path) -> bool:
+    """Whether a client context verifies a localhost server presenting ``leaf``."""
+    server_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    server_context.load_cert_chain(leaf)
+    server_context.set_alpn_protocols(['h2', 'http/1.1'])
+
+    async def answer(reader, writer):
+        writer.close()
+
+    server = await asyncio.start_server(answer, '127.0.0.1', 0, ssl=server_context)
+    async with server:
+        port = server.sockets[0].getsockname()[1]
+        try:
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection('127.0.0.1', port, ssl=client, server_hostname='localhost'), 5
+            )
+        except ssl.SSLCertVerificationError:
+            return False
+        writer.close()
+        return True
+
+
+def _verifies(client: ssl.SSLContext, leaf: Path) -> bool:
+    client.set_alpn_protocols(['h2', 'http/1.1'])  # the stand-in server speaks no h2
+    return asyncio.run(_handshake(client, leaf))
+
+
+@pytest.fixture(scope='module')
+def pki(tmp_path_factory):
+    return _pki(tmp_path_factory.mktemp('trust'), 'operator')
+
+
+# ==== Reading the bundles at the start ================================================
+
+
+def test_the_operators_bundle_that_does_not_load_stops_the_start_naming_it(tmp_path):
+    missing = tmp_path / 'nowhere.pem'
+    # the path as a literal (a Windows path's backslashes are no regex)
+    with pytest.raises(
+        OperatorBundleError, match=re.escape(f'RR_EGRESS_CA_BUNDLE names {missing}, which does not exist')
+    ):
+        operator_roots({OPERATOR_BUNDLE: str(missing)})
+    junk = tmp_path / 'junk.pem'
+    junk.write_text('not a certificate')
+    with pytest.raises(OperatorBundleError, match='holds no certificate the proxy can load'):
+        operator_roots({OPERATOR_BUNDLE: str(junk)})
+
+
+@pytest.mark.parametrize('name', LEGACY_BUNDLES)
+def test_a_stale_legacy_bundle_is_a_loud_error_and_the_service_starts_without_it(tmp_path, caplog, name):
+    # a stale AWS_CA_BUNDLE on a deployment that never used S3 did nothing before: it must not stop the engine
+    missing = tmp_path / 'stale.pem'
+    with caplog.at_level(logging.ERROR, logger='ai.egress.trust'):
+        roots = operator_roots({name: str(missing)})
+    assert roots == OperatorRoots()
+    (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert name in record.getMessage() and str(missing) in record.getMessage()
+
+
+def test_every_name_set_is_read_once_and_a_directory_is_a_directory(pki, tmp_path):
+    ca, _ = pki
+    roots = operator_roots({OPERATOR_BUNDLE: str(ca), 'AWS_CA_BUNDLE': str(ca), 'SSL_CERT_DIR': str(tmp_path)})
+    assert roots == OperatorRoots((str(ca),), (str(tmp_path),))
+    assert operator_roots({}) == OperatorRoots()
+
+
+# ==== What each relay trusts ==========================================================
+
+
+@pytest.mark.parametrize('name', EVERY_NAME)
+def test_each_name_is_trusted_by_both_relays_beside_their_roots(pki, name):
+    ca, leaf = pki
+    roots = operator_roots({name: str(ca)})
+    assert _verifies(http_context(roots), leaf), 'HTTP relay'
+    assert _verifies(grpc_context(roots), leaf), 'gRPC relay'
+
+
+def test_without_a_bundle_neither_relay_trusts_a_private_ca(pki):
+    _, leaf = pki
+    assert not _verifies(http_context(OperatorRoots()), leaf)
+    assert not _verifies(grpc_context(OperatorRoots()), leaf)
+
+
+@pytest.mark.parametrize('name', EVERY_NAME)
+def test_a_bundle_never_removes_a_root(pki, tmp_path, name):
+    # Every root trusted without the variable is trusted with it: the bundle is only added
+    ca, _ = pki
+    roots = operator_roots({name: str(ca)})
+    for build in (http_context, grpc_context):
+        before = {c['subject'] for c in build(OperatorRoots()).get_ca_certs()}
+        after = {c['subject'] for c in build(roots).get_ca_certs()}
+        assert before <= after and len(after) == len(before) + 1, build.__name__
+    # ... and a server another CA signed, trusted through a connection's own CA, still verifies beside it
+    other_ca, other_leaf = _pki(tmp_path, 'connection')
+    assert _verifies(http_context(roots, ca_pem=other_ca.read_text()), other_leaf)
+    assert _verifies(grpc_context(roots, ca_pem=other_ca.read_text()), other_leaf)
+
+
+def test_a_connection_with_the_check_off_trusts_nothing_and_checks_nothing(pki):
+    _, leaf = pki
+    context = http_context(OperatorRoots(), verify=False)
+    assert context.verify_mode == ssl.CERT_NONE and _verifies(context, leaf)

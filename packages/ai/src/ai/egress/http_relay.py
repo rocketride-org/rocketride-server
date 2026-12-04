@@ -123,6 +123,7 @@ from .rules import (
     usable_target,
 )
 from .signers import SigningError
+from .trust import OperatorRoots, http_context
 from .usage import MAX_JSON, Usage, add_stream_usage, make_tap
 
 _log = logging.getLogger(__name__)
@@ -1179,15 +1180,23 @@ class TlsClients:
     is the service's own to close.
     """
 
-    def __init__(self, shared: httpx.AsyncClient, factory: Optional[Callable[[Any], httpx.AsyncClient]] = None) -> None:
+    def __init__(
+        self,
+        shared: httpx.AsyncClient,
+        factory: Optional[Callable[[Any], httpx.AsyncClient]] = None,
+        roots: Optional[OperatorRoots] = None,
+    ) -> None:
         """
         Args:
             shared: The relay's shared upstream client.
             factory: Builds a client like the shared one from a TLS context
                 (``create_upstream_client(verify=...)`` with the service's
                 settings); None builds a plain one (tests).
+            roots: The operator's CA bundles (``trust.operator_roots``),
+                trusted beside a connection's CA; none when None.
         """
         self._shared = shared
+        self._roots = roots or OperatorRoots()
         self._factory = factory or (
             lambda verify: httpx.AsyncClient(
                 verify=verify, follow_redirects=False, trust_env=False, timeout=DEFAULT_TIMEOUT
@@ -1255,9 +1264,7 @@ class TlsClients:
             problem = pem_problem(ctype.tls.ca, ca)
             if problem:
                 raise Refused(403, 'unsupported_credential', f'The {ctype.name} connection cannot be used: {problem}')
-        context = httpx.create_ssl_context(verify=verify, trust_env=False)
-        if ca and verify:
-            context.load_verify_locations(cadata=ca)
+        context = http_context(self._roots, ca_pem=ca, verify=verify)
         client = self._clients[key] = self._factory(context)
         if len(self._clients) > MAX_TLS_CLIENTS:
             # The oldest out; closed now if no request holds it, else when the last lets it go

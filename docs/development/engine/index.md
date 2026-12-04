@@ -346,6 +346,14 @@ an engine of your own or one shared by a published pipeline, is covered in
 
 ---
 
+## Egress proxy TLS
+
+What the egress proxy trusts when it reaches a service over TLS, and how to
+make it trust a private CA, for the whole deployment or one connection, is
+covered in [Egress proxy: what it trusts over TLS](egress-tls.md).
+
+---
+
 ## License
 
 MIT License -- see [LICENSE](../../../LICENSE).

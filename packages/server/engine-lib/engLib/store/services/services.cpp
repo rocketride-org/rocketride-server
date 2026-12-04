@@ -2040,8 +2040,8 @@ static Text checkTransport(const json::Value &decl) {
     if (decl.isMember("objectPaths"))
         return "has the transport grpc, which has no \"objectPaths\" (its "
                "paths are fixed methods)";
-    if (decl.isMember("tls"))
-        return "has the transport grpc, which has no \"tls\"";
+    // A grpc type's "tls" is a CA only (R365): checkTypeShape refuses its
+    // "verify", since a grpc type never signs
     if (decl.isMember("customOrigin"))
         return "has the transport grpc, which has no \"customOrigin\"";
     if (decl.isMember("scopePatterns"))

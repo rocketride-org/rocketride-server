@@ -1229,7 +1229,7 @@ def _tls(
     roots; ``verify`` a boolean field that, false, turns the certificate
     check off: only on a type whose requests are signed, since the key never
     travels (only a signature), where any other type's secret would go to
-    whoever answers. Both are plain fields, listed and shown, and two: one
+    whoever answers. A grpc type takes the CA alone (R365): it never signs. Both are plain fields, listed and shown, and two: one
     field cannot be both a CA's text and a switch. The same check
     as the engine's (services.cpp, checkTypeShape and checkTlsFields), in
     the same words.
@@ -2629,8 +2629,7 @@ def _transport(
         raise CredentialTypeError(f'{where}: a grpc type has no bodyTargets (its bodies are protobuf)')
     if 'objectPaths' in schema:
         raise CredentialTypeError(f'{where}: a grpc type has no objectPaths (its paths are fixed methods)')
-    if 'tls' in schema:
-        raise CredentialTypeError(f'{where} has the transport grpc, which has no "tls"')
+    # A grpc type's "tls" is a CA only (R365): "verify" is refused by _tls, since a grpc type never signs
     if 'customOrigin' in schema:
         raise CredentialTypeError(f'{where} has the transport grpc, which has no "customOrigin"')
     if 'scopePatterns' in schema:
