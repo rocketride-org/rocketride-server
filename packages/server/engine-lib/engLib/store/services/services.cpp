@@ -2204,7 +2204,10 @@ static bool isGrpcService(const std::string &name) noexcept {
 ///		paths, so it has no client base, body targets, usage parser or
 ///		query rule; and it lists the gRPC services it serves in
 ///		"grpcServices", which only a gRPC type has. That no two types
-///		claim one service is the proxy's check (its table sees every type)
+///		claim one service is the proxy's check (its table sees every type),
+///		but a node's type claiming a shared type's service is refused here
+///		(checkDeclarations, R306): the proxy cannot tell a node's type from
+///		a shared one, and would leave out both
 ///	@param[in] decl
 ///		The type as authored
 //-------------------------------------------------------------------------
@@ -4046,7 +4049,9 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			services whose streams it serves (full names,
 //			"milvus.proto.milvus.MilvusService"), which only a gRPC type
 //			has. The proxy picks a stream's type by its service, so it
-//			refuses a service two types claim.
+//			refuses a service two types claim. A node's type that claims a
+//			service a shared type serves is refused at load (R306): the
+//			shared type keeps it.
 //		"unprefixed" (optional):
 //			true: the HTTP listener also serves the type at a path with no
 //			"/h/<type>/" prefix, for an SDK that cannot add one (weaviate-
@@ -4179,7 +4184,8 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //	(IServices::withCustomServices). Nothing is registered for it: no
 //	factory, no url mapper. Its logical type may not be a registered one
 //	nor be listed twice, a credential type it declares may not be a
-//	registered one nor be declared twice in the call, its icon must be
+//	registered one nor be declared twice in the call nor claim a gRPC
+//	service a shared type serves, its icon must be
 //	inline (a data: URL), a property that contains itself is refused,
 //	its JSON and its property expansion nest at most MaxDepth deep, and
 //	its expansion is bounded
@@ -5905,8 +5911,12 @@ Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
 //-------------------------------------------------------------------------
 /// @details
 ///		Refuses a credential type a node declares when a shared file
-///		declares it (the shared file's is the type), and one more than one
-///		node declares (each is refused: neither is the type). The given
+///		declares it (the shared file's is the type), one more than one
+///		node declares (each is refused: neither is the type), and one that
+///		claims a gRPC service a shared type serves (R306: the proxy picks a
+///		stream's type by its service and leaves out every type that claims
+///		one twice, so a node's claim would take the shared type out of
+///		service; the node's type is the one refused). The given
 ///		services are checked with the registered ones they do not replace,
 ///		so a node scanned later, or a custom service, meets every
 ///		declaration already made. The error names every file involved.
@@ -5919,14 +5929,25 @@ Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
 //-------------------------------------------------------------------------
 Error IServices::checkDeclarations(const ServiceDefinitions &services,
                                    const CredentialTypes &pending) {
-    // Who declares each type a node declares
+    // Who declares each type a node declares, and the gRPC services each
+    // such type claims (read as authored: a malformed list is the type's
+    // own check's to refuse, when the node's schema is built)
     std::map<Text, std::vector<Text>> declared;
+    struct Claim {
+        Text service, type, who;
+    };
+    std::vector<Claim> claims;
     const auto collect = [&](const ServiceDefinition &def) {
         if (!def.serviceDefinition.isMember("credentials")) return;
         const auto &block = def.serviceDefinition["credentials"];
         if (!declaresType(block) || !block["type"].isString()) return;
-        declared[Text{block["type"].asString()}].push_back(
-            describeService(def));
+        const Text name{block["type"].asString()};
+        declared[name].push_back(describeService(def));
+        if (!block["grpcServices"].isArray()) return;
+        for (const auto &service : block["grpcServices"])
+            if (service.isString())
+                claims.push_back(
+                    {Text{service.asString()}, name, describeService(def)});
     };
     for (const auto &[logicalType, def] : m_services)
         if (services.find(logicalType) == services.end()) collect(def);
@@ -5952,6 +5973,35 @@ Error IServices::checkDeclarations(const ServiceDefinitions &services,
                          "is declared by", joinNames(who),
                          "- a type more than one node uses belongs in the "
                          "shared file (services.credentials.json)");
+    }
+
+    // A gRPC service a shared type serves is that type's (R306). The proxy
+    // leaves out every type that claims a service another also claims, so
+    // a node's type claiming it, under any name, would take the shared type
+    // out of service: the node's is refused and the shared one stands
+    std::map<Text, std::pair<Text, const CredentialType *>> served;
+    const auto serve = [&](const CredentialTypes &types) {
+        for (const auto &[name, type] : types) {
+            const auto &services = type.schema["grpcServices"];
+            if (!services.isArray()) continue;
+            for (const auto &service : services)
+                if (service.isString())
+                    served.emplace(Text{service.asString()},
+                                   std::make_pair(name, &type));
+        }
+    };
+    serve(pending);
+    serve(m_credentialTypes);
+    for (const auto &claim : claims) {
+        const auto shared = served.find(claim.service);
+        if (shared == served.end()) continue;
+        return APERR(Ec::InvalidParam, "The credential type", claim.type,
+                     "declared by", claim.who, "claims the gRPC service",
+                     claim.service, "which the shared type",
+                     shared->second.first, "in",
+                     shared->second.second->definitionPath,
+                     "serves - a node's type never takes a shared type's "
+                     "service");
     }
 
     // A node that references a type names a shared one: the same walk's

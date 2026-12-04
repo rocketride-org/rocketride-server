@@ -267,16 +267,26 @@ def test_a_type_with_regions_carries_the_region_field_the_engine_adds():
     }
 
 
-def test_a_grpc_type_reaches_the_proxy_with_its_transport_services_and_encoding():
-    declared = _declared('types_grpc', 'types_grpc')
+def _grpc(name: str, kind: str, service: str) -> dict:
+    """A custom service that declares the gRPC type ``kind`` for itself, serving ``service``."""
+    declared = _declared(name, kind)
     declared['credentials']['transport'] = 'grpc'
-    declared['credentials']['grpcServices'] = ['milvus.proto.milvus.MilvusService']
+    declared['credentials']['grpcServices'] = [service]
     declared['credentials']['auth'] = [
         {'type': 'header', 'name': 'authorization', 'value': '$apikey', 'encoding': 'base64'}
     ]
-    resolved = _types([declared])['types_grpc']
+    return declared
+
+
+#: The service the shipped milvus type serves.
+MILVUS_SERVICE = 'milvus.proto.milvus.MilvusService'
+
+
+def test_a_grpc_type_reaches_the_proxy_with_its_transport_services_and_encoding():
+    # A service of its own: the shipped milvus type's is milvus's alone (R306)
+    resolved = _types([_grpc('types_grpc', 'types_grpc', 'fixture.grpc.v1.Own')])['types_grpc']
     assert resolved['transport'] == 'grpc'
-    assert resolved['grpcServices'] == ['milvus.proto.milvus.MilvusService']
+    assert resolved['grpcServices'] == ['fixture.grpc.v1.Own']
     assert resolved['auth'][0]['encoding'] == 'base64'
 
     # and the proxy serves it as the engine resolved it
@@ -285,7 +295,7 @@ def test_a_grpc_type_reaches_the_proxy_with_its_transport_services_and_encoding(
     ctype = parse_type('types_grpc', resolved)
     assert (ctype.transport, ctype.grpc_services, ctype.auth[0].encoding) == (
         'grpc',
-        ('milvus.proto.milvus.MilvusService',),
+        ('fixture.grpc.v1.Own',),
         'base64',
     )
 
@@ -315,6 +325,49 @@ def test_a_grpc_type_the_relay_cannot_serve_is_refused_by_the_engine(change, mat
 def test_a_custom_service_that_redeclares_a_shared_type_is_refused():
     with pytest.raises(Exception, match='declared by the shared file'):
         getCredentialTypes([_declared('types_again', 'openai')])
+
+
+def test_a_type_claiming_a_shipped_grpc_types_service_is_refused_and_the_shipped_type_stands():
+    """R306: the proxy leaves out every type that claims a service another claims, so a claim took milvus out."""
+    from ai.egress.credential_types import CredentialTypes
+
+    with pytest.raises(
+        Exception,
+        match=(
+            'The credential type types_claim declared by the custom service types_claim '
+            r'claims the gRPC service milvus\.proto\.milvus\.MilvusService which the shared type milvus in'
+        ),
+    ):
+        getCredentialTypes([_grpc('types_claim', 'types_claim', MILVUS_SERVICE)])
+
+    # The shipped type stands, and the proxy's table still serves its streams by it
+    types = _types()
+    assert 'types_claim' not in types
+    assert types['milvus']['grpcServices'] == [MILVUS_SERVICE]
+    assert CredentialTypes.from_mapping(types).for_grpc_service(MILVUS_SERVICE).name == 'milvus'
+
+
+def test_a_type_taking_a_shipped_types_name_is_refused_and_the_shipped_type_stands():
+    """R306: a node's type never replaces a shipped one, gRPC or HTTP."""
+    with pytest.raises(Exception, match='The credential type milvus is declared by the shared file'):
+        getCredentialTypes([_grpc('types_milvus', 'milvus', 'fixture.grpc.v1.Own')])
+    with pytest.raises(Exception, match='The credential type openai is declared by the shared file'):
+        getCredentialTypes([_declared('types_openai', 'openai')])
+
+    types = _types()
+    assert (types['milvus']['label'], types['milvus']['grpcServices']) == ('Milvus', [MILVUS_SERVICE])
+    assert types['openai']['label'] == 'OpenAI'
+
+
+def test_a_new_grpc_type_on_its_own_service_loads_beside_the_shipped_one():
+    """R306: no collision, nothing refused; the proxy's table serves both, each by its own service."""
+    from ai.egress.credential_types import CredentialTypes
+
+    types = _types([_grpc('types_fresh', 'types_fresh', 'fixture.grpc.v1.Fresh')])
+    table = CredentialTypes.from_mapping(types)
+    assert table.for_grpc_service('fixture.grpc.v1.Fresh').name == 'types_fresh'
+    assert table.for_grpc_service(MILVUS_SERVICE).name == 'milvus'
+    assert table.refusal('types_fresh') is None and table.refusal('milvus') is None
 
 
 def test_two_custom_services_declaring_one_type_are_both_refused_naming_both():

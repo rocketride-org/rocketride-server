@@ -4431,6 +4431,160 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(types->isMember("qdrant"));
         CHECK((*types)["qdrant"]["origin"] == "$url");
     }
+
+    // R306: the proxy picks a gRPC stream's type by its service and leaves
+    // out every type that claims a service another also claims, so a node's
+    // type claiming the shipped milvus type's service, under any name, took
+    // milvus out of service. A node's type never replaces or disables a
+    // shared one: the node's is refused, naming it, and the shared one stands
+    SECTION(
+        "the walk: a node's type claiming a shared type's gRPC service is "
+        "refused; the shared type keeps it (R306)") {
+        const char *milvusService = "milvus.proto.milvus.MilvusService";
+
+        // The start-up shared file's milvus, claimed under a new name
+        const auto root = writeFixture(
+            "credential-types-node-claims-grpc",
+            {{"fx_node/services.json",
+              R"js({ "protocol": "fxgrpcclaim://", "properties": [],
+                   "credentials": { "type": "fxgrpcclaim", "label": "Mine",
+                     "transport": "grpc", "grpcServices": ["milvus.proto.milvus.MilvusService"],
+                     "properties": ["credential.url", "credential.apikey"], "origin": "$url",
+                     "auth": [{ "type": "header", "name": "authorization", "value": "$apikey" }] } })js"}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam,
+                      "The credential type fxgrpcclaim declared by");
+        CHECK(refusal(ccode).contains("fx_node"));
+        CHECK(refusal(ccode).contains(
+            "claims the gRPC service milvus.proto.milvus.MilvusService which "
+            "the shared type milvus in"));
+        CHECK(refusal(ccode).contains("services.credentials.json"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxgrpcclaim"));
+
+        auto after = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(after);
+        CHECK_FALSE(after->isMember("fxgrpcclaim"));
+        REQUIRE(after->isMember("milvus"));
+        REQUIRE((*after)["milvus"]["grpcServices"].size() == 1u);
+        CHECK((*after)["milvus"]["grpcServices"][0] == milvusService);
+
+        // The same walk's own shared type, settled but not yet registered
+        // when the nodes are checked: the node's claim is refused all the
+        // same, and the refused walk registers neither
+        const auto walk = writeFixture(
+            "credential-types-node-claims-walk-grpc",
+            {{"core/services.credentials.json",
+              R"js({ "credentials": { "fxwalkgrpc": { "label": "Walk",
+                   "transport": "grpc", "grpcServices": ["fx.walk.v1.Walk"],
+                   "properties": ["credential.url", "credential.apikey"], "origin": "$url",
+                   "auth": [{ "type": "header", "name": "authorization", "value": "$apikey" }] } } })js"},
+             {"fx_node/services.json",
+              R"js({ "protocol": "fxwalkclaim://", "properties": [],
+                   "credentials": { "type": "fxwalkclaim", "label": "Mine",
+                     "transport": "grpc", "grpcServices": ["fx.walk.v1.Walk"],
+                     "properties": ["credential.url", "credential.apikey"], "origin": "$url",
+                     "auth": [{ "type": "header", "name": "authorization", "value": "$apikey" }] } })js"}});
+        const auto walked = IServices::loadServices(walk, (Text) "*");
+        REQUIRE_ERROR(walked, Ec::InvalidParam,
+                      "The credential type fxwalkclaim declared by");
+        CHECK(refusal(walked).contains("fx_node"));
+        CHECK(refusal(walked).contains(
+            "claims the gRPC service fx.walk.v1.Walk which the shared type "
+            "fxwalkgrpc in"));
+        CHECK(
+            refusal(walked).contains("credential-types-node-claims-walk-grpc"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxwalkclaim"));
+        auto settled = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(settled);
+        CHECK_FALSE(settled->isMember("fxwalkgrpc"));
+        CHECK_FALSE(settled->isMember("fxwalkclaim"));
+    }
+
+    SECTION(
+        "custom services: a type never takes a shared type's name or gRPC "
+        "service; a type of its own loads beside them (R306)") {
+        const char *milvusService = "milvus.proto.milvus.MilvusService";
+
+        // A gRPC type a custom service declares for itself, serving one
+        // service (the shape of the gRPC type the schema checks accept)
+        const auto grpcOwn = [](const char *type, const char *service) {
+            auto own = ownType();
+            own["type"] = type;
+            own["transport"] = "grpc";
+            json::Value services(json::arrayValue);
+            services.append(service);
+            own["grpcServices"] = services;
+            own["auth"] = R"js([
+                { "type": "header", "name": "authorization", "value": "$apikey", "encoding": "base64" }
+            ])js"_json;
+            own["allow"] = R"js([{ "url": "^/[^/]+/(Search|Query)$" }])js"_json;
+            own["deny"] = R"js([{ "header": { "x-mode": "^admin$" } }])js"_json;
+            return own;
+        };
+        const auto custom = [&](const char *name, const json::Value &block) {
+            auto def = customNode(name);
+            def["propertyDefinitions"] =
+                credentialNode(ownType())["propertyDefinitions"];
+            def["credentials"] = block;
+            return def;
+        };
+
+        // The shipped gRPC type's service, under a new name
+        auto claimed = IServices::withCustomServices(
+            customList({custom("custom_grpc_claim",
+                               grpcOwn("fixture_grpc_claim", milvusService))}));
+        REQUIRE_FALSE(claimed);
+        CHECK(refusal(claimed.ccode())
+                  .contains("The credential type fixture_grpc_claim declared "
+                            "by the custom service custom_grpc_claim"));
+        CHECK(refusal(claimed.ccode())
+                  .contains("claims the gRPC service "
+                            "milvus.proto.milvus.MilvusService which the "
+                            "shared type milvus in"));
+
+        // The shipped gRPC type's name
+        auto named = IServices::withCustomServices(customList({custom(
+            "custom_grpc_named", grpcOwn("milvus", "fx.grpc.v1.Own"))}));
+        REQUIRE_FALSE(named);
+        CHECK(refusal(named.ccode())
+                  .contains("The credential type milvus is declared by the "
+                            "shared file"));
+        CHECK(refusal(named.ccode())
+                  .contains("the custom service custom_grpc_named"));
+
+        // A shipped HTTP type's name (an HTTP type claims no service, so
+        // its name is all a node's type could take)
+        auto http = ownType();
+        http["type"] = "openai";
+        auto httpNamed = IServices::withCustomServices(
+            customList({custom("custom_http_named", http)}));
+        REQUIRE_FALSE(httpNamed);
+        CHECK(refusal(httpNamed.ccode())
+                  .contains("The credential type openai is declared by the "
+                            "shared file"));
+
+        // Each shipped type stands as the shared file declares it
+        auto after = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(after);
+        CHECK_FALSE(after->isMember("fixture_grpc_claim"));
+        REQUIRE((*after)["milvus"]["grpcServices"].size() == 1u);
+        CHECK((*after)["milvus"]["grpcServices"][0] == milvusService);
+        CHECK((*after)["milvus"]["label"] == "Milvus");
+        CHECK((*after)["openai"]["label"] == "OpenAI");
+
+        // A type of its own, on a service no shared type serves, loads and
+        // is seen beside the shipped one
+        auto scope = IServices::withCustomServices(
+            customList({custom("custom_grpc_own", grpcOwn("fixture_grpc_own",
+                                                          "fx.grpc.v1.Own"))}));
+        REQUIRE_NO_ERROR(scope);
+        auto seen = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(seen);
+        REQUIRE(seen->isMember("fixture_grpc_own"));
+        CHECK((*seen)["fixture_grpc_own"]["grpcServices"][0] ==
+              "fx.grpc.v1.Own");
+        CHECK((*seen)["milvus"]["grpcServices"][0] == milvusService);
+    }
 }
 
 //-----------------------------------------------------------------------------
