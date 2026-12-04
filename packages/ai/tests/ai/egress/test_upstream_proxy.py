@@ -652,3 +652,29 @@ def test_a_hung_proxy_fails_one_grpc_attempt_in_time_and_the_next_stream_connect
         core.stop()
         background.run(asyncio.sleep(0.2))
         background.stop()
+
+
+def test_a_proxy_sending_bytes_after_its_answer_has_the_tunnel_refused():
+    """Review item 6: bytes after the CONNECT answer's head would pass as the provider's; refused, as tunnel_httpcore refuses them."""
+    from ai.egress.upstream_proxy import tunnel_streams
+
+    async def scenario(answer):
+        async def serve(reader, writer):
+            await reader.readuntil(b'\r\n\r\n')
+            # the answer and what follows it in one write, as one segment
+            writer.write(answer)
+            await writer.drain()
+            await reader.read()
+            writer.close()
+
+        server = await asyncio.start_server(serve, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            _, writer = await tunnel_streams(_proxy(port=port), PUBLIC, 443, 5.0, OperatorRoots())
+            writer.close()
+        finally:
+            server.close()
+
+    with pytest.raises(UpstreamProxyError, match='sent data before the tunnel opened'):
+        asyncio.run(scenario(b'HTTP/1.1 200 Connection established\r\n\r\n\x16\x03\x01forged'))
+    asyncio.run(scenario(b'HTTP/1.1 200 Connection established\r\n\r\n'))

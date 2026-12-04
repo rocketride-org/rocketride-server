@@ -73,6 +73,7 @@ from urllib.parse import unquote, urlsplit
 import httpcore
 
 from .destination import is_private
+from .login.lane import buffered
 from .trust import OperatorRoots, http_context
 
 _log = logging.getLogger(__name__)
@@ -462,6 +463,12 @@ async def tunnel_streams(
         await writer.drain()
         answer = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), timeout)
         tunnel_answer(proxy, answer)
+        # Bytes after the answer's head came from the proxy, not the provider: fed
+        # to the TLS handshake or HTTP/2's preface they would pass as the
+        # provider's (a plain-http upstream has no TLS to catch them), so the
+        # tunnel is refused, as tunnel_httpcore refuses it
+        if buffered(reader):
+            raise UpstreamProxyError(f'the proxy at {proxy.display} sent data before the tunnel opened')
     except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError, OSError) as error:
         writer.close()
         if isinstance(error, UpstreamProxyError):
