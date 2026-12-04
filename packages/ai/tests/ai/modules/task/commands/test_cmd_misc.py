@@ -2637,6 +2637,47 @@ async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_the_session
     assert connections.asked[-1][-1] == 'more_1'
 
 
+def _member(*permissions):
+    """user-1 in org-1, home team team-1 holding ``permissions``."""
+    return SimpleNamespace(
+        userId='user-1',
+        devTeam='team-1',
+        organization={'id': 'org-1', 'teams': [{'id': 'team-1', 'permissions': list(permissions)}]},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('after', 'answered'),
+    [(_member('task.control'), True), (_member(), False)],
+    ids=['refreshed with the same rights', 'demoted'],
+)
+async def test_on_rrext_validate_answers_the_keyring_across_a_refresh_but_not_across_a_demotion(
+    monkeypatch, connections, after, answered
+):
+    """R324: the same person whose session is refreshed mid-lookup is still answered; one whose team permission
+    was taken away is not, so a finding read under the old rights never reaches the new ones.
+    """
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    conn._account_info = _member('task.control')
+    original = connections.choice
+
+    def refreshed(**arguments):
+        if arguments['node_id'] == 'more_1':
+            conn._account_info = after
+        return original(**arguments)
+
+    connections.choice = refreshed
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
+    pipeline = {'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    ids = [entry['id'] for entry in reply['body']['errors']]
+    assert 'slash_1' in ids
+    assert ('unchosen_1' in ids) is answered
+
+
 @pytest.mark.asyncio
 async def test_on_rrext_validate_answers_no_keyring_finding_when_the_session_changes_while_requirements_are_recorded(
     monkeypatch, connections

@@ -281,6 +281,73 @@ class SessionChanged(PermissionError):
     """
 
 
+def session_standing(info: Any) -> Tuple[Any, ...]:
+    """
+    Who a session is and what it may do, as one comparable value (R324).
+
+    A second ``auth`` on a connection bumps ``_session_epoch`` whether it
+    signs in someone else or refreshes the same person's token. A handler
+    that must not hand one principal's answer to another, yet must keep
+    working across a refresh, compares this instead of the epoch: equal
+    for a refresh that leaves the person, their org, their home team and
+    their rights as they were, different for another person, another org,
+    a demotion (a team or org permission, a platform permission dropped)
+    or a key whose ``endpoints`` scope narrowed.
+
+    Args:
+        info: The connection's ``_account_info``, or None.
+
+    Returns:
+        A hashable tuple: user, org, home team, org permissions, each team
+        with its permissions, platform permissions and the key's endpoint
+        scope (None for an unscoped key). ``()`` for no session.
+    """
+    if not info:
+        return ()
+    org = getattr(info, 'organization', None)
+    if not isinstance(org, dict):
+        # An org read as an object (an older model shape) carries the same three fields
+        org = {name: getattr(org, name, None) for name in ('id', 'permissions', 'teams')} if org else {}
+    teams = org.get('teams') or []
+    endpoints = getattr(info, 'endpoints', None)
+    return (
+        str(getattr(info, 'userId', '') or ''),
+        str(org.get('id') or ''),
+        str(getattr(info, 'devTeam', '') or ''),
+        tuple(getattr(info, 'teamOrder', None) or ()),
+        tuple(sorted(org.get('permissions') or ())),
+        tuple(
+            sorted(
+                (str(team.get('id') or ''), tuple(sorted(team.get('permissions') or ())))
+                for team in teams
+                if isinstance(team, dict)
+            )
+        ),
+        tuple(sorted(getattr(info, 'sysPermissions', None) or ())),
+        None if endpoints is None else tuple(sorted(endpoints)),
+    )
+
+
+def require_standing(conn: Any, standing: Tuple[Any, ...], message: str) -> None:
+    """
+    Refuse unless the connection's session is still the principal a handler snapshotted (R324).
+
+    Unlike ``require_session``, a refresh of the same person's session with
+    the same rights passes: see ``session_standing``.
+
+    Args:
+        conn: The connection (a ``TaskConn``).
+        standing: ``session_standing(conn._account_info)`` as the handler
+            read it before its first await.
+        message: The refusal: that the session changed, and what stands.
+
+    Raises:
+        SessionChanged: Another principal holds the connection, or none does.
+    """
+    if session_standing(getattr(conn, '_account_info', None)) != standing:
+        raise SessionChanged(message)
+
+
 def require_session(conn: Any, epoch: int, message: str) -> None:
     """
     Refuse unless the connection's session is still the one a handler snapshotted.

@@ -3018,8 +3018,10 @@ async def test_a_credential_deleted_between_the_check_and_the_change_is_refused(
         _info(org='org-2', **ORG_ADMIN),
         # Signed out
         None,
+        # The same person, no longer their home team's admin (R324: a refresh that took the role away)
+        _info(),
     ],
-    ids=['another-person', 'another-org', 'signed-out'],
+    ids=['another-person', 'another-org', 'signed-out', 'demoted'],
 )
 async def test_a_change_is_refused_when_the_session_changes_while_the_keyring_is_read(keyring, operation, replacement):
     # A team admin asks to change their home team's credential; while the
