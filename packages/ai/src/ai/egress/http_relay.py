@@ -1196,6 +1196,21 @@ class TlsLease:
             self._owner._release(self.client)
 
 
+def _no_tls_factory(_verify: Any) -> httpx.AsyncClient:
+    """
+    The factory of a :class:`TlsClients` given none: it refuses, so no caller falls back to an unchecked client.
+
+    A plain ``httpx.AsyncClient`` here once stood in (review item 10, latent:
+    no production path reached it): it had no destination check and no
+    operator's proxy. A client for a connection's own TLS is built only by
+    the service's factory (``create_upstream_client``).
+
+    Raises:
+        RuntimeError: Always.
+    """
+    raise RuntimeError("No client factory for a connection with its own TLS: build TlsClients with the service's")
+
+
 class TlsClients:
     """
     The upstream clients for a store's own TLS (O7): the shared one, and one per CA or with the check off.
@@ -1226,17 +1241,16 @@ class TlsClients:
             shared: The relay's shared upstream client.
             factory: Builds a client like the shared one from a TLS context
                 (``create_upstream_client(verify=...)`` with the service's
-                settings); None builds a plain one (tests).
+                settings). None: a connection with its own CA or its check
+                off is refused (:func:`_no_tls_factory`), never sent on a
+                plain client, which would skip the destination check and
+                the operator's proxy.
             roots: The operator's CA bundles (``trust.operator_roots``),
                 trusted beside a connection's CA; none when None.
         """
         self._shared = shared
         self._roots = roots or OperatorRoots()
-        self._factory = factory or (
-            lambda verify: httpx.AsyncClient(
-                verify=verify, follow_redirects=False, trust_env=False, timeout=DEFAULT_TIMEOUT
-            )
-        )
+        self._factory = factory or _no_tls_factory
         self._clients: 'OrderedDict[Tuple[str, bool], httpx.AsyncClient]' = OrderedDict()
         self._warned: set = set()
         # How many requests hold each kept or retired client; a retired one
@@ -1445,7 +1459,8 @@ def create_http_app(
             engine.
         tls_factory: Builds a client like ``client`` from a TLS context, for
             a connection with its own CA or with the check off (O7,
-            :class:`TlsClients`); None builds a plain one.
+            :class:`TlsClients`); None: such a connection is refused
+            (:func:`_no_tls_factory`), never sent on an unchecked client.
         tls_clients: Those clients, kept by the caller to share with another
             app (a connection's Test, R344 group 4b, uses the listener's, so
             it builds and leaves behind no client of its own); None builds

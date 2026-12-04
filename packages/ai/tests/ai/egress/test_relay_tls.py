@@ -46,7 +46,14 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from ai.egress.credential_types import parse_type, pem_problem, tls_field_problem
-from ai.egress.http_relay import MAX_TLS_CLIENTS, Refused, TlsClients, create_http_app, unreachable_cause
+from ai.egress.http_relay import (
+    MAX_TLS_CLIENTS,
+    Refused,
+    TlsClients,
+    create_http_app,
+    create_upstream_client,
+    unreachable_cause,
+)
 from ai.egress.identity import EngineRef, Grant
 from ai.egress.label import Label
 
@@ -137,10 +144,18 @@ async def _relay(origin, fields, *, schema=None, requests=1):
     hooks = {'x-rr-credential': str(Label(CONTROL, 'n1')), 'x-rr-engine': ENGINE, 'x-ms-version': VERSION}
     async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as client:
         app = create_http_app(
-            identity=Identity(), types=types_of(azure_blob=schema or fixture_schemas()['azure_blob']), client=client
+            identity=Identity(),
+            types=types_of(azure_blob=schema or fixture_schemas()['azure_blob']),
+            client=client,
+            tls_factory=_service_factory,
         )
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://proxy.test') as engine:
             return [await engine.get('/h/azure_blob/photos/a.txt', headers=hooks) for _ in range(requests)]
+
+
+def _service_factory(verify):
+    """A store's own TLS client as the service builds one: checked destinations (this machine allowed)."""
+    return create_upstream_client(public_only=True, allow_private=True, verify=verify)
 
 
 def _with_server(key, certificate, run):
@@ -241,7 +256,7 @@ def test_the_check_turned_off_in_a_stored_row_reaches_the_relay_through_the_real
         try:
             hooks = {'x-rr-credential': str(Label(CONTROL, 'n1')), 'x-rr-engine': ENGINE, 'x-ms-version': VERSION}
             async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as client:
-                app = create_http_app(identity=Identity(), types=types, client=client)
+                app = create_http_app(identity=Identity(), types=types, client=client, tls_factory=_service_factory)
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app), base_url='http://proxy.test'
                 ) as engine:
@@ -339,6 +354,18 @@ async def _settle():
     """Let the closes started on the loop run."""
     for _ in range(3):
         await asyncio.sleep(0)
+
+
+def test_without_the_services_factory_a_connections_own_tls_is_refused_never_sent_on_a_plain_client():
+    """Review item 10: the default factory once built an httpx client with no destination check and no proxy."""
+    ctype = parse_type('azure_blob', fixture_schemas()['azure_blob'])
+
+    async def go():
+        clients = TlsClients(object())
+        with pytest.raises(RuntimeError, match='No client factory for a connection with its own TLS'):
+            clients.lease(ctype, _ca_grant(_cas(1)[0]))
+
+    asyncio.run(go())
 
 
 def test_a_client_put_out_while_a_request_holds_it_is_closed_only_once_the_request_lets_it_go():
