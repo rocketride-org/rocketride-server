@@ -1079,12 +1079,27 @@ TEST_CASE("store::Services::credentialTypes") {
     }
 
     SECTION("the shared login types load: PostgreSQL, MySQL and MariaDB") {
-        const std::vector<const char *> paths{
-            "host",     "port",         "user",    "password",    "readUser",
-            "readPassword", "sslmode", "sslrootcert", "scopes"};
+        // Each type's shared database fields in order, the scopes field last.
+        // All three take a client certificate, its key and the key's
+        // password (R121 store_postgres items 6 and 10); PostgreSQL also
+        // takes libpq's options and target_session_attrs (item 17)
+        const std::vector<const char *> client{
+            "host",        "port",        "user",    "password",
+            "readUser",    "readPassword", "sslmode", "sslrootcert",
+            "sslcert",     "sslkey",      "sslpassword"};
+        const auto pathsOf = [&](const char *name) {
+            std::vector<const char *> paths = client;
+            if (std::string(name) == "postgres") {
+                paths.push_back("options");
+                paths.push_back("targetSessionAttrs");
+            }
+            paths.push_back("scopes");
+            return paths;
+        };
         for (const auto *name : {"postgres", "mysql", "mariadb"}) {
             INFO(name);
             REQUIRE(types->isMember(name));
+            const auto paths = pathsOf(name);
             const auto &type = (*types)[name];
             CHECK(type["type"] == name);
             CHECK(type["protocol"] == name);
@@ -1116,7 +1131,13 @@ TEST_CASE("store::Services::credentialTypes") {
             // The root certificate: free text, not secret, a textarea
             CHECK(type["properties"][7]["path"] == "sslrootcert");
             CHECK_FALSE(type["properties"][7].isMember("secret"));
-            const auto &scopes = type["properties"][8];
+            // The client certificate is not secret; its key and the key's
+            // password are
+            CHECK_FALSE(type["properties"][8].isMember("secret"));
+            CHECK(type["properties"][9]["secret"] == true);
+            CHECK(type["properties"][10]["secret"] == true);
+            const auto last = type["properties"].size() - 1;
+            const auto &scopes = type["properties"][last];
             CHECK(scopes["type"] == "array");
             CHECK(scopes["title"] == "Access and databases");
             CHECK(scopes["item"]["type"] == "string");
@@ -1351,7 +1372,7 @@ TEST_CASE("store::Services::credentialTypes") {
             auto block = R"js({ "type": "qdrant" })js"_json;
             block["carry"] = carry;
             auto node = credentialNode(block);
-            node["protocol"] = std::string(provider) + "://";
+            node["protocol"] = _ts(provider, "://");
             return node;
         };
         const std::vector<json::Value> taken{
