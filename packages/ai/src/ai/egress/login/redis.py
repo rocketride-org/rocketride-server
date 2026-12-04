@@ -27,7 +27,8 @@ The Redis terminator of the login lane: the proxy is the server to the node and 
 A node's driver (redis-py) connects to the ``redis`` listener on loopback and
 logs in with the user ``<type>/<label>`` and its engine's per-launch token as
 the password. The proxy logs in to the database as the connection's user and
-relays the bytes, checking the node's commands as they pass.
+relays the bytes, checking the node's commands as they pass against an
+allow-list of the command families the shipped nodes send (step 8).
 
 Toward the node (the proxy as the server):
 
@@ -97,25 +98,67 @@ After the login:
    holding a NUL byte (:data:`NAME_NUL`) or longer than any Redis command
    (:data:`MAX_NAME`, :data:`NAME_TOO_LONG`). Keys and values may hold NUL
    bytes, and pass.
-8. Refused, never relayed: ``AUTH``, ``HELLO`` carrying ``AUTH`` (another
-   login), ``RESET`` (it logs the session out, to Redis's default user and
-   db 0), ``SELECT``, ``MOVE``, ``SWAPDB`` or ``COPY ... DB`` naming a db the
-   grant does not list, ``MIGRATE``, ``REPLICAOF``, ``SLAVEOF``, ``CLUSTER
-   MEET``, ``SENTINEL`` and ``MODULE`` (the database would connect to a
-   host the lane never checked, or run code that can), ``SYNC``, ``PSYNC``
-   and ``FLUSHALL`` (they reach every db), ``EVAL``, ``EVALSHA``,
-   ``EVAL_RO``, ``EVALSHA_RO``, ``FCALL`` and ``FCALL_RO`` (they run
-   commands inside the database that the lane never sees), ``SCRIPT`` and
-   ``FUNCTION`` (they load what those run), an inline command, and a
-   malformed one.
+8. Relayed: only the commands of :data:`_ALLOWED`, an allow-list of the
+   families the shipped nodes send (``tool_redis``, ``memory_persistent``
+   and ``graph_falkordb``, through redis-py and falkordb-py), inside
+   ``MULTI`` as outside it:
+
+   - the session: ``PING``, ``QUIT``, ``HELLO`` without ``AUTH`` (RESP3),
+     ``SELECT`` of a db the grant lists, ``CLIENT SETINFO`` and ``CLIENT
+     SETNAME`` (redis-py's handshake), and ``INFO server`` alone
+     (falkordb-py's Sentinel and Cluster checks);
+   - transactions: ``MULTI`` and ``EXEC`` (redis-py's pipelines);
+   - keys, in the session's db: ``DEL``, ``EXISTS``, ``EXPIRE``,
+     ``PEXPIRE``, ``TTL``, ``PTTL``, ``SCAN``, and ``MOVE`` or ``COPY ...
+     DB`` to a db the grant lists;
+   - strings: ``GET``, ``GETRANGE``, ``SET``, ``INCRBY``;
+   - hashes: ``HGET``, ``HSET``; lists: ``RPUSH``, ``LRANGE``; sets:
+     ``SADD``, ``SREM``, ``SMEMBERS``, ``SISMEMBER``, ``SCARD``;
+   - graphs (FalkorDB): ``GRAPH.QUERY``, ``GRAPH.RO_QUERY``,
+     ``GRAPH.EXPLAIN``, ``GRAPH.LIST`` (the session's db) and
+     ``GRAPH.CONFIG GET``.
+
+   A graph query's reach is the database's: with :data:`LOAD_CSV_REFUSED`
+   off (the default, Rod's decisions item 56), a ``GRAPH.QUERY`` or
+   ``GRAPH.RO_QUERY`` holding ``LOAD CSV`` (FalkorDB 4.6 and later) makes
+   the database read a file under its ``IMPORT_FOLDER`` or fetch an https
+   URL, neither of which the lane sees. With it on, such a query is read
+   whole (:data:`MAX_CHECKED_QUERY_BYTES` at most) and refused
+   (:data:`LOAD_CSV`) when its text holds the keyword ``LOAD`` and then
+   ``CSV`` outside string literals, backtick names and comments
+   (:func:`_loads_csv`, failing closed); ``GRAPH.EXPLAIN`` runs nothing and
+   is relayed.
+
+   Every other command is refused by its name (:data:`NOT_RELAYED`), and a
+   command the lane judges by its subcommand by that too: ``CLIENT`` other
+   than ``SETINFO`` or ``SETNAME`` (:data:`CLIENT_REFUSED`), ``INFO`` with
+   no section or another than ``server`` (:data:`INFO_REFUSED`: it shows
+   every db's keyspace and every client), ``GRAPH.CONFIG`` other than
+   ``GET`` (:data:`GRAPH_CONFIG_REFUSED`). Some are named with their own
+   reason (:data:`_REFUSED`): ``AUTH``, ``HELLO`` carrying ``AUTH``
+   (another login), ``RESET`` (it logs the session out, to Redis's default
+   user and db 0), ``CONFIG`` and ``ACL`` (they read the database's
+   ``requirepass`` and users, the connection's own password among them, and
+   change them), ``MIGRATE``, ``REPLICAOF``, ``SLAVEOF``, ``SENTINEL`` and
+   ``MODULE`` (the database would connect to a host the lane never checked,
+   or run code that can), ``SYNC``, ``PSYNC``, ``FLUSHALL``, ``MONITOR``,
+   ``SLOWLOG`` and the pub/sub commands (they reach every db: a keyspace
+   notification names the keys of all of them), ``DEBUG``, ``SAVE``,
+   ``BGSAVE``, ``BGREWRITEAOF``, ``SHUTDOWN`` and ``SWAPDB`` (they act on
+   the whole server), ``EVAL``, ``EVALSHA``, ``EVAL_RO``, ``EVALSHA_RO``,
+   ``FCALL`` and ``FCALL_RO`` (they run commands inside the database that
+   the lane never sees, ``CONFIG`` among them), and ``SCRIPT`` and
+   ``FUNCTION`` (they load what those run). A ``SELECT``, ``MOVE`` or
+   ``COPY ... DB`` naming a db the grant does not list is refused, as are
+   an inline command and a malformed one.
 9. A refusal ends the session. Pipelining leaves replies owed for the
    commands relayed before it, so the refusal is never put among them: the
    lane counts the database's replies (:class:`_Replies`) and writes
    ``-ERR <words>`` only once every reply owed has reached the node, then
-   closes. Where replies cannot be counted (a subscription, ``MONITOR``,
-   ``CLIENT REPLY``) or they do not arrive within :data:`REFUSAL_DRAIN`, the
-   session closes without a word: an error read as the reply to an earlier
-   command would say a command failed that ran.
+   closes. Where replies cannot be counted (a reply the count cannot
+   follow, or more replies than commands) or they do not arrive within
+   :data:`REFUSAL_DRAIN`, the session closes without a word: an error read
+   as the reply to an earlier command would say a command failed that ran.
 10. A revoked engine, an ended hold or a changed keyring row cuts the
     session (:meth:`LoginLane.track`).
 
@@ -173,6 +216,14 @@ MAX_NAME = 64
 #: The most arguments, and bytes, of a command the lane reads whole to check it (SELECT, HELLO ...)
 MAX_CHECKED_ARGS = 64
 MAX_CHECKED_BYTES = 64 * 1024
+
+#: The most bytes of a graph query the lane reads whole to check it for LOAD CSV (when LOAD_CSV_REFUSED)
+MAX_CHECKED_QUERY_BYTES = 1 << 20
+
+#: Whether a graph query holding LOAD CSV is refused. Rod's decisions item 56: refusing it loses a capability
+#: a model-written query had on develop (the database reads a file under its IMPORT_FOLDER, or fetches an
+#: https URL); Rod decides, and his yes is this one line flipped to True. Off, LOAD CSV is relayed.
+LOAD_CSV_REFUSED = False
 
 #: The longest reply the database may give during the login (a HELLO map lists its modules)
 MAX_LOGIN_REPLY = 1 << 20
@@ -297,10 +348,34 @@ NAME_NUL = 'the login lane takes no command name holding a NUL byte: the session
 #: A command name longer than any Redis command's
 NAME_TOO_LONG = f'the login lane takes no command name longer than {MAX_NAME} bytes: the session ends'
 
-#: Commands refused by their name alone, with the code logged and the words the node is told
+#: CONFIG and ACL: requirepass and masterauth are the connection's own password on a server without users
+SERVER_SETTINGS = "reads or changes the database's own settings and users, their passwords among them: the session ends"
+#: A command that acts on the whole server: every db, and every client's
+SERVER_WIDE = 'acts on the whole database server, every database at once: the session ends'
+
+#: A command the allow-list does not name, after the command's name (or "that command")
+NOT_RELAYED = 'is not among the commands the login lane relays: the session ends'
+#: CLIENT with a subcommand other than the handshake's
+CLIENT_REFUSED = 'the login lane relays CLIENT SETINFO and CLIENT SETNAME alone: the session ends'
+#: INFO with no section, or another than server
+INFO_REFUSED = (
+    'the login lane relays INFO server alone, since other sections show every database and every client: '
+    'the session ends'
+)
+#: A graph query holding LOAD CSV, after the command's name (when LOAD_CSV_REFUSED)
+LOAD_CSV = 'with LOAD CSV makes the database read a file or fetch a URL the login lane never sees: the session ends'
+#: GRAPH.CONFIG with a subcommand other than GET
+GRAPH_CONFIG_REFUSED = (
+    'the login lane relays GRAPH.CONFIG GET alone, since SET changes the graph module for every client: '
+    'the session ends'
+)
+
+#: Commands refused by their name alone, with their own reason: the code logged and the words the node is told
 _REFUSED: Dict[bytes, Tuple[str, str]] = {
     b'AUTH': ('auth_after_login', AUTH_AFTER_LOGIN),
     b'RESET': ('reset', RESET_REFUSED),
+    b'CONFIG': ('server_settings', f'CONFIG {SERVER_SETTINGS}'),
+    b'ACL': ('server_settings', f'ACL {SERVER_SETTINGS}'),
     b'MIGRATE': ('server_egress', f'MIGRATE {SERVER_EGRESS}'),
     b'REPLICAOF': ('server_egress', f'REPLICAOF {SERVER_EGRESS}'),
     b'SLAVEOF': ('server_egress', f'SLAVEOF {SERVER_EGRESS}'),
@@ -309,6 +384,20 @@ _REFUSED: Dict[bytes, Tuple[str, str]] = {
     b'SYNC': ('every_database', f'SYNC {EVERY_DATABASE}'),
     b'PSYNC': ('every_database', f'PSYNC {EVERY_DATABASE}'),
     b'FLUSHALL': ('every_database', f'FLUSHALL {EVERY_DATABASE}'),
+    b'MONITOR': ('every_database', f'MONITOR {EVERY_DATABASE}'),
+    b'SLOWLOG': ('every_database', f'SLOWLOG {EVERY_DATABASE}'),
+    b'PUBSUB': ('every_database', f'PUBSUB {EVERY_DATABASE}'),
+    b'SUBSCRIBE': ('every_database', f'SUBSCRIBE {EVERY_DATABASE}'),
+    b'PSUBSCRIBE': ('every_database', f'PSUBSCRIBE {EVERY_DATABASE}'),
+    b'SSUBSCRIBE': ('every_database', f'SSUBSCRIBE {EVERY_DATABASE}'),
+    b'PUBLISH': ('every_database', f'PUBLISH {EVERY_DATABASE}'),
+    b'SPUBLISH': ('every_database', f'SPUBLISH {EVERY_DATABASE}'),
+    b'DEBUG': ('server_wide', f'DEBUG {SERVER_WIDE}'),
+    b'SAVE': ('server_wide', f'SAVE {SERVER_WIDE}'),
+    b'BGSAVE': ('server_wide', f'BGSAVE {SERVER_WIDE}'),
+    b'BGREWRITEAOF': ('server_wide', f'BGREWRITEAOF {SERVER_WIDE}'),
+    b'SHUTDOWN': ('server_wide', f'SHUTDOWN {SERVER_WIDE}'),
+    b'SWAPDB': ('server_wide', f'SWAPDB {SERVER_WIDE}'),
     b'EVAL': ('scripts', f'EVAL {SCRIPTS}'),
     b'EVALSHA': ('scripts', f'EVALSHA {SCRIPTS}'),
     b'EVAL_RO': ('scripts', f'EVAL_RO {SCRIPTS}'),
@@ -319,13 +408,64 @@ _REFUSED: Dict[bytes, Tuple[str, str]] = {
     b'FUNCTION': ('scripts', f'FUNCTION {SCRIPT_LIBRARY}'),
 }
 
-#: Commands read whole and checked before they are relayed
-_CHECKED = frozenset({b'SELECT', b'MOVE', b'SWAPDB', b'COPY', b'HELLO', b'CLIENT', b'CLUSTER'})
+#: Commands read whole and checked before they are relayed: a db index, a login, or a subcommand
+_CHECKED = frozenset({b'SELECT', b'MOVE', b'COPY', b'HELLO', b'CLIENT', b'INFO', b'GRAPH.CONFIG'})
 
-#: Commands after which the database's replies are no longer one per command
-_UNCOUNTED = frozenset(
-    {b'SUBSCRIBE', b'PSUBSCRIBE', b'SSUBSCRIBE', b'UNSUBSCRIBE', b'PUNSUBSCRIBE', b'SUNSUBSCRIBE', b'MONITOR'}
+#: The commands relayed after the login, by family: what the shipped nodes send (tool_redis,
+#: memory_persistent, graph_falkordb, through redis-py and falkordb-py), and nothing else
+_ALLOWED: FrozenSet[bytes] = _CHECKED | frozenset(
+    {
+        # the session (SELECT, HELLO, CLIENT and INFO are in _CHECKED)
+        b'PING',
+        b'QUIT',
+        # transactions: redis-py's pipelines
+        b'MULTI',
+        b'EXEC',
+        # keys, in the session's db (MOVE and COPY are in _CHECKED)
+        b'DEL',
+        b'EXISTS',
+        b'EXPIRE',
+        b'PEXPIRE',
+        b'TTL',
+        b'PTTL',
+        b'SCAN',
+        # strings
+        b'GET',
+        b'GETRANGE',
+        b'SET',
+        b'INCRBY',
+        # hashes, lists, sets
+        b'HGET',
+        b'HSET',
+        b'RPUSH',
+        b'LRANGE',
+        b'SADD',
+        b'SREM',
+        b'SMEMBERS',
+        b'SISMEMBER',
+        b'SCARD',
+        # graphs: FalkorDB (GRAPH.CONFIG is in _CHECKED)
+        b'GRAPH.QUERY',
+        b'GRAPH.RO_QUERY',
+        b'GRAPH.EXPLAIN',
+        b'GRAPH.LIST',
+    }
 )
+
+#: The subcommands of CLIENT relayed: redis-py's handshake
+_CLIENT_SUBCOMMANDS = frozenset({b'SETINFO', b'SETNAME'})
+
+#: The INFO sections relayed: falkordb-py's Sentinel and Cluster checks read the server section
+_INFO_SECTIONS = frozenset({b'SERVER'})
+
+#: The graph commands that run their query, whose text the LOAD CSV check reads (graph name first, then the query)
+_GRAPH_QUERIES = frozenset({b'GRAPH.QUERY', b'GRAPH.RO_QUERY'})
+
+#: Where a // comment ends: at the first character any Cypher reader could take as a line's end
+_LINE_ENDS = '\n\r\x85  '
+
+#: A command name the node's refusal may repeat: the shape of every Redis and module command's name
+_SHOWN_NAME = re.compile(rb'[A-Z][A-Z0-9_.|-]{0,63}')
 
 # =============================================================================
 # FAILURES
@@ -752,25 +892,31 @@ class RedisTerminator:
                 name = name_bytes.upper()
 
                 # Step 2: a name Redis would read only up to a NUL byte is not
-                # the name the lane read; then refused by its name alone
+                # the name the lane read; then refused by its name alone, with
+                # its own reason or as one the allow-list does not name
                 if b'\x00' in name:
                     return _Refused('bad_name', NAME_NUL)
                 if name in _REFUSED:
                     return _Refused(*_REFUSED[name])
+                if name not in _ALLOWED:
+                    return _not_relayed(name)
 
-                # Step 3: read whole and checked, or relayed as it streams
-                if name in _CHECKED:
+                # Step 3: read whole and checked, or relayed as it streams; a
+                # graph query is read whole only while LOAD CSV is refused
+                graph_query = LOAD_CSV_REFUSED and name in _GRAPH_QUERIES
+                if name in _CHECKED or graph_query:
+                    most = MAX_CHECKED_QUERY_BYTES if graph_query else MAX_CHECKED_BYTES
                     if count > MAX_CHECKED_ARGS:
                         return _Refused('too_large', _too_large(name))
                     args = [name_bytes]
                     for _ in range(count - 1):
-                        line, value = await _bulk_header(reader, MAX_CHECKED_BYTES, _too_large(name))
+                        line, value = await _bulk_header(reader, most, _too_large(name))
                         data = await _bulk_data(reader, value)
                         head += line + data + _CRLF
-                        if len(head) > MAX_CHECKED_BYTES:
+                        if len(head) > most:
                             return _Refused('too_large', _too_large(name))
                         args.append(data)
-                    refused = _check(name, args, session.targets, replies)
+                    refused = _check(name, args, session.targets)
                     if refused is not None:
                         return refused
                     replies.sent += 1
@@ -779,8 +925,6 @@ class RedisTerminator:
                     replies.sent += 1
                     writer.write(bytes(head))
                     await _stream_args(reader, writer, count - 1)
-                if name in _UNCOUNTED:
-                    replies.counted = False
                 await writer.drain()
         except _Protocol as error:
             return _Refused(error.code, error.message)
@@ -846,29 +990,32 @@ class RedisTerminator:
                 stream.close()
 
 
-def _check(name: bytes, args: List[bytes], targets: FrozenSet[str], replies: '_Replies') -> Optional[_Refused]:
+def _check(name: bytes, args: List[bytes], targets: FrozenSet[str]) -> Optional[_Refused]:
     """
     Whether a command the lane reads whole may be relayed.
 
-    Every subcommand and option word is read as Redis reads it (:func:`_word`:
-    up to its first NUL byte, any case), so ``DB\\x00`` is checked as ``DB``.
+    Every subcommand, section and option word is read as Redis reads it
+    (:func:`_word`: up to its first NUL byte, any case), so ``DB\\x00`` is
+    checked as ``DB``.
 
     Args:
         name: Its name, upper case.
         args: Its arguments, the name first.
         targets: The db indexes the grant lists.
-        replies: The reply count, which ``CLIENT REPLY`` stops.
 
     Returns:
-        The refusal; None to relay it. A command of the wrong shape is
-        relayed: Redis refuses it itself, and it reaches no db.
+        The refusal; None to relay it. ``SELECT``, ``MOVE`` or ``COPY`` of the
+        wrong shape is relayed: Redis refuses it itself, and it reaches no db.
+        ``CLIENT``, ``INFO`` and ``GRAPH.CONFIG`` are relayed only with a
+        subcommand or section the allow-list names, so one with none is refused.
+        While :data:`LOAD_CSV_REFUSED` is on, ``GRAPH.QUERY`` and
+        ``GRAPH.RO_QUERY`` are refused when their query holds LOAD CSV
+        (:func:`_loads_csv`); off, they never reach this check.
     """
     if name == b'SELECT' and len(args) == 2:
         return _database(args[1], targets)
     if name == b'MOVE' and len(args) == 3:
         return _database(args[2], targets)
-    if name == b'SWAPDB' and len(args) == 3:
-        return _database(args[1], targets) or _database(args[2], targets)
     if name == b'COPY':
         # COPY source destination [DB destination-db] [REPLACE]
         for index in range(3, len(args) - 1):
@@ -879,12 +1026,131 @@ def _check(name: bytes, args: List[bytes], targets: FrozenSet[str], replies: '_R
         return None
     if name == b'HELLO' and any(_word(arg) == b'AUTH' for arg in args[1:]):
         return _Refused('auth_after_login', AUTH_AFTER_LOGIN)
-    if name == b'CLIENT' and len(args) >= 2 and _word(args[1]) == b'REPLY':
-        # A reply turned off or skipped: no longer one per command
-        replies.counted = False
-    if name == b'CLUSTER' and len(args) >= 2 and _word(args[1]) == b'MEET':
-        return _Refused('server_egress', f'CLUSTER MEET {SERVER_EGRESS}')
+    if name == b'CLIENT' and (len(args) < 2 or _word(args[1]) not in _CLIENT_SUBCOMMANDS):
+        # CLIENT LIST, KILL, TRACKING, REPLY ...: other clients, or the reply count
+        return _Refused('not_relayed', CLIENT_REFUSED)
+    if name == b'INFO' and (len(args) < 2 or any(_word(arg) not in _INFO_SECTIONS for arg in args[1:])):
+        # INFO alone, keyspace, clients, all ...: every db's keys, every client
+        return _Refused('not_relayed', INFO_REFUSED)
+    if name == b'GRAPH.CONFIG' and (len(args) < 2 or _word(args[1]) != b'GET'):
+        return _Refused('not_relayed', GRAPH_CONFIG_REFUSED)
+    if LOAD_CSV_REFUSED and name in _GRAPH_QUERIES and len(args) >= 3 and _loads_csv(args[2]):
+        # GRAPH.QUERY <graph> <query> ...: falkordb-py puts its CYPHER k=v parameters at the query's head
+        return _Refused('load_csv', f'{name.decode("ascii")} {LOAD_CSV}')
     return None
+
+
+def _loads_csv(query: bytes) -> bool:
+    """
+    Whether a graph query's text holds the clause LOAD CSV, read as Cypher reads it, failing closed.
+
+    The keyword ``LOAD`` and then ``CSV``, any case, with only whitespace and
+    comments between them, outside string literals (``'...'`` and ``"..."``,
+    a backslash escaping the character after it), backtick names and
+    comments (``//`` to the end of the line, ``/* ... */``). ``LOAD`` after a
+    ``.`` is a property's name, not the keyword. Wherever a reading could
+    differ, the check reads more as code than Cypher would: an unterminated
+    string, backtick name or block comment holds it; a ``//`` comment ends at
+    the first character any reader could take as a line's end; every
+    character that is neither a word's nor ASCII punctuation counts as
+    whitespace; and a word's leading digits are dropped (``1LOAD`` is read
+    as ``LOAD``).
+
+    Args:
+        query: The query argument, as the node sent it (bytes not UTF-8 read as U+FFFD, whitespace here).
+
+    Returns:
+        True when the query holds LOAD CSV, or may.
+    """
+    text = query.decode('utf-8', 'replace')
+    end = len(text)
+    at = 0
+    # The last word or ASCII punctuation mark read, whitespace and comments skipped
+    previous = ''
+    while at < end:
+        char = text[at]
+
+        # A string literal, a backtick name or a block comment: skipped whole, or the query holds it
+        if char in '\'"':
+            at = _string_end(text, at)
+            if at < 0:
+                return True
+            previous = 'a string'
+            continue
+        if char == '`':
+            close = text.find('`', at + 1)
+            if close < 0:
+                return True
+            previous, at = 'a name', close + 1
+            continue
+        if text.startswith('/*', at):
+            close = text.find('*/', at + 2)
+            if close < 0:
+                return True
+            at = close + 2
+            continue
+
+        # A line comment: whitespace to the first line end
+        if text.startswith('//', at):
+            at += 2
+            while at < end and text[at] not in _LINE_ENDS:
+                at += 1
+            continue
+
+        # A word: LOAD (not a property's) then CSV is the clause
+        if char.isalnum() or char == '_':
+            start = at
+            while at < end and (text[at].isalnum() or text[at] == '_'):
+                at += 1
+            word = text[start:at].lstrip('0123456789').upper()
+            if word == 'CSV' and previous == 'LOAD':
+                return True
+            previous = 'a property' if word == 'LOAD' and previous == '.' else word
+            continue
+
+        # ASCII punctuation is a token of its own; anything else is whitespace
+        if char.isascii() and char.isprintable() and not char.isspace():
+            previous = char
+        at += 1
+    return False
+
+
+def _string_end(text: str, start: int) -> int:
+    """
+    Where a string literal ends: the index after its closing quote, a backslash escaping the character after it.
+
+    Args:
+        text: The query.
+        start: The index of its opening quote.
+
+    Returns:
+        The index after the closing quote; -1 when the string never closes.
+    """
+    quote = text[start]
+    at = start + 1
+    while at < len(text):
+        if text[at] == '\\':
+            at += 2
+            continue
+        if text[at] == quote:
+            return at + 1
+        at += 1
+    return -1
+
+
+def _not_relayed(name: bytes) -> _Refused:
+    """
+    The refusal of a command the allow-list does not name, repeating its name only when it has a command name's shape.
+
+    Args:
+        name: Its name, upper case, holding no NUL byte.
+
+    Returns:
+        The refusal: ``<NAME> is not among ...``, or ``that command`` for a
+        name that is not one Redis or a module could have.
+    """
+    shown = name.decode('ascii') if _SHOWN_NAME.fullmatch(name) else 'that command'
+    return _Refused('not_relayed', f'{shown} {NOT_RELAYED}')
 
 
 def _word(arg: bytes) -> bytes:
@@ -1401,10 +1667,11 @@ class _Replies:
     The database's bytes are followed as RESP2 or RESP3 frames as they pass
     (never changed or held): a top-level frame is one reply; a push (``>``)
     and an attribute (``|``) are no reply, and no element of an aggregate
-    they come inside. Anything the count cannot
-    follow (a malformed or too deep frame, more replies than commands, a
-    command after which replies are not one each) stops it for good, and a
-    refusal then closes the session without a word.
+    they come inside. Anything the count cannot follow (a malformed or too
+    deep frame, more replies than commands) stops it for good, and a refusal
+    then closes the session without a word. No command the lane relays
+    answers other than once (a subscription, ``MONITOR`` and ``CLIENT
+    REPLY`` are refused).
 
     Attributes:
         sent: The commands relayed.
@@ -1595,12 +1862,18 @@ def _scrub(text: str, scrubbed: Iterable[str]) -> str:
 __all__: List[str] = [
     'AUTH_AFTER_LOGIN',
     'BUSY',
+    'CLIENT_REFUSED',
     'EVERY_DATABASE',
+    'GRAPH_CONFIG_REFUSED',
     'HELLO_NOAUTH',
+    'INFO_REFUSED',
     'INLINE',
+    'LOAD_CSV',
+    'LOAD_CSV_REFUSED',
     'LOGIN_DATABASE',
     'LOGIN_FAILED',
     'LOGIN_TIMEOUT',
+    'MAX_CHECKED_QUERY_BYTES',
     'MAX_NAME',
     'MAX_PRE_AUTH_ARGS',
     'MAX_PRE_AUTH_BULK',
@@ -1610,6 +1883,7 @@ __all__: List[str] = [
     'NEEDS_USER',
     'NOAUTH',
     'NOT_LOCAL',
+    'NOT_RELAYED',
     'PRE_PROOF_CUT',
     'PROTOCOL',
     'REFUSAL_DRAIN',
@@ -1618,6 +1892,8 @@ __all__: List[str] = [
     'SCRIPT_LIBRARY',
     'SELECT_FAILED',
     'SERVER_EGRESS',
+    'SERVER_SETTINGS',
+    'SERVER_WIDE',
     'UPSTREAM_REFUSALS',
     'RedisTerminator',
     'open_upstream',
