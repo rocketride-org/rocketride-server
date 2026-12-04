@@ -216,6 +216,13 @@ CONST_STATE_MAX_LEASE_SECONDS = 300.0  # the longest a node may hold a state loc
 CONST_STATE_MAX_ENTRIES = 100_000  # values the in-process (OSS) state store keeps
 
 # =============================================================================
+# The server bus (R320): one server process's word to every other
+# =============================================================================
+CONST_SERVER_BUS_MAX_FIELD_LENGTH = 256  # characters of one payload field (a keyring row id) on the server bus
+CONST_SERVER_BUS_MAX_SENDER_LENGTH = 64  # characters of the sending process's id in a server bus envelope
+CONST_SERVER_BUS_MAX_MESSAGE_BYTES = 4096  # bytes of one received envelope a networked bus decodes
+
+# =============================================================================
 # Desktop (plan 9.1, Step 6b)
 # =============================================================================
 # The one app every agent (published pipe) tile opens, bound to its pipe with
