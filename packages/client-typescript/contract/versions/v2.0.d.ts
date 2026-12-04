@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 17928019c3f2373bd3617624a940d0a4fcaee864
+// Source commit: 3f1a0447ae1ac828d66db71056bfaaa427f4c797
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -6571,6 +6571,23 @@ declare class DeployApi {
  * again with the generation it took, and a delivery read is made again
  * from the delivered watermark, each every second until it succeeds or a
  * later call takes the transport.
+ *
+ * LIVE ARRIVALS: an arrival is delivered directly ONLY when the delivery
+ * loop has nothing left to deliver.
+ *
+ * Every arrival goes into the live bucket first. The delivery loop walks
+ * the recording in order (what is cached, what the disk has grown by, the
+ * later segments) and reaches the bucket LAST. Only when that walk has run
+ * out does the loop hand over (`direct`), and from then on an arrival goes
+ * straight to the callback. Until then an arrival waits its turn in the
+ * bucket, whatever the loop is doing: not started (a `play()` whose loop
+ * has made no read yet), reading (a positioning read, the history walk),
+ * pacing (timed playback), or waiting to make a failed read again.
+ * Delivered at once it would move the watermark past events the disk
+ * holds and the loop has not delivered yet, and those would never be
+ * delivered. Every transport call ends the direct state together with the
+ * delivery it stops (`take()`), so the next loop starts with its own walk
+ * to finish.
  */
 export declare class LogEventStream {
     /** @param client - Owning client. @param stream - Identity tuple. */
@@ -6688,9 +6705,10 @@ export declare class LogEventStream {
      */
     pause(): void;
     /**
-     * Feed one live event from the host's subscription. While pinned and
-     * playing, it is delivered to the callback immediately (arrival paces
-     * live delivery); otherwise it is retained for later catch-up.
+     * Feed one live event from the host's subscription. It is delivered to
+     * the callback immediately only when the delivery loop has nothing left
+     * to deliver (arrival then paces live delivery); otherwise it is retained
+     * and the loop delivers it in its turn (see LIVE ARRIVALS).
      *
      * @param msg - A stamped event message from the live feed.
      */

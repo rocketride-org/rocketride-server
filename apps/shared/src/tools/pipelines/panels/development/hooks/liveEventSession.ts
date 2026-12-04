@@ -140,9 +140,16 @@ export function createLiveEventStore(): LiveEventStore {
 			watermark = index;
 		};
 
+		/**
+		 * Hand the sink everything past the watermark. The sink may itself
+		 * take the transport (a seek, a pause, a re-show or a play from
+		 * inside the callback): that ends THIS drain at once, so a cleared
+		 * sink is never called, the watermark the call positioned is left
+		 * where it put it, and a replacement delivers the rest itself.
+		 */
 		const drain = (): void => {
-			if (!sink) return;
-			while (watermark < buffer.length) {
+			const owner = transport;
+			while (sink && owner === transport && watermark < buffer.length) {
 				const message = buffer[watermark];
 				watermark++;
 				sink({ event: message });

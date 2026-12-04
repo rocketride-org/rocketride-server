@@ -30,8 +30,10 @@
  * connection's live events. Covered: the one snapshot then the later events,
  * in order; a stream that never logged; a position before the first run; a
  * shown stream going live where its recording ends (where play() pauses); a
- * server that is not reachable yet; a later show replacing an earlier one;
- * and which of the connection's events a session takes as its own stream's.
+ * server that is not reachable yet; a later show replacing an earlier one; a
+ * live event arriving while the session is still catching up from the disk
+ * (it waits its turn); and which of the connection's events a session takes
+ * as its own stream's.
  */
 
 import { describe, it, expect } from '@jest/globals';
@@ -55,25 +57,38 @@ class HarnessClient {
 	unreachable = false;
 	listeners = new Set<Listener>();
 	monitors: unknown[] = [];
-	/** What the NEXT chapters read waits for (see {@link stall}). */
+	/** Every log read asked of the server (chapters and segments), answered or not. */
+	reads = 0;
+	/** What the NEXT log read waits for (see {@link stall}). */
 	private held: Promise<void> | null = null;
 
 	log = {
 		chapters: async (): Promise<LogChaptersResult> => {
-			// A stalled read: only this one call waits, later ones answer at once
-			const held = this.held;
-			this.held = null;
+			// The answer is what the server held when it was ASKED: a stalled
+			// read that answers late still carries the older catalog
+			const reply = JSON.parse(JSON.stringify(this.timeline)) as LogChaptersResult;
+			const held = this.hold();
 			if (held) await held;
 			if (this.unreachable) throw new Error('Not connected to server');
-			return JSON.parse(JSON.stringify(this.timeline)) as LogChaptersResult;
+			return reply;
 		},
 		segment: async (_stream: LogStreamRef, id: number, params?: { offset?: number }) => {
-			if (this.unreachable) throw new Error('Not connected to server');
 			const text = this.segments.get(id) ?? '';
+			const held = this.hold();
+			if (held) await held;
+			if (this.unreachable) throw new Error('Not connected to server');
 			const offset = params?.offset ?? 0;
 			return { segment: id, offset, data: text.slice(offset), size: text.length, nextOffset: null, final: true };
 		},
 	};
+
+	/** Count one read, and take the stall when one is set: only this read waits, later ones answer at once. */
+	private hold(): Promise<void> | null {
+		this.reads += 1;
+		const held = this.held;
+		this.held = null;
+		return held;
+	}
 
 	addMonitor = async (key: unknown): Promise<void> => {
 		this.monitors.push(key);
@@ -89,8 +104,9 @@ class HarnessClient {
 	}
 
 	/**
-	 * Make the next chapters read hang until the returned function is called:
-	 * a slow server answer, so a second call can overtake the first.
+	 * Make the next log read (chapters or segment) hang until the returned
+	 * function is called: a slow server answer, so a second call, or a live
+	 * arrival, can overtake it.
 	 */
 	stall(): () => void {
 		let release: () => void = () => undefined;
@@ -502,8 +518,11 @@ describe('LogEventStream transport ownership', () => {
 		await session.show(BASE + 2.5, 0, (item) => items.push(item));
 		session.pause();
 		client.unreachable = false;
+		const reads = client.reads;
 		await settle(1_300);
 		expect(items).toHaveLength(0);
+		// Cancelled, not merely silenced: the retry asked the server nothing
+		expect(client.reads).toBe(reads);
 		session.closeEventStream();
 	});
 
@@ -516,10 +535,15 @@ describe('LogEventStream transport ownership', () => {
 		await session.show(BASE + 2.5, 0, (item) => first.push(item));
 		client.unreachable = false;
 		await session.show(BASE + 4.5, 0, (item) => second.push(item));
+		// The second show has made its own reads and gone live
+		await settle();
+		const reads = client.reads;
 		await settle(1_300);
 		expect(first).toHaveLength(0);
 		expect(second.filter((item) => item.snapshot)).toHaveLength(1);
 		expect(seqsOf(second)).toEqual([6]);
+		// The first show's retry never fired: nothing was read in its window
+		expect(client.reads).toBe(reads);
 		session.closeEventStream();
 	});
 
@@ -530,7 +554,7 @@ describe('LogEventStream transport ownership', () => {
 			'play()': (session) => void session.play(undefined, 0, () => undefined),
 			close: (session) => session.closeEventStream(),
 		};
-		const shown: Array<{ name: string; session: LogEventStream; items: LogShowItem[] }> = [];
+		const shown: Array<{ name: string; client: HarnessClient; session: LogEventStream; items: LogShowItem[]; reads: number }> = [];
 		for (const [name, replace] of Object.entries(replacements)) {
 			const client = recordedRun();
 			client.unreachable = true;
@@ -539,11 +563,15 @@ describe('LogEventStream transport ownership', () => {
 			// The server answers again, and another call takes the transport before the retry fires
 			client.unreachable = false;
 			replace(session);
-			shown.push({ name, session, items });
+			shown.push({ name, client, session, items, reads: 0 });
 		}
+		// Each replacement has made its own reads; the retry window follows
+		await settle();
+		for (const entry of shown) entry.reads = entry.client.reads;
 		await settle(1_300);
-		for (const { name, session, items } of shown) {
-			expect([name, items.length]).toEqual([name, 0]);
+		for (const { name, client, session, items, reads } of shown) {
+			// Nothing reached the show's callback, and its retry asked the server nothing
+			expect([name, items.length, client.reads - reads]).toEqual([name, 0, 0]);
 			if (name !== 'close') session.closeEventStream();
 		}
 	});
@@ -641,8 +669,166 @@ describe('LogEventStream transport ownership', () => {
 		session.pause();
 		client.segments.set(0, client.segments.get(0)! + line('output', 7, 6, { output: 'after the drop\n' }) + '\n');
 		client.unreachable = false;
+		const reads = client.reads;
 		await settle(1_300);
 		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
+		// The read's retry was cancelled with the delivery: nothing was asked again
+		expect(client.reads).toBe(reads);
+		session.closeEventStream();
+	});
+
+	// ---- a pause from the snapshot handler, and two catalog answers out of order ----
+
+	it('a show paused from its own snapshot handler is still a shown stream: the play() that resumes it goes live', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show(BASE - 50, 0, (item) => {
+			items.push(item);
+			if (item.snapshot) session.pause();
+		});
+		await settle();
+		expect(seqsOf(items)).toEqual([]);
+
+		// The resume delivers the recording and, where it ends, follows the next run
+		const resumed: number[] = [];
+		await session.play(undefined, 0, (item) => resumed.push(item.event.body.logSeq));
+		await settle();
+		expect(resumed).toEqual([1, 2, 3, 4, 5, 6]);
+		client.push('output', live(7, { output: 'the next run\n' }));
+		expect(resumed).toEqual([1, 2, 3, 4, 5, 6, 7]);
+		session.closeEventStream();
+	});
+
+	it('an older catalog answer never replaces a newer one', async () => {
+		const client = recordedRun();
+		const { session } = open(client);
+		// The first seek asks for the catalog while the stream holds one run, and is answered late
+		const release = client.stall();
+		const first = session.seek(BASE + 2.5);
+		// A second run is recorded, and a second seek reads the newer catalog
+		client.timeline.chapters.push({ beginTime: BASE + 50, beginSeq: 7, endTime: BASE + 55, outcome: 'ok' } as LogChaptersResult['chapters'][number]);
+		await session.seek(BASE + 2.5);
+		release();
+		await first;
+		expect(await session.getChapters()).toHaveLength(2);
+		session.closeEventStream();
+	});
+});
+
+// =============================================================================
+// LIVE ARRIVALS: DIRECT ONLY WHEN THE LOOP HAS NOTHING LEFT TO DELIVER
+// =============================================================================
+
+describe('LogEventStream live arrivals', () => {
+	const seqsOf = (items: LogShowItem[]): number[] => items.filter((item) => item.event).map((item) => item.event!.body.logSeq);
+	/** One more recorded line the wire never carried: only a disk read finds it. */
+	const recordMore = (client: HarnessClient, seq: number): void => {
+		client.segments.set(0, client.segments.get(0)! + line('output', seq, seq - 1, { output: `disk only ${seq}\n` }) + '\n');
+	};
+
+	it('an arrival while a failed read waits to be made again is delivered after what the disk holds', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => {
+			items.push(item);
+			// The connection drops right after the snapshot, with seq 7 recorded but never sent
+			if (item.snapshot) {
+				recordMore(client, 7);
+				client.unreachable = true;
+			}
+		});
+		await settle();
+		// The read failed and waits; an arrival lands meanwhile: it is kept, 7 comes first
+		client.push('output', live(8, { output: 'during the retry wait\n' }));
+		expect(seqsOf(items)).toEqual([]);
+
+		client.unreachable = false;
+		await settle(1_300);
+		expect(seqsOf(items)).toEqual([7, 8]);
+		// Caught up: the next arrival is delivered as it lands
+		client.push('output', live(9, { output: 'live\n' }));
+		expect(seqsOf(items)).toEqual([7, 8, 9]);
+		session.closeEventStream();
+	});
+
+	it('an arrival between a play() and its first read is delivered after what was kept', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		// A seek stops delivery: 7 is kept
+		await session.seek('live');
+		client.push('output', live(7, { output: 'kept by the seek\n' }));
+
+		// The resume has started its loop, which has read nothing yet, when 8 lands
+		const resumed: number[] = [];
+		const started = session.play(undefined, 0, (item) => resumed.push(item.event.body.logSeq));
+		client.push('output', live(8, { output: 'before the first read\n' }));
+		await started;
+		await settle();
+		expect(resumed).toEqual([7, 8]);
+		client.push('output', live(9, { output: 'live\n' }));
+		expect(resumed).toEqual([7, 8, 9]);
+		session.closeEventStream();
+	});
+
+	it('an arrival during a positioning read is delivered after the recording', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+
+		// A rewinding show is still reading its position when 7 lands
+		const release = client.stall();
+		const rewound: LogShowItem[] = [];
+		const pending = session.show(BASE + 2.5, 0, (item) => rewound.push(item));
+		client.push('output', live(7, { output: 'during the positioning\n' }));
+		expect(seqsOf(rewound)).toEqual([]);
+		release();
+		await pending;
+		await settle();
+		expect(seqsOf(rewound)).toEqual([4, 5, 6, 7]);
+		expect(seqsOf(items)).toEqual([]);
+		client.push('output', live(8, { output: 'live\n' }));
+		expect(seqsOf(rewound)).toEqual([4, 5, 6, 7, 8]);
+		session.closeEventStream();
+	});
+
+	it('an arrival during the history walk is delivered after what the disk holds', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		let release: () => void = () => undefined;
+		await session.show('live', 0, (item) => {
+			items.push(item);
+			// Seq 7 is recorded but never sent, and the walk's read of it is slow
+			if (item.snapshot) {
+				recordMore(client, 7);
+				release = client.stall();
+			}
+		});
+		// The walk is still reading the disk when 8 lands
+		client.push('output', live(8, { output: 'during the walk\n' }));
+		expect(seqsOf(items)).toEqual([]);
+		release();
+		await settle();
+		expect(seqsOf(items)).toEqual([7, 8]);
+		session.closeEventStream();
+	});
+
+	it('an arrival during a rewound walk waits its turn behind the whole recording', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		let release: () => void = () => undefined;
+		await session.show(BASE - 50, 0, (item) => {
+			items.push(item);
+			if (item.snapshot) release = client.stall();
+		});
+		client.push('output', live(7, { output: 'during the walk\n' }));
+		// The recording is delivered from what was read; the arrival waits for the slow read
+		expect(seqsOf(items)).not.toContain(7);
+		release();
+		await settle();
+		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6, 7]);
 		session.closeEventStream();
 	});
 });
@@ -686,6 +872,28 @@ describe('LogEventStream live events', () => {
 			live(4, { runKind: 'deploy', audience: '=team/t1' }),
 		]);
 		expect(seqs).toEqual([2, 4]);
+	});
+
+	it("a team stream named by its bare team id takes that team's deploy events", async () => {
+		const seqs = await taken({ ...STREAM, teamId: 't1' }, [
+			live(1),
+			live(2, { runKind: 'deploy', audience: '=team/t1' }),
+			live(3, { runKind: 'deploy', audience: '=team/t2' }),
+			live(4, { runKind: 'deploy', audience: '=user/u1' }),
+			live(5, { runKind: 'deploy', audience: '=team/t1' }),
+		]);
+		expect(seqs).toEqual([2, 5]);
+	});
+
+	it("a personal deploy stream takes the caller's own deploy events, never a team's or an org's", async () => {
+		const seqs = await taken({ ...STREAM, runKind: 'deploy' }, [
+			live(1, { runKind: 'deploy', audience: '=user/u1' }),
+			live(2, { runKind: 'deploy', audience: '=team/t1' }),
+			live(3, { runKind: 'deploy', audience: '=org/o1' }),
+			live(4),
+			live(5, { runKind: 'deploy', audience: '=user/u1' }),
+		]);
+		expect(seqs).toEqual([1, 5]);
 	});
 
 	it("a pinned stream takes its version's pinned run only", async () => {

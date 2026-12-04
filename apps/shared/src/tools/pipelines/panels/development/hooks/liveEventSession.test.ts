@@ -398,3 +398,42 @@ test('a seek stops delivery until the next play: an arrival after it is not repl
 	await session.play(undefined, 0, after.sink);
 	assert.deepEqual(after.seen, [first, arrival]);
 });
+
+test('a seek from inside the callback ends the drain under way and keeps its position', async () => {
+	const session = createLiveEventSession();
+	const first = evt('apaevt_flow');
+	const second = evt('apaevt_flow');
+	const third = evt('apaevt_flow');
+	for (const message of [first, second, third]) session.ingestLive(message);
+
+	// The callback seeks back to the second event as soon as it is handed the first
+	const seen: TaskEventMessage[] = [];
+	await session.play(0, 0, (item) => {
+		seen.push(item.event);
+		if (item.event === first) void session.seek(Number(second.body.eventTime));
+	});
+	// The drain ended at the seek: nothing more was delivered, and the cleared sink was never called
+	assert.deepEqual(seen, [first]);
+
+	// The seek's position stands: the next play starts at the second event
+	const after = collector();
+	await session.play(undefined, 0, after.sink);
+	assert.deepEqual(after.seen, [second, third]);
+});
+
+test('a play from inside the callback takes the rest of the drain, once and in order', async () => {
+	const session = createLiveEventSession();
+	const first = evt('apaevt_flow');
+	const second = evt('apaevt_flow');
+	const third = evt('apaevt_flow');
+	for (const message of [first, second, third]) session.ingestLive(message);
+
+	const seen: TaskEventMessage[] = [];
+	const after = collector();
+	await session.play(0, 0, (item) => {
+		seen.push(item.event);
+		if (item.event === first) void session.play(undefined, 0, after.sink);
+	});
+	assert.deepEqual(seen, [first]);
+	assert.deepEqual(after.seen, [second, third]);
+});

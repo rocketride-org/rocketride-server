@@ -177,10 +177,34 @@ const MAX_RESIDENT_SEGMENTS = 6;
  * again with the generation it took, and a delivery read is made again
  * from the delivered watermark, each every second until it succeeds or a
  * later call takes the transport.
+ *
+ * LIVE ARRIVALS: an arrival is delivered directly ONLY when the delivery
+ * loop has nothing left to deliver.
+ *
+ * Every arrival goes into the live bucket first. The delivery loop walks
+ * the recording in order (what is cached, what the disk has grown by, the
+ * later segments) and reaches the bucket LAST. Only when that walk has run
+ * out does the loop hand over (`direct`), and from then on an arrival goes
+ * straight to the callback. Until then an arrival waits its turn in the
+ * bucket, whatever the loop is doing: not started (a `play()` whose loop
+ * has made no read yet), reading (a positioning read, the history walk),
+ * pacing (timed playback), or waiting to make a failed read again.
+ * Delivered at once it would move the watermark past events the disk
+ * holds and the loop has not delivered yet, and those would never be
+ * delivered. Every transport call ends the direct state together with the
+ * delivery it stops (`take()`), so the next loop starts with its own walk
+ * to finish.
  */
 export class LogEventStream {
 	private timeline: LogChaptersResult | null = null;
 	private timelineAt = 0;
+	/**
+	 * Catalog reads as they were ASKED, and the newest one whose answer is
+	 * stored. Answers can arrive out of order (a slow one after a later,
+	 * faster one), and an older answer must never replace a newer catalog.
+	 */
+	private timelineAsked = 0;
+	private timelineStored = 0;
 	private cache = new Map<number, CachedSegment>();
 	/**
 	 * The LIVE BUCKET — incoming live events held as a segment like any
@@ -225,14 +249,24 @@ export class LogEventStream {
 	 * every await and stops when it is no longer the newest.
 	 */
 	private generation = 0;
+	/**
+	 * Arrivals go straight to the callback (see LIVE ARRIVALS in the class
+	 * comment). Set by the delivery loop alone, when its walk has run out and
+	 * it has delivered what the bucket held; cleared by every transport call
+	 * ({@link take}).
+	 */
+	private direct = false;
 	/** The pending retry of a `show()` whose position could not be read yet. */
 	private retryTimer: ReturnType<typeof setTimeout> | null = null;
 	/**
 	 * `show()` keeps delivering past the end of the recording: where `play()`
 	 * pauses when a completed stream runs out, a shown stream goes live
 	 * there, so the next arrival (a new run) is delivered as it lands. Set
-	 * when a show starts delivering and cleared when a `play(pos)` does; it
-	 * stays as it is through `seek()`, `pause()` and a positionless `play()`.
+	 * when a show has reached its position (before its snapshot, so a show
+	 * paused from its own snapshot handler is still a shown stream when a
+	 * `play()` resumes it) and cleared when a `play(pos)` starts delivering;
+	 * it stays as it is through `seek()`, `pause()` and a positionless
+	 * `play()`.
 	 */
 	private keepWatching = false;
 	/** Removes this session's listener for the client's events. */
@@ -289,12 +323,15 @@ export class LogEventStream {
 	 * Take one of the client's events when it is this stream's.
 	 *
 	 * The connection carries every subscription's events, so the body must
-	 * name this stream: its project and source, and its continuum (a team or
-	 * org stream is that audience's deploy run; a teamless stream is the
-	 * caller's own run, dev unless `runKind` says deploy). A pinned stream
-	 * takes only its version's events, and an unpinned one never a pinned
-	 * run's. `ingestLive` then drops what carries no continuum stamp and
-	 * what it already holds.
+	 * name this stream: its project and source, and its continuum. A scoped
+	 * stream (a team's, an org's, or a deployment row's audience passed back)
+	 * is that audience's deploy run, and a bare team id names that team's
+	 * audience. A teamless stream is the caller's own run, dev unless
+	 * `runKind` says deploy, and never a team's or an org's publication: the
+	 * same connection carries those too when a team stream is open on the
+	 * same project and source. A pinned stream takes only its version's
+	 * events, and an unpinned one never a pinned run's. `ingestLive` then
+	 * drops what carries no continuum stamp and what it already holds.
 	 *
 	 * @param message - An event message as the client received it.
 	 */
@@ -304,13 +341,19 @@ export class LogEventStream {
 		const { projectId, source, teamId, runKind, owner, version } = this.stream;
 		if ((body.project_id ?? body.projectId) !== projectId || body.source !== source) return;
 
-		// The continuum, as monitorScope() subscribes it
+		// The continuum, as monitorScope() subscribes it. A deploy run's events
+		// name the audience of its publication; a dev run's name none
 		const userOwned = Boolean(owner) && !owner!.startsWith('=org/') && !owner!.startsWith('=team/');
 		const scope = userOwned ? '' : owner || teamId;
+		const audience = typeof body.audience === 'string' ? body.audience : '';
 		if (scope) {
-			if (body.runKind !== 'deploy' || body.audience !== scope) return;
-		} else if ((body.runKind === 'deploy') !== (runKind === 'deploy')) {
-			return;
+			// The scope is an audience as a row carried it, or a bare team id
+			const wanted = scope.startsWith('=') || scope.startsWith('@') ? scope : `=team/${scope}`;
+			if (body.runKind !== 'deploy' || audience !== wanted) return;
+		} else {
+			if ((body.runKind === 'deploy') !== (runKind === 'deploy')) return;
+			// The caller's own run is never a team's or an org's publication
+			if (audience.startsWith('=team/') || audience.startsWith('=org/')) return;
 		}
 
 		// A pinned run's stream is its own: the rung's published-version run
@@ -341,7 +384,15 @@ export class LogEventStream {
 	/** Fetch/refresh the timeline (chapters + segment spans) when stale. */
 	private async refreshTimeline(force = false): Promise<void> {
 		if (!force && this.timeline && Date.now() - this.timelineAt < TIMELINE_TTL_MS) return;
-		this.timeline = await this.client.log.chapters(this.stream);
+		// Two reads can be in flight at once (two transport calls, a bucket
+		// split), and the slower answer may be the OLDER one: it is dropped,
+		// so the catalog only ever moves forward. Its caller then reads the
+		// newer catalog already stored.
+		const asked = ++this.timelineAsked;
+		const reply = await this.client.log.chapters(this.stream);
+		if (asked < this.timelineStored) return;
+		this.timelineStored = asked;
+		this.timeline = reply;
 		this.timelineAt = Date.now();
 	}
 
@@ -376,7 +427,9 @@ export class LogEventStream {
 	 * show's pending retry; and retires the delivery loop (its scheduled
 	 * re-entry or read retry, and a pump parked on a fetch, which would
 	 * otherwise resume against the old position and move the watermark or
-	 * fire a stale callback).
+	 * fire a stale callback). Direct delivery of arrivals ends with the
+	 * loop that earned it: the next loop has its own walk to finish first
+	 * (see LIVE ARRIVALS).
 	 *
 	 * @returns The generation the caller now owns.
 	 */
@@ -384,6 +437,7 @@ export class LogEventStream {
 		this.stopRetry();
 		this.stopTimer();
 		this.pumpEpoch += 1;
+		this.direct = false;
 		this.generation += 1;
 		return this.generation;
 	}
@@ -707,10 +761,13 @@ export class LogEventStream {
 			return;
 		}
 		if (generation !== this.generation || this.closed) return;
+		// The session is a shown stream from here, before the snapshot: a
+		// handler that pauses it leaves a stream the next play() still
+		// follows past the end of its recording
+		this.keepWatching = true;
 		cb({ snapshot: { position: this.position(), status } });
 		// The snapshot handler may have replaced this show (a re-show, a pause, a close)
 		if (generation !== this.generation || this.closed) return;
-		this.keepWatching = true;
 		this.startDelivery(speed, cb);
 	}
 
@@ -724,6 +781,9 @@ export class LogEventStream {
 		this.speed = speed;
 		this.callback = cb;
 		this.playing = true;
+		// A new loop has its whole walk ahead of it: arrivals wait in the
+		// bucket until it runs out (see LIVE ARRIVALS)
+		this.direct = false;
 		// Exactly ONE delivery loop: a replay of play() (resume, speed change)
 		// retires any pump still awaiting a fetch via the epoch guard.
 		this.stopTimer();
@@ -747,9 +807,10 @@ export class LogEventStream {
 	}
 
 	/**
-	 * Feed one live event from the host's subscription. While pinned and
-	 * playing, it is delivered to the callback immediately (arrival paces
-	 * live delivery); otherwise it is retained for later catch-up.
+	 * Feed one live event from the host's subscription. It is delivered to
+	 * the callback immediately only when the delivery loop has nothing left
+	 * to deliver (arrival then paces live delivery); otherwise it is retained
+	 * and the loop delivers it in its turn (see LIVE ARRIVALS).
 	 *
 	 * @param msg - A stamped event message from the live feed.
 	 */
@@ -768,9 +829,11 @@ export class LogEventStream {
 		this.live.events.push(msg);
 		this.liveBytes += JSON.stringify(msg).length;
 		// LIVE MODE: deliver the arrival directly — the wire is ordered, so
-		// arrival order IS delivery order. Disk copies are irrelevant here;
-		// the history walk's cursor skips any overlap on its own.
-		if (this.pinned && this.playing && this.callback && seq > this.watermark) {
+		// arrival order IS delivery order. Only once the delivery loop has
+		// handed over (`direct`): while it still walks, paces or waits to
+		// read again, the disk may hold events before this one, and the loop
+		// delivers both in order when it reaches the bucket.
+		if (this.direct && this.playing && this.callback && seq > this.watermark) {
 			this.watermark = seq;
 			this.callback({ event: msg });
 		}
@@ -871,16 +934,22 @@ export class LogEventStream {
 					this.basePos = Date.now() / 1000;
 					// Drain arrivals that landed in the live bucket during the
 					// awaits above: ingestLive delivers only events arriving
-					// AFTER the pin flips, so anything buffered in that window
-					// must be delivered here or it is lost to the seam.
+					// AFTER the hand-over below, so anything buffered in that
+					// window must be delivered here or it is lost to the seam.
 					// Synchronous — no await may interleave an arrival mid-drain.
+					// A callback that takes the transport ends this loop's drain.
 					let idx = firstSeqAbove(this.live.events, this.watermark);
-					while (idx < this.live.events.length && this.playing && this.callback) {
+					while (idx < this.live.events.length && epoch === this.pumpEpoch && this.playing && this.callback) {
 						const ev = this.live.events[idx];
 						this.watermark = ev.body.logSeq;
 						this.callback({ event: ev });
 						idx += 1;
 					}
+					// THE hand-over: nothing is left to deliver, so from here an
+					// arrival goes straight to the callback. Not when a callback
+					// above took the transport: the loop that call started has
+					// its own walk to finish first.
+					if (epoch === this.pumpEpoch && this.playing) this.direct = true;
 				} else {
 					this.pause();
 				}
