@@ -710,8 +710,37 @@ def connection_id_from(master_key: bytes, row_id: str) -> str:
     Returns:
         32 lowercase hex digits.
     """
-    derived = hmac.new(master_key, CONNECTION_ID_CONTEXT, hashlib.sha256).digest()
-    return hmac.new(derived, row_id.encode('utf-8'), hashlib.sha256).hexdigest()[:32]
+    return connection_id_with(connection_id_key(master_key), row_id)
+
+
+def connection_id_key(master_key: bytes) -> bytes:
+    """
+    The key connection ids are computed under, derived from a backend's master key (never that key itself).
+
+    A backend that keeps no key bytes after its start (the hosted keyring) derives it once there
+    and computes each id with :func:`connection_id_with`; :func:`connection_id_from` is the two together.
+
+    Args:
+        master_key: The backend's own secret key (or a key it keeps for ids alone, never rotated).
+
+    Returns:
+        32 bytes.
+    """
+    return hmac.new(master_key, CONNECTION_ID_CONTEXT, hashlib.sha256).digest()
+
+
+def connection_id_with(key: bytes, row_id: str) -> str:
+    """
+    A row's connection id under the key :func: derived.
+
+    Args:
+        key: The derived key.
+        row_id: The row's id.
+
+    Returns:
+        32 lowercase hex digits.
+    """
+    return hmac.new(key, row_id.encode('utf-8'), hashlib.sha256).hexdigest()[:32]
 
 
 def keyring_backend() -> Optional[KeyringBackend]:
