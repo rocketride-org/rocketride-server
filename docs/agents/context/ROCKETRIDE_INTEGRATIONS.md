@@ -175,7 +175,7 @@ pipeline starts:
 {
 	"id": "webhook_1",
 	"provider": "webhook",
-	"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "webhook" }
+	"config": { "hideForm": true, "mode": "Source", "type": "webhook" }
 }
 ```
 
@@ -342,8 +342,7 @@ As a pipeline step (adapted from the shipped round-trip template):
 		"baseUrl": "${ROCKETRIDE_N8N_URL}",
 		"apiKey": "${ROCKETRIDE_N8N_KEY}",
 		"workflow": "my-workflow-path",
-		"mode": "sync",
-		"parameters": {}
+		"mode": "sync"
 	},
 	"input": [{ "lane": "text", "from": "webhook_1" }]
 }
@@ -437,8 +436,6 @@ A complete minimal Q&A bot (`telegram -> question -> llm -> response_answers`; t
 			"id": "telegram_1",
 			"provider": "telegram",
 			"config": {
-				"hideForm": true,
-				"mode": "Source",
 				"type": "telegram",
 				"parameters": {
 					"botToken": "${ROCKETRIDE_TELEGRAM_TOKEN}",
@@ -449,17 +446,13 @@ A complete minimal Q&A bot (`telegram -> question -> llm -> response_answers`; t
 		{
 			"id": "question_1",
 			"provider": "question",
-			"config": { "type": "question" },
+			"config": {},
 			"input": [{ "lane": "text", "from": "telegram_1" }]
 		},
 		{
 			"id": "llm_openai_1",
 			"provider": "llm_openai",
-			"config": {
-				"profile": "openai-4o",
-				"openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },
-				"parameters": {}
-			},
+			"config": { "model": "gpt-4o" },
 			"input": [{ "lane": "questions", "from": "question_1" }]
 		},
 		{
@@ -469,11 +462,15 @@ A complete minimal Q&A bot (`telegram -> question -> llm -> response_answers`; t
 			"input": [{ "lane": "answers", "from": "llm_openai_1" }]
 		}
 	],
+	"source": "telegram_1",
 	"project_id": "REPLACE-WITH-A-FRESH-GUID",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
 	"version": 1
 }
 ```
+
+The `telegram` schema declares no `mode`, so the top-level `source` names the entry point.
+`llm_openai_1` holds no key: choose an OpenAI connection for it in Settings > Agent Connections.
 
 ### Message routing
 
@@ -578,7 +575,7 @@ when the pipeline starts, so it never reaches the browser, the agent, or the pip
 	"config": {
 		"type": "tool_http_request",
 		"authType": "bearer",
-		"authToken": "${ROCKETRIDE_GITHUB_TOKEN}",
+		"bearer": { "authToken": "${ROCKETRIDE_GITHUB_TOKEN}" },
 		"urlWhitelist": [{ "whitelistPattern": "^https://api\\.github\\.com(?:/|$)" }],
 		"defaultHeaders": [{ "headerName": "Accept", "headerValue": "application/vnd.github+json" }]
 	},

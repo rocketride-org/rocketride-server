@@ -5,12 +5,12 @@ configuration, patterns, and pitfalls in one place.
 
 The connected server's catalog lists every pipeline component. The client's `getServices()`
 gives each one's name, classType, lanes, and invoke, and `getService(provider)` gives one
-component's full detail, config profiles included. A local checkout keeps everything you need
+component's full detail, config schema included. A local checkout keeps everything you need
 while authoring in the workspace:
 
 ```text
 .rocketride/services-catalog.json   # ALL pipeline components: name, classType, lanes, invoke
-.rocketride/schema/<provider>.json  # per-component detail: lanes, invoke, config profiles
+.rocketride/schema/<provider>.json  # per-component detail: lanes, invoke, config schema
 .rocketride/docs/                   # these documentation files
 ./pipelines/                        # conventional home for your .pipe files
 .env                                # ROCKETRIDE_* variables (keys, hosts, collections)
@@ -50,7 +50,7 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 {
 	"components": [
 		{ "id": "webhook_1", "provider": "webhook",
-		  "config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "webhook" } },
+		  "config": { "hideForm": true, "mode": "Source", "type": "webhook" } },
 		{ "id": "response_1", "provider": "response_text", "config": { "laneName": "text" },
 		  "input": [{ "lane": "text", "from": "webhook_1" }] }
 	],
@@ -201,9 +201,10 @@ not in the catalog does not exist — never guess provider names.
 **Every component must have a `config` object**, even `{}` — a missing `config` is rejected
 with `missing 'config' object`. Common shapes:
 
-- Profile-based (LLMs, embeddings, vector/graph stores): `{ "profile": "<name>", "<name>": { ...overrides }, "parameters": {} }`
-- Source nodes: `{ "hideForm": true, "mode": "Source", "parameters": {}, "type": "<provider>" }`
-- Tool nodes: `{ "type": "<provider>" }`; `memory_internal`: `{ "type": "memory_internal" }`
+- LLMs: `{ "model": "<id>" }`; a node on a connection holds no key (see Profiles & Config)
+- Profile-based (`embedding_transformer`, some vector/graph stores): `{ "profile": "<name>", "<name>": { ...overrides } }`
+- Source nodes: `{ "hideForm": true, "mode": "Source", "type": "<provider>" }`
+- Tool nodes: `{ "type": "<provider>" }`; `memory_internal`: `{}`
 
 String values support `${ROCKETRIDE_*}` substitution (see Profiles & Config).
 
@@ -373,22 +374,22 @@ converted with no hint is named `Pipeline`.
 
 ### LLM model selection (`llm_openai`)
 
-Current profiles — each preset already carries the correct model id and token limits, so do
-not override `model`/`modelTotalTokens` except with the `custom` profile:
+`model` selects the model, and each value already carries its token limits, so set
+`modelTotalTokens` only under `custom`:
 
-| Profile | Model | Context (total/output tokens) |
-| --- | --- | --- |
-| `openai-5-4`, `openai-5-4-pro` | gpt-5.4 / gpt-5.4-pro | 1,050,000 / 128,000 |
-| `openai-5-4-mini`, `openai-5-4-nano` | gpt-5.4-mini / -nano | 400,000 / 128,000 |
-| `openai-5-2` | gpt-5.2 (default profile) | 400,000 / 128,000 |
-| `openai-5-1` | gpt-5.1 | 400,000 / 128,000 |
-| `openai-5` | gpt-5 | 400,000 / 128,000 |
-| `openai-5-mini`, `openai-5-nano` | gpt-5-mini / gpt-5-nano | 400,000 / 128,000 |
-| `openai-4o`, `openai-4o-mini` | gpt-4o / gpt-4o-mini | 128,000 / 16,384 |
-| `custom` | you supply `model` (see also `llm_openai_api` for OpenAI-compatible endpoints) | you supply `modelTotalTokens` |
+| `model` | Context (total/output tokens) |
+| --- | --- |
+| `gpt-5.4`, `gpt-5.4-pro` | 1,050,000 / 128,000 |
+| `gpt-5.4-mini`, `gpt-5.4-nano` | 400,000 / 128,000 |
+| `gpt-5.2` (default) | 400,000 / 128,000 |
+| `gpt-5.1` | 400,000 / 128,000 |
+| `gpt-5` | 400,000 / 128,000 |
+| `gpt-5-mini`, `gpt-5-nano` | 400,000 / 128,000 |
+| `gpt-4o`, `gpt-4o-mini` | 128,000 / 16,384 |
+| `custom` | you supply `customModel` and `modelTotalTokens` under `custom` (see also `llm_openai_api` for OpenAI-compatible endpoints) |
 
-The schema lists more presets; check `getService('llm_openai')` when you need one.
-Other LLM providers follow the same pattern — e.g. `llm_anthropic` defaults to profile
+The schema lists more models; check `getService('llm_openai')` when you need one.
+Other LLM providers follow the same pattern — e.g. `llm_anthropic` defaults to
 `claude-sonnet-4-6`. A provider node whose `services.json` declares a `credentials` block
 (`llm_openai`, `llm_anthropic` and the other converted providers) takes no `apikey`: the
 schema refuses one, and the key is the node's connection, chosen in Settings > Agent
@@ -397,7 +398,7 @@ Connections, never the pipeline's.
 ### Embedding model selection (`embedding_transformer`)
 
 Profiles: `miniLM` (fast), `miniAll` (balanced), `mpnet` (quality), `custom`. Server-side —
-no API key: `"config": { "profile": "miniLM", "parameters": {} }`.
+no API key: `"config": { "profile": "miniLM" }`.
 
 **Ingestion and search must use the same embedding model** (same vectors, same dimensions),
 and **every vector store needs an embedding component in front of it** — for `documents` being
@@ -467,19 +468,21 @@ to the wrong source is a common integration failure — see the SDK docs.
 
 ### The non-empty source config rule
 
-Source node `config` must include all four fields, with `type` set to the provider name:
+Source node `config` must include all three fields, with `type` set to the provider name:
 
 ```json
-"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "chat" }
+"config": { "hideForm": true, "mode": "Source", "type": "chat" }
 ```
 
 Why it matters mechanically: when a pipeline has **no top-level `source` field**, the server
 finds the entry point by scanning for exactly one component with `"mode": "Source"` (exact
-case). The visual editor also keys off these fields to render the node correctly.
+case). The visual editor also keys off these fields to render the node correctly. A source
+whose schema declares no `mode` (`telegram`, `filestore_source`) refuses `hideForm` and
+`mode` as unknown keys: name it in the top-level `source` field instead.
 
 > **Pitfall 7 — empty source config.** `{ "id": "chat_1", "provider": "chat", "config": {} }`
 > can fail source resolution and renders incorrectly on the canvas. Always write the full
-> four-field source config.
+> three-field source config.
 
 ### The `source` field and multiple starts
 
@@ -530,7 +533,7 @@ LLM/tool/memory node declares which component invokes it — `from` points at th
 ```json
 // The AGENT has no control array — only input lanes:
 { "id": "agent_rocketride_1", "provider": "agent_rocketride",
-  "config": { "instructions": [], "max_waves": 10, "parameters": {} },
+  "config": { "instructions": [], "max_waves": 10 },
   "input": [{ "lane": "questions", "from": "chat_1" }] },
 // The LLM declares it is controlled BY the agent:
 { "id": "llm_openai_1", "provider": "llm_openai",
@@ -650,9 +653,9 @@ message points straight at the wiring to fix:
 
 ```json
 { "id": "pipe_tool_1", "provider": "tool_pipe",
-  "config": { "profile": "default", "default": {
+  "config": {
       "tool_description": "Runs the input through the sub-pipeline and returns the merged answer.",
-      "return_type": "answers" } },
+      "return_type": "answers" },
   "control": [{ "classType": "tool", "from": "agent_1" }] }
 ```
 
@@ -758,10 +761,10 @@ chat → agent_deepagent → response_answers
 
 ```json
 { "id": "agent_deepagent_1", "provider": "agent_deepagent",
-  "config": { "instructions": ["Plan, delegate to sub-agents when useful, synthesize."], "agent_description": "Orchestrator", "parameters": {} },
+  "config": { "instructions": ["Plan, delegate to sub-agents when useful, synthesize."], "agent_description": "Orchestrator" },
   "input": [{ "lane": "questions", "from": "chat_1" }] },
 { "id": "agent_deepagent_subagent_1", "provider": "agent_deepagent_subagent",
-  "config": { "description": "Researches topics on the web and reports findings.", "instructions": [], "parameters": {} },
+  "config": { "description": "Researches topics on the web and reports findings.", "instructions": [] },
   "control": [{ "classType": "deepagent", "from": "agent_deepagent_1" }] }
 ```
 
@@ -781,10 +784,10 @@ chat → agent_crewai_manager → response_answers
 
 ```json
 { "id": "agent_crewai_manager_1", "provider": "agent_crewai_manager",
-  "config": { "instructions": ["Delegate to the right specialist and synthesize one answer."], "parameters": {} },
+  "config": { "instructions": ["Delegate to the right specialist and synthesize one answer."] },
   "input": [{ "lane": "questions", "from": "chat_1" }] },
 { "id": "agent_crewai_subagent_1", "provider": "agent_crewai_subagent",
-  "config": { "role": "Financial Analyst", "instructions": [], "parameters": {} },
+  "config": { "role": "Financial Analyst", "instructions": [] },
   "control": [{ "classType": "crewai", "from": "agent_crewai_manager_1" }] }
 ```
 
@@ -801,7 +804,7 @@ chat → agent_llamaindex → response_answers
 	[controlled by agent: llm (required), tools (optional)]
 ```
 
-Config fields: `agent_description`, `instructions`, `parameters` (no `max_waves`, no memory).
+Config fields: `agent_description`, `instructions` (no `max_waves`, no memory).
 Wiring is identical to `agent_crewai`/`agent_langchain` — LLM and tools declare `control`
 pointing at `agent_llamaindex_1`.
 
@@ -809,14 +812,14 @@ pointing at `agent_llamaindex_1`.
 
 ```json
 { "id": "mcp_client_1", "provider": "mcp_client",
-  "config": { "profile": "streamable_http", "streamable_http": { "serverName": "mcp", "endpoint": "${ROCKETRIDE_MCP_ENDPOINT}" }, "parameters": {} },
+  "config": { "serverName": "mcp", "transport": "streamable-http", "streamable-http": { "endpoint": "${ROCKETRIDE_MCP_ENDPOINT}" } },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
-Connects to an external MCP server and exposes its tools to the controlling agent. Profiles:
-`RocketRide` (stdio, default — the bundled RocketRide MCP server), `streamable_http`
-(`endpoint` field), `sse` (legacy, `sse_endpoint` field). A plain `tool` node: control wiring
-only, no lanes.
+Connects to an external MCP server and exposes its tools to the controlling agent. Transports
+(`transport`): `streamable-http` (default, `endpoint` field), `stdio` (`commandLine`, default
+the bundled RocketRide MCP server), `sse` (legacy, `sse_endpoint` field). A plain `tool` node:
+control wiring only, no lanes.
 
 A published stdio server usually reads its API key from an environment variable: set it in
 `env`, which is added to the engine's environment for that process. `allowedTools` exposes
@@ -830,7 +833,7 @@ differently; an agent cannot set it. Stdio servers do not run on RocketRide Clou
   "config": { "serverName": "github", "transport": "stdio",
     "stdio": { "commandLine": "npx -y @modelcontextprotocol/server-github",
                "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${ROCKETRIDE_GITHUB_TOKEN}" } },
-    "allowedTools": [{ "toolName": "search_issues" }, { "toolName": "get_issue" }], "parameters": {} },
+    "allowedTools": [{ "toolName": "search_issues" }, { "toolName": "get_issue" }] },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
@@ -890,9 +893,9 @@ Three distinct mechanisms — choose deliberately:
 
 | Provider | Kind | Wiring |
 | --- | --- | --- |
-| `memory_internal` | Run-scoped agent scratchpad | `control: [{ "classType": "memory", "from": "<agent_rocketride id>" }]`; config `{ "type": "memory_internal" }`. Required (exactly 1) by `agent_rocketride` only |
-| `memory_persistent` | Cross-session session store (experimental) | **Data lanes, not control**: pass-through on `questions → questions` and `answers → answers`. Sits in the data path around the LLM; sessions keyed by `session_id` metadata. Profiles: `memory` (in-process, default), `redis` (production), `custom` |
-| `tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "tool_mem0" }` plus profile fields (`api_key`, `user_id`). Exposes `mem0.remember` / `mem0.recall`. Complements — does not replace — the agent's required `memory` node |
+| `memory_internal` | Run-scoped agent scratchpad | `control: [{ "classType": "memory", "from": "<agent_rocketride id>" }]`; config `{}`. Required (exactly 1) by `agent_rocketride` only |
+| `memory_persistent` | Cross-session session store (experimental) | **Data lanes, not control**: pass-through on `questions → questions` and `answers → answers`. Sits in the data path around the LLM; sessions keyed by `session_id` metadata. `backend`: `memory` (in-process, default), `redis` (production) |
+| `tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "tool_mem0" }` plus `api_key` and `user_id`. Exposes `mem0.remember` / `mem0.recall`. Complements — does not replace — the agent's required `memory` node |
 
 `memory_persistent` placement: wire `questions` from `chat_1` into `memory_persistent_1`, its
 `questions` output into the LLM, and the LLM's `answers` through a `memory_persistent` input
@@ -914,7 +917,7 @@ Three cloud parsers are drop-in alternatives to the built-in `parse` for the `ta
 text/table` step. `llamaparse` and `landing_ai_parse` take an API key (field name `api_key`, not
 `apikey`); `reducto` holds none:
 
-| Provider | Strengths | Key config (profile `default`) |
+| Provider | Strengths | Key config |
 | --- | --- | --- |
 | `llamaparse` | Complex layouts via LVM/agentic modes, markdown output | `api_key`, `parse_mode` (default `parse_page_with_lvm`), `lvm_model` |
 | `landing_ai_parse` | Landing.ai ADE (DPT-2): clean Markdown + tables | `api_key` (falls back to `${ROCKETRIDE_LANDING_AI_KEY}`), `region` |
@@ -927,8 +930,8 @@ returning partial results):
 
 ```json
 { "id": "landing_ai_extract_1", "provider": "landing_ai_extract",
-  "config": { "profile": "default", "default": { "api_key": "${ROCKETRIDE_LANDING_AI_KEY}",
-      "schema_file": "data:application/json;base64,...", "strict": false }, "parameters": {} },
+  "config": { "api_key": "${ROCKETRIDE_LANDING_AI_KEY}",
+      "schema_file": "data:application/json;base64,...", "strict": false },
   "input": [{ "lane": "text", "from": "landing_ai_parse_1" }] }
 ```
 
@@ -949,13 +952,12 @@ All three TTS nodes accept `text`, `documents`, `questions`, or `answers` and em
 
 | Provider | Output | Key config |
 | --- | --- | --- |
-| `audio_tts` (Kokoro-82M, on-server, no key) | WAV | profile `kokoro`; `kokoro_voice` (default `af_heart`) |
-| `tts_openai` | MP3 | profiles `gpt-4o-mini-tts` (default), `tts-1`, `tts-1-hd`; `voice` (default `alloy`); the key is the node's OpenAI connection |
-| `tts_elevenlabs` | MP3 | profiles `eleven_multilingual_v2` (default), `eleven_turbo_v2_5`, `eleven_flash_v2_5`, `eleven_v3`; `voice` (a voice_id); the key is the node's ElevenLabs connection |
+| `audio_tts` (Kokoro-82M, on-server, no key) | WAV | `kokoro_voice` (default `af_heart`) |
+| `tts_openai` | MP3 | `model` `gpt-4o-mini-tts` (default), `tts-1`, `tts-1-hd`; `voice` (default `alloy`); the key is the node's OpenAI connection |
+| `tts_elevenlabs` | MP3 | `model` `eleven_multilingual_v2` (default), `eleven_turbo_v2_5`, `eleven_flash_v2_5`, `eleven_v3`; `voice` (a voice_id); the key is the node's ElevenLabs connection |
 
 The two cloud nodes take no `apikey`: each one's key is its connection, chosen in Settings >
-Agent Connections. Config follows the standard profile shape — `{ "profile":
-"eleven_multilingual_v2", "parameters": {} }` — with input `{ "lane": "answers", "from": "llm_openai_1" }`; `response_audio` then takes
+Agent Connections. Config is flat — `{ "model": "eleven_multilingual_v2" }` — with input `{ "lane": "answers", "from": "llm_openai_1" }`; `response_audio` then takes
 `{ "lane": "audio", "from": "tts_1" }` with config `{ "laneName": "audio" }`.
 
 **Returning the artifact:** `response_audio` returns the audio inline — under the response
@@ -977,7 +979,7 @@ dropper → parse → ...processing... → filestore → response_json
 accepts `client.send()` / `client.send_files()`. Uploads flow through the pipeline as raw objects on
 `tags` — **the dropper does not save them anywhere**. Anything you want to keep must be
 written explicitly, and the sink for that is `filestore`, config
-`{ "profile": "default", "default": { "targetDir": "output/", "emitUrl": true }, "parameters": {} }`:
+`{ "targetDir": "output/", "emitUrl": true }`:
 
 - `filestore` accepts `documents`/`text`/`table`/`image`/`audio`/`video` — not `tags`, so it
   persists processed lane data, not the raw upload (media lanes do carry the original bytes;
@@ -997,11 +999,10 @@ webhook → twelvelabs → response_text
 ```
 
 `twelvelabs` sends each incoming `video` stream to the TwelveLabs Pegasus model and emits the
-generated analysis as `text`. Config is profile `default` with `instructions` — an array
-used as the analysis prompt, default `Describe this video.` — and no `apikey`: the key is a
-connection, chosen in Settings > Agent Connections:
-`"config": { "profile": "default", "default": {
-"instructions": ["List the key scenes and summarize the narrative."] }, "parameters": {} }`.
+generated analysis as `text`. Config is `instructions` — an array used as the analysis
+prompt, default `Describe this video.` — and no `apikey`: the key is a connection, chosen in
+Settings > Agent Connections:
+`"config": { "instructions": ["List the key scenes and summarize the narrative."] }`.
 
 Know what it is: **per-video analysis, not a search index.** Each video is uploaded to a
 temporary index that is deleted after the answer returns — nothing accumulates or stays
@@ -1025,7 +1026,7 @@ answers against whatever `documents` you also wire in (e.g. from the RAG store):
 
 ```json
 { "id": "guard_out_1", "provider": "guardrails",
-  "config": { "profile": "strict", "strict": { "policy_mode": "block" }, "parameters": {} },
+  "config": { "profile": "strict", "strict": { "policy_mode": "block" } },
   "input": [
     { "lane": "answers", "from": "llm_openai_1" },
     { "lane": "documents", "from": "qdrant_1" } ] }
@@ -1130,10 +1131,10 @@ How they differ from `llm_*`: `llm_openai` and friends consume `questions` and a
 per-question (or serve agents via `control`); `image_vision_*` cannot be invoked by an agent
 and take no `questions` — they apply one configured prompt to every image that flows past.
 Use them for batch annotation/OCR/description; use a vision-capable `llm_*` behind `chat` for
-free-form questions. Default profiles: OpenAI `gpt-4.1`, Gemini `2.5 Flash`, Mistral `Large
-3`, Ollama `llama3.2-vision:11b` (local; profile carries `serverbase`). The `documents` route
-feeds indexing: vision text → `preprocessor_langchain` → embedding → store makes video frames
-or image sets searchable.
+free-form questions. Default models: OpenAI `gpt-4.1`, Gemini `models/gemini-2.5-flash`,
+Mistral `mistral-large-2512`, Ollama `llama3.2-vision:11b` (local; `serverbase` sets its
+server). The `documents` route feeds indexing: vision text → `preprocessor_langchain` →
+embedding → store makes video frames or image sets searchable.
 
 ### Pattern 25: Image operations in batch
 
@@ -1165,7 +1166,7 @@ Both are `image → image` + `text` nodes, one result pair per frame:
 
 | Provider | `image` out | `text` out | Config |
 | --- | --- | --- | --- |
-| `pose_estimation` | Frame annotated with skeleton + keypoints | JSON array of persons (box + 17 COCO keypoints) | profiles `rtmpose-tiny`/`-medium` (default)/`-large`; `threshold` (default 0.3); `max_persons` (default 20) |
+| `pose_estimation` | Frame annotated with skeleton + keypoints | JSON array of persons (box + 17 COCO keypoints) | `model` `rtmpose-tiny`/`-medium` (default)/`-large`; `threshold` (default 0.3); `max_persons` (default 20) |
 | `depth_estimate` | Colorized depth map (red = near, blue = far) | JSON stats `{min, max, mean}` | profile `v2-small` (Depth Anything V2); `maxEdge` (default 1024) |
 
 Each output lane is produced only when something downstream listens on it — wire `text` to a
@@ -1186,9 +1187,9 @@ document per extracted row (feed that to embedding → store to index rows):
 
 ```json
 { "id": "extract_data_1", "provider": "extract_data",
-  "config": { "profile": "default", "default": { "fields": [
+  "config": { "fields": [
       { "column": "invoice_number", "type": "text", "defval": "" },
-      { "column": "total", "type": "decimal", "defval": "" } ] }, "parameters": {} },
+      { "column": "total", "type": "decimal", "defval": "" } ] },
   "input": [{ "lane": "text", "from": "parse_1" }] }
 ```
 
@@ -1263,8 +1264,7 @@ use `db_postgres` for SQL, PostgreSQL (pgvector), provider `postgres`, for vecto
   "config": { "folder": "skills", "skills": [
     { "skillName": "release-notes",
       "skillDescription": "Write release notes from merged changes. Use when asked for release notes or a changelog.",
-      "skillInstructions": "Group the changes into Added, Fixed and Changed. One short sentence per change." } ],
-    "parameters": {} },
+      "skillInstructions": "Group the changes into Added, Fixed and Changed. One short sentence per change." } ] },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
@@ -1293,7 +1293,7 @@ through `ocr`, whose text merges into the same `ner` node.
 {
 	"components": [
 		{ "id": "webhook_1", "provider": "webhook",
-		  "config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "webhook" } },
+		  "config": { "hideForm": true, "mode": "Source", "type": "webhook" } },
 		{ "id": "parse_1", "provider": "parse", "config": {},
 		  "input": [{ "lane": "tags", "from": "webhook_1" }] },
 		{ "id": "ocr_1", "provider": "ocr", "config": {},
@@ -1323,15 +1323,15 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 {
 	"components": [
 		{ "id": "chat_1", "provider": "chat",
-		  "config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "chat" } },
+		  "config": { "hideForm": true, "mode": "Source", "type": "chat" } },
 		{ "id": "embedding_transformer_1", "provider": "embedding_transformer",
-		  "config": { "profile": "miniLM", "parameters": {} },
+		  "config": { "profile": "miniLM" },
 		  "input": [{ "lane": "questions", "from": "chat_1" }] },
 		{ "id": "qdrant_1", "provider": "qdrant",
 		  "config": { "collection": "documents" },
 		  "input": [{ "lane": "questions", "from": "embedding_transformer_1" }] },
 		{ "id": "prompt_1", "provider": "prompt",
-		  "config": { "instructions": ["Use the provided context to answer the question. If the context is not relevant, say so."], "parameters": {} },
+		  "config": { "instructions": ["Use the provided context to answer the question. If the context is not relevant, say so."] },
 		  "input": [
 			{ "lane": "documents", "from": "qdrant_1" },
 			{ "lane": "questions", "from": "qdrant_1" }
@@ -1389,7 +1389,7 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
 - [ ] `project_id` is a fresh literal GUID (never a variable, never reused)
 - [ ] Every component `id` unique; every `provider` exists in the catalog (`getServices()`)
 - [ ] Every component has a `config` object (even `{}`)
-- [ ] Source config has all of `hideForm`, `mode: "Source"`, `parameters`, `type`
+- [ ] Source config has all of `hideForm`, `mode: "Source"`, `type` (a source with no `mode` in its schema is named in top-level `source`)
 - [ ] More than one start? Top-level `source` names the entry component
 - [ ] Lane types match on every connection (upstream output = downstream input, per catalog)
 - [ ] Non-source, non-invoked components all have `input`; no cycles, no orphans
@@ -1397,7 +1397,8 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
       (`agent_rocketride`: exactly 1 llm + exactly 1 memory; managers: their sub-agent channels)
 - [ ] Sub-pipelines self-contained: no data input into `tool_pipe`, no node shared between two
       control roots, no merge back into the main flow; each branch ends in its own response node
-- [ ] `memory_internal` config includes `"type": "memory_internal"`; agent configs include `"parameters": {}`
+- [ ] Every config key is one the node's schema declares: no `"parameters": {}` stub, no
+      `apikey` on a node that runs on a connection; `memory_internal` config is `{}`
 - [ ] Secrets via `${ROCKETRIDE_*}` only; every variable has a value (in a local checkout,
       present in `.env` and named in `.env.example`)
 - [ ] Ingestion-only pipelines end in a store; response nodes only where results return to the client

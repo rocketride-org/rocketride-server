@@ -93,7 +93,7 @@ Pipeline configurations may reference `${ROCKETRIDE_*}` placeholders. When you c
 ROCKETRIDE_OPENAI_KEY=sk-...
 ```
 
-**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. The service's server and key are the connection's, chosen in Settings > Agent Connections; any other config value (an LLM node's `apikey`) may still be `${ROCKETRIDE_*}`.
+**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. The service's server and key are the connection's, chosen in Settings > Agent Connections; any other config value (Pinecone's `apikey`) may still be `${ROCKETRIDE_*}`.
 
 **Example pipeline configuration (real providers):**
 
