@@ -62,6 +62,7 @@ using namespace engine;
 #include <engLib/monitor/Console.hpp>
 #include <engLib/monitor/Test.hpp>
 #include <engLib/sysinfo/SysInfo.hpp>
+#include <engLib/monitor/OutputSink.hpp>
 #include <engLib/monitor/App.hpp>
 #include <engLib/monitor/init.h>
 

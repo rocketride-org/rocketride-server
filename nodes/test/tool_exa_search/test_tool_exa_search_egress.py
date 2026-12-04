@@ -290,6 +290,26 @@ def test_a_refused_search_is_a_failed_result_naming_the_status():
     assert result['error'] == 'Exa search request failed (HTTP 401): HTTPError'
 
 
+def test_a_refusal_by_the_egress_proxy_names_the_proxys_reason():
+    # R344 L2: it read "(HTTP 403): HTTPError", the proxy's reason dropped
+    def upstream(request):
+        return httpx.Response(
+            403,
+            headers={'x-rr-proxy': 'refused'},
+            json={'error': 'request_not_allowed', 'message': 'The exa credential does not allow this request'},
+        )
+
+    with http_client(
+        egress_credential(f'http://127.0.0.1:7480{_BASE}'), transport=httpx.MockTransport(upstream)
+    ) as client:
+        result = _search(client, {'query': 'q'})
+
+    assert result['success'] is False
+    assert result['error'] == (
+        'Exa search request refused by the egress proxy: The exa credential does not allow this request'
+    )
+
+
 def test_a_reply_that_is_not_json_is_a_failed_result():
     def upstream(request):
         return httpx.Response(200, text='<html>not json</html>')

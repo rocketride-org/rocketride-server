@@ -261,6 +261,31 @@ def test_a_map_returns_the_url_of_each_link_of_either_shape(monkeypatch):
 # =============================================================================
 
 
+def test_a_refusal_by_the_egress_proxy_is_named_in_its_words_never_as_firecrawls(monkeypatch, sleeps):
+    # R344 L2: it read "Website Not Supported: Failed to scrape. request_not_allowed ..."
+    refusal = {'error': 'request_not_allowed', 'message': 'The firecrawl credential does not allow this request'}
+    with _Firecrawl((403, refusal, {'x-rr-proxy': 'refused'})) as upstream:
+        tools = _tools(monkeypatch, upstream)
+        with pytest.raises(_api.FirecrawlError) as raised:
+            tools.scrape_url({'url': 'https://example.com'})
+
+    assert raised.value.status_code == 403
+    assert str(raised.value) == (
+        'Firecrawl request refused by the egress proxy: The firecrawl credential does not allow this request'
+    )
+    assert len(upstream.requests) == 1 and sleeps == []
+
+
+def test_a_bad_gateway_from_the_egress_proxy_is_still_retried(monkeypatch, sleeps):
+    refusal = {'error': 'upstream_unreachable', 'message': 'firecrawl could not be reached'}
+    with _Firecrawl((502, refusal, {'x-rr-proxy': 'refused'})) as upstream:
+        tools = _tools(monkeypatch, upstream)
+        with pytest.raises(_api.FirecrawlError, match='refused by the egress proxy: firecrawl could not be reached'):
+            tools.map_url({'url': 'https://example.com'})
+
+    assert len(upstream.requests) > 1
+
+
 def test_payment_required_is_raised_at_once_with_firecrawls_message(monkeypatch, sleeps):
     with _Firecrawl((402, {'success': False, 'error': 'Insufficient credits'})) as upstream:
         tools = _tools(monkeypatch, upstream)
