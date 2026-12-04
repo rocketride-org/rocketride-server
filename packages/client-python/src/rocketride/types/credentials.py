@@ -47,9 +47,10 @@ Types Defined:
     AgentConnections: An agent with the nodes that need a connection.
 """
 
-from typing import Any, Literal, Optional, TypedDict
+from typing import Any, Literal, Optional
 
-from typing_extensions import NotRequired
+# TypedDict comes with NotRequired: on Python 3.10, typing's TypedDict takes typing_extensions' NotRequired as required
+from typing_extensions import NotRequired, TypedDict
 
 #: Whose credential it is: the person's own, a team's, or the org's.
 CredentialScope = Literal['user', 'team', 'org']
