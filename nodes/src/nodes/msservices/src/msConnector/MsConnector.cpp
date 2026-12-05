@@ -181,28 +181,28 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
                 response,
                 [](http_response &res) { return res.extract_json(); });
 
-            web::json::object object = value.as_object();
-
-            if (object[U_STRING_T("access_token")].is_null() ||
-                object[U_STRING_T("expires_in")].is_null() ||
-                object[U_STRING_T("token_type")].is_null()) {
+            // The sign-in's answer: an object with the token, its lifetime
+            // and its type, each of its own type, checked before it is read
+            if (auto ccode = graphObject(value, "the sign-in")) return ccode;
+            if (!value.has_string_field(U_STRING_T("access_token")) ||
+                !value.has_number_field(U_STRING_T("expires_in")) ||
+                !value.has_string_field(U_STRING_T("token_type"))) {
                 return APERR(Ec::NotFound, "Credential failed, please check");
             }
 
             // store refresh token in keystore if needed
-            if (keyStore && hasField(object, "refresh_token")) {
-                Text newRefreshToken =
-                    object.at(U_STRING_T("refresh_token")).as_string();
+            if (keyStore &&
+                value.has_string_field(U_STRING_T("refresh_token"))) {
+                Text newRefreshToken = graphText(value, "refresh_token");
                 keyStore->setSecureValue(
                     REFRESH_TOKEN_KEY,
                     m_msConfig->m_refreshTokenHash + "/" + newRefreshToken);
             }
 
             oauth2_token token;
-            token.set_access_token(
-                object[U_STRING_T("access_token")].as_string());
-            token.set_expires_in(object[U_STRING_T("expires_in")].as_integer());
-            token.set_token_type(object[U_STRING_T("token_type")].as_string());
+            token.set_access_token(graphText(value, "access_token"));
+            token.set_expires_in(graphInteger(value, "expires_in"));
+            token.set_token_type(graphText(value, "token_type"));
 
             int64_t expiry = token.expires_in();
             // expire our token 5 minutes before actual expiry, 300 sec = 5 min
@@ -485,7 +485,11 @@ ErrorOr<Text> MsNode::getUserId(const Text &user) noexcept {
     web::json::value value = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    return value[U_STRING_T("id")].as_string();
+    if (auto ccode = graphObject(value, "a user lookup")) return ccode;
+    if (!value.has_string_field(U_STRING_T("id")))
+        return APERR(Ec::InvalidJson,
+                     "Microsoft Graph's answer to a user lookup holds no id");
+    return Text{graphText(value, "id")};
 }
 
 //-----------------------------------------------------------------
@@ -524,29 +528,29 @@ ErrorOr<Text> MsNode::getUserMailAddress(const Text &userId) noexcept {
         web::json::value value = extract_data<web::json::value>(
             response, [](http_response &res) { return res.extract_json(); });
 
+        // The answer an object, each member read only when it is a string
+        if (auto ccode = graphObject(value, "a user's mail lookup"))
+            return ccode;
+
         // Check if the JSON contains the "mail" field
-        if (value.has_field(U_STRING_T("mail")) &&
-            !value[U_STRING_T("mail")].is_null()) {
-            return value[U_STRING_T("mail")].as_string();
+        if (value.has_string_field(U_STRING_T("mail"))) {
+            return Text{graphText(value, "mail")};
         }
 
-        if (value.has_field(U_STRING_T("identities")) &&
-            value[U_STRING_T("identities")].is_array()) {
-            web::json::array identities =
-                value[U_STRING_T("identities")].as_array();
-            for (web::json::value &identity : identities) {
-                if (identity.has_field(U_STRING_T("signInType")) &&
-                    identity[U_STRING_T("signInType")].as_string() ==
+        if (value.has_array_field(U_STRING_T("identities"))) {
+            const auto &identities =
+                value.at(U_STRING_T("identities")).as_array();
+            for (const web::json::value &identity : identities) {
+                if (graphText(identity, "signInType") ==
                         U_STRING_T("emailAddress") &&
-                    identity.has_field(U_STRING_T("issuerAssignedId"))) {
-                    return identity[U_STRING_T("issuerAssignedId")].as_string();
+                    identity.has_string_field(U_STRING_T("issuerAssignedId"))) {
+                    return Text{graphText(identity, "issuerAssignedId")};
                 }
             }
         }
 
-        if (value.has_field(U_STRING_T("userPrincipalName")) &&
-            !value[U_STRING_T("userPrincipalName")].is_null()) {
-            return value[U_STRING_T("userPrincipalName")].as_string();
+        if (value.has_string_field(U_STRING_T("userPrincipalName"))) {
+            return Text{graphText(value, "userPrincipalName")};
         } else {
             return MONERR(warning, Ec::Warning, "User email not found", userId);
         }
@@ -592,9 +596,8 @@ ErrorOr<const std::list<Text>> MsNode::getAllUsers() noexcept {
 
     for (const auto &allValues : values.getValues()) {
         for (const auto &user : allValues) {
-            if (hasField(user, "userPrincipalName")) {
-                users.push_back(
-                    user.at(U_STRING_T("userPrincipalName")).as_string());
+            if (user.has_string_field(U_STRING_T("userPrincipalName"))) {
+                users.push_back(Text{graphText(user, "userPrincipalName")});
             }
         }
     }
@@ -742,19 +745,20 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
         return msContainer;
     }
 
-    // Get json data
+    // Get json data: a listing page, its shape checked before it is read
     web::json::value responseValue = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    web::json::array values = responseValue[U_STRING_T("value")].as_array();
-    msContainer.pushValues(values);
+    auto values = graphValues(responseValue, url);
+    if (!values) return values.ccode();
+    msContainer.pushValues(*values);
     // callback
     if (auto callbackCcode = callback(msContainer)) {
         MONERR(warning, Ec::Warning, "Call back failed");
         msContainer.cleanValues();
     }
     // get next link values
-    while (responseValue.has_field(U_STRING_T("@odata.nextLink"))) {
+    while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
         // check if config has expired
         if (m_msConfig->m_expires_at <= std::time(0))
             if (auto ccode = requestToken()) {
@@ -762,9 +766,8 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
                 return msContainer;
             }
 
-        http_client tempClient(
-            responseValue[U_STRING_T("@odata.nextLink")].as_string(),
-            getHttpConfig());
+        http_client tempClient(graphText(responseValue, "@odata.nextLink"),
+                               getHttpConfig());
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {
             return request(tempClient, methods::GET);
@@ -778,7 +781,7 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
         if (ccode.hasCcode() ||
             ccode.value().status_code() == web::http::status_codes::NotFound) {
             MONERR(warning, Ec::Warning, "Items not found",
-                   responseValue[U_STRING_T("@odata.nextLink")].as_string());
+                   Text{graphText(responseValue, "@odata.nextLink")});
             break;
         }
         http_response responseNextLink = ccode.value();
@@ -787,9 +790,9 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
             responseNextLink,
             [](http_response &res) { return res.extract_json(); });
 
-        web::json::array nextLinkValues =
-            responseValue[U_STRING_T("value")].as_array();
-        msContainer.pushValues(nextLinkValues);
+        auto nextLinkValues = graphValues(responseValue, url);
+        if (!nextLinkValues) return nextLinkValues.ccode();
+        msContainer.pushValues(*nextLinkValues);
 
         // callback
         if (auto callbackCcode = callback(msContainer)) {
@@ -800,9 +803,8 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
         }
         msContainer.cleanValues();
     }
-    if (responseValue.has_field(U_STRING_T("@odata.deltaLink"))) {
-        Text deltaLink(
-            responseValue[U_STRING_T("@odata.deltaLink")].as_string());
+    if (responseValue.has_string_field(U_STRING_T("@odata.deltaLink"))) {
+        Text deltaLink(graphText(responseValue, "@odata.deltaLink"));
         auto test = deltaLink.slice(deltaKey);
         msContainer.setSyncToken(Text(test.second));
     }
@@ -836,21 +838,22 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
     if (response.status_code() == status_codes::Gone) {
         return msContainer;
     }
+    // A listing page, its shape checked before it is read
     web::json::value responseValue = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    web::json::array values = responseValue[U_STRING_T("value")].as_array();
-    msContainer.pushValues(values);
-    while (responseValue.has_field(U_STRING_T("@odata.nextLink"))) {
+    auto values = graphValues(responseValue, url);
+    if (!values) return values.ccode();
+    msContainer.pushValues(*values);
+    while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
         // check if config has expired
         if (m_msConfig->m_expires_at <= std::time(0))
             if (auto ccode = requestToken()) {
                 return msContainer;
             }
 
-        http_client tempClient(
-            responseValue[U_STRING_T("@odata.nextLink")].as_string(),
-            getHttpConfig());
+        http_client tempClient(graphText(responseValue, "@odata.nextLink"),
+                               getHttpConfig());
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {
             return request(tempClient, methods::GET);
@@ -868,13 +871,12 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
             responseNextLink,
             [](http_response &res) { return res.extract_json(); });
 
-        web::json::array nextLinkValues =
-            responseValue[U_STRING_T("value")].as_array();
-        msContainer.pushValues(nextLinkValues);
+        auto nextLinkValues = graphValues(responseValue, url);
+        if (!nextLinkValues) return nextLinkValues.ccode();
+        msContainer.pushValues(*nextLinkValues);
     }
-    if (responseValue.has_field(U_STRING_T("@odata.deltaLink"))) {
-        Text deltaLink(
-            responseValue[U_STRING_T("@odata.deltaLink")].as_string());
+    if (responseValue.has_string_field(U_STRING_T("@odata.deltaLink"))) {
+        Text deltaLink(graphText(responseValue, "@odata.deltaLink"));
         auto test = deltaLink.slice(deltaKey);
         msContainer.setSyncToken(Text(test.second));
     }
@@ -913,6 +915,7 @@ ErrorOr<MsContainer> MsNode::requestValue(const method &, Text url,
 
     web::json::value responseValue = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
+    if (auto ccode = graphObject(responseValue, url)) return ccode;
 
     // create array of 1, MsContainer works with array
     web::json::value values = web::json::value::array(1);

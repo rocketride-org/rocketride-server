@@ -136,6 +136,55 @@ inline static bool hasField(const web::json::object &object,
     return object.find(U_STRING_T(key)) != object.end();
 }
 
+//-----------------------------------------------------------------------------
+// Checked reads of a Graph answer. Every caller is noexcept, and cpprest's
+// as_array, as_object, as_string and as_integer throw on a value of another
+// shape (a null body from an answer that did not parse, a non-JSON body, a
+// member of another type), which would end the engine. So the shape is
+// checked before anything is read: a body that is not what Graph sends fails
+// its request with a clear error; a member of another type reads as empty
+//-----------------------------------------------------------------------------
+
+/// Whether a Graph answer's body is a JSON object; an error naming the
+/// request when it is not
+inline static Error graphObject(const web::json::value &body,
+                                TextView what) noexcept {
+    if (body.is_object()) return {};
+    return APERR(Ec::InvalidJson, "Microsoft Graph's answer to", what,
+                 "is not a JSON object");
+}
+
+/// A Graph listing's page: an object whose "value" is an array of objects
+inline static ErrorOr<web::json::array> graphValues(
+    const web::json::value &body, TextView what) noexcept {
+    if (auto ccode = graphObject(body, what)) return ccode;
+    if (!body.has_array_field(U_STRING_T("value")))
+        return APERR(Ec::InvalidJson, "Microsoft Graph's answer to", what,
+                     "holds no \"value\" array");
+    const auto &values = body.at(U_STRING_T("value")).as_array();
+    for (const auto &value : values)
+        if (!value.is_object())
+            return APERR(Ec::InvalidJson, "Microsoft Graph's answer to", what,
+                         "lists an entry that is not a JSON object");
+    return values;
+}
+
+/// A string member, or empty when the value is not an object or the member
+/// is missing or not a string
+inline static utility::string_t graphText(const web::json::value &object,
+                                          const Text &key) noexcept {
+    if (!object.has_string_field(U_STRING_T(key))) return {};
+    return object.at(U_STRING_T(key)).as_string();
+}
+
+/// An integer member, or 0 when it is missing or not an integer
+inline static int graphInteger(const web::json::value &object,
+                               const Text &key) noexcept {
+    if (!object.has_number_field(U_STRING_T(key))) return 0;
+    const auto &number = object.at(U_STRING_T(key));
+    return number.is_integer() ? number.as_integer() : 0;
+}
+
 inline static void waitBeforeNextRequest() noexcept {
     ap::async::sleep(time::seconds(DEFAULT_WAIT));
 }

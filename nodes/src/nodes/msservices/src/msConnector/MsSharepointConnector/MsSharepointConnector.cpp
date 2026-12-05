@@ -99,10 +99,11 @@ ErrorOr<Text> MsSharepointNode::getUploadSession(
     web::json::value values = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    if (!hasField(values, "uploadUrl"))
+    if (auto ccode = graphObject(values, "an upload session")) return ccode;
+    if (!values.has_string_field(U_STRING_T("uploadUrl")))
         return MONERR(warning, Ec::Warning, "request failed to upload");
 
-    return getValue(values, "uploadUrl").as_string();
+    return Text{graphText(values, "uploadUrl")};
 }
 
 //------------------------------------------------------------------
@@ -318,8 +319,9 @@ ErrorOr<Text> MsSharepointNode::getDownloadUrl(const Entry &entry) noexcept {
     web::json::value data = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    if (data.has_field(U_STRING_T("@microsoft.graph.downloadUrl"))) {
-        return data[U_STRING_T("@microsoft.graph.downloadUrl")].as_string();
+    if (auto ccode = graphObject(data, "a download link")) return ccode;
+    if (data.has_string_field(U_STRING_T("@microsoft.graph.downloadUrl"))) {
+        return Text{graphText(data, "@microsoft.graph.downloadUrl")};
     }
     return APERR(Ec::InvalidDocument, "Does not exists");
 }
@@ -415,11 +417,9 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
     web::json::value responseValues = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    if (!hasField(responseValues, "value")) {
-        return MONERR(warning, Ec::Warning, "There are no sites");
-    }
-    web::json::array values = getValue(responseValues, "value").as_array();
-    for (auto &value : values) {
+    auto values = graphValues(responseValues, "the list of sites");
+    if (!values) return values.ccode();
+    for (auto &value : *values) {
         Text siteId = findSiteId(value, siteName);
         if (!siteId.empty()) return siteId;
     }
@@ -427,14 +427,13 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
     // read the first page's link forever before, so a site past page one
     // was fetched without end), up to a cap
     size_t pages = 1;
-    while (hasField(responseValues, "@odata.nextLink")) {
+    while (responseValues.has_string_field(U_STRING_T("@odata.nextLink"))) {
         if (++pages > SHAREPOINT_MAX_PAGES)
             return MONERR(warning, Ec::Warning,
                           "Site lookup stopped after", SHAREPOINT_MAX_PAGES,
                           "pages of sites without finding", siteName);
-        http_client tempClient(
-            getValue(responseValues, "@odata.nextLink").as_string(),
-            getHttpConfig());
+        http_client tempClient(graphText(responseValues, "@odata.nextLink"),
+                               getHttpConfig());
         http_response responseNextLink;
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {
@@ -450,11 +449,9 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
 
         responseValues = extract_data<web::json::value>(
             response, [](http_response &res) { return res.extract_json(); });
-        if (!hasField(responseValues, "value"))
-            return MONERR(warning, Ec::Warning, "There are no sites");
-
-        values = getValue(responseValues, "value").as_array();
-        for (auto &value : values) {
+        values = graphValues(responseValues, "the list of sites");
+        if (!values) return values.ccode();
+        for (auto &value : *values) {
             Text siteId = findSiteId(value, siteName);
             if (!siteId.empty()) return siteId;
         }
@@ -488,11 +485,12 @@ ErrorOr<Text> MsSharepointNode::getDriveRoot(const Text &siteId,
     web::json::value values = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    if (!hasField(values, "id")) {
+    if (auto ccode = graphObject(values, "a drive's root")) return ccode;
+    if (!values.has_string_field(U_STRING_T("id"))) {
         return MONERR(warning, Ec::Warning, "Root does not exists for ",
                       siteId);
     }
-    return getValue(values, "id").as_string();
+    return Text{graphText(values, "id")};
 }
 
 //-----------------------------------------------------------------
@@ -569,30 +567,26 @@ ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(
     web::json::value responseValues = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    if (!hasField(responseValues, "value")) {
-        return APERR(Ec::Failed, "There are no sites");
-    }
+    auto values = graphValues(responseValues, "a list of items");
+    if (!values) return values.ccode();
 
-    web::json::array values = getValue(responseValues, "value").as_array();
-
-    for (auto &value : values) {
-        if (!hasField(value, "id")) {
+    for (auto &value : *values) {
+        if (!value.has_string_field(U_STRING_T("id"))) {
             continue;
         }
-        ids.push_back(getValue(value, "id").as_string());
+        ids.push_back(graphText(value, "id"));
     }
 
     // Each page names the next: the loop reads the page it just fetched (the
     // first page's link was read forever before), up to a cap
     size_t pages = 1;
-    while (hasField(responseValues, "@odata.nextLink")) {
+    while (responseValues.has_string_field(U_STRING_T("@odata.nextLink"))) {
         if (++pages > SHAREPOINT_MAX_PAGES)
             return MONERR(warning, Ec::Warning, "Item lookup stopped after",
                           SHAREPOINT_MAX_PAGES, "pages");
         http_request requestNextLink(methods::GET);
-        http_client tempClient(
-            getValue(responseValues, "@odata.nextLink").as_string(),
-            getHttpConfig());
+        http_client tempClient(graphText(responseValues, "@odata.nextLink"),
+                               getHttpConfig());
         http_response responseNextLink;
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {
@@ -607,15 +601,13 @@ ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(
 
         responseValues = extract_data<web::json::value>(
             response, [](http_response &res) { return res.extract_json(); });
-        if (!hasField(responseValues, "value"))
-            return MONERR(warning, Ec::Warning, "Items not found");
-
-        values = getValue(responseValues, "value").as_array();
-        for (auto &value : values) {
-            if (!hasField(value, "id")) {
+        values = graphValues(responseValues, "a list of items");
+        if (!values) return values.ccode();
+        for (auto &value : *values) {
+            if (!value.has_string_field(U_STRING_T("id"))) {
                 continue;
             }
-            ids.push_back(getValue(value, "id").as_string());
+            ids.push_back(graphText(value, "id"));
         }
     }
     return ids;
@@ -684,16 +676,15 @@ void MsSharepointNode::clearSizes() noexcept {
 //------------------------------------------------------------------
 Text MsSharepointNode::findSiteId(web::json::value &value,
                                   const Text &siteName) noexcept {
-    if (!hasField(value, "id")) {
+    if (!value.has_string_field(U_STRING_T("id"))) {
         return {};
     }
     if (hasField(value, "displayName")) {
-        if (0 == Utf8icmp(siteName,
-                          Text(getValue(value, "displayName").as_string())))
-            return getValue(value, "id").as_string();
+        if (0 == Utf8icmp(siteName, Text(graphText(value, "displayName"))))
+            return graphText(value, "id");
     } else if (hasField(value, "name")) {
-        if (0 == Utf8icmp(siteName, Text(getValue(value, "name").as_string())))
-            return getValue(value, "id").as_string();
+        if (0 == Utf8icmp(siteName, Text(graphText(value, "name"))))
+            return graphText(value, "id");
     }
     return {};
 }
@@ -807,9 +798,10 @@ ErrorOr<const std::list<DriveInfo>> MsSharepointNode::getAllDrives(
     for (auto &allValues : values.getValues()) {
         for (auto &it : allValues) {
             DriveInfo drive;
-            if (hasField(it, "id") && hasField(it, "name")) {
-                drive.driveId = it[U_STRING_T("id")].as_string();
-                drive.driveName = it[U_STRING_T("name")].as_string();
+            if (it.has_string_field(U_STRING_T("id")) &&
+                it.has_string_field(U_STRING_T("name"))) {
+                drive.driveId = graphText(it, "id");
+                drive.driveName = graphText(it, "name");
                 drives.push_back(drive);
             }
         }
@@ -842,9 +834,10 @@ ErrorOr<const std::list<SiteInfo>> MsSharepointNode::getAllSites() noexcept {
     for (auto &allValues : values.getValues()) {
         for (auto &it : allValues) {
             SiteInfo site;
-            if (hasField(it, "id") && hasField(it, "displayName")) {
-                site.siteId = it[U_STRING_T("id")].as_string();
-                site.siteName = it[U_STRING_T("displayName")].as_string();
+            if (it.has_string_field(U_STRING_T("id")) &&
+                it.has_string_field(U_STRING_T("displayName"))) {
+                site.siteId = graphText(it, "id");
+                site.siteName = graphText(it, "displayName");
                 sites.push_back(site);
             }
         }
@@ -1021,14 +1014,14 @@ ErrorOr<Text> MsSharepointNode::getItemPath(const Text &siteId,
     web::json::value value = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    web::json::value parentIdObject;
-    if (value.has_field(U_STRING_T("parentReference")))
-        parentIdObject = value[U_STRING_T("parentReference")];
-    else
+    // An answer that is not an object is a failed lookup, not "not there"
+    if (auto ccode = graphObject(value, "an item's lookup")) return ccode;
+    if (!value.has_object_field(U_STRING_T("parentReference")))
         return MONERR(warning, Ec::NotFound, "Items not found");
+    const auto &parentIdObject = value.at(U_STRING_T("parentReference"));
 
-    if (parentIdObject.has_field(U_STRING_T("path"))) {
-        Text tempUrl = parentIdObject[U_STRING_T("path")].as_string();
+    if (parentIdObject.has_string_field(U_STRING_T("path"))) {
+        Text tempUrl = graphText(parentIdObject, "path");
         auto pos = tempUrl.find(":");
         // The folder's path in the drive, after "root:": empty for an item
         // at the drive's root ("/drives/<id>/root:"), which is found, not
@@ -1198,7 +1191,10 @@ ErrorOr<Text> MsSharepointNode::getItemId(const Text &siteId,
     web::json::value jsonData = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    if (hasField(jsonData, "id")) return getValue(jsonData, "id").as_string();
+    if (auto ccode = graphObject(jsonData, "an item's lookup by path"))
+        return ccode;
+    if (jsonData.has_string_field(U_STRING_T("id")))
+        return Text{graphText(jsonData, "id")};
     return {};
 }
 
@@ -1242,16 +1238,20 @@ Error MsSharepointNode::getParents(const Text &siteId, const DriveInfo &drive,
         web::json::value values = extract_data<web::json::value>(
             response, [](http_response &res) { return res.extract_json(); });
 
-        if (!hasField(values, "parentReference")) {
+        if (auto ccode = graphObject(values, "a folder's lookup by path"))
+            return ccode;
+        if (!values.has_object_field(U_STRING_T("parentReference"))) {
             return MONERR(warning, Ec::Warning,
                           "Path does not exists: ", path.str());
         }
-        auto parentObject = getValue(values, "parentReference").as_object();
+        const auto parentId =
+            graphText(values.at(U_STRING_T("parentReference")), "id");
 
         web::json::value value = web::json::value::array(1);
         folderName.append("/");
         folderName.append(path.at(i));
-        values[U_STRING_T("parentFolderId")] = parentObject[U_STRING_T("id")];
+        values[U_STRING_T("parentFolderId")] =
+            web::json::value::string(parentId);
         values[U_STRING_T("url")] =
             web::json::value::string(U_STRING_T(folderName));
 

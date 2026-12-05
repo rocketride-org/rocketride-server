@@ -504,3 +504,97 @@ TEST_CASE(
 
     (*endpoint)->putPipe(*pipe);
 }
+
+TEST_CASE(
+    "msservices: a Graph body of another shape fails its request, and never "
+    "ends the engine") {
+    // A body that did not parse (extract_data gives a null value), a JSON
+    // body of another shape, or a member of another type was read with
+    // as_array / as_object / as_string, which throw; every reader is
+    // noexcept, so the throw ended the engine (std::terminate). The shape is
+    // checked first now, and the request fails with a clear error
+    using namespace msservices_test;
+    auto body = std::make_shared<test::StandInReply>();
+    test::StandInProxy graph{[body](const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (isItemLookup(request)) return *body;
+        if (request.method == "GET" && request.path == "/v1.0/sites/")
+            return *body;
+        if (request.path.ends_with("/mailBoxsettings/"))
+            return reply(200, R"({"timeZone": "UTC"})");
+        if (request.path == "/v1.0/users/user%40contoso.com/mailFolders")
+            return *body;
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+
+    // The odd bodies: JSON null, not JSON at all, a top-level array
+    const std::vector<test::StandInReply> notObjects{
+        reply(200, "null"),
+        test::StandInReply{200, {{"Content-Type", "text/html"}}, "<html>"},
+        reply(200, R"([{"parentReference": {"path": "/drives/d/root:"}}])")};
+
+    SECTION("a SharePoint item lookup: stat fails the object") {
+        auto endpoint = sharepointSource();
+        REQUIRE_NO_ERROR(endpoint);
+        auto pipe = (*endpoint)->getPipe();
+        REQUIRE_NO_ERROR(pipe);
+        for (const auto &odd : notObjects) {
+            INFO(odd.body.c_str());
+            *body = odd;
+            auto entry = sharepointFile("Archive/Documents/a.txt");
+            auto deleted = (*pipe)->stat(entry);
+            REQUIRE_NO_ERROR(deleted);
+            REQUIRE(!deleted.value());
+            REQUIRE(entry.objectFailed());
+            REQUIRE(_ts(entry.completionCode()).find("is not a JSON object") !=
+                    Text::npos);
+        }
+        (*endpoint)->putPipe(*pipe);
+    }
+
+    SECTION("a SharePoint listing: the scan stops there, nothing added") {
+        auto endpoint = sharepointSource();
+        REQUIRE_NO_ERROR(endpoint);
+        std::vector<test::StandInReply> listings = notObjects;
+        listings.push_back(reply(200, R"({})"));
+        listings.push_back(reply(200, R"({"value": 5})"));
+        listings.push_back(reply(200, R"({"value": [1, "two"]})"));
+        for (const auto &odd : listings) {
+            INFO(odd.body.c_str());
+            *body = odd;
+            graph.clear();
+            size_t added = 0;
+            engine::store::Path path{"Archive/Documents"};
+            (void)(*endpoint)->scanObjects(path, [&](Entry &) -> Error {
+                ++added;
+                return {};
+            });
+            REQUIRE(added == 0);
+            // Asked once: an answer of another shape is not sent again
+            auto requests = graph.requests();
+            REQUIRE(std::count_if(requests.begin(), requests.end(),
+                                  [](const test::StandInRequest &r) {
+                                      return r.path == "/v1.0/sites/";
+                                  }) == 1);
+        }
+    }
+
+    SECTION("an Outlook folder listing: the scan's error") {
+        std::vector<test::StandInReply> listings = notObjects;
+        listings.push_back(reply(200, R"({"value": "Inbox"})"));
+        for (const auto &odd : listings) {
+            INFO(odd.body.c_str());
+            *body = odd;
+            auto endpoint = outlookSource();
+            REQUIRE_NO_ERROR(endpoint);
+            engine::store::Path path{"user@contoso.com"};
+            auto scanned = (*endpoint)->scanObjects(
+                path, [](Entry &) -> Error { return {}; });
+            REQUIRE(scanned);
+            REQUIRE(scanned.message().find("Microsoft Graph's answer") !=
+                    TextView::npos);
+        }
+    }
+}

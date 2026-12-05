@@ -186,21 +186,24 @@ public:
         std::list<Entry> m_entries;
         for (auto values : msContainer.getValues()) {
             for (auto value : values) {
+                // Each entry an object, each member read only when it is of
+                // its own type (graphText): an odd member reads as empty,
+                // never a json exception, which would end the engine here
+                if (!value.is_object()) continue;
                 Entry entry;
                 entry.reset();
                 entry.operation.set(Entry::OPERATION::ADD);
 
                 // get parentid
                 web::json::value parentIdObject = web::json::value::object();
-                if (value.has_field(U_STRING_T("parentReference")))
-                    parentIdObject = value[U_STRING_T("parentReference")];
+                if (value.has_object_field(U_STRING_T("parentReference")))
+                    parentIdObject = value.at(U_STRING_T("parentReference"));
                 Text entryUrl;
-                if (value.has_field(U_STRING_T("url"))) {
-                    entryUrl = value[U_STRING_T("url")].as_string();
+                if (value.has_string_field(U_STRING_T("url"))) {
+                    entryUrl = graphText(value, "url");
                 } else {
-                    if (parentIdObject.has_field(U_STRING_T("path"))) {
-                        Text tempUrl =
-                            parentIdObject[U_STRING_T("path")].as_string();
+                    if (parentIdObject.has_string_field(U_STRING_T("path"))) {
+                        Text tempUrl = graphText(parentIdObject, "path");
                         auto pos = tempUrl.find(":");
                         // set the path as url, so that it is picked up by scan
                         if (pos == tempUrl.length() - 1)
@@ -211,12 +214,10 @@ public:
                 }
 
                 Text parentIdvalue;
-                if (value.has_field(U_STRING_T("parentFolderId"))) {
-                    parentIdvalue =
-                        value[U_STRING_T("parentFolderId")].as_string();
-                } else if (parentIdObject.has_field(U_STRING_T("id")))
-                    parentIdvalue =
-                        parentIdObject[U_STRING_T("id")].as_string();
+                if (value.has_string_field(U_STRING_T("parentFolderId"))) {
+                    parentIdvalue = graphText(value, "parentFolderId");
+                } else if (parentIdObject.has_string_field(U_STRING_T("id")))
+                    parentIdvalue = graphText(parentIdObject, "id");
                 else
                     parentIdvalue = parentId;
 
@@ -228,14 +229,14 @@ public:
                 // entry deleted
                 if (value.has_field(U_STRING_T("deleted"))) {
                     entry.isContainer(false);
-                    entry.uniqueName(value[U_STRING_T("id")].as_string());
+                    entry.uniqueName(graphText(value, "id"));
 
                     entry.operation("D");
                 }  // Folder entry
                 else if (value.has_field(U_STRING_T("folder"))) {
                     entry.isContainer(true);
-                    entry.name(value[U_STRING_T("name")].as_string());
-                    entry.uniqueName(value[U_STRING_T("id")].as_string());
+                    entry.name(graphText(value, "name"));
+                    entry.uniqueName(graphText(value, "id"));
                     // do not add root
                     if (rootId == entry.uniqueName()) continue;
                     if (itemId && entry.uniqueName() == itemId)
@@ -243,7 +244,7 @@ public:
                 } else {
                     entry.isContainer(false);
 
-                    Text name(value[U_STRING_T("name")].as_string());
+                    Text name(graphText(value, "name"));
                     Text forbidden("*?><|/\\:\"");
                     for (TextChr &c : name) {
                         if (forbidden.contains(c)) {
@@ -251,38 +252,40 @@ public:
                         }
                     }
                     entry.name(name);
-                    entry.uniqueName(value[U_STRING_T("id")].as_string());
+                    entry.uniqueName(graphText(value, "id"));
                     time_t createTime =
                         MsContainer::convertFromGraphAPIDateTime(
                             utility::datetime::from_string(
-                                value[U_STRING_T("createdDateTime")]
-                                    .as_string(),
+                                graphText(value, "createdDateTime"),
                                 utility::datetime::date_format::ISO_8601));
                     entry.createTime(createTime);
                     time_t modifyTime =
                         MsContainer::convertFromGraphAPIDateTime(
                             utility::datetime::from_string(
-                                value[U_STRING_T("lastModifiedDateTime")]
-                                    .as_string(),
+                                graphText(value, "lastModifiedDateTime"),
                                 utility::datetime::date_format::ISO_8601));
                     entry.modifyTime(modifyTime);
 
-                    auto sizeEntry = value[U_STRING_T("size")].as_number();
-                    size_t sizeT = sizeEntry.to_uint64();
+                    size_t sizeT = value.has_number_field(U_STRING_T("size"))
+                                       ? value.at(U_STRING_T("size"))
+                                             .as_number()
+                                             .to_uint64()
+                                       : 0;
                     entry.size.set(sizeT);
                     entry.storeSize.set(sizeT);
 
-                    auto &file_value = value[U_STRING_T("file")];
-                    entry.changeKey(
-                        file_value.has_object_field(U_STRING_T("hashes")) &&
-                                file_value[U_STRING_T("hashes")]
-                                    .has_string_field(
-                                        U_STRING_T("quickXorHash"))
-                            ? _ts(file_value[U_STRING_T("hashes")]
-                                            [U_STRING_T("quickXorHash")]
-                                                .as_string()
-                                                .c_str())
-                            : _ts(modifyTime, ";", sizeT));
+                    const auto hashes =
+                        value.has_object_field(U_STRING_T("file")) &&
+                                value.at(U_STRING_T("file"))
+                                    .has_object_field(U_STRING_T("hashes"))
+                            ? graphText(value.at(U_STRING_T("file"))
+                                            .at(U_STRING_T("hashes")),
+                                        "quickXorHash")
+                            : utility::string_t{};
+                    // The hash formatted exactly as before, so a stored
+                    // change key still compares equal
+                    entry.changeKey(hashes.empty() ? _ts(modifyTime, ";", sizeT)
+                                                   : _ts(hashes.c_str()));
                 }
                 m_entries.push_back(entry);
             }

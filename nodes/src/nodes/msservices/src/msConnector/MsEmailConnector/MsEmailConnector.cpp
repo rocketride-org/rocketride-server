@@ -149,16 +149,15 @@ ErrorOr<MsContainer> MsEmailNode::getPaths(const Text &userId,
     for (auto folders : foldersLists) {
         for (auto &folder : folders) {
             ErrorOr<MsContainer> childValuesCcode;
-            url = parentUrl + "/" +
-                  Text(folder[U_STRING_T("displayName")].as_string());
+            url = parentUrl + "/" + Text(graphText(folder, "displayName"));
             web::json::value value = web::json::value::array(1);
             folder[U_STRING_T("url")] =
                 web::json::value::string(U_STRING_T(url));
             value[0] = folder;
             msContainerV.pushValues(value.as_array());
-            if (folder[U_STRING_T("childFolderCount")].as_integer() > 0) {
+            if (graphInteger(folder, "childFolderCount") > 0) {
                 childValuesCcode =
-                    getPaths(userId, folder[U_STRING_T("id")].as_string(), url);
+                    getPaths(userId, Text(graphText(folder, "id")), url);
             }
             if (childValuesCcode.hasCcode()) return childValuesCcode.ccode();
             if (childValuesCcode.hasValue()) {
@@ -301,8 +300,8 @@ Error MsEmailNode::getEmailsAndFolders(
     // For all child paths get email
     for (auto values : containers.value().getValues()) {
         for (auto folder : values) {
-            Text folderId(folder[U_STRING_T("id")].as_string());
-            Text pathUrl(folder[U_STRING_T("url")].as_string());
+            Text folderId(graphText(folder, "id"));
+            Text pathUrl(graphText(folder, "url"));
             auto folderEntry =
                 msEmailContainer::MsEmailContainer::getFolderEntry(folder);
 
@@ -318,8 +317,7 @@ Error MsEmailNode::getEmailsAndFolders(
                 syncTokenFolder.hasValue() ? syncTokenFolder.value() : Text();
 
             // get email for this child
-            auto email = getEmails(
-                userName, folder[U_STRING_T("id")].as_string(), syncTokenValue);
+            auto email = getEmails(userName, folderId, syncTokenValue);
 
             if (email.hasValue()) {
                 MsContainer emailValues = email.value();
@@ -353,8 +351,7 @@ Error MsEmailNode::getEmailsAndFolders(
             for (auto deltaFolder : deltaFolderValue) {
                 if (deltaFolder.has_field(U_STRING_T("@removed"))) {
                     Entry folderRemoved;
-                    Text removedFolderId =
-                        deltaFolder[U_STRING_T("id")].as_string();
+                    Text removedFolderId = graphText(deltaFolder, "id");
                     // No information about name in @removed
                     // so set Id as name, so that this entry is picked up for
                     // scan output
@@ -405,13 +402,12 @@ ErrorOr<Entry> MsEmailNode::getRootInfo(const Text &userId,
 
     if (requestValue.hasCcode()) return requestValue.ccode();
     auto value = requestValue.value().getValues();
-    if (!value.size() ||
-        !value.front()[0].has_field(U_STRING_T("parentFolderId"))) {
+    if (!value.size() || !value.front().size() ||
+        !value.front().at(0).has_string_field(U_STRING_T("parentFolderId"))) {
         return APERR(Ec::InvalidCommand, "User has no folders");
     }
 
-    entry.uniqueName(
-        value.front()[0][U_STRING_T("parentFolderId")].as_string());
+    entry.uniqueName(graphText(value.front().at(0), "parentFolderId"));
     entry.isContainer(true);
     entry.operation.set(Entry::OPERATION::ADD);
     entry.name(userId);
@@ -459,7 +455,7 @@ ErrorOr<Text> MsEmailNode::findPathIdAndGetParentsContainer(
                 if (foldersLists.size()) {
                     web::json::array val = foldersLists.front();
                     if (val.size()) {
-                        return val[0][U_STRING_T("parentFolderId")].as_string();
+                        return Text(graphText(val.at(0), "parentFolderId"));
                     }
                 }
             } else
@@ -470,9 +466,8 @@ ErrorOr<Text> MsEmailNode::findPathIdAndGetParentsContainer(
         Text folderName(userId);
         for (auto folders : foldersLists) {
             for (auto &folder : folders) {
-                if (Text(folder[U_STRING_T("displayName")].as_string()) ==
-                    path.at(i)) {
-                    pathId = folder[U_STRING_T("id")].as_string();
+                if (Text(graphText(folder, "displayName")) == path.at(i)) {
+                    pathId = graphText(folder, "id");
                     // create array of 1, since the container works with arrays
                     web::json::value value = web::json::value::array(1);
                     folderName.append(path.at(i));
@@ -688,9 +683,9 @@ Error MsEmailNode::getValidPaths(
 
     // Add all childpath to map
     for (auto values : containers.value().getValues()) {
-        for (auto folder : values) {
-            Text folderId(folder[U_STRING_T("id")].as_string());
-            Text pathUrl(folder[U_STRING_T("url")].as_string());
+        for (const auto &folder : values) {
+            Text folderId(graphText(folder, "id"));
+            Text pathUrl(graphText(folder, "url"));
             folders[folderId] = pathUrl;
         }
     }
@@ -733,10 +728,10 @@ ErrorOr<Text> MsEmailNode::getMessageParent(const Text &userId,
     web::json::value jsonData = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    web::json::value value = jsonData;
+    if (auto ccode = graphObject(jsonData, "a message's lookup")) return ccode;
 
-    if (value.has_field(U_STRING_T("parentFolderId")))
-        return Text(value[U_STRING_T("parentFolderId")].as_string());
+    if (jsonData.has_string_field(U_STRING_T("parentFolderId")))
+        return Text(graphText(jsonData, "parentFolderId"));
 
     return MONERR(warning, Ec::Warning, "Items not found");
 }
@@ -776,10 +771,13 @@ ErrorOr<Text> MsEmailNode::getServicePrincipalId(
     web::json::value jsonData = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
+    if (auto ccode = graphObject(jsonData, "a service principal's lookup"))
+        return ccode;
     if (jsonData.has_field(U_STRING_T("value"))) {
-        web::json::array values = jsonData[U_STRING_T("value")].as_array();
-        if (values.size() && values[0].has_field(U_STRING_T("id")))
-            return Text(values[0][U_STRING_T("id")].as_string());
+        auto values = graphValues(jsonData, "a service principal's lookup");
+        if (!values) return values.ccode();
+        if (values->size() && values->at(0).has_string_field(U_STRING_T("id")))
+            return Text(graphText(values->at(0), "id"));
         else
             return APERR(
                 Ec::NotFound,
@@ -827,12 +825,14 @@ ErrorOr<std::vector<Text>> MsEmailNode::getAppRoleAssignments(
     web::json::value jsonData = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
+    if (auto ccode = graphObject(jsonData, "a service principal's roles"))
+        return ccode;
     if (jsonData.has_field(U_STRING_T("value"))) {
-        web::json::array values = jsonData[U_STRING_T("value")].as_array();
-        for (auto &role : values) {
-            if (role.has_field(U_STRING_T("appRoleId"))) {
-                appRoleIds.push_back(
-                    Text(role[U_STRING_T("appRoleId")].as_string()));
+        auto values = graphValues(jsonData, "a service principal's roles");
+        if (!values) return values.ccode();
+        for (const auto &role : *values) {
+            if (role.has_string_field(U_STRING_T("appRoleId"))) {
+                appRoleIds.push_back(Text(graphText(role, "appRoleId")));
             }
         }
     } else
