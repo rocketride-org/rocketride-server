@@ -42,7 +42,7 @@ import { createBusNewAppWizardHost } from 'shared/tools/appdev/views/new-app/new
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
 import { currentAccountOf } from 'shared/tools/pipelines/developerRequired';
 import { appBuilderViewOf } from '../developerGateViews';
-import { createTakenSessions, sessionIdentityOf } from './takenSessions';
+import { createBuilderMemory, createTakenSessions, sessionIdentityOf } from './builderMemory';
 
 // =============================================================================
 // IDENTITY + WIRING
@@ -53,7 +53,7 @@ import { createTakenSessions, sessionIdentityOf } from './takenSessions';
 const STAMPED_APP_ID = document.body.dataset.rrApp ?? '';
 
 /** The preview session credentials this webview has taken, for the builder's
- *  next mount after the developer-id gate unmounted it (takenSessions.ts). */
+ *  next mount after the developer-id gate unmounted it (builderMemory.ts). */
 const TAKEN_SESSIONS = createTakenSessions();
 
 // The staged sign-in resolves when the browser flow lands a session — give
@@ -66,6 +66,11 @@ const LOGIN_TIMEOUT_MS = 6 * 60 * 1000;
 // without limit — a full pnpm install + rsbuild pass is a few hundred lines,
 // well inside this ceiling.
 const FEED_BACKLOG = 500;
+
+/** The Console and Errors backlogs, above the developer-id gate's unmount:
+ *  those feeds are never replayed, so the builder's next mount takes the
+ *  same arrays back (builderMemory.ts). */
+const FEED_BACKLOGS = createBuilderMemory(() => ({ console: [] as ConsoleRow[], errors: [] as AppErrorRow[] }));
 
 // =============================================================================
 // STYLES
@@ -546,10 +551,14 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 	// the Console afterward shows nothing. Each feed retains a bounded backlog
 	// and replays it on subscribe, mirroring how the watch STATUS is retained
 	// (setWatchStatus) and replayed. The watch feed needs no backlog: its
-	// latest value already lives in component state.
+	// latest value already lives in component state. The Console and Errors
+	// backlogs are the webview's (FEED_BACKLOGS), not this mount's: the
+	// developer-id gate unmounts the builder, and rows emitted before that
+	// must still be there when it mounts again.
+	const [feedBacklog] = useState(() => FEED_BACKLOGS.of(stampedAppId, sessionIdentityOf(currentAccountOf(cm))));
 	const eventBuffer = useRef<AppEventRow[]>([]);
-	const consoleBuffer = useRef<ConsoleRow[]>([]);
-	const errorBuffer = useRef<AppErrorRow[]>([]);
+	const consoleBuffer = useRef<ConsoleRow[]>(feedBacklog.console);
+	const errorBuffer = useRef<AppErrorRow[]>(feedBacklog.errors);
 
 	// Push a row into a bounded backlog (oldest dropped past FEED_BACKLOG),
 	// then fan it out to the currently-subscribed listeners. Stable identities
@@ -1003,7 +1012,8 @@ const AppDocRoot: React.FC = () => {
 	// The account loading, or no developer id (SaaS): the gate in place of
 	// the builder and the wizard; nothing deploys or publishes until it is set.
 	// The builder unmounts behind it; the preview's session credentials it
-	// took live on in this webview's memory (takenSessionOf) for its next mount
+	// took, and its Console and Errors backlogs, live on in this webview's
+	// memory (TAKEN_SESSIONS, FEED_BACKLOGS) for its next mount
 	const developerGate = useDeveloperIdGate();
 	if (appBuilderViewOf(developerGate !== null) === 'gate') return developerGate;
 	return (
