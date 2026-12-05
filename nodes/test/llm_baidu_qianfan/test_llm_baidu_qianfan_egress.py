@@ -165,8 +165,10 @@ def test_a_question_goes_to_the_connections_url_with_the_label_and_no_key():
     _assert_through_the_proxy(request, '/chat/completions')
     assert request['body']['model'] == _MODEL
     assert request['body']['temperature'] == 0
-    # The listed model's output limit is bound onto the request
-    assert request['body']['max_tokens'] == 4096
+    # The listed model's output limit is bound onto the request: langchain-openai's ChatOpenAI
+    # sends max_tokens as max_completion_tokens (an older one sends max_tokens)
+    body = request['body']
+    assert body.get('max_completion_tokens', body.get('max_tokens')) == 4096
 
 
 def test_a_custom_model_is_sent_by_its_own_id():

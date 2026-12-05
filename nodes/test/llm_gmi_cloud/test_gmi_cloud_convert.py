@@ -192,7 +192,8 @@ def test_an_old_profile_with_no_endpoint_converts():
     result, kept = _convert({'profile': 'deepseek-v3', 'deepseek-v3': {'apikey': 'gmi-k'}})
 
     assert not result.errors
-    assert kept.get('model') == _SHARED and 'apikey' not in str(kept)
+    # The profile's model is the node's default (_SHARED), which a converted config does not write
+    assert 'model' not in kept and 'apikey' not in str(kept)
 
 
 # =============================================================================

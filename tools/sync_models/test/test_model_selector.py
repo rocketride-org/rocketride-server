@@ -524,7 +524,7 @@ class TestHeldAndRecorded:
             protected=['custom', *get_profiles(str(path))],
         )
 
-        assert report.added == ['vendor/new-model-9']
+        assert [key for key, _profile in report.added] == ['vendor/new-model-9']
         assert report.held == []
         assert 'serverbase' not in path.read_text(encoding='utf-8').split('"legacy"', 1)[0]
 

@@ -229,7 +229,8 @@ def test_an_old_cloud_profile_converts_onto_its_model():
     )
 
     assert not result.errors
-    assert kept['model'] == 'MiniMax-M2'
+    # The profile's model is the node's default (MiniMax-M2), which a converted config does not write
+    assert 'model' not in kept
     assert 'apikey' not in str(kept) and 'serverbase' not in str(kept)
     assert any('used the MiniMax endpoint https://api.minimax.io/v1:' in m for m in _messages(result.warnings))
 

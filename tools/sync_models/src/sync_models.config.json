@@ -439,10 +439,9 @@
 				["MiniMax-M2.5-highspeed", "2026-10-09"],
 				["MiniMax-M2.7", "2026-10-09"],
 				["MiniMax-M2.7-highspeed", "2026-10-09"],
-				["MiniMax-M3", "2026-10-09"],
-				["MiniMaxAI/MiniMax-M2", "2026-10-09"],
-				["MiniMaxAI/MiniMax-M2.5", "2026-10-09"],
-				["MiniMaxAI/MiniMax-M2.7", "2026-10-09"]
+				["MiniMax-M3", "2026-10-09"]
+				// The MiniMaxAI/* (Hugging Face) branches are gone: the node reaches MiniMax's
+				// own API only, and a pipe saved on one is refused when it is converted (E3a)
 			],
 			"token_limit_overrides": {
 				// MiniMax's /v1/models endpoint doesn't return context_window. Lock every

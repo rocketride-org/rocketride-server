@@ -168,5 +168,6 @@ def test_an_old_profile_with_no_server_url_converts():
     result, kept = _convert({'profile': 'kimi-k2-6', 'kimi-k2-6': {'apikey': 'sk-k'}})
 
     assert not result.errors
-    assert kept['model'] == 'kimi-k2.6'
+    # The profile's model is the node's default (kimi-k2.6), which a converted config does not write
+    assert 'model' not in kept
     assert 'apikey' not in str(kept)

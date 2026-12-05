@@ -141,7 +141,8 @@ def test_an_old_profile_on_the_international_api_names_it():
     result, kept = _convert({'profile': 'ernie-4-5-turbo-128k', 'ernie-4-5-turbo-128k': {'serverbase': url}})
 
     assert not result.errors
-    assert kept.get('model') == _MODEL and 'serverbase' not in str(kept)
+    # The profile's model is the node's default (_MODEL), which a converted config does not write
+    assert 'model' not in kept and 'serverbase' not in str(kept)
     assert any(_named(url) in message for message in _messages(result.warnings))
 
 
