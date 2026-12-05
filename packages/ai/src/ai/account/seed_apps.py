@@ -323,6 +323,27 @@ def _manifest_for_compare(manifest: Any) -> Dict[str, Any]:
     return {k: v for k, v in manifest.items() if k != 'entry'}
 
 
+def manifest_changed(metadata: Any, entry: Dict[str, Any]) -> bool:
+    """
+    Whether a seeded row's stored manifest differs from the app's apps.json entry.
+
+    The build writes the app's latest manifest into apps.json (its name,
+    ``mode``, ``billing`` and the rest), and none of that is in the bundle
+    tree the digest covers: an app turned free, repriced or renamed changes
+    no bundle file. Every change trigger therefore asks this beside the
+    digest.
+
+    Args:
+        metadata: The row's ``metadata`` (its ``manifest`` is what was seeded).
+        entry: The app's apps.json entry (the current manifest).
+
+    Returns:
+        True when the comparable fields differ.
+    """
+    stored = metadata.get('manifest') if isinstance(metadata, dict) else None
+    return _manifest_for_compare(stored) != _manifest_for_compare(entry)
+
+
 def seed_is_current(entry: Dict[str, Any], latest_row: Dict[str, Any]) -> bool:
     """Whether the latest rail row still matches the local build output.
 
@@ -346,7 +367,7 @@ def seed_is_current(entry: Dict[str, Any], latest_row: Dict[str, Any]) -> bool:
     if local is None:
         return True
     metadata = latest_row.get('metadata') if isinstance(latest_row.get('metadata'), dict) else {}
-    if _manifest_for_compare(metadata.get('manifest')) != _manifest_for_compare(entry):
+    if manifest_changed(metadata, entry):
         return False
     build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
     return str(build.get('bundleSha256') or '') == local
@@ -571,13 +592,15 @@ def public_serves_user_deploy(rows: List[Dict[str, Any]], public: Optional[Dict[
 
 
 async def bundle_changed(account: Any, org_id: str, entry: Dict[str, Any]) -> bool:
-    """Whether this pod's built bundle differs from the one the app was last seeded with.
+    """Whether this pod's build of the app differs from the one it was last seeded with.
 
     The policy behind an orchestrator's changed-only re-seed: force an app
     only when its build changed, so an unchanged app does not gain a version
-    on every deploy. Compares the local bundle digest with ``bundleSha256``
-    on the newest SEED row; user deploys of the same id are not seeds and
-    are ignored. A seed row without a digest counts as changed: either it
+    on every deploy. The build is the bundle tree AND the manifest it wrote
+    into apps.json: the newest SEED row's stored manifest is compared with
+    the entry (``manifest_changed``: an app turned free or repriced changes
+    no bundle file), then the local bundle digest with its ``bundleSha256``.
+    User deploys of the same id are not seeds and are ignored. A seed row without a digest counts as changed: either it
     predates the field (one re-seed records a digest), or its build failed
     and was stamped without one, so the next deploy retries the seed.
 
@@ -602,6 +625,8 @@ async def bundle_changed(account: Any, org_id: str, entry: Dict[str, Any]) -> bo
     if public_serves_user_deploy(rows, public):
         return False
     metadata = seeds[0].get('metadata') if isinstance(seeds[0].get('metadata'), dict) else {}
+    if manifest_changed(metadata, entry):
+        return True
     build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
     return build.get('bundleSha256') != local
 

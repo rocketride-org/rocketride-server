@@ -105,7 +105,14 @@ def _seed_row(digest=None, comment=SEED_COMMENT, status='ok', version=1):
     build = {'status': status, 'seeded': True}
     if digest is not None:
         build['bundleSha256'] = digest
-    return {'version': version, 'comment': comment, 'state': 'ready', 'metadata': {'build': build}}
+    # The manifest as the seeder stores it: the apps.json entry without its entry URL
+    manifest = {k: v for k, v in ENTRY.items() if k != 'entry'}
+    return {
+        'version': version,
+        'comment': comment,
+        'state': 'ready',
+        'metadata': {'build': build, 'manifest': manifest},
+    }
 
 
 # =============================================================================
@@ -238,6 +245,15 @@ async def test_a_changed_bundle_is_reseeded(static_apps):
     registry = _Registry([_seed_row('0' * 64)])
 
     assert await bundle_changed(registry, 'org', ENTRY) is True
+
+
+@pytest.mark.asyncio
+async def test_a_changed_manifest_is_reseeded_though_no_bundle_file_changed(static_apps):
+    # The build rewrote the app's apps.json entry (turned free), not its bundle
+    _write(static_apps / APP_ID, {'remoteEntry.js': b'a'})
+    registry = _Registry([_seed_row(bundle_digest(APP_ID))])
+
+    assert await bundle_changed(registry, 'org', {**ENTRY, 'mode': 'free'}) is True
 
 
 @pytest.mark.asyncio
