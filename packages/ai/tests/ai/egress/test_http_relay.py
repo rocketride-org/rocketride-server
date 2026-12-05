@@ -1789,20 +1789,23 @@ def test_a_by_name_check_that_goes_direct_connects_to_the_addresses_it_checked_w
     assert 0 < connections.timeouts[0] <= 0.85
 
 
-@pytest.mark.parametrize('status, ends', [(407, True), (403, True), (None, True), (502, False)])
+@pytest.mark.parametrize('status, ends', [(407, True), (403, True), (None, True), ('timeout', True), (502, False)])
 def test_a_proxy_refusing_a_tunnel_for_its_own_reasons_ends_the_attempt_before_the_next_address(
     monkeypatch, status, ends
 ):
-    """CodeRabbit #3741 rounds 3 and 4: a 407, a 403 or a statusless failure never lets a later address go direct.
+    """CodeRabbit #3741 rounds 3 and 4: a 407, a 403, a statusless failure or a timeout never lets a later address go direct.
 
-    A failure with no status is the operator's HTTPS proxy failing TLS verification.
+    A failure with no status is the operator's HTTPS proxy failing TLS verification; a timeout is the
+    proxy not answering (ProxyTunnelTimeout). The later address here is a private one, which goes direct.
     """
-    from ai.egress.upstream_proxy import ProxyTunnelError, UpstreamProxy
+    from ai.egress.upstream_proxy import ProxyTunnelError, ProxyTunnelTimeout, UpstreamProxy
 
     tunnelled = []
 
     async def refused(proxy, inner, target, port, timeout, roots, socket_options):
         tunnelled.append(target)
+        if status == 'timeout':
+            raise ProxyTunnelTimeout('the proxy at http://127.0.0.1:1 did not answer the tunnel')
         if status is None:
             raise ProxyTunnelError('the proxy at https://127.0.0.1:1 failed TLS verification')
         raise ProxyTunnelError(f'the proxy at http://127.0.0.1:1 refused the tunnel: {status}', status)
@@ -1819,7 +1822,8 @@ def test_a_proxy_refusing_a_tunnel_for_its_own_reasons_ends_the_attempt_before_t
     proxy = UpstreamProxy('HTTPS_PROXY', 'http', '127.0.0.1', 1)
     backend = _PublicBackend(resolver=resolve, inner=connections, allow_private=True, proxy=proxy)
     if ends:
-        with pytest.raises(ProxyTunnelError, match=str(status) if status else 'TLS verification'):
+        expected = {None: 'TLS verification', 'timeout': 'did not answer'}.get(status, str(status))
+        with pytest.raises((ProxyTunnelError, ProxyTunnelTimeout), match=expected):
             _connect(backend, 'provider.example')
         assert connections.hosts == []
     else:
