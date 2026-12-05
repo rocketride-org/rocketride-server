@@ -440,7 +440,21 @@ Error IFilterInstance::sendTagEndStream(ServicePipe &target) noexcept {
 ///		Error
 //-------------------------------------------------------------------------
 ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
+    // The object's unique URL names its site and drive by id; one with no
+    // unique URL (a scan sets it only for a sync endpoint, which SharePoint's
+    // services file does not declare) or one naming fewer cannot be looked
+    // up: it fails, never "deleted". Url::path() throws on an unset URL and
+    // Path::at past its end is undefined, both inside this noexcept
+    const auto noUniqueUrl = [&object] {
+        object.completionCode(APERR(Ec::InvalidFormat,
+                                    "The SharePoint object has no unique URL "
+                                    "naming its site and drive:",
+                                    object.name()));
+        return false;
+    };
+    if (!object.uniqueUrl) return noUniqueUrl();
     auto fullPath = object.uniqueUrl().path();
+    if (fullPath.count() <= DRIVE_POS) return noUniqueUrl();
     Text siteId = fullPath.at(0);
     Text driveId = fullPath.at(DRIVE_POS);
 

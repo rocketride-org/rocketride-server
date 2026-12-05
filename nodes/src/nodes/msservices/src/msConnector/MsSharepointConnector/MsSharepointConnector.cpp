@@ -1032,21 +1032,27 @@ ErrorOr<Text> MsSharepointNode::getItemPath(const Text &siteId,
         response, [](http_response &res) { return res.extract_json(); });
 
     // An answer that is not an object is a failed lookup, not "not there"
+    // Graph answering 200 says the item is there: an answer without its
+    // parentReference.path (or one with no "root:" in it) cannot place it,
+    // and is a failed lookup, never "not there" (only its 404 is)
     if (auto ccode = graphObject(value, "an item's lookup")) return ccode;
-    if (!value.has_object_field(U_STRING_T("parentReference")))
-        return MONERR(warning, Ec::NotFound, "Items not found");
+    const auto noPath = [] {
+        return APERR(Ec::InvalidJson,
+                     "Microsoft Graph's answer to an item's lookup holds no "
+                     "parentReference.path");
+    };
+    if (!value.has_object_field(U_STRING_T("parentReference"))) return noPath();
     const auto &parentIdObject = value.at(U_STRING_T("parentReference"));
+    if (!parentIdObject.has_string_field(U_STRING_T("path"))) return noPath();
 
-    if (parentIdObject.has_string_field(U_STRING_T("path"))) {
-        Text tempUrl = graphText(parentIdObject, "path");
-        auto pos = tempUrl.find(":");
-        // The folder's path in the drive, after "root:": empty for an item
-        // at the drive's root ("/drives/<id>/root:"), which is found, not
-        // "not found" (that read every root-level file as deleted)
-        if (pos == tempUrl.length() - 1) return Text{};
-        return tempUrl.substr(pos + 1);
-    }
-    return MONERR(warning, Ec::NotFound, "Items not found");
+    Text tempUrl = graphText(parentIdObject, "path");
+    auto pos = tempUrl.find(":");
+    if (pos == Text::npos) return noPath();
+    // The folder's path in the drive, after "root:": empty for an item at
+    // the drive's root ("/drives/<id>/root:"), which is found, not "not
+    // found" (that read every root-level file as deleted)
+    if (pos == tempUrl.length() - 1) return Text{};
+    return tempUrl.substr(pos + 1);
 }
 
 //------------------------------------------------------------------

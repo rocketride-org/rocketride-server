@@ -1102,3 +1102,54 @@ TEST_CASE(
         (*endpoint)->putPipe(*pipe);
     }
 }
+
+TEST_CASE(
+    "sharepoint: a stat Graph answers 200 without a parentReference.path "
+    "fails that object; only its 404 is deleted",
+    "[review-308]") {
+    // Graph answering 200 says the item is there; an answer that cannot
+    // place it (no parentReference, no path, a path with no "root:") was
+    // "not found", so the object was reported deleted
+    using namespace msservices_test;
+    auto body = std::make_shared<Text>();
+    test::StandInProxy graph{[body](const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (isItemLookup(request)) return reply(200, *body);
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+
+    for (const auto *answer :
+         {R"({"id": "item-1"})", R"({"id": "item-1", "parentReference": {}})",
+          R"({"parentReference": {"id": "p-1", "path": 5}})",
+          R"({"parentReference": {"path": "/drives/drive-1/folder"}})"}) {
+        INFO(answer);
+        *body = answer;
+        auto entry = sharepointFile("Archive/Documents/a.txt");
+        auto deleted = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(deleted);
+        REQUIRE(!deleted.value());
+        REQUIRE(entry.objectFailed());
+    }
+
+    SECTION("an object with no unique URL: it fails, never looked up") {
+        Url url;
+        REQUIRE_NO_ERROR(
+            Url::toUrl("ms-sharepointcpp"_itv,
+                       engine::store::Path{"Archive/Documents/a.txt"}, url));
+        Entry entry(url);
+        entry.name("a.txt");
+        entry.uniqueName("item-1");
+        auto deleted = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(deleted);
+        REQUIRE(!deleted.value());
+        REQUIRE(entry.objectFailed());
+    }
+
+    (*endpoint)->putPipe(*pipe);
+}
