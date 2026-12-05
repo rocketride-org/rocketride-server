@@ -23,14 +23,16 @@ path = '''(\.pipe(\.json)?|(^|[\\/])pipelines[\\/].*\.json|(^|[\\/])templates\.j
 
     [rules.allowlist]
     regexes = [
-        # A placeholder: the whole value is $NAME, or it holds ${NAME} anywhere
-        # ("Bearer ${TOKEN}"); a bare $X inside a value ("pa$Sword9") is not one
+        # A placeholder: the whole value is $NAME or ${NAME}, or "Bearer ${NAME}";
+        # a $X or ${X} inside any other value ("pa$Sword9", "sk-live-...${X}") is not one
         '''^\$[A-Z0-9_]+$''',
-        '''\$\{[A-Z0-9_]+\}''',
+        '''^(Bearer )?\$\{[A-Z0-9_]+\}$''',
         # An engine variable the run substitutes, e.g. %remote-apikey%
         '''^%[A-Za-z0-9_.-]+%$''',
-        # An obvious dummy: <your-key>, xxxxxx, ******, your-..., changeme, placeholder
-        '''(?i)^(<[^>]*>|x{6,}|\*{6,}|your[-_].*|changeme|placeholder)$''',
+        # An obvious dummy, the whole value: <your-key>, xxxxxx, ******, changeme,
+        # placeholder, or your-api-key / your_token_here (your-, words, a key word, -here)
+        '''(?i)^(<[^>]*>|x{6,}|\*{6,}|changeme|placeholder)$''',
+        '''(?i)^your[-_]([a-z]+[-_])*(api[-_]?key|key|token|secret|password)([-_]here)?$''',
     ]
 
 # Custom rule: detect hardcoded keys and secret literals in services.json node configs
@@ -47,17 +49,21 @@ path = '''(^|[\\/])services(\.[^\\/]+)?\.json$'''
 
     [rules.allowlist]
     regexes = [
-        # A placeholder: the whole value is $NAME, or it holds ${NAME} anywhere
-        # ("Bearer ${TOKEN}"); a bare $X inside a value ("pa$Sword9") is not one
+        # A placeholder: the whole value is $NAME or ${NAME}, or "Bearer ${NAME}";
+        # a $X or ${X} inside any other value ("pa$Sword9", "sk-live-...${X}") is not one
         '''^\$[A-Z0-9_]+$''',
-        '''\$\{[A-Z0-9_]+\}''',
-        # A credential type's property reference, e.g. "password": "$readPassword"
-        '''^\$[A-Za-z_][A-Za-z0-9_.]*$''',
+        '''^(Bearer )?\$\{[A-Z0-9_]+\}$''',
+        # A credential type's property reference to the field that holds the secret,
+        # e.g. "password": "$readPassword": a lowerCamel name of letters only that ends
+        # in the secret's own word, so "$ecretPassw0rd" or "$Hunter2" is no reference
+        '''^\$([a-z]+([A-Z][a-z]*)*)?([Pp]assword|[Ss]ecret|[Tt]oken|[Kk]ey)$''',
         # A credential type's "token" member names a built-in token flow, never a token
         '''^microsoft-client-credentials$''',
         '''^google-service-account-(datastore|storage|storage-read|cloud-platform)$''',
-        # An obvious dummy: <your-key>, xxxxxx, ******, your-..., changeme, placeholder
-        '''(?i)^(<[^>]*>|x{6,}|\*{6,}|your[-_].*|changeme|placeholder)$''',
+        # An obvious dummy, the whole value: <your-key>, xxxxxx, ******, changeme,
+        # placeholder, or your-api-key / your_token_here (your-, words, a key word, -here)
+        '''(?i)^(<[^>]*>|x{6,}|\*{6,}|changeme|placeholder)$''',
+        '''(?i)^your[-_]([a-z]+[-_])*(api[-_]?key|key|token|secret|password)([-_]here)?$''',
     ]
 
 # Global allowlist — skip lock files, build output, test fixtures

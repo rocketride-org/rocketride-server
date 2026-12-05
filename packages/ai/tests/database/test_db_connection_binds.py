@@ -55,13 +55,16 @@ SENT_AS_WRITTEN = {'no_parameters': True}
 
 
 def _pg_quote(value):
-    """Quote a value as psycopg2 does with standard_conforming_strings on: '' doubling, backslashes as they are."""
+    """Quote a value as psycopg2 does with standard_conforming_strings on: '' doubling, backslashes as they are.
+
+    A negative number gets a space before it, as psycopg2 writes one, so ``x-$1`` never becomes ``x--1``.
+    """
     if value is None:
         return 'NULL'
     if isinstance(value, bool):
         return 'true' if value else 'false'
     if isinstance(value, (int, float)):
-        return repr(value)
+        return (' ' if value < 0 else '') + repr(value)
     return "'" + str(value).replace("'", "''") + "'"
 
 
@@ -102,6 +105,10 @@ def _clickhouse_quote(value):
     return value
 
 
+#: The text the binding renders one value alone with, to learn where each value lies in the text sent.
+ONE_VALUE = '%(v)s'
+
+
 class _Cursor:
     """A DBAPI cursor whose mogrify %-formats the text with the driver's quoting, as psycopg2 and PyMySQL do."""
 
@@ -114,12 +121,14 @@ class _Cursor:
         """
         self.quote = quote
         self.encode = encode
+        # The statements filled in, and apart from them each value rendered alone
         self.mogrified = []
+        self.rendered = []
         self.closed = False
 
     def mogrify(self, text, binds):
         """Fill the values in, recording what was asked."""
-        self.mogrified.append((text, binds))
+        (self.rendered if text == ONE_VALUE else self.mogrified).append((text, binds))
         wire = text % {key: self.quote(value) for key, value in binds.items()}
         return wire.encode('utf-8') if self.encode else wire
 
@@ -137,11 +146,13 @@ class _ClickHouseClient:
         self.connection = SimpleNamespace(
             context=SimpleNamespace(client_settings={'server_side_params': server_side_params})
         )
+        # The statements filled in, and apart from them each value rendered alone
         self.substituted = []
+        self.rendered = []
 
     def substitute_params(self, query, params, context):
         """What clickhouse-driver's ``Client.substitute_params`` does: ``query % escape_params(params)``."""
-        self.substituted.append((query, params))
+        (self.rendered if query == ONE_VALUE else self.substituted).append((query, params))
         return query % {key: self.quote(value) for key, value in params.items()}
 
 
@@ -353,6 +364,59 @@ def test_postgres_with_standard_conforming_strings_off_is_refused():
     assert cursor.mogrified == [] and conn.sent == []
 
 
+def test_postgres_standard_conforming_strings_is_read_for_every_statement():
+    """The setting is read for each statement, never kept from an earlier one.
+
+    A SET on the session (or set_config, or a SET LOCAL) makes the server send ParameterStatus, which libpq applies
+    as it reads the reply, so get_parameter_status gives the new value: the next statement with params is refused.
+    """
+    status = {'standard_conforming_strings': 'on'}
+    conn, _cursor = _postgres()
+    conn.connection.dbapi_connection.get_parameter_status = status.get
+    _run(conn, 'SELECT $1', ['x'])
+    status['standard_conforming_strings'] = 'off'
+    with pytest.raises(StatementError, match='standard_conforming_strings'):
+        _run(conn, 'SELECT $1', ['y'])
+    assert [statement for statement, _params, _options in conn.sent] == ["SELECT 'x'"]
+
+
+#: A negative number filled in right after a minus: unpadded, ``x--1``, whose ``--`` opens a comment on ClickHouse
+#: and PostgreSQL, so the owner filter would be gone while the text still reads as one SELECT.
+NEGATIVE_AFTER_MINUS = "SELECT * FROM t WHERE x-$1 > 5 AND owner = 'me'"
+
+
+def test_postgres_a_negative_number_after_a_minus_keeps_the_rest():
+    """psycopg2 writes a space before a negative number, so x-$1 is x- -1 and the token check passes it."""
+    conn, _cursor = _postgres()
+    _run(conn, NEGATIVE_AFTER_MINUS, [-1])
+    assert conn.sent == [("SELECT * FROM t WHERE x- -1 > 5 AND owner = 'me'", None, SENT_AS_WRITTEN)]
+
+
+def test_postgres_a_value_that_joins_the_text_beside_it_is_refused():
+    """A driver that wrote -1 unpadded would make x--1: outside the value the tokens differ, so nothing is sent."""
+    conn, _cursor = _postgres(quote=repr)
+    with pytest.raises(StatementError, match='joined the text'):
+        _run(conn, NEGATIVE_AFTER_MINUS, [-1])
+    assert conn.sent == []
+
+
+def test_postgres_a_number_that_joins_the_number_after_it_is_refused():
+    """$1.5 with 1 would be the one number 1.5: a token crossing the value's edge is refused."""
+    conn, _cursor = _postgres()
+    with pytest.raises(StatementError, match='joined the text'):
+        _run(conn, 'SELECT $1.5', [1])
+    assert conn.sent == []
+
+
+def test_a_driver_that_does_not_fill_each_value_in_as_its_own_text_is_refused():
+    """Where each value lies is known only when the text sent is the node's text with each value's own text in it."""
+    calls = iter(range(100))
+    conn, _cursor = _postgres(quote=lambda value: f"'{value}{next(calls)}'")
+    with pytest.raises(StatementError, match='own text'):
+        _run(conn, 'SELECT $1', ['x'])
+    assert conn.sent == []
+
+
 def test_postgres_a_chain_with_params_is_refused_before_anything_is_sent():
     """Two statements in the node's text are refused before the driver is asked anything."""
     conn, cursor = _postgres()
@@ -542,6 +606,49 @@ def test_mysql_rereads_in_the_escaping_pymysql_used():
     assert conn.sent == [("SELECT 'a\\''; DROP TABLE t; --'", None, SENT_AS_WRITTEN)]
 
 
+def test_mysql_a_backslash_escape_passes_on_a_session_that_reads_backslash_escapes():
+    """The session's escaping is known from the connection's status flag, so only its two sql_modes are read.
+
+    A default session reads a quote escaped with a backslash one way in both of its modes (with and without
+    ANSI_QUOTES), so it is no longer refused for how a NO_BACKSLASH_ESCAPES session would read it; on such a session
+    it still is.
+    """
+    sql = "SELECT 'it\\'s', $1"
+    conn, _cursor = _mysql()
+    _run(conn, sql, ['v'])
+    assert conn.sent == [("SELECT 'it\\'s', 'v'", None, SENT_AS_WRITTEN)]
+    conn, cursor = _mysql(backslash=False)
+    with pytest.raises(StatementError):
+        _run(conn, sql, ['v'])
+    assert cursor.mogrified == [] and conn.sent == []
+
+
+@pytest.mark.parametrize('backslash_escapes', [True, False])
+def test_mysql_driver_text_reads_only_the_modes_of_the_known_escaping(backslash_escapes):
+    """driver_sql takes the session's escaping: a doubled quote reads the same either way, a backslash escape only in one."""
+    assert driver_sql("SELECT 'it''s', $1", ['v'], 'mysql', backslash_escapes=backslash_escapes).text == (
+        "SELECT 'it''s', %(p1)s"
+    )
+    if backslash_escapes:
+        assert driver_sql("SELECT 'it\\'s', $1", ['v'], 'mysql', backslash_escapes=True).text == (
+            "SELECT 'it\\'s', %(p1)s"
+        )
+    else:
+        with pytest.raises(StatementError):
+            driver_sql("SELECT 'it\\'s', $1", ['v'], 'mysql', backslash_escapes=False)
+
+
+def test_mysql_a_negative_number_after_a_minus_is_two_minus_signs():
+    """PyMySQL writes -1 unpadded, so x-$1 is x--1: on MySQL that is x minus -1, and it is sent.
+
+    MySQL reads -- as a comment only before a space or a control character, so the tokens outside the value are the
+    node's own.
+    """
+    conn, _cursor = _mysql()
+    _run(conn, NEGATIVE_AFTER_MINUS, [-1])
+    assert conn.sent == [("SELECT * FROM t WHERE x--1 > 5 AND owner = 'me'", None, SENT_AS_WRITTEN)]
+
+
 def test_mysql_a_value_that_would_form_a_second_statement_is_refused():
     """A driver whose quoting failed yields text that is not one statement; nothing is sent."""
     conn, _cursor = _mysql(quote=lambda value: f"'{value}'")
@@ -663,12 +770,157 @@ def test_clickhouse_a_value_that_would_form_a_second_statement_is_refused():
     assert conn.sent == []
 
 
+def test_clickhouse_a_value_that_joins_the_text_beside_it_is_refused():
+    """clickhouse-driver writes -1 unpadded, so x-$1 is x--1, and -- comments out the owner filter: refused.
+
+    The same statement with a space after the minus keeps the value apart and is sent.
+    """
+    conn, client = _clickhouse()
+    with pytest.raises(StatementError, match='joined the text'):
+        _run(conn, NEGATIVE_AFTER_MINUS, [-1])
+    assert client.substituted and conn.sent == []
+    _run(conn, "SELECT * FROM t WHERE x - $1 > 5 AND owner = 'me'", [-1])
+    assert conn.sent == [("SELECT * FROM t WHERE x - -1 > 5 AND owner = 'me'", None, SENT_AS_WRITTEN)]
+
+
 def test_clickhouse_server_side_params_are_refused():
     """A client that sends params to the server fills nothing in; that path is not read, so it is refused."""
     conn, client = _clickhouse(server_side_params=True)
     with pytest.raises(StatementError, match='server'):
         _run(conn, 'SELECT $1', ['x'])
     assert client.substituted == [] and conn.sent == []
+
+
+# ---------------------------------------------------------------------------
+# The real drivers' own quoting (each skipped where its driver is not installed)
+# ---------------------------------------------------------------------------
+
+#: A text value holding a quote and a backslash.
+TRICKY_TEXT = "it's \\ here"
+
+
+def _psycopg2_adapt():
+    """psycopg2's own quoting of one value: ``adapt(value).getquoted()``, with no connection.
+
+    With no connection psycopg2 does not know the session's standard_conforming_strings, so it doubles a backslash
+    (a connection's mogrify with the setting on would not); quotes are doubled either way.
+    """
+    extensions = pytest.importorskip('psycopg2.extensions')
+    return lambda value: extensions.adapt(value).getquoted().decode('utf-8')
+
+
+@pytest.mark.parametrize(
+    'sql,value,wire',
+    [
+        ('SELECT $1 AS a', -1, 'SELECT  -1 AS a'),
+        ('SELECT $1 AS a', [1, -2], 'SELECT ARRAY[1, -2] AS a'),
+        ('SELECT $1 AS a', TRICKY_TEXT, None),
+        (NEGATIVE_AFTER_MINUS, -1, "SELECT * FROM t WHERE x- -1 > 5 AND owner = 'me'"),
+    ],
+    ids=['negative', 'list', 'quote-and-backslash', 'negative-after-minus'],
+)
+def test_postgres_with_psycopg2s_own_quoting(sql, value, wire):
+    """psycopg2's adapt quotes the value; the text sent is the node's with that text in place, and it passes."""
+    quote = _psycopg2_adapt()
+    conn, _cursor = _postgres(quote=quote)
+    _run(conn, sql, [value])
+    assert conn.sent == [(wire or sql.replace('$1', quote(value)), None, SENT_AS_WRITTEN)]
+    if value == TRICKY_TEXT:
+        assert "''" in conn.sent[0][0]
+
+
+def test_postgres_psycopg2_cannot_quote_a_dict_and_nothing_is_sent():
+    """psycopg2 has no quoting for a dict (without Json registered): the driver refuses it and nothing is sent."""
+    quote = _psycopg2_adapt()
+    psycopg2 = pytest.importorskip('psycopg2')
+    conn, _cursor = _postgres(quote=quote)
+    with pytest.raises(psycopg2.ProgrammingError):
+        _run(conn, 'SELECT $1 AS a', [{'k': 1}])
+    assert conn.sent == []
+
+
+def _pymysql_connection(backslash=True):
+    """A real PyMySQL connection object that never connects, its status flags as a server would report them."""
+    pymysql = pytest.importorskip('pymysql')
+    raw = pymysql.connections.Connection(defer_connect=True)
+    raw.server_status = 2 if backslash else 2 | 512
+    return _Conn('mysql', 'pymysql', raw)
+
+
+def test_mysql_pymysql_escape_item_quotes_as_the_binding_expects():
+    """PyMySQL's own escape_item: a negative number unpadded, a quote and a backslash backslash-escaped, no dict."""
+    converters = pytest.importorskip('pymysql.converters')
+    assert converters.escape_item(-1, 'utf8') == '-1'
+    assert converters.escape_item(TRICKY_TEXT, 'utf8') == "'it\\'s \\\\ here'"
+    with pytest.raises(TypeError):
+        converters.escape_item({'k': 1}, 'utf8')
+
+
+@pytest.mark.parametrize(
+    'sql,value,backslash,wire',
+    [
+        ('SELECT $1 AS a', -1, True, 'SELECT -1 AS a'),
+        ('SELECT $1 AS a', [1, -2], True, 'SELECT (1,-2) AS a'),
+        ('SELECT $1 AS a', TRICKY_TEXT, True, "SELECT 'it\\'s \\\\ here' AS a"),
+        ('SELECT $1 AS a', TRICKY_TEXT, False, "SELECT 'it''s \\ here' AS a"),
+        (NEGATIVE_AFTER_MINUS, -1, True, "SELECT * FROM t WHERE x--1 > 5 AND owner = 'me'"),
+    ],
+    ids=['negative', 'list', 'quote-and-backslash', 'quote-and-backslash-no-backslash-escapes', 'negative-after-minus'],
+)
+def test_mysql_with_pymysqls_own_mogrify(sql, value, backslash, wire):
+    """A real PyMySQL cursor's mogrify fills the value in, in the session's escaping, and that text is sent."""
+    conn = _pymysql_connection(backslash)
+    _run(conn, sql, [value])
+    assert conn.sent == [(wire, None, SENT_AS_WRITTEN)]
+
+
+def test_mysql_pymysql_cannot_quote_a_dict_and_nothing_is_sent():
+    """PyMySQL refuses a dict as a value: the driver's own error, and nothing is sent."""
+    conn = _pymysql_connection()
+    with pytest.raises(TypeError):
+        _run(conn, 'SELECT $1 AS a', [{'k': 1}])
+    assert conn.sent == []
+
+
+def _clickhouse_escape():
+    """clickhouse-driver's own client: ``substitute_params`` is ``query % escape_params(params, context)``."""
+    escape = pytest.importorskip('clickhouse_driver.util.escape')
+
+    class _Client(_ClickHouseClient):
+        """The stand-in client, filling values in with clickhouse-driver's escape_params."""
+
+        def substitute_params(self, query, params, context):
+            """Exactly ``Client.substitute_params`` with client-side params."""
+            (self.rendered if query == ONE_VALUE else self.substituted).append((query, params))
+            return query % escape.escape_params(params, context)
+
+    client = _Client()
+    return _Conn('clickhouse', 'native', SimpleNamespace(transport=client)), client
+
+
+@pytest.mark.parametrize(
+    'sql,value,wire',
+    [
+        ('SELECT $1 AS a', -1, 'SELECT -1 AS a'),
+        ('SELECT $1 AS a', [1, -2], 'SELECT [1, -2] AS a'),
+        ('SELECT $1 AS a', {'k': 1}, "SELECT {'k': 1} AS a"),
+        ('SELECT $1 AS a', TRICKY_TEXT, "SELECT 'it\\'s \\\\ here' AS a"),
+    ],
+    ids=['negative', 'list', 'dict', 'quote-and-backslash'],
+)
+def test_clickhouse_with_clickhouse_drivers_own_escaping(sql, value, wire):
+    """clickhouse-driver's escape_params fills the value in, and that text, its tokens checked, is sent."""
+    conn, _client = _clickhouse_escape()
+    _run(conn, sql, [value])
+    assert conn.sent == [(wire, None, SENT_AS_WRITTEN)]
+
+
+def test_clickhouse_drivers_own_escaping_of_a_negative_after_a_minus_is_refused():
+    """With clickhouse-driver's own escaping, x-$1 with -1 is x--1, a comment: refused, nothing sent."""
+    conn, _client = _clickhouse_escape()
+    with pytest.raises(StatementError, match='joined the text'):
+        _run(conn, NEGATIVE_AFTER_MINUS, [-1])
+    assert conn.sent == []
 
 
 # ---------------------------------------------------------------------------

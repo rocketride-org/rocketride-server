@@ -39,7 +39,7 @@ refuses it, and its plan, before anything is sent.
 import re
 import threading
 from contextlib import contextmanager
-from typing import Iterator, List, Optional, Tuple
+from typing import Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from sqlalchemy.engine import Connection, Engine, NestedTransaction
 
@@ -79,6 +79,117 @@ _SENT_AS_WRITTEN = {'no_parameters': True}
 #: status flags while the session's sql_mode has NO_BACKSLASH_ESCAPES, and what PyMySQL's quoting follows.
 _MYSQL_NO_BACKSLASH_ESCAPES = 512
 
+#: Whitespace in every dialect the binding reads; anything else between a value's tokens is a comment.
+_WHITESPACE = ' \t\n\r\f\v'
+
+#: The format key a single value is rendered under, to learn the driver's own text for it.
+_ONE_VALUE = '%(v)s'
+
+
+def _values_in_place(
+    original: str,
+    placeholders: Sequence[Tuple[int, int]],
+    renders: Sequence[str],
+    wire: str,
+    pairs: Iterable[Tuple[Iterable[Tuple[int, int]], Iterable[Tuple[int, int]]]],
+) -> None:
+    """Refuse the text sent unless, outside its values, it reads token for token as the node's text.
+
+    The driver writes each value into the text, and a value can join the text beside it: ``x-$1`` with ``-1`` is
+    ``x--1``, and ``--`` starts a comment on ClickHouse (and PostgreSQL), so the rest of the line is gone while the
+    text still reads as one statement with the same first keyword. So the text sent is read again and its tokens
+    compared with the node's: every token outside the values must be the node's own, at the same place, and every
+    token inside a value must lie wholly inside it, with only whitespace between them (no comment opens there).
+
+    Args:
+        original: The node's text, which ``placeholders`` and the original tokens index into.
+        placeholders: Each placeholder's ``(start, end)`` in ``original``, in order.
+        renders: The driver's own text for each placeholder's value (the value rendered alone), in the same order.
+        wire: The text the driver made of the whole statement.
+        pairs: For each way the server may read the text, the node's tokens (its placeholders left out) and the
+            wire's tokens, each as ``(start, end)`` in order.
+
+    Raises:
+        StatementError: The driver's text is not the node's text with each value's own text in its place, or a
+            reading of it differs from the node's outside the values, or a token or a comment crosses a value's edge.
+    """
+    # Step 1: the node's text with each value's own text in its place must be the driver's text exactly; then where
+    # each value lies in it is known, and how far each later part of the node's text moved
+    regions: List[Tuple[int, int]] = []
+    moves: List[Tuple[int, int]] = []
+    pieces: List[str] = []
+    last = shift = 0
+    for (start, end), render in zip(placeholders, renders):
+        pieces.append(original[last:start])
+        pieces.append(render)
+        regions.append((start + shift, start + shift + len(render)))
+        shift += len(render) - (end - start)
+        moves.append((end, shift))
+        last = end
+    pieces.append(original[last:])
+    if ''.join(pieces) != wire:
+        raise StatementError(
+            'The driver did not fill each value in as its own text, so where the values are in the statement it '
+            'would send cannot be known: it was not sent.'
+        )
+    # Step 2: in every reading, the node's tokens where the driver's text puts them, and the wire's tokens
+    for original_tokens, wire_tokens in pairs:
+        expected: List[Tuple[int, int]] = []
+        k = moved = 0
+        for start, end in original_tokens:
+            while k < len(moves) and moves[k][0] <= start:
+                moved = moves[k][1]
+                k += 1
+            expected.append((start + moved, end + moved))
+        _same_outside_values(wire, wire_tokens, expected, regions)
+
+
+def _same_outside_values(
+    wire: str, wire_tokens: Iterable[Tuple[int, int]], expected: List[Tuple[int, int]], regions: List[Tuple[int, int]]
+) -> None:
+    """Walk one reading of the wire: each token wholly inside one value, or exactly the node's next token.
+
+    Args:
+        wire: The text the driver made.
+        wire_tokens: The reading's tokens, in order.
+        expected: The node's tokens (no placeholders) where the wire should have them, in order.
+        regions: Where each value lies in the wire, in order.
+
+    Raises:
+        StatementError: A token differs from the node's, one crosses a value's edge, or a value holds a comment.
+    """
+    joined = StatementError(
+        'The statement with its params filled in reads differently from the statement written: a value joined the '
+        'text beside it (a negative number after - makes --, a comment). Put a space or parentheses around the $n '
+        'placeholder; nothing was sent.'
+    )
+    # Where the walk is: the next node token, the value the tokens have reached, and how far into it they read
+    x = r = 0
+    inside = regions[0][0] if regions else 0
+    for start, end in wire_tokens:
+        # Step 1: past the value being read: what is left of it after its last token is whitespace only
+        while r < len(regions) and regions[r][1] <= start:
+            if wire[inside : regions[r][1]].strip(_WHITESPACE):
+                raise joined
+            r += 1
+            inside = regions[r][0] if r < len(regions) else 0
+        # Step 2: a token in a value: wholly inside it, and only whitespace before it there
+        if r < len(regions) and start < regions[r][1] and end > regions[r][0]:
+            if start < regions[r][0] or end > regions[r][1] or wire[inside:start].strip(_WHITESPACE):
+                raise joined
+            inside = end
+            continue
+        # Step 3: any other token is the node's next one, exactly
+        if x >= len(expected) or expected[x] != (start, end):
+            raise joined
+        x += 1
+    # Step 4: every node token was read, and every value left holds whitespace only after its last token
+    if x != len(expected):
+        raise joined
+    for index in range(r, len(regions)):
+        if wire[inside if index == r else regions[index][0] : regions[index][1]].strip(_WHITESPACE):
+            raise joined
+
 
 def _postgres_codec(raw) -> str:
     """The Python codec of a psycopg2 connection's client encoding, which ``mogrify``'s bytes are in.
@@ -116,12 +227,13 @@ def _postgres_wire(conn: Connection, sql: str, params: list) -> str:
 
     Raises:
         StatementError: The session does not read strings the way the check does, the text is not exactly one
-            statement, or the text with its values filled in is not.
+            statement, or the text with its values filled in is not, or reads differently outside its values.
     """
     raw = conn.connection.dbapi_connection
     # Step 1: the scanner, and psycopg2's quoting of a value, read a backslash in '...' as an ordinary character,
     # which holds only while standard_conforming_strings is on; psycopg2 quotes by the setting it saw at connect,
-    # and the server reports every change of it (ParameterStatus), so the session's current value is checked here
+    # and the server reports every change of it (ParameterStatus, which libpq applies as it reads each reply), so
+    # the session's current value is read here for every statement, never kept
     if raw.get_parameter_status('standard_conforming_strings') != 'on':
         raise StatementError(
             'standard_conforming_strings is off on this session, so a backslash in a string is an escape and the '
@@ -131,17 +243,28 @@ def _postgres_wire(conn: Connection, sql: str, params: list) -> str:
     # with no real $n at all, its text as it is and no values
     statement = statements.parse_statement(sql, 'postgresql')
     text, values = statements.driver_sql(statement, params, 'postgresql')
-    # Step 3: the text exactly as psycopg2's execute would send it; with no values it is sent unformatted
-    wire = text
-    if values is not None:
-        cursor = raw.cursor()
-        try:
-            sent = cursor.mogrify(text, values)
-        finally:
-            cursor.close()
-        wire = sent.decode(_postgres_codec(raw)) if isinstance(sent, bytes) else sent
+    if values is None:
+        statements.one_wire_statement(text, 'postgresql', statement.first_keyword)
+        return text
+    # Step 3: the text exactly as psycopg2's execute would send it, and each value's own text, by the same cursor
+    codec = _postgres_codec(raw)
+    placeholders = [statement.span(i) for i in range(len(statement)) if statement.kind(i) == statements.PARAM]
+    cursor = raw.cursor()
+    try:
+        sent = cursor.mogrify(text, values)
+        own = {key: cursor.mogrify(_ONE_VALUE, {'v': value}) for key, value in values.items()}
+    finally:
+        cursor.close()
+    wire = sent.decode(codec) if isinstance(sent, bytes) else sent
+    own = {key: rendered.decode(codec) if isinstance(rendered, bytes) else rendered for key, rendered in own.items()}
     # Step 4: read again with the values in: one statement, the node's own; PostgreSQL alone runs a ;-chain
     statements.one_wire_statement(wire, 'postgresql', statement.first_keyword)
+    # Step 5: and outside its values, token for token the node's statement (a value cannot join the text beside it)
+    renders = [own[f'p{int(statement.text[start + 1 : end])}'] for start, end in placeholders]
+    original_tokens = [statement.span(i) for i in range(len(statement)) if statement.kind(i) != statements.PARAM]
+    # The scanner's own token reader (statements.py is shared with the doors and keeps it private); no length limit
+    wire_tokens = [(start, end) for _kind, start, end in statements._lex(wire, True)]
+    _values_in_place(statement.text, placeholders, renders, wire, [(original_tokens, wire_tokens)])
     return wire
 
 
@@ -157,25 +280,31 @@ def _mysql_wire(conn: Connection, sql: str, params: list) -> str:
         The text to send, with no parameters.
 
     Raises:
-        StatementError: The text is not exactly one statement in every sql_mode, or with its values filled in it
-            is not.
+        StatementError: The text is not exactly one statement in every sql_mode the session may have, or with its
+            values filled in it is not, or reads differently outside its values.
     """
-    # Step 1: the driver's text, read the same way in every sql_mode the session may have
+    # Step 1: the session's escaping, which the server reports in its status flags with every reply and PyMySQL
+    # quotes by; only ANSI_QUOTES, which has no flag, is left unknown
     dialect = conn.dialect.name
-    bound = client_side.driver_sql(sql, params, dialect)
-    # Step 2: the text exactly as PyMySQL's execute would send it (execute calls the same mogrify); with no values
-    # it is sent unformatted
     raw = conn.connection.dbapi_connection
-    wire = bound.text
-    if bound.binds is not None:
-        cursor = raw.cursor()
-        try:
-            wire = cursor.mogrify(bound.text, bound.binds)
-        finally:
-            cursor.close()
-    # Step 3: read again in the escaping PyMySQL quoted the values for: one statement, the node's own
     backslash_escapes = not raw.server_status & _MYSQL_NO_BACKSLASH_ESCAPES
+    # Step 2: the driver's text, read the same way in every sql_mode the session may have
+    bound = client_side.driver_sql(sql, params, dialect, backslash_escapes=backslash_escapes)
+    if bound.binds is None:
+        client_side.one_wire_statement(bound.text, dialect, bound.first_keyword, backslash_escapes=backslash_escapes)
+        return bound.text
+    # Step 3: the text exactly as PyMySQL's execute would send it (execute calls the same mogrify), and each value's
+    # own text, by the same cursor
+    cursor = raw.cursor()
+    try:
+        wire = cursor.mogrify(bound.text, bound.binds)
+        own = {key: cursor.mogrify(_ONE_VALUE, {'v': value}) for key, value in bound.binds.items()}
+    finally:
+        cursor.close()
+    # Step 4: read again in the escaping PyMySQL quoted the values for: one statement, the node's own
     client_side.one_wire_statement(wire, dialect, bound.first_keyword, backslash_escapes=backslash_escapes)
+    # Step 5: and outside its values, token for token the node's text, in every mode the session may be in
+    _client_side_values_in_place(sql, wire, own, dialect, backslash_escapes)
     return wire
 
 
@@ -192,23 +321,57 @@ def _clickhouse_wire(conn: Connection, sql: str, params: list) -> str:
 
     Raises:
         StatementError: The text is not exactly one statement, the driver sends values to the server instead of
-            filling them in, or with its values filled in the text is not one statement.
+            filling them in, or with its values filled in the text is not one statement, or reads differently
+            outside its values.
     """
-    # Step 1: the driver's text
+    # Step 1: the driver's text; with no values it is sent unformatted
     bound = client_side.driver_sql(sql, params, 'clickhouse')
+    if bound.binds is None:
+        client_side.one_wire_statement(bound.text, 'clickhouse', bound.first_keyword)
+        return bound.text
     # Step 2: the connector's transport is clickhouse-driver's Client; its substitute_params is what its execute
-    # runs on a query with params, unless the client sends them to the server, which this check does not read; with
-    # no values the text is sent unformatted
-    wire = bound.text
-    if bound.binds is not None:
-        client = conn.connection.dbapi_connection.transport
-        context = client.connection.context
-        if context.client_settings.get('server_side_params'):
-            raise StatementError('This ClickHouse client sends params to the server, which this check does not read.')
-        wire = client.substitute_params(bound.text, bound.binds, context)
+    # runs on a query with params, unless the client sends them to the server, which this check does not read
+    client = conn.connection.dbapi_connection.transport
+    context = client.connection.context
+    if context.client_settings.get('server_side_params'):
+        raise StatementError('This ClickHouse client sends params to the server, which this check does not read.')
+    wire = client.substitute_params(bound.text, bound.binds, context)
+    own = {key: client.substitute_params(_ONE_VALUE, {'v': value}, context) for key, value in bound.binds.items()}
     # Step 3: read again with the values in: one statement, the node's own
     client_side.one_wire_statement(wire, 'clickhouse', bound.first_keyword)
+    # Step 4: and outside its values, token for token the node's text: clickhouse-driver writes a number as it is,
+    # so x-$1 with -1 is x--1, whose -- is a comment to the end of the line
+    _client_side_values_in_place(sql, wire, own, 'clickhouse', None)
     return wire
+
+
+def _client_side_values_in_place(
+    sql: str, wire: str, own: dict, dialect: str, backslash_escapes: Optional[bool]
+) -> None:
+    """The token check of ``_values_in_place`` on MySQL, MariaDB or ClickHouse text, in every mode the session may be in.
+
+    Args:
+        sql: The node's text.
+        wire: The text the driver made.
+        own: Each bind's own text, by its key (``pN``).
+        dialect: ``mysql``, ``mariadb`` or ``clickhouse``.
+        backslash_escapes: MySQL: the session's escaping, as the driver quoted by; None for ClickHouse.
+
+    Raises:
+        StatementError: As ``_values_in_place``, or a mode cannot read either text.
+    """
+    # Step 1: the node's text and the wire, read in the same modes, in the same order
+    originals = client_side.readings(sql, dialect, find_placeholders=True, backslash_escapes=backslash_escapes)
+    wires = client_side.readings(wire, dialect, find_placeholders=False, backslash_escapes=backslash_escapes)
+    # Step 2: the placeholders every mode agreed on (driver_sql refused any disagreement), and each one's value
+    placeholders = [(start, end) for start, end, _n in originals[0].placeholders]
+    renders = [own[f'p{n}'] for _start, _end, n in originals[0].placeholders]
+    # Step 3: compared mode by mode, the node's placeholders left out of its tokens
+    pairs = []
+    for original, sent in zip(originals, wires):
+        at = {(start, end) for start, end, _n in original.placeholders}
+        pairs.append(([span for span in original.tokens if span not in at], sent.tokens))
+    _values_in_place(sql, placeholders, renders, wire, pairs)
 
 
 #: The client-side drivers, by ``conn.dialect.name``: the driver each was checked against, and how its text is made.
@@ -229,7 +392,8 @@ def _execute_bound(conn: Connection, sql: str, params: list):
     - SQLite: the driver binds (``?`` and a tuple), so no value is ever part of the text.
     - PostgreSQL (psycopg2), MySQL and MariaDB (PyMySQL), ClickHouse (clickhouse-driver): the driver fills the
       values into the text on the client. The text is made here exactly as the driver would send it, read again
-      as exactly one statement, and that text is sent with no parameters, so what was checked is what runs.
+      as exactly one statement whose tokens outside the values are the node's own (``_values_in_place``), and
+      that text is sent with no parameters, so what was checked is what runs.
     - Any other dialect: refused.
 
     Args:
