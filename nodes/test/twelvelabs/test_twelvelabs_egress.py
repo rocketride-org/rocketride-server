@@ -346,8 +346,10 @@ def test_a_video_is_analyzed_end_to_end_through_the_connections_url(node, monkey
         ('POST', '/analyze'),
         ('DELETE', '/assets/asset-1'),
     ]
-    # The analysis names the uploaded asset by its id; no index, no video id, no model the node picks
+    # The analysis names the uploaded asset by its id (no index, no video id) and its model, never TwelveLabs' default
+    assert node.driver.MODEL_NAME == 'pegasus1.5'
     assert json.loads(upstream.requests[2]['raw']) == {
+        'model_name': 'pegasus1.5',
         'video': {'type': 'asset_id', 'asset_id': 'asset-1'},
         'prompt': 'Describe the music.',
         'stream': False,

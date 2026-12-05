@@ -84,8 +84,11 @@ another host, which would bypass the node's connection and the egress proxy, so
 the node never uses that path. TwelveLabs' own analysis limits apply as well
 (for example a video of 1 second to 1 hour).
 
-The analysis uses TwelveLabs' default Pegasus model for `analyze`; the node no
-longer names `pegasus1.2`, which the index it used to create asked for.
+Every analysis names the model `pegasus1.5`. The model moved from `pegasus1.2`
+because the index path that model needed is being withdrawn by TwelveLabs
+(SDK 1.3.2 and later analyze a video only by URL, asset id or base64). The node
+names the model rather than taking TwelveLabs' default, so a change of that
+default cannot change a pipe's output without a change to the node.
 
 ### Input file suffix
 

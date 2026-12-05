@@ -49,6 +49,11 @@ MAX_WAIT_SECONDS = 15 * 60
 #: How often the asset's status is asked for while it is processing.
 POLL_SECONDS = 5
 
+#: The model every analysis names. It is named, never left to TwelveLabs' default, so a change of that default
+#: cannot change a pipe's output unseen: pegasus1.5 is analyze's documented default in SDK 1.3.8. The index the
+#: node made before asked for pegasus1.2, which only the index path offered.
+MODEL_NAME = 'pegasus1.5'
+
 
 def too_large_message(name: str, size: int) -> str:
     """
@@ -123,7 +128,7 @@ def process_video(client: Any, video_path: str, instructions: List[str], name: s
             debug(f'TwelveLabs: asset {asset_id} status={asset.status}')
 
         debug(f'TwelveLabs: generating text, asset_id={asset_id}')
-        result = client.analyze(video=VideoContext_AssetId(asset_id=asset_id), prompt=prompt)
+        result = client.analyze(model_name=MODEL_NAME, video=VideoContext_AssetId(asset_id=asset_id), prompt=prompt)
         if result.error is not None:
             # The provider's own words go to the log; the message names its error code only
             debug(f'TwelveLabs: analysis error {result.error.code}: {result.error.message}')
