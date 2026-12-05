@@ -79,8 +79,11 @@ Where a connection's requests go is its type's: a fixed origin, or the
 connection's field the type names (Qdrant's ``url``). Neither ``create`` nor
 ``update`` takes an origin of its own, and one a client still sends is not read.
 An ``update`` that changes a field deciding where a connection's secret goes,
-or how safely (``credential_types.sending_fields``), carries new secret fields:
-a connection's key goes only where it was entered for.
+or how safely (``credential_types.sending_fields``), carries a new key
+(``secretFields`` holding a field; ``{}`` is none), checked on the row read
+and again inside the keyring's write: a connection's key goes only where it
+was entered for. An update carrying a key answers where it goes
+(``sendingTo``), and one moving a sending field is recorded by field name.
 
 The org, the person and their teams are the session's (``_account_info``):
 a request names a team only by id, checked against the session, so it
@@ -130,6 +133,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Sequence,
     Set,
     Tuple,
     cast,
@@ -158,7 +162,7 @@ from ai.egress.keyring import (
     secret_fields,
 )
 from ai.egress.login.lane import rootcert_problem
-from ai.egress.origins import effective_fields, origin_problem
+from ai.egress.origins import KEY_AGAIN, KeyGuard, KeyNotCarried, effective_fields, origin_problem
 from ai.egress.rules import target_refusal, usable_target
 from ai.egress.signers import SigningError
 from rocketlib import warning
@@ -248,10 +252,6 @@ _EGRESS_CHANGES = frozenset({'secret', 'fields', 'scopes', 'scope_edit', 'status
 
 #: The refusal of a ``scopesLoaded`` with no scopes saved beside it.
 _LOADED_ALONE = 'scopesLoaded goes with the scopes among the fields: what the form loaded beside what it saves'
-
-#: The refusal of an update that changes where a connection's key goes, or
-#: how safely, without the key: ``{}`` is the fields it changes.
-_KEY_AGAIN = "Changing {} needs the key entered again: a connection's key goes only where it was entered for"
 
 
 # =============================================================================
@@ -837,46 +837,69 @@ def _signed_origin_problem(ctype: Any, fields: Mapping[str, Any]) -> Optional[st
     return None
 
 
-def _sending_changes(kind: str, held: Mapping[str, Any], stored: Mapping[str, Any]) -> List[str]:
+def _key_guard(kind: str, stored: Mapping[str, Any]) -> Optional[KeyGuard]:
     """
-    The fields deciding where a connection's key goes, or how safely, that an update changes.
+    The rule an update writing these fields is held to while it carries no key (T1), for its type.
 
-    The fields are its type's ``credential_types.sending_fields`` (its
-    origin's, custom origin's, region's, host template's, a login's host and
-    port, its TLS fields). An update's ``fields`` replace the stored ones
-    whole, so what is compared is what the connection holds against what it
-    will hold: a field left out is emptied. A value missing, None or blank
-    text is the field's declared default (S3's ``verifyCertificate`` true,
-    a region's first), as the proxy reads it, so a form that sends a default
-    the row never stored changes nothing.
+    Built once per update and used twice: the command checks it on the row it
+    read, and the keyring again inside its write (``KeyringAdmin.update``'s
+    ``key_guard``), on the row it holds then. Its sending fields are its
+    type's ``credential_types.sending_fields`` (its origin's, custom
+    origin's, region's, host template's, a login's host and port, its TLS
+    fields), with their declared defaults (S3's ``verifyCertificate`` true,
+    a region's first), so a form that sends a default the row never stored
+    moves nothing.
 
     Args:
         kind: The credential type.
-        held: The fields the connection holds, as list shows them (``effective_fields``).
-        stored: The fields it will hold, normalized as the update keeps them.
+        stored: The fields the update writes, normalized as it keeps them
+            (``{}`` for none, to read where a row's key goes).
 
     Returns:
-        The fields whose value changes, in the type's order; none for a type
-        the server does not serve.
+        The guard; None for a type the server does not serve, or one with
+        no sending field (a fixed origin and no TLS fields).
     """
     ctype = credential_types().get(kind)
     resolved = _served_types().get(kind)
     if ctype is None or resolved is None:
-        return []
+        return None
+    sending = sending_fields(ctype)
+    names = tuple(name for name in ctype.fields if name in sending)
+    if not names:
+        return None
     defaults = {
         prop['path']: prop.get('default')
         for prop in resolved.get('properties') or []
-        if isinstance(prop, Mapping) and isinstance(prop.get('path'), str)
+        if isinstance(prop, Mapping) and prop.get('path') in sending
     }
+    return KeyGuard(
+        ctype=ctype,
+        sending=names,
+        defaults=tuple((name, defaults.get(name)) for name in names),
+        stored=tuple((name, stored.get(name)) for name in names),
+    )
 
-    def value(fields: Mapping[str, Any], name: str) -> Any:
-        found = fields.get(name)
-        if found is None or (isinstance(found, str) and not found.strip()):
-            return defaults.get(name)
-        return found
 
-    sending = sending_fields(ctype)
-    return [name for name in ctype.fields if name in sending and value(held, name) != value(stored, name)]
+def _key_again(moved: Sequence[str]) -> TaskError:
+    """
+    The refusal of an update that moves where a connection's key goes without the key, naming every field it moves.
+
+    Args:
+        moved: The fields moved, in the type's order.
+
+    Returns:
+        ``TASK_INVALID_ARGUMENT`` as ``fields.<first>``, with ``fields``
+        (every one, so a form marks them all) and ``requires: secretFields``
+        (the argument that answers it: a stable marker a form keys on, never
+        the words).
+    """
+    return TaskError(
+        TaskError.INVALID_ARGUMENT,
+        KEY_AGAIN.format(' and '.join(moved)),
+        field=f'fields.{moved[0]}',
+        fields=[f'fields.{name}' for name in moved],
+        requires='secretFields',
+    )
 
 
 async def _check_flow_secret(kind: str, secrets: Optional[Mapping[str, Any]]) -> None:
@@ -1962,8 +1985,9 @@ class CredentialsCommands(DAPConn):
                 so every required one included; for a type with scopes,
                 ``scopes`` among them replaces what the connection allows,
                 and without it that is kept; one that changes where the
-                connection's secret goes, or how safely, comes with new
-                ``secretFields``); ``secretFields`` (new secret
+                connection's secret goes, or how safely, comes with a new
+                key: ``secretFields`` holding a field, never ``{}``);
+                ``secretFields`` (new secret
                 fields by path, sealed as ``create`` seals them, replacing
                 the old, every required one included: ``{}`` clears a key
                 its type does not require, and is refused for one it does;
@@ -1976,7 +2000,10 @@ class CredentialsCommands(DAPConn):
                 another call allowed since the form loaded stays allowed.
 
         Returns:
-            The credential as it is now, as ``list`` shows it.
+            The credential as it is now, as ``list`` shows it; for an
+            update carrying a new key, also ``sendingTo``: where that key
+            goes, each plain sending field's value as the proxy reads it
+            (``{"url": "https://..."}``), never a secret.
 
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
@@ -1991,10 +2018,11 @@ class CredentialsCommands(DAPConn):
                 credential not active), ``fields`` that change where a
                 connection holding a secret sends it, or how safely (a
                 field of ``credential_types.sending_fields``: its endpoint,
-                custom endpoint, region, host, port or TLS), without new
-                ``secretFields`` (as ``fields.<field>``: "Changing <field>
-                needs the key entered again ..."), or an argument the
-                keyring refuses (a new name taken among them).
+                custom endpoint, region, host, port or TLS), without a new
+                key (``{}`` is none; as ``fields.<field>``: "Changing
+                <field> needs the key entered again ..."), checked on the
+                row read and again inside the keyring's write, or an
+                argument the keyring refuses (a new name taken among them).
             PermissionError: :data:`NOT_YOURS_TO_CHANGE`, also when the
                 session changed while the request ran; nothing changes.
             RuntimeError: The keyring cannot manage credentials.
@@ -2066,30 +2094,43 @@ class CredentialsCommands(DAPConn):
             raise PermissionError(NOT_YOURS_TO_CHANGE)
 
         # Step 4b: where the key goes, or how safely, changes only with the key
-        # itself. New secretFields replace the kept secret whole (both
-        # keyrings), so the kept one never reaches the new place; without
-        # them, a connection holding a secret keeps it, and a change to its
-        # endpoint, region, host, port or TLS would send it somewhere it was
-        # not entered for (a team member pointing an org connection's key at
-        # their own server). One holding no secret has none to move
-        if normalized is not None and secrets is None and set(secret_names):
-            moved = _sending_changes(row.provider, held, normalized)
-            if moved:
-                # requires: the argument that answers it, a stable marker a form keys on (never the words)
-                raise TaskError(
-                    TaskError.INVALID_ARGUMENT,
-                    _KEY_AGAIN.format(' and '.join(moved)),
-                    field=f'fields.{moved[0]}',
-                    # every field the update moved, so a form marks them all at once (field stays the first)
-                    fields=[f'fields.{name}' for name in moved],
-                    requires='secretFields',
-                )
+        # itself. A new key (secretFields holding a field) replaces the kept
+        # secret whole (both keyrings), so the kept one never reaches the new
+        # place. Without one, a connection holding a key keeps it, and a
+        # change to its endpoint, region, host, port or TLS would send it
+        # somewhere it was not entered for (a team member pointing an org
+        # connection's key at their own server). {} is no key: it would clear
+        # the kept one and leave the new place for the owner's next key to go
+        # to unseen (plant and wait), so it is refused as no key is. A
+        # connection holding no key has none to move. Checked here on the row
+        # read, and again inside the keyring's write (key_guard), on the row
+        # as it holds it then: no write between the two slips past
+        moved = ()
+        if normalized is not None:
+            reading = _key_guard(row.provider, normalized)
+            moved = reading.moved(row) if reading is not None else ()
+            if reading is not None and not secrets:
+                changes['key_guard'] = reading
+                if secrets is None:
+                    holds_key = bool(set(secret_names))
+                elif row.status == 'active':
+                    holds_key = bool(await _secret_names(backend, row))
+                    if not self._credentials_acts_for(caller):
+                        raise PermissionError(NOT_YOURS_TO_CHANGE)
+                else:
+                    # A credential not active opens no secret here: its key is taken as held
+                    holds_key = True
+                if holds_key and moved:
+                    raise _key_again(moved)
 
         # Step 5: change it in the caller's org; one deleted meanwhile is the protocol's KeyError
         try:
             updated = await asyncio.to_thread(backend.update, row.id, org_id=caller.org_id, **changes)
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
+        except KeyNotCarried as refused:
+            # T1 inside the write: another write between the read and this one gave the row a key, or moved it
+            raise _key_again(refused.moved) from None
         except ValueError as error:
             # A new name the store refuses or another connection has, among others
             raise _keyring_refusal(error) from None
@@ -2105,6 +2146,9 @@ class CredentialsCommands(DAPConn):
             'fields': sorted(changes['fields']) if 'fields' in changes else [],
             'secretFields': sorted(secrets) if secrets is not None else [],
         }
+        if moved:
+            # Where its key goes, or how safely, changed: the fields by name, never a value (T1)
+            receipt['moved'] = list(moved)
         edit = changes.get('scope_edit')
         if edit is not None:
             receipt['scopesAdded'], receipt['scopesRemoved'] = list(edit.added), list(edit.removed)
@@ -2117,7 +2161,14 @@ class CredentialsCommands(DAPConn):
         # from the row goes. A new name alone changes nothing it uses
         if _EGRESS_CHANGES & changes.keys():
             await self._egress_forget_row(row.id)
-        return self.build_response(request, body=_listed(updated, reach))
+        body = _listed(updated, reach)
+        # A new key goes where the connection's sending fields say: the answer
+        # says where, so the person entering it sees where it goes (a place
+        # another member set, before the key, included)
+        if secrets:
+            where = _key_guard(updated.provider, {})
+            body['sendingTo'] = where.values(updated) if where is not None else {}
+        return self.build_response(request, body=body)
 
     async def _credentials_delete(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """

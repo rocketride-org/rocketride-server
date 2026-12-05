@@ -103,6 +103,10 @@ class CredentialRecord(CredentialSummary):
             person reads; absent when it serves it. A credential saved with
             an address of its own before its type had a fixed one has it. It
             is still listed, and may still be changed or deleted.
+        sendingTo: Where its key goes, on an ``update`` that carried the
+            key: its plain sending fields (endpoint, region, host, port,
+            TLS) as the proxy reads them, never a secret, so the person
+            entering the key sees where it will go. Absent otherwise.
     """
 
     fields: dict[str, Any]
@@ -112,6 +116,7 @@ class CredentialRecord(CredentialSummary):
     canEdit: bool
     usedBy: NotRequired[int]
     problem: NotRequired[str]
+    sendingTo: NotRequired[dict[str, Any]]
 
 
 class CredentialTargetResult(TypedDict):

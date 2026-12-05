@@ -94,6 +94,12 @@ export interface CredentialRecord extends CredentialSummary {
 	/** How many node choices (any level's, in any agent) name it; `list` answers it. */
 	usedBy?: number;
 	/**
+	 * Where its key goes, on an `update` that carried the key: its plain sending fields (endpoint, region,
+	 * host, port, TLS) as the proxy reads them, never a secret, so the person entering the key sees where
+	 * it will go. Absent on every other answer.
+	 */
+	sendingTo?: Record<string, unknown>;
+	/**
 	 * Why the proxy will not serve it as it was saved, in words a person reads; absent when it serves it.
 	 * A credential saved with an address of its own before its type had a fixed one has it. It is
 	 * still listed, and may still be changed or deleted.
