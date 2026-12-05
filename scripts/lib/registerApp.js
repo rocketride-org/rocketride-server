@@ -1,3 +1,25 @@
+// MIT License
+//
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 /**
  * registerApp — App self-registration action factory
  *
@@ -34,6 +56,14 @@
  * apps.json is written to both build/ (dev server publicDir) and
  * dist/server/static/ (production server static root).
  *
+ * The app's *.pipe files are copied, at their app-relative paths, into
+ * dist/server/static/apps/<appId>.source/ (R303): BESIDE the served bundle
+ * folder, never inside it, and never into build/ (the dev server serves
+ * that). The platform seeder records them as the seeded version's
+ * metadata.pipes and writes them into its source/ tree, so the app can run
+ * its own pipes by reference. The app build bundles pipes into the JS, so
+ * without this copy a seeded version would ship none.
+ *
  * Usage in tasks.js:
  *   const { registerApp } = require('../../../scripts/lib/registerApp');
  *   { name: 'my-app:register', action: () => registerApp(APP_ROOT) }
@@ -48,6 +78,25 @@ const { BUILD_ROOT, DIST_ROOT, setState } = require('./index');
 const BUILD_APPS_JSON = path.join(BUILD_ROOT, 'apps.json');
 const DIST_APPS_JSON = path.join(DIST_ROOT, 'server', 'static', 'apps.json');
 const APPS_BASE = process.env.APPS_BASE_URL ?? 'apps';
+
+// The server's static root and the apps folder under it. The pipes folder is
+// named after the served bundle folder (appModule's copy target), which the
+// seeder reads at <engine_dir>/static/apps/<appId>/ whatever APPS_BASE_URL says.
+const DIST_SERVER_DIR = path.join(DIST_ROOT, 'server');
+const DIST_STATIC_APPS = path.join(DIST_SERVER_DIR, 'static', 'apps');
+
+// The suffix of the pipes folder beside an app's bundle folder; seed_apps.py
+// SOURCE_SUFFIX names the same folder.
+const SOURCE_SUFFIX = '.source';
+
+// The extension of a pipeline file (app_deploy.py PIPE_SUFFIX, matched the same
+// case-insensitive way).
+const PIPE_SUFFIX = '.pipe';
+
+// Folders never searched for pipes: the deploy zip's baseline excludes plus the
+// vendored workspace folder (client-typescript app-pack scan's WALK_SKIP), so a
+// seeded app ships the pipes a deploy of it would.
+const PIPE_WALK_SKIP = new Set(['node_modules', '.git', 'dist', '.rocketride']);
 
 // Single source of truth for the shell contract version (freeze auto-writes it).
 const APIVER_TS = path.join(__dirname, '..', '..', 'packages', 'shell', 'src', 'apiver.ts');
@@ -175,6 +224,69 @@ function assertSafeAppId(appId) {
 				'(no path separators, no ".." segments, not all dots).'
 		);
 	}
+}
+
+/**
+ * Lists an app's *.pipe files, as paths relative to the app root with "/"
+ * separators, in sorted order so every build lists them the same way. Skips
+ * PIPE_WALK_SKIP folders and symlinked directories (a Dirent for a symlink is
+ * never a directory, so a link loop cannot recurse).
+ *
+ * @param {string} appRoot - Absolute path to the app's root directory.
+ * @returns {string[]} The pipes' app-relative paths.
+ */
+function listAppPipes(appRoot) {
+	const found = [];
+	const walk = (dir, rel) => {
+		const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+		for (const entry of entries) {
+			const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+			if (entry.isDirectory()) {
+				if (!PIPE_WALK_SKIP.has(entry.name)) walk(path.join(dir, entry.name), childRel);
+			} else if (entry.isFile() && entry.name.toLowerCase().endsWith(PIPE_SUFFIX)) {
+				found.push(childRel);
+			}
+		}
+	};
+	walk(appRoot, '');
+	return found;
+}
+
+/**
+ * Copies an app's *.pipe files into dist/server/static/apps/<appId>.source/ at
+ * their app-relative paths, and registers them for packaging (R303).
+ *
+ * The folder is rebuilt from scratch each time, so a pipe removed or renamed
+ * in the app leaves no stale copy for the seeder to record. It sits BESIDE the
+ * bundle folder, never inside it: the bundle folder is what the seed copies
+ * into the version's servable dist/ tree, and a pipe is source. An app with no
+ * pipes gets no folder and no packaging entry.
+ *
+ * @param {string} appRoot - Absolute path to the app's root directory.
+ * @param {string} appId   - The served app id (already checked by assertSafeAppId).
+ * @returns {Promise<number>} The number of pipes copied.
+ */
+async function copyAppPipes(appRoot, appId) {
+	const sourceDir = path.join(DIST_STATIC_APPS, `${appId}${SOURCE_SUFFIX}`);
+	fs.rmSync(sourceDir, { recursive: true, force: true });
+
+	const pipes = listAppPipes(appRoot);
+	for (const rel of pipes) {
+		const dest = path.join(sourceDir, ...rel.split('/'));
+		fs.mkdirSync(path.dirname(dest), { recursive: true });
+		fs.copyFileSync(path.join(appRoot, ...rel.split('/')), dest);
+	}
+
+	// Package entries are relative to dist/server, like apps.json's below; an
+	// app that no longer ships a pipe drops its entry (null prunes the key).
+	const packaged = pipes.map((rel) =>
+		path
+			.relative(DIST_SERVER_DIR, path.join(sourceDir, ...rel.split('/')))
+			.split(path.sep)
+			.join('/')
+	);
+	await setState(['package', sourceDir], packaged.length ? packaged : null);
+	return pipes.length;
 }
 
 // =============================================================================
@@ -390,11 +502,16 @@ function registerApp(appRoot) {
 			// Register apps.json for packaging so it's included in release archives
 			await setState(['package', DIST_APPS_JSON], ['static/apps.json']);
 
+			// The app's pipes, beside its bundle folder, for the seeder to record (R303)
+			const pipeCount = await copyAppPipes(appRoot, appId);
+
 			// Success line last; accumulated warnings surface above it instead of
 			// being clobbered by it.
-			task.output = [...warnings, `Registered "${appEntry.name}" (${appEntry.id}) → ${appEntry.entry}`].join(
-				'\n'
-			);
+			const pipesNote = pipeCount ? ` (${pipeCount} pipe${pipeCount === 1 ? '' : 's'})` : '';
+			task.output = [
+				...warnings,
+				`Registered "${appEntry.name}" (${appEntry.id}) → ${appEntry.entry}${pipesNote}`,
+			].join('\n');
 		},
 	};
 }

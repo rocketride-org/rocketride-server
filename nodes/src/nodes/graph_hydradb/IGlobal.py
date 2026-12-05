@@ -24,18 +24,59 @@
 """
 Global (connection-level) state for the HydraDB database node.
 
-Reads the resolved config, builds the HydraDB REST client, and clears the API
-key on teardown. Building the client performs no network I/O.
+Reads the resolved config and builds the HydraDB REST client on the node's
+connection at the egress proxy. Building the client performs no network I/O.
+
+The node holds no key: its service declares a ``hydradb`` credential, so the
+server resolves the connection the caller's levels chose, and the client
+reaches HydraDB through the egress proxy, which writes the connection's key
+into each request. The endpoint is the connection's too: HydraDB's public API,
+or a private deployment at the connection's Custom endpoint.
 """
 
 from __future__ import annotations
 
 import os
-from typing import Optional
+from typing import Any, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from rocketlib import IGlobalBase
 
+from ai.egress.client import http_client
+
 from .hydradb_client import DEFAULT_BASE_URL, HydraDBClient
+
+#: The variable that once chose this node's HydraDB endpoint (a private deployment).
+BASE_URL_ENV = 'HYDRA_DB_BASE_URL'
+
+#: Why the node will not start while that variable names another endpoint: it names the address, never a secret.
+BASE_URL_REFUSED = (
+    'HYDRA_DB_BASE_URL is set on this engine ({value}), but the node no longer reads it: set that endpoint as '
+    "the Custom endpoint of the node's HydraDB connection (Settings > Agent Connections), then unset the "
+    'variable; or unset it to use the public HydraDB API (https://api.hydradb.com)'
+)
+
+
+def _address(value: str) -> str:
+    """
+    An endpoint as the refusal names it: without userinfo, query or fragment, which could hold a secret.
+
+    Args:
+        value: The variable's value, trimmed.
+
+    Returns:
+        ``scheme://host[:port][/path]``; the value as written when it is no URL
+        with a host and holds none of ``@``, ``?`` or ``#``; else a fixed marker.
+    """
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return '(an address that could not be parsed)'
+    if parts.scheme and parts.netloc:
+        return urlunsplit((parts.scheme, parts.netloc.rsplit('@', 1)[-1], parts.path, '', ''))
+    if '@' in value or '?' in value or '#' in value:
+        return '(an address that could not be parsed)'
+    return value
 
 
 class IGlobal(IGlobalBase):
@@ -43,48 +84,49 @@ class IGlobal(IGlobalBase):
 
     client: Optional[HydraDBClient] = None
     database: str = ''
+    _http_client: Any = None
 
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
 
     def beginGlobal(self) -> None:
-        """Build the HydraDB client from the resolved config (no network I/O here).
+        """Build the HydraDB client on the node's connection at the egress proxy (no network I/O here).
 
-        The schema marks the API key and database required, so the resolver
-        has refused anything this cannot run with. The collection and the
-        result count are per-call parameters: every client method takes the
-        collection per call, so the instance passes its own. The API endpoint is
-        the control's own config, never the engine process's environment, which
-        belongs to no caller.
+        The schema marks the database required, so the resolver has refused a
+        config without one. The collection and the result count are per-call
+        parameters: every client method takes the collection per call, so the
+        instance passes its own.
+
+        Raises:
+            ValueError: HYDRA_DB_BASE_URL names an endpoint other than the public one.
+            GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         config = self.config
 
         self.database = config.database.strip()
 
-        # An API URL of spaces passes the schema's length check: refuse it rather than
-        # quietly calling the default endpoint the caller did not ask for
-        base_url = config.base_url.strip()
-        if not base_url:
-            raise ValueError('hydradb.base_url is blank: set the API URL, or leave it at its default')
+        # Step 1: upgrade guard. The variable chose a private deployment before;
+        # the connection's Custom endpoint does now. The node cannot see which
+        # endpoint its connection names, so while the variable names another
+        # endpoint it refuses rather than risk sending the key's memories to the
+        # public API (as the node refused before, at its default API URL). The
+        # variable is read only to refuse, never to route a call
+        legacy = os.environ.get(BASE_URL_ENV, '').strip()
+        if legacy and legacy.rstrip('/') != DEFAULT_BASE_URL:
+            raise ValueError(BASE_URL_REFUSED.format(value=_address(legacy)))
 
-        # Upgrade guard: the node used to take its endpoint from HYDRA_DB_BASE_URL in the
-        # engine's environment. An engine that still sets it to another endpoint, under a
-        # control left at the public default, means a private deployment this control would
-        # now leave for the public API, key and memories included. Refuse instead, naming
-        # the field to set. The variable is read only to refuse, never to route a call
-        legacy = os.environ.get('HYDRA_DB_BASE_URL', '').strip().rstrip('/')
-        if legacy and legacy != DEFAULT_BASE_URL and base_url.rstrip('/') == DEFAULT_BASE_URL:
-            raise ValueError(
-                'HYDRA_DB_BASE_URL is set on this engine, but the node no longer reads it: set the '
-                "node's API URL (hydradb.base_url) to that endpoint, or unset the variable to use "
-                'the public HydraDB API'
-            )
+        # Step 2: the connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
 
-        self.client = HydraDBClient(config.api_key.strip(), self.database, base_url=base_url)
+        # Step 3: one httpx client carrying the proxy's hooks, its base URL the
+        # connection's at the proxy, shared by every call of this control
+        self._http_client = http_client(credential)
+        self.client = HydraDBClient(self.database, self._http_client)
 
     def endGlobal(self) -> None:
-        """Clear the API key from memory and drop the client."""
-        if self.client is not None:
-            self.client.api_key = ''
+        """Drop the client and close the HTTP client it sent through."""
         self.client = None
+        http, self._http_client = self._http_client, None
+        if http is not None:
+            http.close()
