@@ -1259,7 +1259,9 @@ def test_prefer_with_a_client_certificate_refuses_a_database_that_says_n():
             assert error_of(messages)['M'] == (
                 'The connection has a client certificate, so the server must use TLS; it answered without TLS'
             )
-            # Nothing past the SSLRequest: no startup, no password
+            # Nothing past the SSLRequest: no startup, no password. The fake records what it reads in its own
+            # task: once it has seen the lane's EOF, nothing more comes
+            await eventually(lambda: s.server.ended == 1)
             assert s.server.ssl_requests == 1 and s.server.startups == [] and s.server.passwords == []
             writer.close()
 

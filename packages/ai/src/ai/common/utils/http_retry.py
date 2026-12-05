@@ -112,11 +112,39 @@ def _redirect_target(client: httpx.Client, response: httpx.Response) -> Optional
     return target
 
 
-def _redirected(
-    client: httpx.Client, method: str, status: int, target: httpx.URL, timeout: float, request: Dict[str, Any]
-) -> Tuple[httpx.Request, Dict[str, Any]]:
+def _replayable(request: Dict[str, Any]) -> bool:
     """
-    The request a redirect makes, as requests made it (``Session.rebuild_method``).
+    Whether a request's body can be sent again whole: no part of it is a stream that cannot be rewound.
+
+    httpx rewinds a seekable file part before it sends it again and sends
+    bytes and text as they are; a stream that cannot seek (a pipe, a socket)
+    was read by the first request, and sent again it would be an empty part.
+
+    Args:
+        request: The headers and body of a request, as ``httpx.Client.request`` takes them.
+
+    Returns:
+        True when every file part, and any raw content, is bytes, text or a seekable file.
+    """
+    content = request.get('content')
+    if content is not None and not isinstance(content, (bytes, str)):
+        return False
+    files = request.get('files') or {}
+    parts = files.values() if isinstance(files, dict) else [part for _, part in files]
+    for part in parts:
+        # A part is the file itself, or (filename, file[, content type[, headers]])
+        file = part[1] if isinstance(part, tuple) else part
+        if isinstance(file, (bytes, str)):
+            continue
+        seekable = getattr(file, 'seekable', None)
+        if not (callable(seekable) and seekable()):
+            return False
+    return True
+
+
+def _redirected(method: str, status: int, request: Dict[str, Any], dropped: bool) -> Tuple[str, Dict[str, Any], bool]:
+    """
+    The method, headers and body a redirect sends, as requests sent them (``Session.rebuild_method``).
 
     A 303, and a 302 to anything but a HEAD, becomes a GET, and a 301 to a
     POST does too; a 307 and a 308 keep the method and the body the request
@@ -124,21 +152,19 @@ def _redirected(
     describe it, for this hop and every one after it: a POST turned into a
     GET by a 303 stays without its body through a 307 that follows. The
     caller's other headers go with it; the client's auth and hooks add their
-    own at send. The query is the target's alone: neither the first request's
-    ``params`` nor the client's default ``params`` are added to it.
+    own at send.
 
     Args:
-        client: The client the request goes through.
         method: The method of the request redirected.
         status: The redirect's status.
-        target: Where it goes (:func:`_redirect_target`).
-        timeout: Each attempt's timeout, in seconds.
         request: The headers and body of the request redirected: the
             caller's for the first redirect, else what this returned for the
             hop before.
+        dropped: Whether a redirect before this one dropped the body.
 
     Returns:
-        The request to send, and its headers and body for the redirect after it.
+        The method, the headers and body (for :func:`_built`, and for the
+        redirect after it), and whether the body has been dropped by now.
     """
     if (status in (302, 303) and method != 'HEAD') or (status == 301 and method == 'POST'):
         method = 'GET'
@@ -147,13 +173,48 @@ def _redirected(
         body = {name: value for name, value in request.items() if name not in ('headers', 'params')}
     else:
         body = {}
+        dropped = True
         headers = {name: value for name, value in headers.items() if name.lower() not in _BODY_HEADERS}
-    hop: Dict[str, Any] = {'headers': headers or None, **body}
+    return method, {'headers': headers or None, **body}, dropped
+
+
+def _built(
+    client: httpx.Client, method: str, target: httpx.URL, timeout: float, hop: Dict[str, Any], dropped: bool
+) -> httpx.Request:
+    """
+    A redirect's request, built through the client now, so it carries the client's cookies as they stand.
+
+    The query is the target's alone: neither the first request's ``params``
+    nor the client's default ``params`` are added to it. Once a redirect has
+    dropped the body, the headers that describe a body go from the request
+    built, the client's defaults among them (requests pops them from the
+    prepared request, session headers included); a 307 or a 308 that keeps
+    the body keeps them.
+
+    Args:
+        client: The client the request goes through.
+        method: Its method (:func:`_redirected`).
+        target: Where it goes (:func:`_redirect_target`).
+        timeout: Each attempt's timeout, in seconds.
+        hop: Its headers and body (:func:`_redirected`).
+        dropped: Whether a redirect has dropped the body.
+
+    Returns:
+        The request to send.
+    """
     sent = client.build_request(method, target, timeout=timeout, **hop)
     # build_request merges the client's default params into the URL, replacing the target's own query: put the
     # target back exactly. The Host header it set stays right, the target being on the client's own origin
     sent.url = target
-    return sent, hop
+    if dropped:
+        for name in _BODY_HEADERS:
+            sent.headers.pop(name, None)
+    return sent
+
+
+def _opened(client: httpx.Client, request: httpx.Request) -> httpx.Response:
+    """Send ``request`` and return its answer with its headers read and its body not yet: a redirect is judged first."""
+    return client.send(request, stream=True, follow_redirects=False)
 
 
 def _send_httpx(
@@ -192,37 +253,50 @@ def _send_httpx(
         httpx.TooManyRedirects: More than :data:`MAX_REDIRECTS` redirects on the connection.
     """
     # Where a later attempt starts: the first request, until a redirect turns it into a GET (a 303,
-    # a 302, or a 301 to a POST). From then on that GET: the provider has acted on the request the
-    # redirect answered (it may have created a record), so a retry sends the GET again, never the
-    # first request. The hops already taken count toward the cap on every attempt
+    # a 302, or a 301 to a POST). From then on that GET, and only it: the provider has acted on the
+    # request the redirect answered (it may have created a record), so a retry sends that GET again,
+    # never the first request; and a hop after it (a 307 to a worker) is asked for again through it,
+    # never retried directly. The GET is built again on each retry, so it carries the cookies the
+    # last answer set. The hops taken before it count toward the cap on every attempt
     resume: Dict[str, Any] = {}
 
     def _attempt() -> httpx.Response:
         if resume:
             # A retry after a redirect turned the request into a GET: that GET again
-            hops, carried = resume['hops'], resume['carried']
-            resp = client.send(resume['sent'], follow_redirects=False)
+            hops, carried, dropped = resume['hops'], resume['carried'], True
+            resp = _opened(client, _built(client, 'GET', resume['target'], timeout, carried, dropped))
         else:
-            # The first request as the client sends any (client.request); only a redirect on the
-            # connection builds and sends the next one itself. httpx never follows on its own,
-            # whatever the client was built with: each target is judged here
-            resp = client.request(method, url, timeout=timeout, follow_redirects=False, **request)
-            hops = 0
+            # The first request as the client builds any; only a redirect on the connection builds the
+            # next one here. httpx never follows on its own, whatever the client was built with: each
+            # target is judged here, from the answer's headers, before its body is read
+            resp = _opened(client, client.build_request(method, url, timeout=timeout, **request))
+            hops, dropped = 0, False
             # The headers and body of the request each redirect answers: the caller's, then each hop's own
             carried = request
         while True:
             target = _redirect_target(client, resp)
+            # A 307 or 308 would send the body again: one with a stream the first send read is not
+            # followed, and its 3xx raises below as a redirect anywhere else does
+            if target is not None and resp.status_code in (307, 308) and not _replayable(carried):
+                target = None
             if target is None:
                 break
+            # The redirect's body is never read: its headers said all, and it may never arrive
             resp.close()
             if hops == MAX_REDIRECTS:
                 raise httpx.TooManyRedirects(f'more than {MAX_REDIRECTS} redirects', request=resp.request)
             hops += 1
             answered = resp.request.method
-            sent, carried = _redirected(client, answered, resp.status_code, target, timeout, carried)
-            if resume or (sent.method == 'GET' and answered != 'GET'):
-                resume.update(sent=sent, carried=carried, hops=hops)
-            resp = client.send(sent, follow_redirects=False)
+            method_now, carried, dropped = _redirected(answered, resp.status_code, carried, dropped)
+            if method_now == 'GET' and answered != 'GET':
+                resume.update(target=target, carried=carried, hops=hops)
+            resp = _opened(client, _built(client, method_now, target, timeout, carried, dropped))
+        # The answer kept is read whole before it is judged or returned; one whose body fails is closed
+        try:
+            resp.read()
+        except BaseException:
+            resp.close()
+            raise
         resp.raise_for_status()
         return resp
 
