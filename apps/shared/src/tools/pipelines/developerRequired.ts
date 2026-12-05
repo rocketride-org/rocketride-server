@@ -13,7 +13,10 @@
  * ruling, item 54, and the developer-id gate of 2026-12-05). On SaaS the
  * UI says so before anything else: Rocket Builder and every VS Code view
  * that edits or runs open on the gate page (DeveloperIdGate) until the id
- * is set ({@link developerGateOf} decides).
+ * is set ({@link developerGateOf} decides; developerGateWatch keeps the
+ * decision current). The account is always read with
+ * {@link currentAccountOf}, the one accessor that sees the server's pushes
+ * in every realm.
  *
  * Behind the gate, a run that is still asked for without an id fails with
  * one plain sentence ({@link DEVELOPER_REQUIRED_MESSAGE}):
@@ -48,20 +51,62 @@ export const DEVELOPER_REQUIRED_MESSAGE = 'Your organization has no developer id
 export const DEVELOPER_REQUIRED_GUIDANCE =
 	"The user's organization has no developer id, so no pipeline can run until an org admin registers one on the page RocketRide opens with. Tell the user that, and stop; do not call use again until they say it is done.";
 
+/** Developer id (publisher slug) shape: lowercase letters and underscores, starting with a letter (the server re-validates and has the final word). */
+const DEVELOPER_ID_RE = /^[a-z][a-z_]*$/;
+
 // =============================================================================
 // TYPES
 // =============================================================================
 
+/**
+ * What the developer-id gate shows:
+ * - `'pass'`: the product (offline, OSS, an organization with an id, or an
+ *   account with no organization);
+ * - `'loading'`: a neutral loading state, while the connected account is not
+ *   known yet or its developer id is being asked of the server;
+ * - `'blocked'`: the gate page, for a SaaS organization with no developer id.
+ */
+export type DeveloperGateState = 'pass' | 'loading' | 'blocked';
+
 /** What the developer-id gate decides for the signed-in account ({@link developerGateOf}). */
 export interface IDeveloperGate {
-	/** True when the UI must show only the gate page: a SaaS organization known to have no developer id. */
-	blocked: boolean;
+	/** What to show: the product, a loading state, or the gate page. */
+	state: DeveloperGateState;
 	/** Whether the viewer may register: true for an org admin, false for a member, undefined when the host cannot tell. */
 	canRegister: boolean | undefined;
 	/** The signed-in organization's id, when the account names one. */
 	organizationId?: string;
 	/** The signed-in organization's display name, when the account names one. */
 	organizationName?: string;
+	/**
+	 * The organization whose developer id must be asked of the server
+	 * (developer_status) before the gate can decide: its account omits the
+	 * key. Set only while `state` is `'loading'` for that reason.
+	 */
+	awaitingStatusOf?: string;
+}
+
+/** What {@link developerGateOf} decides from. */
+export interface IDeveloperGateInput {
+	/** Whether the realm's connection is up (ConnectionManager.isConnected()). */
+	connected: boolean;
+	/** The account as {@link currentAccountOf} reads it; undefined until one is delivered. */
+	account: IPlayAccount | null | undefined;
+	/**
+	 * What developer_status answered for the account's organization, when its
+	 * account omits the key: the id, or '' for none (and for a lookup that
+	 * failed: the server decides when Register is pressed). Undefined while
+	 * it has not answered.
+	 */
+	statusAnswer?: string;
+}
+
+/** The two accessors {@link currentAccountOf} reads (ConnectionManager satisfies it, and so does the App Builder's bus). */
+export interface IAccountSource<A> {
+	/** The realm's client (the socket's own at the root, the brokered proxy in a mirrored realm), or null. */
+	getClient(): unknown;
+	/** The manager's own account snapshot. */
+	getAccountInfo(): A | undefined;
 }
 
 // =============================================================================
@@ -93,13 +138,14 @@ export interface IPlayAccount {
 /**
  * The developer ids registered in this page, by organization.
  *
- * Registering does not change the account snapshot a Play reads: that
- * waits for the server's account push. Until it arrives the snapshot still
- * says the organization has none, and Play would offer the registration
- * again for an id just claimed. What the server answered is kept here, and
- * read only while the snapshot still says none (developerStateOf). The
- * first snapshot that names an id is the server's word: the memory for that
- * organization is dropped then, and the snapshot is read from then on.
+ * Registering does not change the account snapshot Play and the gate read:
+ * that waits for the server's account push. Until it arrives the snapshot
+ * still says the organization has none, so Play would refuse to start and
+ * the gate would stay shut for an id just claimed. What the server answered
+ * is kept here, and read only while the snapshot still says none
+ * (developerStateOf, developerGateOf). The first snapshot that names an id
+ * is the server's word: the memory for that organization is dropped then,
+ * and the snapshot is read from then on.
  */
 const registeredIds = new Map<string, string>();
 
@@ -161,26 +207,82 @@ export function isDeveloperRequiredRefusal(err: unknown): boolean {
 }
 
 /**
- * Whether the UI must stop at the developer-id gate for this account.
+ * What the developer-id gate shows for this connection and account, most
+ * specific case last:
  *
- * Blocked only on SaaS (the account's capabilities name 'saas') AND when
- * the organization is KNOWN to have no id ({@link developerStateOf} says
- * ''): an id the host cannot tell never blocks (the server decides then),
- * and an OSS server has no developer ids to set. An id registered in this
- * page ({@link noteRegistered}) opens the gate before the account push
- * names it.
+ * 1. Not connected: the product. Nothing can run offline, and editing must
+ *    keep working (the VS Code sidebar keeps its sign-in footer).
+ * 2. Connected, no account delivered yet: loading. Nothing of the product
+ *    shows before the account is known.
+ * 3. Not SaaS (the capabilities lack 'saas'): the product. An OSS server
+ *    has no developer ids to set (its login carries 'rocketride').
+ * 4. No organization (an account not provisioned into one yet): the
+ *    product. There is no organization to register an id for and no admin
+ *    to name; the server refuses its runs with its own sentence.
+ * 5. The snapshot names an id, or one was registered in this page
+ *    ({@link noteRegistered}): the product.
+ * 6. The snapshot says none ('' or null): the gate.
+ * 7. The snapshot omits the key: developer_status decides
+ *    (`statusAnswer`): loading until it answers, then an id is the
+ *    product and none (or a failed lookup: the server decides when Register
+ *    is pressed) is the gate.
  *
- * @param account - The connection's account info, or nothing.
- * @returns Whether the gate is shut, whether the viewer may register, and the organization it is for.
+ * @param input - See {@link IDeveloperGateInput}.
+ * @returns What to show, whether the viewer may register, and the organization it is for.
  */
-export function developerGateOf(account: IPlayAccount | null | undefined): IDeveloperGate {
-	const { developerId, canRegister } = developerStateOf(account);
-	const saas = (account?.capabilities ?? []).includes('saas');
+export function developerGateOf(input: IDeveloperGateInput): IDeveloperGate {
+	const { connected, account, statusAnswer } = input;
 	const organization = account?.organization;
-	return {
-		blocked: saas && lacksDeveloperId(developerId),
-		canRegister,
+	const who = {
 		...(organization?.id ? { organizationId: organization.id } : {}),
 		...(organization?.name ? { organizationName: organization.name } : {}),
 	};
+
+	// Step 1: offline is the product
+	if (!connected) return { state: 'pass', canRegister: undefined };
+
+	// Step 2: connected, and the account not known yet
+	if (!account) return { state: 'loading', canRegister: undefined };
+
+	// Step 3: OSS, and step 4: no organization, are the product
+	if (!(account.capabilities ?? []).includes('saas')) return { state: 'pass', canRegister: undefined, ...who };
+	if (!organization) return { state: 'pass', canRegister: undefined };
+
+	// Step 5 and 6: what the snapshot (or a registration made here) says
+	const { developerId, canRegister } = developerStateOf(account);
+	if (developerId) return { state: 'pass', canRegister, ...who };
+	if (lacksDeveloperId(developerId)) return { state: 'blocked', canRegister, ...who };
+
+	// Step 7: the key absent: an id registered here, else developer_status
+	if (organization.id && registeredIds.get(organization.id)) return { state: 'pass', canRegister, ...who };
+	if (statusAnswer === undefined) return { state: 'loading', canRegister, ...who, awaitingStatusOf: organization.id ?? '' };
+	return { state: statusAnswer ? 'pass' : 'blocked', canRegister, ...who };
+}
+
+/**
+ * The account as the realm holds it NOW.
+ *
+ * The realm's client is read first: at the root (rocket-ui) the server's
+ * account push (apaext_account) replaces the client's account, while the
+ * ConnectionManager's own snapshot is the one taken at connect and is never
+ * replaced by a push; in a mirrored realm (a VS Code webview) the brokered
+ * client is re-seeded from the mirrored account on every delivery, so both
+ * agree. The manager's snapshot answers only while there is no client.
+ *
+ * @param source - The realm's ConnectionManager (or the App Builder's bus).
+ * @returns The account, or undefined when none is known.
+ */
+export function currentAccountOf<A>(source: IAccountSource<A>): A | undefined {
+	const client = source.getClient() as { getAccountInfo?: () => A | undefined } | null | undefined;
+	return client?.getAccountInfo?.() ?? source.getAccountInfo();
+}
+
+/**
+ * Client-side developer id shape check (the server has the final word).
+ *
+ * @param slug - The trimmed id.
+ * @returns True for lowercase letters and underscores, starting with a letter.
+ */
+export function isValidDeveloperId(slug: string): boolean {
+	return DEVELOPER_ID_RE.test(slug);
 }

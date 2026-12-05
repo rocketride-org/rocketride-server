@@ -514,9 +514,10 @@ export interface NewAppIdentity {
 	workspaceOpen: boolean;
 	/** Folder names already in the scaffold target — used for live collision validation. */
 	existingFolders: string[];
-	/** True when the org has no developer id yet and this host can claim one
-	 *  from the wizard (host.appdev.registerDeveloper). Omitted = no form. */
-	canRegisterDeveloper?: boolean;
+	/** True when the host KNOWS the org has no developer id yet (the lookup
+	 *  answered none): the wizard says an org admin registers it on the page
+	 *  RocketRide opens with. Omitted = the id is set, or not known. */
+	developerIdMissing?: boolean;
 	/** The host could not confirm the org's developer id (the lookup failed);
 	 *  the wizard says so in the Developer ID row. Creating the app does not
 	 *  wait on it: the files carry the slug. */

@@ -45,7 +45,6 @@ import React, { useCallback, useState } from 'react';
 import { Button, Card, InputField } from 'shell';
 import type { FrameOptions } from '../../templates';
 import type { NewAppIdentity } from '../../types';
-import { useDeveloperRegistration } from '../useDeveloperRegistration';
 
 // =============================================================================
 // TYPES
@@ -73,10 +72,6 @@ export interface INewAppFormProps {
 	onCreate: (appName: string, displayName: string, frame: FrameOptions) => void;
 	/** Close the wizard without creating anything. */
 	onCancel: () => void;
-	/** Claim the org's developer id. When set and no org id exists yet, the
-	 *  Developer ID row becomes an editable field instead of the placeholder
-	 *  chip. Rejects with the server's reason, shown under the field. */
-	onRegisterDeveloper?: (developerId: string) => Promise<void>;
 }
 
 // =============================================================================
@@ -88,9 +83,8 @@ export interface INewAppFormProps {
  * (the server accepts digits — e.g. `acme.s3-explorer`, `acme.app2`). */
 const APP_NAME_RE = /^[a-z][a-zA-Z0-9_-]*$/;
 
-/** Developer id (publisher slug) shape: lowercase letters and underscores,
- * starting with a letter (the server re-validates and has the final word). */
-const DEVELOPER_ID_RE = /^[a-z][a-z_]*$/;
+/** Where the Developer ID row was a register field: the org has no id, and the gate is where it is set. */
+const DEVELOPER_ID_MISSING_NOTE = 'Your organization has no developer id yet: an org admin registers it on the page RocketRide opens with.';
 
 /** Wireframe geometry — the 320x200 preview canvas and its chrome regions. */
 const WF = {
@@ -164,9 +158,6 @@ const styles: Record<string, React.CSSProperties> = {
 	identityValue: { fontFamily: 'var(--rr-font-mono, monospace)', fontSize: 11.5 },
 	chip: { display: 'inline-block', background: 'var(--rr-bg-input)', border: '1px solid var(--rr-border)', borderRadius: 10, padding: '1px 10px 2px', fontFamily: 'var(--rr-font-mono, monospace)', fontSize: 11.5, color: 'var(--rr-brand)' },
 	chipSource: { color: 'var(--rr-text-secondary)', fontSize: 11 },
-	devRegister: { paddingBottom: 4 },
-	devInput: { flex: 1, minWidth: 0, boxSizing: 'border-box' },
-	devMsg: { marginLeft: 114 },
 	devHint: { color: 'var(--rr-text-secondary)', fontSize: 11, lineHeight: 1.4, marginLeft: 114, marginTop: 2 },
 	linkage: { color: 'var(--rr-success, var(--rr-brand))' },
 	footer: { display: 'flex', alignItems: 'center', gap: 8 },
@@ -317,8 +308,6 @@ export interface IFooterNoteState {
 	workspaceOpen: boolean;
 	/** The host's own phrasing for a missing scaffold target. */
 	noWorkspaceNote?: string;
-	/** The Developer ID field is editable (no org id, host can claim one). */
-	canRegister: boolean;
 	/** The host could not confirm the org's developer id. */
 	lookupFailed: boolean;
 	source: NewAppIdentity['source'];
@@ -335,39 +324,27 @@ export function footerNote(state: IFooterNoteState): string {
 		return state.noWorkspaceNote ?? 'Open a workspace folder first. The app is scaffolded into it.';
 	} else if (state.lookupFailed) {
 		return "Could not confirm your organization's developer id with the server. The files carry the app slug only, so the app can still be created; the id is attached at deploy.";
-	} else if (state.canRegister) {
-		return 'The files carry the app slug only. Deploying needs a registered organization developer id; claim one above, or later on the page RocketRide opens with.';
 	} else if (state.source === 'default') {
 		return 'The files carry the app slug only. Deploying needs a registered organization developer id; an org admin registers it on the page RocketRide opens with.';
 	}
 	return 'The files carry the app slug only; the organization developer id is attached at deploy.';
 }
 
-/**
- * Client-side developer id shape check (the server has the final word).
- *
- * @param slug - The trimmed id.
- * @returns True for lowercase letters and underscores, starting with a letter.
- */
-export function isValidDeveloperId(slug: string): boolean {
-	return DEVELOPER_ID_RE.test(slug);
-}
-
-/** How the Developer ID row renders: an editable field, the id chip, or "not confirmed". */
-export type DeveloperIdRow = 'field' | 'chip' | 'unconfirmed';
+/** How the Developer ID row renders: the id chip, the chip with the sentence that points at the developer-id gate, or "not confirmed". */
+export type DeveloperIdRow = 'chip' | 'missing' | 'unconfirmed';
 
 /**
- * Which Developer ID row to show.
+ * Which Developer ID row to show. The wizard registers nothing: an org with
+ * no id is pointed at the page RocketRide opens with (the developer-id gate).
  *
  * @param identity - The host's identity snapshot.
- * @param hostCanRegister - The wizard was given a register action.
  * @returns The row mode.
  */
-export function developerIdRow(identity: NewAppIdentity, hostCanRegister: boolean): DeveloperIdRow {
+export function developerIdRow(identity: NewAppIdentity): DeveloperIdRow {
 	if (identity.lookupFailed) {
 		return 'unconfirmed';
-	} else if (hostCanRegister && identity.source === 'default') {
-		return 'field';
+	} else if (identity.developerIdMissing && identity.source === 'default') {
+		return 'missing';
 	}
 	return 'chip';
 }
@@ -379,14 +356,11 @@ export interface ICreateState {
 	displayName: string;
 	workspaceOpen: boolean;
 	creating: boolean;
-	/** A register request is in flight. */
-	registering: boolean;
 }
 
 /**
- * Whether Create is enabled. A claim in flight holds it, so the claim's
- * answer is not lost when the wizard closes. Text in the Developer ID field
- * never does: the files carry the slug, and the id is attached at deploy.
+ * Whether Create is enabled. The developer id never holds it: the files
+ * carry the slug, and the id is attached at deploy.
  *
  * @param state - See {@link ICreateState}.
  * @returns True when the app can be created now.
@@ -395,7 +369,7 @@ export function canCreateApp(state: ICreateState): boolean {
 	if (!state.nameValid || state.collision || state.displayName.trim() === '') {
 		return false;
 	}
-	return state.workspaceOpen && !state.creating && !state.registering;
+	return state.workspaceOpen && !state.creating;
 }
 
 // =============================================================================
@@ -409,7 +383,7 @@ export function canCreateApp(state: ICreateState): boolean {
  *
  * @param props - See {@link INewAppFormProps}.
  */
-export const NewAppForm: React.FC<INewAppFormProps> = ({ identity, creating, error, locationPrefix = 'apps/', noWorkspaceNote, onCreate, onCancel, onRegisterDeveloper }) => {
+export const NewAppForm: React.FC<INewAppFormProps> = ({ identity, creating, error, locationPrefix = 'apps/', noWorkspaceNote, onCreate, onCancel }) => {
 	// ── State ────────────────────────────────────────────────────────────
 	/** The three composable frame options (all off = full screen). */
 	const [frame, setFrame] = useState<FrameOptions>({ sidebar: false, statusFooter: false, docTabs: false });
@@ -423,9 +397,6 @@ export const NewAppForm: React.FC<INewAppFormProps> = ({ identity, creating, err
 	/** True once the user edits the display name directly. */
 	const [displayTouched, setDisplayTouched] = useState(false);
 
-	/** The Developer ID register field (shared with the developer-id gate). */
-	const registration = useDeveloperRegistration(onRegisterDeveloper, isValidDeveloperId);
-
 	// ── Derivations ──────────────────────────────────────────────────────
 	// step: validate the slug and check for a live folder collision
 	const nameValid = APP_NAME_RE.test(appName);
@@ -433,14 +404,10 @@ export const NewAppForm: React.FC<INewAppFormProps> = ({ identity, creating, err
 	const folderName = `${appName}-ui`;
 	const collision = nameValid && identity.existingFolders.includes(folderName);
 	const workspaceOpen = identity.workspaceOpen;
-	// The Developer ID row: an editable field while the org has no id and the
-	// host can claim one, "not confirmed" when the lookup failed, else the chip.
-	const row = developerIdRow(identity, !!onRegisterDeveloper);
-	const canRegister = row === 'field';
-	const regSlug = registration.slug.trim();
-	const regSlugValid = isValidDeveloperId(regSlug);
-	const isSlugInvalid = regSlug !== '' && !regSlugValid;
-	const canCreate = canCreateApp({ nameValid, collision, displayName, workspaceOpen, creating, registering: registration.busy });
+	// The Developer ID row: "not confirmed" when the lookup failed, the chip
+	// with the sentence that points at the gate when the org has none, else the chip.
+	const row = developerIdRow(identity);
+	const canCreate = canCreateApp({ nameValid, collision, displayName, workspaceOpen, creating });
 
 	// step: compute the identity summary values
 	const developerId = identity.developerId || '<developerId>';
@@ -468,7 +435,7 @@ export const NewAppForm: React.FC<INewAppFormProps> = ({ identity, creating, err
 	// ── Render ───────────────────────────────────────────────────────────
 
 	// step: pick the footer note for the current state
-	const note = footerNote({ workspaceOpen, noWorkspaceNote, canRegister, lookupFailed: row === 'unconfirmed', source: identity.source });
+	const note = footerNote({ workspaceOpen, noWorkspaceNote, lookupFailed: row === 'unconfirmed', source: identity.source });
 
 	return (
 		<div style={styles.page}>
@@ -530,40 +497,12 @@ export const NewAppForm: React.FC<INewAppFormProps> = ({ identity, creating, err
 				<h3 style={styles.heading}>Identity</h3>
 				<p style={styles.subheading}>How the app is linked and where it is scaffolded</p>
 				<div style={styles.identity}>
-					{canRegister ? (
-						<div style={styles.devRegister}>
-							<div style={styles.identityRow}>
-								<label htmlFor="developerId" style={styles.identityKey}>
-									Developer ID
-								</label>
-								<InputField
-									id="developerId"
-									type="text"
-									spellCheck={false}
-									placeholder="developer id (e.g. acme_labs)"
-									value={registration.slug}
-									disabled={registration.busy || creating}
-									onChange={(e) => registration.setSlug(e.target.value)}
-									onKeyDown={(e) => {
-										if (e.key === 'Enter') void registration.submit();
-									}}
-									style={{ ...styles.devInput, ...(isSlugInvalid ? styles.inputInvalid : {}) }}
-								/>
-								<Button variant="secondary" disabled={registration.busy || creating || !regSlugValid} onClick={() => void registration.submit()}>
-									{registration.busy ? 'Registering...' : 'Register'}
-								</Button>
-							</div>
-							<div style={styles.devHint}>An app is deployed as &lt;developerId&gt;.&lt;name&gt;. Only an org admin can claim the id, and it is permanent (lowercase letters and underscores, starting with a letter).</div>
-							{isSlugInvalid ? <div style={{ ...styles.fieldError, ...styles.devMsg }}>Must start with a lowercase letter; lowercase letters and underscores only.</div> : null}
-							{registration.error ? <div style={{ ...styles.fieldError, ...styles.devMsg }}>{registration.error}</div> : null}
-						</div>
-					) : (
-						<div style={styles.identityRow}>
-							<span style={styles.identityKey}>Developer ID</span>
-							<span style={styles.chip}>{chipText}</span>
-							<span style={styles.chipSource}>{chipSource}</span>
-						</div>
-					)}
+					<div style={styles.identityRow}>
+						<span style={styles.identityKey}>Developer ID</span>
+						<span style={styles.chip}>{chipText}</span>
+						<span style={styles.chipSource}>{chipSource}</span>
+					</div>
+					{row === 'missing' ? <div style={styles.devHint}>{DEVELOPER_ID_MISSING_NOTE}</div> : null}
 					<div style={styles.identityRow}>
 						<span style={styles.identityKey}>Registry name (at deploy)</span>
 						<span style={{ ...styles.identityValue, ...styles.linkage }}>{linkageName}</span>

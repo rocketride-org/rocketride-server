@@ -30,6 +30,7 @@ import { PipelineEditor } from 'shared/tools/pipelines/PipelineEditor';
 import type { IPipelineEditorHost } from 'shared/tools/pipelines/PipelineEditor';
 import { pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
+import { pipelineEditorViewOf } from '../developerGateViews';
 import type { ViewState } from 'shared/tools/pipelines';
 import { CheckoutModal } from 'shell';
 import type { CheckoutPlan, PlanAction } from 'shell';
@@ -349,13 +350,15 @@ const PipelineWebview: React.FC = () => {
 		await needBillingClient().call('rrext_account_billing', { subcommand: 'confirm_pending', appId: PIPE_BUILDER_APP_ID, subscriptionId, priceId });
 	}, [needBillingClient]);
 
-	// --- No developer id (SaaS): nothing edits or runs until it is set ---------
+	// --- The account loading, or no developer id (SaaS): the gate, before the
+	// wait for the host's first state (pipelineEditorViewOf) -------------------
 
-	if (developerGate) return developerGate;
+	const view = pipelineEditorViewOf(developerGate !== null, viewState !== undefined);
+	if (view === 'gate') return developerGate;
 
 	// --- Wait for initial state from host before rendering --------------------
 
-	if (!viewState) return null;
+	if (view === 'waiting' || !viewState) return null;
 
 	// --- Render ----------------------------------------------------------------
 

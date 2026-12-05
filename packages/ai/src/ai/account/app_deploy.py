@@ -528,8 +528,8 @@ def developer_id_required(action: str) -> str:
     id (the address namespace), so every door that needs one says the same
     thing: what was refused, and the ways an org admin claims the id. The
     claim itself is ``rrext_deploy_app developer_register`` (SaaS only);
-    users reach it through the developer-id page Rocket Builder and the VS
-    Code extension open with while the org has none, the npm CLI's
+    users reach it through Rocket Builder or the VS Code extension (both
+    open on the developer-id page while the org has none), the npm CLI's
     ``rocketride app developer register <id>`` or
     ``client.registerDeveloper(id)`` (Python: ``client.register_developer(id)``),
     so the message names those, never the raw verb.
@@ -543,7 +543,8 @@ def developer_id_required(action: str) -> str:
     """
     return (
         f'{action} requires a registered developer id, and your organization has none. An org admin '
-        'claims it once, permanently: on the page RocketRide opens with, with the npm CLI '
+        'claims it once, permanently: in Rocket Builder or the VS Code extension (both open on that '
+        'page while the organization has none), with the npm CLI '
         '(rocketride app developer register <id>), or in code with client.registerDeveloper(id) '
         '(Python: client.register_developer(id)).'
     )

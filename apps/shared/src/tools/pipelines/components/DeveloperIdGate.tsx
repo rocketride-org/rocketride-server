@@ -20,30 +20,29 @@
  *   active admins (the organization's member list; the sentence alone when
  *   the list cannot be read).
  *
- * The gate reads the account through the shell's ConnectionManager (the
- * root realm in rocket-ui, the bus mirror in a VS Code webview) and shuts
- * only when `developerGateOf` says so: SaaS, and an id KNOWN to be none.
- * A registration made here opens it at once (`noteRegistered`), before the
- * account push names the id.
+ * The decision is `developerGateOf`'s, kept current by `watchDeveloperGate`
+ * over the shell's ConnectionManager (the root realm in rocket-ui, the bus
+ * mirror in a VS Code webview): offline and OSS pass, a connected account
+ * not known yet shows a neutral loading state, and the gate shuts for a
+ * SaaS organization with no id. A registration made here opens it at once
+ * (`noteRegistered`), before the account push names the id.
  *
- * Shell controls only: Card, InputField, Button.
+ * Shell controls only: Card, InputField, Button, EmptyState.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Button, Card, ConnectionManager, InputField } from 'shell';
+import { Button, Card, ConnectionManager, EmptyState, InputField } from 'shell';
 
-import { developerGateOf, noteRegistered } from '../developerRequired';
+import { currentAccountOf, developerGateOf, isValidDeveloperId, noteRegistered } from '../developerRequired';
 import type { IDeveloperGate } from '../developerRequired';
+import { DEVELOPER_STATUS_TIMEOUT_MS, watchDeveloperGate } from '../developerGateWatch';
+import type { IDeveloperGateWatch } from '../developerGateWatch';
 import { useDeveloperRegistration, withClaimRecheck } from '../../appdev/views/useDeveloperRegistration';
-import { isValidDeveloperId } from '../../appdev/views/new-app/NewAppForm';
 
 // =============================================================================
 // CONSTANTS
 // =============================================================================
-
-/** Longest wait for the developer_status re-read after a failed claim (the App Builder's bound). */
-const DEVELOPER_STATUS_TIMEOUT_MS = 10_000;
 
 /** Longest wait for a register request (the App Builder's bound; under the bus's 120 s). */
 const DEVELOPER_REGISTER_TIMEOUT_MS = 30_000;
@@ -149,7 +148,7 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 			const client = cm.getClient();
 			if (!client) throw new Error('Not connected to server');
 			// The organization this registration is for, read before the call
-			const claimedFor = cm.getAccountInfo()?.organization?.id;
+			const claimedFor = currentAccountOf(cm)?.organization?.id;
 			const remember = (registered: string): void => {
 				noteRegistered(claimedFor, registered);
 				onRegistered?.();
@@ -242,6 +241,19 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 	);
 };
 
+/**
+ * The neutral state while the connected account is not known yet (or its
+ * developer id is being asked of the server): no product UI shows before
+ * the gate can decide.
+ *
+ * @returns The loading state.
+ */
+export const DeveloperIdGateLoading: React.FC = () => (
+	<div style={styles.page}>
+		<EmptyState title="Loading your account…" />
+	</div>
+);
+
 // =============================================================================
 // HOOK
 // =============================================================================
@@ -249,25 +261,38 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 /**
  * The developer-id gate for the signed-in account.
  *
- * Seeds from the account the shell holds now (on() does not replay) and
- * re-reads it on every `shell:accountUpdate`, and after a registration made
- * on the page (the push lags it).
+ * Decides at once from what the realm holds (on() does not replay), then
+ * follows `watchDeveloperGate`: account pushes, connection changes (a
+ * sign-out clears the gate without an account push), the developer_status
+ * answer when the account omits the id, and a registration made on the
+ * page (the push lags it).
  *
- * @returns Null while the gate is open; otherwise the gate page, to render in place of the UI.
+ * @returns Null for the product; otherwise the loading state or the gate page, to render in place of the UI.
  */
 export function useDeveloperIdGate(): React.ReactElement | null {
-	// Bumped on each account push and after a registration: the account is read at render
-	const [, setRevision] = useState(0);
-	const bump = useCallback((): void => setRevision((n) => n + 1), []);
-	useEffect(() => {
+	const watchRef = useRef<IDeveloperGateWatch | null>(null);
+	// The first decision, made during the first render (pure: no subscription)
+	// so no product UI flashes before it; an account that omits the id is
+	// 'loading' here until the watch's lookup answers
+	const [gate, setGate] = useState<IDeveloperGate>(() => {
 		const cm = ConnectionManager.getInstance();
-		bump();
-		return cm.on('shell:accountUpdate', bump);
-	}, [bump]);
+		return developerGateOf({ connected: cm.isConnected(), account: currentAccountOf(cm) });
+	});
+	useEffect(() => {
+		const watch = watchDeveloperGate(ConnectionManager.getInstance(), setGate);
+		watchRef.current = watch;
+		// Whatever changed between the first render and this subscription
+		setGate(watch.current());
+		return () => {
+			watch.dispose();
+			watchRef.current = null;
+		};
+	}, []);
+	const onRegistered = useCallback((): void => watchRef.current?.refresh(), []);
 
-	const gate = developerGateOf(ConnectionManager.getInstance().getAccountInfo());
-	if (!gate.blocked) return null;
-	return <DeveloperIdGatePage gate={gate} onRegistered={bump} />;
+	if (gate.state === 'pass') return null;
+	if (gate.state === 'loading') return <DeveloperIdGateLoading />;
+	return <DeveloperIdGatePage gate={gate} onRegistered={onRegistered} />;
 }
 
 export default DeveloperIdGatePage;

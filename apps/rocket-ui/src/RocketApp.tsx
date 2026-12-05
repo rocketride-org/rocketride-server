@@ -55,6 +55,7 @@ import HtmlPageProvider from './surfaces/pages/HtmlPageProvider';
 import DesktopProvider from './surfaces/pages/DesktopProvider';
 import { BuilderTour } from './surfaces/tour/BuilderTour';
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
+import { rocketAppViewOf } from './rocketAppView';
 import DevToolReadmeProvider from './surfaces/pages/DevToolReadmeProvider';
 import DevToolMount from './surfaces/devtools/DevToolMount';
 import { ToolGlyph } from './surfaces/devtools/ToolGlyph';
@@ -135,6 +136,13 @@ const styles = {
 		gap: 12,
 	} as CSSProperties,
 };
+
+/**
+ * The sidebar declaration while the developer-id gate stands: empty, and ONE
+ * element for the module's life. AppLayout publishes a sidebar by identity,
+ * so a fresh fragment each render would republish it every render.
+ */
+const GATE_SIDEBAR = <></>;
 
 // =============================================================================
 // MAIN COMPONENT
@@ -423,13 +431,14 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// SidebarProvider shares the singleton with the editor surface. Below the
 	// compact breakpoint the shell renders the classic drawer regardless of
 	// mode, where SidebarProvider falls back to its own tab strip.
-	// No developer id (SaaS): the gate page and the status bar, nothing else
-	// (the guided tour stays closed: it lives in the ready branch). The empty
-	// sidebar declaration keeps the shell's sidebar frame, whose footer is
-	// the account menu: a member who cannot register still signs out or
-	// switches organization from there
-	if (developerGate) return <AppLayout sidebar={<></>} showStatus>{developerGate}</AppLayout>;
-	if (!ready) {
+	// The account loading, or no developer id (SaaS): the gate's element and
+	// the status bar, nothing else (the guided tour stays closed: it lives in
+	// the workspace branch). The empty sidebar declaration keeps the shell's
+	// sidebar frame, whose footer is the account menu: a member who cannot
+	// register still signs out or switches organization from there
+	const appView = rocketAppViewOf(developerGate !== null, ready);
+	if (appView === 'gate') return <AppLayout sidebar={GATE_SIDEBAR} showStatus>{developerGate}</AppLayout>;
+	if (appView === 'initialising') {
 		return (
 			<AppLayout showStatus>
 				<div style={styles.welcome}>

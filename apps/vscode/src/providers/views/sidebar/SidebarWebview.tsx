@@ -48,6 +48,7 @@ import { isAppSubscribed } from 'shared/utils/subscriptionGate';
 import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
 import { attachBusRealm } from '../hooks/busRealm';
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
+import { sidebarViewOf } from '../developerGateViews';
 
 // A TOOL IS AN APP: the builtin tools register once per realm; this host's
 // sidebar renders them by iterating the registry.
@@ -95,8 +96,9 @@ const SidebarViewWebview: React.FC = () => {
 	// inside) — mirror state and brokered client.* ops ride it.
 	attachBusRealm();
 
-	// ── Developer-id gate (SaaS): its page replaces the tools until the
-	// organization has a developer id; the footer stays ─────────────────────
+	// ── Developer-id gate: while the connected account loads, or a SaaS
+	// organization has no developer id, its element replaces the tools; the
+	// footer stays (sidebarViewOf) ──────────────────────────────────────────
 	const developerGate = useDeveloperIdGate();
 
 	// ── Dev connection state ────────────────────────────────────────────────
@@ -559,9 +561,9 @@ const SidebarViewWebview: React.FC = () => {
 	// host-specific top nav. The "Home" button is a SaaS-shell concept owned by the
 	// web host (rocket-ui), intentionally absent from shared / this extension.
 
-	// No developer id (SaaS): the gate page, with the footer still there to
-	// sign out or switch organization
-	if (developerGate) {
+	// The account loading, or no developer id (SaaS): the gate's element, with
+	// the footer still there to sign out or switch organization
+	if (sidebarViewOf(developerGate !== null) === 'gate-with-footer') {
 		return (
 			<div style={styles.gated}>
 				{developerGate}

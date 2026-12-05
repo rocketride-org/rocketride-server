@@ -30,6 +30,7 @@ import { ConnectionManager } from 'shell';
 import type { DeployArtifact, DeployHistoryEntry, RocketRideClient } from 'rocketride';
 import { registryIdOf, resolveDeployTeams } from 'rocketride';
 import { mapVersionCards, mapHistoryRows, mapTeamDeploymentRows, mapScheduleRows, mapDeploymentInfo, withReviewStates } from './deployMapping';
+import { currentAccountOf } from '../developerRequired';
 import type { DeployTeamRefDTO, DeployVersionCardDTO, TeamDeploymentRowDTO, DeploymentLoadPayload } from './deployTypes';
 
 const cm = (): ConnectionManager => ConnectionManager.getInstance();
@@ -49,7 +50,8 @@ function needClient(): RocketRideClient {
  * @throws Error when the organization has no developer id yet.
  */
 function needRegistryId(projectId: string): string {
-	const id = registryIdOf(projectId, cm().getAccountInfo()?.organization?.developerId);
+	// The account as it is now: an id registered since connect arrives by push (currentAccountOf)
+	const id = registryIdOf(projectId, currentAccountOf(cm())?.organization?.developerId);
 	if (!id) throw new Error("A pipeline's store review needs your organization's developer id, and it has none yet. An org admin registers it on the page RocketRide opens with.");
 	return id;
 }
@@ -96,7 +98,7 @@ export interface IDeployLifecycleSnapshot {
 export async function fetchDeployLifecycle(projectId: string | undefined): Promise<IDeployLifecycleSnapshot> {
 	const bus = cm();
 	if (!projectId || !bus.isConnected()) return { versions: [], deployments: [], teams: [] };
-	const info = bus.getAccountInfo();
+	const info = currentAccountOf(bus);
 	try {
 		const client = needClient();
 		// Rows carry the registry name (`developerId.pipeId`); the editor
@@ -202,7 +204,7 @@ export async function fetchDeployment(projectId: string, teamId: string, sourceI
 	}
 
 	// Step 6: resolve teams (names + control) and map into view models.
-	const info = bus.getAccountInfo();
+	const info = currentAccountOf(bus);
 	const teams = resolveDeployTeams({ getAccountInfo: () => info }, [dep]);
 	const components = Array.isArray(pipeline.components) ? (pipeline.components as Array<{ id?: string; name?: string }>) : [];
 	const sourceName = sourceId ? components.find((c) => c.id === sourceId)?.name || sourceId : undefined;

@@ -8,21 +8,21 @@
 // =============================================================================
 //
 // vscode-free on purpose (unit-tested in src/test/developerIdentity.test.ts).
-// The id is for the wizard's registry-name preview and its Register field
-// only: an app's files carry the slug, and the deploy door attaches whatever
-// id the organization holds then. So nothing here decides what Create writes,
-// and there is no default id: an organization without one resolves to ''.
-// The id comes from, in order: the account info captured at login, a claim
-// made from the New App wizard this session (same org only), then a live
-// developer_status lookup. A FAILED lookup is different from "no id": the id
-// is unknown, not absent, so the wizard says "not confirmed" and offers no
-// Register field. The lookup is time-limited (STATUS_TIMEOUT_MS, far under
-// the bus's 120 s request timeout) through the SDK's
+// The id is for the wizard's registry-name preview only: an app's files carry
+// the slug, and the deploy door attaches whatever id the organization holds
+// then. So nothing here decides what Create writes, and there is no default
+// id: an organization without one resolves to ''. Nothing here registers an
+// id either: an org admin does that on the developer-id gate RocketRide opens
+// with, and the wizard only says so. The id comes from the account info
+// captured at login (an OSS server's always carries 'rocketride', so OSS
+// never reaches the lookup), then a live developer_status lookup. A FAILED
+// lookup is different from "no id": the id is unknown, not absent, so the
+// wizard says "not confirmed". The lookup is time-limited (STATUS_TIMEOUT_MS,
+// far under the bus's 120 s request timeout) through the SDK's
 // developerStatus({ timeout }): a silent server counts as a failed lookup and
 // the client drops the pending request. A failed lookup is logged.
-// Registering is bounded too (REGISTER_TIMEOUT_MS). Identities are stamped
-// with a revision by IdentityFeed, which pushes only the newest build, so a
-// slow, older refresh never overwrites a newer one.
+// Identities are stamped with a revision by IdentityFeed, which pushes only
+// the newest build, so a slow, older refresh never overwrites a newer one.
 // =============================================================================
 
 import type { NewAppIdentity } from 'shared/tools/appdev/types';
@@ -30,9 +30,7 @@ import type { NewAppIdentity } from 'shared/tools/appdev/types';
 /** What this module needs from the RocketRide client. */
 export interface IDeveloperClient {
 	getAccountInfo(): unknown;
-	getOrgId(): string | undefined;
 	developerStatus(options?: { timeout?: number }): Promise<{ developerId: string | null } | undefined>;
-	registerDeveloper(developerId: string, options?: { timeout?: number }): Promise<unknown>;
 }
 
 /** What this module needs from the connection manager. */
@@ -46,8 +44,8 @@ export interface IResolvedDeveloperId {
 	/** The organization's id, or '' when it has none or it is not known. */
 	developerId: string;
 	source: 'organization' | 'default';
-	/** The org has no id yet and the server can claim one from the wizard. */
-	canRegisterDeveloper: boolean;
+	/** The live lookup answered that the org has no id yet (the wizard points at the developer-id gate). */
+	developerIdMissing: boolean;
 	/** The live developer_status lookup failed: the id is unknown, not absent. */
 	lookupFailed: boolean;
 }
@@ -55,16 +53,8 @@ export interface IResolvedDeveloperId {
 /** Longest wait for the developer_status lookup before it counts as failed. */
 export const STATUS_TIMEOUT_MS = 10_000;
 
-/** Longest wait for a register request (under the bus's 120 s, so the webview never times out first). */
-export const REGISTER_TIMEOUT_MS = 30_000;
-
-/** Resolves and claims the org's developer id for one connection. */
+/** Resolves the org's developer id for one connection. */
 export class DeveloperIdentity {
-	/** A developer id registered from the wizard this session, keyed by org. The
-	 *  login-time account info does not show it until a reconnect. Only kept
-	 *  when the org is known, so a session without an org never reuses it. */
-	private sessionClaim: { orgId: string; developerId: string } | null = null;
-
 	/**
 	 * @param connection - The extension's connection manager.
 	 * @param statusTimeoutMs - Limit for the live lookup (tests pass a small one).
@@ -79,10 +69,10 @@ export class DeveloperIdentity {
 	/**
 	 * Resolves the developer id the wizard shows.
 	 *
-	 * @returns The id ('' when there is none), its source, and whether the wizard may claim one.
+	 * @returns The id ('' when there is none), its source, and whether the org is known to have none.
 	 */
 	public async resolve(): Promise<IResolvedDeveloperId> {
-		const fallback: IResolvedDeveloperId = { developerId: '', source: 'default', canRegisterDeveloper: false, lookupFailed: false };
+		const fallback: IResolvedDeveloperId = { developerId: '', source: 'default', developerIdMissing: false, lookupFailed: false };
 		const client = this.connection.getClient();
 		if (!client || !this.connection.isConnected()) return fallback;
 
@@ -90,15 +80,11 @@ export class DeveloperIdentity {
 		const fromLogin = accountInfo?.organization?.developerId;
 		if (fromLogin) return { ...fallback, developerId: fromLogin, source: 'organization' };
 
-		if (this.sessionClaim && this.sessionClaim.orgId === client.getOrgId()) {
-			return { ...fallback, developerId: this.sessionClaim.developerId, source: 'organization' };
-		}
-
 		try {
 			// The typed developer_status request, bounded.
 			const status = await client.developerStatus({ timeout: this.statusTimeoutMs });
 			if (status?.developerId) return { ...fallback, developerId: status.developerId, source: 'organization' };
-			return { ...fallback, canRegisterDeveloper: true };
+			return { ...fallback, developerIdMissing: true };
 		} catch (err) {
 			// OSS servers always carry an id at login, so this is a SaaS lookup
 			// failure or timeout: keep why and show "not confirmed" up front.
@@ -107,25 +93,6 @@ export class DeveloperIdentity {
 		}
 	}
 
-	/**
-	 * Claims the org's developer id and remembers it for this session.
-	 *
-	 * @param developerId - The slug the user typed.
-	 * @throws Error when not connected, the id is empty, or the server refuses.
-	 */
-	public async register(developerId: string): Promise<void> {
-		const client = this.connection.getClient();
-		if (!client || !this.connection.isConnected()) throw new Error('Not connected to server');
-		const requested = developerId.trim();
-		if (!requested) throw new Error('Enter a developer id');
-		// Read the org BEFORE the request: a disconnect while it is in flight
-		// would blank it, and a blank org must never key a remembered claim.
-		const orgId = client.getOrgId();
-		const res = (await client.registerDeveloper(requested, { timeout: REGISTER_TIMEOUT_MS })) as { developerId?: string } | undefined;
-		if (orgId) {
-			this.sessionClaim = { orgId, developerId: res?.developerId || requested };
-		}
-	}
 }
 
 /** The workspace half of the wizard identity (the host knows its folders). */
@@ -147,7 +114,7 @@ export function toWizardIdentity(resolved: IResolvedDeveloperId, workspace: IWiz
 		source: resolved.source,
 		workspaceOpen: workspace.workspaceOpen,
 		existingFolders: workspace.existingFolders,
-		canRegisterDeveloper: resolved.canRegisterDeveloper,
+		developerIdMissing: resolved.developerIdMissing,
 		lookupFailed: resolved.lookupFailed,
 	};
 }
@@ -193,36 +160,4 @@ export class IdentityFeed {
 		}
 		return identity;
 	}
-}
-
-/** What the register handler needs from the host. */
-export interface IRegisterHandlerDeps {
-	identity: DeveloperIdentity;
-	/** Builds and pushes the wizard identity (newest wins). */
-	feed: IdentityFeed;
-	/** Receives a line when the refresh after a failed claim also fails. */
-	log?: (message: string) => void;
-}
-
-/**
- * The host.appdev.registerDeveloper handler: claim the id, then push the
- * fresh identity to every open wizard and return it to the caller. A failed
- * or timed-out claim still refreshes every wizard before it rejects: the
- * claim may have landed on the server, and the live lookup will show it.
- *
- * @param deps - See {@link IRegisterHandlerDeps}.
- * @returns The op handler.
- */
-export function makeRegisterDeveloperHandler(deps: IRegisterHandlerDeps): (params: { developerId: string }) => Promise<NewAppIdentity> {
-	return async (params) => {
-		try {
-			await deps.identity.register(params.developerId);
-		} catch (err) {
-			await deps.feed.refresh(true).catch((refreshErr: unknown) => {
-				deps.log?.(`identity refresh after a failed claim failed: ${refreshErr instanceof Error ? refreshErr.message : String(refreshErr)}`);
-			});
-			throw err;
-		}
-		return deps.feed.refresh(true);
-	};
 }
