@@ -243,9 +243,9 @@ API_KEY_TOOL_TYPES = {
         '$apikey',
         '/v1.3',
         [
-            ('^/v1\\.3/(indexes|tasks|analyze)$', {'POST'}),
-            ('^/v1\\.3/tasks/[^/]+$', {'GET'}),
-            ('^/v1\\.3/indexes/[^/]+$', {'DELETE'}),
+            ('^/v1\\.3/(assets|analyze)$', {'POST'}),
+            ('^/v1\\.3/assets/[^/]+$', {'GET'}),
+            ('^/v1\\.3/assets/[^/]+$', {'DELETE'}),
         ],
     ),
     # the raw key, with no Bearer: what Bland's API takes

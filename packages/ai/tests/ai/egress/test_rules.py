@@ -1190,19 +1190,22 @@ API_KEY_TOOLS = {
     ),
     'twelvelabs': (
         [
-            (POST, '/v1.3/indexes', ''),
-            (POST, '/v1.3/tasks', ''),
+            (POST, '/v1.3/assets', ''),
             (POST, '/v1.3/analyze', ''),
-            (GET, '/v1.3/tasks/6634d4b8', ''),
-            (DELETE, '/v1.3/indexes/6634d4b8', ''),
+            (GET, '/v1.3/assets/6634d4b8', ''),
+            (DELETE, '/v1.3/assets/6634d4b8', ''),
         ],
         [
-            (GET, '/v1.3/indexes'),
-            (GET, '/v1.3/indexes/x'),
-            (DELETE, '/v1.3/tasks/x'),
+            # the index and task calls the node no longer makes (R305)
+            (POST, '/v1.3/indexes'),
+            (POST, '/v1.3/tasks'),
+            (GET, '/v1.3/tasks/6634d4b8'),
+            (DELETE, '/v1.3/indexes/6634d4b8'),
+            (GET, '/v1.3/assets'),
+            (PUT, '/v1.3/assets/x'),
             (POST, '/v1.3/search'),
-            (POST, '/v1x3/tasks'),  # the version's "." is a dot, never "any character"
-            (POST, '/v1.2/tasks'),
+            (POST, '/v1x3/assets'),  # the version's "." is a dot, never "any character"
+            (POST, '/v1.2/assets'),
         ],
     ),
     'bland': (
