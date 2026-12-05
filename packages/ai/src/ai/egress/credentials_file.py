@@ -1641,10 +1641,12 @@ class FileKeyringBackend:
             status: A new status, one of :data:`STATUSES`.
             scope_edit: An edit of the scopes, applied inside this write to
                 the scopes the file holds then (R254); never with ``scopes``.
-            key_guard: The rule a fields update without a new key is held to
-                (T1): checked inside this write, against the account's fields
-                and sealed secret as the file holds them then, so no write
-                between the command's read and this one slips past it.
+            key_guard: The rules the update is held to (T1): a fields update
+                without a new key moves no stored key, and a key carried or
+                cleared goes where its stated destination says. Checked
+                inside this write, against the account's fields and sealed
+                secret as the file holds them then, so no write between the
+                command's read and this one slips past them.
 
         Returns:
             The account as it is now, without its secret.
@@ -1655,6 +1657,8 @@ class FileKeyringBackend:
                 than its limit (``field`` ``scopes``). Nothing is written.
             KeyNotCarried: ``key_guard`` refuses the update: it moves where
                 the account's stored key goes, without the key. Nothing is written.
+            KeyElsewhere: ``key_guard`` refuses the update: the destination
+                it states is not where the account will send its key. Nothing is written.
             AccountExists: The new name is taken in the account's scope.
             AccountNotFound: No account has this id.
             CredentialsFileError: A file cannot be read, written or locked, the

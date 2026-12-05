@@ -546,11 +546,15 @@ class KeyringAdmin(Protocol):
             scope_edit: An edit of the scopes, applied to those stored at the
                 write, in this same write (:meth:`ScopeEdit.apply`); never
                 given with ``scopes``.
-            key_guard: The rule a fields update without a new key is held to
-                (T1, :class:`~ai.egress.origins.KeyGuard`), checked inside
-                this same write against the row's fields and secret as stored
-                then (``key_guard.check(row, bool(secret_fields(current)))``),
-                before anything is written.
+            key_guard: The rules the update is held to (T1,
+                :class:`~ai.egress.origins.KeyGuard`): a fields update without
+                a new key moves no stored key, and a key carried or cleared goes
+                where its stated destination says. Checked inside this same
+                write against the row's fields and secret as stored then
+                (``key_guard.check(row, bool(secret_fields(current)))``; the
+                destination alone, needing no secret,
+                ``key_guard.check_destination(row)``), before anything is
+                written.
 
         Returns:
             The row as it is now.
@@ -561,8 +565,8 @@ class KeyringAdmin(Protocol):
                 taken, ``scopes`` and ``scope_edit`` are both given, or the
                 edit would hold more than its limit (with ``field``
                 ``scopes``), or ``key_guard`` refuses the update
-                (``origins.KeyNotCarried``, raised as it came). Nothing is
-                written.
+                (``origins.KeyNotCarried`` or ``origins.KeyElsewhere``, raised
+                as it came). Nothing is written.
         """
         ...
 

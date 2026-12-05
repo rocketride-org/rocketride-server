@@ -125,6 +125,15 @@ export interface UpdateCredentialParams {
 	fields?: Record<string, unknown>;
 	/** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
 	secretFields?: Record<string, string>;
+	/**
+	 * Beside `secretFields` (`{}` included), on a type whose fields decide where
+	 * its key goes: those sending fields as the person entering the key sees
+	 * them (as `sendingTo` reports them: a default filled, a blank left out),
+	 * such as `{ url: 'https://...' }`. The server refuses the key when the
+	 * connection will send it anywhere else after this update, and refuses
+	 * `secretFields` without it.
+	 */
+	destination?: Record<string, unknown>;
 	/** Enable or disable it (`auth_required` is the keyring's to set). */
 	status?: 'active' | 'disabled';
 	/**

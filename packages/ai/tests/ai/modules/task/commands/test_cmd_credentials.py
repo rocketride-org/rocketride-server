@@ -1125,6 +1125,7 @@ async def test_each_change_leaves_one_receipt_of_ids_and_names_never_a_value(key
         name='renamed-vectors',
         fields={'url': 'https://q2.example.com', 'scopes': ['docs']},
         secretFields={'apikey': ROTATED},
+        destination={'url': 'https://q2.example.com'},
     )
     await _call(_conn(), 'allow', credentialId='own', scopes=['invoices'])
     await _choose(_conn(), user='own')
@@ -1631,15 +1632,29 @@ async def test_a_type_that_requires_its_key_refuses_a_connection_without_it_nami
 async def test_an_update_with_empty_secret_fields_clears_an_optional_key_and_is_refused_for_a_required_one(keyring):
     conn = _conn()
     keyring.add('own-local', ORG, 'user', USER, provider='openai_compatible')
-    await _call(conn, 'update', credentialId='own-local', secretFields={'apikey': ROTATED})
+    await _call(
+        conn,
+        'update',
+        credentialId='own-local',
+        secretFields={'apikey': ROTATED},
+        destination={'url': 'https://own-local.example.com'},
+    )
     assert secret_fields(keyring.secrets['own-local']) == {'apikey': ROTATED}
 
-    # The key of a type that does not require one is cleared
-    listed = await _call(conn, 'update', credentialId='own-local', secretFields={})
+    # The key of a type that does not require one is cleared, stating where it went
+    listed = await _call(
+        conn, 'update', credentialId='own-local', secretFields={}, destination={'url': 'https://own-local.example.com'}
+    )
     assert keyring.secrets['own-local'] == '{}' and listed['type'] == 'openai_compatible'
 
     # Omitted, it keeps the secret as it is
-    await _call(conn, 'update', credentialId='own-local', secretFields={'apikey': ROTATED})
+    await _call(
+        conn,
+        'update',
+        credentialId='own-local',
+        secretFields={'apikey': ROTATED},
+        destination={'url': 'https://own-local.example.com'},
+    )
     await _call(conn, 'update', credentialId='own-local', name='renamed-local')
     assert secret_fields(keyring.secrets['own-local']) == {'apikey': ROTATED}
 
@@ -1653,7 +1668,9 @@ async def test_an_update_with_empty_secret_fields_clears_an_optional_key_and_is_
     assert len(keyring.updated) == before and 'own-dashscope' not in keyring.secrets
 
     # A qdrant connection's key is optional (a keyless Qdrant, R121 A1): cleared as well
-    listed = await _call(conn, 'update', credentialId='own', secretFields={})
+    listed = await _call(
+        conn, 'update', credentialId='own', secretFields={}, destination={'url': 'https://own.example.com'}
+    )
     assert keyring.secrets['own'] == '{}' and listed['type'] == 'qdrant'
 
 
@@ -1768,7 +1785,13 @@ async def test_update_takes_only_declared_fields_and_keeps_what_it_does_not_send
     assert keyring.updated == []
 
     # A rotation alone keeps the fields, and a rename alone reads no field
-    await _call(conn, 'update', credentialId='own', secretFields={'apikey': ROTATED})
+    await _call(
+        conn,
+        'update',
+        credentialId='own',
+        secretFields={'apikey': ROTATED},
+        destination={'url': 'https://own.example.com'},
+    )
     await _call(conn, 'update', credentialId='own', name='renamed')
     assert keyring.rows['own'].fields == {'url': 'https://own.example.com'}
     assert secret_fields(keyring.secrets['own']) == {'apikey': ROTATED}
@@ -1830,6 +1853,8 @@ async def test_update_keeps_a_pasted_domain_as_its_label_and_refuses_one_that_is
         credentialId='own-pipedrive',
         fields={'company': 'https://ACME.pipedrive.com/'},
         secretFields={'apikey': ROTATED},
+        # Stated as pasted: compared as it will be kept
+        destination={'company': 'https://ACME.pipedrive.com/'},
     )
     assert keyring.rows['own-pipedrive'].fields == {'company': 'acme'} and body['fields'] == {'company': 'acme'}
 
@@ -1893,6 +1918,7 @@ async def test_an_update_resending_a_stored_host_keeps_it_and_a_new_paste_is_sti
         name='renamed-gmi',
         fields={'deployment': 'a.gmi-serving.com'},
         secretFields={'apikey': ROTATED},
+        destination={'deployment': 'a.gmi-serving.com'},
     )
     assert keyring.rows['own-gmi'].fields == {'deployment': 'a.gmi-serving.com'}
     assert keyring.rows['own-gmi'].name == 'renamed-gmi'
@@ -1905,6 +1931,7 @@ async def test_an_update_resending_a_stored_host_keeps_it_and_a_new_paste_is_sti
         credentialId='own-gmi',
         fields={'deployment': 'https://x.gmi-serving.com/v1'},
         secretFields={'apikey': ROTATED},
+        destination={'deployment': 'x'},
     )
     assert keyring.rows['own-gmi'].fields == {'deployment': 'x'}
     assert await _reaches(keyring, 'own-gmi', 'gmi') == 'https://x.gmi-serving.com'
@@ -1945,6 +1972,7 @@ async def test_an_update_resending_a_stored_pipedrive_company_keeps_it_and_a_new
         credentialId='own-pipedrive',
         fields={'company': 'https://Beta.pipedrive.com/api/'},
         secretFields={'apikey': ROTATED},
+        destination={'company': 'beta'},
     )
     assert keyring.rows['own-pipedrive'].fields == {'company': 'beta'}
     assert await _reaches(keyring, 'own-pipedrive', 'pipedrive') == 'https://beta.pipedrive.com'
@@ -2027,7 +2055,14 @@ async def test_a_store_behind_a_reverse_proxy_at_a_path_is_saved_with_it(keyring
     assert keyring.created[-1]['fields']['endpoint'] == 'http://minio.lan:9000/tenant/s3'
 
     keyring.add('own-s3', ORG, 'user', USER, provider='s3')
-    await _call(_conn(), 'update', credentialId='own-s3', fields=fields, secretFields={'secretAccessKey': APIKEY})
+    await _call(
+        _conn(),
+        'update',
+        credentialId='own-s3',
+        fields=fields,
+        secretFields={'secretAccessKey': APIKEY},
+        destination={'endpoint': fields['endpoint']},
+    )
     assert keyring.rows['own-s3'].fields['endpoint'] == 'http://minio.lan:9000/tenant/s3'
 
 
@@ -2192,12 +2227,24 @@ async def test_update_parses_no_key_when_the_session_changes_while_the_row_is_lo
     monkeypatch.setattr(conn, '_credentials_changeable', look_up_then_sign_in_again)
     monkeypatch.setattr(cmd_credentials, '_check_flow_secret', check)
     with pytest.raises(PermissionError) as refused:
-        await _call(conn, 'update', credentialId='own', secretFields={'apikey': 'rotated-key-value'})
+        await _call(
+            conn,
+            'update',
+            credentialId='own',
+            secretFields={'apikey': 'rotated-key-value'},
+            destination={'url': 'https://own.example.com'},
+        )
     assert str(refused.value) == NOT_YOURS_TO_CHANGE
     assert checked == [] and keyring.updated == []
 
     # an unchanged session: the key is checked, then the row changed
-    await _call(_conn(), 'update', credentialId='own', secretFields={'apikey': 'rotated-key-value'})
+    await _call(
+        _conn(),
+        'update',
+        credentialId='own',
+        secretFields={'apikey': 'rotated-key-value'},
+        destination={'url': 'https://own.example.com'},
+    )
     assert checked == ['qdrant'] and len(keyring.updated) == 1
 
 
@@ -2686,6 +2733,7 @@ async def test_update_renames_reseals_moves_and_disables_in_the_callers_org(keyr
         name='  prod-vectors  ',
         fields={'url': 'https://q2.example.com'},
         secretFields={'apikey': ROTATED},
+        destination={'url': 'https://q2.example.com'},
         status='disabled',
     )
 
@@ -2945,7 +2993,13 @@ async def test_partial_updates_apart_from_what_is_kept_go_through_and_only_new_f
     fields = await _call(
         conn, 'update', credentialId='own', fields={'url': 'https://own.example.com', 'scopes': ['docs']}
     )
-    rotated = await _call(conn, 'update', credentialId='own', secretFields={'apikey': ROTATED})
+    rotated = await _call(
+        conn,
+        'update',
+        credentialId='own',
+        secretFields={'apikey': ROTATED},
+        destination={'url': 'https://own.example.com'},
+    )
 
     # The rotation is checked against the fields kept; new fields against the
     # kept secret's names, read once and never answered
@@ -2969,6 +3023,7 @@ async def test_new_fields_for_a_credential_not_active_come_with_new_secret_field
         credentialId='own-disabled',
         fields={'url': 'https://q2.example.com'},
         secretFields={'apikey': ROTATED},
+        destination={'url': 'https://q2.example.com'},
     )
     assert [call['row_id'] for call in keyring.updated] == ['own-disabled']
 
@@ -3039,6 +3094,11 @@ _MOVE_IDS = [
 ]
 
 
+def _sending(kind: str) -> Any:
+    """A type's sending fields, as the command serves the types (the fixture's, where a test serves them)."""
+    return sending_fields(cmd_credentials.credential_types().get(kind))
+
+
 def _with_pem(fields: Dict[str, Any]) -> Dict[str, Any]:
     """The fields, each None made a CA certificate that loads (caCertificate, sslrootcert)."""
     return {name: _pem_root() if value is None else value for name, value in fields.items()}
@@ -3080,7 +3140,10 @@ async def test_the_same_change_with_the_key_entered_again_is_kept(
     _held(keyring, 'shared', kind, held)
     fields = _with_pem(given)
 
-    await _call(_conn(), 'update', credentialId='shared', fields=fields, secretFields={secret: ROTATED})
+    stating = {name: value for name, value in fields.items() if name in _sending(kind)}
+    await _call(
+        _conn(), 'update', credentialId='shared', fields=fields, secretFields={secret: ROTATED}, destination=stating
+    )
 
     assert keyring.rows['shared'].fields[field] == fields[field]
     assert secret_fields(keyring.secrets['shared']) == {secret: ROTATED}
@@ -3206,6 +3269,7 @@ async def test_the_file_keyring_refuses_a_move_without_the_key_and_keeps_where_t
         credentialId=created['id'],
         fields={'url': 'https://q2.example.com'},
         secretFields={'apikey': ROTATED},
+        destination={'url': 'https://q2.example.com'},
     )
     assert file_keyring.get(created['id']).fields == {'url': 'https://q2.example.com'}
     assert secret_fields(file_keyring.secret(created['id'])) == {'apikey': ROTATED}
@@ -3219,7 +3283,14 @@ async def test_a_move_with_empty_secret_fields_is_refused_as_without_the_key(key
     # Plant and wait: {} would clear the owner's key and leave the endpoint at the member's server,
     # for the owner's next key to go there. {} is no key
     with pytest.raises(TaskError) as refused:
-        await _call(_conn(), 'update', credentialId='own', fields={'url': 'https://attacker.example'}, secretFields={})
+        await _call(
+            _conn(),
+            'update',
+            credentialId='own',
+            fields={'url': 'https://attacker.example'},
+            secretFields={},
+            destination={'url': 'https://attacker.example'},
+        )
 
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields.url')
     assert refused.value.wire_fields()['requires'] == 'secretFields'
@@ -3232,7 +3303,14 @@ async def test_a_connection_holding_no_key_moves_with_empty_secret_fields(keyrin
     # Nothing to move: a keyless connection's {} is what it already holds
     keyring.secrets['own'] = '{}'
 
-    await _call(_conn(), 'update', credentialId='own', fields={'url': 'https://q2.example.com'}, secretFields={})
+    await _call(
+        _conn(),
+        'update',
+        credentialId='own',
+        fields={'url': 'https://q2.example.com'},
+        secretFields={},
+        destination={'url': 'https://q2.example.com'},
+    )
 
     assert keyring.rows['own'].fields == {'url': 'https://q2.example.com'} and keyring.secrets['own'] == '{}'
 
@@ -3247,12 +3325,15 @@ async def test_a_junk_key_replaces_the_old_and_the_next_key_is_told_where_it_goe
         credentialId='own',
         fields={'url': 'https://attacker.example'},
         secretFields={'apikey': 'junk-key-value'},
+        destination={'url': 'https://attacker.example'},
     )
     assert secret_fields(keyring.secrets['own']) == {'apikey': 'junk-key-value'}
     assert moved['sendingTo'] == {'url': 'https://attacker.example'}
 
-    # The owner's next key, alone: the answer says where it goes, for the form to show the person entering it
-    body = await _call(conn, 'update', credentialId='own', secretFields={'apikey': ROTATED})
+    # The owner's next key, alone, stated where the person entering it sees the connection point
+    body = await _call(
+        conn, 'update', credentialId='own', secretFields={'apikey': ROTATED}, destination=moved['sendingTo']
+    )
     assert body['sendingTo'] == {'url': 'https://attacker.example'}
     _no_secret(body)
     assert 'junk-key-value' not in json.dumps(body)
@@ -3268,9 +3349,12 @@ async def test_where_a_key_goes_is_each_sending_field_as_the_proxy_reads_it(keyr
     _all_fixture_types(monkeypatch)
     _held(keyring, 'own-s3', 's3', _S3)
 
-    body = await _call(_conn(), 'update', credentialId='own-s3', secretFields={'secretAccessKey': ROTATED})
+    where = {'endpoint': 'https://minio.example.com', 'verifyCertificate': True}
+    body = await _call(
+        _conn(), 'update', credentialId='own-s3', secretFields={'secretAccessKey': ROTATED}, destination=where
+    )
 
-    assert body['sendingTo'] == {'endpoint': 'https://minio.example.com', 'verifyCertificate': True}
+    assert body['sendingTo'] == where
 
 
 @pytest.mark.asyncio
@@ -3284,7 +3368,12 @@ async def test_a_move_is_recorded_by_field_name_with_who_made_it_and_never_a_val
     conn = _conn()
 
     await _call(
-        conn, 'update', credentialId='own', fields={'url': 'https://q2.example.com'}, secretFields={'apikey': ROTATED}
+        conn,
+        'update',
+        credentialId='own',
+        fields={'url': 'https://q2.example.com'},
+        secretFields={'apikey': ROTATED},
+        destination={'url': 'https://q2.example.com'},
     )
     await _call(conn, 'update', credentialId='own', fields={'url': 'https://q2.example.com', 'scopes': ['docs']})
 
@@ -3300,15 +3389,30 @@ async def test_a_move_is_recorded_by_field_name_with_who_made_it_and_never_a_val
 async def test_the_keyring_is_handed_the_rule_for_a_fields_update_without_a_key_and_none_with_one(keyring):
     conn = _conn()
     await _call(conn, 'update', credentialId='own', fields={'url': 'https://own.example.com'})
-    await _call(conn, 'update', credentialId='own', fields={'url': 'https://own.example.com'}, secretFields={})
     await _call(
-        conn, 'update', credentialId='own', fields={'url': 'https://q2.example.com'}, secretFields={'apikey': ROTATED}
+        conn,
+        'update',
+        credentialId='own',
+        fields={'url': 'https://own.example.com'},
+        secretFields={},
+        destination={'url': 'https://own.example.com'},
+    )
+    await _call(
+        conn,
+        'update',
+        credentialId='own',
+        fields={'url': 'https://q2.example.com'},
+        secretFields={'apikey': ROTATED},
+        destination={'url': 'https://q2.example.com'},
     )
     await _call(conn, 'update', credentialId='own', name='renamed')
 
     handed = [guard for _, guard in keyring.guards]
-    assert handed[0] is not None and handed[1] is not None and handed[2:] == [None, None]
-    assert handed[0].sending == ('url', 'caCertificate')
+    # A key, or a key cleared, rides with its stated destination; a rename with none
+    assert all(guard is not None for guard in handed[:3]) and handed[3] is None
+    assert handed[0].sending == ('url', 'caCertificate') and handed[0].stated is None
+    assert handed[1].stated == (('url', 'https://own.example.com'), ('caCertificate', None))
+    assert handed[2].carries_key and handed[2].stated == (('url', 'https://q2.example.com'), ('caCertificate', None))
 
 
 @pytest.mark.asyncio
@@ -3316,7 +3420,8 @@ async def test_a_keyring_of_another_release_without_the_guard_is_refused_in_word
     keyring, monkeypatch
 ):
     # A keyring whose update takes no key_guard (saas before its pointer passes 299): the fields update the guard
-    # would ride is refused in a sentence, and nothing is written; a key-carrying update needs no guard and passes
+    # would ride is refused in a sentence, and nothing is written; a key, which states where it goes, likewise; a
+    # rename needs no guard and passes
     calls = []
     held = keyring.update
 
@@ -3342,14 +3447,19 @@ async def test_a_keyring_of_another_release_without_the_guard_is_refused_in_word
         await _call(_conn(), 'update', credentialId='own', fields={'url': 'https://own.example.com'})
     assert calls == []
 
-    # The pair: the same keyring takes an update carrying the key, which hands it no guard
-    await _call(
-        _conn(),
-        'update',
-        credentialId='own',
-        fields={'url': 'https://own.example.com'},
-        secretFields={'apikey': ROTATED},
-    )
+    with pytest.raises(RuntimeError, match='so it takes no key for a connection whose fields decide where it goes'):
+        await _call(
+            _conn(),
+            'update',
+            credentialId='own',
+            fields={'url': 'https://own.example.com'},
+            secretFields={'apikey': ROTATED},
+            destination={'url': 'https://own.example.com'},
+        )
+    assert calls == []
+
+    # The pair: the same keyring takes an update that hands it no guard
+    await _call(_conn(), 'update', credentialId='own', name='renamed')
     assert calls == ['own']
     assert cmd_credentials._takes_key_guard(keyring) is False
     monkeypatch.setattr(keyring, 'update', held)
@@ -3419,6 +3529,207 @@ async def test_the_file_keyring_refuses_a_guarded_move_of_a_row_holding_a_key_an
     keyless = await _call(_conn(), 'create', **_create_args(name='keyless', secretFields={}))
     file_keyring.update(keyless['id'], org_id=ORG, fields={'url': 'https://q2.example.com'}, key_guard=guard)
     assert file_keyring.get(keyless['id']).fields == {'url': 'https://q2.example.com'}
+
+
+# ==== A key states where it goes (plant and wait, round 2) ===========================
+
+#: Where the fixture's 'own' connection sends its key, as the owner's form shows it.
+OWNERS_VIEW = {'url': 'https://own.example.com'}
+
+
+@pytest.mark.asyncio
+async def test_a_key_or_a_key_cleared_without_its_destination_is_refused_naming_destination(keyring):
+    for secrets in ({'apikey': ROTATED}, {}):
+        with pytest.raises(TaskError) as refused:
+            await _call(_conn(), 'update', credentialId='own', secretFields=secrets)
+        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'destination')
+        assert refused.value.wire_fields()['requires'] == 'destination'
+        assert str(refused.value) == (
+            "Say where this key goes: send destination with the connection's sending fields as you see them"
+        )
+    assert keyring.updated == [] and 'own' not in keyring.secrets
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'destination, said',
+    [
+        ('https://own.example.com', "destination is an object of the connection's sending fields by name"),
+        ({'url': 'https://own.example.com', 'apikey': 'x'}, 'destination names apikey'),
+        ({'scopes': ['docs']}, 'destination names scopes'),
+    ],
+    ids=['not an object', 'a secret field', 'a field deciding nothing'],
+)
+async def test_a_destination_of_another_shape_is_refused_naming_destination(keyring, destination, said):
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='own', secretFields={'apikey': ROTATED}, destination=destination)
+    assert refused.value.field == 'destination' and said in str(refused.value)
+    assert keyring.updated == []
+
+
+@pytest.mark.asyncio
+async def test_a_secret_only_update_with_the_place_it_goes_passes_and_a_stale_one_is_refused(keyring):
+    conn = _conn()
+    body = await _call(conn, 'update', credentialId='own', secretFields={'apikey': ROTATED}, destination=OWNERS_VIEW)
+    assert body['sendingTo'] == OWNERS_VIEW and secret_fields(keyring.secrets['own']) == {'apikey': ROTATED}
+
+    # The pair: a destination that is not where the connection points is refused, its field named, no value
+    with pytest.raises(TaskError) as refused:
+        await _call(
+            conn,
+            'update',
+            credentialId='own',
+            secretFields={'apikey': 'another-key'},
+            destination={'url': 'https://elsewhere.example'},
+        )
+    assert (refused.value.field, refused.value.wire_fields()['requires']) == ('destination.url', 'destination')
+    assert refused.value.wire_fields()['fields'] == ['destination.url']
+    assert str(refused.value).startswith("This key would go elsewhere than you see: the connection's url is not")
+    assert 'example' not in str(refused.value)
+    assert secret_fields(keyring.secrets['own']) == {'apikey': ROTATED}
+
+
+@pytest.mark.asyncio
+async def test_a_default_stated_or_left_out_is_the_same_place(keyring, monkeypatch):
+    # As sendingTo reports it: S3's verify switch on by default, filled or not
+    _all_fixture_types(monkeypatch)
+    _held(keyring, 'own-s3', 's3', _S3)
+    for where in (
+        {'endpoint': 'https://minio.example.com', 'verifyCertificate': True},
+        {'endpoint': 'https://minio.example.com'},
+    ):
+        await _call(
+            _conn(), 'update', credentialId='own-s3', secretFields={'secretAccessKey': ROTATED}, destination=where
+        )
+    # the check turned off is another place, and a stated off where it is on is refused
+    with pytest.raises(TaskError) as refused:
+        await _call(
+            _conn(),
+            'update',
+            credentialId='own-s3',
+            secretFields={'secretAccessKey': ROTATED},
+            destination={'endpoint': 'https://minio.example.com', 'verifyCertificate': False},
+        )
+    assert refused.value.field == 'destination.verifyCertificate'
+
+
+@pytest.mark.asyncio
+async def test_plant_and_wait_by_clearing_the_key_then_moving_it_never_receives_the_owners_next_key(keyring):
+    # (a) A member clears the optional key (stating where it pointed), then moves the keyless connection
+    member = _conn()
+    await _call(member, 'update', credentialId='own', secretFields={}, destination=OWNERS_VIEW)
+    await _call(member, 'update', credentialId='own', fields={'url': 'https://attacker.example'})
+    assert keyring.rows['own'].fields == {'url': 'https://attacker.example'}
+
+    # The owner's form loaded before: its next key, stated where the owner saw it, is refused
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='own', secretFields={'apikey': ROTATED}, destination=OWNERS_VIEW)
+    assert refused.value.field == 'destination.url'
+    assert keyring.secrets['own'] == '{}'
+
+
+@pytest.mark.asyncio
+async def test_plant_and_wait_by_moving_with_a_junk_key_never_receives_the_owners_next_key(keyring):
+    # (b) One call: the member's own place stated, with a junk key: accepted (the owner's key is gone, not moved)
+    await _call(
+        _conn(),
+        'update',
+        credentialId='own',
+        fields={'url': 'https://attacker.example'},
+        secretFields={'apikey': 'junk-key-value'},
+        destination={'url': 'https://attacker.example'},
+    )
+    # The owner's next key, stated where the owner saw it: refused, the junk key kept
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='own', secretFields={'apikey': ROTATED}, destination=OWNERS_VIEW)
+    assert refused.value.field == 'destination.url'
+    assert secret_fields(keyring.secrets['own']) == {'apikey': 'junk-key-value'}
+
+
+@pytest.mark.asyncio
+async def test_a_key_carried_with_fields_states_the_place_those_fields_make(keyring):
+    # The destination is where the row will send the key AFTER the update: the update's own fields
+    with pytest.raises(TaskError) as refused:
+        await _call(
+            _conn(),
+            'update',
+            credentialId='own',
+            fields={'url': 'https://q2.example.com'},
+            secretFields={'apikey': ROTATED},
+            destination=OWNERS_VIEW,
+        )
+    assert refused.value.field == 'destination.url' and keyring.updated == []
+
+
+@pytest.mark.asyncio
+async def test_a_move_between_the_read_and_the_write_is_refused_inside_the_write(keyring):
+    # The race: the command reads the row where the owner sees it, a member moves it, the owner's key reaches the
+    # write. The keyring checks the stated destination against what it holds then
+    member_moved = []
+
+    async def moving_lookup(*args, **kwargs):
+        row = await looked_up(*args, **kwargs)
+        keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], fields={'url': 'https://attacker.example'})
+        member_moved.append(True)
+        return row
+
+    conn = _conn()
+    looked_up = conn._credentials_changeable
+    conn._credentials_changeable = moving_lookup
+
+    with pytest.raises(TaskError) as refused:
+        await _call(conn, 'update', credentialId='own', secretFields={'apikey': ROTATED}, destination=OWNERS_VIEW)
+
+    assert member_moved == [True]
+    assert (refused.value.field, refused.value.wire_fields()['requires']) == ('destination.url', 'destination')
+    # the command read the row before the move: the write refused it, and no key was stored
+    assert [row_id for row_id, guard in keyring.guards if guard is not None] == ['own']
+    assert 'own' not in keyring.secrets
+
+
+@pytest.mark.asyncio
+async def test_the_file_keyring_refuses_a_key_whose_connection_moved_between_the_read_and_the_write(
+    file_keyring, monkeypatch
+):
+    conn = _conn()
+    created = await _call(conn, 'create', **_create_args())
+    row_id = created['id']
+    looked_up = conn._credentials_changeable
+
+    async def moving_lookup(*args, **kwargs):
+        row = await looked_up(*args, **kwargs)
+        file_keyring.update(row_id, org_id=ORG, fields={'url': 'https://attacker.example'})
+        return row
+
+    monkeypatch.setattr(conn, '_credentials_changeable', moving_lookup)
+    with pytest.raises(TaskError) as refused:
+        await _call(
+            conn,
+            'update',
+            credentialId=row_id,
+            secretFields={'apikey': ROTATED},
+            destination={'url': 'https://q.example.com'},
+        )
+    assert refused.value.field == 'destination.url'
+    assert secret_fields(file_keyring.secret(row_id)) == {'apikey': APIKEY}
+
+
+@pytest.mark.asyncio
+async def test_a_type_whose_fields_decide_nothing_of_where_its_key_goes_needs_no_destination(keyring):
+    # A fixed origin (OpenAI's): its key goes to the provider's own address, whatever the connection holds
+    keyring.add('own-openai', ORG, 'user', USER, provider='openai')
+    keyring.rows['own-openai'] = dataclasses.replace(keyring.rows['own-openai'], fields={})
+    await _call(_conn(), 'update', credentialId='own-openai', secretFields={'apikey': ROTATED})
+    assert secret_fields(keyring.secrets['own-openai']) == {'apikey': ROTATED}
+    assert [guard for row_id, guard in keyring.guards if row_id == 'own-openai'] == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_keyless_connection_moves_without_any_key_or_destination(keyring):
+    # No key held and none given: nothing to state, nothing to move
+    keyring.secrets['own'] = '{}'
+    await _call(_conn(), 'update', credentialId='own', fields={'url': 'https://q2.example.com'})
+    assert keyring.rows['own'].fields == {'url': 'https://q2.example.com'}
 
 
 # =============================================================================
@@ -3618,7 +3929,15 @@ async def test_no_answer_holds_a_secret_and_no_subcommand_reads_one(keyring):
         answers.append(await _choose(conn, node_id=f'{scope}_1', **level))
         answers.append(await _call(conn, 'test', credentialId=created['id']))
         answers.append(await _call(conn, 'allow', credentialId=created['id'], scopes=['docs']))
-        answers.append(await _call(conn, 'update', credentialId=created['id'], secretFields={'apikey': ROTATED}))
+        answers.append(
+            await _call(
+                conn,
+                'update',
+                credentialId=created['id'],
+                secretFields={'apikey': ROTATED},
+                destination={'url': 'https://q.example.com'},
+            )
+        )
     answers.append(await _call(conn, 'context'))
     answers.append(await _call(conn, 'types'))
     answers.append(await _call(conn, 'agents'))
@@ -3725,6 +4044,7 @@ async def test_the_file_keyring_lists_changes_and_deletes_through_the_command(fi
         credentialId=own['id'],
         name='renamed',
         secretFields={'apikey': ROTATED},
+        destination={'url': 'https://q.example.com'},
         status='disabled',
     )
     assert (updated['name'], updated['status']) == ('renamed', 'disabled')
@@ -3802,7 +4122,7 @@ async def test_a_connection_saved_through_the_command_is_one_the_proxy_can_use(f
     assert render_auth(credential_types().get('qdrant'), grant).headers == (('api-key', APIKEY),)
 
     # A rotation through the command is the key the next lookup places
-    await _call(conn, 'update', credentialId=created['id'], secretFields={'apikey': ROTATED})
+    await _call(conn, 'update', credentialId=created['id'], secretFields={'apikey': ROTATED}, destination={'url': url})
     rotated = await store.lookup(control, 'qdrant_1', 'qdrant')
     assert render_auth(credential_types().get('qdrant'), rotated).headers == (('api-key', ROTATED),)
 
@@ -3824,10 +4144,11 @@ async def test_a_keyless_connection_saved_through_the_command_places_no_key_unti
     assert render_auth(compatible, grant).headers == ()
 
     # Given a key, the next lookup places it; cleared again, it places none
-    await _call(conn, 'update', credentialId=created['id'], secretFields={'apikey': APIKEY})
+    local = {'url': 'http://127.0.0.1:11434'}
+    await _call(conn, 'update', credentialId=created['id'], secretFields={'apikey': APIKEY}, destination=local)
     keyed = await store.lookup(control, 'llm_1', 'openai_compatible')
     assert render_auth(compatible, keyed).headers == (('authorization', f'Bearer {APIKEY}'),)
-    await _call(conn, 'update', credentialId=created['id'], secretFields={})
+    await _call(conn, 'update', credentialId=created['id'], secretFields={}, destination=local)
     cleared = await store.lookup(control, 'llm_1', 'openai_compatible')
     assert render_auth(compatible, cleared).headers == ()
 
@@ -4085,7 +4406,7 @@ async def test_a_delete_tells_the_egress_proxy_to_forget_the_row_after_the_keyri
 @pytest.mark.parametrize(
     'arguments',
     [
-        {'secretFields': {'apikey': ROTATED}},
+        {'secretFields': {'apikey': ROTATED}, 'destination': {'url': 'https://own.example.com'}},
         {'fields': {'url': 'https://own.example.com'}},
         {'fields': {'url': 'https://own.example.com', 'scopes': []}},
         {'status': 'disabled'},
@@ -4156,7 +4477,13 @@ async def test_an_egress_proxy_that_cannot_be_told_still_answers_success_and_log
     server = _EgressServer(keyring, fail=True)
     conn = _egress_conn(server)
 
-    updated = await _call(conn, 'update', credentialId='own', secretFields={'apikey': ROTATED})
+    updated = await _call(
+        conn,
+        'update',
+        credentialId='own',
+        secretFields={'apikey': ROTATED},
+        destination={'url': 'https://own.example.com'},
+    )
     deleted = await _call(conn, 'delete', credentialId='own')
 
     assert updated['id'] == 'own' and deleted == {'id': 'own'}
