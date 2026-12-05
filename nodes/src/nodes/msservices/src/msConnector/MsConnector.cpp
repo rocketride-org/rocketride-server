@@ -270,7 +270,15 @@ ErrorOr<const http_response> MsNode::request(
         http_request req(mtd);
         utility::string_t urlMessages = utility::string_t() + U_STRING_T(url);
         req.headers() = header;
-        req.set_request_uri(urlMessages);
+        // A URL built from what Graph handed back (an id, a stored delta
+        // token) may not parse: cpprest throws, and this is noexcept. Its
+        // error never names the URL, which may hold a delta token
+        try {
+            req.set_request_uri(urlMessages);
+        } catch (...) {
+            return APERR(Ec::InvalidUrl,
+                         "A Microsoft Graph request's URL does not parse");
+        }
         auto reqCcode = request(req);
         if (reqCcode.hasCcode()) {
             waitBeforeNextRequest();
@@ -311,7 +319,15 @@ ErrorOr<const http_response> MsNode::request(
         http_request req(mtd);
         utility::string_t urlMessages = utility::string_t() + U_STRING_T(url);
         req.headers() = header;
-        req.set_request_uri(urlMessages);
+        // A URL built from what Graph handed back (an id, a stored delta
+        // token) may not parse: cpprest throws, and this is noexcept. Its
+        // error never names the URL, which may hold a delta token
+        try {
+            req.set_request_uri(urlMessages);
+        } catch (...) {
+            return APERR(Ec::InvalidUrl,
+                         "A Microsoft Graph request's URL does not parse");
+        }
         req.set_body(body);
         auto reqCcode = request(req);
         if (reqCcode.hasCcode()) {
@@ -783,11 +799,14 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
         if (m_msConfig->m_expires_at <= std::time(0))
             if (auto ccode = requestToken()) return listingCutShort(ccode);
 
-        http_client tempClient(graphText(responseValue, "@odata.nextLink"),
-                               getHttpConfig());
+        // A next link that is not an http(s) URL stops the listing part way
+        auto tempClient =
+            graphClient(graphText(responseValue, "@odata.nextLink"),
+                        "a next page's link", getHttpConfig());
+        if (!tempClient) return listingCutShort(tempClient.ccode());
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {
-            return request(tempClient, methods::GET);
+            return request(**tempClient, methods::GET);
         };
 
         // make a request and check for codes OK, NOTFOUND
@@ -869,11 +888,14 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
         if (m_msConfig->m_expires_at <= std::time(0))
             if (auto ccode = requestToken()) return listingCutShort(ccode);
 
-        http_client tempClient(graphText(responseValue, "@odata.nextLink"),
-                               getHttpConfig());
+        // A next link that is not an http(s) URL stops the listing part way
+        auto tempClient =
+            graphClient(graphText(responseValue, "@odata.nextLink"),
+                        "a next page's link", getHttpConfig());
+        if (!tempClient) return listingCutShort(tempClient.ccode());
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {
-            return request(tempClient, methods::GET);
+            return request(**tempClient, methods::GET);
         };
 
         auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,

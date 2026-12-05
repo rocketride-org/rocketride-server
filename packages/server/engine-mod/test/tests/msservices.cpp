@@ -1004,3 +1004,101 @@ TEST_CASE(
         REQUIRE(files.empty());
     }
 }
+
+namespace msservices_test {
+/// Renders an entry from the endpoint to the null target
+void renderToNull(ServiceEndpoint &endpoint, Entry &entry) {
+    auto pipe = endpoint->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+    json::Value nullTask;
+    nullTask["taskId"] = "5de21787-1b81-44da-a5e5-eb64e9a49832";
+    nullTask["nodeId"] = "fa880af7-0299-471a-aa92-dca1062f1f7f";
+    nullTask["config"]["service"] = json::parse(R"({"type": "null",
+        "mode": "target", "key": "null://Null", "name": "Null endpoint",
+        "parameters": {}})")
+                                        .value();
+    auto target = IServiceEndpoint::getTargetEndpoint(
+        {.jobConfig = nullTask,
+         .taskConfig = nullTask["config"],
+         .serviceConfig = nullTask["config"]["service"],
+         .openMode = OPEN_MODE::TARGET});
+    REQUIRE_NO_ERROR(target);
+    auto targetPipe = (*target)->getPipe();
+    REQUIRE_NO_ERROR(targetPipe);
+    REQUIRE_NO_ERROR((*targetPipe)->open(entry));
+    REQUIRE_NO_ERROR((*pipe)->renderObject(*targetPipe, entry));
+    REQUIRE_NO_ERROR((*targetPipe)->close());
+    (*target)->putPipe(*targetPipe);
+    endpoint->putPipe(*pipe);
+}
+}  // namespace msservices_test
+
+TEST_CASE(
+    "sharepoint: a link or id Graph hands back that is not a URL fails its "
+    "request or object, never ends the engine",
+    "[review-308]") {
+    // http_client and set_request_uri throw on a URL that does not parse;
+    // every caller is noexcept, so an empty, relative or non-http next
+    // link, an empty download link, or an id that cannot sit in a URL ended
+    // the engine (std::terminate)
+    using namespace msservices_test;
+
+    SECTION("a next page's link: the listing stops part way") {
+        auto drive = std::make_shared<PagedDrive>();
+        test::StandInProxy graph{pagedDriveHandler(drive)};
+        REQUIRE(graph);
+        drive->base = graph.url();
+        StandInEndpoints endpoints{graph};
+        for (const auto *link :
+             {"", "not a url", "/v1.0/relative?page=2", "ftp://host/x"}) {
+            INFO(link);
+            {
+                std::lock_guard guard{drive->lock};
+                drive->pages = {reply(
+                    200, _ts(R"({"value": [)", driveFile("A"),
+                             R"(], "@odata.nextLink": ")", link, R"("})"))};
+            }
+            auto endpoint = sharepointSource();
+            REQUIRE_NO_ERROR(endpoint);
+            std::vector<Text> files;
+            REQUIRE(scanDrive(*endpoint, files) == Ec::ShortRead);
+        }
+    }
+
+    SECTION("an empty download link: the object fails") {
+        test::StandInProxy graph{[](const test::StandInRequest &request) {
+            if (isSignIn(request)) return token();
+            if (isItemLookup(request))
+                return reply(200, R"({"id": "item-1",
+                    "@microsoft.graph.downloadUrl": ""})");
+            return reply(404, R"({"error": {"code": "itemNotFound"}})");
+        }};
+        REQUIRE(graph);
+        StandInEndpoints endpoints{graph};
+        auto endpoint = sharepointSource();
+        REQUIRE_NO_ERROR(endpoint);
+        auto entry = sharepointFile("Archive/Documents/a.txt");
+        renderToNull(*endpoint, entry);
+        REQUIRE(entry.objectFailed());
+    }
+
+    SECTION("an id that cannot sit in a URL: the stat's object fails") {
+        test::StandInProxy graph{[](const test::StandInRequest &request) {
+            if (isSignIn(request)) return token();
+            return reply(404, R"({"error": {"code": "itemNotFound"}})");
+        }};
+        REQUIRE(graph);
+        StandInEndpoints endpoints{graph};
+        auto endpoint = sharepointSource();
+        REQUIRE_NO_ERROR(endpoint);
+        auto pipe = (*endpoint)->getPipe();
+        REQUIRE_NO_ERROR(pipe);
+        auto entry = sharepointFile("Archive/Documents/a.txt");
+        entry.uniqueName("bad id");
+        auto deleted = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(deleted);
+        REQUIRE(!deleted.value());
+        REQUIRE(entry.objectFailed());
+        (*endpoint)->putPipe(*pipe);
+    }
+}

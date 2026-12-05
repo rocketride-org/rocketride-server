@@ -245,9 +245,11 @@ ErrorOr<std::vector<unsigned char>> MsSharepointNode::downloadInChunksFile(
     const Text &url) noexcept {
     unsigned short int retries = 0;
     web::http::status_code statusCode;
+    // A download link that is not an http(s) URL (empty, say) fails the
+    // object, never std::terminate
+    auto downloadClient = graphClient(U_STRING_T(url), "a download link");
+    if (!downloadClient) return downloadClient.ccode();
     while (retries < SHAREPOINT_MAX_RETRIES) {
-        http_client downloadClient(U_STRING_T(url));
-
         m_endOfByte = m_startOfByte + SharePointDownloadDefaultPartSize;
         m_endOfByte = m_endOfByte <= m_totalSize ? m_endOfByte : m_totalSize;
 
@@ -259,7 +261,7 @@ ErrorOr<std::vector<unsigned char>> MsSharepointNode::downloadInChunksFile(
                        U_STRING_T("-") +
                        U_STRING_T(std::to_string(m_endOfByte - 1)));
 
-        auto ccode = request(downloadClient, methods::GET, header);
+        auto ccode = request(**downloadClient, methods::GET, header);
         if (ccode.hasCcode()) return ccode.ccode();
         http_response response = ccode.value();
         statusCode = response.status_code();
@@ -344,7 +346,10 @@ ErrorOr<Text> MsSharepointNode::getDownloadUrl(const Entry &entry) noexcept {
 Error MsSharepointNode::uploadFileInParts(const Text &url,
                                           memory::Data<Byte> &body) noexcept {
     m_endOfByte += body.size();
-    http_client uploadClient(U_STRING_T(url));
+    // An upload link that is not an http(s) URL (empty, say) fails the
+    // object, never std::terminate
+    auto uploadClient = graphClient(U_STRING_T(url), "an upload link");
+    if (!uploadClient) return uploadClient.ccode();
     http_headers header;
     header.add(U_STRING_T("Content-Range"),
                utility::string_t() + U_STRING_T("bytes ") +
@@ -357,7 +362,7 @@ Error MsSharepointNode::uploadFileInParts(const Text &url,
     const RequestCallBack requestCallBack =
         [this, &uploadClient, &body,
          &header]() -> ErrorOr<const http_response> {
-        return request(uploadClient, methods::PUT, body, header);
+        return request(**uploadClient, methods::PUT, body, header);
     };
 
     auto ccode = requestWithCallBack(requestCallBack, CODES_FOR_FILE_CREATED,
@@ -432,12 +437,14 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
             return MONERR(warning, Ec::Warning,
                           "Site lookup stopped after", SHAREPOINT_MAX_PAGES,
                           "pages of sites without finding", siteName);
-        http_client tempClient(graphText(responseValues, "@odata.nextLink"),
-                               getHttpConfig());
+        auto tempClient =
+            graphClient(graphText(responseValues, "@odata.nextLink"),
+                        "a next page's link", getHttpConfig());
+        if (!tempClient) return tempClient.ccode();
         http_response responseNextLink;
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {
-            return request(tempClient, methods::GET);
+            return request(**tempClient, methods::GET);
         };
 
         auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,
@@ -585,12 +592,14 @@ ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(
             return MONERR(warning, Ec::Warning, "Item lookup stopped after",
                           SHAREPOINT_MAX_PAGES, "pages");
         http_request requestNextLink(methods::GET);
-        http_client tempClient(graphText(responseValues, "@odata.nextLink"),
-                               getHttpConfig());
+        auto tempClient =
+            graphClient(graphText(responseValues, "@odata.nextLink"),
+                        "a next page's link", getHttpConfig());
+        if (!tempClient) return tempClient.ccode();
         http_response responseNextLink;
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {
-            return request(tempClient, methods::GET);
+            return request(**tempClient, methods::GET);
         };
 
         auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,

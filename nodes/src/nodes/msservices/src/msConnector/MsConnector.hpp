@@ -185,6 +185,31 @@ inline static int graphInteger(const web::json::value &object,
     return number.is_integer() ? number.as_integer() : 0;
 }
 
+/// A client on a URL Graph handed back (a next page's link, a download or an
+/// upload link): an absolute http(s) URL that parses, checked before cpprest
+/// is given it, since it throws on one that does not and every caller is
+/// noexcept. The error names what the link was, never the link: a download
+/// or upload link carries its own credential
+inline static ErrorOr<std::shared_ptr<http_client>> graphClient(
+    const utility::string_t &link, TextView what,
+    const http_client_config &config = http_client_config()) noexcept {
+    try {
+        if (link.empty() || !web::uri::validate(link))
+            return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
+                         "that is not a URL");
+        web::uri uri(link);
+        if ((uri.scheme() != U_STRING_T("https") &&
+             uri.scheme() != U_STRING_T("http")) ||
+            uri.host().empty())
+            return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
+                         "that is not an http(s) URL");
+        return std::make_shared<http_client>(uri, config);
+    } catch (...) {
+        return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
+                     "that is not a URL");
+    }
+}
+
 inline static void waitBeforeNextRequest() noexcept {
     ap::async::sleep(time::seconds(DEFAULT_WAIT));
 }
