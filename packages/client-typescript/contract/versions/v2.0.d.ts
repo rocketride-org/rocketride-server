@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 7da03bfc776cba0ce9275eea259f93213909cb1d
+// Source commit: fc8fca94b922329efaae24a8834c48f551ce7bd7
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -6602,12 +6602,19 @@ declare class DeployApi {
  *   arrival to reveal the gap (none may come: the run may have ended);
  * - the loop itself delivers a bucket event across a gap only when the
  *   catalog and the last segment were read AFTER that event arrived: a
- *   read asked later holds everything recorded before it.
+ *   read asked later holds everything recorded before it. It judges that
+ *   on the catalog its own walk used, never on one stored meanwhile;
+ * - a run's end is followed by one more read of the disk a moment later:
+ *   the run-end marker is recorded after the last event sent, so no
+ *   arrival would ever reveal it.
  *
  * A gap the disk does not fill either (a seq the server gave an event it
- * sent to no one) is then crossed. Catch-ups asked for by gaps are paced
- * (`CATCH_UP_MS`), so a wire that skips seqs constantly costs a disk read
- * per interval; arrivals wait in the bucket meanwhile and nothing is lost.
+ * sent to no one) is then crossed. The disk reads a gap asks for are paced
+ * wherever the loop makes them (`CATCH_UP_MS`), so a wire that skips seqs
+ * constantly costs a read per interval; arrivals wait in the bucket
+ * meanwhile and nothing is lost. A stream that is live keeps its playback
+ * clock at now through a catch-up, so a paced playback (speed above 0)
+ * never holds a live event back by the time it sat idle.
  *
  * A CALLBACK THAT FAILS does not stop the stream: the failure is reported
  * through the client's debug channel (`debugMessage`) and delivery goes on
@@ -7726,7 +7733,10 @@ export declare class RocketRideClient extends DAPClient {
      * Hear every completed login of this client (the first, and each one
      * after a dropped connection), beside the caller's own `onConnected`.
      * For the SDK's own sessions: a `LogEventStream` reads the disk again
-     * for whatever was recorded while the connection was down.
+     * for whatever was recorded while the connection was down. It is on
+     * the client's public type (and so in the contract floors) only because
+     * the session is a separate class and has to call it; an application
+     * uses `onConnected`.
      *
      * @param listener - Called synchronously once the login is accepted and the monitors are subscribed again.
      * @returns A function that removes the listener.
