@@ -1074,6 +1074,18 @@ def _state_key_rule_problems(where: str, legacy: dict, service: dict) -> list:
     if not isinstance(rule, dict):
         return [f'{at}: not an object']
     problems = []
+    # The pin carries a caller-typed accessKeyId into the endpoint subkey, which is
+    # harmless only because no pinned node opens the shared key store
+    # (kvsfile://data/keystore.json): the engine opens it for "sync" endpoints
+    # alone (endpoint.cpp, PROTOCOL_CAPS::SYNC). A pinned node that gains "sync"
+    # would let one caller read or reset another's delta state: that needs its
+    # own design first (prove the caller, then a namespaced key), never this rule
+    if 'sync' in (service.get('capabilities') or []):
+        problems.append(
+            f'{at}: the node declares "sync", so its pinned key would name an entry of the key store '
+            'every caller shares; a pin on a sync node needs its own design first (see '
+            '_state_key_rule_problems in test_task_convert.py)'
+        )
     if set(rule) - task_convert.STATE_KEY_RULE_MEMBERS:
         problems.append(f'{at}: unknown members {sorted(set(rule) - task_convert.STATE_KEY_RULE_MEMBERS)}')
     for member in ('key', 'store'):
@@ -1325,6 +1337,18 @@ def test_every_shipped_refuse_rule_is_well_formed():
     """
     problems = _refuse_rule_problems(REPO)
     assert not problems, '\n'.join(problems)
+
+
+def test_a_pinned_node_that_declares_sync_is_refused():
+    """A stateKey pin is safe only while no pinned node opens the shared key store ("sync"): CI says so."""
+    rule = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}'}
+    service = {'capabilities': ['internal', 'network', 'sync'], 'credentials': {'type': 's3'}}
+    problems = _state_key_rule_problems('objstore/services.aws.json', {'stateKey': rule}, service)
+    assert any('declares "sync"' in problem for problem in problems), problems
+    # Without sync, the same rule raises nothing of the kind
+    service['capabilities'] = ['internal', 'network']
+    problems = _state_key_rule_problems('objstore/services.aws.json', {'stateKey': rule}, service)
+    assert not any('sync' in problem for problem in problems), problems
 
 
 def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
