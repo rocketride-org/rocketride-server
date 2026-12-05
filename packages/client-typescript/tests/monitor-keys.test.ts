@@ -151,4 +151,35 @@ describe('monitor key scope', () => {
 		expect((calls[1].args as Record<string, unknown>).teamId).toBe('team-1');
 		expect((calls[1].args as Record<string, unknown>).types).toEqual([]);
 	});
+
+	it("a team's bare id and its audience spelling are ONE entry: the holder that lets go first does not unsubscribe the other", async () => {
+		const { client, calls } = makeClientShell();
+		// A host's monitor names the team by its bare id; a DVR session names the same team by its audience
+		await client.addMonitor({ projectId: 'proj-1', source: 'src-1', teamId: 't1' }, ['summary']);
+		await client.addMonitor({ projectId: 'proj-1', source: 'src-1', teamId: '=team/t1' }, ['all']);
+		// The server keeps one subscription for both: it is sent both holders' types
+		expect((calls[1].args as Record<string, unknown>).types).toEqual(['summary', 'all']);
+		// The session lets go: the host's types stay subscribed, and no empty list is sent
+		await client.removeMonitor({ projectId: 'proj-1', source: 'src-1', teamId: '=team/t1' }, ['all']);
+		expect((calls[2].args as Record<string, unknown>).types).toEqual(['summary']);
+	});
+
+	it('a listener registered twice is two registrations: a disposer removes its own, once', () => {
+		const { client } = makeClientShell();
+		const entries = new Set<() => void>();
+		(client as unknown as { _connectSubscribers: Set<() => void> })._connectSubscribers = entries;
+		let heard = 0;
+		const listener = (): void => {
+			heard += 1;
+		};
+		const first = client.subscribeConnected(listener);
+		first();
+		const second = client.subscribeConnected(listener);
+		// The old disposer again: the new registration is not its to remove
+		first();
+		for (const entry of [...entries]) entry();
+		expect(heard).toBe(1);
+		second();
+		expect(entries.size).toBe(0);
+	});
 });

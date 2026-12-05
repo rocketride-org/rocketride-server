@@ -356,6 +356,8 @@ export class LogEventStream {
 	private monitorPending: Promise<void> | null = null;
 	/** Segments being fetched for the first time, by id: a second caller awaits the same fetch instead of making a second copy. */
 	private loading = new Map<number, Promise<CachedSegment | null>>();
+	/** Segments whose fetch found nothing there, by id: the session clock when that read was asked (see {@link nextEvent}, the last span). */
+	private emptyAt = new Map<number, number>();
 	/**
 	 * A run's end was delivered, so its run-end marker is due: the server
 	 * records that marker after the last event it sends and never sends it,
@@ -1068,9 +1070,16 @@ export class LogEventStream {
 	private deliver<T>(cb: (item: T) => void, item: T): void {
 		const report = (error: unknown): void => {
 			const text = `LogEventStream: the callback failed on an item and delivery goes on: ${error instanceof Error ? error.message : String(error)}`;
-			const debug = (this.client as { debugMessage?: (message: string) => void }).debugMessage;
-			if (typeof debug === 'function') debug.call(this.client, text);
-			else console.log(text);
+			// Best effort: the debug channel ends in the caller's own
+			// `onDebugMessage`, and one that throws must not stop the stream
+			// the report says goes on
+			try {
+				const debug = (this.client as { debugMessage?: (message: string) => void }).debugMessage;
+				if (typeof debug === 'function') debug.call(this.client, text);
+				else console.log(text);
+			} catch {
+				// Nothing to tell it with
+			}
 		};
 		try {
 			const outcome = cb(item) as unknown;
@@ -1095,13 +1104,18 @@ export class LogEventStream {
 	 * the hand-over put it, the first event after ten quiet minutes would
 	 * be held back ten minutes.
 	 *
-	 * @param fresh - True when the catalog in hand cannot be trusted to list what was recorded since (the connection came back; a run just ended): it is read again.
+	 * @param fresh - True when the catalog in hand cannot be trusted to list what was recorded since (the connection came back; a run just ended): it is read again, by this loop or by the one already under way.
 	 */
 	private catchUp(fresh: boolean): void {
+		// Said to whoever reads next, a loop already under way included: its
+		// own hand-over reads the catalog and walks again when it changed. A
+		// reconnect that lands while a loop is walking must not be lost with
+		// the early return below (the segment that opened while the
+		// connection was down would never be read)
+		if (fresh && !this.closed) this.timelineAt = 0;
 		if (!this.direct || !this.playing || this.closed || !this.callback) return;
 		this.direct = false;
 		this.basePos = this.position();
-		if (fresh) this.timelineAt = 0;
 		this.stopTimer();
 		this.stopTailRead();
 		this.pumpEpoch += 1;
@@ -1158,6 +1172,7 @@ export class LogEventStream {
 		this.take();
 		this.playing = false;
 		this.cache.clear();
+		this.emptyAt.clear();
 		this.live.events = [];
 		this.liveBytes = 0;
 		this.closed = true;
@@ -1348,8 +1363,14 @@ export class LogEventStream {
 			return this.paceGapRead(epoch);
 		};
 
+		// A loop that was replaced, paused or closed while it awaited a read
+		// asks for nothing more (the loop itself tests the same after this
+		// returns; here it keeps a retired walk from starting new reads)
+		const retired = (): boolean => epoch !== this.pumpEpoch || !this.playing || this.closed;
+
 		for (;;) {
 			await this.refreshTimeline();
+			if (retired()) return null;
 			// The catalog THIS walk uses: which answer it is, and when it was
 			// asked for. Another caller (a bucket split, a host's getChapters)
 			// may store a newer one while the walk awaits; the gap below is
@@ -1362,17 +1383,28 @@ export class LogEventStream {
 				const first = spans[i].seq;
 				if (typeof first === 'number' && first <= this.watermark + 1) from = i;
 			}
-			// When the LAST segment was read (nothing to read: nothing to miss)
+			// When the LAST segment was read (a catalog that lists none has
+			// nothing to read, so nothing to miss)
 			let lastCheckedAt = Number.POSITIVE_INFINITY;
 			for (let i = from; i < spans.length; i++) {
-				// A span whose segment is gone (trimmed) has nothing to deliver
-				const seg = await this.ensureSegment(spans[i].id as number);
-				if (!seg) continue;
+				const segId = spans[i].id as number;
+				const seg = await this.ensureSegment(segId);
+				if (retired()) return null;
+				if (!seg) {
+					// A span whose segment holds nothing (trimmed, or not
+					// written yet) has nothing to deliver. For the LAST span
+					// that answer is still a read of the disk, with a time: one
+					// asked before the bucket's event arrived proves nothing
+					// about what was recorded before it
+					if (i === spans.length - 1) lastCheckedAt = this.emptyAt.get(segId) ?? 0;
+					continue;
+				}
 				let idx = firstSeqAbove(seg.events, this.watermark);
 				const more = idx >= seg.events.length ? this.mayHoldMore(seg, spans[i + 1]?.seq) : false;
 				if (more) {
 					if (more === 'gap' && !(await gapRead())) return null;
 					await this.extendSegment(seg);
+					if (retired()) return null;
 					idx = firstSeqAbove(seg.events, this.watermark);
 				}
 				if (i === spans.length - 1) lastCheckedAt = seg.checkedAt;
@@ -1478,8 +1510,15 @@ export class LogEventStream {
 		return this.ensureSegment(coveringId);
 	}
 
-	/** Move a segment to most-recently-used (Map order IS the LRU order). */
+	/**
+	 * Move a segment to most-recently-used (Map order IS the LRU order).
+	 *
+	 * Only a segment the cache still holds: one evicted while its reader
+	 * awaited a read is served from the reader's own reference, and is not
+	 * put back.
+	 */
 	private touch(seg: CachedSegment): void {
+		if (this.cache.get(seg.id) !== seg) return;
 		this.cache.delete(seg.id);
 		this.cache.set(seg.id, seg);
 	}
@@ -1504,7 +1543,13 @@ export class LogEventStream {
 			const decoder = new SegmentDecoder();
 			const seg: CachedSegment = { id: segId, keyframe: null, events: [], decoder, nextOffset: 0, final: false, checkedAt: 0 };
 			await this.extendSegment(seg);
-			if (seg.keyframe === null && seg.events.length === 0 && seg.final) return null;
+			if (seg.keyframe === null && seg.events.length === 0 && seg.final) {
+				// Nothing there. WHEN that was read is kept: the walk needs
+				// it for the last span (see nextEvent)
+				if (!this.closed) this.emptyAt.set(segId, seg.checkedAt);
+				return null;
+			}
+			this.emptyAt.delete(segId);
 			// Closed while it was fetched: nothing is cached for a dead session
 			if (this.closed) return seg;
 			this.cache.set(segId, seg);
@@ -1527,14 +1572,26 @@ export class LogEventStream {
 	 *
 	 * ONE read per segment at a time. Two reads from the same offset would
 	 * both append what they got: the events twice, out of order for the
-	 * seq-ordered search, and doubled console lines and traces. A caller
-	 * that finds a read in flight awaits THAT read; if it needed one asked
-	 * later (see `checkedAt`), its own check sends it round again.
+	 * seq-ordered search, and doubled console lines and traces.
+	 *
+	 * And every caller gets a read ASKED AFTER ITS CALL. A read already in
+	 * flight was asked before this caller needed one, so it may predate
+	 * what the caller is looking for (an event recorded since; the last
+	 * event of a segment the catalog now shows as sealed). The caller waits
+	 * that read out and then makes its own, or joins one a later caller
+	 * started meanwhile. Joined blindly, the walk could pass a sealed
+	 * segment on a read made before its last event was written, and that
+	 * event would be below the watermark for good.
 	 */
-	private extendSegment(seg: CachedSegment): Promise<void> {
-		if (seg.extending) return seg.extending;
+	private async extendSegment(seg: CachedSegment): Promise<void> {
+		const earlier = seg.extending;
+		if (earlier) {
+			// Its failure is its own caller's; this one reads again
+			await earlier.catch(() => undefined);
+			if (seg.extending) return seg.extending;
+		}
 		const reading = this.readSegment(seg).finally(() => {
-			seg.extending = null;
+			if (seg.extending === reading) seg.extending = null;
 		});
 		seg.extending = reading;
 		return reading;

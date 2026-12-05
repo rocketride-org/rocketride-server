@@ -133,7 +133,11 @@ class HarnessClient {
 	/** What the client's debug channel was told. */
 	debug: string[] = [];
 
+	/** While true the caller's own debug callback throws, as a broken `onDebugMessage` would. */
+	debugThrows = false;
+
 	debugMessage(message: string): void {
+		if (this.debugThrows) throw new Error('the debug callback failed');
 		this.debug.push(message);
 	}
 
@@ -1185,20 +1189,130 @@ describe('LogEventStream disk first', () => {
 		await session.show('live', 0, (item) => items.push(item));
 		await settle();
 
-		// 9 arrives across a gap, and the catch-up's read of the last segment is slow
+		// The recording rolled: 7, 8 and 9 are recorded in a NEW segment, which
+		// the catalog the session holds does not list yet (an event is
+		// recorded before it is sent, so 9 is on disk before it arrives)
+		client.segments.set(1, [KEYFRAME, ...[7, 8, 9].map((seq) => line('output', seq, seq - 1, { output: `rolled ${seq}\n` }))].join('\n') + '\n');
+		client.timeline.segments.push({ id: 1, seq: 7, startTime: BASE + 6, endTime: BASE + 8, chapterStart: false });
+		// 9 arrives across a gap, and the catch-up's read of the OLD last segment is slow
 		const release = client.stall();
 		client.push('output', live(9, { output: 'after the gap\n' }));
 		await settle();
-		// Meanwhile the recording rolled: 7, 8 and 9 are in a NEW segment, and
-		// another reader of this session (a bucket split does this) stores the
-		// catalog that lists it, asked after the arrival
-		client.segments.set(1, [KEYFRAME, ...[7, 8, 9].map((seq) => line('output', seq, seq - 1, { output: `rolled ${seq}\n` }))].join('\n') + '\n');
-		client.timeline.segments.push({ id: 1, seq: 7, startTime: BASE + 6, endTime: BASE + 8, chapterStart: false });
+		// While the walk waits, another reader of this session (a bucket split
+		// does this) stores the catalog that lists the new segment, asked
+		// after the arrival
 		await (session as unknown as { refreshTimeline(force: boolean): Promise<void> }).refreshTimeline(true);
 		release();
 		await settle();
 		// The walk that was under way never saw the new segment; it is not taken as proof that nothing lies before 9
 		expect(seqsOf(items)).toEqual([7, 8, 9]);
+		session.closeEventStream();
+	});
+
+	it('a reconnect that lands while the loop is walking is not lost: the segment that opened meanwhile is read', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+
+		// 8 arrives across a gap (7 and 8 are on disk), and the catch-up's read is slow
+		recordMore(client, 7);
+		recordMore(client, 8);
+		const release = client.stall();
+		client.push('output', live(8, { output: 'after the gap\n' }));
+		await settle();
+		// While the loop waits the connection drops and comes back. Meanwhile
+		// the recording rolled, and 9 and 10 were recorded in a new segment
+		// and sent to no one
+		client.segments.set(1, [KEYFRAME, ...[9, 10].map((seq) => line('output', seq, seq - 1, { output: `rolled ${seq}\n` }))].join('\n') + '\n');
+		client.timeline.segments.push({ id: 1, seq: 9, startTime: BASE + 8, endTime: BASE + 9, chapterStart: false });
+		client.reconnect();
+		release();
+		await settle();
+		// No arrival will ever reveal 9 and 10: the loop under way reads the catalog again before it hands over
+		expect(seqsOf(items)).toEqual([7, 8, 9, 10]);
+		session.closeEventStream();
+	});
+
+	it('a read already in flight is not taken for a read of a segment that was sealed after it was asked', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		const internals = session as unknown as { cache: Map<number, unknown>; extendSegment(seg: unknown): Promise<void> };
+
+		// Another reader of the session asks for the last segment, and the answer is slow
+		const release = client.stall();
+		const other = internals.extendSegment(internals.cache.get(0));
+		// Then 7 is recorded in it, it is sealed, and the next segment opens at 8
+		recordMore(client, 7);
+		client.segments.set(1, [KEYFRAME, ...[8, 9].map((seq) => line('output', seq, seq - 1, { output: `rolled ${seq}\n` }))].join('\n') + '\n');
+		client.timeline.segments.push({ id: 1, seq: 8, startTime: BASE + 7, endTime: BASE + 8, chapterStart: false });
+		// The connection comes back: the loop reads the new catalog and walks, while that read is still out
+		client.reconnect();
+		await settle();
+		release();
+		await other;
+		await settle();
+		// The slow read was asked before 7 was written: the walk reads the segment itself before it passes it
+		expect(seqsOf(items)).toEqual([7, 8, 9]);
+		session.closeEventStream();
+	});
+
+	it('an empty answer for the last segment has a time too: one asked before the arrival does not prove the gap empty', async () => {
+		const client = recordedRun();
+		// The recording rolled: a second segment is listed, and nothing is written to it yet
+		client.timeline.segments.push({ id: 1, seq: 7, startTime: BASE + 6, endTime: BASE + 6, chapterStart: false });
+		const { session } = open(client);
+		await session.show('live', 0, () => undefined);
+		await settle();
+		session.pause();
+		const internals = session as unknown as { ensureSegment(id: number): Promise<unknown>; refreshTimeline(force: boolean): Promise<void> };
+
+		// Another reader asks for that segment while it is still empty, and the answer is slow
+		const release = client.stall();
+		const other = internals.ensureSegment(1);
+		// 7, 8 and 9 are recorded; only 9 reaches this connection
+		client.segments.set(1, [KEYFRAME, ...[7, 8, 9].map((seq) => line('output', seq, seq - 1, { output: `rolled ${seq}\n` }))].join('\n') + '\n');
+		client.push('output', live(9, { output: 'after the gap\n' }));
+		// The catalog is read after the arrival, and the stream resumes while the slow answer is still out
+		await internals.refreshTimeline(true);
+		const resumed: LogShowItem[] = [];
+		void session.play(undefined, 0, (item) => resumed.push(item as LogShowItem));
+		await settle();
+		release();
+		await other;
+		await settle();
+		expect(seqsOf(resumed)).toEqual([7, 8, 9]);
+		session.closeEventStream();
+	});
+
+	it('a loop closed while it awaited a read asks the server for nothing more', async () => {
+		const client = recordedRun();
+		const { session } = open(client);
+		await session.show('live', 0, () => undefined);
+		await settle();
+		// The connection comes back: the loop reads the catalog again, and the answer is slow
+		const release = client.stall();
+		client.reconnect();
+		await settle();
+		session.closeEventStream();
+		const asked = client.readLog.length;
+		release();
+		await settle();
+		expect(client.readLog.length).toBe(asked);
+	});
+
+	it('a segment evicted while its reader waited is not put back by the touch', async () => {
+		const client = recordedRun();
+		const { session } = open(client);
+		await session.show('live', 0, () => undefined);
+		await settle();
+		const internals = session as unknown as { cache: Map<number, unknown>; touch(seg: unknown): void };
+		const seg = internals.cache.get(0);
+		internals.cache.delete(0);
+		internals.touch(seg);
+		expect(internals.cache.has(0)).toBe(false);
 		session.closeEventStream();
 	});
 
@@ -1253,6 +1367,19 @@ describe('LogEventStream disk first', () => {
 		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6, 7]);
 		// Reported through the client's debug channel, once per failure
 		expect(client.debug.filter((message) => message.includes('the consumer failed'))).toHaveLength(2);
+		session.closeEventStream();
+	});
+
+	it('a debug callback that throws while the failure is reported stops nothing either', async () => {
+		const client = recordedRun();
+		client.debugThrows = true;
+		const { session, items } = open(client);
+		await session.show(BASE - 50, 0, (item) => {
+			items.push(item);
+			if (item.event?.body.logSeq === 3) throw new Error('the consumer failed');
+		});
+		await settle();
+		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
 		session.closeEventStream();
 	});
 

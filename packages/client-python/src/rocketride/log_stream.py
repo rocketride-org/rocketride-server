@@ -393,6 +393,9 @@ class LogEventStream:
         # Segments being fetched for the first time, by id: a second caller
         # awaits the same fetch instead of making a second copy.
         self._loading: Dict[int, 'asyncio.Future'] = {}
+        # Segments whose fetch found nothing there, by id: the session clock
+        # when that read was asked (see _next_event, the last span).
+        self._empty_at: Dict[int, int] = {}
         # A run's end was delivered, so its run-end marker is due: the
         # server records that marker after the last event it sends and never
         # sends it, so no arrival will ever reveal it. One delayed disk read
@@ -1265,13 +1268,19 @@ class LogEventStream:
         """
 
         def report(error: BaseException) -> None:
-            """Tell the client's debug channel; the stream goes on."""
+            """Tell the client's debug channel, best effort; the stream goes on."""
             text = f'LogEventStream: the callback failed on an item and delivery goes on: {error}'
-            debug = getattr(self._client, 'debug_message', None)
-            if callable(debug):
-                debug(text)
-            else:
-                print(text)
+            # The debug channel ends in the caller's own on_debug_message,
+            # and one that raises must not stop the stream the report says
+            # goes on
+            try:
+                debug = getattr(self._client, 'debug_message', None)
+                if callable(debug):
+                    debug(text)
+                else:
+                    print(text)
+            except Exception:
+                pass
 
         def settled(task: 'asyncio.Future') -> None:
             """An async callback finished: a failure of it is reported, never left unretrieved."""
@@ -1307,14 +1316,20 @@ class LogEventStream:
         Args:
             fresh: True when the catalog in hand cannot be trusted to list
                 what was recorded since (the connection came back; a run
-                just ended): it is read again.
+                just ended): it is read again, by this loop or by the one
+                already under way.
         """
+        # Said to whoever reads next, a loop already under way included: its
+        # own hand-over reads the catalog and walks again when it changed. A
+        # reconnect that lands while a loop is walking must not be lost with
+        # the early return below (the segment that opened while the
+        # connection was down would never be read)
+        if fresh and not self._closed:
+            self._timeline_at = 0.0
         if not self._direct or not self._playing or self._closed or self._callback is None:
             return
         self._direct = False
         self._base_pos = self.position()
-        if fresh:
-            self._timeline_at = 0.0
         self._stop_pump()
         self._stop_tail_read()
         try:
@@ -1377,6 +1392,7 @@ class LogEventStream:
         self._take()
         self._playing = False
         self._cache.clear()
+        self._empty_at.clear()
         self._live.events = []
         self._arrivals = []
         self._live_bytes = 0
@@ -1558,12 +1574,20 @@ class LogEventStream:
                 first = span.get('seq')
                 if isinstance(first, int) and first <= self._watermark + 1:
                     start = i
-            # When the LAST segment was read (nothing to read: nothing to miss)
+            # When the LAST segment was read (a catalog that lists none has
+            # nothing to read, so nothing to miss)
             last_checked_at = float('inf')
             for i in range(start, len(spans)):
-                # A span whose segment is gone (trimmed) has nothing to deliver
-                seg = await self._ensure_segment(spans[i]['id'])
+                seg_id = spans[i]['id']
+                seg = await self._ensure_segment(seg_id)
                 if seg is None:
+                    # A span whose segment holds nothing (trimmed, or not
+                    # written yet) has nothing to deliver. For the LAST span
+                    # that answer is still a read of the disk, with a time:
+                    # one asked before the bucket's event arrived proves
+                    # nothing about what was recorded before it
+                    if i == len(spans) - 1:
+                        last_checked_at = self._empty_at.get(seg_id, 0)
                     continue
                 idx = _first_seq_above(seg.events, self._watermark)
                 next_first = spans[i + 1].get('seq') if i + 1 < len(spans) else None
@@ -1687,7 +1711,15 @@ class LogEventStream:
         return await self._ensure_segment(covering['id'])
 
     def _touch(self, seg: _CachedSegment) -> None:
-        """Move a segment to most-recently-used (dict order IS the LRU order)."""
+        """
+        Move a segment to most-recently-used (dict order IS the LRU order).
+
+        Only a segment the cache still holds: one evicted while its reader
+        awaited a read is served from the reader's own reference, and is not
+        put back.
+        """
+        if self._cache.get(seg.id) is not seg:
+            return
         del self._cache[seg.id]
         self._cache[seg.id] = seg
 
@@ -1724,7 +1756,12 @@ class LogEventStream:
         seg = _CachedSegment(id=seg_id)
         await self._extend_segment(seg)
         if seg.keyframe is None and not seg.events and seg.final:
+            # Nothing there. WHEN that was read is kept: the walk needs it
+            # for the last span (see _next_event)
+            if not self._closed:
+                self._empty_at[seg_id] = seg.checked_at
             return None
+        self._empty_at.pop(seg_id, None)
         # Closed while it was fetched: nothing is cached for a dead session
         if self._closed:
             return seg
@@ -1741,12 +1778,30 @@ class LogEventStream:
 
         ONE read per segment at a time. Two reads from the same offset would
         both append what they got: the events twice, out of order for the
-        seq-ordered search, and doubled console lines and traces. A caller
-        that finds a read in flight awaits THAT read; if it needed one asked
-        later (see ``checked_at``), its own check sends it round again.
+        seq-ordered search, and doubled console lines and traces.
+
+        And every caller gets a read ASKED AFTER ITS CALL. A read already in
+        flight was asked before this caller needed one, so it may predate
+        what the caller is looking for (an event recorded since; the last
+        event of a segment the catalog now shows as sealed). The caller
+        waits that read out and then makes its own, or joins one a later
+        caller started meanwhile. Joined blindly, the walk could pass a
+        sealed segment on a read made before its last event was written,
+        and that event would be below the watermark for good.
         """
+        earlier = seg.extending
+        if earlier is not None and not earlier.done():
+            # Its failure is its own caller's; this one reads again
+            try:
+                await asyncio.shield(earlier)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+        # (A read that is done but not yet cleared was asked before this
+        # call too: it is not joined either)
         reading = seg.extending
-        if reading is None:
+        if reading is None or reading.done():
             reading = asyncio.ensure_future(self._read_segment(seg))
             seg.extending = reading
 

@@ -189,15 +189,21 @@ class EventMixin(DAPClient):
         # Resubscribe all monitor subscriptions after reconnect
         await self._resubscribe_all_monitors()
 
-        # The SDK's own sessions first (the monitors are subscribed again by
-        # now): a DVR session reads the disk for what was recorded while the
-        # connection was down. A listener's failure never reaches the
-        # connection or the other listeners.
+        # The SDK's own sessions first (the monitors have been asked for
+        # again by now; one the server refused is reported and stays
+        # unsubscribed until the next connection): a DVR session reads the
+        # disk for what was recorded while the connection was down. A
+        # listener's failure never reaches the connection or the other
+        # listeners, and neither does a failure to report it (the debug
+        # channel ends in the caller's own on_debug_message).
         for listener in list(self._connect_subscribers):
             try:
                 listener()
             except Exception as e:
-                self.debug_message(f'Error {e} in a connection subscriber')
+                try:
+                    self.debug_message(f'Error {e} in a connection subscriber')
+                except Exception:
+                    pass
 
         if self._caller_on_connected is not None:
             try:
@@ -357,12 +363,20 @@ class EventMixin(DAPClient):
         Returns:
             A function that removes the listener.
         """
-        self._event_subscribers.append(listener)
+
+        # Each registration is its own entry, so a disposer removes its own
+        # registration and nothing else: called twice, or after the same
+        # function was registered again, it leaves that one alone
+        def entry(message: Dict[str, Any]) -> None:
+            """This registration of the listener."""
+            listener(message)
+
+        self._event_subscribers.append(entry)
 
         def unsubscribe() -> None:
-            """Remove the listener; a second call does nothing."""
-            if listener in self._event_subscribers:
-                self._event_subscribers.remove(listener)
+            """Remove this registration; a second call does nothing."""
+            if entry in self._event_subscribers:
+                self._event_subscribers.remove(entry)
 
         return unsubscribe
 
@@ -381,12 +395,18 @@ class EventMixin(DAPClient):
         Returns:
             A function that removes the listener.
         """
-        self._connect_subscribers.append(listener)
+
+        # Each registration is its own entry (see subscribe_events)
+        def entry() -> None:
+            """This registration of the listener."""
+            listener()
+
+        self._connect_subscribers.append(entry)
 
         def unsubscribe() -> None:
-            """Remove the listener; a second call does nothing."""
-            if listener in self._connect_subscribers:
-                self._connect_subscribers.remove(listener)
+            """Remove this registration; a second call does nothing."""
+            if entry in self._connect_subscribers:
+                self._connect_subscribers.remove(entry)
 
         return unsubscribe
 
@@ -617,7 +637,14 @@ class EventMixin(DAPClient):
         # subscription collapse to one entry (otherwise they ref-count
         # separately and the second _sync_monitor clobbers the first caller's
         # merged type set).
+        # A team has two spellings on the wire, its bare id and its audience
+        # `=team/<id>`, and the server keeps ONE subscription for both. Kept
+        # apart here they would count separately, and the first holder to
+        # let go would send an empty type list that removes the
+        # subscription the other still counts on.
         team_id = key.get('team_id') or ''
+        if team_id.startswith('=team/') and '/' not in team_id[6:]:
+            team_id = team_id[6:]
         if team_id:
             # A team scope is ALWAYS the deploy continuum server-side (teamId
             # wins); run_kind is ignored there, so a team key WITH

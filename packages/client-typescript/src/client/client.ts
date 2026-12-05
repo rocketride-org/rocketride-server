@@ -1019,14 +1019,22 @@ export class RocketRideClient extends DAPClient {
 		if (operation.onConnectedPublished) return;
 		operation.onConnectedPublished = true;
 		const connectionInfo = operation.endpoint;
-		// The SDK's own sessions first (the monitors are subscribed again by
-		// now): a DVR session reads the disk for what was recorded while the
-		// connection was down. A listener's failure never reaches the login.
+		// The SDK's own sessions first (the monitors have been asked for
+		// again by now; one the server refused is reported and stays
+		// unsubscribed until the next login): a DVR session reads the disk
+		// for what was recorded while the connection was down. A listener's
+		// failure never reaches the login or the next listener, and neither
+		// does a failure to report it (the debug channel ends in the
+		// caller's own onDebugMessage).
 		for (const listener of [...this._connectSubscribers]) {
 			try {
 				listener();
 			} catch (error) {
-				this.debugMessage(`Error in a connection subscriber: ${error}`);
+				try {
+					this.debugMessage(`Error in a connection subscriber: ${error}`);
+				} catch {
+					// Nothing to tell it with
+				}
 			}
 		}
 		if (this._callerOnConnected) {
@@ -2614,9 +2622,13 @@ export class RocketRideClient extends DAPClient {
 	 * @internal
 	 */
 	subscribeEvents(listener: (message: DAPMessage) => void): () => void {
-		this._eventSubscribers.add(listener);
+		// Each registration is its own entry, so a disposer removes its own
+		// registration and nothing else: called twice, or after the same
+		// function was registered again, it leaves that one alone
+		const entry = (message: DAPMessage): void => listener(message);
+		this._eventSubscribers.add(entry);
 		return () => {
-			this._eventSubscribers.delete(listener);
+			this._eventSubscribers.delete(entry);
 		};
 	}
 
@@ -2634,9 +2646,11 @@ export class RocketRideClient extends DAPClient {
 	 * @internal
 	 */
 	subscribeConnected(listener: () => void): () => void {
-		this._connectSubscribers.add(listener);
+		// Each registration is its own entry (see subscribeEvents)
+		const entry = (): void => listener();
+		this._connectSubscribers.add(entry);
 		return () => {
-			this._connectSubscribers.delete(listener);
+			this._connectSubscribers.delete(entry);
 		};
 	}
 
@@ -2964,7 +2978,13 @@ export class RocketRideClient extends DAPClient {
 		// subscription collapse to one entry (otherwise they ref-count
 		// separately and the second sync clobbers the first caller's merged
 		// type set).
-		const teamId = key.teamId ?? '';
+		// A team has two spellings on the wire, its bare id and its audience
+		// `=team/<id>`, and the server keeps ONE subscription for both. Kept
+		// apart here they would count separately, and the first holder to
+		// let go would send an empty type list that removes the
+		// subscription the other still counts on.
+		let teamId = key.teamId ?? '';
+		if (teamId.startsWith('=team/') && teamId.indexOf('/', 6) === -1) teamId = teamId.slice(6);
 		let runKind: string;
 		if (teamId) {
 			// A team scope is ALWAYS the deploy continuum server-side (teamId
