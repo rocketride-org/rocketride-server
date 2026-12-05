@@ -167,7 +167,15 @@ from rocketlib import warning
 
 from .. import services_catalog
 from ..address import validate_segment
-from ..task_credentials import KNOWN_NEEDS, MAX_PIPELINE_KEY, SHORT_NAME, declared_names, is_dev_key
+from ..task_credentials import (
+    KNOWN_NEEDS,
+    MAX_PIPELINE_KEY,
+    SHORT_NAME,
+    declared_names,
+    declared_wrongly,
+    is_dev_key,
+    service_credential,
+)
 from ..types import TaskError, session_standing
 
 if TYPE_CHECKING:
@@ -1766,14 +1774,24 @@ class CredentialsCommands(DAPConn):
 
         # Run for a node: what it needs of its database (its "needs"), which fails a
         # database lacking it; the node must take this connection's type, and the
-        # type must be able to meet each need, as a run's loader holds it (_read_needs)
+        # type must be able to meet each need, as a run's loader holds it (_read_needs).
+        # The needs are read from the node's service as authored, as a run's loader reads
+        # them (service_credential): the catalog's resolved schema carries a block's
+        # scopes alone, never its needs
         needs: List[str] = []
         if node is not None:
             catalog = (await services_catalog.get_definitions()).get('services') or {}
             block = (catalog.get(node) or {}).get('credentials') if isinstance(catalog.get(node), dict) else None
+            not_this = f'node names no component that takes a {row.provider} connection'
             if not isinstance(block, dict) or block.get('type') != row.provider:
-                raise _refuse('node', f'node names no component that takes a {row.provider} connection')
-            needs = [need for need in block.get('needs') or [] if need in KNOWN_NEEDS]
+                raise _refuse('node', not_this)
+            try:
+                decl = service_credential(node)
+            except ValueError as error:
+                raise _refuse('node', declared_wrongly(node, error)) from None
+            if decl is None or decl.type != row.provider:
+                raise _refuse('node', not_this)
+            needs = [need for need in decl.needs if need in KNOWN_NEEDS]
             for need in needs:
                 if getattr(ctype, 'protocol', None) != KNOWN_NEEDS[need]:
                     raise _refuse(

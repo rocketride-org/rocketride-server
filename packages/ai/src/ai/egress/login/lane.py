@@ -393,9 +393,12 @@ def _context(
     # costs milliseconds on the proxy's loop); one with either gets a context
     # of its own, never shared: a client key must never serve another login
     if not custom_root and client is None:
-        shared = _SHARED_CONTEXTS.get((mode, roots))
+        # Keyed by the certificates the roots hold too: OperatorRoots compares its paths only, and two
+        # snapshots of one path read at different times may hold different CAs
+        key = (mode, roots, roots.pem)
+        shared = _SHARED_CONTEXTS.get(key)
         if shared is None:
-            shared = _SHARED_CONTEXTS[(mode, roots)] = _build_context(mode, roots)
+            shared = _SHARED_CONTEXTS[key] = _build_context(mode, roots)
         return shared
     context = _build_context(mode, roots)
     if custom_root:
@@ -579,9 +582,9 @@ def _client_contexts(
     return contexts
 
 
-#: The one context per mode and operator bundle set, for logins with no root or client certificate
-#: of their own (never holds a connection's root)
-_SHARED_CONTEXTS: Dict[Tuple[str, OperatorRoots], ssl.SSLContext] = {}
+#: The one context per mode and operator bundle snapshot (its paths and the certificates read from them), for
+#: logins with no root or client certificate of their own (never holds a connection's root)
+_SHARED_CONTEXTS: Dict[Tuple[str, OperatorRoots, str], ssl.SSLContext] = {}
 
 
 def _build_context(mode: str, roots: OperatorRoots) -> ssl.SSLContext:

@@ -41,7 +41,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ai.egress.connection_test import NEED_PGVECTOR, run_connection_test
+from ai.egress.connection_test import NEED_PGVECTOR, PGVECTOR_CHECK, run_connection_test
 from ai.egress.credential_types import Template, TypeTimeouts
 from ai.egress.identity import Grant, IdentityError
 from ai.egress.login import mysql as mysql_login
@@ -86,6 +86,12 @@ class PgDatabase:
 
     ``refusal`` is the refused login's SQLSTATE; ``vector_error`` the one the
     vector query fails with when pgvector is out (``42704``: no such type).
+    ``foreign_vector``: the type named ``vector`` on the login's search_path is
+    an application's own, no pgvector: a cast to it runs, and a check of the
+    extension it belongs to finds none (``42704``). ``refuse_first``: the
+    first login refused with that SQLSTATE, every later one taken. ``watch``,
+    when set, is called as each startup and each query arrives, before the
+    answer: the probe is waiting on it then.
     """
 
     def __init__(
@@ -97,13 +103,18 @@ class PgDatabase:
         params: dict = None,
         refusal: str = '28P01',
         vector_error: str = '42704',
+        foreign_vector: bool = False,
+        refuse_first: str = None,
     ):
         self.params = params or {}
         self.pgvector = pgvector
         self.refuse = refuse
         self.refusal = refusal
         self.vector_error = vector_error
+        self.foreign_vector = foreign_vector
+        self.refuse_first = refuse_first
         self.deny_select = deny_select
+        self.watch = None
         self.startups = []
         self.queries = []
         self.terminated = 0
@@ -126,6 +137,12 @@ class PgDatabase:
                 break
             parts = body[4:].split(b'\x00')
             self.startups.append(dict(zip(parts[0::2], parts[1::2])))
+            if self.watch is not None:
+                self.watch()
+            if self.refuse_first is not None and len(self.startups) == 1:
+                writer.write(_pg_error(self.refuse_first, 'the database system is starting up'))
+                await writer.drain()
+                return
             if self.refuse:
                 writer.write(_pg_error(self.refusal, 'password authentication failed for user "secret-user"'))
                 await writer.drain()
@@ -144,9 +161,13 @@ class PgDatabase:
                     return
                 sql = payload.rstrip(b'\x00')
                 self.queries.append(sql)
+                if self.watch is not None:
+                    self.watch()
+                # An application's vector: a check that asks which extension the type is of finds none
+                foreign = self.foreign_vector and b'pg_extension' in sql
                 if sql == b'SELECT 1' and self.deny_select:
                     writer.write(_pg_error('42501', 'permission denied for user "secret-user"') + _pg(b'Z', b'I'))
-                elif b'vector' in sql and not self.pgvector:
+                elif b'vector' in sql and (not self.pgvector or foreign):
                     writer.write(_pg_error(self.vector_error, 'type "vector" does not exist') + _pg(b'Z', b'I'))
                 else:
                     writer.write(_pg(b'C', b'SELECT 1\x00') + _pg(b'Z', b'I'))
@@ -266,6 +287,8 @@ async def test_the_mysql_probe_logs_in_as_a_run_does_and_runs_select_1(auth):
     port = server.sockets[0].getsockname()[1]
     async with server:
         states = await mysql_login.probe(_DIRECT, _upstream('mysql', port, DB_USER, DB_PASSWORD), [b'SELECT 1'])
+        # The probe sends COM_QUIT and closes without waiting: the stand-in reads it in its own time
+        assert await _settled(lambda: database.quits == 1)
     assert states == [None] and database.queries == [b'SELECT 1'] and database.quits == 1
     assert database.seen[0]['database'] == 'sales'
 
@@ -286,14 +309,18 @@ async def test_a_mysql_statement_is_read_to_its_end_and_an_error_in_place_of_its
     from . import test_login_mysql
 
     eof = b'\xfe' + struct.pack('<HH', 0, test_login_mysql.SERVER_STATUS)
+    # Each statement's own SQLSTATE: a probe that reused the first's would not pass
+    sqlstates = {b'1': '70100', b'2': 'HY008'}
     monkeypatch.setattr(
         test_login_mysql,
         'result_set',
-        lambda _value, _status: (
+        lambda value, _status: (
             test_login_mysql.frame(1, test_login_mysql.lenenc(1))
             + test_login_mysql.frame(2, test_login_mysql.lenenc_str(b'def'))
             + test_login_mysql.frame(3, eof)
-            + test_login_mysql.frame(4, test_login_mysql.err_packet(1317, '70100', 'interrupted for secret-user'))
+            + test_login_mysql.frame(
+                4, test_login_mysql.err_packet(1317, sqlstates[value], 'interrupted for secret-user')
+            )
         ),
     )
     database = FakeMySql(auth='fast')
@@ -303,8 +330,9 @@ async def test_a_mysql_statement_is_read_to_its_end_and_an_error_in_place_of_its
         states = await mysql_login.probe(
             _DIRECT, _upstream('mysql', port, DB_USER, DB_PASSWORD), [b'SELECT 1', b'SELECT 2']
         )
+        assert await _settled(lambda: database.quits == 1)
     # Each statement judged on its own whole answer: the second never takes the first's leftovers
-    assert states == ['70100', '70100'] and database.queries == [b'SELECT 1', b'SELECT 2'] and database.quits == 1
+    assert states == ['70100', 'HY008'] and database.queries == [b'SELECT 1', b'SELECT 2'] and database.quits == 1
 
 
 # ==== The Test, per database and tier ====================================================
@@ -408,10 +436,29 @@ async def test_a_vector_check_that_fails_for_another_reason_is_no_word_that_pgve
         'pgvector could not be checked in sales (SQLSTATE 57014)',
     )
     assert 'pgvector' not in result and answer['ok'] is False
-    # For a connection's own Test, a fact reported, no failure
+    # For a connection's own Test, a fact reported, no failure; and no pgvector field, which would say it is missing
     own = await _run(database, {'user': 'app', 'password': PASSWORD})
     assert own['ok'] is True
     assert own['results'][0]['message'].endswith('pgvector could not be checked (SQLSTATE 57014)')
+    assert 'pgvector' not in own['results'][0]
+
+
+async def test_a_vector_type_that_is_not_the_vector_extensions_is_no_pgvector():
+    # An application's own type named vector on the search_path: a cast to it runs, but no node's vector works
+    database = await PgDatabase(foreign_vector=True).start()
+    needed = await _run(database, {'user': 'app', 'password': PASSWORD}, needs=(NEED_PGVECTOR,))
+    (result,) = needed['results']
+    assert (result['ok'], result['code'], result['pgvector']) == (False, 'no_pgvector', False)
+    own = await _run(database, {'user': 'app', 'password': PASSWORD})
+    assert own['ok'] is True and own['results'][0]['pgvector'] is False
+    # Checked by the name a node uses, unqualified, and by the extension that type belongs to
+    assert database.queries[-1] == PGVECTOR_CHECK
+    assert b"'vector'::pg_catalog.regtype" in PGVECTOR_CHECK and b"e.extname = 'vector'" in PGVECTOR_CHECK
+
+    # pgvector's own type passes as before
+    ready = await PgDatabase().start()
+    answer = await _run(ready, {'user': 'app', 'password': PASSWORD}, needs=(NEED_PGVECTOR,))
+    assert answer['ok'] is True and answer['results'][0]['pgvector'] is True
 
 
 async def test_a_read_only_user_is_tested_apart_and_a_refused_one_fails_the_test():
@@ -675,6 +722,10 @@ async def test_every_tests_login_holds_the_lanes_gate_as_a_runs_does():
             dialled.append(list(held))
             return await super().open(upstream)
 
+    # And what it holds later, past the dial: as the database reads the startup (the probe then waits on
+    # its login's answer) and each statement. A gate let go once the socket is up would show here
+    during = []
+    database.watch = lambda: during.append(list(held))
     await run_connection_test(
         _login_type(read_tier=False),
         ('sales', 'hr'),
@@ -684,6 +735,48 @@ async def test_every_tests_login_holds_the_lanes_gate_as_a_runs_does():
     )
     assert gated == ['connection-test', 'connection-test']
     assert dialled == [['connection-test'], ['connection-test']] and held == []
+    # Per database: its startup, SELECT 1 and the pgvector check, each with the place still taken
+    assert during == [['connection-test']] * 6
+
+
+async def test_a_test_that_runs_out_of_time_waiting_for_a_place_says_so_not_that_the_database_was_slow(monkeypatch):
+    """Every place under the gate held past the Test's time: no dial, and no word that the database did not answer."""
+    import ai.egress.connection_test as connection_test
+
+    monkeypatch.setattr(connection_test, 'TEST_TOTAL', 0.5)
+    database = await PgDatabase().start()
+    fields = {'user': 'app', 'password': PASSWORD}
+
+    class FullLane(TestLane):
+        """Other Tests hold every place: a login waits for one, and none comes free."""
+
+        __test__ = False
+
+        @contextlib.asynccontextmanager
+        async def engine_login(self, engine_id):
+            await asyncio.Event().wait()
+            yield
+
+    answer = await run_connection_test(
+        _login_type(read_tier=False), ('sales',), grant_for=_grants(database.port, fields), client=None, lane=FullLane()
+    )
+    (result,) = answer['results']
+    assert (result['ok'], result['code']) == (False, 'timed_out')
+    assert result['message'] == 'The Test ran out of time waiting for a place to log in'
+    assert database.startups == []
+
+    # A login that took its place and dialled a database that never answers: that one did not answer
+    stalled = await _stalling_server()
+    _HELD.append(stalled)
+    slow = await run_connection_test(
+        _login_type(read_tier=False),
+        ('sales',),
+        grant_for=_grants(stalled.sockets[0].getsockname()[1], fields),
+        client=None,
+        lane=TestLane(),
+    )
+    (result,) = slow['results']
+    assert (result['code'], result['message']) == ('timed_out', 'The database did not answer in time')
 
 
 # ==== A host list, walked as a run walks it ==================================================
@@ -749,7 +842,7 @@ async def test_a_host_that_is_not_the_server_asked_for_is_passed_over_as_a_run_p
     assert answer['ok'] is True and f'on 127.0.0.1:{primary.port},' in result['message']
     assert f'skipped 127.0.0.1:{standby.port}: is not a read-write server' in result['message']
     # The statements ran on the primary only
-    assert standby.queries == [] and primary.queries == [b'SELECT 1', b'SELECT NULL::vector']
+    assert standby.queries == [] and primary.queries == [b'SELECT 1', PGVECTOR_CHECK]
 
     # No host is one: the run's refusal, each host's words beside it
     none = await run_connection_test(
@@ -901,12 +994,19 @@ async def test_where_a_login_goes_is_bounded_by_the_tests_time_and_a_login_with_
         def __init__(self, delay):
             super().__init__()
             self.delay = delay
+            # Every dial the Test starts, whether or not it reaches the database
+            self.opened = []
 
         async def upstream_for(self, *args, **kwargs):
             await asyncio.sleep(self.delay)
             return await super().upstream_for(*args, **kwargs)
 
+        async def open(self, upstream):
+            self.opened.append(upstream.port)
+            return await super().open(upstream)
+
     # upstream_for that stalls: given up on at the Test's deadline, nothing dialled
+    stalls = SlowLane(3600)
     started = time.monotonic()
     answer = await asyncio.wait_for(
         run_connection_test(
@@ -914,13 +1014,14 @@ async def test_where_a_login_goes_is_bounded_by_the_tests_time_and_a_login_with_
             ('sales',),
             grant_for=_grants(database.port, fields),
             client=None,
-            lane=SlowLane(3600),
+            lane=stalls,
         ),
         5,
     )
     (result,) = answer['results']
     assert (result['ok'], result['code']) == (False, 'timed_out') and time.monotonic() - started < 2
     assert result['message'] == 'The Test ran out of time before this'
+    assert stalls.opened == []
 
     # The grant's lookup and upstream_for spend all of it between them: no login is started past the deadline
     grants = _grants(database.port, fields)
@@ -929,12 +1030,21 @@ async def test_where_a_login_goes_is_bounded_by_the_tests_time_and_a_login_with_
         await asyncio.sleep(0.3)
         return await grants(scope, tier)
 
+    spent = SlowLane(0.3)
     late = await run_connection_test(
-        _login_type(read_tier=False), ('sales',), grant_for=slow_grant, client=None, lane=SlowLane(0.3)
+        _login_type(read_tier=False), ('sales',), grant_for=slow_grant, client=None, lane=spent
     )
     (result,) = late['results']
     assert (result['ok'], result['code']) == (False, 'timed_out')
-    assert database.startups == []
+    # No dial started (one started and cut off before its startup would leave startups empty too)
+    assert spent.opened == [] and database.startups == []
+
+    # Within its time the same lane dials, and the spy sees it
+    quick = SlowLane(0)
+    within = await run_connection_test(
+        _login_type(read_tier=False), ('sales',), grant_for=grants, client=None, lane=quick
+    )
+    assert within['ok'] is True and quick.opened == [database.port]
 
 
 # ==== E12: prefer-standby does not wait on a dead host twice; a host that stalls has its own bound ====
@@ -963,6 +1073,39 @@ async def test_a_tests_prefer_standby_walk_skips_in_its_second_pass_a_host_dead_
     assert answer['ok'] is True, result
     # The dead host dialled once; the primary once per pass (no standby in the first, any in the second)
     assert dialled == [dead, primary.port, primary.port]
+
+
+async def test_a_tests_prefer_standby_on_one_host_tries_it_again_for_any_server(monkeypatch):
+    """One host (one written, or the one of a list that resolves): libpq's any pass tries it again after the standby pass."""
+    fields = {'user': 'app', 'password': PASSWORD}
+
+    async def run_test(port):
+        return await run_connection_test(
+            _login_type(read_tier=False),
+            ('sales',),
+            grant_for=_hosts_grants([port], fields, 'prefer-standby'),
+            client=None,
+            lane=TestLane(),
+        )
+
+    # Starting up on the standby pass (57P03, a failure that moves a walk on): ready by the any pass
+    starting = await PgDatabase(refuse_first='57P03').start()
+    answer = await run_test(starting.port)
+    (result,) = answer['results']
+    assert answer['ok'] is True, result
+    assert len(starting.startups) == 2 and 'SQLSTATE 57P03' in result['message']
+
+    # A refused login (class 28) still ends the try at once
+    refusing = await PgDatabase(refuse_first='28P01').start()
+    (result,) = (await run_test(refusing.port))['results']
+    assert (result['ok'], result['refusal']) == (False, 'login_refused') and len(refusing.startups) == 1
+
+    # A host gone in the standby pass is not dialled again: its own words, as before
+    dialled = _black_hole(monkeypatch)
+    dead = _dead_port()
+    (result,) = (await run_test(dead))['results']
+    assert (result['refusal'], dialled) == ('upstream_unreachable', [dead])
+    assert result['message'] == f'The database at 127.0.0.1:{dead} does not answer'
 
 
 async def _stalling_server():

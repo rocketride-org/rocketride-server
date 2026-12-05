@@ -697,6 +697,27 @@ async def test_the_operators_bundle_is_trusted_by_every_login_context_as_on_the_
     assert _trusts(upstream.tls, 'Corp Root CA')
 
 
+def test_two_snapshots_of_one_bundle_path_holding_different_cas_never_share_a_context(tmp_path):
+    """The shared context is the snapshot's: a bundle read again holding another CA is trusted as it now reads."""
+    from ai.egress.trust import OperatorRoots
+
+    path = str(tmp_path / 'corp.pem')
+    before = OperatorRoots(files=(path,), pem=_root('Old Corp CA'))
+    after = OperatorRoots(files=(path,), pem=_root('New Corp CA'))
+    # The premise: the two compare equal, since the snapshot's certificates are no part of that
+    assert before == after
+
+    old = TlsPolicy.for_upstream('db.corp.example', PUBLIC, 'verify-full', True, None, None, before)
+    new = TlsPolicy.for_upstream('db.corp.example', PUBLIC, 'verify-full', True, None, None, after)
+    assert new.context is not old.context
+    assert _trusts(new, 'New Corp CA') and not _trusts(new, 'Old Corp CA')
+    assert _trusts(old, 'Old Corp CA') and not _trusts(old, 'New Corp CA')
+
+    # Logins on one snapshot still share its one context
+    again = TlsPolicy.for_upstream('db.corp.example', PUBLIC, 'verify-full', True, None, None, after)
+    assert again.context is new.context
+
+
 @pytest.mark.parametrize(
     'rootcert, problem',
     [

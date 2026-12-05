@@ -670,7 +670,8 @@ class PostgresTerminator:
         # tried. prefer-standby tries for a standby first, then for any (host_order);
         # a host found gone in the first pass (no answer, or a login that
         # stalled past its bound) is not waited on again in the second, so the
-        # login's budget is left for the hosts that answer
+        # login's budget is left for the hosts that answer. One host's failure is
+        # its own answer, after its last try (_ends_walk)
         single = not upstream.alternates
         skipped: Optional[Exception] = None
         refused: Optional[_Refusal] = None
@@ -679,13 +680,14 @@ class PostgresTerminator:
         # the database's login is done, as before host lists; otherwise only
         # once a server is chosen, so nothing reaches the node from one given up on
         announce = single and upstream.target_session_attrs == 'any'
-        for wanted, candidate in host_order(upstream):
+        tries = list(host_order(upstream))
+        for index, (wanted, candidate) in enumerate(tries):
             if (candidate.host, candidate.port) in gone:
                 continue
             try:
                 messages = await self._login_on(session, candidate, params, since, wanted, announce)
             except (LoginRefused, _Fail, OSError, asyncio.IncompleteReadError) as error:
-                if single or not try_next_host(error):
+                if _ends_walk(single, index == len(tries) - 1, error):
                     raise
                 skipped = error
                 if isinstance(error, _Refusal):
@@ -1255,6 +1257,31 @@ def try_next_host(error: BaseException) -> bool:
     if isinstance(error, _Fail):
         return not error.sqlstate.startswith('28')
     return isinstance(error, (OSError, asyncio.IncompleteReadError))
+
+
+def _ends_walk(single: bool, last: bool, error: BaseException) -> bool:
+    """
+    Whether one try's failure ends a walk of :func:`host_order` there, raised as that host's own.
+
+    A failure :func:`try_next_host` does not pass over ends it, whatever is
+    left. One host (one resolved, or one written) is its own answer, never
+    "no host answers": at its last try, or when it is gone (a later pass
+    skips a gone host, so nothing is left). Before that, prefer-standby's
+    second pass still tries it for any server, as libpq starts its walk over
+    after a first pass that found no standby: a host starting up (57P03) on
+    the standby pass may be ready by then.
+
+    Args:
+        single: The walk has one host.
+        last: This is the walk's last try.
+        error: What the try raised.
+
+    Returns:
+        True to raise it.
+    """
+    if not try_next_host(error):
+        return True
+    return single and (last or _host_gone(error))
 
 
 #: For each target_session_attrs, the query that answers it on a server that reports
@@ -2021,7 +2048,8 @@ async def probe(
     refused: Optional[_Refusal] = None
     # A host found gone in prefer-standby's first pass is not waited on again in its second (as a run's walk)
     gone: Set[Tuple[str, int]] = set()
-    for wanted, candidate in host_order(upstream):
+    tries = list(host_order(upstream))
+    for index, (wanted, candidate) in enumerate(tries):
         if (candidate.host, candidate.port) in gone:
             continue
         where = _host_words(candidate)
@@ -2036,7 +2064,7 @@ async def probe(
                     lane.host_bound(candidate), candidate, _probe_host(lane, reader, writer, candidate, wanted)
                 )
             except (LoginRefused, _Fail, OSError, asyncio.IncompleteReadError) as error:
-                if single or not try_next_host(error):
+                if _ends_walk(single, index == len(tries) - 1, error):
                     raise _probe_refusal(error) from None
                 tried.append((where, _probe_refusal(error).message))
                 skipped = True

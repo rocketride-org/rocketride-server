@@ -50,7 +50,8 @@ database's own login (its key derived in the lane's one pool, under the
 lane's gate for a Test's logins) and a host list walked as the terminator
 walks it. It logs in as the connection's user and, when it has one, its
 read-only user (each reported apart), and runs ``SELECT 1``;
-on Postgres also ``SELECT NULL::vector``, reporting whether pgvector is
+on Postgres also :data:`PGVECTOR_CHECK` (the ``vector`` type the login
+sees is the vector extension's), reporting whether pgvector is
 installed. A database fails for lacking pgvector only when the Test runs
 for a node that needs it (``needs``). The answer names the lane's fixed
 words and SQLSTATEs, never the database's own message.
@@ -109,9 +110,19 @@ TEST_ACCOUNT = 'connection-test'
 #: (:func:`run_connection_test`), so no other process reaches a gRPC Test's loopback listener.
 _TEST_ENGINE = 'connection-test'
 
+#: pgvector's presence, as a node's unqualified ``vector`` resolves: the type the login sees by that name
+#: (42704 when its search_path holds none, at parse) must be the vector extension's own. An application's
+#: type of that name is no pgvector: it fails with the same 42704, through a name no schema holds
+PGVECTOR_CHECK = (
+    b"SELECT CASE WHEN 'vector'::pg_catalog.regtype = ("
+    b'SELECT t.oid FROM pg_catalog.pg_type t JOIN pg_catalog.pg_extension e ON e.extnamespace = t.typnamespace '
+    b"WHERE e.extname = 'vector' AND t.typname = 'vector') "
+    b"THEN NULL ELSE 'pg_catalog.vector_of_no_pgvector'::pg_catalog.text::pg_catalog.regtype END"
+)
+
 #: The statements a login Test runs in each database, by protocol: a query; on Postgres, pgvector's presence.
 _LOGIN_STATEMENTS = {
-    'postgres': (b'SELECT 1', b'SELECT NULL::vector'),
+    'postgres': (b'SELECT 1', PGVECTOR_CHECK),
     'mysql': (b'SELECT 1',),
     'mariadb': (b'SELECT 1',),
 }
@@ -127,9 +138,9 @@ _LOGIN_BUDGETS = {
 #: Each protocol's probe: logs in as a run does and runs the statements (``login.postgres.probe``, ``login.mysql.probe``).
 _LOGIN_PROBES = {'postgres': postgres_login.probe, 'mysql': mysql_login.probe, 'mariadb': mysql_login.probe}
 
-#: The SQLSTATE ``SELECT NULL::vector`` fails with where the login sees no vector type: pgvector is not installed,
-#: or is in a schema off the login's search_path (a node's unqualified ``vector`` fails the same way). Any other
-#: SQLSTATE says the check did not finish, nothing of pgvector.
+#: The SQLSTATE :data:`PGVECTOR_CHECK` fails with where the login sees no pgvector type: pgvector is not installed,
+#: is in a schema off the login's search_path (a node's unqualified ``vector`` fails the same way), or another
+#: type of that name comes first. Any other SQLSTATE says the check did not finish, nothing of pgvector.
 UNDEFINED_OBJECT = '42704'
 
 #: What a node declares it needs of its database, which a Test then fails a database for lacking.
@@ -472,7 +483,9 @@ async def _run_login_test(
                     'results': results,
                 }
             tried: List[Tuple[str, Optional[str]]] = []
-            dialled = False
+            # How far the login got: sent to wait for a place under the lane's gate, then holding one (its dials)
+            queued = False
+            placed: List[bool] = []
             try:
                 # B1: the run's own decision (a database the connection does not allow: refused, no login)
                 taken = lane.admit(grant, database)
@@ -486,10 +499,10 @@ async def _run_login_test(
                 # A1: the run's own login budget, within what is left of the Test's;
                 # each address waits its own bound or what is left of this
                 budget = min(_LOGIN_BUDGETS[protocol], remaining)
-                dialled = True
+                queued = True
                 with login_budget(budget):
                     states = await asyncio.wait_for(
-                        _gated_probe(lane, probe, upstream, _LOGIN_STATEMENTS[protocol], tried), timeout=budget
+                        _gated_probe(lane, probe, upstream, _LOGIN_STATEMENTS[protocol], tried, placed), timeout=budget
                     )
             except LoginRefused as refused:
                 # a connection with no read-only user has no such tier to test, unless
@@ -508,17 +521,16 @@ async def _run_login_test(
                 audit(f'connection test: {protocol} {database} as {tier}: {refused.code}')
                 continue
             except asyncio.TimeoutError:
+                # Only a login that held its place and dialled says the database was slow: one
+                # still waiting for a place (other Tests held them all) never reached it
+                if placed:
+                    late = 'The database did not answer in time'
+                elif queued:
+                    late = 'The Test ran out of time waiting for a place to log in'
+                else:
+                    late = 'The Test ran out of time before this'
                 results.append(
-                    _result(
-                        database,
-                        tier=tier,
-                        ok=False,
-                        code='timed_out',
-                        message=(
-                            'The database did not answer in time' if dialled else 'The Test ran out of time before this'
-                        )
-                        + _skipped_words(tried),
-                    )
+                    _result(database, tier=tier, ok=False, code='timed_out', message=late + _skipped_words(tried))
                 )
                 continue
             answered = next((where for where, why in tried if why is None), None) if upstream.alternates else None
@@ -568,9 +580,11 @@ async def _gated_probe(
     upstream: Any,
     statements: Sequence[bytes],
     tried: List[Tuple[str, Optional[str]]],
+    placed: List[bool],
 ) -> List[Optional[str]]:
-    """One tier's login under the lane's gate, as a run's holds its engine's (every Test shares one)."""
+    """One tier's login under the lane's gate, as a run's holds its engine's (every Test shares one); ``placed``: in."""
     async with lane.engine_login(_TEST_ENGINE):
+        placed.append(True)
         return await probe(lane, upstream, statements, tried=tried)
 
 
@@ -635,9 +649,9 @@ def _login_result(
             code=vector,
             message=f'pgvector could not be checked in {database} (SQLSTATE {vector})',
         )
-    return _result(
-        database, tier=tier, ok=True, pgvector=installed, message=f'{who} logged in and ran SELECT 1; {said}'
-    )
+    # pgvector named only when the check said: True it ran, False no such type; one that did not finish says neither
+    fact = {'pgvector': installed} if installed or vector == UNDEFINED_OBJECT else {}
+    return _result(database, tier=tier, ok=True, **fact, message=f'{who} logged in and ran SELECT 1; {said}')
 
 
 def row_grants(ctype: CredentialType, row_id: str) -> GrantFor:

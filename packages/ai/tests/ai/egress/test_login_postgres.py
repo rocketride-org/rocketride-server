@@ -2527,6 +2527,37 @@ def test_prefer_standby_takes_a_standby_else_any(standby_second):
     run(scenario())
 
 
+class _RefusesFirst(FakePostgres):
+    """A database whose first login it refuses with ``first`` (57P03: still starting up); every later one it takes."""
+
+    def __init__(self, first: str, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.first = first
+
+    async def _authenticate(self, reader, writer) -> bool:
+        if len(self.startups) == 1:
+            writer.write(error_from(full_refusal(self.first, 'the database system is starting up')))
+            return False
+        return await super()._authenticate(reader, writer)
+
+
+@pytest.mark.parametrize('first', ['57P03', '28P01'], ids=['starting up', 'a refused password'])
+def test_prefer_standby_on_one_host_tries_it_again_for_any_server_after_a_failure_that_moves_on(first):
+    # One host (or one of a list resolved): libpq's second pass tries it for any server after the
+    # standby pass found none. A failure that moves a walk on (57P03) is no answer yet; a refused
+    # login (class 28) still ends the try at once
+    async def scenario():
+        async with stack(_RefusesFirst(first, status=PRIMARY), attrs='prefer-standby') as s:
+            _, writer, messages = await node_login(s.port)
+            if first == '57P03':
+                assert logged_in(messages) and len(s.server.startups) == 2
+            else:
+                assert error_of(messages)['C'] == '28P01' and len(s.server.startups) == 1
+            writer.close()
+
+    run(scenario())
+
+
 def _black_hole_dials(monkeypatch, *ports):
     """The lane's dials to these ports never answer (a host whose packets are dropped); every dial is recorded."""
     from ai.egress.login import lane as lane_module

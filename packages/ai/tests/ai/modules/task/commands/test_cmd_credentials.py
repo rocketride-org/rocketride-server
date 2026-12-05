@@ -1885,16 +1885,21 @@ async def test_a_connection_holding_one_way_in_is_kept_and_an_update_keeps_it_to
     conn = _conn()
 
     # Each way in alone is kept: a user with no password (python-arango's empty one), a user and password, a JWT
-    for fields, secrets in (
+    ways = (
         ({'url': ARANGO_URL, 'user': 'root'}, {}),
         ({'url': ARANGO_URL, 'user': 'root'}, {'password': PASSWORD}),
         ({'url': ARANGO_URL}, {'token': APIKEY}),
-    ):
+    )
+    for fields, secrets in ways:
         await _call(conn, 'create', **_create_args(type='arangoish', fields=fields, secretFields=secrets))
     assert [row['fields'] for row in keyring.created] == [
         {'url': ARANGO_URL, 'user': 'root'},
         {'url': ARANGO_URL, 'user': 'root'},
         {'url': ARANGO_URL},
+    ]
+    # And each one's sealed secrets are the ones it was created with, the JWT's token included
+    assert [secret_fields(keyring.secrets[f'new-{index}']) for index in (1, 2, 3)] == [
+        secrets for _fields, secrets in ways
     ]
 
     # A token beside the user it keeps: both groups. Its fields without the user, the password it
@@ -4004,16 +4009,23 @@ async def test_a_login_types_database_named_with_pattern_characters_is_tested_as
 
 @pytest.mark.asyncio
 async def test_a_test_run_for_a_node_carries_what_it_needs_and_a_node_of_another_type_is_refused(keyring, monkeypatch):
-    # store_postgres needs pgvector: a Test run for it fails a database without it
+    # store_postgres needs pgvector: a Test run for it fails a database without it. The catalog is
+    # the engine's resolved schema, which carries a block's scopes and never its needs; the needs are
+    # the service's as authored, read as a run's loader reads them (service_credential)
     async def services():
         return {
             'services': {
-                'store_like': {'credentials': {'type': 'qdrant', 'needs': ['pgvector']}},
+                'store_like': {'credentials': {'type': 'qdrant', 'scopes': ['write']}},
                 'other_like': {'credentials': {'type': 'openai'}},
             }
         }
 
+    authored = {
+        'store_like': task_credentials.CredentialDecl('qdrant', needs=('pgvector',)),
+        'other_like': task_credentials.CredentialDecl('openai'),
+    }
     monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', services)
+    monkeypatch.setattr(cmd_credentials, 'service_credential', lambda provider: authored.get(provider))
     probe = SimpleNamespace(method='HEAD')
     served = SimpleNamespace(test=probe, test_list=probe, protocol='postgres')
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: SimpleNamespace(get=lambda name: served))
@@ -4025,19 +4037,36 @@ async def test_a_test_run_for_a_node_carries_what_it_needs_and_a_node_of_another
     await _call(conn, 'test', credentialId='own', scopes=['alpha'])
     assert server.needs == []
 
+    # Each refused request runs no Test: the tester's calls do not grow, checked after each one
     for node in ('other_like', 'missing', 'Not A Name'):
+        before = len(server.calls)
         with pytest.raises(TaskError) as refused:
             await _call(conn, 'test', credentialId='own', node=node)
         assert refused.value.field == 'node'
+        assert len(server.calls) == before, node
+
+    # A service whose block breaks a loader rule is refused in the loader's words, as a run refuses the node
+    def breaking(provider):
+        raise ValueError('"credentials.needs" is a list of what the node needs of its database, each once: pgvector')
+
+    monkeypatch.setattr(cmd_credentials, 'service_credential', breaking)
+    before = len(server.calls)
+    with pytest.raises(TaskError) as refused:
+        await _call(conn, 'test', credentialId='own', scopes=['alpha'], node='store_like')
+    assert refused.value.field == 'node' and 'The services.json of store_like declares its credential wrongly' in str(
+        refused.value
+    )
+    assert len(server.calls) == before
+    monkeypatch.setattr(cmd_credentials, 'service_credential', lambda provider: authored.get(provider))
 
     # pgvector on a connection whose protocol cannot have it (MySQL): refused as a run's loader refuses it, never passed
-    server.calls.clear()
     served.protocol = 'mysql'
+    before = len(server.calls)
     with pytest.raises(TaskError) as refused:
         await _call(conn, 'test', credentialId='own', scopes=['alpha'], node='store_like')
     assert refused.value.field == 'node'
     assert 'node needs pgvector, which only a postgres connection has, not a qdrant one' in str(refused.value)
-    assert server.calls == []
+    assert len(server.calls) == before
 
 
 # =============================================================================
