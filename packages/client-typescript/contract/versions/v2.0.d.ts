@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 5a217b537aca33b3cdeb22299a9d0829626cfc5e
+// Source commit: 622a08f352b9a17b93de754ced667b4139522a85
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -6611,18 +6611,49 @@ declare class DeployApi {
  * loop has nothing left to deliver.
  *
  * Every arrival goes into the live bucket first. The delivery loop walks
- * the recording in order (what is cached, what the disk has grown by, the
- * later segments) and reaches the bucket LAST. Only when that walk has run
- * out does the loop hand over (`direct`), and from then on an arrival goes
- * straight to the callback. Until then an arrival waits its turn in the
- * bucket, whatever the loop is doing: not started (a `play()` whose loop
- * has made no read yet), reading (a positioning read, the history walk),
- * pacing (timed playback), or waiting to make a failed read again.
- * Delivered at once it would move the watermark past events the disk
- * holds and the loop has not delivered yet, and those would never be
- * delivered. Every transport call ends the direct state together with the
- * delivery it stops (`take()`), so the next loop starts with its own walk
- * to finish.
+ * the recording in the CATALOG's order, from the segment that holds the
+ * next seq, and reaches the bucket LAST. Only when that walk has run out
+ * does the loop hand over (`direct`), and from then on an arrival that is
+ * the very next seq goes straight to the callback. Until then an arrival
+ * waits its turn in the bucket, whatever the loop is doing: not started (a
+ * `play()` whose loop has made no read yet), reading (a positioning read,
+ * the history walk), pacing (timed playback), or waiting to make a failed
+ * read again. Delivered at once it would move the watermark past events
+ * the disk holds and the loop has not delivered yet, and those would never
+ * be delivered. Every transport call ends the direct state together with
+ * the delivery it stops (`take()`), so the next loop starts with its own
+ * walk to finish.
+ *
+ * DISK FIRST: the disk is the record, the wire a faster copy of part of it.
+ *
+ * The server records every event before it sends it, and records more than
+ * it sends (the run-begin and run-end markers; whatever was sent while this
+ * connection was down). So the wire alone cannot be trusted to be complete:
+ *
+ * - in the direct state an arrival is delivered only when it is the very
+ *   next seq. A gap sends the stream back to the delivery loop, which reads
+ *   the disk up to that arrival, delivers what it finds, then the arrival;
+ * - a connection that comes back does the same without waiting for an
+ *   arrival to reveal the gap (none may come: the run may have ended);
+ * - the loop itself delivers a bucket event across a gap only when the
+ *   catalog and the last segment were read AFTER that event arrived: a
+ *   read asked later holds everything recorded before it. It judges that
+ *   on the catalog its own walk used, never on one stored meanwhile;
+ * - a run's end is followed by one more read of the disk a moment later:
+ *   the run-end marker is recorded after the last event sent, so no
+ *   arrival would ever reveal it.
+ *
+ * A gap the disk does not fill either (a seq the server gave an event it
+ * sent to no one) is then crossed. The disk reads a gap asks for are paced
+ * wherever the loop makes them (`CATCH_UP_MS`), so a wire that skips seqs
+ * constantly costs a read per interval; arrivals wait in the bucket
+ * meanwhile and nothing is lost. A stream that is live keeps its playback
+ * clock at now through a catch-up, so a paced playback (speed above 0)
+ * never holds a live event back by the time it sat idle.
+ *
+ * A CALLBACK THAT FAILS does not stop the stream: the failure is reported
+ * through the client's debug channel (`debugMessage`) and delivery goes on
+ * with the next event.
  */
 export declare class LogEventStream {
     /** @param client - Owning client. @param stream - Identity tuple. */
@@ -6742,13 +6773,19 @@ export declare class LogEventStream {
     /**
      * Feed one live event from the host's subscription. It is delivered to
      * the callback immediately only when the delivery loop has nothing left
-     * to deliver (arrival then paces live delivery); otherwise it is retained
-     * and the loop delivers it in its turn (see LIVE ARRIVALS).
+     * to deliver AND it is the very next event (arrival then paces live
+     * delivery); otherwise it is retained and the loop delivers it in its
+     * turn (see LIVE ARRIVALS and DISK FIRST).
+     *
+     * A host's feed is the stream's own, so a body need not name the stream;
+     * but a stamp it does carry must agree with it (its project, source, run
+     * kind, audience, version): an event of another continuum is refused
+     * here as it is on the client's own feed.
      *
      * @param msg - A stamped event message from the live feed.
      */
     ingestLive(msg: LogEvent): void;
-    /** Dispose the session (stops playback, clears caches). */
+    /** Dispose the session (stops playback, clears caches). A second call does nothing. */
     closeEventStream(): void;
 }
 declare class LogApi {
@@ -7727,6 +7764,20 @@ export declare class RocketRideClient extends DAPClient {
      * @internal
      */
     subscribeEvents(listener: (message: DAPMessage) => void): () => void;
+    /**
+     * Hear every completed login of this client (the first, and each one
+     * after a dropped connection), beside the caller's own `onConnected`.
+     * For the SDK's own sessions: a `LogEventStream` reads the disk again
+     * for whatever was recorded while the connection was down. It is on
+     * the client's public type (and so in the contract floors) only because
+     * the session is a separate class and has to call it; an application
+     * uses `onConnected`.
+     *
+     * @param listener - Called synchronously once the login is accepted and the monitors are subscribed again.
+     * @returns A function that removes the listener.
+     * @internal
+     */
+    subscribeConnected(listener: () => void): () => void;
     /**
      * Handle incoming events from the RocketRide server.
      */

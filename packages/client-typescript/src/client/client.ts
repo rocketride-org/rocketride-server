@@ -571,6 +571,8 @@ export class RocketRideClient extends DAPClient {
 	private _callerOnEvent?: EventCallback;
 	/** The SDK's own listeners for server events (DVR sessions), heard before the caller's `onEvent`. */
 	private _eventSubscribers = new Set<(message: DAPMessage) => void>();
+	/** The SDK's own listeners for a completed login (DVR sessions), called before the caller's `onConnected`. */
+	private _connectSubscribers = new Set<() => void>();
 	private _callerOnConnected?: ConnectCallback;
 	private _callerOnDisconnected?: DisconnectCallback;
 	private _callerOnConnectError?: ConnectErrorCallback;
@@ -1017,6 +1019,28 @@ export class RocketRideClient extends DAPClient {
 		if (operation.onConnectedPublished) return;
 		operation.onConnectedPublished = true;
 		const connectionInfo = operation.endpoint;
+		// The SDK's own sessions first (the monitors have been asked for
+		// again by now; one the server refused is reported and stays
+		// unsubscribed until the next login): a DVR session reads the disk
+		// for what was recorded while the connection was down. A listener's
+		// failure never reaches the login or the next listener, and neither
+		// does a failure to report it (the debug channel ends in the
+		// caller's own onDebugMessage).
+		for (const listener of [...this._connectSubscribers]) {
+			try {
+				listener();
+			} catch (error) {
+				try {
+					this.debugMessage(`Error in a connection subscriber: ${error}`);
+				} catch {
+					// Nothing to tell it with
+				}
+			}
+			// A listener that ended this login (it disconnected, or a newer
+			// login took over) ends the publication: nothing more is told of
+			// a connection that is no longer the client's
+			this._assertCurrentOperation(operation);
+		}
 		if (this._callerOnConnected) {
 			try {
 				await this._callerOnConnected(connectionInfo);
@@ -2602,9 +2626,35 @@ export class RocketRideClient extends DAPClient {
 	 * @internal
 	 */
 	subscribeEvents(listener: (message: DAPMessage) => void): () => void {
-		this._eventSubscribers.add(listener);
+		// Each registration is its own entry, so a disposer removes its own
+		// registration and nothing else: called twice, or after the same
+		// function was registered again, it leaves that one alone
+		const entry = (message: DAPMessage): void => listener(message);
+		this._eventSubscribers.add(entry);
 		return () => {
-			this._eventSubscribers.delete(listener);
+			this._eventSubscribers.delete(entry);
+		};
+	}
+
+	/**
+	 * Hear every completed login of this client (the first, and each one
+	 * after a dropped connection), beside the caller's own `onConnected`.
+	 * For the SDK's own sessions: a `LogEventStream` reads the disk again
+	 * for whatever was recorded while the connection was down. It is on
+	 * the client's public type (and so in the contract floors) only because
+	 * the session is a separate class and has to call it; an application
+	 * uses `onConnected`.
+	 *
+	 * @param listener - Called synchronously once the login is accepted and the monitors are subscribed again.
+	 * @returns A function that removes the listener.
+	 * @internal
+	 */
+	subscribeConnected(listener: () => void): () => void {
+		// Each registration is its own entry (see subscribeEvents)
+		const entry = (): void => listener();
+		this._connectSubscribers.add(entry);
+		return () => {
+			this._connectSubscribers.delete(entry);
 		};
 	}
 
@@ -2932,7 +2982,13 @@ export class RocketRideClient extends DAPClient {
 		// subscription collapse to one entry (otherwise they ref-count
 		// separately and the second sync clobbers the first caller's merged
 		// type set).
-		const teamId = key.teamId ?? '';
+		// A team has two spellings on the wire, its bare id and its audience
+		// `=team/<id>`, and the server keeps ONE subscription for both. Kept
+		// apart here they would count separately, and the first holder to
+		// let go would send an empty type list that removes the
+		// subscription the other still counts on.
+		let teamId = key.teamId ?? '';
+		if (teamId.startsWith('=team/') && teamId.indexOf('/', 6) === -1) teamId = teamId.slice(6);
 		let runKind: string;
 		if (teamId) {
 			// A team scope is ALWAYS the deploy continuum server-side (teamId
