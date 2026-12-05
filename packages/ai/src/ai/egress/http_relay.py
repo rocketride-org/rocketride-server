@@ -102,7 +102,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response, Streamin
 from starlette.types import Receive, Scope, Send
 
 from .credential_types import ConnectionFieldError, CredentialType, CredentialTypes, FieldMissing, pem_problem
-from .destination import DestinationRefused, Resolver, check_proxy_name, is_private, resolve_destination
+from .destination import DestinationRefused, IPAddress, Resolver, check_proxy_name, is_private, resolve_destination
 from .flows import FlowError
 from .identity import EngineRef, Grant, Identity, IdentityError
 
@@ -129,6 +129,7 @@ from .rules import (
 from .signers import SigningError
 from .trust import OperatorRoots, http_context
 from .upstream_proxy import (
+    ADDRESS_REFUSALS,
     ProxyTunnelError,
     ProxyTunnelTimeout,
     UpstreamProxy,
@@ -193,10 +194,11 @@ _HEADER_UNSAFE = re.compile(r'[^\t\x20-\x7e]')
 #: matched only as a header's whole value or one of its tokens.
 _LEAK_MIN = 8
 
-#: What separates a response header's tokens, where a short secret is looked
-#: for: list and parameter separators, and the ``=``, ``&`` and ``?`` of a
-#: cookie's assignment or an echoed query, so a value assigned there is a token.
-_HEADER_TOKENS = re.compile(r'[\s,;=&?]+')
+#: A response header's tokens, where a short secret is looked for: the runs
+#: between list and parameter separators and the ``=``, ``&`` and ``?`` of a
+#: cookie's assignment or an echoed query (so a value assigned there is a
+#: token), each with the ``=`` run after it, so base64 keeps its padding.
+_HEADER_TOKENS = re.compile(r'[^\s,;=&?]+=*')
 
 #: Response headers a body cannot be read without: one that holds a secret
 #: withholds the response, rather than relaying the body without it.
@@ -856,12 +858,16 @@ class SecretTexts:
             one's is the whole value or one of its tokens (split on
             whitespace, ``,``, ``;``, ``=``, ``&`` and ``?``: the value of
             ``api_key=<key>`` or of an echoed query parameter is a token).
+            A token is matched with the ``=`` run after it and without, so
+            a short base64 form keeps its padding (``Basic cjo=``).
         """
         if any(text in value for text in self.anywhere):
             return True
         if not self.whole:
             return False
-        return value.strip() in self.whole or any(token in self.whole for token in _HEADER_TOKENS.split(value))
+        if value.strip() in self.whole:
+            return True
+        return any(token in self.whole or token.rstrip('=') in self.whole for token in _HEADER_TOKENS.findall(value))
 
 
 def secret_texts(grant: Grant, ctype: Optional[CredentialType] = None) -> SecretTexts:
@@ -2186,11 +2192,13 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
         # a name never public, one resolving here to a refused address), and a
         # name resolving here meets NO_PROXY's address entries; cleartext is
         # still resolved here, private only. One clock for the whole connect,
-        # from here: a by-name check that ends in resolving again leaves the
-        # second lookup and every address only what is left of it
+        # from here, and one lookup: a name the check resolved here that does
+        # not go by name (NO_PROXY names an address of it) is connected to at
+        # the addresses it checked, never resolved again
         proxy = self._proxy
         loop = asyncio.get_running_loop()
         started = loop.time()
+        checked: Optional[List[IPAddress]] = None
 
         def left() -> Optional[float]:
             return None if timeout is None else max(timeout - (loop.time() - started), 0.0)
@@ -2226,25 +2234,29 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
                 return await tunnel_httpcore(proxy, self._inner, host, port, left(), self._roots, socket_options)
 
         # Step 1: resolve and check, on the proxy's worker pool (resolution
-        # blocks). The connect timeout bounds the lookup as well: httpcore sets
-        # no deadline of its own around this call, so a stalled resolver would
-        # otherwise hold the request past it
-        try:
-            addresses = await asyncio.wait_for(
-                loop.run_in_executor(
-                    None,
-                    lambda: resolve_destination(
-                        host,
-                        port,
-                        extra_refused=self._refused,
-                        resolver=self._resolver,
-                        allow_private=self._allow_private,
+        # blocks), unless Step 0's check already did (the same check, on the
+        # same resolver). The connect timeout bounds the lookup as well:
+        # httpcore sets no deadline of its own around this call, so a stalled
+        # resolver would otherwise hold the request past it
+        if checked:
+            addresses = list(checked)
+        else:
+            try:
+                addresses = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None,
+                        lambda: resolve_destination(
+                            host,
+                            port,
+                            extra_refused=self._refused,
+                            resolver=self._resolver,
+                            allow_private=self._allow_private,
+                        ),
                     ),
-                ),
-                left(),
-            )
-        except asyncio.TimeoutError:
-            raise httpcore.ConnectTimeout(f'{host} did not resolve within the connect timeout') from None
+                    left(),
+                )
+            except asyncio.TimeoutError:
+                raise httpcore.ConnectTimeout(f'{host} did not resolve within the connect timeout') from None
         remaining = left()
 
         # Step 2: plain http only to a private address, never across a public network
@@ -2275,6 +2287,13 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
                     str(address), port, timeout=remaining, local_address=local_address, socket_options=socket_options
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
+                # The proxy refusing the tunnel for its own reasons (407, 403)
+                # ends the attempt, as in the gRPC relay: no later address is
+                # tried, direct or through it. Only a refusal about this
+                # address (ADDRESS_REFUSALS) tries the next
+                refused = error.status if isinstance(error, ProxyTunnelError) else None
+                if refused is not None and refused not in ADDRESS_REFUSALS:
+                    raise
                 failure = error
         raise failure or httpcore.ConnectError(f'{host} has no address to connect to')
 

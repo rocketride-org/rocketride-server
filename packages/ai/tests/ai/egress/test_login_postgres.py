@@ -207,6 +207,8 @@ class FakePostgres:
     ``refusal`` replaces the two refuse modes' ErrorResponse fields.
     ``cancel_hold``, when given, keeps a cancel request's connection open
     until it is set, as a database still processing the cancel does.
+    ``query_refusal``, when given, is the SQLSTATE the one query after the
+    login (a host list's check) fails with, in place of an answer.
     """
 
     def __init__(
@@ -223,8 +225,10 @@ class FakePostgres:
         cancel_hold: Optional[asyncio.Event] = None,
         status: Optional[Dict[str, str]] = None,
         answers: Optional[Dict[str, str]] = None,
+        query_refusal: Optional[str] = None,
     ) -> None:
         self.auth = auth
+        self.query_refusal = query_refusal
         self.iterations = iterations
         self.scram_error = scram_error
         self.cancel_hold = cancel_hold
@@ -321,14 +325,25 @@ class FakePostgres:
         await writer.drain()
 
         # A query it was given an answer for (a host list's check): one row, then ReadyForQuery
-        if self.answers:
+        if self.answers or self.query_refusal is not None:
             kind = await reader.readexactly(1)
             length = struct.unpack('!I', await reader.readexactly(4))[0]
             body = await reader.readexactly(length - 4)
             sql = body.rstrip(b'\x00').decode()
             self.queries.append(sql)
-            value = self.answers[sql].encode()
             assert kind == b'Q'
+            if self.query_refusal is not None:
+                # Refused in place of an answer, then ReadyForQuery, as a server does for a failed simple query
+                writer.write(
+                    error_from(
+                        [('S', 'ERROR'), ('C', self.query_refusal), ('M', f'permission denied for "{UPSTREAM_USER}"')]
+                    )
+                )
+                writer.write(message(b'Z', b'I'))
+                await writer.drain()
+                await reader.read()
+                return
+            value = self.answers[sql].encode()
             writer.write(message(b'T', struct.pack('!h', 1) + b'v\x00' + struct.pack('!ihihih', 0, 0, 25, -1, -1, 0)))
             writer.write(message(b'D', struct.pack('!hi', 1, len(value)) + value))
             writer.write(message(b'C', b'SHOW\x00'))
@@ -2433,6 +2448,33 @@ def test_read_write_closes_a_standby_and_logs_in_on_the_primary(first_answers):
     run(scenario())
 
 
+def test_a_server_that_refuses_the_kind_of_server_query_is_reported_by_its_sqlstate_and_the_walk_goes_on():
+    # libpq's '"SHOW transaction_read_only" failed': the next host is tried, and the refusal is what
+    # the node is told when no host suits, never a mismatch that loses the database's SQLSTATE
+    async def scenario():
+        async with stack(FakePostgres(query_refusal='42501'), attrs='read-write') as s:
+            _, writer, messages = await node_login(s.port)
+            assert error_of(messages)['C'] == '42501'
+            assert error_of(messages)['M'] == login_failed_text('42501')
+            assert s.server.queries == ['SHOW transaction_read_only']
+            writer.close()
+
+        # A host list: the refusing host is passed over and the next, a primary, logs in
+        second = await FakePostgres(key=(2, 2), answers={'SHOW transaction_read_only': 'off'}).start()
+        try:
+            first = FakePostgres(key=(1, 1), query_refusal='42501')
+            async with stack(first, alternates=(second.port,), attrs='read-write') as s:
+                _, writer, messages = await node_login(s.port)
+                assert logged_in(messages)
+                assert s.server.queries == ['SHOW transaction_read_only']
+                assert second.queries == ['SHOW transaction_read_only']
+                writer.close()
+        finally:
+            second.close()
+
+    run(scenario())
+
+
 def test_a_host_list_every_host_of_which_refuses_the_session_is_told_that_refusal_not_that_none_answers():
     # 3D000 sends the walk on (no such database on that host), but a host that answered and refused is
     # what the node is told when no later host logs in: its SQLSTATE and the fixed words, never 28000
@@ -2479,10 +2521,18 @@ def test_a_host_lists_other_hosts_and_their_password_are_kept_by_neither_the_ses
 
 
 def test_the_databases_messages_before_ready_for_query_are_held_within_a_bound(monkeypatch):
-    # Held back from the node until a server is chosen: a database that floods them is refused, never held without end
-    monkeypatch.setattr(postgres, 'MAX_LOGIN_HELD', 64)
+    # Held back from the node until a server is chosen: a database that floods them is refused, never held without end.
+    # The fake's own startup comes to 87 bytes with headers (two ParameterStatus, BackendKeyData, ReadyForQuery);
+    # the flood's ParameterStatus adds 112, so the cap sits between the two
+    monkeypatch.setattr(postgres, 'MAX_LOGIN_HELD', 128)
 
     async def scenario():
+        # The control: the same cap holds a startup with no flood, and the login goes through
+        async with stack(FakePostgres()) as s:
+            _, writer, messages = await node_login(s.port)
+            assert logged_in(messages)
+            writer.close()
+
         async with stack(FakePostgres(status={'flood': 'x' * 100})) as s:
             _, writer, messages = await node_login(s.port)
             assert not logged_in(messages)

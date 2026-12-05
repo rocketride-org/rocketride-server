@@ -979,15 +979,23 @@ class _Downstream:
             # engine gone, its control cut) leaves it to the others waiting on it
             attempt = asyncio.get_running_loop().create_task(upstream.connect(timeout))
 
-            def failed(done: 'asyncio.Task', upstream: '_Upstream' = upstream) -> None:
-                # a failed attempt leaves the map, whoever is still waiting
-                if (done.cancelled() or done.exception() is not None) and self.upstreams.get(pool_key) is upstream:
-                    del self.upstreams[pool_key]
+            def settled(done: 'asyncio.Task', upstream: '_Upstream' = upstream) -> None:
+                # A failed attempt leaves the map, whoever is still waiting (a
+                # replacement entry under the same key is left alone)
+                if done.cancelled() or done.exception() is not None:
+                    if self.upstreams.get(pool_key) is upstream:
+                        del self.upstreams[pool_key]
+                    return
+                # Up: the most recently used now, so the trim never takes it
+                # before its streams open, and an older idle one past the bound
+                # closes; the pool does this, so a stream cancelled while it
+                # waited (never reaching this) leaves no extra idle connection
+                if self.upstreams.get(pool_key) is upstream:
+                    self.upstreams.move_to_end(pool_key)
+                self._trim_upstreams()
 
-            attempt.add_done_callback(failed)
+            attempt.add_done_callback(settled)
             await asyncio.shield(attempt)
-            # up, and the newest: an older idle one past the bound closes
-            self._trim_upstreams()
         else:
             self.upstreams.move_to_end(pool_key)
             await upstream.ready()
@@ -1623,12 +1631,14 @@ class _Upstream:
         host, secure = parts.hostname or '', parts.scheme == 'https'
         port = parts.port or (443 if secure else 80)
         proxy = relay.proxy
+        checked: Optional[List[Any]] = None
 
         # Step 0 (R368, Rod's decision b): where only the operator's proxy resolves
         # public names, its opt-in tunnels a TLS connection by name. What this
         # server can tell it still refuses (check_proxy_name: a metadata name, a
         # name never public, one resolving here to a refused address); a name
-        # resolving here meets NO_PROXY's address entries too
+        # resolving here meets NO_PROXY's address entries too, and one that
+        # goes direct is connected to at the addresses checked, never resolved again
         if proxy is not None and proxy.by_name and secure:
             try:
                 ipaddress.ip_address(host)
@@ -1653,17 +1663,22 @@ class _Upstream:
                     await self._speak_h2(host)
                     return
 
-        # Step 1: resolve and check on the worker pool (resolution blocks)
+        # Step 1: resolve and check on the worker pool (resolution blocks),
+        # unless Step 0's check already did (the same check, on the same resolver)
         loop = asyncio.get_running_loop()
-        addresses = await loop.run_in_executor(
-            None,
-            lambda: resolve_destination(
-                host,
-                port,
-                extra_refused=relay.extra_refused,
-                resolver=relay.resolver,
-                allow_private=relay.allow_private,
-            ),
+        addresses = (
+            list(checked)
+            if checked
+            else await loop.run_in_executor(
+                None,
+                lambda: resolve_destination(
+                    host,
+                    port,
+                    extra_refused=relay.extra_refused,
+                    resolver=relay.resolver,
+                    allow_private=relay.allow_private,
+                ),
+            )
         )
         if not secure and not all(is_private(address) for address in addresses):
             raise DestinationRefused(f'The proxy sends a key to a public address over TLS only, not to http://{host}')
@@ -1671,12 +1686,19 @@ class _Upstream:
         # Step 2: connect to a checked address, never to the name again: direct, or
         # through the operator's proxy with CONNECT to that very address (R368)
         # Each address waits at most ADDRESS_TIMEOUT, within what is left of the
-        # attempt's bound (A2): a dead one is given up on, the next one tried
+        # attempt's bound (A2): a dead one is given up on, the next one tried.
+        # The last has no next to make room for: it gets all that is left, so
+        # a one-address endpoint has the type's own connect timeout
         loop = asyncio.get_running_loop()
         deadline = None if timeout is None else loop.time() + timeout
         failure: Optional[BaseException] = None
-        for address in addresses:
-            wait = ADDRESS_TIMEOUT if deadline is None else min(ADDRESS_TIMEOUT, deadline - loop.time())
+        for index, address in enumerate(addresses):
+            if deadline is None:
+                wait = ADDRESS_TIMEOUT
+            elif index == len(addresses) - 1:
+                wait = deadline - loop.time()
+            else:
+                wait = min(ADDRESS_TIMEOUT, deadline - loop.time())
             if wait <= 0:
                 break
             tunnelled = through_proxy(proxy, host, port, address)

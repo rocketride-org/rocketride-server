@@ -68,6 +68,8 @@ from .identity import EngineRef, Identity, IdentityError
 from .label import Label, LabelError, parse_label
 from .trust import OperatorRoots
 from .upstream_proxy import (
+    ADDRESS_REFUSALS,
+    TunnelRefused,
     UpstreamProxy,
     UpstreamProxyError,
     bypasses,
@@ -84,6 +86,11 @@ MAX_HEAD = 16 * 1024
 #: Seconds to wait for the request head, and for the upstream connection.
 HEAD_TIMEOUT = 10.0
 CONNECT_TIMEOUT = 10.0
+
+#: Seconds a plain-HTTP request's destination may send nothing, once the
+#: request has been sent whole, before both sides are closed: the HTTP relay's
+#: default read timeout (http_relay.DEFAULT_TIMEOUT).
+RESPONSE_IDLE_TIMEOUT = 300.0
 
 #: Bytes read per step while relaying a tunnel.
 _CHUNK = 64 * 1024
@@ -608,6 +615,65 @@ async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sour
         source.close()
 
 
+async def _pump_response(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    source: asyncio.StreamWriter,
+    body: 'asyncio.Future[None]',
+) -> None:
+    """
+    Copy a plain-HTTP response to the engine as :func:`_pump` does, closing both sides once it goes silent.
+
+    While the request's body is still being sent the silence has no bound:
+    an upload takes as long as it takes. From the moment it has been sent, a
+    destination that sends nothing for :data:`RESPONSE_IDLE_TIMEOUT` seconds
+    has both streams closed, so an engine that has gone (whose side is read
+    no more after the body) never leaves the handler holding them. The
+    engine's side is not what ends the wait: its EOF may be a half-close,
+    after which it still reads the response.
+
+    Args:
+        reader: The destination's (or the operator's proxy's) connection.
+        writer: The engine's.
+        source: The writer of the stream ``reader`` reads, closed with ``writer``.
+        body: :func:`_forward_body`'s task; its end starts the bound.
+    """
+    loop = asyncio.get_running_loop()
+    heard = loop.time()
+    sent: List[float] = []
+    body.add_done_callback(lambda _: sent.append(loop.time()))
+    try:
+        while True:
+            # Step 1: wait for the next bytes: a whole bound at a time until
+            # the body is sent (a wait that ends then just waits again), then
+            # only what is left of it since the later of the body's end and
+            # the last bytes heard. A read cut short loses nothing: the bytes
+            # stay in the reader's buffer for the next
+            wait = RESPONSE_IDLE_TIMEOUT
+            if sent:
+                wait -= loop.time() - max(heard, sent[0])
+            try:
+                chunk = await asyncio.wait_for(reader.read(_CHUNK), max(wait, 0.0))
+            except asyncio.TimeoutError:
+                if sent and loop.time() - max(heard, sent[0]) >= RESPONSE_IDLE_TIMEOUT:
+                    # Step 2: silent for the whole bound since the request was
+                    # sent: both sides closed, the handler's finally ends it
+                    writer.close()
+                    source.close()
+                    return
+                continue
+            if not chunk:
+                break
+            heard = loop.time()
+            writer.write(chunk)
+            await writer.drain()
+        if writer.can_write_eof():
+            writer.write_eof()
+    except (ConnectionError, OSError):
+        writer.close()
+        source.close()
+
+
 def connect_handler(
     *,
     identity: Identity,
@@ -735,6 +801,10 @@ def connect_handler(
                     if tunnels_by_name(chosen, name, port, checked):
                         # the form checked is the form sent
                         targets = [name]
+                    elif checked:
+                        # resolved and checked here, and direct (NO_PROXY names
+                        # an address of it): those addresses, never a second lookup
+                        targets = list(checked)
                 if not targets:
                     targets = list(await checker(host, port))
             except DestinationRefused as error:
@@ -767,6 +837,11 @@ def connect_handler(
                     break
                 except UpstreamProxyError as error:
                     failure = str(error)
+                    # The proxy refusing the tunnel for its own reasons (407,
+                    # 403) ends the attempt, as in the HTTP and gRPC relays: no
+                    # later address is tried, direct or through it
+                    if isinstance(error, TunnelRefused) and error.status not in ADDRESS_REFUSALS:
+                        break
                     continue
                 except (OSError, asyncio.TimeoutError):
                     continue
@@ -791,7 +866,7 @@ def connect_handler(
             await upstream_writer.drain()
             body = asyncio.ensure_future(_forward_body(reader, upstream_writer, framing))
             try:
-                await _pump(upstream_reader, writer, upstream_writer)
+                await _pump_response(upstream_reader, writer, upstream_writer, body)
             finally:
                 body.cancel()
         finally:

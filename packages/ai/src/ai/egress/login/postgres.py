@@ -1324,7 +1324,9 @@ async def session_suits(
         True when it suits.
 
     Raises:
-        _Fail: The query broke the protocol.
+        _Fail: The query broke the protocol, or the server refused it (a
+            :class:`_Refusal` with its SQLSTATE: a host list tries its next
+            host, and reports this when no host suits).
     """
     reported: Dict[str, str] = {}
     for kind, body in messages:
@@ -1356,9 +1358,9 @@ async def session_suits(
             if length >= 0:
                 answer = body[6 : 6 + length].decode('utf-8', 'replace')
         elif kind == b'E':
-            # Asked of a server that refuses to say: not one to choose
-            _upstream_refusal(upstream, body, secrets)
-            answer = None
+            # Asked of a server that refuses to say: its refusal, as libpq's "failed" goes on to the next
+            # host and is reported if none suits (a SHOW answered with the wrong value is only no match)
+            raise _upstream_refusal(upstream, body, secrets)
         if kind == b'Z':
             return answer == suits
 
@@ -2000,6 +2002,7 @@ async def probe(
     statements: Sequence[bytes],
     *,
     tried: Optional[List[Tuple[str, Optional[str]]]] = None,
+    ran: Optional[List[Optional[str]]] = None,
 ) -> List[Optional[str]]:
     """
     Log in to a database exactly as a run does, run each statement, and log out (a connection's Test).
@@ -2026,6 +2029,8 @@ async def probe(
         tried: Filled as the walk goes, so a Test cut off by its time still
             says what it reached: ``(host:port, why it was skipped)`` per host
             tried, why None for the one that answered.
+        ran: Filled as each statement finishes, so a Test cut off by its
+            time still has the answers of the statements that finished.
 
     Returns:
         Per statement, None when it ran, else the SQLSTATE it failed with;
@@ -2079,7 +2084,7 @@ async def probe(
                 continue
             tried.append((where, None))
             try:
-                return await _probe_statements(reader, writer, statements)
+                return await _probe_statements(reader, writer, statements, [] if ran is None else ran)
             except (asyncio.IncompleteReadError, ConnectionError, OSError, _Fail):
                 raise LoginRefused('upstream_lost', 'The database closed the connection during the test') from None
         finally:
@@ -2154,10 +2159,12 @@ async def _probe_login(
 
 
 async def _probe_statements(
-    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, statements: Sequence[bytes]
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    statements: Sequence[bytes],
+    states: List[Optional[str]],
 ) -> List[Optional[str]]:
-    """Each statement as one simple query, its SQLSTATE or None, then Terminate."""
-    states: List[Optional[str]] = []
+    """Each statement as one simple query, its SQLSTATE or None added to ``states`` as it finishes, then Terminate."""
     for statement in statements:
         writer.write(_message(b'Q', statement + b'\x00'))
         await writer.drain()

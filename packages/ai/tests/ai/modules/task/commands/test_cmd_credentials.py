@@ -1726,6 +1726,103 @@ async def test_a_database_connections_client_certificate_is_loaded_with_its_key_
     assert keyring.created[0]['fields']['sslcert'] == cert
 
 
+def _postgres_with_client_cert(monkeypatch) -> None:
+    """Serve a postgres login type that takes a client certificate (``sslcert``) and its key (``sslkey``, ``sslpassword``)."""
+    from ....egress.types_fixture import field, login
+
+    schema = login('postgres')
+    secret = [{**field(name), 'secret': True} for name in ('sslkey', 'sslpassword')]
+    schema['properties'] = [*schema['properties'], field('sslcert'), *secret]
+    schemas = {'postgres': {**schema, 'type': 'postgres'}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+
+
+@pytest.mark.asyncio
+async def test_a_client_certificate_and_key_are_checked_as_the_connection_will_hold_them(keyring, monkeypatch):
+    """CodeRabbit on #3741: one without the other is refused as a login refuses it, and a new certificate is loaded with the key kept."""
+    from ....egress.test_login_lane import _client_pair
+
+    _postgres_with_client_cert(monkeypatch)
+    cert, key = _client_pair()
+    other_cert, other_key = _client_pair()
+    base = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'scopes': ['write']}
+    either = 'sslcert and sslkey are a client certificate and its key: both or neither'
+
+    # A create holding a certificate with no key, or a key with no certificate: no login could use either
+    for fields, secrets in (
+        ({**base, 'sslcert': cert}, {'password': APIKEY}),
+        (base, {'password': APIKEY, 'sslkey': key}),
+    ):
+        with pytest.raises(TaskError, match=either) as refused:
+            await _call(_conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields=secrets))
+        assert refused.value.field == 'secretFields'
+    assert keyring.created == []
+
+    created = await _call(
+        _conn(),
+        'create',
+        **_create_args(
+            type='postgres', fields={**base, 'sslcert': cert}, secretFields={'password': APIKEY, 'sslkey': key}
+        ),
+    )
+    row_id = created['id']
+
+    # An update's new certificate is loaded with the key the connection keeps: another's is refused,
+    # naming neither text; and one that drops the certificate leaves a key with none
+    for fields, refusal in (({**base, 'sslcert': other_cert}, 'sslcert and sslkey do not load'), (base, either)):
+        with pytest.raises(TaskError, match=refusal) as refused:
+            await _call(_conn(), 'update', credentialId=row_id, fields=fields)
+        assert refused.value.field == 'secretFields' and 'PRIVATE KEY' not in str(refused.value)
+    assert keyring.updated == []
+
+    # Both replaced in one save: the new pair loads, and the connection keeps it
+    await _call(
+        _conn(),
+        'update',
+        credentialId=row_id,
+        fields={**base, 'sslcert': other_cert},
+        secretFields={'password': APIKEY, 'sslkey': other_key},
+    )
+    assert keyring.rows[row_id].fields['sslcert'] == other_cert
+
+
+@pytest.mark.asyncio
+async def test_a_client_key_is_loaded_on_a_worker_only_for_a_caller_who_may_save_it(keyring, monkeypatch):
+    """CodeRabbit on #3741: loading a key writes temporary files, so never on the server's loop, nor for a caller refused."""
+    import threading
+
+    from ....egress.test_login_lane import _client_pair
+
+    _postgres_with_client_cert(monkeypatch)
+    cert, key = _client_pair()
+    loaded = []
+    load = cmd_credentials.client_cert_problem
+
+    def recording(*args):
+        loaded.append(threading.get_ident())
+        return load(*args)
+
+    monkeypatch.setattr(cmd_credentials, 'client_cert_problem', recording)
+    fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'sslcert': cert, 'scopes': ['write']}
+    secrets = {'password': APIKEY, 'sslkey': key}
+
+    # A member may not add a team's connection: refused with no key loaded
+    with pytest.raises(PermissionError):
+        await _call(
+            _conn(_info(**MEMBER)),
+            'create',
+            **_create_args(type='postgres', scope='team', fields=fields, secretFields=secrets),
+        )
+    assert loaded == [] and keyring.created == []
+
+    # One who may: the pair loaded once, on a thread other than the loop's
+    await _call(_conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields=secrets))
+    assert len(loaded) == 1 and loaded[0] != threading.get_ident()
+    assert len(keyring.created) == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'options, refusal',

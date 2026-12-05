@@ -89,7 +89,9 @@ class PgDatabase:
     ``foreign_vector``: the type named ``vector`` on the login's search_path is
     an application's own, no pgvector: a cast to it runs, and a check of the
     extension it belongs to finds none (``42704``). ``refuse_first``: the
-    first login refused with that SQLSTATE, every later one taken. ``watch``,
+    first login refused with that SQLSTATE, every later one taken.
+    ``stall_vector``: the vector query is never answered (the connection held
+    until the probe closes it). ``watch``,
     when set, is called as each startup and each query arrives, before the
     answer: the probe is waiting on it then.
     """
@@ -105,8 +107,10 @@ class PgDatabase:
         vector_error: str = '42704',
         foreign_vector: bool = False,
         refuse_first: str = None,
+        stall_vector: bool = False,
     ):
         self.params = params or {}
+        self.stall_vector = stall_vector
         self.pgvector = pgvector
         self.refuse = refuse
         self.refusal = refusal
@@ -165,6 +169,10 @@ class PgDatabase:
                     self.watch()
                 # An application's vector: a check that asks which extension the type is of finds none
                 foreign = self.foreign_vector and b'pg_extension' in sql
+                if b'vector' in sql and self.stall_vector:
+                    # No answer, ever: held until the probe gives up and closes
+                    await reader.read()
+                    return
                 if sql == b'SELECT 1' and self.deny_select:
                     writer.write(_pg_error('42501', 'permission denied for user "secret-user"') + _pg(b'Z', b'I'))
                 elif b'vector' in sql and (not self.pgvector or foreign):
@@ -469,6 +477,30 @@ async def test_a_vector_type_that_is_not_the_vector_extensions_is_no_pgvector():
     ready = await PgDatabase().start()
     answer = await _run(ready, {'user': 'app', 'password': PASSWORD}, needs=(NEED_PGVECTOR,))
     assert answer['ok'] is True and answer['results'][0]['pgvector'] is True
+
+
+async def test_a_vector_check_cut_off_by_the_tests_time_keeps_the_logins_verdict(monkeypatch):
+    """SELECT 1 answered, then the pgvector check never did: the login passed, and only a node that needs pgvector fails."""
+    import ai.egress.connection_test as connection_test
+
+    monkeypatch.setattr(connection_test, 'TEST_TOTAL', 0.5)
+    database = await PgDatabase(stall_vector=True).start()
+    fields = {'user': 'app', 'password': PASSWORD}
+    own = await _run(database, fields, ctype=_login_type(read_tier=False))
+    (result,) = own['results']
+    assert (own['ok'], result['ok']) == (True, True)
+    assert (
+        result['message'] == "the connection's user logged in and ran SELECT 1; pgvector could not be checked in time"
+    )
+    # No pgvector field: the check said neither that it is installed nor that it is missing
+    assert 'pgvector' not in result
+    assert database.queries == [b'SELECT 1', PGVECTOR_CHECK]
+
+    needed = await _run(database, fields, ctype=_login_type(read_tier=False), needs=(NEED_PGVECTOR,))
+    (result,) = needed['results']
+    assert (needed['ok'], result['ok'], result['code']) == (False, False, 'timed_out')
+    assert result['message'] == 'pgvector could not be checked in sales in time'
+    assert 'pgvector' not in result
 
 
 async def test_a_read_only_user_is_tested_apart_and_a_refused_one_fails_the_test():

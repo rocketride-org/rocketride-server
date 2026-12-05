@@ -486,6 +486,9 @@ async def _run_login_test(
             # How far the login got: sent to wait for a place under the lane's gate, then holding one (its dials)
             queued = False
             placed: List[bool] = []
+            # The statements that finished, as each does: only Postgres runs one past SELECT 1 (the
+            # optional pgvector check) that the Test's time may cut off with the login's verdict in
+            ran: Optional[List[Optional[str]]] = [] if protocol == 'postgres' else None
             try:
                 # B1: the run's own decision (a database the connection does not allow: refused, no login)
                 taken = lane.admit(grant, database)
@@ -502,7 +505,8 @@ async def _run_login_test(
                 queued = True
                 with login_budget(budget):
                     states = await asyncio.wait_for(
-                        _gated_probe(lane, probe, upstream, _LOGIN_STATEMENTS[protocol], tried, placed), timeout=budget
+                        _gated_probe(lane, probe, upstream, _LOGIN_STATEMENTS[protocol], tried, placed, ran),
+                        timeout=budget,
                     )
             except LoginRefused as refused:
                 # a connection with no read-only user has no such tier to test, unless
@@ -521,18 +525,22 @@ async def _run_login_test(
                 audit(f'connection test: {protocol} {database} as {tier}: {refused.code}')
                 continue
             except asyncio.TimeoutError:
-                # Only a login that held its place and dialled says the database was slow: one
-                # still waiting for a place (other Tests held them all) never reached it
-                if placed:
-                    late = 'The database did not answer in time'
-                elif queued:
-                    late = 'The Test ran out of time waiting for a place to log in'
-                else:
-                    late = 'The Test ran out of time before this'
-                results.append(
-                    _result(database, tier=tier, ok=False, code='timed_out', message=late + _skipped_words(tried))
-                )
-                continue
+                if not (placed and ran):
+                    # Only a login that held its place and dialled says the database was slow: one
+                    # still waiting for a place (other Tests held them all) never reached it
+                    if placed:
+                        late = 'The database did not answer in time'
+                    elif queued:
+                        late = 'The Test ran out of time waiting for a place to log in'
+                    else:
+                        late = 'The Test ran out of time before this'
+                    results.append(
+                        _result(database, tier=tier, ok=False, code='timed_out', message=late + _skipped_words(tried))
+                    )
+                    continue
+                # Logged in and SELECT 1 answered; only the pgvector check was cut off: the login's
+                # verdict stands, and that check said nothing (one state short, read by _login_result)
+                states = list(ran or ())
             answered = next((where for where, why in tried if why is None), None) if upstream.alternates else None
             row = _login_result(database, tier, protocol, states, needs, answered=answered)
             row['message'] += _skipped_words(tried)
@@ -581,11 +589,18 @@ async def _gated_probe(
     statements: Sequence[bytes],
     tried: List[Tuple[str, Optional[str]]],
     placed: List[bool],
+    ran: Optional[List[Optional[str]]] = None,
 ) -> List[Optional[str]]:
-    """One tier's login under the lane's gate, as a run's holds its engine's (every Test shares one); ``placed``: in."""
+    """
+    One tier's login under the lane's gate, as a run's holds its engine's (every Test shares one); ``placed``: in.
+
+    ``ran``, when given (Postgres), is filled with each statement's answer as it finishes.
+    """
     async with lane.engine_login(_TEST_ENGINE):
         placed.append(True)
-        return await probe(lane, upstream, statements, tried=tried)
+        if ran is None:
+            return await probe(lane, upstream, statements, tried=tried)
+        return await probe(lane, upstream, statements, tried=tried, ran=ran)
 
 
 def _skipped_words(tried: Sequence[Tuple[str, Optional[str]]]) -> str:
@@ -606,6 +621,9 @@ def _login_result(
     """
     One database's result for one tier, from its statements' SQLSTATEs (None: ran).
 
+    On Postgres the second (the pgvector check) is missing when the Test's
+    time cut it off after SELECT 1 answered: the login's verdict stands.
+
     ``answered`` names a host list's host that answered (the connection's
     owner wrote the list: the Test's answer goes to the owner only, never to a node).
     """
@@ -622,11 +640,15 @@ def _login_result(
         )
     if protocol != 'postgres':
         return _result(database, tier=tier, ok=True, message=f'{who} logged in and ran SELECT 1')
-    # pgvector: a fact reported always; a failure only for a node that needs it
-    vector = states[1]
-    installed = vector is None
+    # pgvector: a fact reported always; a failure only for a node that needs it. With no second state the
+    # Test's time cut the check off: it said nothing, as one that did not finish
+    finished = len(states) > 1
+    vector = states[1] if finished else None
+    installed = finished and vector is None
     if installed:
         said = 'pgvector is installed'
+    elif not finished:
+        said = 'pgvector could not be checked in time'
     elif vector == UNDEFINED_OBJECT:
         said = 'pgvector is not installed, or not on the search_path'
     else:
@@ -641,7 +663,16 @@ def _login_result(
             message=f'pgvector is not installed in {database}, or not on the search_path',
         )
     if NEED_PGVECTOR in needs and not installed:
-        # The check did not finish (cancelled, no permission ...): no word on pgvector, and no pass for a node that needs it
+        # The check did not finish (cancelled, no permission, out of time ...): no word on pgvector,
+        # and no pass for a node that needs it
+        if not finished:
+            return _result(
+                database,
+                tier=tier,
+                ok=False,
+                code='timed_out',
+                message=f'pgvector could not be checked in {database} in time',
+            )
         return _result(
             database,
             tier=tier,

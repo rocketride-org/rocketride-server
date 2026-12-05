@@ -55,6 +55,7 @@ out, since a stale variable a deployment never relied on (an
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 import os
@@ -304,6 +305,21 @@ def system_roots(context: ssl.SSLContext) -> None:
                 context.load_verify_locations(cadata=bytes(certificates))
 
 
+@functools.lru_cache(maxsize=1)
+def default_verify_flags() -> ssl.VerifyFlags:
+    """
+    The verification flags ``ssl.create_default_context`` gives a client context on the Python running this.
+
+    Read from the factory's own context, once, so whatever a version sets is
+    kept (as ``client._new_shared_context`` keeps it); only the flags are
+    taken, never the roots that context loaded from the environment.
+
+    Returns:
+        The flags.
+    """
+    return ssl.create_default_context(ssl.Purpose.SERVER_AUTH).verify_flags
+
+
 def verified_context(roots: OperatorRoots) -> ssl.SSLContext:
     """
     The base of every context but the HTTP relay's: the system's roots, the operator's beside them, the certificate and its name checked.
@@ -320,6 +336,10 @@ def verified_context(roots: OperatorRoots) -> ssl.SSLContext:
         A new context.
     """
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    # The runtime's default verification, as ssl.create_default_context sets it
+    # (Python 3.13 adds VERIFY_X509_STRICT and VERIFY_X509_PARTIAL_CHAIN);
+    # its roots are never taken from there (system_roots, below)
+    context.verify_flags = default_verify_flags()
     system_roots(context)
     roots.add_to(context)
     return context

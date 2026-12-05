@@ -1656,6 +1656,130 @@ async def test_connections_all_carrying_streams_at_the_last_open_are_trimmed_as_
     assert list(down.upstreams) == [(origin, 'ca-2'), (origin, 'ca-3')]
 
 
+async def test_a_dial_whose_stream_was_cancelled_still_trims_the_pool_when_it_opens(monkeypatch):
+    # The stream that started a dial is cancelled while it waits; the dial goes on (shielded) and opens.
+    # The pool trims then, not the stream, so the idle connection past the bound closes all the same
+    monkeypatch.setattr(grpc_relay, 'MAX_IDLE_UPSTREAMS', 1)
+    dials, held = [], asyncio.Event()
+
+    async def connected(self, timeout=None):
+        dials.append(self)
+        if len(dials) > 1:
+            await held.wait()
+        self._connected.set()
+
+    monkeypatch.setattr(grpc_relay._Upstream, 'connect', connected)
+    origin = 'https://milvus.example.com:443'
+    down = grpc_relay._Downstream(
+        GrpcRelay(identity=_Identity(origin), types=_ca_types()), asyncio.StreamReader(), None, None
+    )
+    first = await down.upstream_for(origin, 'ca-0')
+    waiting = asyncio.get_running_loop().create_task(down.upstream_for(origin, 'ca-1'))
+    while len(dials) < 2:
+        await asyncio.sleep(0)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    held.set()
+    for _ in range(50):
+        if first.closed:
+            break
+        await asyncio.sleep(0)
+    second = dials[1]
+    assert first.closed and not second.closed and second.usable
+    assert list(down.upstreams) == [(origin, 'ca-1')]
+
+
+async def test_a_dial_that_opens_after_newer_idle_connections_is_not_trimmed_before_its_stream_opens(monkeypatch):
+    # A dial begun first and done last: idle connections opened meanwhile are older than it by use, so
+    # the trim at its opening closes one of them, never the connection its own stream is about to use
+    monkeypatch.setattr(grpc_relay, 'MAX_IDLE_UPSTREAMS', 1)
+    dials, held = [], asyncio.Event()
+
+    async def connected(self, timeout=None):
+        dials.append(self)
+        if len(dials) == 1:
+            await held.wait()
+        self._connected.set()
+
+    monkeypatch.setattr(grpc_relay._Upstream, 'connect', connected)
+    origin = 'https://milvus.example.com:443'
+    down = grpc_relay._Downstream(
+        GrpcRelay(identity=_Identity(origin), types=_ca_types()), asyncio.StreamReader(), None, None
+    )
+    slow = asyncio.get_running_loop().create_task(down.upstream_for(origin, 'ca-0'))
+    while not dials:
+        await asyncio.sleep(0)
+    newer = await down.upstream_for(origin, 'ca-1')
+    held.set()
+    upstream = await slow
+    assert upstream.usable and not upstream.closed
+    assert newer.closed and list(down.upstreams) == [(origin, 'ca-0')]
+
+
+async def test_the_last_address_is_given_what_is_left_of_the_connect_budget(monkeypatch):
+    # A type's connect budget past ADDRESS_TIMEOUT: an address with another after it is still given up on
+    # at the per-address cap, and the last one (here, after a dead one) gets the rest of the budget
+    monkeypatch.setattr(grpc_relay, 'ADDRESS_TIMEOUT', 0.2)
+    waits = []
+
+    class _Writer:
+        def close(self):
+            pass
+
+    async def dial(self, address, host, port, secure, tunnelled, wait):
+        waits.append(wait)
+        if len(waits) == 1:
+            await asyncio.sleep(3600)  # the first address never answers
+        await asyncio.sleep(0.5)  # the last one's TLS is slower than the per-address cap
+        self.writer = _Writer()
+
+    async def speak(self, host, secure=True):
+        pass
+
+    def resolve(host, port, type=0):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (a, port)) for a in ('93.184.216.34', '93.184.216.35')]
+
+    monkeypatch.setattr(grpc_relay._Upstream, '_dial', dial)
+    monkeypatch.setattr(grpc_relay._Upstream, '_speak_h2', speak)
+    relay = GrpcRelay(identity=_Identity('https://milvus.example.test'), types=_types(), resolver=resolve)
+    upstream = grpc_relay._Upstream(relay, 'https://milvus.example.test')
+    await upstream.connect(3.0)
+    assert len(waits) == 2 and waits[0] == 0.2 and waits[1] > 2
+    assert not upstream.closed
+
+
+async def test_by_name_a_name_checked_here_that_goes_direct_is_dialled_at_its_checked_address(monkeypatch):
+    # CodeRabbit #3741 round 3, 4812701633: the operator's proxy resolves by name, but the name resolves
+    # here into a NO_PROXY block: dialled direct at the address the by-name check passed, never resolved again
+    from ai.egress.upstream_proxy import UpstreamProxy
+
+    lookups, dials = [], []
+
+    class _Writer:
+        def close(self):
+            pass
+
+    async def dial(self, address, host, port, secure, tunnelled, wait):
+        dials.append((str(address), tunnelled))
+        self.writer = _Writer()
+
+    async def speak(self, host, secure=True):
+        pass
+
+    def resolve(host, port, type=0):
+        lookups.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', port))]
+
+    monkeypatch.setattr(grpc_relay._Upstream, '_dial', dial)
+    monkeypatch.setattr(grpc_relay._Upstream, '_speak_h2', speak)
+    proxy = UpstreamProxy('HTTPS_PROXY', 'http', '127.0.0.1', 1, no_proxy=('93.184.216.0/24',), by_name=True)
+    relay = GrpcRelay(identity=_Identity('https://milvus.example.test'), types=_types(), resolver=resolve, proxy=proxy)
+    upstream = grpc_relay._Upstream(relay, 'https://milvus.example.test')
+    await upstream.connect(3.0)
+    assert lookups == ['milvus.example.test'] and dials == [('93.184.216.34', False)]
+
+
 def test_a_types_own_connect_timeout_bounds_its_upstream_connect(core):
     # A provider that accepts TCP and never answers TLS: refused at the type's 1 s, not the relay's 10 s
     background = asyncio.new_event_loop()
@@ -1663,11 +1787,20 @@ def test_a_types_own_connect_timeout_bounds_its_upstream_connect(core):
     thread.start()
     # Each accepted connection's handler and writer, so the test ends them on the loop before stopping it
     handlers, writers = [], []
+    # When the relay closed the stalled connection: the dial's own end, apart from the call's answer
+    ended, closed = [], threading.Event()
 
     async def never_answers(reader, writer):
         handlers.append(asyncio.current_task())
         writers.append(writer)
-        await asyncio.sleep(60)
+        # it answers nothing, and reads until the relay closes the connection (its EOF or its reset)
+        try:
+            while await reader.read(65536):
+                pass
+        except ConnectionError:
+            pass
+        ended.append(time.monotonic())
+        closed.set()
 
     async def shut(server):
         # on the loop, while it runs: the handlers cancelled and awaited, their
@@ -1698,6 +1831,9 @@ def test_a_types_own_connect_timeout_bounds_its_upstream_connect(core):
             code, details = _refusal(_listen(core, relay))
             assert code == grpc.StatusCode.UNAVAILABLE and 'could not be reached in time' in details
             assert time.monotonic() - started < 6
+            # the dial itself ends at the type's bound, not only the call: a dial left running to the
+            # relay's 10 s would still hold the provider's connection here
+            assert closed.wait(5) and ended[0] - started < 5
         finally:
             asyncio.run_coroutine_threadsafe(shut(server), background).result(5)
     finally:

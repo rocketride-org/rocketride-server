@@ -42,6 +42,7 @@ import tempfile
 import threading
 from pathlib import Path
 
+import anyio
 import grpc
 import httpcore
 import httpx
@@ -274,6 +275,32 @@ def test_the_proxys_answer_opens_the_tunnel_or_is_named(answer, refusal):
     with pytest.raises(UpstreamProxyError, match=refusal) as refused:
         tunnel_answer(_proxy(), answer)
     assert str(refused.value).startswith('the proxy at http://127.0.0.1:3128 ')
+
+
+@pytest.mark.parametrize(
+    'answer, words',
+    [
+        (b'HTTP/1.1 403 Blocked for user alice token=s3cret\r\n\r\n', 'refused the tunnel: 403 Forbidden'),
+        (
+            b'HTTP/1.1 407 see https://proxy.corp/login?key=s3cret\r\n\r\n',
+            'refused the tunnel: 407 Proxy Authentication Required',
+        ),
+        (b'HTTP/1.1 599 internal s3cret\r\n\r\n', 'refused the tunnel: 599'),
+    ],
+    ids=['403', '407', 'unknown status'],
+)
+def test_a_refusal_is_named_in_its_standard_words_never_the_proxys(answer, words):
+    """
+    CodeRabbit #3741 round 3 (4812701652): the proxy's own reason phrase was repeated to the engine.
+
+    The proxy chooses those words (a credential or a private diagnostic may be
+    among them); the status is kept, for the next-address decision, and named
+    in its standard words, or by its number alone when it has none.
+    """
+    with pytest.raises(TunnelRefused) as refused:
+        tunnel_answer(_proxy(), answer)
+    assert str(refused.value) == f'the proxy at http://127.0.0.1:3128 {words}'
+    assert 's3cret' not in str(refused.value) and refused.value.status == int(answer[9:12])
 
 
 @pytest.mark.parametrize('status', [502, 503, 504, 407])
@@ -644,6 +671,35 @@ def test_an_http_tunnel_cancelled_while_the_proxy_is_silent_closes_its_stream():
     assert stream is opened and not opened.closed
 
 
+class _AwaitingCloseStream(_ProxyStream):
+    """A silent proxy connection whose close awaits before it is done, as AnyIO's aborts its transport after a checkpoint."""
+
+    async def aclose(self):
+        await asyncio.sleep(0.01)
+        self.closed = True
+
+
+def test_an_http_tunnel_cancelled_by_an_anyio_scope_still_closes_its_stream():
+    """
+    CodeRabbit #3741 round 3 (4812701656): inside a cancelled AnyIO scope the close's own await was cancelled too.
+
+    The scope cancels every await within it, so the stream's close stopped at
+    its first checkpoint, before the transport was aborted, and the socket to
+    the proxy stayed open. The close is shielded now and runs to its end; the
+    cancellation still goes on (the scope ends the call).
+    """
+    silent = _AwaitingCloseStream()
+
+    async def cancelled():
+        silent.reading = asyncio.Event()
+        with anyio.move_on_after(0.2) as scope:
+            await tunnel_httpcore(_proxy(), _Backend(silent), PUBLIC, 443, 30.0, OperatorRoots())
+        assert scope.cancelled_caught and silent.reading.is_set()
+
+    anyio.run(cancelled)
+    assert silent.closed
+
+
 def test_a_socks_proxy_refuses_the_request_never_sends_it_direct(world):
     socks = _proxy(scheme='socks5', port=1080, problem='the proxy in HTTPS_PROXY is socks5, which is not supported')
     with pytest.raises(httpx.ConnectError) as refused:
@@ -976,8 +1032,19 @@ def test_a_grpc_tunnel_cancelled_while_the_proxy_is_silent_closes_its_connection
             task = asyncio.ensure_future(
                 upstream_proxy.tunnel_streams(_proxy(port=port), PUBLIC, 443, 30.0, OperatorRoots())
             )
-            while not opened:
+            # Bounded (CodeRabbit #3741 round 3, 4812701731): a tunnel that ends before it reaches the
+            # proxy has its error raised here, and one that never reaches it is cancelled, never waited on
+            for _ in range(500):
+                if opened:
+                    break
+                if task.done():
+                    task.result()
+                    pytest.fail('the tunnel ended before it reached the proxy')
                 await asyncio.sleep(0.01)
+            else:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                pytest.fail('the tunnel did not reach the proxy in 5 seconds')
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task

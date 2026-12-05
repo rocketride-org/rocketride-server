@@ -781,14 +781,8 @@ def _check_declared(
         problem = options_problem(options)
         if problem is not None:
             raise _refuse('fields', problem)
-    # A database login's client certificate and key: loaded together as a login
-    # would, refused here so the form says so. Checked when this call carries
-    # both (an update that sends one keeps the other, and the login checks the pair)
-    cert, key = (fields or {}).get('sslcert'), (secrets or {}).get('sslkey')
-    if cert not in (None, '') and key not in (None, ''):
-        problem = client_cert_problem(cert, key, (secrets or {}).get('sslpassword') or '')
-        if problem is not None:
-            raise _refuse('secretFields', problem)
+    # A database login's client certificate and key are loaded together once the
+    # caller may make the change, on a worker (_check_client_cert), not here
 
     # A region the type offers; a host template's field as its labels, from what a person pasted.
     # On an update, a field resent with the value the connection holds is kept as it is
@@ -930,6 +924,49 @@ async def _check_flow_secret(kind: str, secrets: Optional[Mapping[str, Any]]) ->
     problem = await asyncio.to_thread(flow.check, secrets)
     if problem:
         raise _refuse('secretFields', f"A {kind} connection's {problem}")
+
+
+async def _check_client_cert(
+    cert: Any,
+    secrets: Optional[Mapping[str, Any]],
+    kept: Optional[Callable[[], Mapping[str, Any]]] = None,
+) -> None:
+    """
+    Refuse a client certificate and key the connection would hold that do not load together (``sslcert``, ``sslkey``).
+
+    The pair as the connection will hold it after this save: the certificate
+    it will hold, and the key and its password from the secret fields this
+    save gives, else from those it keeps. A login refuses one without the
+    other (``lane.client_cert_of``), so the save does too; neither is no
+    client certificate. Asked once the caller is known to be allowed the
+    change, and on a worker thread, with the kept secret read there too:
+    loading a key writes temporary files and takes some CPU, and the
+    server's loop is not the place for it. The key is never returned or
+    logged; the refusal names the fields only.
+
+    Args:
+        cert: The ``sslcert`` the connection will hold; None or blank for none.
+        secrets: The secret fields this save gives; None when it keeps the connection's.
+        kept: Reads the secret fields the connection keeps (an update giving
+            none), called on the worker; None reads as none kept.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` naming ``secretFields`` and the
+            rule, never a value.
+        KeyError: From ``kept``, for a row gone or disabled since it was read.
+    """
+
+    def problem() -> Optional[str]:
+        held = secrets if secrets is not None else (kept() if kept is not None else {})
+        key, password = held.get('sslkey'), held.get('sslpassword')
+        # Neither set, as a login reads them (blank is none): no client certificate to load
+        if all(value is None or (isinstance(value, str) and not value.strip()) for value in (cert, key)):
+            return None
+        return client_cert_problem('' if cert is None else cert, '' if key is None else key, password or '')
+
+    found = await asyncio.to_thread(problem)
+    if found is not None:
+        raise _refuse('secretFields', found)
 
 
 def _split_scopes(kind: str, fields: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[List[str]]]:
@@ -1919,7 +1956,9 @@ class CredentialsCommands(DAPConn):
         # A secret the type's token flow reads (a key file), checked once the
         # caller may add it: never parsed for a caller who may not
         await _check_flow_secret(kind, secrets)
-        # The key check awaited on a worker thread: the write goes ahead only
+        # A database login's client certificate and key, loaded together as a login would, on a worker
+        await _check_client_cert(fields.get('sslcert'), secrets)
+        # The key checks awaited on a worker thread: the write goes ahead only
         # while the session is still the caller's
         if not self._credentials_acts_for(caller):
             raise PermissionError(SESSION_CHANGED)
@@ -2140,6 +2179,16 @@ class CredentialsCommands(DAPConn):
             # it: a kept secret, or a plain field the type places, held when not blank once trimmed
             held = _held_plain(ctype, plain) | secrets_held
             _check_auth_fields(row.provider, changes.get('fields') or {}, secrets or {}, held)
+            # A database login's client certificate and key as the connection will hold them, loaded
+            # together on a worker: when this save gives secret fields or changes the certificate, the
+            # side it does not give read from the row there (a kept key never returned or logged)
+            cert = plain.get('sslcert')
+            if secrets is not None or cert != (row.fields or {}).get('sslcert'):
+                try:
+                    await _check_client_cert(cert, secrets, lambda: secret_fields(backend.secret(row.id)) or {})
+                except KeyError:
+                    # Active when read, gone or disabled by the time its key was
+                    raise PermissionError(NOT_YOURS_TO_CHANGE) from None
 
         # Step 4: the role was checked before that read: changed only while the session is still the caller's
         if not self._credentials_acts_for(caller):

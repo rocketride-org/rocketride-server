@@ -613,6 +613,83 @@ def test_a_plain_http_request_goes_direct_when_only_https_proxy_is_set(behind_pr
 
 
 @pytest.mark.parametrize(
+    'answer, ends',
+    [
+        (b'HTTP/1.1 407 Proxy Authentication Required\r\n\r\n', True),
+        (b'HTTP/1.1 403 Forbidden\r\n\r\n', True),
+        (b'HTTP/1.1 502 Bad Gateway\r\n\r\n', False),
+    ],
+    ids=['407 ends the attempt', '403 ends the attempt', '502 tries the next address'],
+)
+def test_a_proxy_refusing_a_tunnel_for_its_own_reasons_ends_the_attempt_before_the_next_address(stack, answer, ends):
+    from ai.egress.upstream_proxy import UpstreamProxy
+
+    core = ProxyCore(workers=1, name='egress-connect-refusal-test')
+    core.start()
+    heads = []
+
+    async def refusing(reader, writer):
+        heads.append((await reader.readuntil(b'\r\n\r\n')).decode('latin-1'))
+        writer.write(answer)
+        await writer.drain()
+        writer.close()
+
+    proxy = UpstreamProxy(
+        'HTTPS_PROXY', 'http', '127.0.0.1', core.add_tcp_listener('refusing', refusing, '127.0.0.1').port
+    )
+
+    async def checker(host, port):
+        # a public address (through the proxy) first, then a loopback one (direct): the local echo server
+        return [ipaddress.ip_address(PUBLIC), ipaddress.ip_address('127.0.0.1')]
+
+    handler = connect_handler(identity=_Identity(), checker=checker, proxy=proxy)
+    port = core.add_tcp_listener('connect-refused', handler, '127.0.0.1').port
+    try:
+        target = f'mixed.test:{stack["echo"]}'
+        if ends:
+            status, body = _refusal(port, _connect(target))
+            # the proxy's refusal, named; the loopback address never dialled around it
+            assert (status, body['error']) == (502, 'upstream_unreachable') and answer[9:12].decode() in body['message']
+        else:
+            conn, reply, _ = _send(port, _connect(target))
+            conn.close()
+            assert reply.startswith('HTTP/1.1 200')
+        (head,) = heads
+        assert head.startswith(f'CONNECT {PUBLIC}:{stack["echo"]} HTTP/1.1\r\n')
+    finally:
+        core.stop()
+
+
+def test_by_name_a_name_checked_here_that_goes_direct_is_connected_to_at_its_checked_addresses(stack, monkeypatch):
+    """CodeRabbit #3741 round 3, 4812701633: never a second lookup, which could fail or answer otherwise."""
+    import ai.egress.connect as connect_module
+    from ai.egress.upstream_proxy import UpstreamProxy
+
+    asked = []
+
+    async def checker(host, port):
+        asked.append(host)
+        raise DestinationRefused(f'{host} was resolved a second time')
+
+    # the by-name check, this machine's DNS standing in: the name resolves here to loopback, which goes direct
+    monkeypatch.setattr(
+        connect_module, 'check_proxy_name', lambda host, port, **kwargs: (host, [ipaddress.ip_address('127.0.0.1')])
+    )
+    core = ProxyCore(workers=1, name='egress-connect-by-name-test')
+    core.start()
+    # a proxy nothing listens for: the name goes direct, never through it
+    proxy = UpstreamProxy('HTTPS_PROXY', 'http', '127.0.0.1', stack['dead'], by_name=True)
+    handler = connect_handler(identity=_Identity(), checker=checker, proxy=proxy)
+    port = core.add_tcp_listener('connect-by-name', handler, '127.0.0.1').port
+    try:
+        conn, reply, _ = _send(port, _connect(f'named.test:{stack["echo"]}'))
+        conn.close()
+        assert reply.startswith('HTTP/1.1 200') and asked == []
+    finally:
+        core.stop()
+
+
+@pytest.mark.parametrize(
     'head',
     [
         'CONNECT meta\xaddata.goog:443 HTTP/1.1\r\nHost: x\r\n\r\n',
@@ -752,6 +829,67 @@ def test_no_fin_follows_a_forwarded_body_so_a_destination_that_drops_a_half_clos
         core.stop()
 
 
+def test_a_destination_silent_after_the_whole_request_is_closed_on_both_sides_but_a_slow_upload_is_not(
+    stack, monkeypatch
+):
+    """A destination that never answers a whole request ends the handler after the bound; an upload is never timed."""
+    import time
+
+    from ai.egress import connect
+    from ai.egress.core import ProxyCore
+
+    monkeypatch.setattr(connect, 'RESPONSE_IDLE_TIMEOUT', 0.5)
+    core = ProxyCore(workers=1, name='egress-connect-idle-test')
+    core.start()
+    closed = []
+
+    async def silent(reader, writer):
+        # reads the whole request, then never answers and never closes: only the listener ends it
+        await reader.readuntil(b'\r\n\r\n')
+        await reader.readexactly(5)
+        if not await reader.read(1):
+            closed.append(time.monotonic())
+        writer.close()
+
+    async def answers(reader, writer):
+        head = await reader.readuntil(b'\r\n\r\n')
+        body = await reader.readexactly(5)
+        writer.write(
+            b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n' % len(head + body) + head + body
+        )
+        await writer.drain()
+        writer.close()
+
+    silent_port = core.add_tcp_listener('silent', silent, '127.0.0.1').port
+    answers_port = core.add_tcp_listener('answers', answers, '127.0.0.1').port
+    try:
+        # the engine sends a whole request and stays connected: the listener closes both sides after the bound
+        conn = socket.create_connection(('127.0.0.1', stack['port']), timeout=5)
+        with conn:
+            conn.sendall((_request('POST', f'echo.test:{silent_port}', 'Content-Length: 5') + 'hello').encode())
+            sent = time.monotonic()
+            assert conn.recv(65536) == b''
+            ended = time.monotonic() - sent
+        assert 0.4 <= ended < 4.0
+        deadline = time.monotonic() + 5
+        while not closed and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert closed and closed[0] - sent < 4.0
+
+        # an upload slower than the bound is never cut: the bound starts once the body is sent
+        conn = socket.create_connection(('127.0.0.1', stack['port']), timeout=5)
+        with conn:
+            conn.sendall(_request('POST', f'echo.test:{answers_port}', 'Content-Length: 5').encode())
+            time.sleep(1.0)
+            conn.sendall(b'hello')
+            data = b''
+            while chunk := conn.recv(65536):
+                data += chunk
+        assert data.startswith(b'HTTP/1.1 200') and data.endswith(b'hello')
+    finally:
+        core.stop()
+
+
 @pytest.mark.parametrize(
     'payload',
     [
@@ -844,6 +982,13 @@ async def test_a_large_chunk_is_forwarded_in_drained_blocks_never_held_whole():
 async def test_a_chunk_that_does_not_end_with_crlf_closes_the_destinations_side():
     writer = await _forward_chunked(b'5\r\nhelloXX0\r\n\r\n')
     assert writer.closed
+
+
+async def test_a_trailer_with_a_bare_lf_closes_the_destinations_side_with_no_trailer_sent():
+    writer = await _forward_chunked(b'5\r\nhello\r\n0\r\nX: a\nY: b\r\n\r\n')
+    assert writer.closed
+    # the chunks before it went on; the malformed trailer, and the blank line that would end the request, never
+    assert b''.join(data for kind, data in writer.events if kind == 'write') == b'5\r\nhello\r\n0\r\n'
 
 
 @pytest.mark.parametrize(

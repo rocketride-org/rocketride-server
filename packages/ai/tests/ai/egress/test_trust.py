@@ -33,6 +33,7 @@ every one of those names, and add them beside their own roots.
 
 import asyncio
 import datetime
+import hashlib
 import logging
 import os
 import re
@@ -201,14 +202,17 @@ def test_ssl_cert_dir_lists_directories_as_openssl_reads_it_and_each_is_trusted(
     company.mkdir()
     (company / 'corp.pem').write_bytes(ca.read_bytes())
     (tmp_path / 'other').mkdir()
-    (public / 'other.pem').write_bytes(_pki(tmp_path / 'other', 'other')[0].read_bytes())
+    other_ca, other_leaf = _pki(tmp_path / 'other', 'other')
+    (public / 'other.pem').write_bytes(other_ca.read_bytes())
     missing = tmp_path / 'gone'
     value = os.pathsep.join([str(public), str(company), str(missing)])
     with caplog.at_level(logging.ERROR, logger='ai.egress.trust'):
         roots = operator_roots({'SSL_CERT_DIR': value})
-    # each directory on its own: the company's CA trusted, the missing one alone left out, named
+    # each directory on its own: both CAs trusted, the missing one alone left out, named
+    # (a leaf from each directory: CodeRabbit #3741 round 3, 4812701719)
     assert roots.directories == (str(public), str(company))
-    assert _verifies(verified_context(roots), leaf)
+    assert _verifies(verified_context(roots), leaf), 'the company directory'
+    assert _verifies(verified_context(roots), other_leaf), 'the public directory'
     assert any(str(missing) in record.getMessage() for record in caplog.records)
     # any other name is one path, never split
     assert operator_roots({'SSL_CERT_FILE': value}) == OperatorRoots()
@@ -312,6 +316,76 @@ def test_a_bundle_never_removes_a_root(pki, tmp_path, name):
     other_ca, other_leaf = _pki(tmp_path, 'connection')
     assert _verifies(http_context(roots, ca_pem=other_ca.read_text()), other_leaf)
     assert _verifies(grpc_context(roots, ca_pem=other_ca.read_text()), other_leaf)
+
+
+def _subject_hash(pem_path: Path) -> str:
+    """
+    OpenSSL's subject hash of a certificate (``openssl x509 -hash``): the name a ``capath`` directory files it under.
+
+    SHA-1 of the canonical subject (each value in lower case, its spaces
+    collapsed, as a UTF8String; the RDN sets without the outer SEQUENCE), its
+    first four bytes read little-endian.
+    """
+    subject = x509.load_pem_x509_certificate(pem_path.read_bytes()).subject
+    canonical = x509.Name([x509.NameAttribute(a.oid, ' '.join(str(a.value).lower().split())) for a in subject])
+    der = canonical.public_bytes()
+    body = der[2:] if der[1] < 0x80 else der[2 + (der[1] & 0x7F) :]
+    return '%08x' % int.from_bytes(hashlib.sha1(body).digest()[:4], 'little')
+
+
+def test_a_bundle_never_removes_a_system_root_held_only_in_a_capath(pki, tmp_path, monkeypatch):
+    """
+    CodeRabbit #3741 round 3 (4812701723): a root in the system's CA directory is not listed until a handshake uses it.
+
+    So the DER sets above cannot see one go missing. Here the system's
+    ``capath`` holds a root under its subject hash alone, and a leaf it signed
+    verifies by handshake, without a bundle and with the operator's.
+    """
+    ca, _ = pki
+    system_ca, system_leaf = _pki(tmp_path, 'system')
+    capath = tmp_path / 'system-capath'
+    capath.mkdir()
+    (capath / f'{_subject_hash(system_ca)}.0').write_bytes(system_ca.read_bytes())
+    paths = ssl.get_default_verify_paths()
+    monkeypatch.setattr(
+        ssl, 'get_default_verify_paths', lambda: paths._replace(openssl_cafile='', openssl_capath=str(capath))
+    )
+    # the premise: a capath root is not listed before it is used
+    assert _der(system_ca) not in _ders(verified_context(OperatorRoots()))
+    roots = operator_roots({OPERATOR_BUNDLE: str(ca)})
+    for build in (grpc_context, verified_context):
+        assert _verifies(build(OperatorRoots()), system_leaf), f'{build.__name__}, no bundle'
+        assert _verifies(build(roots), system_leaf), f'{build.__name__}, the operator bundle beside it'
+
+
+def test_the_system_contexts_verify_with_the_runtimes_default_flags(monkeypatch):
+    """
+    CodeRabbit #3741 round 3 (4812701647): the base context was a bare SSLContext, without the default's flags.
+
+    Python 3.13's ssl.create_default_context sets VERIFY_X509_STRICT and
+    VERIFY_X509_PARTIAL_CHAIN, which the gRPC relay's and the login lane's
+    contexts lost. They now take whatever flags the factory gives; a factory
+    setting VERIFY_X509_STRICT here stands in for 3.13 on any version.
+    """
+    from ai.egress import trust
+
+    real = ssl.create_default_context
+
+    def strict_factory(*args, **kwargs):
+        context = real(*args, **kwargs)
+        context.verify_flags |= ssl.VERIFY_X509_STRICT
+        return context
+
+    trust.default_verify_flags.cache_clear()
+    monkeypatch.setattr(trust.ssl, 'create_default_context', strict_factory)
+    try:
+        for build in (grpc_context, verified_context):
+            assert build(OperatorRoots()).verify_flags & ssl.VERIFY_X509_STRICT, build.__name__
+    finally:
+        trust.default_verify_flags.cache_clear()
+    # and on the Python running this, exactly the default's flags
+    monkeypatch.undo()
+    assert verified_context(OperatorRoots()).verify_flags == ssl.create_default_context().verify_flags
 
 
 def test_the_environment_never_replaces_the_system_roots(pki, monkeypatch):

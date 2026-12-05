@@ -69,9 +69,11 @@ import re
 import ssl
 import time
 from dataclasses import dataclass
+from http import HTTPStatus
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import unquote, urlsplit
 
+import anyio
 import httpcore
 
 from .destination import is_private
@@ -97,8 +99,8 @@ MAX_ANSWER = 16 * 1024
 
 #: A proxy's answers to CONNECT that are about the address it was asked for
 #: (it could not reach it, or not in time), not about the proxy or the caller:
-#: the gRPC relay tries the name's next checked address, through the proxy
-#: still. Any other refusal (407, 403) ends the attempt.
+#: the gRPC and HTTP relays try the name's next checked address. Any other
+#: refusal (407, 403) ends the attempt.
 ADDRESS_REFUSALS = frozenset({502, 503, 504})
 
 #: A status line's version (RFC 9112: ``HTTP/`` DIGIT ``.`` DIGIT) and its status code (three digits), ASCII only.
@@ -131,7 +133,16 @@ class ProxyTunnelError(httpcore.ConnectError):
     httpcore's connection pool re-raises with ``from None``, which drops a
     chained one. httpx maps it to its ConnectError by type, and
     ``http_relay.unreachable_cause`` names it by its message.
+
+    Attributes:
+        status: The proxy's answer to CONNECT when it refused the tunnel
+            (:class:`TunnelRefused`'s), else None: the HTTP relay tries the
+            name's next address only after one of :data:`ADDRESS_REFUSALS`.
     """
+
+    def __init__(self, message: str, status: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class ProxyTunnelTimeout(httpcore.ConnectTimeout):
@@ -473,19 +484,25 @@ def tunnel_answer(proxy: UpstreamProxy, answer: bytes) -> None:
 
     Raises:
         TunnelRefused: Not a ``2xx``: the proxy refused the tunnel, its
-            status and reason named.
+            status named with its standard phrase (the proxy's own reason
+            phrase is never repeated: the words reach the engine, and the
+            proxy chooses them).
         UpstreamProxyError: An answer that is not HTTP.
     """
     line = answer.split(b'\r\n', 1)[0].decode('latin-1', 'replace')
     version, _, rest = line.partition(' ')
-    code, _, reason = rest.partition(' ')
+    code = rest.partition(' ')[0]
     # RFC 9112's status line: HTTP/DIGIT.DIGIT, then exactly three ASCII digits
     # (``20`` or ``2000`` is no status, and ``isdigit`` alone took a superscript digit)
     if not _VERSION.fullmatch(version) or not _STATUS.fullmatch(code):
         raise UpstreamProxyError(f'the proxy at {proxy.display} answered the tunnel with no HTTP status')
     if not code.startswith('2'):
-        reason = ''.join(c for c in reason if c.isprintable())[:80]
-        raise TunnelRefused(f'the proxy at {proxy.display} refused the tunnel: {code} {reason}'.rstrip(), int(code))
+        # A status this module knows is named in its standard words; any other by its number alone
+        try:
+            phrase = HTTPStatus(int(code)).phrase
+        except ValueError:
+            phrase = ''
+        raise TunnelRefused(f'the proxy at {proxy.display} refused the tunnel: {code} {phrase}'.rstrip(), int(code))
 
 
 def _proxy_context(roots: OperatorRoots) -> ssl.SSLContext:
@@ -691,7 +708,7 @@ async def tunnel_httpcore(
             raise UpstreamProxyError(f'the proxy at {proxy.display} sent data before the tunnel opened')
     except UpstreamProxyError as error:
         await _close(stream)
-        raise ProxyTunnelError(str(error)) from None
+        raise ProxyTunnelError(str(error), error.status if isinstance(error, TunnelRefused) else None) from None
     except (httpcore.ReadTimeout, httpcore.WriteTimeout):
         await _close(stream)
         raise ProxyTunnelTimeout(f'the proxy at {proxy.display} did not answer the tunnel') from None
@@ -701,8 +718,11 @@ async def tunnel_httpcore(
     except BaseException:
         # A ProxyTunnelTimeout from left(), or a cancellation (the request
         # cancelled while the proxy had not answered): closed here, then the
-        # same exception goes on
-        await _close(stream)
+        # same exception goes on. The close is shielded: inside a cancelled
+        # AnyIO scope its own await would be cancelled too, before the
+        # transport was aborted, leaving the socket to the proxy open
+        with anyio.CancelScope(shield=True):
+            await _close(stream)
         raise
     return stream
 

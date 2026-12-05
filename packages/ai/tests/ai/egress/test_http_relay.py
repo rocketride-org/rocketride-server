@@ -791,11 +791,15 @@ def test_a_key_echoed_as_its_query_placement_wrote_it_never_reaches_the_engine(s
         ('1234567', 'api_key=1234567; Path=/', True),
         ('ab cd', 'x=ab+cd', True),
         (SHORT_KEY, f'https://cb.example/done?state=1&token={SHORT_KEY}', True),
+        # a short base64 form keeps its padding, echoed whole or assigned (CodeRabbit #3741 round 3, 4812701627)
+        ('ab', 'Basic YWI=', True),
+        ('ab', 'x-echo=YWI=; Path=/', True),
         # never inside a longer token
         (SHORT_KEY, f'req-{SHORT_KEY}', False),
         (SHORT_KEY, f'req-{SHORT_KEY}-9', False),
         (SHORT_KEY, f'{SHORT_KEY}5', False),
         ('1234567', 'api_key=12345678; Path=/', False),
+        ('ab', 'Basic YWIx', False),
         # an empty secret matches nothing
         ('', '', False),
         ('', 'a, , b', False),
@@ -1617,7 +1621,10 @@ def test_a_public_only_connection_opens_to_the_address_it_checked():
 
 def test_a_names_addresses_share_one_connect_timeout_never_each_the_whole_of_it():
     """A3: three dead addresses take the connect timeout once, each given what is left of it."""
-    import time
+    # The loop's clock is the test's: each dial spends exactly 0.15 s of it, so
+    # no scheduling delay can spend the budget before the third (CodeRabbit
+    # #3741 round 3, 4812701702), and elapsed time is read from the same clock
+    clock = [1000.0]
 
     class Dead(httpcore.AsyncNetworkBackend):
         def __init__(self):
@@ -1628,9 +1635,9 @@ def test_a_names_addresses_share_one_connect_timeout_never_each_the_whole_of_it(
             self.hosts.append(host)
             self.timeouts.append(timeout)
             # each fails well inside what it is given, so every address is dialled (CodeRabbit
-            # #3741 round 2, 4808983881: one sleeping its whole budget left a single dial, and
+            # #3741 round 2, 4808983881: one spending its whole budget left a single dial, and
             # the comparison below passed on nothing)
-            await asyncio.sleep(min(0.15, timeout))
+            clock[0] += min(0.15, timeout)
             raise httpcore.ConnectTimeout(f'{host} did not answer')
 
     addresses = ['93.184.216.34', '93.184.216.35', '93.184.216.36']
@@ -1640,13 +1647,17 @@ def test_a_names_addresses_share_one_connect_timeout_never_each_the_whole_of_it(
 
     dead = Dead()
     backend = _PublicBackend(resolver=resolve, inner=dead)
-    started = time.monotonic()
+
+    async def connect():
+        asyncio.get_running_loop().time = lambda: clock[0]
+        await backend.connect_tcp('provider.example', 443, timeout=0.6)
+
     with pytest.raises(httpcore.ConnectTimeout):
-        asyncio.run(backend.connect_tcp('provider.example', 443, timeout=0.6))
-    assert time.monotonic() - started < 1.2
+        asyncio.run(connect())
+    assert clock[0] - 1000.0 <= 0.6
     # every address, in order, each given what was left: never the whole timeout again
-    assert dead.hosts == addresses and len(dead.timeouts) == 3
-    assert dead.timeouts[0] <= 0.6
+    assert dead.hosts == addresses
+    assert dead.timeouts == pytest.approx([0.6, 0.45, 0.3])
     assert all(later <= earlier - 0.1 for earlier, later in zip(dead.timeouts, dead.timeouts[1:]))
 
 
@@ -1755,9 +1766,11 @@ def test_a_public_only_connect_gets_what_the_lookup_left_of_the_timeout():
     assert 0 < connections.timeouts[0] <= 0.85
 
 
-def test_a_by_name_check_that_ends_in_resolving_again_spends_the_same_connect_timeout():
+def test_a_by_name_check_that_goes_direct_connects_to_the_addresses_it_checked_within_the_same_timeout():
     # The operator's proxy resolves by name, but this name resolves here to an address NO_PROXY
-    # names: the by-name check's lookup and the second one share one clock, never two
+    # names: it is connected to at the address that check passed, never resolved a second time
+    # (CodeRabbit #3741 round 3, 4812701633: a second lookup could fail, or answer otherwise),
+    # and the connect gets what the one lookup left of the timeout
     from ai.egress.upstream_proxy import UpstreamProxy
 
     lookups = []
@@ -1771,6 +1784,40 @@ def test_a_by_name_check_that_ends_in_resolving_again_spends_the_same_connect_ti
     connections = _Connections()
     backend = _PublicBackend(resolver=slow, inner=connections, proxy=proxy)
     asyncio.run(backend.connect_tcp('provider.example', 443, timeout=1.0))
-    assert lookups == ['provider.example', 'provider.example'] and connections.hosts == ['93.184.216.34']
-    # both lookups spent from the one timeout: the connect gets what is left after them both
-    assert 0 < connections.timeouts[0] <= 0.65
+    assert lookups == ['provider.example'] and connections.hosts == ['93.184.216.34']
+    # the lookup spent from the one timeout: the connect gets what is left after it
+    assert 0 < connections.timeouts[0] <= 0.85
+
+
+@pytest.mark.parametrize('status, ends', [(407, True), (403, True), (502, False)])
+def test_a_proxy_refusing_a_tunnel_for_its_own_reasons_ends_the_attempt_before_the_next_address(
+    monkeypatch, status, ends
+):
+    """CodeRabbit #3741 round 3, 4812701638: a 407 or 403 never lets a later address go direct around it."""
+    from ai.egress.upstream_proxy import ProxyTunnelError, UpstreamProxy
+
+    tunnelled = []
+
+    async def refused(proxy, inner, target, port, timeout, roots, socket_options):
+        tunnelled.append(target)
+        raise ProxyTunnelError(f'the proxy at http://127.0.0.1:1 refused the tunnel: {status}', status)
+
+    monkeypatch.setattr(http_relay, 'tunnel_httpcore', refused)
+
+    def resolve(host, port, type=0):
+        # a public address (through the proxy) first, then a private one (direct)
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port)) for address in ('93.184.216.34', '10.0.0.5')
+        ]
+
+    connections = _Connections()
+    proxy = UpstreamProxy('HTTPS_PROXY', 'http', '127.0.0.1', 1)
+    backend = _PublicBackend(resolver=resolve, inner=connections, allow_private=True, proxy=proxy)
+    if ends:
+        with pytest.raises(ProxyTunnelError, match=str(status)):
+            _connect(backend, 'provider.example')
+        assert connections.hosts == []
+    else:
+        assert _connect(backend, 'provider.example') == 'stream'
+        assert connections.hosts == ['10.0.0.5']
+    assert tunnelled == ['93.184.216.34']

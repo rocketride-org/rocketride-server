@@ -812,7 +812,12 @@ def test_a_provider_lost_after_its_answer_began_ends_the_call_unavailable_as_a_d
                         [(b':status', b'200'), (b'content-type', b'application/grpc'), (b'x-answer', b'began')],
                     )
                     raw.sendall(conn.data_to_send())
-                    # the answer began; then the connection is gone, with no trailers
+                    # The answer began; then the connection is gone, with no trailers. It ends with a FIN,
+                    # and what the relay still sends is read until it hangs up: a close with the request's
+                    # DATA unread can reset the socket and drop the headers before the relay reads them
+                    raw.shutdown(socket.SHUT_WR)
+                    while raw.recv(65536):
+                        pass
                     return
         except OSError:
             return
