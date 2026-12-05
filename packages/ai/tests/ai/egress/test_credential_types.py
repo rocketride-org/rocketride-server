@@ -140,10 +140,16 @@ DATABASE_APIS = {'hotdata'}
 #: The API-key types of R290's group C, each with regions (and llamaparse a connection's own endpoint).
 REGION_TOOLS = {'deepl', 'landing_ai', 'llamaparse'}
 
+#: The types added for the nodes delivered onto connections: two tools' APIs (Notion, GoHighLevel),
+#: two memory services (a Cognee server at its own URL, xTrace with regions) and Firestore over gRPC.
+DELIVERED = {'notion', 'gohighlevel', 'cognee', 'xtrace', 'firestore'}
+
 
 def test_the_engines_types_are_the_22_providers_those_added_since_the_login_types_and_the_tools_and_all_parse():
     types = fixture_types()
-    assert {t.name for t in types} == PORTED | ADDED | LOGIN_TYPES | API_KEY_TOOLS | DATABASE_APIS | REGION_TOOLS
+    assert {t.name for t in types} == (
+        PORTED | ADDED | LOGIN_TYPES | API_KEY_TOOLS | DATABASE_APIS | REGION_TOOLS | DELIVERED
+    )
     assert {t.name for t in types if t.protocol} == LOGIN_TYPES
 
 
@@ -180,9 +186,10 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         ('header', 'authorization', 'Bearer $apikey', True)
     ]
     assert compatible.fields == ('url', 'apikey')
-    # ... and a Milvus, a Qdrant or a Chroma may take none either
+    # ... and a Chroma, a Cognee, a Milvus or a Qdrant may take none either
     assert sorted(t.name for t in types if any(p.optional for p in t.auth)) == [
         'chroma',
+        'cognee',
         'milvus',
         'openai_compatible',
         'qdrant',
@@ -213,6 +220,7 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         *API_KEY_TOOLS,
         *DATABASE_APIS,
         *REGION_TOOLS,
+        *DELIVERED,
     }
 
 
@@ -1746,7 +1754,7 @@ def test_the_ported_providers_with_two_regions_default_to_their_former_origin():
     ]
     assert (types.get('zai').client_base, types.get('moonshot').client_base) == ('', '/v1')
     # every other type keeps its one origin
-    assert {t.name for t in types if t.regions} == {'qianfan', 'zai', 'moonshot', 'minimax', *REGION_TOOLS}
+    assert {t.name for t in types if t.regions} == {'qianfan', 'zai', 'moonshot', 'minimax', *REGION_TOOLS, 'xtrace'}
 
 
 @pytest.mark.parametrize(
@@ -1791,6 +1799,147 @@ def test_each_group_c_type_loads_with_its_regions_header_and_rules(name, regions
     assert ctype.rules.enforced and ctype.rules.deny == ()
     assert [(rule.url, set(rule.methods)) for rule in ctype.rules.allow] == allow
     assert not ctype.scoped and not ctype.usage and ctype.signing is None and ctype.token_flow is None
+
+
+#: Each delivered type as the engine resolves it: where it goes (a fixed origin, a connection's
+#: field or regions), its client base, its placements (header, value, optional), the field a
+#: connection may name its own origin in, its allow rules (url, methods, query, queryNames), its
+#: transport and its token trade.
+DELIVERED_TYPES = {
+    'notion': (
+        'https://api.notion.com',
+        '',
+        [],
+        '/v1',
+        [('authorization', 'Bearer $apikey', False)],
+        '',
+        [
+            ('^/v1/search$', {'POST'}, (), None),
+            ('^/v1/(databases|data_sources|pages)/[^/]+$', {'GET'}, (), None),
+            ('^/v1/data_sources/[^/]+/query$', {'POST'}, (), None),
+            ('^/v1/pages$', {'POST'}, (), None),
+            ('^/v1/pages/[^/]+$', {'PATCH'}, (), None),
+            ('^/v1/blocks/[^/]+/children$', {'GET', 'PATCH'}, (), None),
+        ],
+        'http',
+        '',
+    ),
+    # every path of the v2 API, by any method its raw request tool sends
+    'gohighlevel': (
+        'https://services.leadconnectorhq.com',
+        '',
+        [],
+        '',
+        [('authorization', 'Bearer $apikey', False)],
+        '',
+        [('^/', {'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'}, (), None)],
+        'http',
+        '',
+    ),
+    # a server at its own URL, keyless or not
+    'cognee': (
+        '',
+        'url',
+        [],
+        '',
+        [('x-api-key', '$apikey', True)],
+        '',
+        [
+            ('^/api/v1/(remember|recall)$', {'POST'}, (), None),
+            ('^/api/v1/datasets$', {'GET'}, (), None),
+            ('^/api/v1/datasets/status$', {'GET'}, (('pipeline', '^cognify_pipeline$'),), '^(dataset|pipeline)$'),
+        ],
+        'http',
+        '',
+    ),
+    # the key and the org id it belongs to, each its own header
+    'xtrace': (
+        '',
+        '',
+        [('production', 'https://api.production.xtrace.ai'), ('staging', 'https://api.staging.xtrace.ai')],
+        '',
+        [('x-api-key', '$apikey', False), ('x-org-id', '$orgId', False)],
+        'customEndpoint',
+        [
+            ('^/v1/memories$', {'POST'}, (), '^wait$'),
+            ('^/v1/memories/search$', {'POST'}, (), None),
+            ('^/v1/memories/jobs/[^/]+$', {'GET'}, (), None),
+        ],
+        'http',
+        '',
+    ),
+    # gRPC: a rule names a method path, never an HTTP method
+    'firestore': (
+        'https://firestore.googleapis.com',
+        '',
+        [],
+        '',
+        [('authorization', 'Bearer $accessToken', False)],
+        '',
+        [('^/google\\.firestore\\.v1\\.Firestore/(ListCollectionIds|Commit|BatchGetDocuments)$', set(), (), None)],
+        'grpc',
+        'google-service-account-datastore',
+    ),
+}
+
+
+@pytest.mark.parametrize('name', sorted(DELIVERED_TYPES))
+def test_each_delivered_type_loads_with_its_origin_placements_rules_and_transport(name):
+    """The delivered nodes' connection types: each reaches only its provider, with the calls its node makes."""
+    origin, origin_field, regions, base, auth, custom, allow, transport, token = DELIVERED_TYPES[name]
+    ctype = fixture_types().get(name)
+    assert (ctype.origin, ctype.origin_field, ctype.client_base) == (origin, origin_field, base)
+    assert [(r.id, r.origin) for r in ctype.regions] == regions
+    assert [(p.kind, p.name, p.value.text, p.optional) for p in ctype.auth] == [
+        ('header', header, value, optional) for header, value, optional in auth
+    ]
+    assert ctype.custom_origin_field == custom
+    # an allow list of its node's calls, and no deny list
+    assert ctype.rules.enforced and ctype.rules.deny == ()
+    assert [(rule.url, set(rule.methods), rule.query, rule.query_names) for rule in ctype.rules.allow] == allow
+    assert ctype.transport == transport
+    assert (ctype.token_flow.name if ctype.token_flow else '') == token
+    # no scopes, usage parser, body targets, signer or host template
+    assert not ctype.scoped and not ctype.usage and not ctype.body_targets and ctype.signing is None
+    assert ctype.host_template is None
+
+
+def test_cognee_takes_a_keyless_server_and_a_private_ca():
+    cognee = fixture_types().get('cognee')
+    assert cognee.fields == ('url', 'apikey', 'caCertificate')
+    # a keyless connection sends no x-api-key header at all
+    (placement,) = cognee.auth
+    assert placement.left_out({'url': 'http://localhost:8000'}.get) and placement.left_out({'apikey': ''}.get)
+    assert not placement.left_out({'apikey': 'k'}.get)
+    assert (cognee.tls.ca, cognee.tls.verify) == ('caCertificate', '')
+
+
+def test_xtrace_reaches_production_by_default_and_writes_the_org_id_from_a_plain_field():
+    xtrace = fixture_types().get('xtrace')
+    assert xtrace.fields == ('apikey', 'orgId', 'customEndpoint', 'region')
+    assert xtrace.region(None).id == 'production'
+    # the org id is required and plain; the key alone is secret
+    properties = {prop['name']: prop for prop in fixture_schemas()['xtrace']['properties']}
+    assert properties['orgId'].get('required') is True and not properties['orgId'].get('secret')
+    assert properties['apikey'].get('secret') is True
+
+
+def test_firestore_trades_its_key_for_a_token_and_serves_its_one_grpc_service():
+    types = fixture_types()
+    firestore = types.get('firestore')
+    assert firestore.fields == ('serviceAccountKey', 'accessToken')
+    assert firestore.grpc_services == ('google.firestore.v1.Firestore',)
+    assert types.for_grpc_service('google.firestore.v1.Firestore') is firestore
+    # the client's routing metadata goes on; any other engine metadata is dropped
+    assert firestore.grpc_metadata == ('google-cloud-resource-prefix', 'x-goog-request-params')
+    assert firestore.tls is None
+    # the gRPC types, and the types whose credential is a token the proxy mints
+    assert {t.name for t in types if t.transport == 'grpc'} == {'milvus', 'firestore'}
+    assert {t.name: t.token_flow.name for t in types if t.token_flow} == {
+        'microsoft': 'microsoft-client-credentials',
+        'google_storage': 'google-service-account-storage-read',
+        'firestore': 'google-service-account-datastore',
+    }
 
 
 def test_the_region_field_the_engine_adds_is_a_plain_enum_of_the_ids_by_label():
