@@ -80,7 +80,8 @@ ClickHouse (``src/Parsers/Lexer.cpp``)
 - A character from U+0080 on is refused outside strings, names, comments and heredocs: the server reads some as
   whitespace, some as quotes (U+2018, U+201C) and the rest as errors.
 
-Both: a NUL character and text that is not valid Unicode are refused.
+Both: a NUL character and text that is not valid Unicode are refused. Neither reading has a number token, so a
+placeholder a value would join to a number (a ``.`` before or after it, ``1e-$1``) is refused too.
 """
 
 from __future__ import annotations
@@ -287,6 +288,37 @@ class _Reader:
         return Scan(tuple(self.placeholders), statements, self.first_keyword or '', tuple(self.tokens))
 
 
+def _beside_a_number(sql: str, start: int, end: int, name_char: Callable[[str], bool]) -> None:
+    """
+    Refuse a ``$n`` at ``start..end`` that a value would join to a number: a ``.`` before or after it, or an exponent sign after one.
+
+    Neither scanner reads numbers: ``1.$1`` with 5 is the tokens ``1 . 5`` here, where the server reads the one
+    number ``1.5``; so are ``$1.5``, ``$1.$2`` and ``1e-$1`` (``1e-5``). No string or comment can open that way, but
+    the text sent would not read token for token as the node's, so the placeholder is refused.
+
+    Args:
+        sql: The node's text.
+        start: The placeholder's ``$``.
+        end: Where its digits end.
+        name_char: The dialect's name character test, to find the word an exponent ends.
+
+    Raises:
+        StatementError: The placeholder touches a number.
+    """
+    touches = (start > 0 and sql[start - 1] == '.') or (end < len(sql) and sql[end] == '.')
+    if not touches and start >= 2 and sql[start - 1] in '+-' and sql[start - 2] in 'eE':
+        # The word the e ends is a number's mantissa when it starts with a digit (1e, 15e, the 5e of .5e)
+        word = start - 2
+        while word > 0 and name_char(sql[word - 1]):
+            word -= 1
+        touches = sql[word] in _DIGITS
+    if touches:
+        raise StatementError(
+            "The SQL has a $n placeholder beside a number's . or exponent (1.$1, $1.5, 1e-$1), where the value would "
+            'join the number: put a space or parentheses around the placeholder.'
+        )
+
+
 # ==== MySQL and MariaDB ======================================================
 
 
@@ -367,6 +399,7 @@ def _scan_mysql(sql: str, mode: _Mode, find_placeholders: bool) -> Scan:
                     raise StatementError('The SQL has letters, _ or $ directly after a $n placeholder.')
                 if i > 0 and sql[i - 1] == '@':
                     raise StatementError('The SQL has a $n placeholder right after @, where it names a variable.')
+                _beside_a_number(sql, i, j, _mysql_name_char)
                 reader.placeholders.append((i, j, int(sql[i + 1 : j])))
             i = j
         # Step 5: any other character is punctuation or an operator
@@ -431,6 +464,7 @@ def _clickhouse_dollar(sql: str, i: int, reader: _Reader, find_placeholders: boo
             j += 1
         if j < n and _clickhouse_name_char(sql[j]):
             raise StatementError('The SQL has letters, _ or $ directly after a $n placeholder.')
+        _beside_a_number(sql, i, j, _clickhouse_name_char)
         reader.placeholders.append((i, j, int(sql[i + 1 : j])))
         return j
     # Step 2: the server's heredoc: the $ to the next $ is the delimiter, and it must come again later

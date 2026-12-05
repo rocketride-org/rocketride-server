@@ -38,6 +38,19 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import create_engine, event
 
+# The three client-side drivers' own quoting is what the binding is checked against, so they are gate requirements
+# (packages/ai/tests/requirements.txt): a missing one fails the run, never skips its tests
+try:
+    import psycopg2
+    import pymysql
+    from clickhouse_driver.util import escape as clickhouse_escape
+    from psycopg2 import extensions as psycopg2_extensions
+except ImportError as missing:
+    raise ImportError(
+        f'{missing.name} is not installed: the R10 binding tests check the real drivers (psycopg2-binary, pymysql, '
+        'clickhouse-driver), installed from packages/ai/tests/requirements.txt.'
+    ) from missing
+
 from ai.common.database.db_connection import _run_statement
 from ai.common.database.statements import StatementError
 from ai.common.database.statements_mysql_clickhouse import driver_sql, one_wire_statement
@@ -674,6 +687,36 @@ def test_mysql_a_negative_number_after_a_minus_is_two_minus_signs():
     assert conn.sent == [("SELECT * FROM t WHERE x--1 > 5 AND owner = 'me'", None, SENT_AS_WRITTEN)]
 
 
+def _bytes_as_pymysql_before_1_2(value):
+    """Quote a value as PyMySQL before 1.2 does: a bytes value's bytes as they are (surrogateescape), in quotes."""
+    if isinstance(value, bytes):
+        return "'" + value.decode('ascii', 'surrogateescape').replace('\\', '\\\\').replace("'", "\\'") + "'"
+    return _mysql_quote(value)
+
+
+@pytest.mark.parametrize(
+    'value',
+    [b'\xff\xfeA', b'\xc3\xa9', b"\x80'; DROP TABLE t; --"],
+    ids=['invalid-bytes', 'bytes-that-are-utf8', 'bytes-with-a-quote'],
+)
+def test_mysql_a_bytes_value_with_high_bytes_is_read_as_the_server_reads_it(value):
+    """PyMySQL before 1.2 sends a bytes value's bytes as they are; the check reads them as the server does, and sends.
+
+    Each byte from 0x80 up is a character of its own (never a quote or a backslash), so the value stays in its string.
+    """
+    conn, _cursor = _mysql(quote=_bytes_as_pymysql_before_1_2)
+    _run(conn, 'SELECT $1 AS a', [value])
+    assert conn.sent == [(f'SELECT {_bytes_as_pymysql_before_1_2(value)} AS a', None, SENT_AS_WRITTEN)]
+
+
+def test_mysql_a_lone_surrogate_pymysql_cannot_send_is_refused():
+    """A text value holding a surrogate that stands for no byte cannot be encoded by PyMySQL: refused, nothing sent."""
+    conn, _cursor = _mysql()
+    with pytest.raises(StatementError, match='lone surrogate'):
+        _run(conn, 'SELECT $1 AS a', ['\ud800'])
+    assert conn.sent == []
+
+
 def test_mysql_a_value_that_would_form_a_second_statement_is_refused():
     """A driver whose quoting failed yields text that is not one statement; nothing is sent."""
     conn, _cursor = _mysql(quote=lambda value: f"'{value}'")
@@ -773,6 +816,27 @@ def test_clickhouse_refusals(sql, words):
         driver_sql(sql, ['v'], 'clickhouse')
 
 
+@pytest.mark.parametrize('dialect', ['mysql', 'clickhouse'])
+@pytest.mark.parametrize(
+    'sql',
+    ['SELECT 1.$1', 'SELECT $1.5', 'SELECT $1.$2', 'SELECT 1e-$1', 'SELECT 1.5E+$1', 'SELECT .5e-$1', 'SELECT t.$1'],
+    ids=['dot-before', 'dot-after', 'dot-between', 'exponent-minus', 'exponent-plus', 'fraction-exponent', 'qualified'],
+)
+def test_a_placeholder_a_value_would_join_to_a_number_is_refused(dialect, sql):
+    """Neither scanner reads numbers: 1.$1 with 5 would be 1 . 5 here and the number 1.5 on the server: refused."""
+    with pytest.raises(StatementError, match="beside a number's"):
+        driver_sql(sql, ['5', '6'], dialect)
+
+
+@pytest.mark.parametrize('dialect', ['mysql', 'clickhouse'])
+@pytest.mark.parametrize(
+    'sql', ['SELECT 1. $1', 'SELECT $1 .5', 'SELECT 1e- $1', 'SELECT x1e-$1', 'SELECT size-$1', 'SELECT ($1).x']
+)
+def test_a_placeholder_kept_apart_from_a_number_passes(dialect, sql):
+    """A space or a parenthesis keeps the value apart, and an e that ends a name is no exponent."""
+    assert driver_sql(sql, ['5'], dialect).binds == {'p1': '5'}
+
+
 def test_clickhouse_out_of_range_placeholder_keeps_its_words():
     """A placeholder past the end of params is refused with the words it always had."""
     with pytest.raises(ValueError, match=r'^placeholder \$2 out of range for 1 param\(s\)$'):
@@ -817,7 +881,7 @@ def test_clickhouse_server_side_params_are_refused():
 
 
 # ---------------------------------------------------------------------------
-# The real drivers' own quoting (each skipped where its driver is not installed)
+# The real drivers' own quoting (imported at the top: a missing driver fails the run)
 # ---------------------------------------------------------------------------
 
 #: A text value holding a quote and a backslash.
@@ -830,8 +894,7 @@ def _psycopg2_adapt():
     With no connection psycopg2 does not know the session's standard_conforming_strings, so it doubles a backslash
     (a connection's mogrify with the setting on would not); quotes are doubled either way.
     """
-    extensions = pytest.importorskip('psycopg2.extensions')
-    return lambda value: extensions.adapt(value).getquoted().decode('utf-8')
+    return lambda value: psycopg2_extensions.adapt(value).getquoted().decode('utf-8')
 
 
 @pytest.mark.parametrize(
@@ -856,9 +919,7 @@ def test_postgres_with_psycopg2s_own_quoting(sql, value, wire):
 
 def test_postgres_psycopg2_cannot_quote_a_dict_and_nothing_is_sent():
     """psycopg2 has no quoting for a dict (without Json registered): the driver refuses it and nothing is sent."""
-    quote = _psycopg2_adapt()
-    psycopg2 = pytest.importorskip('psycopg2')
-    conn, _cursor = _postgres(quote=quote)
+    conn, _cursor = _postgres(quote=_psycopg2_adapt())
     with pytest.raises(psycopg2.ProgrammingError):
         _run(conn, 'SELECT $1 AS a', [{'k': 1}])
     assert conn.sent == []
@@ -871,7 +932,6 @@ def _pymysql_connection(backslash=True, client_charset='utf8mb4', sql_mode=None)
     runs, the session read, is answered here with the client charset and the sql_mode; the status flags carry
     NO_BACKSLASH_ESCAPES as the server reports it.
     """
-    pymysql = pytest.importorskip('pymysql')
     if sql_mode is None:
         sql_mode = MYSQL_DEFAULT_MODE + ('' if backslash else ',NO_BACKSLASH_ESCAPES')
 
@@ -972,11 +1032,10 @@ def test_mysql_the_real_sql_mode_decides_ansi_quotes():
 
 def test_mysql_pymysql_escape_item_quotes_as_the_binding_expects():
     """PyMySQL's own escape_item: a negative number unpadded, a quote and a backslash backslash-escaped, no dict."""
-    converters = pytest.importorskip('pymysql.converters')
-    assert converters.escape_item(-1, 'utf8') == '-1'
-    assert converters.escape_item(TRICKY_TEXT, 'utf8') == "'it\\'s \\\\ here'"
+    assert pymysql.converters.escape_item(-1, 'utf8') == '-1'
+    assert pymysql.converters.escape_item(TRICKY_TEXT, 'utf8') == "'it\\'s \\\\ here'"
     with pytest.raises(TypeError):
-        converters.escape_item({'k': 1}, 'utf8')
+        pymysql.converters.escape_item({'k': 1}, 'utf8')
 
 
 @pytest.mark.parametrize(
@@ -997,6 +1056,14 @@ def test_mysql_with_pymysqls_own_mogrify(sql, value, backslash, wire):
     assert conn.sent == [(wire, None, SENT_AS_WRITTEN)]
 
 
+def test_mysql_pymysqls_own_quoting_of_a_bytes_value_with_high_bytes_is_sent():
+    """A bytes value with bytes from 0x80 up binds through the real PyMySQL (X'..' from 1.2, the bytes before it)."""
+    conn = _pymysql_connection()
+    value = b"\xff\x00'x"
+    _run(conn, 'SELECT $1 AS a', [value])
+    assert conn.sent == [(f'SELECT {conn.connection.dbapi_connection.escape(value)} AS a', None, SENT_AS_WRITTEN)]
+
+
 def test_mysql_pymysql_cannot_quote_a_dict_and_nothing_is_sent():
     """PyMySQL refuses a dict as a value: the driver's own error, and nothing is sent."""
     conn = _pymysql_connection()
@@ -1007,7 +1074,6 @@ def test_mysql_pymysql_cannot_quote_a_dict_and_nothing_is_sent():
 
 def _clickhouse_escape():
     """clickhouse-driver's own client: ``substitute_params`` is ``query % escape_params(params, context)``."""
-    escape = pytest.importorskip('clickhouse_driver.util.escape')
 
     class _Client(_ClickHouseClient):
         """The stand-in client, filling values in with clickhouse-driver's escape_params."""
@@ -1015,7 +1081,7 @@ def _clickhouse_escape():
         def substitute_params(self, query, params, context):
             """Exactly ``Client.substitute_params`` with client-side params."""
             (self.rendered if query == ONE_VALUE else self.substituted).append((query, params))
-            return query % escape.escape_params(params, context)
+            return query % clickhouse_escape.escape_params(params, context)
 
     client = _Client()
     return _Conn('clickhouse', 'native', SimpleNamespace(transport=client)), client

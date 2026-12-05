@@ -359,6 +359,34 @@ def _mysql_session(raw) -> Tuple[bool, bool]:
     return backslash_escapes, 'ANSI_QUOTES' in modes
 
 
+def _as_mysql_reads(text: str, encoding: str) -> str:
+    """The text as a UTF-8 MySQL session reads the bytes PyMySQL sends for it.
+
+    PyMySQL before 1.2 writes a bytes value's bytes into the text as they are (``surrogateescape``) and encodes the
+    query the same way, so a byte from 0x80 up goes out as itself. The server reads a byte that opens no valid UTF-8
+    character as one character of its own, never a quote or a backslash (those are below 0x80, and PyMySQL escaped
+    them); here it reads as U+FFFD. The rest of the text is UTF-8 and reads as itself. Every value's text starts and
+    ends with an ASCII character (a quote, a parenthesis, a digit), so reading the values one by one gives the same
+    text as reading the whole statement.
+
+    Args:
+        text: The text PyMySQL made.
+        encoding: PyMySQL's connection encoding (UTF-8; ``_mysql_session`` refuses any other).
+
+    Returns:
+        The text the server reads.
+
+    Raises:
+        StatementError: The text holds a character PyMySQL cannot send (a lone surrogate that stands for no byte).
+    """
+    try:
+        return text.encode(encoding, 'surrogateescape').decode('utf-8', 'replace')
+    except UnicodeEncodeError:
+        raise StatementError(
+            'The SQL with its params filled in is not valid UTF-8 text (it holds a lone surrogate).'
+        ) from None
+
+
 def _mysql_wire(conn: Connection, sql: str, params: list) -> str:
     """The MySQL or MariaDB statement as PyMySQL sends it, its values filled in, checked as one statement.
 
@@ -393,10 +421,14 @@ def _mysql_wire(conn: Connection, sql: str, params: list) -> str:
         own = {key: cursor.mogrify(_ONE_VALUE, {'v': value}) for key, value in bound.binds.items()}
     finally:
         cursor.close()
-    # Step 4: read again in the session's sql_mode, which PyMySQL quoted the values for: one statement, the node's own
-    client_side.one_wire_statement(wire, dialect, bound.first_keyword, **session)
+    # Step 4: read again, as the server reads the bytes PyMySQL sends, in the session's sql_mode, which PyMySQL quoted
+    # the values for: one statement, the node's own
+    encoding = getattr(raw, 'encoding', None) or 'utf8'
+    read = _as_mysql_reads(wire, encoding)
+    client_side.one_wire_statement(read, dialect, bound.first_keyword, **session)
     # Step 5: and outside its values, token for token the node's text
-    _client_side_values_in_place(sql, wire, own, dialect, session)
+    own_read = {key: _as_mysql_reads(text, encoding) for key, text in own.items()}
+    _client_side_values_in_place(sql, read, own_read, dialect, session)
     return wire
 
 
