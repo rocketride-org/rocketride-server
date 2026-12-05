@@ -172,14 +172,34 @@ describe('monitor key scope', () => {
 		const listener = (): void => {
 			heard += 1;
 		};
+		// Both registrations live at once: the same function is heard twice
 		const first = client.subscribeConnected(listener);
-		first();
 		const second = client.subscribeConnected(listener);
-		// The old disposer again: the new registration is not its to remove
+		for (const entry of [...entries]) entry();
+		expect(heard).toBe(2);
+		// The first disposer, twice: it removes its own registration and never the other
 		first();
+		first();
+		heard = 0;
 		for (const entry of [...entries]) entry();
 		expect(heard).toBe(1);
 		second();
 		expect(entries.size).toBe(0);
+	});
+
+	it('a connection listener that ends the login ends the publication: no later listener is told', async () => {
+		const { client } = makeClientShell();
+		const internals = client as unknown as { _connectSubscribers: Set<() => void>; _lifecycleOperation: unknown; _publishConnected(operation: unknown): Promise<void> };
+		internals._connectSubscribers = new Set();
+		const operation = makeCurrentOperation(client);
+		const heard: string[] = [];
+		client.subscribeConnected(() => {
+			heard.push('first');
+			// What a disconnect() from inside the listener does to the login under way
+			internals._lifecycleOperation = null;
+		});
+		client.subscribeConnected(() => heard.push('second'));
+		await expect(internals._publishConnected(operation)).rejects.toThrow();
+		expect(heard).toEqual(['first']);
 	});
 });

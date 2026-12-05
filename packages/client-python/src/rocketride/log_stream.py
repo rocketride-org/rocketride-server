@@ -365,6 +365,13 @@ class LogEventStream:
         # The clock when the stored catalog was asked for, and when it was
         # stored.
         self._catalog_asked_at = 0
+        # The clock when the catalog was last declared stale (a reconnect, a
+        # run's end, a failed read). Only a catalog ASKED after it counts as
+        # fresh: an answer that was already on its way when the catalog was
+        # declared stale is stored like any other (the catalog only moves
+        # forward) but does not satisfy the declaration, so it cannot
+        # quietly undo it.
+        self._stale_at = 0
         self._catalog_stored_at = 0
         # When the last catch-up a gap asked for began (wall-clock seconds):
         # paces the ones a run of gaps asks for.
@@ -645,7 +652,12 @@ class LogEventStream:
 
     async def _refresh_timeline(self, force: bool = False) -> None:
         """Fetch/refresh the timeline (chapters + segment spans) when stale."""
-        if not force and self._timeline is not None and time.time() - self._timeline_at < _TIMELINE_TTL_S:
+        if (
+            not force
+            and self._timeline is not None
+            and self._catalog_asked_at > self._stale_at
+            and time.time() - self._timeline_at < _TIMELINE_TTL_S
+        ):
             return
         # Two reads can be in flight at once (two transport calls, a bucket
         # split), and the slower answer may be the OLDER one: it is dropped,
@@ -763,9 +775,21 @@ class LogEventStream:
 
         live = pos == 'live'
         base = time.time() if live else float(pos)
-        seg = await self._ensure_covering_segment(base)
-        if generation != self._generation or self._closed:
-            return False
+        # ONE span decides both what is read and where the watermark's floor
+        # is. A catalog stored while the segment was being read may put the
+        # position in another span (the recording rolled): the floor of the
+        # new span over the events of the old one would call an event at or
+        # before the position a "later" one. The position is resolved again
+        # until the span it was read from is still the one that covers it.
+        span = self._covering_span(base)
+        while True:
+            seg = await self._ensure_segment(span['id']) if span is not None else None
+            if generation != self._generation or self._closed:
+                return False
+            now = self._covering_span(base)
+            if (now or {}).get('id') == (span or {}).get('id'):
+                break
+            span = now
 
         self._pinned = live
         self._base_pos = base
@@ -777,7 +801,7 @@ class LogEventStream:
         # the CATALOG's (the covering span), so it holds even when that
         # segment could not be materialised (one that rolled and holds
         # nothing yet)
-        first = (self._covering_span(base) or {}).get('seq')
+        first = (span or {}).get('seq')
         floor = first - 1 if isinstance(first, int) else 0
         self._watermark = max(floor, self._last_seq_at_or_before(seg, float('inf') if live else base))
         return True
@@ -1269,11 +1293,12 @@ class LogEventStream:
 
         def report(error: BaseException) -> None:
             """Tell the client's debug channel, best effort; the stream goes on."""
-            text = f'LogEventStream: the callback failed on an item and delivery goes on: {error}'
-            # The debug channel ends in the caller's own on_debug_message,
-            # and one that raises must not stop the stream the report says
+            # Best effort, the wording included: the debug channel ends in
+            # the caller's own on_debug_message, and an exception's own
+            # __str__ may raise. Neither may stop the stream the report says
             # goes on
             try:
+                text = f'LogEventStream: the callback failed on an item and delivery goes on: {error}'
                 debug = getattr(self._client, 'debug_message', None)
                 if callable(debug):
                     debug(text)
@@ -1325,7 +1350,8 @@ class LogEventStream:
         # the early return below (the segment that opened while the
         # connection was down would never be read)
         if fresh and not self._closed:
-            self._timeline_at = 0.0
+            self._clock += 1
+            self._stale_at = self._clock
         if not self._direct or not self._playing or self._closed or self._callback is None:
             return
         self._direct = False
@@ -1469,7 +1495,8 @@ class LogEventStream:
                 # failed because it is gone (trimmed) is no longer listed,
                 # and the walk passes it instead of asking for it every
                 # second for ever
-                self._timeline_at = 0.0
+                self._clock += 1
+                self._stale_at = self._clock
                 await asyncio.sleep(_SHOW_RETRY_S)
                 continue
             if nxt is None:
@@ -1580,6 +1607,14 @@ class LogEventStream:
             for i in range(start, len(spans)):
                 seg_id = spans[i]['id']
                 seg = await self._ensure_segment(seg_id)
+                # An empty answer for a span the catalog shows FOLLOWED by
+                # another has a time too. Asked before that catalog was
+                # stored (a fetch another reader had on its way), it may
+                # predate the span's events: the walk would pass them, and
+                # they would be below the watermark for good. It is asked
+                # again, once: the new answer is later than the catalog
+                if seg is None and i < len(spans) - 1 and self._empty_at.get(seg_id, 0) < self._catalog_stored_at:
+                    seg = await self._ensure_segment(seg_id)
                 if seg is None:
                     # A span whose segment holds nothing (trimmed, or not
                     # written yet) has nothing to deliver. For the LAST span

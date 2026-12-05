@@ -191,11 +191,16 @@ def test_a_listener_registered_twice_is_two_registrations_and_a_disposer_removes
     def listener():
         heard.append(1)
 
+    # Both registrations live at once: the same function is heard twice
     first = shell.subscribe_connected(listener)
-    first()
     second = shell.subscribe_connected(listener)
-    # The old disposer again: the new registration is not its to remove
+    for entry in list(shell._connect_subscribers):
+        entry()
+    assert heard == [1, 1]
+    # The first disposer, twice: it removes its own registration and never the other
     first()
+    first()
+    heard.clear()
     for entry in list(shell._connect_subscribers):
         entry()
     assert heard == [1]

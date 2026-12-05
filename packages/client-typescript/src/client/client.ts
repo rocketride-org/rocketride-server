@@ -1036,6 +1036,10 @@ export class RocketRideClient extends DAPClient {
 					// Nothing to tell it with
 				}
 			}
+			// A listener that ended this login (it disconnected, or a newer
+			// login took over) ends the publication: nothing more is told of
+			// a connection that is no longer the client's
+			this._assertCurrentOperation(operation);
 		}
 		if (this._callerOnConnected) {
 			try {

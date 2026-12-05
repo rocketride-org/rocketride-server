@@ -195,7 +195,7 @@ async def _settle(seconds=0.05):
     await asyncio.sleep(seconds)
 
 
-async def _stalled(client):
+async def _stalled(client, reader=None, seconds=2.0):
     """
     Wait until the read a ``stall()`` was set for has been asked.
 
@@ -204,8 +204,24 @@ async def _stalled(client):
     sleep does not wait that long (on Windows, a sleep under the clock's
     resolution returns after two turns): the test's own next read would take
     the stall instead.
+
+    The wait is bounded, and it fails the test with the reason: a reader
+    that ended without asking (it raised, or it answered from a cache it
+    should not have had) never takes the stall.
+
+    Args:
+        client: The harness client whose stall is waited for.
+        reader: The task expected to ask the read, when the test started one.
+        seconds: How long to wait before failing.
     """
+    deadline = asyncio.get_running_loop().time() + seconds
     while client.held is not None:
+        if reader is not None and reader.done():
+            if not reader.cancelled() and reader.exception() is not None:
+                raise reader.exception()
+            raise AssertionError('the reader ended without asking the read the stall was set for')
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError(f'no read was asked within {seconds} s: the stall was never taken')
         await asyncio.sleep(0)
 
 
@@ -1421,7 +1437,7 @@ def test_a_read_already_in_flight_is_not_taken_for_a_read_of_a_segment_sealed_af
         # Another reader of the session asks for the last segment, and the answer is slow
         release = client.stall()
         other = asyncio.ensure_future(session._extend_segment(session._cache[0]))
-        await _stalled(client)
+        await _stalled(client, other)
         # Then 7 is recorded in it, it is sealed, and the next segment opens at 8
         _record_more(client, 7)
         rolled = [_line('output', seq, seq - 1, output=f'rolled {seq}\n') for seq in (8, 9)]
@@ -1457,7 +1473,7 @@ def test_an_empty_answer_for_the_last_segment_has_a_time_too():
         # Another reader asks for that segment while it is still empty, and the answer is slow
         release = client.stall()
         other = asyncio.ensure_future(session._ensure_segment(1))
-        await _stalled(client)
+        await _stalled(client, other)
         # 7, 8 and 9 are recorded; only 9 reaches this connection
         rolled = [_line('output', seq, seq - 1, output=f'rolled {seq}\n') for seq in (7, 8, 9)]
         client.segments[1] = '\n'.join([_KEYFRAME, *rolled]) + '\n'
@@ -1472,6 +1488,110 @@ def test_an_empty_answer_for_the_last_segment_has_a_time_too():
         await _settle()
         # One asked before the arrival does not prove the gap empty
         assert _seqs(resumed) == [7, 8, 9]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_catalog_answer_that_was_on_its_way_when_the_connection_came_back_does_not_undo_the_reconnect():
+    async def body():
+        client = _recorded_run()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        await session.show('live', 0, items.append)
+        await _settle()
+
+        # 8 arrives across a gap (7 and 8 are on disk), and the catch-up's read of the segment is slow
+        _record_more(client, 7)
+        _record_more(client, 8)
+        release_segment = client.stall()
+        client.push('output', _live(8, output='after the gap\n'))
+        await _stalled(client)
+        # Another reader asks for the catalog, and that answer is slow too: it is the catalog as it is NOW
+        release_catalog = client.stall()
+        other = asyncio.ensure_future(session._refresh_timeline(force=True))
+        await _stalled(client, other)
+        # The connection drops and comes back. Meanwhile the recording rolled:
+        # 9 and 10 were recorded in a new segment and sent to no one
+        rolled = [_line('output', seq, seq - 1, output=f'rolled {seq}\n') for seq in (9, 10)]
+        client.segments[1] = '\n'.join([_KEYFRAME, *rolled]) + '\n'
+        client.timeline['segments'].append(
+            {'id': 1, 'seq': 9, 'startTime': BASE + 8, 'endTime': BASE + 9, 'chapterStart': False}
+        )
+        client.reconnect()
+        # The old catalog arrives AFTER the reconnect, then the segment
+        release_catalog.set()
+        await other
+        release_segment.set()
+        await _settle()
+        # It was asked before the reconnect: stored, but not taken for a fresh one
+        assert _seqs(items) == [7, 8, 9, 10]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_an_empty_answer_for_a_span_that_is_no_longer_the_last_is_asked_again():
+    async def body():
+        client = _recorded_run()
+        # The recording rolled: a second segment is listed, and nothing is written to it yet
+        client.timeline['segments'].append(
+            {'id': 1, 'seq': 7, 'startTime': BASE + 6, 'endTime': BASE + 6, 'chapterStart': False}
+        )
+        session = LogEventStream(client, PROJECT, SOURCE)
+        await session.show('live', 0, _ignore)
+        await _settle()
+        session.pause()
+
+        # Another reader asks for that segment while it is still empty, and the answer is slow
+        release = client.stall()
+        other = asyncio.ensure_future(session._ensure_segment(1))
+        await _stalled(client, other)
+        # 7 is recorded in it, it is sealed, and a third segment opens with 8 and 9
+        client.segments[1] = '\n'.join([_KEYFRAME, _line('output', 7, 6, output='in the second segment\n')]) + '\n'
+        rolled = [_line('output', seq, seq - 1, output=f'rolled {seq}\n') for seq in (8, 9)]
+        client.segments[2] = '\n'.join([_KEYFRAME, *rolled]) + '\n'
+        client.timeline['segments'].append(
+            {'id': 2, 'seq': 8, 'startTime': BASE + 7, 'endTime': BASE + 8, 'chapterStart': False}
+        )
+        # The session reads the catalog that lists the third segment, and the stream resumes while the slow answer is still out
+        await session._refresh_timeline(force=True)
+        resumed = []
+        await session.play(None, 0, resumed.append)
+        await _settle()
+        release.set()
+        await other
+        await _settle()
+        # "Nothing there" was asked before 7 was written: the walk asks again before it goes on to the third segment
+        assert _seqs(resumed) == [7, 8, 9]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_a_position_is_read_from_the_span_that_covers_it_when_the_read_ends():
+    async def body():
+        client = _recorded_run()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        await _settle(0.02)
+        # The seek's catalog read, and then its segment read, are both slow
+        release_catalog = client.stall()
+        seeking = asyncio.ensure_future(session.seek(BASE + 50))
+        await _stalled(client, seeking)
+        release_segment = client.stall()
+        release_catalog.set()
+        await _stalled(client, seeking)
+        # The recording rolled meanwhile: 7 was recorded at BASE + 40, BEFORE the position, in a new segment
+        client.segments[1] = '\n'.join([_KEYFRAME, _line('output', 7, 40, output='before the position\n')]) + '\n'
+        client.timeline['segments'].append(
+            {'id': 1, 'seq': 7, 'startTime': BASE + 40, 'endTime': BASE + 40, 'chapterStart': False}
+        )
+        await session._refresh_timeline(force=True)
+        release_segment.set()
+        await seeking
+        await session.play(None, 0, items.append)
+        await _settle()
+        # 7 is part of the state AT the position, never an event after it
+        assert _seqs(items) == []
         session.close_event_stream()
 
     asyncio.run(body())
@@ -1585,6 +1705,28 @@ def test_a_debug_callback_that_raises_while_the_failure_is_reported_stops_nothin
             items.append(item)
             if 'event' in item and item['event']['body']['logSeq'] == 3:
                 raise RuntimeError('the consumer failed')
+
+        await session.show(BASE - 50, 0, on_item)
+        await _settle()
+        assert _seqs(items) == [1, 2, 3, 4, 5, 6]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_an_exception_that_cannot_even_be_put_into_words_stops_nothing():
+    class Wordless(Exception):
+        def __str__(self):
+            raise RuntimeError('no words')
+
+    async def body():
+        client = _recorded_run()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+
+        def on_item(item):
+            items.append(item)
+            if 'event' in item and item['event']['body']['logSeq'] == 3:
+                raise Wordless()
 
         await session.show(BASE - 50, 0, on_item)
         await _settle()

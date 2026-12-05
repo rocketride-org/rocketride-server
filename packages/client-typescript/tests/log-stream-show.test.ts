@@ -1303,6 +1303,110 @@ describe('LogEventStream disk first', () => {
 		expect(client.readLog.length).toBe(asked);
 	});
 
+	it('a catalog answer that was on its way when the connection came back does not undo the reconnect', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		const internals = session as unknown as { refreshTimeline(force: boolean): Promise<void> };
+
+		// 8 arrives across a gap (7 and 8 are on disk), and the catch-up's read of the segment is slow
+		recordMore(client, 7);
+		recordMore(client, 8);
+		const releaseSegment = client.stall();
+		client.push('output', live(8, { output: 'after the gap\n' }));
+		await settle();
+		// Another reader asks for the catalog, and that answer is slow too: it is the catalog as it is NOW
+		const releaseCatalog = client.stall();
+		const other = internals.refreshTimeline(true);
+		// The connection drops and comes back. Meanwhile the recording rolled:
+		// 9 and 10 were recorded in a new segment and sent to no one
+		client.segments.set(1, [KEYFRAME, ...[9, 10].map((seq) => line('output', seq, seq - 1, { output: `rolled ${seq}\n` }))].join('\n') + '\n');
+		client.timeline.segments.push({ id: 1, seq: 9, startTime: BASE + 8, endTime: BASE + 9, chapterStart: false });
+		client.reconnect();
+		// The old catalog arrives AFTER the reconnect, then the segment
+		releaseCatalog();
+		await other;
+		releaseSegment();
+		await settle();
+		// It was asked before the reconnect: stored, but not taken for a fresh one
+		expect(seqsOf(items)).toEqual([7, 8, 9, 10]);
+		session.closeEventStream();
+	});
+
+	it('an empty answer for a span that is no longer the last is asked again before the walk passes it', async () => {
+		const client = recordedRun();
+		// The recording rolled: a second segment is listed, and nothing is written to it yet
+		client.timeline.segments.push({ id: 1, seq: 7, startTime: BASE + 6, endTime: BASE + 6, chapterStart: false });
+		const { session } = open(client);
+		await session.show('live', 0, () => undefined);
+		await settle();
+		session.pause();
+		const internals = session as unknown as { ensureSegment(id: number): Promise<unknown>; refreshTimeline(force: boolean): Promise<void> };
+
+		// Another reader asks for that segment while it is still empty, and the answer is slow
+		const release = client.stall();
+		const other = internals.ensureSegment(1);
+		// 7 is recorded in it, it is sealed, and a third segment opens with 8 and 9
+		client.segments.set(1, [KEYFRAME, line('output', 7, 6, { output: 'in the second segment\n' })].join('\n') + '\n');
+		client.segments.set(2, [KEYFRAME, ...[8, 9].map((seq) => line('output', seq, seq - 1, { output: `rolled ${seq}\n` }))].join('\n') + '\n');
+		client.timeline.segments.push({ id: 2, seq: 8, startTime: BASE + 7, endTime: BASE + 8, chapterStart: false });
+		// The session reads the catalog that lists the third segment, and the stream resumes while the slow answer is still out
+		await internals.refreshTimeline(true);
+		const resumed: LogShowItem[] = [];
+		void session.play(undefined, 0, (item) => resumed.push(item as LogShowItem));
+		await settle();
+		release();
+		await other;
+		await settle();
+		// "Nothing there" was asked before 7 was written: the walk asks again before it goes on to the third segment
+		expect(seqsOf(resumed)).toEqual([7, 8, 9]);
+		session.closeEventStream();
+	});
+
+	it('a position is read from the span that covers it when the read ends: a catalog stored meanwhile sends it round again', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		const internals = session as unknown as { refreshTimeline(force: boolean): Promise<void> };
+		// The seek's catalog read, and then its segment read, are both slow
+		const releaseCatalog = client.stall();
+		const seeking = session.seek(BASE + 50);
+		const releaseSegment = client.stall();
+		releaseCatalog();
+		await settle();
+		// The recording rolled meanwhile: 7 was recorded at BASE + 40, BEFORE the position, in a new segment
+		client.segments.set(1, [KEYFRAME, line('output', 7, 40, { output: 'before the position\n' })].join('\n') + '\n');
+		client.timeline.segments.push({ id: 1, seq: 7, startTime: BASE + 40, endTime: BASE + 40, chapterStart: false });
+		await internals.refreshTimeline(true);
+		releaseSegment();
+		await seeking;
+		await session.play(undefined, 0, (item) => items.push(item as LogShowItem));
+		await settle();
+		// 7 is part of the state AT the position, never an event after it
+		expect(seqsOf(items)).toEqual([]);
+		session.closeEventStream();
+	});
+
+	it("a walk closed while it waited for another reader's read starts none of its own", async () => {
+		const client = recordedRun();
+		const { session } = open(client);
+		await session.show('live', 0, () => undefined);
+		await settle();
+		const internals = session as unknown as { cache: Map<number, unknown>; extendSegment(seg: unknown): Promise<void> };
+		// Another reader's read of the last segment is slow
+		const release = client.stall();
+		const other = internals.extendSegment(internals.cache.get(0));
+		// The connection comes back: the loop reads the catalog, and waits for that read before making its own
+		client.reconnect();
+		await settle();
+		session.closeEventStream();
+		const asked = client.readLog.length;
+		release();
+		await other;
+		await settle();
+		expect(client.readLog.length).toBe(asked);
+	});
+
 	it('a segment evicted while its reader waited is not put back by the touch', async () => {
 		const client = recordedRun();
 		const { session } = open(client);
@@ -1377,6 +1481,19 @@ describe('LogEventStream disk first', () => {
 		await session.show(BASE - 50, 0, (item) => {
 			items.push(item);
 			if (item.event?.body.logSeq === 3) throw new Error('the consumer failed');
+		});
+		await settle();
+		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
+		session.closeEventStream();
+	});
+
+	it('a thrown value that cannot even be put into words stops nothing', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show(BASE - 50, 0, (item) => {
+			items.push(item);
+			// No prototype, so no toString: String(value) throws
+			if (item.event?.body.logSeq === 3) throw Object.create(null);
 		});
 		await settle();
 		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);

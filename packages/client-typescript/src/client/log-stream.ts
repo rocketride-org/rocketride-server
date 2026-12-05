@@ -299,6 +299,15 @@ export class LogEventStream {
 	private arrivals = new WeakMap<LogEvent, number>();
 	/** The clock when the stored catalog was asked for, and when it was stored. */
 	private catalogAskedAt = 0;
+	/**
+	 * The clock when the catalog was last declared stale (a reconnect, a
+	 * run's end, a failed read). Only a catalog ASKED after it counts as
+	 * fresh: an answer that was already on its way when the catalog was
+	 * declared stale is stored like any other (the catalog only moves
+	 * forward) but does not satisfy the declaration, so it cannot quietly
+	 * undo it.
+	 */
+	private staleAt = 0;
 	private catalogStoredAt = 0;
 	/** When the last catch-up a gap asked for began (wall-clock ms): paces the ones a run of gaps asks for. */
 	private caughtUpAt = 0;
@@ -542,7 +551,7 @@ export class LogEventStream {
 
 	/** Fetch/refresh the timeline (chapters + segment spans) when stale. */
 	private async refreshTimeline(force = false): Promise<void> {
-		if (!force && this.timeline && Date.now() - this.timelineAt < TIMELINE_TTL_MS) return;
+		if (!force && this.timeline && this.catalogAskedAt > this.staleAt && Date.now() - this.timelineAt < TIMELINE_TTL_MS) return;
 		// Two reads can be in flight at once (two transport calls, a bucket
 		// split), and the slower answer may be the OLDER one: it is dropped,
 		// so the catalog only ever moves forward. Its caller then reads the
@@ -632,8 +641,21 @@ export class LogEventStream {
 		if (generation !== this.generation || this.closed) return false;
 
 		const base = pos === 'live' ? Date.now() / 1000 : pos;
-		const seg = await this.ensureCoveringSegment(base);
-		if (generation !== this.generation || this.closed) return false;
+		// ONE span decides both what is read and where the watermark's floor
+		// is. A catalog stored while the segment was being read may put the
+		// position in another span (the recording rolled): the floor of the
+		// new span over the events of the old one would call an event at or
+		// before the position a "later" one. The position is resolved again
+		// until the span it was read from is still the one that covers it.
+		let span = this.coveringSpan(base);
+		let seg: CachedSegment | null;
+		for (;;) {
+			seg = span?.id !== undefined ? await this.ensureSegment(span.id) : null;
+			if (generation !== this.generation || this.closed) return false;
+			const now = this.coveringSpan(base);
+			if (now?.id === span?.id) break;
+			span = now;
+		}
 
 		this.pinned = pos === 'live';
 		this.basePos = base;
@@ -644,7 +666,7 @@ export class LogEventStream {
 		// replay every earlier segment as "later events". The floor is the
 		// CATALOG's (the covering span), so it holds even when that segment
 		// could not be materialised (one that rolled and holds nothing yet)
-		const floor = this.coveringSpan(base)?.seq;
+		const floor = span?.seq;
 		this.watermark = Math.max(typeof floor === 'number' ? floor - 1 : 0, this.lastSeqAtOrBefore(seg, pos === 'live' ? Number.POSITIVE_INFINITY : base));
 		return true;
 	}
@@ -1069,11 +1091,12 @@ export class LogEventStream {
 	 */
 	private deliver<T>(cb: (item: T) => void, item: T): void {
 		const report = (error: unknown): void => {
-			const text = `LogEventStream: the callback failed on an item and delivery goes on: ${error instanceof Error ? error.message : String(error)}`;
-			// Best effort: the debug channel ends in the caller's own
-			// `onDebugMessage`, and one that throws must not stop the stream
-			// the report says goes on
+			// Best effort, the wording included: the debug channel ends in
+			// the caller's own `onDebugMessage`, and a thrown value need not
+			// even convert to a string (`Object.create(null)`). Neither may
+			// stop the stream the report says goes on
 			try {
+				const text = `LogEventStream: the callback failed on an item and delivery goes on: ${error instanceof Error ? error.message : String(error)}`;
 				const debug = (this.client as { debugMessage?: (message: string) => void }).debugMessage;
 				if (typeof debug === 'function') debug.call(this.client, text);
 				else console.log(text);
@@ -1112,7 +1135,7 @@ export class LogEventStream {
 		// reconnect that lands while a loop is walking must not be lost with
 		// the early return below (the segment that opened while the
 		// connection was down would never be read)
-		if (fresh && !this.closed) this.timelineAt = 0;
+		if (fresh && !this.closed) this.staleAt = ++this.clock;
 		if (!this.direct || !this.playing || this.closed || !this.callback) return;
 		this.direct = false;
 		this.basePos = this.position();
@@ -1328,7 +1351,7 @@ export class LogEventStream {
 		// The retry reads the catalog again first: a segment that failed
 		// because it is gone (trimmed) is no longer listed, and the walk
 		// passes it instead of asking for it every second for ever
-		this.timelineAt = 0;
+		this.staleAt = ++this.clock;
 		this.timer = setTimeout(() => void this.pump(epoch), SHOW_RETRY_MS);
 	}
 
@@ -1388,8 +1411,18 @@ export class LogEventStream {
 			let lastCheckedAt = Number.POSITIVE_INFINITY;
 			for (let i = from; i < spans.length; i++) {
 				const segId = spans[i].id as number;
-				const seg = await this.ensureSegment(segId);
+				let seg = await this.ensureSegment(segId);
 				if (retired()) return null;
+				// An empty answer for a span the catalog shows FOLLOWED by
+				// another has a time too. Asked before that catalog was stored
+				// (a fetch another reader had on its way), it may predate the
+				// span's events: the walk would pass them, and they would be
+				// below the watermark for good. It is asked again, once: the
+				// new answer is later than the catalog
+				if (!seg && i < spans.length - 1 && (this.emptyAt.get(segId) ?? 0) < this.catalogStoredAt) {
+					seg = await this.ensureSegment(segId);
+					if (retired()) return null;
+				}
 				if (!seg) {
 					// A span whose segment holds nothing (trimmed, or not
 					// written yet) has nothing to deliver. For the LAST span
@@ -1403,7 +1436,7 @@ export class LogEventStream {
 				const more = idx >= seg.events.length ? this.mayHoldMore(seg, spans[i + 1]?.seq) : false;
 				if (more) {
 					if (more === 'gap' && !(await gapRead())) return null;
-					await this.extendSegment(seg);
+					await this.extendSegment(seg, retired);
 					if (retired()) return null;
 					idx = firstSeqAbove(seg.events, this.watermark);
 				}
@@ -1583,11 +1616,14 @@ export class LogEventStream {
 	 * segment on a read made before its last event was written, and that
 	 * event would be below the watermark for good.
 	 */
-	private async extendSegment(seg: CachedSegment): Promise<void> {
+	private async extendSegment(seg: CachedSegment, retired?: () => boolean): Promise<void> {
 		const earlier = seg.extending;
 		if (earlier) {
 			// Its failure is its own caller's; this one reads again
 			await earlier.catch(() => undefined);
+			// A walk retired while it waited (closed, paused, replaced) asks
+			// for nothing of its own
+			if (retired?.()) return;
 			if (seg.extending) return seg.extending;
 		}
 		const reading = this.readSegment(seg).finally(() => {
