@@ -397,7 +397,12 @@ Error read() noexcept {
         // is used (no error text is asked for). The whole line is one JSON
         // value: anything but whitespace after it, a comment included, is
         // refused (failIfExtra; the old Reader stopped at the value's end).
-        // A line may end in CR (a CRLF writer)
+        // strictRoot is what makes failIfExtra refuse a bare token after the
+        // value in this jsoncpp: without it, trailing text that lexes as an
+        // error token (`{...}garbage`) passes (jsonCpp.cpp, OurReader::parse).
+        // It also requires an object or array root, which refuses nothing a
+        // valid line can be (checkShape wants an object). A line may end in
+        // CR (a CRLF writer)
         size_t end = length;
         if (end && text[end - 1] == '\r') --end;
         json::Value parsed;
@@ -407,6 +412,7 @@ Error read() noexcept {
             builder["collectComments"] = false;
             builder["allowComments"] = false;
             builder["failIfExtra"] = true;
+            builder["strictRoot"] = true;
             const std::unique_ptr<json::CharReader> reader{
                 builder.newCharReader()};
             parsedOk = reader->parse(text, text + end, &parsed, nullptr);
