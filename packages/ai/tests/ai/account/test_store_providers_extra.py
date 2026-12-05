@@ -308,11 +308,23 @@ def test_s3_is_no_such_key_error_recognises_class_name():
 
 
 @pytest.mark.asyncio
-async def test_azure_write_bytes_uploads_the_bytes_unchanged(azure_store, azure_mocks):
+async def test_azure_write_object_uploads_the_bytes_unchanged(azure_store, azure_mocks):
     """Bytes from 0x80 up are uploaded as they are, never re-encoded as UTF-8 text."""
     _, mock_blob = azure_mocks
-    await azure_store.write_bytes('seg/0.jsonl', b'\xff\x00\x80ok')
+    await azure_store.write_object('seg/0.jsonl', b'\xff\x00\x80ok')
     mock_blob.upload_blob.assert_called_once_with(b'\xff\x00\x80ok', overwrite=True)
+
+
+@pytest.mark.asyncio
+async def test_azure_write_bytes_still_pairs_with_read_bytes(azure_store, azure_mocks):
+    """write_bytes is left as it was: what it stored is read back whole by read_bytes, so data already stored that way still reads."""
+    _, mock_blob = azure_mocks
+    stored = {}
+    mock_blob.upload_blob.side_effect = lambda data, overwrite=True: stored.update(blob=data)
+    mock_blob.download_blob.side_effect = lambda: Mock(readall=Mock(return_value=stored['blob']))
+    payload = bytes(range(256))
+    await azure_store.write_bytes('dist/app.bin', payload)
+    assert await azure_store.read_bytes('dist/app.bin') == payload
 
 
 @pytest.mark.asyncio

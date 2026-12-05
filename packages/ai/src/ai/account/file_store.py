@@ -989,7 +989,9 @@ class FileStore:
             raise StorageError(f'File already open for writing: {path}')
         self._write_locks.add(full_path)
         try:
-            await self._store.write_bytes(full_path, data)
+            # The bytes as given, so what read() returns through the handle
+            # API is exactly them, on every backend (IStore.write_object)
+            await self._store.write_object(full_path, data)
         finally:
             self._write_locks.discard(full_path)
         return len(data)

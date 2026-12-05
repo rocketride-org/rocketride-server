@@ -61,14 +61,17 @@ class AzureBlobStore(IStore):
         retry=retry_if_exception_type((ConnectionError, TimeoutError)),
         reraise=True,
     )
-    async def write_bytes(self, filename: str, data: bytes) -> None:
+    async def write_object(self, filename: str, data: bytes) -> None:
         """
-        Write bytes to Azure Blob unchanged, with retry logic.
+        Upload bytes to Azure Blob unchanged, in one request, with retry logic.
 
-        The base class's ``write_bytes`` goes through ``write_file`` as
-        Latin-1 text, which this store uploads as UTF-8: every byte from 0x80
-        up became two in the blob. Bytes are uploaded as they are, in one
-        request (``FileStore.put_bytes``'s whole-or-nothing write).
+        ``write_bytes`` (the base class's) is left as it is: it goes through
+        ``write_file`` as Latin-1 text, which this store uploads as UTF-8, and
+        the base ``read_bytes`` undoes that. Data already stored that way (app
+        builds, seeded apps) keeps being read correctly. This method is the
+        one that stores the bytes as given, for callers that read them back
+        with the handle API, which returns the blob's raw bytes
+        (``FileStore.put_bytes``).
 
         Retries with exponential backoff on connection or timeout errors.
         """

@@ -294,6 +294,32 @@ class IStore(ABC):
         """
         await self.write_file(filename, data.decode('latin-1'))
 
+    async def write_object(self, filename: str, data: bytes) -> None:
+        """
+        Store ``data`` as the whole object at ``filename``, its bytes exactly as given, in one request.
+
+        What the handle API (``open_read`` / ``read_chunk``) reads back is
+        then ``data`` itself: the twin of a write through the handle API, in
+        one request. ``write_bytes`` does not promise that on every backend:
+        the base one goes through ``write_file`` as Latin-1 text, which a
+        text backend may store re-encoded (Azure stores it as UTF-8), and it
+        is undone only by the base ``read_bytes``. Existing data written that
+        way keeps being read that way; this method is for callers that read
+        with the handle API (``FileStore.put_bytes``).
+
+        A write that does not complete leaves the object as it was.
+
+        Args:
+            filename: Relative path to the file.
+            data: The object's whole content.
+
+        Raises:
+            StorageError: If the write fails.
+        """
+        # Every backend whose write_bytes stores the bytes as given (the
+        # filesystem, S3) is this already; a backend that does not overrides it
+        await self.write_bytes(filename, data)
+
     async def read_bytes(self, filename: str) -> bytes:
         """
         Read binary data from file.
