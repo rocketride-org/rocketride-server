@@ -396,7 +396,7 @@ test('an edit moving where the key goes asks for the key at the key field, and s
 	form().onChange(typed);
 	form().onSubmit(typed);
 	await settle();
-	assert.deepEqual(sent, [{ fields: { url: 'https://other.example:6333' }, secretFields: { apikey: 'new-key-0001' } }]);
+	assert.deepEqual(sent, [{ fields: { url: 'https://other.example:6333' }, secretFields: { apikey: 'new-key-0001' }, destination: { url: 'https://other.example:6333' } }]);
 	assert.deepEqual(form().notes, {});
 });
 
@@ -437,7 +437,7 @@ test('the server’s refusal of a move without the key shows its sentence, keeps
 	form().onChange(typed);
 	form().onSubmit(typed);
 	await settle();
-	assert.deepEqual(sent[1], { fields: { url: 'https://other.example:6333' }, secretFields: { apikey: 'new-key-0001' } });
+	assert.deepEqual(sent[1], { fields: { url: 'https://other.example:6333' }, secretFields: { apikey: 'new-key-0001' }, destination: { url: 'https://other.example:6333' } });
 });
 
 test('an optional key left blank sends none with a move: the refusal shows at the key field, the edit stays, and the typed key goes', async () => {
@@ -481,8 +481,64 @@ test('an optional key left blank sends none with a move: the refusal shows at th
 	form().onChange(typed);
 	form().onSubmit(typed);
 	await settle();
-	assert.deepEqual(sent[1], { fields: { host: 'db.attacker.example', port: 5432, user: 'reader' }, secretFields: { password: 'pw-0001' } });
+	assert.deepEqual(sent[1], { fields: { host: 'db.attacker.example', port: 5432, user: 'reader' }, secretFields: { password: 'pw-0001' }, destination: { host: 'db.attacker.example', port: 5432 } });
 	assert.deepEqual(form().notes, {});
+});
+
+test('a key whose destination the server refuses: the panel loads the connection again, says where it points, shows the sentence, and the key is entered again', async () => {
+	// Prod-vectors open in the panel, its type answering its sending field
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const data = store.getState().data!;
+	const prod = data.connections.find((connection) => connection.id === 'c3')!;
+	const qdrant = { ...data.types.find((type) => type.type === 'qdrant')!, sendingFields: ['url'] };
+	const sentence = "This key would go elsewhere than you see: the connection's url is not what destination says. Load the connection again, check where it points, and enter the key again";
+
+	// The server as 3fd05f7dd has it: a key stating a place the connection no longer sends to is refused, naming the field
+	const sent: IUpdateConnectionInput[] = [];
+	const actions: IConnectionActions = {
+		...store.actions,
+		update: async (connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection> => {
+			sent.push(changes);
+			if (sent.length === 1) throw Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'destination.url', fields: ['destination.url'], requires: 'destination' });
+			return store.actions.update(connectionId, changes);
+		},
+	};
+	const panel = shallow(ConnectionPanel, { type: qdrant, level: prod.level, connection: prod, ctx: data.ctx, actions, onClose: () => undefined });
+	const form = (): INodeConfigFormProps => propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	const bannerOf = (variant: string, text: string): React.ReactElement | undefined => find(panel.render(), (element) => element.type === Banner && (element.props as AnyProps).variant === variant && (element.props as AnyProps).children === text);
+
+	// Another member moves it after the panel loaded
+	await api.updateConnection('c3', { fields: { url: 'https://moved.example:6333' } });
+
+	// The owner enters a new key: it states where they see it go, the url as loaded
+	const { secureParameters: _held, ...plain } = form().config as Record<string, unknown>;
+	const typed = { ...plain, apikey: 'new-key-0001' };
+	form().onChange(typed);
+	form().onSubmit(typed);
+	await settle();
+	await settle();
+	assert.deepEqual(sent, [{ secretFields: { apikey: 'new-key-0001' }, destination: { url: 'https://qdrant.acme.io:6333' } }]);
+
+	// Refused: the panel loaded it again, says where it points now, and shows the server's sentence
+	assert.ok(bannerOf('error', sentence), 'no banner with the server’s sentence');
+	assert.ok(bannerOf('warning', 'Where it sends its key now: Server https://moved.example:6333'), 'no word of where it points now');
+	assert.equal(form().config.url, 'https://moved.example:6333');
+
+	// The typed key is not in the reloaded form: the key field shows the saved marker, no text
+	assert.notEqual(typeof form().config.apikey, 'string');
+	assert.deepEqual(form().config.secureParameters, { secure: ['apikey'] });
+	assert.equal(propsOf(find(panel.render(), (element) => element.type === DetailPanel), 'panel').dirty, false);
+
+	// Entered again, having seen where it goes: it states the new place, and goes
+	const { secureParameters: _again, ...reloaded } = form().config as Record<string, unknown>;
+	const again = { ...reloaded, apikey: 'new-key-0002' };
+	form().onChange(again);
+	form().onSubmit(again);
+	await settle();
+	assert.deepEqual(sent[1], { secretFields: { apikey: 'new-key-0002' }, destination: { url: 'https://moved.example:6333' } });
+	assert.equal(bannerOf('warning', 'Where it sends its key now: Server https://moved.example:6333'), undefined);
 });
 
 // =============================================================================

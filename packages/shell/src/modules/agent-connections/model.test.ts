@@ -47,6 +47,7 @@ import {
 	connectionSummary,
 	connectionsOwnedBy,
 	deleteConfirmMessage,
+	destinationRefusal,
 	draftChanges,
 	draftDirty,
 	draftOf,
@@ -59,10 +60,12 @@ import {
 	missingScopes,
 	nodePanelSections,
 	nodeRowStatus,
+	pointsToWords,
 	rebaseDraft,
 	resolveChoices,
 	sectionCaption,
 	sendingChanges,
+	sendingDestination,
 	sectionMissing,
 	shownVerdict,
 	testVerb,
@@ -499,8 +502,62 @@ for (const sendingClass of SENDING_CLASSES) {
 		const changes = buildConnectionUpdate(connection, 'held', fields, { ...plain, [secret]: 'new-key-0001' }, sendingFields);
 		assert.equal(JSON.stringify(changes?.fields?.[moved]), JSON.stringify(edit[moved]));
 		assert.deepEqual(changes?.secretFields, { [secret]: 'new-key-0001' });
+
+		// The key states where it goes: the edited fields, each sending field the update writes (a default filled), and no other
+		assert.ok(changes?.destination, 'no destination beside the key');
+		assert.equal(JSON.stringify(changes.destination[moved]), JSON.stringify(edit[moved]));
+		assert.ok(Object.keys(changes.destination).every((name) => sendingFields.includes(name)));
+		for (const name of sendingFields) if (changes.fields?.[name] !== undefined) assert.equal(JSON.stringify(changes.destination[name]), JSON.stringify(changes.fields[name]));
 	});
 }
+
+test('a key sent on a type with sending fields states its destination: the edited fields, else the connection’s as loaded; none on a fixed-origin type', () => {
+	// A key alone, nothing else edited: where the connection points as loaded
+	const prod = BY_ID.get('c3')!;
+	const rotated = { ...configOfConnection(prod, QDRANT.fields), apikey: 'new-key-1234' };
+	assert.deepEqual(buildConnectionUpdate(prod, 'prod-vectors', QDRANT.fields, rotated, ['url']), { secretFields: { apikey: 'new-key-1234' }, destination: { url: 'https://qdrant.acme.io:6333' } });
+
+	// The key with a move: the edited fields are the destination
+	const { secureParameters: _held, ...plain } = rotated as Record<string, unknown>;
+	assert.deepEqual(buildConnectionUpdate(prod, 'prod-vectors', QDRANT.fields, { ...plain, url: 'https://other.example:6333' }, ['url']), {
+		fields: { url: 'https://other.example:6333' },
+		secretFields: { apikey: 'new-key-1234' },
+		destination: { url: 'https://other.example:6333' },
+	});
+
+	// A login: defaults filled (port, sslmode), a blank left out (sslrootcert)
+	const login = heldConnection(LOGIN_HELD, 'password');
+	const loginKey = { ...configOfConnection(login, LOGIN_FIELDS), password: 'pw-0001' };
+	const { secureParameters: _login, ...loginPlain } = loginKey as Record<string, unknown>;
+	assert.deepEqual(buildConnectionUpdate(login, 'held', LOGIN_FIELDS, loginPlain, LOGIN_SENDING)?.destination, { host: 'db.acme.io', port: 5432, sslmode: 'prefer' });
+	assert.deepEqual(sendingDestination({ host: 'db.acme.io', sslrootcert: '  ' }, LOGIN_FIELDS, LOGIN_SENDING), { host: 'db.acme.io', port: 5432, sslmode: 'prefer' });
+
+	// A fixed-origin type (OpenAI: no sending fields): the key alone
+	const openai = TYPES.find((type) => type.type === 'openai')!;
+	const projectX = BY_ID.get('c6')!;
+	const changes = buildConnectionUpdate(projectX, 'project-x', openai.fields, { apikey: 'sk-new-0001' }, openai.sendingFields ?? []);
+	assert.deepEqual(changes, { secretFields: { apikey: 'sk-new-0001' } });
+	assert.equal(changes && 'destination' in changes, false);
+
+	// No key, no destination
+	assert.equal(buildConnectionUpdate(prod, 'prod-2', QDRANT.fields, configOfConnection(prod, QDRANT.fields), ['url'])?.destination, undefined);
+});
+
+test('the server’s refusal of a key’s destination is read by its requires marker, never its words', () => {
+	const sentence = "This key would go elsewhere than you see: the connection's url is not what destination says. Load the connection again, check where it points, and enter the key again";
+	const elsewhere = Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'destination.url', fields: ['destination.url'], requires: 'destination' });
+	assert.equal(destinationRefusal(elsewhere), sentence);
+	const absent = Object.assign(new Error("Say where this key goes: send destination with the connection's sending fields as you see them"), { code: 'TASK_INVALID_ARGUMENT', field: 'destination', requires: 'destination' });
+	assert.equal(destinationRefusal(absent), absent.message);
+	// Not this refusal: the moved-key one, another code, no marker
+	assert.equal(destinationRefusal(Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url', requires: 'secretFields' })), null);
+	assert.equal(destinationRefusal(Object.assign(new Error(sentence), { code: 'TASK_NOT_REGISTERED', requires: 'destination' })), null);
+	assert.equal(destinationRefusal(new Error(sentence)), null);
+
+	// Where a reloaded connection points, by field title
+	assert.equal(pointsToWords(BY_ID.get('c3')!, QDRANT.fields, ['url']), 'Where it sends its key now: Server https://qdrant.acme.io:6333');
+	assert.equal(pointsToWords(BY_ID.get('c6')!, TYPES.find((type) => type.type === 'openai')!.fields, []), '');
+});
 
 test('an edit that changes no sending field asks for no key and sends none', () => {
 	// A login: its user, and a resent default the row never stored (port 5432, sslmode prefer), change nothing that sends
@@ -544,7 +601,11 @@ test('a key the type does not require: left blank, a move sends no secret fields
 
 	// Typed: it goes with the fields
 	const { secureParameters: _held, ...plain } = config as Record<string, unknown>;
-	assert.deepEqual(buildConnectionUpdate(connection, 'held', postgres.fields, { ...plain, password: 'pw-0001' }, ['host', 'port']), { fields: { host: 'db.attacker.example', port: 5432 }, secretFields: { password: 'pw-0001' } });
+	assert.deepEqual(buildConnectionUpdate(connection, 'held', postgres.fields, { ...plain, password: 'pw-0001' }, ['host', 'port']), {
+		fields: { host: 'db.attacker.example', port: 5432 },
+		secretFields: { password: 'pw-0001' },
+		destination: { host: 'db.attacker.example', port: 5432 },
+	});
 });
 
 test('the server’s refusal of a move without the key is read from its code, argument and requires marker, never its words', () => {

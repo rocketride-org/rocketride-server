@@ -330,6 +330,8 @@ export function sdkAgentConnectionsApi(client: IAgentConnectionsClient): AgentCo
 				...(changes.name !== undefined ? { name: changes.name } : {}),
 				...(changes.fields !== undefined ? { fields: changes.fields } : {}),
 				...(changes.secretFields !== undefined ? { secretFields: changes.secretFields } : {}),
+				// Where the person sees the key go, beside it
+				...(changes.destination !== undefined ? { destination: { ...changes.destination } } : {}),
 				// What the form loaded: the server applies only this save's scope changes
 				...(changes.scopesLoaded !== undefined ? { scopesLoaded: [...changes.scopesLoaded] } : {}),
 			};

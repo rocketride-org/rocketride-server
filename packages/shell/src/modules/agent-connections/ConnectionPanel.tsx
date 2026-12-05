@@ -40,7 +40,11 @@
  * its type's `sendingFields`: endpoint, region, host, port, TLS), needs the
  * key entered again: each secret field says so inline, and Save sends the key
  * with the move. Should the server still refuse the move without it, its
- * sentence shows there and in the error banner, and the edit stays.
+ * sentence shows there and in the error banner, and the edit stays. Every
+ * key Save sends states where the person sees it go (`destination`); should
+ * the server answer that the connection points elsewhere now (moved by
+ * someone else since it loaded), the panel loads it again, says where it
+ * points, shows the server's sentence, and the key is entered again.
  *
  * The footer contract: [Delete] on the left (edit only); [Save] / [Add
  * connection] appears on the first change, left of a stationary [Cancel]; a
@@ -68,7 +72,7 @@ import { commonStyles } from '../../themes/styles';
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
-import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, footerVerbs, keyAgainNotes, keyAgainRefusal, levelHeading, levelObject, shownVerdict, testVerb } from './model';
+import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, destinationRefusal, footerVerbs, keyAgainNotes, keyAgainRefusal, levelHeading, levelObject, pointsToWords, shownVerdict, testVerb } from './model';
 import type { IKeyAgainRefusal, ITestRun } from './model';
 import { TypeTile } from './TypeTile';
 
@@ -156,6 +160,8 @@ export interface IConnectionActions {
 	remove(connectionId: string): Promise<void>;
 	/** Tests a saved one, or one not added yet. */
 	test(target: ConnectionTestTarget): Promise<IConnectionTestResult>;
+	/** Loads one again as the server now holds it; undefined when it is gone. */
+	refresh(connectionId: string): Promise<IConnection | undefined>;
 }
 
 /** Props for {@link ConnectionPanel}. */
@@ -226,6 +232,8 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	const [confirm, setConfirm] = useState<Confirm>(null);
 	// The server's refusal of a move without the key: the field it named joins the sending fields until a save goes through
 	const [refused, setRefused] = useState<IKeyAgainRefusal | null>(null);
+	// After a refused destination and the reload: where the connection sends its key now, in words
+	const [pointsTo, setPointsTo] = useState('');
 
 	// The fields render through the node-config form as a schema of their own
 	const schema = useMemo((): INodeSchema => ({ properties: fields ?? [] }), [fields]);
@@ -244,6 +252,31 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	const sending = useMemo(() => [...(type?.sendingFields ?? []), ...(refused?.paths ?? [])], [type, refused]);
 	// An edit moving where the key goes: each secret field says the key is needed again
 	const notes = useMemo(() => (current ? keyAgainNotes(current, fields, config, sending, refused?.sentence) : {}), [current, fields, config, sending, refused]);
+
+	/**
+	 * Loads the connection again after the server refused where its key would
+	 * go: the form shows it as the server holds it now (the typed key gone, so
+	 * it is entered again only once the person has seen where it points), and
+	 * says where that is.
+	 *
+	 * @param connectionId - The connection.
+	 */
+	const reloadAfterRefusal = async (connectionId: string): Promise<void> => {
+		// A reload that fails leaves the form as it is: the server's sentence still says what to do
+		let fresh: IConnection | undefined;
+		try {
+			fresh = await actions.refresh(connectionId);
+		} catch {
+			return;
+		}
+		if (!fresh) return;
+		const freshConfig = configOfConnection(fresh, fields);
+		setBaseline({ name: fresh.name, config: freshConfig, connection: fresh });
+		setName(fresh.name);
+		setConfig(freshConfig);
+		setRefused(null);
+		setPointsTo(pointsToWords(fresh, fields, type?.sendingFields ?? []));
+	};
 
 	/**
 	 * Commits the validated values: adds (then returns to the opener) or saves
@@ -273,7 +306,15 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 			setName(saved.name);
 			setConfig(savedConfig);
 			setRefused(null);
+			setPointsTo('');
 		} catch (caught) {
+			// A refused destination (moved since the form loaded): load it again, say where it points, and the key is entered again
+			const elsewhere = current ? destinationRefusal(caught) : null;
+			if (elsewhere !== null && current) {
+				await reloadAfterRefusal(current.id);
+				setError(elsewhere);
+				return;
+			}
 			// The edit stays in the form; a refusal of a move without the key asks for it at the secret fields
 			const refusal = keyAgainRefusal(caught);
 			if (refusal) setRefused(refusal);
@@ -392,6 +433,13 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				{current?.problem && (
 					<div style={styles.problem}>
 						<Banner variant="warning">{current.problem}</Banner>
+					</div>
+				)}
+
+				{/* Reloaded after a refused destination: where the key goes now, before it is entered again */}
+				{pointsTo && (
+					<div style={styles.problem}>
+						<Banner variant="warning">{pointsTo}</Banner>
 					</div>
 				)}
 

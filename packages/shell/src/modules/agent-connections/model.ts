@@ -175,6 +175,16 @@ const KEY_AGAIN_WORDS = 'needs the key entered again';
  */
 const KEY_AGAIN_REQUIRES = 'secretFields';
 
+/**
+ * What the server's refusal of a key's stated destination says it requires
+ * (`rrext_credentials` `update`: none stated, a bad shape, or a place the
+ * connection no longer sends to; `DAPException.requires`).
+ */
+const DESTINATION_REQUIRES = 'destination';
+
+/** The words before where a reloaded connection sends its key. */
+const POINTS_TO_PREFIX = 'Where it sends its key now: ';
+
 /** The code of a refused argument (`TASK_INVALID_ARGUMENT`), which the key's refusal is. */
 const INVALID_ARGUMENT = 'TASK_INVALID_ARGUMENT';
 
@@ -834,6 +844,70 @@ export function keyAgainNote(moved: readonly string[]): string {
 }
 
 /**
+ * Whether a value reads as none: missing, null or blank text (the server then
+ * reads the field's declared default).
+ *
+ * @param value - The value.
+ * @returns True when blank.
+ */
+function isBlank(value: unknown): boolean {
+	return value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+}
+
+/**
+ * Where a connection with these fields sends its key, as the server's
+ * `sendingTo` reports it and its `destination` takes it: each sending field's
+ * value, a blank read as its declared default, one still blank left out. The
+ * values go as the form holds them: the server normalizes a stated value as
+ * it normalizes the fields an update writes, and keeps one stated exactly as
+ * the connection holds it.
+ *
+ * @param values - The fields: those the update writes, else those the connection holds.
+ * @param fields - The type's fields (their defaults), or null when unknown.
+ * @param sending - The type's sending fields.
+ * @returns `{field: value}`.
+ */
+export function sendingDestination(values: Record<string, unknown>, fields: ServiceProperty[] | null, sending: readonly string[]): Record<string, unknown> {
+	const defaults = new Map(flattenLeaves(fields ?? []).map((entry) => [entry.path, entry.property.default]));
+	const destination: Record<string, unknown> = {};
+	for (const name of new Set(sending)) {
+		const value = isBlank(values[name]) ? defaults.get(name) : values[name];
+		if (!isBlank(value)) destination[name] = value;
+	}
+	return destination;
+}
+
+/**
+ * Where a connection sends its key now, in words: its sending fields by
+ * title, after a reload that followed a refused destination.
+ *
+ * @param connection - The connection as reloaded.
+ * @param fields - The type's fields, or null when unknown.
+ * @param sending - The type's sending fields.
+ * @returns `Where it sends its key now: Server https://...`, or '' when no sending field holds a value.
+ */
+export function pointsToWords(connection: IConnection, fields: ServiceProperty[] | null, sending: readonly string[]): string {
+	const titles = new Map(flattenLeaves(fields ?? []).map((entry) => [entry.path, String(entry.property.title ?? entry.path)]));
+	const parts = Object.entries(sendingDestination(connection.fields, fields, sending)).map(([name, value]) => `${titles.get(name) ?? name} ${typeof value === 'string' ? value : JSON.stringify(value)}`);
+	return parts.length > 0 ? `${POINTS_TO_PREFIX}${parts.join(', ')}` : '';
+}
+
+/**
+ * The server's refusal of a key's stated destination, read from what the
+ * update threw by its marker (`requires: 'destination'`), never its words:
+ * none stated, a bad shape, or a place the connection no longer sends to
+ * (another member moved it after the form loaded).
+ *
+ * @param error - What the update threw.
+ * @returns The server's sentence, or null for any other failure.
+ */
+export function destinationRefusal(error: unknown): string | null {
+	if (!(error instanceof Error)) return null;
+	const { code, requires } = error as Error & { code?: unknown; requires?: unknown };
+	return code === INVALID_ARGUMENT && requires === DESTINATION_REQUIRES ? error.message : null;
+}
+
+/**
  * The sending fields an edit changes, on a connection holding a secret: the
  * fields deciding where its key goes, or how safely, whose value differs
  * between what the connection holds and what the form would save. As the
@@ -858,8 +932,7 @@ export function sendingChanges(connection: IConnection, fields: ServiceProperty[
 	/** A field's value as the server reads it: blank is the default. */
 	const value = (held: Record<string, unknown>, path: string): string => {
 		const found = held[path];
-		const blank = found === undefined || found === null || (typeof found === 'string' && found.trim() === '');
-		return JSON.stringify((blank ? defaults.get(path) : found) ?? null);
+		return JSON.stringify((isBlank(found) ? defaults.get(path) : found) ?? null);
 	};
 
 	// The type's order first, then any the fields do not list
@@ -932,6 +1005,10 @@ export function keyAgainRefusal(error: unknown): IKeyAgainRefusal | null {
  * require, left blank, sends no secret fields at all, so a key the connection
  * holds is never cleared: the server takes the move of a connection holding
  * none, and refuses one holding a key, whose sentence the form then shows.
+ * Every key sent on a type with sending fields states its `destination`:
+ * those fields as this update leaves them (its own fields when it writes
+ * some, else the connection's as loaded), so a key never follows a move
+ * someone else made after the form loaded.
  *
  * @param connection - The connection as saved.
  * @param name - The name now.
@@ -962,6 +1039,10 @@ export function buildConnectionUpdate(connection: IConnection, name: string, fie
 		// optional one left blank sends none, never an empty set that would clear a key the connection holds
 		const moved = changes.fields ? sendingChanges(connection, fields, config, sending) : [];
 		if (moved.length > 0 && reachableSecrets(fields, config).some((secret) => secret.required && !(secret.path in replaced))) throw new Error(keyAgainNote(moved));
+
+		// Step 4: a key sent states where the person sees it go, on a type with sending fields: the fields this
+		// update writes, else those the connection holds as loaded
+		if (changes.secretFields !== undefined && sending.length > 0) changes.destination = sendingDestination(changes.fields ?? connection.fields, fields, sending);
 	}
 	return Object.keys(changes).length > 0 ? changes : null;
 }

@@ -290,6 +290,14 @@ export interface IUpdateConnectionInput {
 	/** Replaced secret fields. */
 	secretFields?: Record<string, string>;
 	/**
+	 * Beside `secretFields`, on a type with sending fields: where the person
+	 * sees the key go, those fields by name (`{ url: 'https://...' }`, a
+	 * default filled, a blank left out), as the update leaves them. The server
+	 * refuses the key without it, or when the connection would send it
+	 * anywhere else (`rrext_credentials` `update`'s `destination`).
+	 */
+	destination?: Record<string, unknown>;
+	/**
 	 * With `scopes` among the fields: what the connection allowed when the form
 	 * loaded it. The server then applies only this save's removals and
 	 * additions to what it holds at the write, so a scope allowed meanwhile
