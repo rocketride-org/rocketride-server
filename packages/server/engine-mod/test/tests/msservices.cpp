@@ -409,6 +409,100 @@ test::StandInReply throttled() {
         {{"Content-Type", "application/json"}, {"Retry-After", "0"}},
         R"({"error": {"code": "TooManyRequests"}})"};
 }
+
+//-------------------------------------------------------------------------
+/// @details
+///		Archive's drive Documents whose root's delta Graph answers in
+///		numbered pages: page 1 for the delta itself, page N for a next
+///		link holding skiptoken=pageN. Each page's answer is the test's to
+///		set; how often each was asked is counted
+//-------------------------------------------------------------------------
+struct PagedDrive {
+    std::mutex lock;
+
+    /// The stand-in's own URL, once it listens
+    Text base;
+
+    /// Page N's answer, at N - 1; a page past the end is a 404
+    std::vector<test::StandInReply> pages;
+
+    /// How often page N was asked, at N - 1
+    std::vector<int> asked = std::vector<int>(16, 0);
+
+    /// Answers each page only once with pages[N - 1]: a later ask of it
+    /// gets again[N - 1] when that is set
+    std::map<size_t, test::StandInReply> again;
+};
+
+/// The drive root's delta on the stand-in
+Text deltaUrl(const Text &base) {
+    return _ts(base, "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta");
+}
+
+/// A file at the drive's root, as the delta lists it
+Text driveFile(TextView name) {
+    return _ts(R"({"id": "item-)", name, R"(", "name": ")", name,
+               R"(.txt", "size": 5, "file": {},
+        "createdDateTime": "2026-01-01T00:00:00Z",
+        "lastModifiedDateTime": "2026-01-02T00:00:00Z",
+        "parentReference": {"id": "root-1", "path": "/drives/drive-1/root:"}})");
+}
+
+/// A page of the delta listing files, then naming page `next`, or ending
+/// with the delta link (token "next") when next is 0
+test::StandInReply listingPage(const Text &base, const std::vector<Text> &names,
+                               int next) {
+    Text values;
+    for (const auto &name : names)
+        values += _ts(values ? "," : "", driveFile(name));
+    const auto link = next ? _ts(R"("@odata.nextLink": ")", deltaUrl(base),
+                                 "?$skiptoken=page", next, R"(")")
+                           : _ts(R"("@odata.deltaLink": ")", deltaUrl(base),
+                                 R"(?token=next")");
+    return reply(200, _ts(R"({"value": [)", values, "], ", link, "}"));
+}
+
+/// The stand-in's handler for a paged drive
+test::StandInProxy::Handler pagedDriveHandler(
+    std::shared_ptr<PagedDrive> drive) {
+    return [drive](const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (request.method == "GET" && request.path == "/v1.0/sites/")
+            return reply(200, R"({"value": [{"id": "site-2",
+                "displayName": "Archive"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives")
+            return reply(200, R"({"value": [{"id": "drive-1",
+                "name": "Documents"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root")
+            return reply(200, R"({"id": "root-1"})");
+        if (request.path ==
+            "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
+            size_t page = 1;
+            if (auto at = request.query.find("skiptoken=page");
+                at != Text::npos)
+                page = std::strtoul(
+                    request.query.c_str() + at + sizeof("skiptoken=page") - 1,
+                    nullptr, 10);
+            std::lock_guard guard{drive->lock};
+            if (!page || page > drive->pages.size())
+                return reply(404, R"({"error": {"code": "itemNotFound"}})");
+            const auto times = ++drive->asked[page - 1];
+            if (times > 1 && drive->again.count(page - 1))
+                return drive->again[page - 1];
+            return drive->pages[page - 1];
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    };
+}
+
+/// The files a scan of Archive/Documents hands out, in order, and its error
+Error scanDrive(ServiceEndpoint &endpoint, std::vector<Text> &files) {
+    engine::store::Path path{"Archive/Documents"};
+    return endpoint->scanObjects(path, [&](Entry &entry) -> Error {
+        if (!entry.isContainer()) files.push_back(entry.name());
+        return {};
+    });
+}
 }  // namespace msservices_test
 
 TEST_CASE(
@@ -837,4 +931,38 @@ TEST_CASE(
     for (const auto &name : files) emitted += _ts(emitted ? ", " : "", name);
     INFO("the scan emitted " << files.size() << " files: " << emitted.c_str());
     REQUIRE(files == std::vector<Text>{"A.txt", "B.txt", "C.txt", "D.txt"});
+}
+
+TEST_CASE(
+    "sharepoint: a later page of another shape fails the scan, never a "
+    "short list that succeeds",
+    "[review-308]") {
+    // Page two answered 200 with a body that is not a listing page (an HTML
+    // page, JSON null, a body cut mid-stream, an object with no "value"):
+    // graphValues' InvalidJson was returned as it was, which scanObjects
+    // swallowed, so the scan succeeded with page one only
+    using namespace msservices_test;
+    auto drive = std::make_shared<PagedDrive>();
+    test::StandInProxy graph{pagedDriveHandler(drive)};
+    REQUIRE(graph);
+    drive->base = graph.url();
+    StandInEndpoints endpoints{graph};
+
+    for (const auto &odd : std::vector<test::StandInReply>{
+             test::StandInReply{200, {{"Content-Type", "text/html"}}, "<html>"},
+             reply(200, "null"),
+             reply(200, R"({"value": [{"id": "item-C", "na)"),
+             reply(200, R"({"@odata.deltaLink": "x"})"),
+             reply(200, R"({"value": 5})")}) {
+        INFO(odd.body.c_str());
+        {
+            std::lock_guard guard{drive->lock};
+            drive->pages = {listingPage(drive->base, {"A", "B"}, 2), odd};
+        }
+        auto endpoint = sharepointSource();
+        REQUIRE_NO_ERROR(endpoint);
+        std::vector<Text> files;
+        auto scanned = scanDrive(*endpoint, files);
+        REQUIRE(scanned == Ec::ShortRead);
+    }
 }

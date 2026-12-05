@@ -805,7 +805,7 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
             [](http_response &res) { return res.extract_json(); });
 
         auto nextLinkValues = graphValues(responseValue, url);
-        if (!nextLinkValues) return nextLinkValues.ccode();
+        if (!nextLinkValues) return listingCutShort(nextLinkValues.ccode());
         msContainer.pushValues(*nextLinkValues);
 
         // callback
@@ -884,7 +884,7 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
             [](http_response &res) { return res.extract_json(); });
 
         auto nextLinkValues = graphValues(responseValue, url);
-        if (!nextLinkValues) return nextLinkValues.ccode();
+        if (!nextLinkValues) return listingCutShort(nextLinkValues.ccode());
         msContainer.pushValues(*nextLinkValues);
     }
     if (responseValue.has_string_field(U_STRING_T("@odata.deltaLink"))) {
