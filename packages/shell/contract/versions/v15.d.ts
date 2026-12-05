@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-05T04:04:43.190Z
-// Source commit: 95c861eb0481b7123c58ffabf8f52f7b5bdd08df
+// Generated:     2026-12-05T18:03:43.369Z
+// Source commit: 622a08f352b9a17b93de754ced667b4139522a85
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -219,9 +219,22 @@ export declare class DAPException extends Error {
      */
     readonly field?: string;
     /**
+     * The argument that answers a `TASK_INVALID_ARGUMENT` refusal, when one
+     * does: `secretFields` when a connection update changes where its key
+     * goes, or how safely, without the key. A form keys on this, never on the
+     * message text.
+     */
+    readonly requires?: string;
+    /**
+     * Every argument a `TASK_INVALID_ARGUMENT` refusal names, when it names
+     * several (each field a connection update moved without the key), `field`
+     * being the first: a form marks them all at once.
+     */
+    readonly fields?: string[];
+    /**
      * Wraps a DAP error packet: its `message` becomes the error message, and
-     * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey` and
-     * `field` are read into typed fields.
+     * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey`,
+     * `field` and `requires` are read into typed fields.
      *
      * @param dapResult - The server's error packet (or one the SDK built).
      */
@@ -1755,6 +1768,12 @@ export interface CredentialRecord extends CredentialSummary {
     /** How many node choices (any level's, in any agent) name it; `list` answers it. */
     usedBy?: number;
     /**
+     * Where its key goes, on an `update` that carried the key: its plain sending fields (endpoint, region,
+     * host, port, TLS) as the proxy reads them, never a secret, so the person entering the key sees where
+     * it will go. Absent on every other answer.
+     */
+    sendingTo?: Record<string, unknown>;
+    /**
      * Why the proxy will not serve it as it was saved, in words a person reads; absent when it serves it.
      * A credential saved with an address of its own before its type had a fixed one has it. It is
      * still listed, and may still be changed or deleted.
@@ -1778,6 +1797,15 @@ export interface UpdateCredentialParams {
     fields?: Record<string, unknown>;
     /** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
     secretFields?: Record<string, string>;
+    /**
+     * Beside `secretFields` (`{}` included), on a type whose fields decide where
+     * its key goes: those sending fields as the person entering the key sees
+     * them (as `sendingTo` reports them: a default filled, a blank left out),
+     * such as `{ url: 'https://...' }`. The server refuses the key when the
+     * connection will send it anywhere else after this update, and refuses
+     * `secretFields` without it.
+     */
+    destination?: Record<string, unknown>;
     /** Enable or disable it (`auth_required` is the keyring's to set). */
     status?: "active" | "disabled";
     /**
@@ -1856,6 +1884,11 @@ export interface CredentialTypeInfo {
     description: string;
     /** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
     fields: Record<string, unknown>[];
+    /**
+     * The paths of the fields that decide where its key goes, or how safely (its endpoint, region, host, port, TLS):
+     * an edit that changes one must send the key again, or `update` refuses it. Absent from a server before it.
+     */
+    sendingFields?: string[];
 }
 /** One level, addressed: a team level names its team. */
 export type ConnectionLevel = {
@@ -18347,6 +18380,12 @@ interface INodeConfigFormProps {
     nodeName?: string;
     /** Expose-chip support; absent → no chips (hosts without a parameters map). Optional. */
     exposure?: INodeConfigExposure;
+    /**
+     * The container's own inline notes, by field path, shown at the field as
+     * its message when the field has none of its own (a connection whose key
+     * must be entered again). Optional.
+     */
+    notes?: Readonly<Record<string, string>>;
 }
 /**
  * Renders the node configuration form.

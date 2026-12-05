@@ -46,9 +46,7 @@ Types Defined:
     TeamMemberParams: Parameters for adding or updating a team member.
 """
 
-from typing import TypedDict
-
-from typing_extensions import NotRequired
+from typing_extensions import NotRequired, TypedDict
 
 
 # =============================================================================

@@ -94,6 +94,12 @@ export interface CredentialRecord extends CredentialSummary {
 	/** How many node choices (any level's, in any agent) name it; `list` answers it. */
 	usedBy?: number;
 	/**
+	 * Where its key goes, on an `update` that carried the key: its plain sending fields (endpoint, region,
+	 * host, port, TLS) as the proxy reads them, never a secret, so the person entering the key sees where
+	 * it will go. Absent on every other answer.
+	 */
+	sendingTo?: Record<string, unknown>;
+	/**
 	 * Why the proxy will not serve it as it was saved, in words a person reads; absent when it serves it.
 	 * A credential saved with an address of its own before its type had a fixed one has it. It is
 	 * still listed, and may still be changed or deleted.
@@ -119,6 +125,15 @@ export interface UpdateCredentialParams {
 	fields?: Record<string, unknown>;
 	/** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
 	secretFields?: Record<string, string>;
+	/**
+	 * Beside `secretFields` (`{}` included), on a type whose fields decide where
+	 * its key goes: those sending fields as the person entering the key sees
+	 * them (as `sendingTo` reports them: a default filled, a blank left out),
+	 * such as `{ url: 'https://...' }`. The server refuses the key when the
+	 * connection will send it anywhere else after this update, and refuses
+	 * `secretFields` without it.
+	 */
+	destination?: Record<string, unknown>;
 	/** Enable or disable it (`auth_required` is the keyring's to set). */
 	status?: 'active' | 'disabled';
 	/**
@@ -200,6 +215,11 @@ export interface CredentialTypeInfo {
 	description: string;
 	/** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
 	fields: Record<string, unknown>[];
+	/**
+	 * The paths of the fields that decide where its key goes, or how safely (its endpoint, region, host, port, TLS):
+	 * an edit that changes one must send the key again, or `update` refuses it. Absent from a server before it.
+	 */
+	sendingFields?: string[];
 }
 
 /** One level, addressed: a team level names its team. */

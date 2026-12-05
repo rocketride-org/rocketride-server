@@ -80,9 +80,9 @@ Usage:
 """
 
 from enum import Flag
-from typing import Literal, TypedDict, List, Union
+from typing import Literal, List, Union
 
-from typing_extensions import NotRequired
+from typing_extensions import NotRequired, TypedDict
 
 from .task import TASK_STATUS
 from .data import PIPELINE_RESULT

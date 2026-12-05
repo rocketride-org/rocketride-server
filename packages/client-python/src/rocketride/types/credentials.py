@@ -47,9 +47,9 @@ Types Defined:
     AgentConnections: An agent with the nodes that need a connection.
 """
 
-from typing import Any, Literal, Optional, TypedDict
+from typing import Any, Literal, Optional
 
-from typing_extensions import NotRequired
+from typing_extensions import NotRequired, TypedDict
 
 #: Whose credential it is: the person's own, a team's, or the org's.
 CredentialScope = Literal['user', 'team', 'org']
@@ -103,6 +103,10 @@ class CredentialRecord(CredentialSummary):
             person reads; absent when it serves it. A credential saved with
             an address of its own before its type had a fixed one has it. It
             is still listed, and may still be changed or deleted.
+        sendingTo: Where its key goes, on an ``update`` that carried the
+            key: its plain sending fields (endpoint, region, host, port,
+            TLS) as the proxy reads them, never a secret, so the person
+            entering the key sees where it will go. Absent otherwise.
     """
 
     fields: dict[str, Any]
@@ -112,6 +116,7 @@ class CredentialRecord(CredentialSummary):
     canEdit: bool
     usedBy: NotRequired[int]
     problem: NotRequired[str]
+    sendingTo: NotRequired[dict[str, Any]]
 
 
 class CredentialTargetResult(TypedDict):
@@ -203,12 +208,17 @@ class CredentialTypeInfo(TypedDict):
         description: A sentence for people.
         fields: Its resolved property definitions, each with its ``name``
             and ``path``; ``secret`` is true on a secret one.
+        sendingFields: The paths of the fields that decide where its key
+            goes, or how safely (its endpoint, region, host, port, TLS): an
+            edit that changes one must send the key again, or ``update``
+            refuses it. Absent from a server before it.
     """
 
     type: str
     label: str
     description: str
     fields: list[dict[str, Any]]
+    sendingFields: NotRequired[list[str]]
 
 
 class ConnectionLevel(TypedDict):

@@ -723,6 +723,24 @@ def _provider(config, **legacy):
     return result, result.pipeline['components'][0]['config']
 
 
+def test_an_absent_rule_refuses_only_an_old_config_that_relied_on_the_keys_default():
+    # A key whose default is gone (tool_gcs's authType defaulting to ADC): an old pipe that stored none
+    # is refused; a current config, which holds no such key either, never is
+    rules = {
+        'dropped': ['apikey', 'serverbase', 'authType'],
+        'refuse': [{'key': 'authType', 'absent': True, 'message': REFUSED}],
+    }
+    # Old (its profile marks it), no authType: refused
+    result, _ = _provider({'profile': 'api', 'api': {'model': 'm'}}, **rules)
+    assert [e['message'] for e in result.errors] == [REFUSED]
+    # Old, with an authType: the absent rule does not apply
+    result, _ = _provider({'profile': 'api', 'api': {'model': 'm', 'authType': 'service_account'}}, **rules)
+    assert REFUSED not in [e['message'] for e in result.errors]
+    # Current, no authType: never refused
+    result, _ = _provider({'model': 'm'}, **rules)
+    assert result.errors == []
+
+
 def test_a_custom_server_url_is_refused_with_the_nodes_message_and_never_dropped_onto_the_provider():
     config = {'model': 'm', 'apikey': 'k', 'serverbase': 'http://localhost:8000/v1'}
     result, kept = _provider(config)
@@ -822,11 +840,53 @@ def test_a_named_url_never_carries_its_credentials():
         ('https://user:secret@[::1/v1?key=sk-123#part', '(a URL that could not be parsed; open the pipe to see it)'),
         ('user:secret@host.example/v1', '(a URL that could not be parsed; open the pipe to see it)'),
         ('host.example/v1?key=sk-123', '(a URL that could not be parsed; open the pipe to see it)'),
+        # Several URLs in one value: a later one's userinfo never comes out with the first's host.
+        # A list is named URL by URL only when no item holds userinfo: a password holding
+        # ",<scheme>://" splits the same way (https://user:123,x://q@host, user:123 read as a
+        # host and port), so a list whose items hold userinfo is cut to its last '@' and named
+        # by its last host, never one item at a time
+        ('http://a.lan:8529, https://b.lan:8529/db?key=sk-123', 'http://a.lan:8529,https://b.lan:8529/db'),
+        ('http://a.lan:8529 http://b.lan:8529', 'http://a.lan:8529,http://b.lan:8529'),
+        ('http://user:secret@a.lan:8529, https://token@b.lan:8529/db?key=sk-123', 'http://b.lan:8529/db'),
+        ('http://a.lan:8529,http://user:secret@b.lan:8529', 'http://b.lan:8529'),
+        ('http://a.lan:8529 http://user:secret@b.lan:8529', 'http://b.lan:8529'),
+        # The review's input: a password holding ",x://" never prints the user or the password's start
+        ('https://user:p,x://secret@host.example/db', 'https://host.example/db'),
+        ('https://user:123,x://secret@host.example/db', 'https://host.example/db'),
+        # Review 2: the '@' in what reads as the second item's path; any '@' after '://' is never a list
+        ('https://user:123,x://h2/secret@host.example/db', 'https://host.example/db'),
+        # A comma inside one URL's query never makes its tail stand alone
+        ('https://host.example/v1?key=sk-123,sk-456', 'https://host.example/v1'),
+        # A '/', '#' or '?' inside the password ended urlsplit's host early, so its '@' stripped nothing:
+        # everything between :// and the last '@' goes before the URL is read
+        ('https://user:pa/secret@host.example/x', 'https://host.example/x'),
+        ('https://user:pa#secret@host.example', 'https://host.example'),
+        ('https://user:p?secret@host.example/v1?key=sk-123', 'https://host.example/v1'),
+        # CodeRabbit on #3745: a comma inside a query or fragment is no list boundary, so the
+        # text after it never stands alone as a URL of its own
+        ('https://host.example/v1?key=sk-123,https://sk-456', 'https://host.example/v1'),
+        ('https://host.example/v1#sk-123,https://sk-456', 'https://host.example/v1'),
+        # CodeRabbit on #3745: an '@' that may sit in a query or fragment never makes what follows
+        # it the host; when it cannot be told from a password's '?' or '#', the marker is named
+        (
+            'https://host.example/v1?token=prefix@private-token',
+            '(a URL that could not be parsed; open the pipe to see it)',
+        ),
+        ('https://host.example/v1#part@private-token', '(a URL that could not be parsed; open the pipe to see it)'),
+        (
+            'https://user:pw@host.example/v1?t=a@private-token',
+            '(a URL that could not be parsed; open the pipe to see it)',
+        ),
+        ('https://user:1234?secret@host.example', '(a URL that could not be parsed; open the pipe to see it)'),
     ):
         result, _ = _provider({'model': 'm', 'base_url': stored}, **rules)
         messages = [w['message'] for w in result.warnings]
         assert f'this pipe used the server {named}' in messages, stored
-        assert not any(secret in message for message in messages for secret in ('secret', 'sk-123', 'token@', 'part'))
+        assert not any(
+            secret in message
+            for message in messages
+            for secret in ('secret', 'sk-123', 'sk-456', 'token@', 'part', 'private')
+        ), stored
 
 
 def test_a_block_an_earlier_selection_left_behind_never_refuses_or_is_named():
@@ -996,7 +1056,7 @@ def test_a_node_without_refuse_rules_converts_as_before():
 REPO = Path(__file__).resolve().parents[6]
 
 #: The members a refuse rule may have.
-REFUSE_RULE_MEMBERS = {'key', 'message', 'in', 'notIn'}
+REFUSE_RULE_MEMBERS = {'key', 'message', 'in', 'notIn', 'absent'}
 
 
 def _strip_jsonc():
@@ -1037,6 +1097,18 @@ def _state_key_rule_problems(where: str, legacy: dict, service: dict) -> list:
     if not isinstance(rule, dict):
         return [f'{at}: not an object']
     problems = []
+    # The pin carries a caller-typed accessKeyId into the endpoint subkey, which is
+    # harmless only because no pinned node opens the shared key store
+    # (kvsfile://data/keystore.json): the engine opens it for "sync" endpoints
+    # alone (endpoint.cpp, PROTOCOL_CAPS::SYNC). A pinned node that gains "sync"
+    # would let one caller read or reset another's delta state: that needs its
+    # own design first (prove the caller, then a namespaced key), never this rule
+    if 'sync' in (service.get('capabilities') or []):
+        problems.append(
+            f'{at}: the node declares "sync", so its pinned key would name an entry of the key store '
+            'every caller shares; a pin on a sync node needs its own design first (see '
+            '_state_key_rule_problems in test_task_convert.py)'
+        )
     if set(rule) - task_convert.STATE_KEY_RULE_MEMBERS:
         problems.append(f'{at}: unknown members {sorted(set(rule) - task_convert.STATE_KEY_RULE_MEMBERS)}')
     for member in ('key', 'store'):
@@ -1263,9 +1335,14 @@ def _refuse_rule_problems(root: Path, schema_of=_engine_schema) -> list:
                 problems.append(f'{at}: no string key')
             if not isinstance(rule.get('message'), str) or not rule['message'].strip():
                 problems.append(f'{at}: no message')
-            modes = [mode for mode in ('in', 'notIn') if mode in rule]
+            modes = [mode for mode in ('in', 'notIn', 'absent') if mode in rule]
             if len(modes) != 1:
-                problems.append(f'{at}: needs exactly one of in / notIn, has {modes}')
+                problems.append(f'{at}: needs exactly one of in / notIn / absent, has {modes}')
+                continue
+            if modes[0] == 'absent':
+                # An old pipe that relied on the key's default: only true is a rule
+                if rule['absent'] is not True:
+                    problems.append(f'{at}: absent is not true')
                 continue
             values = rule[modes[0]]
             if not isinstance(values, list) or not values or not all(isinstance(v, str) and v.strip() for v in values):
@@ -1285,6 +1362,35 @@ def test_every_shipped_refuse_rule_is_well_formed():
     assert not problems, '\n'.join(problems)
 
 
+def test_a_trailing_dot_names_the_same_store():
+    """A fully qualified host keeps its store: s3.us-east-1.amazonaws.com. is s3.us-east-1.amazonaws.com."""
+    assert task_convert.store_pattern('https://s3.us-east-1.amazonaws.com./') == 's3.us-east-1.amazonaws.com'
+    assert task_convert.store_pattern('minio.example.com.:9000') == 'minio.example.com:9000'
+    assert task_convert.store_pattern('.') == ''
+
+
+def test_a_sync_node_has_no_state_key_rule_at_run_time(monkeypatch):
+    """A deployed node outside the shipped files that declares sync gets no rule, so its pin fills nothing."""
+    rule = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}'}
+    raw = {'capabilities': ['internal', 'network', 'sync'], 'legacy': {'stateKey': rule}}
+    monkeypatch.setattr(task_convert, 'default_schema_lookup', lambda provider: ({}, raw))
+    assert task_convert.state_key_rule('custom_store') is None
+    raw['capabilities'] = ['internal', 'network']
+    assert task_convert.state_key_rule('custom_store') == rule
+
+
+def test_a_pinned_node_that_declares_sync_is_refused():
+    """A stateKey pin is safe only while no pinned node opens the shared key store ("sync"): CI says so."""
+    rule = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}'}
+    service = {'capabilities': ['internal', 'network', 'sync'], 'credentials': {'type': 's3'}}
+    problems = _state_key_rule_problems('objstore/services.aws.json', {'stateKey': rule}, service)
+    assert any('declares "sync"' in problem for problem in problems), problems
+    # Without sync, the same rule raises nothing of the kind
+    service['capabilities'] = ['internal', 'network']
+    problems = _state_key_rule_problems('objstore/services.aws.json', {'stateKey': rule}, service)
+    assert not any('sync' in problem for problem in problems), problems
+
+
 def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
     """The check above, run on a services file with every kind of malformed rule, names each one."""
     nodes = tmp_path / 'nodes' / 'src' / 'nodes' / 'llm_example'
@@ -1301,6 +1407,8 @@ def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
                         {'message': 'M', 'in': ['a']},
                         {'key': 'serverbase', 'message': 'M', 'notIn': []},
                         {'key': 'serverbase', 'message': 'M', 'notin': ['b']},
+                        {'key': 'authType', 'message': 'M', 'absent': 'yes'},
+                        {'key': 'authType', 'message': 'M', 'absent': True, 'in': ['adc']},
                     ],
                     'warn': [
                         'not an object',
@@ -1322,6 +1430,8 @@ def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
         'legacy.refuse[4]: no string key',
         'legacy.refuse[5]: notIn is not a non-empty list of strings',
         "legacy.refuse[6]: unknown members ['notin']",
+        'legacy.refuse[7]: absent is not true',
+        "legacy.refuse[8]: needs exactly one of in / notIn / absent, has ['in', 'absent']",
         'legacy.warn[0]: not an object',
         'legacy.warn[1]: no message naming {value}',
         'legacy.warn[2]: no string key',
@@ -1902,6 +2012,47 @@ def _pin(rule, config):
     return task_convert._Component('n', 'n', {}, {'stateKey': rule}).state_key(config)
 
 
+def test_a_slash_suffixed_azure_pin_reads_back_as_the_values_it_was_made_from():
+    # The old schema took any endpointSuffix: one ending in a slash puts a slash inside the key's second value too
+    config = {'parameters': {'accountName': 'acme', 'endpointSuffix': 'blob.core.windows.net/'}}
+    pin = _pin(AZURE_RULE, config)
+    assert pin is not None and pin['key'] == 'acme/blob.core.windows.net/'
+    assert task_convert.pin_store(AZURE_RULE, pin) == pin['store']
+    # The variable form has no store to choose between the readings, and two of them make this key with
+    # different stores (acme + blob.core.windows.net/, acme/blob.core.windows.net + an empty suffix): refused
+    assert task_convert.pin_store(AZURE_RULE, {'key': pin['key']}) is None
+    # A slash-free suffix reads one way only, and the variable form takes its store
+    plain = _pin(AZURE_RULE, {'parameters': {'accountName': 'acme', 'endpointSuffix': 'blob.core.windows.net'}})
+    assert task_convert.pin_store(AZURE_RULE, {'key': plain['key']}) == plain['store']
+
+
+def test_a_crafted_pin_key_is_refused_quickly():
+    import time
+
+    started = time.perf_counter()
+    for key in ('a' + '/' * 2000 + '{', 'a' + '/' * 2000 + 'x}', '/' * 2040, 'a/' * 5000):
+        assert task_convert.pin_store(AZURE_RULE, {'key': key, 'store': ['a.b']}) is None
+        assert task_convert.pin_store(S3_RULE, {'key': key, 'store': ['a.b']}) is None
+    assert time.perf_counter() - started < 2.0
+
+
+def test_a_pin_key_longer_than_any_real_key_is_never_read():
+    long_name = 'a' * (task_convert._PIN_KEY_MAX + 1)
+    pin = _pin(AZURE_RULE, {'parameters': {'accountName': long_name}})
+    assert pin is not None
+    assert task_convert.pin_store(AZURE_RULE, pin) is None
+
+
+@pytest.mark.parametrize('requires', [[1], [None], ['parameters.accountName', 2]])
+def test_a_rule_whose_required_paths_are_not_text_makes_no_pin_and_raises_nothing(requires):
+    rule = {**AZURE_RULE, 'requires': requires}
+    component = task_convert._Component('n', 'n', {}, {'stateKey': rule})
+    config = {'parameters': {'accountName': 'acme'}}
+    assert component.state_key(config) is None
+    assert component.state_key_deferred(config) is None
+    assert component.state_key_unread(config) is None
+
+
 @pytest.mark.parametrize(
     ('address', 'pattern'),
     [
@@ -1955,6 +2106,68 @@ def test_the_pin_reads_the_old_values_as_written_and_leaves_the_connection_field
 )
 def test_no_pin_is_made_from_what_the_old_node_could_not_have_keyed_by(rule, config):
     assert _pin(rule, config) is None
+
+
+def test_a_pin_the_old_values_cannot_make_is_noted_never_dropped_silently():
+    """A value no run can fill gives no key: the conversion says so, so the full rescan is not a surprise."""
+    worker = task_convert._Component('store_1', 'objstore', {}, {'stateKey': S3_RULE})
+    for unreadable in ('https://{=secretAccessKey}', '${HOME}/s3', '${ROCKETRIDE_S3_URL}{x}'):
+        converted, notes = task_convert._pinned({}, worker, {'parameters': {'url': unreadable}})
+        assert 'stateKey' not in converted, unreadable
+        assert len(notes) == 1, unreadable
+        assert 'parameters.url' in notes[0] and 'scans its store in full once' in notes[0]
+    # A pin it can make is noted by nothing
+    converted, notes = task_convert._pinned({}, worker, {'parameters': {'url': 'https://minio.lan/'}})
+    assert converted['stateKey']['store'] == ['minio.lan'] and notes == []
+    # A config with no old key at all (the old node never ran) is noted by nothing either
+    azure = task_convert._Component('store_1', 'azure', {}, {'stateKey': AZURE_RULE})
+    converted, notes = task_convert._pinned({}, azure, {'parameters': {}})
+    assert 'stateKey' not in converted and notes == []
+
+
+def test_a_converted_pipeline_says_which_node_lost_its_endpoint_key():
+    raw = {**RAW, 'legacy': {**LEGACY, 'stateKey': S3_RULE}}
+
+    def with_rule(provider):
+        return (SCHEMA, raw) if provider == 'chunker' else lookup(provider)
+
+    result = convert_pipeline(pipe({'parameters': {'url': 'https://{=secretAccessKey}'}}), with_rule)
+    assert 'stateKey' not in config_of(result)
+    noted = [w for w in result.warnings if 'parameters.url' in w['message']]
+    assert noted and noted[0]['id'] == 'chunker_1'
+
+
+def test_an_old_url_set_from_a_variable_keeps_its_key_for_a_run_to_derive():
+    """
+    A url set from a ${ROCKETRIDE_*} variable keeps its pin, the variable kept for a run to fill (the parity ruling).
+
+    A run fills it with the same substitution the old node's config had (resolve_pipeline_env), so while the value is
+    unchanged the key is the old one, byte for byte; only a changed value gives a new key, as it did for the old node.
+    """
+    worker = task_convert._Component('store_1', 'objstore', {}, {'stateKey': S3_RULE})
+    converted, notes = task_convert._pinned({}, worker, {'parameters': {'url': '${ROCKETRIDE_S3_URL}'}})
+    # No store: a run derives it from the key it resolves, through the node's own rule
+    assert converted['stateKey'] == {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}'}
+    assert len(notes) == 1
+    assert 'parameters.url' in notes[0] and 'kept while' in notes[0] and 'changes' in notes[0]
+    # Part of a url too
+    converted, _ = task_convert._pinned({}, worker, {'parameters': {'url': 'https://${ROCKETRIDE_S3_HOST}:9000/'}})
+    assert converted['stateKey'] == {'key': 'https://${ROCKETRIDE_S3_HOST}:9000//{=accessKeyId}'}
+    # Azure's account name
+    azure = task_convert._Component('store_1', 'azure', {}, {'stateKey': AZURE_RULE})
+    converted, notes = task_convert._pinned({}, azure, {'parameters': {'accountName': '${ROCKETRIDE_AZURE_ACCOUNT}'}})
+    assert converted['stateKey'] == {'key': '${ROCKETRIDE_AZURE_ACCOUNT}/blob.core.windows.net'}
+    assert 'parameters.accountName' in notes[0]
+
+    # Through the whole conversion
+    raw = {**RAW, 'legacy': {**LEGACY, 'stateKey': S3_RULE}}
+
+    def with_rule(provider):
+        return (SCHEMA, raw) if provider == 'chunker' else lookup(provider)
+
+    result = convert_pipeline(pipe({'parameters': {'url': '${ROCKETRIDE_S3_URL}'}}), with_rule)
+    assert config_of(result)['stateKey'] == {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}'}
+    assert [w for w in result.warnings if 'kept while' in w['message']]
 
 
 def test_the_well_formed_check_names_a_bad_state_key_rule():

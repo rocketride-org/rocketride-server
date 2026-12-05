@@ -109,6 +109,10 @@ class _Registry:
         return list(self.publishes.get(artifact_id, []))
 
     async def deployments_artifact(self, org_id, project_id, version):
+        # The artifacts are the publisher's (ORG): a read from any other org finds none
+        # (CodeRabbit on #3745: a cross-org run must read the content from the publisher too)
+        if org_id != ORG:
+            raise KeyError(f'{org_id} holds no version {version} of {project_id}')
         return self.artifacts[version]
 
 
@@ -237,9 +241,9 @@ async def test_a_serve_change_during_a_recompute_runs_it_again_so_the_newer_set_
     real = served.recompute
     calls = []
 
-    async def recompute(org_id, artifact_id):
+    async def recompute(org_id, artifact_id, served_org=''):
         calls.append(1)
-        await real(org_id, artifact_id)
+        await real(org_id, artifact_id, served_org)
         if len(calls) == 1:
             # v1 withdrawn and v2 served while the first recompute wrote v1's set: the
             # concurrent serve change bumps the epoch, then waits on the lock this holds
@@ -296,9 +300,9 @@ async def test_a_runs_wait_for_the_first_recompute_is_bounded_and_the_recompute_
     gate = asyncio.Event()
     real = served.recompute
 
-    async def slow(org_id, artifact_id):
+    async def slow(org_id, artifact_id, served_org=''):
         await gate.wait()
-        await real(org_id, artifact_id)
+        await real(org_id, artifact_id, served_org)
 
     monkeypatch.setattr(served, 'recompute', slow)
     await asyncio.wait_for(served.on_run(ORG, PIPE), 1.0)
@@ -323,12 +327,13 @@ def test_the_artifact_of_a_key():
 
 
 def _app_version(monkeypatch, entries: Dict[int, Any], files: Dict[str, bytes]):
-    """An app's registry entries by version and its source files by path."""
+    """An app's registry entries by version and its source files by path, all the publisher's (ORG)."""
     import ai.account.app_deploy as app_deploy
     import ai.modules.task.app_pipe as app_pipe
 
     async def entry_of(org_id, artifact_id, version):
-        return entries.get(version)
+        # A read from any org but the publisher's finds no entry (CodeRabbit on #3745)
+        return entries.get(version) if org_id == ORG else None
 
     async def read(path):
         return files[path]
@@ -366,7 +371,8 @@ async def test_an_app_version_served_records_each_listed_pipe_under_its_app_key(
     await served.on_serve_change(ORG, APP, 'build')
     assert ring.rows(f'app:{APP}/doc') == [_need('store_1')]
 
-    # A file that is not the one the version recorded is never read
+    # A file that is not the one the version recorded is never read: what it needs is unknown, not empty
+    # (review M2), so the rows the readable version wrote are kept, never emptied
     registry.publishes[APP] = [_row(1, TEAM, build='ok')]
     _app_version(
         monkeypatch,
@@ -379,19 +385,333 @@ async def test_an_app_version_served_records_each_listed_pipe_under_its_app_key(
         {f'{path}/source/p/doc.pipe': raw},
     )
     await served.on_serve_change(ORG, APP, 'deploy')
-    assert ring.rows(f'app:{APP}/doc') == []
+    assert ring.rows(f'app:{APP}/doc') == [_need('store_1')]
 
 
 @pytest.mark.asyncio
-async def test_an_app_version_that_recorded_no_pipes_recomputes_to_nothing_without_error(world, monkeypatch):
-    # R303: a seeded version deployed before apps recorded their pipes
+async def test_an_app_version_that_recorded_no_pipes_keeps_the_rows_older_servers_wrote(world, monkeypatch):
+    # R303 and review M2: a version deployed before apps recorded their pipes names none, so what
+    # its pipes need is UNKNOWN, not empty: the rows older servers' runs wrote are kept
     ring, registry = world
     _app_version(monkeypatch, {1: {'artifactPath': 'orgs/org-1/files/x.json', 'metadata': {}}}, {})
     registry.publishes[APP] = [_row(1, TEAM, build='ok')]
-    ring.needs[(ORG, f'app:{APP}/doc', None)] = [_need('stale')]
+    ring.needs[(ORG, f'app:{APP}/doc', None)] = [_need('store_1')]
+
+    assert await served.on_serve_change(ORG, APP, 'deploy') is True
+    assert ring.rows(f'app:{APP}/doc') == [_need('store_1')]
+
+
+@pytest.mark.asyncio
+async def test_an_app_pipe_that_is_not_the_file_it_shipped_keeps_its_rows(world, monkeypatch):
+    # Review M2: a sha256 mismatch is unknown, not empty
+    ring, registry = world
+    raw, _ = _pipe_file([_need('store_1')])
+    entry = {
+        'artifactPath': 'orgs/org-1/files/x.json',
+        'metadata': {'pipes': [{'projectId': 'doc', 'path': 'doc.pipe', 'sha256': '0' * 64}]},
+    }
+    _app_version(monkeypatch, {1: entry}, {'orgs/org-1/files/x/source/doc.pipe': raw})
+    monkeypatch.setattr(served, 'warning', lambda text: None)
+    registry.publishes[APP] = [_row(1, TEAM, build='ok')]
+    ring.needs[(ORG, f'app:{APP}/doc', None)] = [_need('store_1')]
 
     await served.on_serve_change(ORG, APP, 'deploy')
-    assert ring.rows(f'app:{APP}/doc') == []
+    assert ring.rows(f'app:{APP}/doc') == [_need('store_1')]
+
+
+# ==== Review M1, M3, M4, M5 ========================================================
+
+
+@pytest.mark.asyncio
+async def test_a_member_of_another_org_running_a_public_pipe_gets_rows_read_from_the_publishers_org(world):
+    # Review M1: an org B member runs org A's public pipe. The served versions are A's; the rows are written
+    # for B, so B's connections screen has the agent's needs. Before, B's (empty) registry was read and B's
+    # rows emptied
+    ring, registry = world
+    publisher, caller = ORG, 'org-b'
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    _serve(registry, 1, _row(1, PUBLIC, review='ready'))
+    real_publishes = registry.publish_of_app
+
+    async def publish_of_app(org_id, kind, artifact_id):
+        # Only the publisher's org has the pipe's publish rows
+        return await real_publishes(org_id, kind, artifact_id) if org_id == publisher else []
+
+    registry.publish_of_app = publish_of_app
+    ring.needs[(caller, PIPE, None)] = [_need('store_1')]
+
+    await record_requirements(caller, PIPE, [], 'user-b', served_org=publisher)
+    assert ring.needs[(caller, PIPE, None)] == [_need('store_1')]
+    # The publisher's own rows are not touched by B's run
+    assert (publisher, PIPE, None) not in ring.needs
+
+
+def _cross_org(registry):
+    """Org A publishes the pipe; org B's registry has none of its rows."""
+    real_publishes = registry.publish_of_app
+
+    async def publish_of_app(org_id, kind, artifact_id):
+        return await real_publishes(org_id, kind, artifact_id) if org_id == ORG else []
+
+    registry.publish_of_app = publish_of_app
+
+
+@pytest.mark.asyncio
+async def test_another_orgs_member_never_gets_the_nodes_of_a_version_served_only_inside_the_publisher(world):
+    # Review of 12d54546c8, HIGH 1: org A serves v1 publicly and v2 to its own team only. An org B member's
+    # run counted every unblocked row of A, so B's rows showed v2's node ids, titles and scope names. Across
+    # orgs only @public reaches the caller (pipe_deploy.resolve_pins), so only v1 is read
+    ring, registry = world
+    caller = 'org-b'
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    registry.artifacts[2] = {'needs': [_need('store_internal')]}
+    _serve(registry, 1, _row(1, PUBLIC, review='ready'))
+    _serve(registry, 2, _row(2, TEAM))
+    _cross_org(registry)
+
+    await record_requirements(caller, PIPE, [], 'user-b', served_org=ORG)
+    assert ring.needs[(caller, PIPE, None)] == [_need('store_1')]
+
+    # The publisher's own org still reads every version it serves its own people
+    await served.recompute(ORG, PIPE)
+    assert _need('store_internal') in ring.rows(PIPE)
+
+
+@pytest.mark.asyncio
+async def test_a_publishers_serve_change_makes_another_orgs_next_run_recompute(world):
+    # Review 2 of 299, item 4: a serve change recomputed only the publisher's rows; org B's run of the
+    # public pipe was marked done, so B kept a withdrawn version's titles and scope names until a restart
+    ring, registry = world
+    caller = 'org-b'
+    registry.artifacts[1] = {'needs': [_need('store_old')]}
+    registry.artifacts[2] = {'needs': [_need('store_new')]}
+    _serve(registry, 1, _row(1, PUBLIC, review='ready'))
+    _cross_org(registry)
+
+    await served.on_run(caller, PIPE, served_org=ORG)
+    assert ring.needs[(caller, PIPE, None)] == [_need('store_old')]
+
+    # A withdraws v1 and serves v2 publicly
+    _serve(registry, 1, _row(1, PUBLIC, state='disabled', review='ready'))
+    _serve(registry, 2, _row(2, PUBLIC, review='ready'))
+    served.schedule_serve_change(ORG, PIPE, 'publish')
+    await asyncio.gather(*list(served._tasks))
+
+    await served.on_run(caller, PIPE, served_org=ORG)
+    assert ring.needs[(caller, PIPE, None)] == [_need('store_new')]
+
+
+@pytest.mark.asyncio
+async def test_a_publishers_serve_change_during_another_orgs_first_run_leaves_that_run_to_recompute_again(
+    world, monkeypatch
+):
+    # CodeRabbit on #3745: the test above lets B's recompute end before A's serve change. Here B's first
+    # run has read A's old versions when A serves new ones: A's change forgot only B's DONE runs, and B's
+    # run, still pending, was then marked done with the old rows, so B's next run never recomputed
+    ring, registry = world
+    caller = 'org-b'
+    registry.artifacts[1] = {'needs': [_need('store_old')]}
+    registry.artifacts[2] = {'needs': [_need('store_new')]}
+    _serve(registry, 1, _row(1, PUBLIC, review='ready'))
+    _cross_org(registry)
+    real_needs = served._pipe_needs
+    reached, gate = asyncio.Event(), asyncio.Event()
+
+    async def paused(org_id, pipe_id, versions):
+        # B's first recompute holds here, its served versions (A's v1) read
+        if not reached.is_set():
+            reached.set()
+            await gate.wait()
+        return await real_needs(org_id, pipe_id, versions)
+
+    monkeypatch.setattr(served, '_pipe_needs', paused)
+    first = asyncio.ensure_future(served.on_run(caller, PIPE, served_org=ORG))
+    await asyncio.wait_for(reached.wait(), 1.0)
+
+    # A withdraws v1 and serves v2 publicly while B's recompute is under way
+    _serve(registry, 1, _row(1, PUBLIC, state='disabled', review='ready'))
+    _serve(registry, 2, _row(2, PUBLIC, review='ready'))
+    pending = set(served._tasks)
+    served.schedule_serve_change(ORG, PIPE, 'publish')
+    await asyncio.wait_for(asyncio.gather(*(served._tasks - pending)), 1.0)
+
+    gate.set()
+    await asyncio.wait_for(first, 1.0)
+    await asyncio.wait_for(asyncio.gather(*list(served._tasks)), 1.0)
+    # B's recompute wrote what it read before the change; its next run reads A's serve again
+    assert ring.needs[(caller, PIPE, None)] == [_need('store_old')]
+    await served.on_run(caller, PIPE, served_org=ORG)
+    assert ring.needs[(caller, PIPE, None)] == [_need('store_new')]
+
+
+def _subscription_app(registry, monkeypatch) -> Dict[str, Any]:
+    """
+    ORG's app with a free public v1 and a subscriber-only public v2, read from org B.
+
+    Returns:
+        Whether each org holds the subscription; an exception there is the lookup failing.
+    """
+    free_raw, free_digest = _pipe_file([_need('store_free')])
+    paid_raw, paid_digest = _pipe_file([_need('store_paid')])
+    entries, files = {}, {}
+    for version, raw, digest in ((1, free_raw, free_digest), (2, paid_raw, paid_digest)):
+        path = f'orgs/{ORG}/files/.deployments/{APP}/v00000{version}'
+        entries[version] = {
+            'artifactPath': f'{path}.json',
+            'metadata': {'pipes': [{'path': 'p/doc.pipe', 'projectId': 'doc', 'sha256': digest}]},
+        }
+        files[f'{path}/source/p/doc.pipe'] = raw
+    _app_version(monkeypatch, entries, files)
+    free = {**_row(1, PUBLIC, review='ready', build='ok'), 'snapshot': {'mode': 'free'}}
+    paid = {**_row(2, PUBLIC, review='ready', build='ok'), 'snapshot': {'mode': 'subscription'}}
+    registry.publishes[APP] = [free, paid]
+    _cross_org(registry)
+    holds: Dict[str, Any] = {'org-b': False}
+
+    async def has_subscription(org_id, registry_name):
+        # The account's own question, as app_deploy.org_subscribed asks it of the store gate
+        held = holds.get(org_id, False)
+        if isinstance(held, Exception):
+            raise held
+        return held
+
+    registry.has_subscription = has_subscription
+    return holds
+
+
+@pytest.mark.asyncio
+async def test_another_orgs_member_reads_a_subscription_apps_version_only_with_the_subscription(world, monkeypatch):
+    # Review 2 of 299, item 6: a free and a subscriber-only public version of one app at once. Across orgs
+    # the subscriber-only one counts only for an org that holds the subscription (app_rows.needs_subscription
+    # and app_deploy.org_subscribed, the bundle gate's own rule): never its titles to a non-subscriber
+    ring, registry = world
+    caller = 'org-b'
+    holds = _subscription_app(registry, monkeypatch)
+
+    await served.recompute(caller, APP, served_org=ORG)
+    assert ring.needs[(caller, f'app:{APP}/doc', None)] == [_need('store_free')]
+
+    holds['org-b'] = True
+    await served.recompute(caller, APP, served_org=ORG)
+    rows = ring.needs[(caller, f'app:{APP}/doc', None)]
+    assert _need('store_paid') in rows
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_lookup_that_fails_keeps_the_rows_and_is_asked_again_on_the_next_run(world, monkeypatch):
+    # CodeRabbit on #3745: app_deploy.org_subscribed reads a failed lookup as "not subscribed", so the
+    # recompute dropped the subscriber-only version, emptied its rows and marked the run done. A lookup
+    # that fails is unknown: the rows stay and the next run asks again; a lookup that answers no drops it
+    ring, registry = world
+    caller = 'org-b'
+    holds = _subscription_app(registry, monkeypatch)
+    registry.publishes[APP] = [row for row in registry.publishes[APP] if row['version'] == 2]
+    ring.needs[(caller, f'app:{APP}/doc', None)] = [_need('store_paid')]
+    monkeypatch.setattr(served, 'warning', lambda text: None)
+
+    holds['org-b'] = OSError('the billing store is down')
+    await served.on_run(caller, f'app:{APP}/doc', served_org=ORG)
+    assert ring.needs[(caller, f'app:{APP}/doc', None)] == [_need('store_paid')]
+
+    holds['org-b'] = False
+    await served.on_run(caller, f'app:{APP}/doc', served_org=ORG)
+    assert ring.needs[(caller, f'app:{APP}/doc', None)] == []
+
+
+@pytest.mark.asyncio
+async def test_a_validation_by_reference_before_the_run_never_marks_the_publishers_recompute_done(world):
+    # Review of 12d54546c8, HIGH 2: B validated A's public pipe with no served_org; that recompute read B's
+    # empty registry, succeeded and marked (B, pipe) done, so the run's own (served_org=A) never ran
+    ring, registry = world
+    caller = 'org-b'
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    _serve(registry, 1, _row(1, PUBLIC, review='ready'))
+    _cross_org(registry)
+
+    await served.on_run(caller, PIPE)
+    assert ring.needs.get((caller, PIPE, None), []) == []
+    await served.on_run(caller, PIPE, served_org=ORG)
+    assert ring.needs[(caller, PIPE, None)] == [_need('store_1')]
+
+
+@pytest.mark.asyncio
+async def test_a_first_run_whose_recompute_failed_is_tried_again_on_the_next_run(world):
+    # Review M3: the key was marked done before its recompute succeeded, so a registry failure on its first
+    # run meant no retry until a serve change or a restart
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    _serve(registry, 1, _row(1, TEAM))
+
+    registry.fail = True
+    await served.on_run(ORG, PIPE)
+    assert ring.rows(PIPE) == []
+
+    registry.fail = False
+    await served.on_run(ORG, PIPE)
+    assert ring.rows(PIPE) == [_need('store_1')]
+
+    # Once it succeeded, a later run does nothing
+    ring.writes.clear()
+    registry.fail = True
+    await served.on_run(ORG, PIPE)
+    assert ring.writes == []
+
+
+@pytest.mark.asyncio
+async def test_one_served_version_that_cannot_be_read_leaves_the_others_and_never_empties_the_key(world, monkeypatch):
+    # Review M4: one version that fails to parse or convert made every recompute of the artifact raise
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    registry.artifacts[2] = {'broken': True}
+    _serve(registry, 1, _row(1, TEAM))
+    _serve(registry, 2, _row(2, OTHER_TEAM))
+    real = served._needs
+
+    def needs(pipeline):
+        if (pipeline or {}).get('broken'):
+            raise ValueError('not a pipeline')
+        return real(pipeline)
+
+    monkeypatch.setattr(served, '_needs', needs)
+    warned: List[str] = []
+    monkeypatch.setattr(served, 'warning', warned.append)
+
+    assert await served.on_serve_change(ORG, PIPE, 'deploy') is True
+    assert ring.rows(PIPE) == [_need('store_1')]
+    assert any('version 2' in text and 'ValueError' in text for text in warned)
+
+    # Only the unreadable version served: the key's rows are kept, never emptied on its account
+    _serve(registry, 1)
+    registry.publishes[PIPE] = [_row(2, OTHER_TEAM)]
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    assert ring.rows(PIPE) == [_need('store_1')]
+
+
+@pytest.mark.asyncio
+async def test_a_first_runs_recompute_outliving_the_bound_is_held_until_it_ends(world, monkeypatch):
+    # Review M5: after the bound only the loop's weak reference held the shielded task
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    _serve(registry, 1, _row(1, TEAM))
+    monkeypatch.setattr(served, 'RUN_BOUND', 0.01)
+    monkeypatch.setattr(served, 'warning', lambda text: None)
+    gate = asyncio.Event()
+    real = served.recompute
+
+    async def slow(org_id, artifact_id, served_org=''):
+        await gate.wait()
+        await real(org_id, artifact_id, served_org)
+
+    monkeypatch.setattr(served, 'recompute', slow)
+    await served.on_run(ORG, PIPE)
+    assert len(served._tasks) == 1
+
+    gate.set()
+    for _ in range(50):
+        if not served._tasks:
+            break
+        await asyncio.sleep(0.01)
+    assert not served._tasks and ring.rows(PIPE) == [_need('store_1')]
 
 
 @pytest.mark.asyncio
@@ -421,9 +741,9 @@ async def test_a_scheduled_recompute_never_holds_its_caller_and_still_runs(world
     gate = asyncio.Event()
     real = served.recompute
 
-    async def slow(org_id, artifact_id):
+    async def slow(org_id, artifact_id, served_org=''):
         await gate.wait()
-        await real(org_id, artifact_id)
+        await real(org_id, artifact_id, served_org)
 
     monkeypatch.setattr(served, 'recompute', slow)
 

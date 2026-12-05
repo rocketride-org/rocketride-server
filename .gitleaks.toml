@@ -5,31 +5,43 @@
 [extend]
 useDefault = true
 
-# Custom rule: detect hardcoded API keys in .pipe pipeline files
-# Matches both `.pipe` and `.pipe.json` (the editor saves as the latter).
+# Custom rule: detect hardcoded API keys in pipeline files
+# Every file that holds a pipeline: `.pipe` and `.pipe.json` (the editor saves
+# as the latter), any .json under a pipelines/ directory (the server's test
+# pipelines, the MCP client's bundled pipelines, the canvas templates) and a
+# templates.json wherever it sits.
 [[rules]]
 id = "pipe-file-api-key"
-description = "Hardcoded API key in .pipe pipeline file"
+description = "Hardcoded API key in a pipeline file"
 regex = '''(?i)"(apikey|api_key|secret|token|password|auth)"\s*:\s*"([^"]{8,})"'''
 secretGroup = 2
 keywords = ["apikey", "api_key", "secret", "token", "password", "auth"]
 # `path` limits a rule to the files it names (gitleaks v8); `paths` is an
-# allowlist key and was ignored here, so the rule ran on every file (R265)
-path = '''\.pipe(\.json)?$'''
+# allowlist key and was ignored here, so the rule ran on every file (R265).
+# Either separator, as the path is given.
+path = '''(\.pipe(\.json)?|(^|[\\/])pipelines[\\/].*\.json|(^|[\\/])templates\.json)$'''
 
     [rules.allowlist]
     regexes = [
-        '''\$[A-Z0-9_]+''',
-        '''\$\{[A-Z0-9_]+\}''',
+        # A placeholder: the whole value is $NAME or ${NAME}, or "Bearer ${NAME}";
+        # a $X or ${X} inside any other value ("pa$Sword9", "sk-live-...${X}") is not one
+        '''^\$[A-Z0-9_]+$''',
+        '''^(Bearer )?\$\{[A-Z0-9_]+\}$''',
+        # An engine variable the run substitutes, e.g. %remote-apikey%
+        '''^%[A-Za-z0-9_.-]+%$''',
+        # An obvious dummy, the whole value: <your-key>, xxxxxx, ******, changeme,
+        # placeholder, or your-api-key / your_token_here (your-, words, a key word, -here)
+        '''(?i)^(<[^>]*>|x{6,}|\*{6,}|changeme|placeholder)$''',
+        '''(?i)^your[-_]([a-z]+[-_])*(api[-_]?key|key|token|secret|password)([-_]here)?$''',
     ]
 
-# Custom rule: detect hardcoded keys in services.json node configs
+# Custom rule: detect hardcoded keys and secret literals in services.json node configs
 [[rules]]
 id = "services-json-api-key"
-description = "Hardcoded API key in node services.json config"
-regex = '''(?i)"(apikey|api_key|secret_key|access_key)"\s*:\s*"([^"]{16,})"'''
+description = "Hardcoded API key, secret, token or password in node services.json config"
+regex = '''(?i)"(apikey|api_key|secret_key|access_key|secret|token|password)"\s*:\s*"([^"]{8,})"'''
 secretGroup = 2
-keywords = ["apikey", "api_key", "secret_key", "access_key"]
+keywords = ["apikey", "api_key", "secret_key", "access_key", "secret", "token", "password"]
 # A node's services file only: services.json or services.<name>[.<name>].json,
 # the whole file name (not myservices.json), never across a directory
 # (not services/example.json); either separator, as the path is given
@@ -37,8 +49,21 @@ path = '''(^|[\\/])services(\.[^\\/]+)?\.json$'''
 
     [rules.allowlist]
     regexes = [
-        '''\$[A-Z0-9_]+''',
-        '''\$\{[A-Z0-9_]+\}''',
+        # A placeholder: the whole value is $NAME or ${NAME}, or "Bearer ${NAME}";
+        # a $X or ${X} inside any other value ("pa$Sword9", "sk-live-...${X}") is not one
+        '''^\$[A-Z0-9_]+$''',
+        '''^(Bearer )?\$\{[A-Z0-9_]+\}$''',
+        # A credential type's property reference to the field that holds the secret,
+        # e.g. "password": "$readPassword": a lowerCamel name of letters only that ends
+        # in the secret's own word, so "$ecretPassw0rd" or "$Hunter2" is no reference
+        '''^\$([a-z]+([A-Z][a-z]*)*)?([Pp]assword|[Ss]ecret|[Tt]oken|[Kk]ey)$''',
+        # A credential type's "token" member names a built-in token flow, never a token
+        '''^microsoft-client-credentials$''',
+        '''^google-service-account-(datastore|storage|storage-read|cloud-platform)$''',
+        # An obvious dummy, the whole value: <your-key>, xxxxxx, ******, changeme,
+        # placeholder, or your-api-key / your_token_here (your-, words, a key word, -here)
+        '''(?i)^(<[^>]*>|x{6,}|\*{6,}|changeme|placeholder)$''',
+        '''(?i)^your[-_]([a-z]+[-_])*(api[-_]?key|key|token|secret|password)([-_]here)?$''',
     ]
 
 # Global allowlist — skip lock files, build output, test fixtures

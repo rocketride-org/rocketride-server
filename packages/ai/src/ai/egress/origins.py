@@ -54,13 +54,18 @@ same way (R269), when the row holds no value in the field it reads:
   (``https://acme.pipedrive.com``) gives its labels to the field, when they
   are 1 to ``hostLabels`` valid labels; one anywhere else is a problem. A row
   with no saved origin takes the field's default.
+
+The same reading decides whether an update moves where a row's key goes
+(:class:`KeyGuard`, T1): a change to a sending field, while the row holds a
+key, comes with the key, checked again inside the keyring's write.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-from typing import Any, Mapping, Optional, Protocol, Set, Tuple
+from dataclasses import dataclass
+from typing import Any, Dict, Mapping, Optional, Protocol, Sequence, Set, Tuple
 from urllib.parse import urlsplit
 
 from .credential_types import REGION_FIELD, CredentialType, Region, check_connection_origin, host_labels
@@ -305,3 +310,238 @@ def origin_problem(account: SavedRow, ctype: CredentialType) -> Optional[str]:
     if site is not None and site == _site(ctype.origin):
         return None
     return problem
+
+
+# =============================================================================
+# THE KEY GOES ONLY WHERE IT WAS ENTERED FOR (T1)
+# =============================================================================
+
+#: The refusal of an update that changes where a stored key goes, or how
+#: safely, without the key: ``{}`` is the fields it changes.
+KEY_AGAIN = "Changing {} needs the key entered again: a connection's key goes only where it was entered for"
+
+#: The refusal of a key whose stated destination is not where the connection
+#: sends it: ``{}`` is the fields that differ. Names only, never a value.
+KEY_ELSEWHERE = (
+    "This key would go elsewhere than you see: the connection's {} is not what destination says. "
+    'Read the connection again, check where it points, and send the key again with its sending fields as destination'
+)
+
+
+class KeyNotCarried(ValueError):
+    """
+    An update a keyring refused inside its write: it moves where the row's stored key goes, without the key.
+
+    Attributes:
+        moved: The fields it moves, in the type's order.
+        field: The first of them, as the request's argument (``fields.url``).
+    """
+
+    def __init__(self, moved: Sequence[str]) -> None:
+        """Name the fields moved."""
+        self.moved: Tuple[str, ...] = tuple(moved)
+        self.field = f'fields.{self.moved[0]}'
+        super().__init__(KEY_AGAIN.format(' and '.join(self.moved)))
+
+
+class KeyElsewhere(ValueError):
+    """
+    An update carrying a key (or clearing it) refused: the destination it states is not where the connection sends it.
+
+    Attributes:
+        differing: The sending fields whose stated value differs, in the type's order.
+        field: The first of them, as the request's argument (``destination.url``).
+    """
+
+    def __init__(self, differing: Sequence[str]) -> None:
+        """Name the fields that differ."""
+        self.differing: Tuple[str, ...] = tuple(differing)
+        self.field = f'destination.{self.differing[0]}'
+        super().__init__(KEY_ELSEWHERE.format(' and '.join(self.differing)))
+
+
+@dataclass(frozen=True)
+class _Written:
+    """
+    A row as a keyring will hold it after an update that writes fields: those fields, and the origin it keeps.
+
+    Attributes:
+        row_id: The row's id (named in the once-only log of a saved origin two regions match equally).
+        origin: The origin the row was saved with, which an update keeps.
+        fields: The fields the update writes.
+    """
+
+    row_id: str
+    origin: str
+    fields: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class KeyGuard:
+    """
+    The rules a connection's key is held to, checked against the row a keyring holds AT its write.
+
+    A row's sending fields (``credential_types.sending_fields``: its
+    origin's, custom origin's, region's, host template's, a login's host and
+    port, its TLS fields) decide where its key goes, or how safely. Two rules:
+
+    - An update that changes one without a new key, while the row holds a
+      key, would send that key somewhere it was not entered for: refused
+      (:class:`KeyNotCarried`).
+    - An update that carries a key, or clears it, states where the person
+      sees it go (``destination``: the sending fields as the form showed
+      them). Where the row will send it after the update (its fields, or the
+      update's own when it writes fields) must be that: else the key would go
+      somewhere its owner did not see, as when another member moved the
+      connection after the form loaded (plant and wait): refused
+      (:class:`KeyElsewhere`).
+
+    The command checks both first, on the row it read; a keyring checks them
+    again inside its one write (:meth:`check`), against the fields and key it
+    holds then, as it applies a :class:`~ai.egress.keyring.ScopeEdit` (R254),
+    so no write between the read and the write slips past them.
+
+    Values are compared as the proxy reads them: a row's fields as list shows
+    them (:func:`effective_fields`), and a value missing, None or blank text
+    as the field's declared default, so a form sending a default the row
+    never stored moves nothing and states the same place. Where the row
+    sends its key after an update that writes fields is read from the row
+    the keyring will hold: those fields with the origin it was saved with
+    (:meth:`_after`), so a field left blank on a row saved with its own
+    origin reads that origin, not the default.
+
+    Attributes:
+        ctype: The row's credential type.
+        sending: Its sending fields, in the type's order.
+        defaults: Their declared defaults, ``(name, value)``.
+        stored: Their values as the update writes them, normalized; empty
+            when it writes no fields.
+        writes_fields: Whether the update writes fields (they replace the row's whole).
+        carries_key: Whether it carries a new key (``secretFields`` holding a field).
+        stated: The destination it states, ``(name, value)``; None when it
+            carries no key and clears none.
+    """
+
+    ctype: CredentialType
+    sending: Tuple[str, ...]
+    defaults: Tuple[Tuple[str, Any], ...] = ()
+    stored: Tuple[Tuple[str, Any], ...] = ()
+    writes_fields: bool = True
+    carries_key: bool = False
+    stated: Optional[Tuple[Tuple[str, Any], ...]] = None
+
+    def _value(self, fields: Mapping[str, Any], name: str) -> Any:
+        """A field's value as the proxy reads it: its own, or its declared default when it holds none."""
+        found = fields.get(name)
+        if _blank(found):
+            return dict(self.defaults).get(name)
+        return found
+
+    def _after(self, row: SavedRow) -> Mapping[str, Any]:
+        """
+        A row's fields as the proxy will read them once this update is written.
+
+        An update that writes fields replaces the row's whole, and keeps the
+        origin the row was saved with (an update never sets one): so a field
+        the update leaves blank reads that saved origin's region, labels or
+        URL, as :func:`effective_fields` reads the row the keyring will hold,
+        never the field's declared default while the saved origin says
+        otherwise. A value the update writes wins; with neither, the
+        declared default (:meth:`_value`).
+
+        Args:
+            row: The row, as the keyring holds it.
+
+        Returns:
+            Its fields as the proxy will read them.
+        """
+        if not self.writes_fields:
+            return effective_fields(row, self.ctype)
+        row_id = str(getattr(row, 'row_id', None) or getattr(row, 'id', '') or '')
+        return effective_fields(_Written(row_id, _saved_origin(row), dict(self.stored)), self.ctype)
+
+    def values(self, row: SavedRow) -> Dict[str, Any]:
+        """
+        Where a row's key goes, and how: each sending field's value as the proxy reads it, those with one.
+
+        Args:
+            row: The row, as the keyring holds it.
+
+        Returns:
+            ``{field: value}``, plain fields only (a sending field is never secret).
+        """
+        held = effective_fields(row, self.ctype)
+        found = {name: self._value(held, name) for name in self.sending}
+        return {name: value for name, value in found.items() if not _blank(value)}
+
+    def moved(self, row: SavedRow) -> Tuple[str, ...]:
+        """
+        The sending fields this update changes on a row.
+
+        Args:
+            row: The row, as the keyring holds it.
+
+        Returns:
+            The fields whose value the update changes, in the type's order;
+            none for an update that writes no fields.
+        """
+        if not self.writes_fields:
+            return ()
+        held = effective_fields(row, self.ctype)
+        after = self._after(row)
+        return tuple(name for name in self.sending if self._value(held, name) != self._value(after, name))
+
+    def differs(self, row: SavedRow) -> Tuple[str, ...]:
+        """
+        The sending fields whose stated value is not where the row will send its key after this update.
+
+        Args:
+            row: The row, as the keyring holds it.
+
+        Returns:
+            Those fields, in the type's order; none when the update states no destination.
+        """
+        if self.stated is None:
+            return ()
+        after = self._after(row)
+        stated = dict(self.stated)
+        return tuple(name for name in self.sending if self._value(stated, name) != self._value(after, name))
+
+    def check_destination(self, row: SavedRow) -> None:
+        """
+        Refuse the update, inside the keyring's write, when its stated destination is not where the row will send its key.
+
+        Needs no secret: a keyring calls it on the row it holds, before
+        anything changes, for every update handed a guard.
+
+        Args:
+            row: The row as the keyring holds it at the write.
+
+        Raises:
+            KeyElsewhere: The destination differs. Nothing may be written.
+        """
+        differing = self.differs(row)
+        if differing:
+            raise KeyElsewhere(differing)
+
+    def check(self, row: SavedRow, holds_key: bool) -> None:
+        """
+        Refuse the update, inside the keyring's write, when it breaks either rule.
+
+        Args:
+            row: The row as the keyring holds it at the write.
+            holds_key: Whether its stored secret holds a field
+                (``bool(keyring.secret_fields(current))``): a row holding
+                none has no key to move.
+
+        Raises:
+            KeyElsewhere: The update states a destination that differs (:meth:`check_destination`).
+            KeyNotCarried: It carries no key, the row holds one, and the
+                update moves a sending field. Nothing may be written.
+        """
+        self.check_destination(row)
+        if self.carries_key or not holds_key:
+            return
+        moved = self.moved(row)
+        if moved:
+            raise KeyNotCarried(moved)

@@ -146,13 +146,29 @@ import types
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, TypeVar
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeVar,
+)
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .keyring import AccountRef, ScopeEdit, secret_fields
 from .rules import target_refusal, usable_target
+
+if TYPE_CHECKING:
+    from .origins import KeyGuard
 
 if os.name == 'nt':
     import msvcrt
@@ -1603,6 +1619,7 @@ class FileKeyringBackend:
         scopes: Optional[Iterable[str]] = None,
         status: Optional[str] = None,
         scope_edit: Optional[ScopeEdit] = None,
+        key_guard: Optional[KeyGuard] = None,
     ) -> StoredAccount:
         """
         Change an account. Each argument left as None keeps its value.
@@ -1624,6 +1641,15 @@ class FileKeyringBackend:
             status: A new status, one of :data:`STATUSES`.
             scope_edit: An edit of the scopes, applied inside this write to
                 the scopes the file holds then (R254); never with ``scopes``.
+            key_guard: The rules the update is held to (T1): a fields update
+                without a new key moves no stored key, and a key carried or
+                cleared goes where its stated destination says. Checked
+                inside this write, against the account's fields and sealed
+                secret as the file holds them then, so no write between the
+                command's read and this one slips past them. The old secret
+                is opened only for a fields update that moves a sending field
+                without a new key; a new key never opens it, so a rotation
+                still replaces a secret that does not open.
 
         Returns:
             The account as it is now, without its secret.
@@ -1632,6 +1658,10 @@ class FileKeyringBackend:
             CredentialsInvalid: An argument is not well formed, ``scopes`` and
                 ``scope_edit`` are both given, or the edit would hold more
                 than its limit (``field`` ``scopes``). Nothing is written.
+            KeyNotCarried: ``key_guard`` refuses the update: it moves where
+                the account's stored key goes, without the key. Nothing is written.
+            KeyElsewhere: ``key_guard`` refuses the update: the destination
+                it states is not where the account will send its key. Nothing is written.
             AccountExists: The new name is taken in the account's scope.
             AccountNotFound: No account has this id.
             CredentialsFileError: A file cannot be read, written or locked, the
@@ -1657,6 +1687,15 @@ class FileKeyringBackend:
             old = doc.by_id.get(row_id)
             if old is None or old['org_id'] != org_id:
                 raise AccountNotFound(f'No account has the id {row_id!r}')
+            if key_guard is not None:
+                # T1, against what the file holds now: its fields, and whether its sealed secret holds a
+                # key only where that decides (a move without a new key). A new key replaces the old
+                # whole, so its old seal is never opened: a rotation still repairs one that does not open
+                stored = _stored(old)
+                holds_key = False
+                if not key_guard.carries_key and key_guard.moved(stored):
+                    holds_key = bool(secret_fields(self._open(self._master_key(doc, create=False), old)))
+                key_guard.check(stored, holds_key)
             row = copy.deepcopy(old)
             row.update(changes)
             if edit is not None:

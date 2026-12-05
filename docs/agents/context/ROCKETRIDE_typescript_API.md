@@ -1154,6 +1154,44 @@ Typed wrapper for subscriptions, Stripe checkout, credit wallets, and usage.
 
 **Transactions & usage:** `getTransactions(orgId, options?): Promise<TransactionsResult>` (paginated ledger; options `{ scope?, scopeId?, page?, pageSize?, since?, sort?, filters?, search? }` per the list-API convention) · `getTransactionDistinct(orgId, field)` (distinct column values for filter checklists) · `getUsageByUser(orgId)` / `getUsageByTeam(orgId): Promise<UsageRollup[]>` (consumption rollups, highest first) · `getUsageByPublication(orgId, { since?, until? }): Promise<PublicationUsage[]>` (the org's OWN named-pipe usage per publication served: `pipe`, `rung`, `team`, `teamName`, `version`, `requestCount`, `credits`; never other orgs' calls)
 
+### `client.credentials` (Agent Connections)
+
+The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `types(): Promise<CredentialTypeInfo[]>` (each `{ type, label, description, fields, sendingFields? }`: `sendingFields` names the fields that decide where the type's key goes, `[]` for a fixed-origin type) · `list(filter?: { type?, scope?, status? }): Promise<CredentialRecord[]>` (each with `id`, `type`, `fields`, `canEdit`, ...) · `create(params: CreateCredentialParams)` · `update(credentialId, changes: UpdateCredentialParams): Promise<CredentialRecord>` (`{ name?, fields?, secretFields?, destination?, status?, scopesLoaded? }`) · `delete(credentialId)` · `allow(credentialId, scopes)` · `test(credentialId, scopes?)` · `choose(agentKey, nodeId, changes)` · `agents()` · `context()`. `create` needs no `destination`.
+
+#### Updating a connection's key
+
+An `update` that sends `secretFields` (a new key, or `{}` to clear one) must also send `destination`: the connection's sending fields as you read them, `{ field: value }`. The server refuses the key when the connection will send it anywhere else after this update, so a member who moved the connection after you read it never receives your key. When the same update writes `fields`, `destination` is the sending fields among those new `fields`. A type with no sending fields (`sendingFields` empty) needs none; `{}` is accepted there.
+
+A script must read the connection, take its sending fields (named by `types()`, valued by `list()`), check they point where it means the key to go, and send them back as `destination`. Echoing them unchecked states whatever someone else last set: a script that reads the connection and sends its fields back unchecked gets no protection from this rule. Check the address before you send a key, as the example below does.
+
+```typescript
+import { CommandException } from 'rocketride';
+
+const row = (await client.credentials.list()).find((c) => c.id === connectionId)!;
+const kind = (await client.credentials.types()).find((t) => t.type === row.type)!;
+const destination = Object.fromEntries((kind.sendingFields ?? []).filter((n) => row.fields[n] != null && row.fields[n] !== '').map((n) => [n, row.fields[n]]));
+// EVERY sending field must be what you approved, not only the URL: an unexpected caCertificate would let whoever
+// holds that CA stand in for the server. Here the key goes to this URL, with no CA of the connection's own.
+const approved: Record<string, unknown> = { url: 'https://qdrant.example.com' };
+const same = Object.keys({ ...approved, ...destination }).every((n) => destination[n] === approved[n]);
+if (!same) throw new Error(`connection points at ${JSON.stringify(destination)}`);
+try {
+	const updated = await client.credentials.update(connectionId, { secretFields: { apikey: newKey }, destination });
+	console.log('key goes to', updated.sendingTo);
+} catch (err) {
+	if (err instanceof CommandException && err.code === 'TASK_INVALID_ARGUMENT' && err.requires === 'destination') {
+		console.log(err.field, err.fields, err.message); // read the connection again; see below
+	}
+	throw err;
+}
+```
+
+The refusals (`CommandException`, `code` `'TASK_INVALID_ARGUMENT'`; the words name fields, never values). Only a missing `destination` and a connection that points elsewhere carry `requires` `'destination'`; a `destination` of the wrong shape carries `field` alone:
+
+- no `destination` (`requires` `'destination'`): `field` `'destination'`, "Say where this key goes: read the connection (credentials list) and send destination with its sending fields (credentials types names them as sendingFields), as you checked them";
+- not an object, or naming a field that is not a sending field (no `requires`: fix the call): `field` `'destination'`, "destination is an object of the connection's sending fields by name" / "destination names apikey: no field deciding where a qdrant connection's key goes, which are url, caCertificate";
+- not where the connection points (it was moved after you read it; `requires` `'destination'`): `field` `'destination.url'`, `fields` `['destination.url', ...]`, "This key would go elsewhere than you see: the connection's url is not what destination says. Read the connection again, check where it points, and send the key again with its sending fields as destination". Nothing was written: read the connection again, check it, and resend.
+
 ---
 
 ## 12. Dashboard & Tasks

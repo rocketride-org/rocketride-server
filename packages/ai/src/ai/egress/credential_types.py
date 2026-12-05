@@ -1354,9 +1354,10 @@ def _custom_origin(
             secret one or one that is not one field at its top level, or a
             frame type.
     """
-    raw = schema.get('customOrigin')
-    if raw is None:
+    # Absent is none; present, even null, is checked (the engine refuses "customOrigin": null too)
+    if 'customOrigin' not in schema:
         return ''
+    raw = schema['customOrigin']
     if not isinstance(raw, str) or not raw.startswith('$') or not raw[1:]:
         raise CredentialTypeError(f'{where} has a "customOrigin" that is not "$field"')
     if any(p.kind == 'frame' for p in placements):
@@ -1552,6 +1553,59 @@ def tls_field_problem(ctype: 'CredentialType', fields: Mapping[str, Any]) -> Opt
     if ctype.tls.verify and ctype.tls.verify in fields and not isinstance(fields[ctype.tls.verify], bool):
         return ctype.tls.verify, f'{ctype.tls.verify} is true or false'
     return None
+
+
+#: The fields a login type's TLS is read from: libpq's names, which the login
+#: lane reads from every login connection (``login.lane``: ``sslmode``, ``sslrootcert``).
+LOGIN_TLS_FIELDS: Tuple[str, ...] = ('sslmode', 'sslrootcert')
+
+
+def sending_fields(ctype: 'CredentialType') -> FrozenSet[str]:
+    """
+    The fields that decide where a connection's secret is sent, or how safely: a change to one needs the secret again.
+
+    Every field one of the type's members reads:
+
+    - ``origin`` as ``"$field"``: the field holding the connection's whole
+      origin (Qdrant's ``url``, S3's ``endpoint``);
+    - ``customOrigin``: the field naming the connection's own origin
+      (``customEndpoint``);
+    - ``regions``: the ``region`` field picking among them;
+    - a host template (``https://$company.pipedrive.com``): its field;
+    - a login type's ``origin`` (``{"host": V, "port": V}``): each field
+      its host and port read;
+    - ``tls``: its ``ca`` and ``verify`` fields;
+    - a login type's TLS, which the login lane reads by libpq's names
+      (:data:`LOGIN_TLS_FIELDS`), those the type has.
+
+    No other member names an address or a TLS setting: a placement's or a
+    signer's values (S3's ``region``, Azure's ``account``) change what is
+    signed, not where it goes; a token flow's fields (Microsoft's
+    ``tenantId``) pick among its provider's own fixed endpoints; and
+    ``defaultPort`` is the type's, not a field.
+
+    Args:
+        ctype: The credential type.
+
+    Returns:
+        The fields' short names (a connection's paths: each is a field at
+        the type's top level); empty for a type with a fixed origin and none
+        of the above.
+    """
+    names: Set[str] = set()
+    names.update(name for name in (ctype.origin_field, ctype.custom_origin_field) if name)
+    if ctype.regions:
+        names.add(REGION_FIELD)
+    if ctype.host_template is not None:
+        names.add(ctype.host_template.field)
+    if ctype.login_origin is not None:
+        names.update(ctype.login_origin.host.names)
+        names.update(ctype.login_origin.port.names)
+    if ctype.tls is not None:
+        names.update(name for name in (ctype.tls.ca, ctype.tls.verify) if name)
+    if ctype.protocol is not None:
+        names.update(name for name in LOGIN_TLS_FIELDS if name in ctype.fields)
+    return frozenset(names)
 
 
 def _builtin(schema: Mapping[str, Any], key: str, where: str, known: FrozenSet[str], what: str) -> str:
