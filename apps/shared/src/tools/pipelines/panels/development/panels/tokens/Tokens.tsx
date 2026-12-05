@@ -124,7 +124,8 @@ function fmt(v: number | undefined): string {
 
 function TokenBar({ label, value, max }: { label: string; value: number | undefined; max: number }) {
 	if (value === undefined) return null;
-	const pct = max > 0 ? Math.min((value / max) * 100, 100) : 0;
+	// Clamped to 0..100: a negative figure (a credit a node reported) draws an empty bar, never one that runs backwards
+	const pct = max > 0 ? Math.max(0, Math.min((value / max) * 100, 100)) : 0;
 	return (
 		<div style={styles.barRow}>
 			<div style={styles.barLabel}>{label}</div>

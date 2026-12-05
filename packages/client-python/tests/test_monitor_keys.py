@@ -31,6 +31,7 @@ change would silently drop the team scope after a reconnect.
 
 import pytest
 
+from rocketride.core.dap_client import DAPClient
 from rocketride.mixins.events import EventMixin
 
 
@@ -205,6 +206,35 @@ async def test_a_connect_listener_that_ends_the_connection_ends_the_notification
     shell.subscribe_connected(lambda: heard.append('second'))
     await shell.on_connected('info')
     assert heard == ['first']
+
+
+@pytest.mark.asyncio
+async def test_the_caller_hears_a_disconnect_only_after_its_connect(monkeypatch):
+    shell = _ClientShell()
+    shell._connect_subscribers = []
+    shell._caller_connected = False
+    shell._caller_on_connected = None
+    heard = []
+
+    async def on_disconnected(reason, has_error):
+        heard.append(reason)
+
+    shell._caller_on_disconnected = on_disconnected
+
+    # The transport's own teardown, which this detached shell has nothing for
+    async def nothing(self, *args):
+        return None
+
+    monkeypatch.setattr(DAPClient, 'on_disconnected', nothing)
+
+    # A connection the caller was never told of: no disconnect either
+    await shell.on_disconnected('dropped before the connect', True)
+    assert heard == []
+    # Told of the connect, the caller hears its end, once
+    shell._caller_connected = True
+    await shell.on_disconnected('dropped', True)
+    await shell.on_disconnected('again', True)
+    assert heard == ['dropped']
 
 
 def test_a_listener_registered_twice_is_two_registrations_and_a_disposer_removes_its_own_once():

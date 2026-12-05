@@ -13,16 +13,22 @@ import assert from 'node:assert/strict';
 
 import { developerOffer, developerOfferOf, developerStateOf, isDeveloperRequiredRefusal, lacksDeveloperId, REGISTER_DEVELOPER_ID } from './developerRequired';
 
-test('developerStateOf: an organization without an id has NONE, and its admin may register; no organization is unknown', () => {
-	assert.deepEqual(developerStateOf({ organization: { permissions: ['org.admin'] } }), { developerId: '', canRegister: true });
+test('developerStateOf: an organization that reports an empty id has NONE, and its admin may register; no organization is unknown', () => {
+	assert.deepEqual(developerStateOf({ organization: { developerId: '', permissions: ['org.admin'] } }), { developerId: '', canRegister: true });
 	assert.deepEqual(developerStateOf({ organization: { developerId: null, permissions: ['task.run'] } }), { developerId: '', canRegister: false });
+	// A server that does not send the key says nothing: the server decides, never "none"
+	assert.deepEqual(developerStateOf({ organization: { permissions: ['org.admin'] } }), { developerId: undefined, canRegister: true });
 	assert.deepEqual(developerStateOf({ organization: { developerId: 'acme', permissions: [] } }), { developerId: 'acme', canRegister: false });
 	assert.deepEqual(developerStateOf({}), { developerId: undefined, canRegister: undefined });
 	assert.deepEqual(developerStateOf(undefined), { developerId: undefined, canRegister: undefined });
 });
 
-/** The server's refusal as the SDK throws it: the code and the field it names as own fields. */
-const REFUSAL = Object.assign(new Error('Running a pipeline requires a registered developer id, and your organization has none.'), { code: 'TASK_INVALID_ARGUMENT', field: 'developerId' });
+/** The server's refusal as the SDK throws it: its code and field on the exception, the whole packet kept beside them. */
+const REFUSAL = Object.assign(new Error('Running a pipeline requires a registered developer id, and your organization has none.'), {
+	code: 'TASK_INVALID_ARGUMENT',
+	field: 'developerId',
+	dapResult: { code: 'TASK_INVALID_ARGUMENT', field: 'developerId', requires: 'developerId' },
+});
 
 test('lacksDeveloperId: only a KNOWN empty id is none; an id the host cannot tell is left to the server', () => {
 	assert.equal(lacksDeveloperId(''), true);
@@ -31,14 +37,15 @@ test('lacksDeveloperId: only a KNOWN empty id is none; an id the host cannot tel
 	assert.equal(lacksDeveloperId(null), false);
 });
 
-test('isDeveloperRequiredRefusal: the code and the field decide, never the words', () => {
+test('isDeveloperRequiredRefusal: the code and what the account requires decide, never the words', () => {
 	assert.equal(isDeveloperRequiredRefusal(REFUSAL), true);
-	// An SDK that predates the typed field still carries the server's packet
-	assert.equal(isDeveloperRequiredRefusal({ code: 'TASK_INVALID_ARGUMENT', dapResult: { field: 'developerId' } }), true);
+	assert.equal(isDeveloperRequiredRefusal({ code: 'TASK_INVALID_ARGUMENT', requires: 'developerId' }), true);
+	// A MALFORMED developer segment is refused with the same code and field, by an organization that has an id: not this
+	assert.equal(isDeveloperRequiredRefusal({ code: 'TASK_INVALID_ARGUMENT', field: 'developerId', dapResult: { field: 'developerId' } }), false);
 	// The same words under another code, or the same code about another argument, are other refusals
 	assert.equal(isDeveloperRequiredRefusal(new Error(REFUSAL.message)), false);
 	assert.equal(isDeveloperRequiredRefusal({ code: 'TASK_INVALID_ARGUMENT', field: 'source' }), false);
-	assert.equal(isDeveloperRequiredRefusal({ code: 'TASK_ENV_CHANGED', field: 'developerId' }), false);
+	assert.equal(isDeveloperRequiredRefusal({ code: 'TASK_ENV_CHANGED', requires: 'developerId' }), false);
 	assert.equal(isDeveloperRequiredRefusal('developerId'), false);
 	assert.equal(isDeveloperRequiredRefusal(null), false);
 });

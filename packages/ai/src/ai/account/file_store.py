@@ -963,6 +963,37 @@ class FileStore:
             await self._force_close_handle(handle_id)
             raise
 
+    async def put_bytes(self, path: str, data: bytes) -> int:
+        """
+        Write bytes to a file in ONE operation.
+
+        The bytes twin of :meth:`put_json`, for the same reason: the handle
+        API that :meth:`write` uses leaves a committable handle while the
+        write is in flight, and a write CANCELLED there (a bounded stop) is
+        still committed later with whatever it had written. One request, one
+        backend write: a write that never completes leaves the file exactly
+        as it was.
+
+        Args:
+            path: Relative path within the account store.
+            data: The file's whole content.
+
+        Returns:
+            Number of bytes written.
+
+        Raises:
+            StorageError: If the file is already open for writing, or the write fails.
+        """
+        full_path = self._full_path(path)
+        if full_path in self._write_locks:
+            raise StorageError(f'File already open for writing: {path}')
+        self._write_locks.add(full_path)
+        try:
+            await self._store.write_bytes(full_path, data)
+        finally:
+            self._write_locks.discard(full_path)
+        return len(data)
+
     async def put_json(self, path: str, value: Any) -> int:
         """
         Write a JSON value to a file in ONE operation.

@@ -13,6 +13,10 @@
  * place (the id is taken, the viewer is not an admin), and closes when the
  * id is theirs. A member sees who to ask and one button.
  *
+ * While the server is claiming the id, Cancel and Escape do nothing: the
+ * id is permanent once claimed, and a dialog gone mid-claim would leave the
+ * user not knowing whether it was. Enter in the field registers.
+ *
  * Shell controls only: ConfirmDialog, InputField.
  */
 
@@ -32,7 +36,7 @@ const styles: Record<string, CSSProperties> = {
 	},
 	error: {
 		marginTop: 6,
-		color: 'var(--rr-text-error, #c33)',
+		color: 'var(--rr-color-error)',
 		fontSize: 12,
 	},
 };
@@ -95,7 +99,18 @@ export const DeveloperRequiredDialog: React.FC<IDeveloperRequiredDialogProps> = 
 					{offer.message}
 					{registers && (
 						<div style={styles.field}>
-							<InputField placeholder="developer id (e.g. acme_labs)" value={slug} onChange={(e) => setSlug(e.target.value)} disabled={busy} autoFocus />
+							<InputField
+								placeholder="developer id (e.g. acme_labs)"
+								value={slug}
+								onChange={(e) => setSlug(e.target.value)}
+								onKeyDown={(e) => {
+									if (e.key !== 'Enter') return;
+									e.preventDefault();
+									confirm();
+								}}
+								disabled={busy}
+								autoFocus
+							/>
 							{error ? <div style={styles.error}>{error}</div> : null}
 						</div>
 					)}
@@ -105,7 +120,10 @@ export const DeveloperRequiredDialog: React.FC<IDeveloperRequiredDialogProps> = 
 			cancelLabel={offer.cancelLabel}
 			confirmDisabled={registers && (busy || !slug.trim())}
 			onConfirm={confirm}
-			onCancel={() => onClose()}
+			onCancel={() => {
+				// Not while the claim is in flight (see above)
+				if (!busy) onClose();
+			}}
 		/>
 	);
 };

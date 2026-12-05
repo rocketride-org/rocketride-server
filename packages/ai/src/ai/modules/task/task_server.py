@@ -4375,6 +4375,10 @@ class TaskServer(DAPBase):
                 TaskError.INVALID_ARGUMENT,
                 developer_id_required('Running a pipeline'),
                 field='developerId',
+                # What the account lacks, not a malformed value: a malformed
+                # developer segment is refused with the same code and field
+                # (address.validate_segment), and must not read as this
+                requires='developerId',
             )
         control.developer_id = developer_id
         # The app the run is started for: a dev run's only. A published rung

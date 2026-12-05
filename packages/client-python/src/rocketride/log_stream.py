@@ -626,15 +626,17 @@ class LogEventStream:
                 return False
 
         # A pinned run's stream is its own: the rung's published-version run
-        # carries a version too, but never `pinned`. The server stamps every
-        # control's copy of an event with its version (run_identity), so on
-        # the client's feed a body with NO version is another run's (an
-        # unpinned team monitor's on the same connection) and is refused. A
-        # host's feed is the stream's own and need not name it.
+        # carries a version too, but never `pinned`. A server that stamps run
+        # identity (it sends a `rung` with every task event) puts the version
+        # on every copy of a published run's event, so on the client's feed a
+        # body with a rung and NO version is another run's (a spec run on the
+        # same connection) and is refused. A server that predates the stamps
+        # sends neither, and the monitor's scope decides alone. A host's feed
+        # is the stream's own and need not name it.
         body_version = body.get('version')
         if self._version is not None:
             if body_version is None:
-                if named:
+                if named and body.get('rung') is not None:
                     return False
             elif body_version != self._version or body.get('pinned') is not True:
                 return False

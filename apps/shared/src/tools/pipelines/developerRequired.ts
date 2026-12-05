@@ -16,8 +16,11 @@
  * - the host already knows the account has no id: Play asks nothing of the
  *   server, starts nothing, and shows the offer;
  * - the host could not tell (or the account changed under it) and the
- *   server refuses the run: the refusal is recognised by its CODE and the
- *   FIELD it names, never by its words, and shows the same offer.
+ *   server refuses the run: the refusal is recognised by its CODE and what
+ *   it says the account REQUIRES (`requires: 'developerId'`), never by its
+ *   words, and shows the same offer. The field alone is not enough: a
+ *   malformed developer segment in an address is refused with the same
+ *   code and field, by an organization that has an id.
  *
  * Rocket Builder shows the offer in the shell's ConfirmDialog
  * (DeveloperRequiredDialog); the agent's client tool tells the model the
@@ -34,8 +37,8 @@
 /** The server's code for a call refused because one argument is not acceptable. */
 export const TASK_INVALID_ARGUMENT = 'TASK_INVALID_ARGUMENT';
 
-/** The field that code names when the run has no developer id to be named under. */
-export const DEVELOPER_ID_FIELD = 'developerId';
+/** What that refusal says the account requires when the organization has no developer id to run under. */
+export const DEVELOPER_ID_REQUIRED = 'developerId';
 
 /** The label of the choice that claims the id. */
 export const REGISTER_DEVELOPER_ID = 'Register';
@@ -93,9 +96,11 @@ export interface IPlayAccount {
 /**
  * What a Play needs to know of the signed-in account.
  *
- * With an organization in hand, an id it does not carry is NONE (''), and
- * its admin is the one who may register. With no organization (not signed
- * in yet, a host that does not report it) both are unknown.
+ * Only an id the organization REPORTS as empty ('' or null) is none: a
+ * server that does not send the key at all says nothing, and nothing must
+ * never block a Play. Its admin is the one who may register. With no
+ * organization (not signed in yet, a host that does not report it) both
+ * are unknown.
  *
  * @param account - The connection's account info, or nothing.
  * @returns The developer id as {@link lacksDeveloperId} reads it, and whether the viewer may register.
@@ -103,25 +108,29 @@ export interface IPlayAccount {
 export function developerStateOf(account: IPlayAccount | null | undefined): { developerId: string | undefined; canRegister: boolean | undefined } {
 	const organization = account?.organization;
 	if (!organization) return { developerId: undefined, canRegister: undefined };
-	return { developerId: organization.developerId || '', canRegister: (organization.permissions ?? []).includes('org.admin') };
+	const canRegister = (organization.permissions ?? []).includes('org.admin');
+	// The key absent: the server did not say, and the server decides
+	if (!('developerId' in organization)) return { developerId: undefined, canRegister };
+	return { developerId: organization.developerId || '', canRegister };
 }
 
 /**
  * Whether an error is a run the server refused because the organization has
- * no developer id. The code and the field decide, never the message: the
- * message is written for people and names the CLI and the SDK.
+ * no developer id. The code and what the refusal says the account requires
+ * decide, never the message: the message is written for people and names
+ * the CLI and the SDK.
  *
  * @param err - What the failed call threw.
- * @returns True for a `TASK_INVALID_ARGUMENT` refusal naming `developerId`.
+ * @returns True for a `TASK_INVALID_ARGUMENT` refusal that requires `developerId`.
  */
 export function isDeveloperRequiredRefusal(err: unknown): boolean {
 	// Step 1: only an object can carry the server's code
 	if (typeof err !== 'object' || err === null) return false;
 
-	// Step 2: the SDK's typed fields first, else the server's packet the SDK keeps
-	const carrier = err as { code?: unknown; field?: unknown; dapResult?: { field?: unknown } };
+	// Step 2: the marker on the exception, else on the server's packet the SDK keeps
+	const carrier = err as { code?: unknown; requires?: unknown; dapResult?: { requires?: unknown } };
 	if (carrier.code !== TASK_INVALID_ARGUMENT) return false;
-	return carrier.field === DEVELOPER_ID_FIELD || carrier.dapResult?.field === DEVELOPER_ID_FIELD;
+	return carrier.requires === DEVELOPER_ID_REQUIRED || carrier.dapResult?.requires === DEVELOPER_ID_REQUIRED;
 }
 
 /**

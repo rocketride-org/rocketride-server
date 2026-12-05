@@ -96,6 +96,8 @@ class _Writer:
 
     def __init__(self, chapter: int) -> None:
         self.last_seq = chapter
+        # What it was offered: the same as what it recorded, unless a test says otherwise
+        self.last_offered_seq = chapter
         self.chapter_begin_seq = chapter
         self.appended: list = []
 
@@ -878,6 +880,91 @@ async def test_an_event_numbered_above_its_continuum_keeps_its_number(catalog, e
 
     assert built_as >= 40
     assert [event['body']['logSeq'] for event in writer.appended] == [built_as]
+
+
+@pytest.mark.asyncio
+async def test_an_event_is_numbered_above_what_its_continuum_was_offered_not_only_recorded(catalog, engines):
+    """A status the writer sampled away was still delivered under its seq: the next event is numbered above it (R419)."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(3)
+    writer.last_offered_seq = 9
+
+    async def run_log_for(key):
+        """The control's continuum: three events recorded, nine offered."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    ts.broadcast_task_event = AsyncMock()
+
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain'}, id=engine.id
+    )
+    await engine._forward_task_event(EVENT_TYPE.TASK, began)
+    assert [event['body']['logSeq'] for event in writer.appended] == [10]
+
+
+@pytest.mark.asyncio
+async def test_a_traces_identity_in_the_analytics_is_the_seq_its_begin_was_delivered_under(catalog, engines):
+    """A flow begin numbered again on delivery: the analytics keep the seq that was recorded and sent, never the one it was built with."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(5000)
+
+    async def run_log_for(key):
+        """The control's restored continuum."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    ts.broadcast_task_event = AsyncMock()
+
+    await engine.on_event(
+        {
+            'type': 'event',
+            'event': 'apaevt_trace',
+            'body': {'op': 'begin', 'pipeId': 7, 'componentId': 'parse', 'trace': {}},
+        }
+    )
+
+    flows = [event for event in writer.appended if event.get('event') == 'apaevt_flow']
+    assert [event['body']['logSeq'] for event in flows] == [5001]
+    assert engine._an_open_by_pipe[7]['beginSeq'] == 5001
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_controls_copies_carry_its_version_and_pinned_and_an_unpinned_ones_do_not(catalog, engines):
+    """What keeps a pinned DVR stream from going quiet (R402): every copy of its run's events names the version, pinned."""
+    ts = _server()
+    pinned = await _start(ts, _pipeline())
+    unpinned = await _start(ts, _copy())
+    assert pinned.task is unpinned.task
+    engine = pinned.task
+    # Both serve version 3 of a team publication; only one was called as :3
+    for control, is_pinned in ((pinned, True), (unpinned, False)):
+        control.rung = 'team'
+        control.version = 3
+        control.pinned = is_pinned
+    ts.broadcast_task_event = AsyncMock()
+
+    await engine._forward_task_event(
+        EVENT_TYPE.OUTPUT, engine.build_event('output', body={'category': 'console', 'output': 'a line'})
+    )
+    await engine._forward_task_event(
+        EVENT_TYPE.SUMMARY, engine.build_event('apaevt_status_update', id=engine.id, body={'state': 2})
+    )
+
+    copies = {}
+    for call in ts.broadcast_task_event.await_args_list:
+        copies.setdefault(call.kwargs['key'], []).append(call.kwargs['event'])
+    for event in copies[pinned.key]:
+        assert (event['body']['version'], event['body'].get('pinned'), event['body']['rung']) == (3, True, 'team'), (
+            event['event']
+        )
+    for event in copies[unpinned.key]:
+        assert event['body']['version'] == 3 and 'pinned' not in event['body'], event['event']
+    assert {event['event'] for event in copies[pinned.key]} == {'output', 'apaevt_status_update'}
 
 
 # =============================================================================

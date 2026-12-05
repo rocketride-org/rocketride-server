@@ -539,13 +539,14 @@ class TestUpload:
             writer.append(stamp(output_event('z' * 64)))
 
         # First drain fails: state stays 'spooled', file stays, queue keeps
-        # it. FileStore.write rides IStore.open_write — fail it there.
-        original = istore.open_write
+        # it. The upload is one request (FileStore.put_bytes rides
+        # IStore.write_bytes) — fail it there.
+        original = istore.write_bytes
 
         async def boom(*args, **kwargs):
             raise RuntimeError('s3 down')
 
-        monkeypatch.setattr(istore, 'open_write', boom)
+        monkeypatch.setattr(istore, 'write_bytes', boom)
         await writer._drain_uploads()
         seg = writer._control['segments'][0]
         assert seg['state'] == 'spooled'
@@ -553,7 +554,7 @@ class TestUpload:
         assert os.path.exists(seg_spool)
 
         # Store recovers: retry succeeds and completes the transition.
-        monkeypatch.setattr(istore, 'open_write', original)
+        monkeypatch.setattr(istore, 'write_bytes', original)
         await writer._drain_uploads()
         assert writer._control['segments'][0]['state'] == 'uploaded'
         assert not os.path.exists(seg_spool)
@@ -1038,24 +1039,117 @@ async def test_a_graceful_stop_ends_every_live_run_and_uploads_its_tail(istore, 
 
 @pytest.mark.asyncio
 async def test_a_run_that_cannot_be_ended_in_the_bound_never_holds_the_stop(istore, spool_root, monkeypatch):
-    """A store that does not answer costs the stop its bound, no more; that run is closed by its stream's next open."""
+    """A store that does not answer costs the stop its bound; the writer is cut off closed, and its stream's next open closes the chapter."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
     stuck = await open_writer(istore, spool_root)
 
-    async def never(*args, **kwargs):
-        """An end whose upload never completes."""
+    async def hangs(path, data):
+        """A store write that never answers (the REAL end_run reaches it)."""
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(stuck, 'end_run', never)
+    monkeypatch.setattr(stuck._store, 'put_bytes', hangs)
     started = time.monotonic()
     assert await run_log.end_live_runs(bound_seconds=0.2) == 0
-    assert time.monotonic() - started < 2.0
-    # The writer was left as it was: still live, for the existing "interrupted" close at the next open
-    assert stuck.is_live is True
+    # The bound, not the store, decides (generous for a loaded machine)
+    assert time.monotonic() - started < 10.0
 
-    # Tidy: the real end, so no worker outlives the test
-    monkeypatch.undo()
-    await stuck.end_run('ok', '')
+    # Cut off closed: not live, deregistered, its worker stopped. Nothing of it
+    # lingers to take appends or a second end
+    assert stuck.is_live is False and stuck._worker is None
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
+
+    # The store still holds the control as the open wrote it, so the stream's
+    # next open closes that chapter as interrupted, as after a kill
+    reopened = await open_writer(istore, spool_root)
+    assert reopened._control['chapters'][0]['outcome'] == 'interrupted'
+    await reopened.end_run('ok', '')
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_own_end_is_in_flight_when_the_stop_begins_is_waited_for(istore, spool_root, monkeypatch):
+    """A connection that closed ended its run as the stop began: the stop waits for that end's upload, in its bound."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('before the stop')))
+
+    # The engine's own end, whose segment upload is slow
+    release = asyncio.Event()
+    real_put = writer._store.put_bytes
+    calls = {'n': 0}
+
+    async def slow_put(path, data):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            await release.wait()
+        return await real_put(path, data)
+
+    monkeypatch.setattr(writer._store, 'put_bytes', slow_put)
+    engines_end = asyncio.ensure_future(writer.end_run('ok', ''))
+    while calls['n'] == 0:
+        await asyncio.sleep(0)
+    assert writer.is_live is False
+
+    # The stop begins while that upload is out: it waits for it
+    stopping = asyncio.ensure_future(run_log.end_live_runs(bound_seconds=30))
+    await asyncio.sleep(0.05)
+    assert not stopping.done()
+    release.set()
+    assert await stopping == 1
+    await engines_end
+
+    # The run's end is the engine's (the stop wrote none of its own), and the whole run is in the store
+    assert writer._control['chapters'][-1]['outcome'] == 'ok'
+    assert read_spool_lines(spool_root) == []
+    lines = await read_stream_lines(istore, spool_root)
+    assert [line['body']['output'] for line in lines if line.get('event') == 'output'] == ['before the stop']
+
+
+@pytest.mark.asyncio
+async def test_a_run_still_opening_when_the_stop_begins_is_opened_then_ended(istore, spool_root, monkeypatch):
+    """A writer the stop finds opening is not passed over: it is ended once it is open."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = RunLogWriter(
+        make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor, spool_root=spool_root
+    )
+    release = asyncio.Event()
+    real_open_stream = writer._open_stream
+
+    async def slow_open(*args, **kwargs):
+        await release.wait()
+        return await real_open_stream(*args, **kwargs)
+
+    monkeypatch.setattr(writer, '_open_stream', slow_open)
+    opening = asyncio.ensure_future(
+        writer.open(trigger='manual', user=CLIENT, pipeline_hash='abc', trace_level='summary')
+    )
+    await asyncio.sleep(0)
+    assert writer.is_opening is True
+
+    stopping = asyncio.ensure_future(run_log.end_live_runs(bound_seconds=30))
+    await asyncio.sleep(0.05)
+    release.set()
+    await opening
+    assert await stopping == 1
+    chapter = writer._control['chapters'][-1]
+    assert (chapter['outcome'], chapter['reason']) == ('interrupted', 'shutdown')
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
+
+
+@pytest.mark.asyncio
+async def test_a_status_sampled_away_still_counts_as_offered(istore, spool_root):
+    """A status the writer did not record was still delivered under its seq: a second engine numbers above it."""
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    first = stamp(status_event())
+    writer.append(first)
+    # The next status inside the sampling interval is not recorded
+    second = stamp(status_event())
+    writer.append(second)
+    assert writer.last_seq == first['body']['logSeq']
+    assert writer.last_offered_seq == second['body']['logSeq'] > writer.last_seq
+    await writer.end_run('ok', '')
 
 
 @pytest.mark.asyncio

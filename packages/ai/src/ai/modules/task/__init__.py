@@ -51,6 +51,16 @@ def initModule(server: WebServer, config: Dict[str, Any]):
     build_worker.start()
 
     async def _shutdown() -> None:
+        # The live runs' recordings first, in their own bound: the build
+        # worker and the scheduler stop with no bound of their own, and a run
+        # in flight must not lose its tail behind them. task_server.shutdown()
+        # seals again, finding nothing left. A failure never stops the shutdown
+        from ai.modules.task.run_log import end_live_runs
+
+        try:
+            await end_live_runs()
+        except Exception:
+            pass
         await build_worker.shutdown()
         await scheduler.shutdown()
         await task_server.shutdown()

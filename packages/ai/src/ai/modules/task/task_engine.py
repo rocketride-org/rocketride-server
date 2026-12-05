@@ -3247,7 +3247,11 @@ class TaskEngine(DAPBase):
         # of events long, and a reader's seq-ordered search then lost it. It
         # is numbered again here, the delivery point, before any log or any
         # client has seen it
-        recorded_through = max((writer.last_seq for writer in writers.values() if writer is not None), default=0)
+        # Above everything OFFERED to the continua, not only recorded: a
+        # status a writer sampled away was still delivered under its seq
+        recorded_through = max(
+            (writer.last_offered_seq for writer in writers.values() if writer is not None), default=0
+        )
         self.raise_log_seq_floor(recorded_through + 1)
         if isinstance(body, dict) and isinstance(body.get('logSeq'), int) and body['logSeq'] <= recorded_through:
             del body['logSeq']
@@ -4026,12 +4030,14 @@ class TaskEngine(DAPBase):
             # Build the derived flow event; build_event assigns its continuum
             # seq. It inherits the source trace message's time.
             flow = self.build_event('apaevt_flow', body=body, event_time=(message.get('body') or {}).get('eventTime'))
-            # Accumulate run analytics from the derived flow (its body carries
-            # the stamped eventTime, and for 'begin' its logSeq is the trace's
-            # permanent identity).
-            self._accumulate_analytics(operation, pipe_id, component_name, pipes, flow['body'])
-            # Forward off the event
+            # Forward off the event: its delivery may number it again
+            # (_forward_task_event, Step 4)
             await self._forward_task_event(EVENT_TYPE.FLOW, flow)
+            # Accumulate run analytics from the derived flow as it was
+            # DELIVERED: its body carries the stamped eventTime, and for
+            # 'begin' the logSeq that was recorded and sent, the trace's
+            # permanent identity (slowestDocs[].beginSeq names that seq)
+            self._accumulate_analytics(operation, pipe_id, component_name, pipes, flow['body'])
         # Handle real-time node-to-UI SSE messages (pass-through, no status tracking)
         elif event_type == 'apaevt_sse':
             await self._forward_task_event(EVENT_TYPE.SSE, message)

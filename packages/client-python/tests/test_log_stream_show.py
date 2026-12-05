@@ -1121,10 +1121,15 @@ def test_a_host_feed_is_tested_as_the_clients_is_another_continuums_event_is_ref
 def test_a_pinned_stream_refuses_on_the_clients_feed_a_body_that_names_no_version():
     # It is another run's (R402): the server stamps every control's copy with its version
     bodies = [
-        _live(1, runKind='deploy', audience='=team/t1'),
-        _live(2, runKind='deploy', audience='=team/t1', version=3, pinned=True),
+        _live(1, runKind='deploy', audience='=team/t1', rung='spec'),
+        _live(2, runKind='deploy', audience='=team/t1', rung='team', version=3, pinned=True),
     ]
     assert _taken(bodies, team_id='=team/t1', version=3) == [2]
+
+
+def test_a_server_that_predates_the_stamps_sends_no_rung_and_a_pinned_stream_takes_its_events():
+    # No rung and no version: the monitor scope decides, as before the stamps
+    assert _taken([_live(1, runKind='deploy', audience='=team/t1')], team_id='=team/t1', version=3) == [1]
 
 
 def test_a_hosts_feed_is_the_streams_own_a_pinned_stream_takes_an_unversioned_body_from_it():
@@ -1142,7 +1147,7 @@ def test_a_hosts_feed_is_the_streams_own_a_pinned_stream_takes_an_unversioned_bo
 
 def test_a_stamp_sent_as_none_reads_as_absent():
     # A pinned stream refuses a None version as it refuses none, and a None project_id falls back to projectId
-    pinned = [_live(1, runKind='deploy', audience='=team/t1', version=None)]
+    pinned = [_live(1, runKind='deploy', audience='=team/t1', rung='spec', version=None)]
     assert _taken(pinned, team_id='=team/t1', version=3) == []
     fallback = [_live(1, project_id=None, projectId=PROJECT), _live(2, project_id=None, projectId='otherPipe')]
     assert _taken(fallback) == [1]

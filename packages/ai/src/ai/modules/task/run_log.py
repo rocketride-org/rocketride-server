@@ -316,10 +316,17 @@ async def end_live_runs(bound_seconds: float = CONST_LOG_STOP_SEAL_SECONDS) -> i
     Each live writer gets its run-end (outcome ``interrupted``, reason
     ``shutdown``: what the next open would have written for it, with the
     honest time), is sealed and uploaded, all of them at once and within
-    ``bound_seconds`` in total. A run that cannot be ended in the bound (a
-    store that does not answer) is left as it is: its chapter is closed as
-    interrupted by the next open of its stream, as after a kill, and the
-    stop never waits on it longer.
+    ``bound_seconds`` in total. The stop waits, in the same bound, for every
+    other writer still registered: one whose own end is in flight (a closed
+    connection ended its run as the stop began, the ordinary case for a dev
+    Play) finishes its upload, and one still opening is opened and then
+    ended.
+
+    A run whose end does not complete in the bound (a store that does not
+    answer) is cut off there: its writer is closed and deregistered without
+    its last upload (``end_run`` closes it on cancel too), the sealed tail
+    stays in the spool, and the next open of its stream closes its chapter
+    as interrupted, as after a kill. The stop never waits on it longer.
 
     The engine that owns a writer may still end it too: ``end_run`` on a
     closed writer does nothing, and an append to one is dropped.
@@ -328,21 +335,27 @@ async def end_live_runs(bound_seconds: float = CONST_LOG_STOP_SEAL_SECONDS) -> i
         bound_seconds: The total time the stop may spend here.
 
     Returns:
-        The number of runs completed within the bound.
+        The number of registered runs whose recording was complete within the bound.
     """
-    live = [writer for writer in {id(w): w for w in WRITERS.values()}.values() if writer.is_live]
-    if not live:
+    registered = list({id(w): w for w in WRITERS.values()}.values())
+    if not registered:
         return 0
 
     async def end(writer: 'RunLogWriter') -> bool:
-        """One writer's run-end; a failure is that run's alone."""
+        """One writer's run-end (or the end already in flight, waited for); a failure is that run's alone."""
         try:
+            # A writer still opening is ended once it is open (an open that
+            # failed has nothing to end)
+            if writer.is_opening and not await writer.wait_opened():
+                return False
+            # end_run takes the writer's lock, so an end already in flight is
+            # waited for here, and finds the writer closed
             await writer.end_run('interrupted', 'the server stopped', reason='shutdown')
             return True
         except Exception:
             return False
 
-    ending = [asyncio.ensure_future(end(writer)) for writer in live]
+    ending = [asyncio.ensure_future(end(writer)) for writer in registered]
     done, late = await asyncio.wait(ending, timeout=max(0.0, bound_seconds))
     for task in late:
         task.cancel()
@@ -540,6 +553,8 @@ class RunLogWriter:
         # (``wait_opened``) instead of opening a competitor
         self._opening = False
         self._opened = asyncio.Event()
+        # The highest logSeq offered to append (see last_offered_seq)
+        self._offered_seq = 0
 
         # Identity-derived names/paths. STORAGE scope is the OWNER's tree,
         # NOT the ledger team's: a team-owned deploy lives in the team tree
@@ -639,6 +654,17 @@ class RunLogWriter:
     def last_seq(self) -> int:
         """The highest ``logSeq`` this continuum has recorded so far."""
         return int(self._control.get('lastSeq', 0))
+
+    @property
+    def last_offered_seq(self) -> int:
+        """
+        The highest ``logSeq`` this continuum has been OFFERED: recorded, or sampled away (a status).
+
+        A sampled status was still delivered to clients under its seq, so a
+        second engine on this continuum must number above it too, or a live
+        client holding it would drop the event that repeats it.
+        """
+        return max(self._offered_seq, self.last_seq)
 
     async def open(
         self,
@@ -899,6 +925,11 @@ class RunLogWriter:
         """
         if not self._open:
             return
+
+        # Offered, whether it is recorded or sampled away (last_offered_seq)
+        seq = (message.get('body') or {}).get('logSeq')
+        if isinstance(seq, int) and seq > self._offered_seq:
+            self._offered_seq = seq
 
         event_type = message.get('event', '')
 
@@ -1290,7 +1321,8 @@ class RunLogWriter:
             try:
                 with open(path, 'rb') as f:
                     data = f.read()
-                await self._store.write(self._segment_path(seg_id), data)
+                # One request: cancelled (a bounded stop), it leaves no partial object behind
+                await self._store.put_bytes(self._segment_path(seg_id), data)
             except Exception as e:
                 # Leave it queued — reads still serve from the spool copy.
                 self._debug(f'run-log {self._stream}: upload of segment {seg_id} failed (will retry): {e}')
@@ -1366,37 +1398,58 @@ class RunLogWriter:
                 the chapter so the audit stays honest — a ttl expiry
                 arrives here as outcome 'ok', reason 'ttl'.
         """
-        async with self._lock:
-            if not self._open:
-                return
+        # Set once the writer is closed: from then on it is torn down (the
+        # worker stopped, the registration dropped) whatever happens, a
+        # cancelled upload included (end_live_runs' bound). Torn down on
+        # cancel, the writer is closed and deregistered without its last
+        # upload, and its stream's next open closes the chapter as interrupted
+        closed = False
+        try:
+            async with self._lock:
+                if not self._open:
+                    return
+                closed = True
+                await self._close_run(outcome, exit_message, reason)
+        finally:
+            if closed:
+                await self._tear_down()
 
-            self._raise_seq_floor(self.last_seq + 1)
-            end = self._stamp(
-                _lifecycle_event(
-                    'run-end', outcome=outcome, detail=exit_message, **({'reason': reason} if reason else {})
-                )
-            )
-            self._append_event(end)
+    async def _close_run(self, outcome: str, exit_message: str, reason: 'str | None') -> None:
+        """
+        Write the run-end, close the writer, seal and upload (``end_run``, under the writer's lock).
 
-            # Complete the newest open chapter.
-            for chapter in reversed(self._control.get('chapters', [])):
-                if chapter.get('endTime') is None:
-                    chapter['endTime'] = end['body']['eventTime']
-                    chapter['outcome'] = outcome
-                    if reason:
-                        chapter['reason'] = reason
-                    break
+        Args:
+            outcome: See ``end_run``.
+            exit_message: See ``end_run``.
+            reason: See ``end_run``.
+        """
+        self._raise_seq_floor(self.last_seq + 1)
+        end = self._stamp(
+            _lifecycle_event('run-end', outcome=outcome, detail=exit_message, **({'reason': reason} if reason else {}))
+        )
+        self._append_event(end)
 
-            self._control['completed'] = True
-            self._open = False
+        # Complete the newest open chapter.
+        for chapter in reversed(self._control.get('chapters', [])):
+            if chapter.get('endTime') is None:
+                chapter['endTime'] = end['body']['eventTime']
+                chapter['outcome'] = outcome
+                if reason:
+                    chapter['reason'] = reason
+                break
 
-            # Seal (closes the handle, records the 'spooled' control entry,
-            # queues the upload) and push it to the store NOW — the reader
-            # serves the finished run from durable segments, no active tail.
-            self._seal_active()
-            await self._drain_uploads()
-            await self._write_control()
+        self._control['completed'] = True
+        self._open = False
 
+        # Seal (closes the handle, records the 'spooled' control entry,
+        # queues the upload) and push it to the store NOW — the reader
+        # serves the finished run from durable segments, no active tail.
+        self._seal_active()
+        await self._drain_uploads()
+        await self._write_control()
+
+    async def _tear_down(self) -> None:
+        """Stop the closed writer's worker and drop its registration (``end_run``, after the lock)."""
         if self._worker:
             self._worker.cancel()
             try:
@@ -1435,7 +1488,8 @@ class RunLogWriter:
             self._control.pop('active', None)
 
         try:
-            await self._store.write(
+            # One request: cancelled (a bounded stop), it leaves the stored control as it was
+            await self._store.put_bytes(
                 self._control_path(),
                 json.dumps(self._control, separators=(',', ':'), default=str).encode('utf-8'),
             )
@@ -1973,7 +2027,7 @@ class RunLogReader:
                 await writer._write_control()
             else:
                 try:
-                    await self._store.write(
+                    await self._store.put_bytes(
                         self._control_path(),
                         json.dumps(control, separators=(',', ':'), default=str).encode('utf-8'),
                     )

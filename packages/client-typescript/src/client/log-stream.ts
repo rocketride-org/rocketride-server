@@ -524,15 +524,17 @@ export class LogEventStream {
 		}
 
 		// A pinned run's stream is its own: the rung's published-version run
-		// carries a version too, but never `pinned`. The server stamps every
-		// control's copy of an event with its version (run_identity), so on
-		// the client's feed a body with NO version is another run's (an
-		// unpinned team monitor's on the same connection) and is refused. A
-		// host's feed is the stream's own and need not name it.
+		// carries a version too, but never `pinned`. A server that stamps run
+		// identity (it sends a `rung` with every task event) puts the version
+		// on every copy of a published run's event, so on the client's feed a
+		// body with a rung and NO version is another run's (a spec run on the
+		// same connection) and is refused. A server that predates the stamps
+		// sends neither, and the monitor's scope decides alone. A host's feed
+		// is the stream's own and need not name it.
 		const bodyVersion = body.version ?? undefined;
 		if (version !== undefined) {
 			if (bodyVersion === undefined) {
-				if (named) return false;
+				if (named && body.rung !== undefined && body.rung !== null) return false;
 			} else if (bodyVersion !== version || body.pinned !== true) {
 				return false;
 			}

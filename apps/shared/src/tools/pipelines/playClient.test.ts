@@ -70,7 +70,7 @@ test('play: a member of such an organization is told who registers it, and nothi
 });
 
 test('play: when the host cannot tell, the server decides, and its refusal is the same offer', async () => {
-	const refusal = Object.assign(new Error('Running a pipeline requires a registered developer id'), { code: 'TASK_INVALID_ARGUMENT', field: 'developerId' });
+	const refusal = Object.assign(new Error('Running a pipeline requires a registered developer id'), { code: 'TASK_INVALID_ARGUMENT', field: 'developerId', dapResult: { requires: 'developerId' } });
 	for (const unknown of [undefined, null]) {
 		const outcome = await play({ ...request(unknown).request, start: async () => Promise.reject(refusal) });
 		assert.equal(outcome.offer?.title, 'Register a developer id');

@@ -96,6 +96,11 @@ class EventMixin(DAPClient):
         super().__init__(**kwargs)
         self._caller_on_event: Optional[EventCallback] = kwargs.get('on_event', None)
         self._caller_on_connected: Optional[ConnectCallback] = kwargs.get('on_connected', None)
+        # Whether the caller was told of this connection (its on_connected
+        # ran, or would have with none set): on_disconnected is told only
+        # after it, never a disconnect with no connect before it (the
+        # TypeScript client's callerConnected)
+        self._caller_connected = False
         self._caller_on_disconnected: Optional[DisconnectCallback] = kwargs.get('on_disconnected', None)
         self._caller_on_connect_error: Optional[ConnectErrorCallback] = kwargs.get('on_connect_error', None)
         self._caller_on_protocol_message: Optional[Any] = kwargs.get('on_protocol_message', None)
@@ -210,6 +215,7 @@ class EventMixin(DAPClient):
             if not self.is_connected():
                 return
 
+        self._caller_connected = True
         if self._caller_on_connected is not None:
             try:
                 await self._caller_on_connected(connection_info)
@@ -240,7 +246,8 @@ class EventMixin(DAPClient):
 
             client = RocketRideClient(uri, auth, on_disconnected=my_disconnect_handler)
         """
-        if self._caller_on_disconnected is not None:
+        told, self._caller_connected = self._caller_connected, False
+        if told and self._caller_on_disconnected is not None:
             try:
                 await self._caller_on_disconnected(reason, has_error)
             except Exception as e:
