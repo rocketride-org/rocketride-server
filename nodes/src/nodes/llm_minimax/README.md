@@ -1,14 +1,16 @@
 # llm_minimax
 
-A RocketRide LLM node that connects MiniMax models to a pipeline via the MiniMax cloud API or a self-hosted OpenAI-compatible server.
+A RocketRide LLM node that connects MiniMax models to a pipeline through the MiniMax API.
 
 ## What it does
 
-Provides MiniMax chat models as an `llm` invoke connection for agents and other nodes that need an LLM, and can also be used directly via lanes. It works against the MiniMax cloud API or a self-hosted OpenAI-compatible server (vLLM, SGLang, MLX, or Ollama).
+Provides MiniMax chat models as an `llm` invoke connection for agents and other nodes that need an LLM, and can also be used directly via lanes.
 
-The MiniMax API is OpenAI-compatible, so the node uses **langchain-openai** (`ChatOpenAI`) pointed at the configured base URL, with `temperature: 0` and the selected model's output-token limit as `max_tokens`. Config validation at save time runs a minimal one-token probe through the **openai** SDK and surfaces provider errors as warnings.
+The MiniMax API is OpenAI-compatible, so the node uses **langchain-openai** (`ChatOpenAI`) aimed at the MiniMax API (`/v1`) through the egress proxy, on the node's MiniMax connection (see Authentication), with `temperature: 0` and the selected model's output-token limit as `max_tokens`. When the node configuration is saved, the node checks it against its schema; it no longer test-calls MiniMax: a connection's key is tested in Agent Connections.
 
 MiniMax M2-series models return chain-of-thought wrapped in `<think>...</think>` inside the `content` field; the node strips that block so downstream pipeline nodes only see the final answer.
+
+The node reaches only the MiniMax API. To run a MiniMax model on a server of your own (vLLM, SGLang, MLX, Ollama or any other OpenAI-compatible server), use the OpenAI-compatible node (`llm_openai_api`) with an OpenAI-compatible connection.
 
 ## Lanes
 
@@ -19,12 +21,11 @@ MiniMax M2-series models return chain-of-thought wrapped in `<think>...</think>`
 ## Configuration
 
 Choose a model from the **Model** selector to set the model id and token limits. The
-default is **MiniMax M2** (`MiniMax-M2`). Cloud models target MiniMax's API; local
-models use the Hugging Face model path as their model id and an editable local
-OpenAI-compatible server URL, while **Custom model** exposes the model id, context
-budget, output limit, and server URL for manual configuration.
+default is **MiniMax M2** (`MiniMax-M2`). Every model is served by the MiniMax API in the
+region of the node's connection; **Custom model** exposes the model id, context budget
+and output limit for a model the list does not include.
 
-The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call. Each model names its own endpoint, so a call that switches the model reaches that model's server.
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
 ### Models
 
@@ -37,9 +38,6 @@ The model settings (the selector, a custom model id and its token limits) are pe
 | MiniMax M2.5 Highspeed | `MiniMax-M2.5-highspeed` | 204,800 | 65,536 |
 | MiniMax M2.7 | `MiniMax-M2.7` | 204,800 | 65,536 |
 | MiniMax M2.7 Highspeed | `MiniMax-M2.7-highspeed` | 204,800 | 65,536 |
-| MiniMax M2 (Local) | `MiniMaxAI/MiniMax-M2` | 204,800 | 8,192 |
-| MiniMax M2.5 (Local) | `MiniMaxAI/MiniMax-M2.5` | 204,800 | 8,192 |
-| MiniMax M2.7 (Local) | `MiniMaxAI/MiniMax-M2.7` | 204,800 | 8,192 |
 | MiniMax M3 | `MiniMax-M3` | 1,000,000 | 131,072 |
 | MiniMax: MiniMax-01 | `minimax-01` | 1,000,192 | 900,172 |
 | MiniMax: MiniMax M1 | `minimax-m1` | 1,000,000 | 40,000 |
@@ -48,33 +46,67 @@ The model settings (the selector, a custom model id and its token limits) are pe
 
 The Highspeed variants are MiniMax's faster tier of the same generation. MiniMax M3 is
 multimodal at the API level, though this node exposes only text. The custom defaults
-are 200,000 total tokens and 65,536 output tokens.
-
-### Server base URL
-
-Cloud models pin the international cloud API, `https://api.minimax.io/v1`. To reach the
-China API, select **Custom model** and set its server URL to
-`https://api.minimaxi.com/v1`. Local models default to vLLM or SGLang at
-`http://localhost:8000/v1`; change the URL when using MLX, Ollama, or another
-OpenAI-compatible server that serves the same model id.
+are 200,000 total tokens and 65,536 output tokens. M2.7 is a reasoning model whose API
+separates `message.content` from `message.reasoning_content`, so allow a generous output
+budget even for short prompts.
 
 ## Authentication
 
-Cloud models require a MiniMax API key in `apikey`. The key requirement is enforced by base-URL match: if `serverbase` contains `api.minimax` (covers both `api.minimax.io` international and `api.minimaxi.com` China) and no key is set, the node raises `MiniMax API key is required for cloud profiles.` when a call first reaches that endpoint. The node builds each endpoint's client on first use, so a node starts without checking the key.
+The node has no `apikey` or server URL field and holds no key. Its service declares a
+`minimax` credential, so the key is the one held by an **Agent Connections** connection
+of the MiniMax type: add one in Settings → Agent Connections with your MiniMax API key
+and the region that issued it, then choose it for the node (for yourself, your team or
+the workspace).
 
-Local models (vLLM / SGLang / MLX / Ollama) need no key: leave `apikey` empty and the node passes a dummy key (`sk-local-dummy-key`), which local OpenAI-compatible servers accept.
+**The connection's region picks the host.** The type adds the `/v1` path:
+
+| Region           | Host                       |
+|------------------|----------------------------|
+| International    | `https://api.minimax.io`   |
+| China (mainland) | `https://api.minimaxi.com` |
+
+The node reaches MiniMax through the egress proxy, which writes the connection's key
+into each request; the node's client carries only a placeholder key. A pipeline started
+with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the
+node ("no connection chosen").
+
+When a call fails, the error names what went wrong and where to fix it, without the
+provider's own text (which stays in the log): "MiniMax: MiniMax refused the key: check
+the connection chosen for this node in Agent Connections"; "MiniMax: could not reach
+MiniMax (unreachable / timed out / TLS refused): check the connection chosen for this
+node in Agent Connections"; "MiniMax: the model does not exist at MiniMax: check the
+node's Model". A request the egress proxy itself refused shows the proxy's own sentence
+after "MiniMax: ".
 
 ## Notes
 
-### Local deployment
+### Pipes saved before connections
 
-MiniMax's open-weight M2-family models are MIT-licensed 230B-parameter MoE models with about 10B parameters active per token. They require substantial memory:
+A pipe saved before connections existed still opens when it used the MiniMax API: the
+`apikey` and `serverbase` it stored are dropped when it is converted, with a warning
+naming them and another naming the endpoint the pipe used ("this pipe used the MiniMax
+endpoint `<value>`: choose a MiniMax connection of that endpoint's region in Settings >
+Agent Connections (api.minimax.io: International, api.minimaxi.com: China (mainland); the
+older hosts api.minimax.chat and api.minimaxi.chat are now reached through the region of
+the country your MiniMax key was issued in)"). A pipe that
+reached the China API through the Custom model's server URL therefore names
+`api.minimaxi.com`: choose a China connection for it. MiniMax's API counts however its
+URL was written: `api.minimax.io` or `api.minimaxi.com` over https or http, with or
+without `:443`, bare or with `/v1`, and so do MiniMax's older hosts
+`api.minimax.chat` and `api.minimaxi.chat`, which the warning names the same way. Which
+country each older host served is not confirmed here, so the warning does not say: choose
+the region (International or China (mainland)) of the country your MiniMax key was issued
+in.
 
-- **Linux + GPU (at least 96 GB total VRAM):** Run vLLM or SGLang on port `8000` and use the local model's Hugging Face model path.
-- **Apple Silicon Mac Studio (at least 128 GB unified memory):** Run MLX on port `8080`, select **Custom model**, set its server URL to `http://localhost:8080/v1`, and enter a quantized build such as `mlx-community/MiniMax-M2.7-4bit` as the model id.
-- **Ollama on lower-memory systems:** Select **Custom model**, set its server URL to `http://localhost:11434/v1`, and enter the tag you pulled as the model id. Verify that the tag exists before configuring it.
-
-These models do not fit on a typical laptop without aggressive quantization. M2.7 is a reasoning model whose API separates `message.content` from `message.reasoning_content`, so allow a generous output budget even for short prompts.
+A pipe that used one of the self-hosted models (`MiniMaxAI/MiniMax-M2`,
+`MiniMaxAI/MiniMax-M2.5`, `MiniMaxAI/MiniMax-M2.7`) or their profiles is refused with
+"this node now reaches only MiniMax's API; for your own server use the OpenAI-compatible
+node with an OpenAI-compatible connection". A server URL other than MiniMax's API, a
+`${...}` reference included, is refused with "this node now reaches only MiniMax's API:
+remove the serverbase to use MiniMax's API, or for your own server use the
+OpenAI-compatible node with an OpenAI-compatible connection": move that component to
+`llm_openai_api`. A block left behind by an earlier selection (the Custom model's, after
+switching to a listed model) is never read, so it refuses nothing.
 
 ## Upstream docs
 

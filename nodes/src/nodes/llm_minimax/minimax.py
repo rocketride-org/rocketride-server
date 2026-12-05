@@ -23,12 +23,21 @@
 
 """
 MiniMax binding for the ChatLLM.
+
+The node reaches the MiniMax API through the egress proxy, on the connection
+its caller's levels chose (its service declares a ``minimax`` credential).
+The connection holds the key and the region (International,
+``api.minimax.io``, or China, ``api.minimaxi.com``); the chat's clients are
+aimed at the connection's proxy URL (which ends in the type's ``/v1``) with a
+placeholder key, and the proxy writes the connection's own key into each request.
 """
 
 import re
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.egress_chat import EgressChat
 from ai.common.llm_adapter import report_usage_metadata
+from ai.egress.client import Credential
 from langchain_openai import ChatOpenAI
 
 # MiniMax M2-series models return chain-of-thought wrapped in <think>...</think>
@@ -38,48 +47,73 @@ from langchain_openai import ChatOpenAI
 _THINK_BLOCK_RE = re.compile(r'<think>.*?</think>\s*', re.DOTALL | re.IGNORECASE)
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Creates a MiniMax chat bot.
+
+    One ``ChatOpenAI`` aimed at the egress proxy for the node's connection;
+    the model and its output window are the call's (``call_kwargs``), so one
+    client serves every model. The chat holds no key: the proxy writes the
+    connection's own in.
     """
 
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
         """Initialize the MiniMax chat bot.
 
         Args:
             provider (str): Provider name
             connConfig (Dict[str, Any]): Node configuration
             bag (Dict[str, Any]): The endpoint bag (read-only; the chat lives on the IGlobal)
+            credential (Credential): The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal); its ``url``
+                already ends in the type's ``/v1``.
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # Get the api key, use a dummy key if not provided. Local profiles
-        # (Ollama / vLLM / TGI) intentionally have no apikey property — local
-        # OpenAI-compatible servers accept any token. Mirrors the llm_deepseek pattern.
-        # Each model branch names its endpoint, so the client is the call's.
-        self._apikey = self._config.get('apikey') or 'sk-local-dummy-key'
+        # The client sends to the proxy's URL for the connection, through the
+        # two httpx clients EgressChat builds; the SDK requires a key, so it
+        # gets a placeholder, which the proxy replaces with the connection's own
+        self._egress_begin(credential)
 
-    def _llm_for(self) -> ChatOpenAI:
-        """Return the client of the endpoint that serves this call's model (one per endpoint, keyed cache)."""
-        serverbase = self.call.settings['serverbase']
-        return self._keyed_handle(('llm', serverbase), lambda: self._build(serverbase))
-
-    def _build(self, serverbase: str) -> ChatOpenAI:
-        """Build the client of one endpoint: every request binds its model and max_tokens."""
-        # API key is only required when calling MiniMax's cloud API. Matches both
-        # api.minimax.io (international) and api.minimaxi.com (China) by substring.
-        if 'api.minimax' in serverbase and self._apikey == 'sk-local-dummy-key':
-            raise ValueError('MiniMax API key is required for cloud profiles.')
-        return ChatOpenAI(model=UNBOUND_MODEL, base_url=serverbase, api_key=self._apikey, temperature=0)
+        # Get the llm: one for every call, each request binds its model and max_tokens
+        self._llm = ChatOpenAI(model=UNBOUND_MODEL, temperature=0, **self._chat_openai_kwargs())
 
     def _chat(self, prompt: str) -> str:
-        """Invoke the LLM and strip any <think>...</think> reasoning block from the response."""
+        """
+        Invoke the LLM and strip any <think>...</think> reasoning block from the response.
+
+        Args:
+            prompt: The complete prompt.
+
+        Returns:
+            The answer, without its reasoning block.
+        """
         llm = self.bound_llm()
         results = llm.invoke(prompt)
         # This override bypasses LangChainAdapter.collect(), the capture point that
         # meters every other non-streaming call, so report from here or the call bills zero.
         report_usage_metadata(getattr(results, 'usage_metadata', None), llm)
         return _THINK_BLOCK_RE.sub('', results.content)
+
+    def map_exception(self, error: Exception) -> Exception:
+        """
+        Name what went wrong on a call in one sentence, and where to fix it.
+
+        The sentence is the one every egress chat shows
+        (``EgressChat.first_use_error``: the proxy's own refusal, a refused
+        key, a model that does not exist, or an unreachable / timed-out /
+        TLS-refused API, never a host, URL, key or the provider's own text).
+        Any other error (a rate limit, a provider's 5xx) keeps the base's
+        handling.
+
+        Args:
+            error: The exception the call raised.
+
+        Returns:
+            A ``ValueError`` with the sentence, caused by ``error``; else what
+            ``ChatBase.map_exception`` returns.
+        """
+        return self.first_use_error(error, 'MiniMax', 'MiniMax') or super().map_exception(error)

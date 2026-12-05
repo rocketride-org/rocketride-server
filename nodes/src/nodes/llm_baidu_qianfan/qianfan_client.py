@@ -23,49 +23,70 @@
 
 """
 Baidu Qianfan binding for the ChatLLM.
+
+The node reaches Qianfan's OpenAI-compatible API through the egress proxy, on
+the connection its caller's levels chose (its service declares a ``qianfan``
+credential). The connection holds the key and its region: China
+(``qianfan.baidubce.com/v2``) or international (``api.baiduqianfan.ai/v1``).
+Each region's API version is part of its origin, so the type has no
+clientBase: the chat's clients are aimed at the connection's proxy URL as it
+is, with a placeholder key, and the proxy writes the connection's own key
+into each request.
 """
 
 from typing import Any, Dict
 
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import Credential
 from langchain_openai import ChatOpenAI
 from openai import APIConnectionError, APIError, AuthenticationError, RateLimitError
 
+#: Where to fix a model Qianfan does not have: the node's Model, or the connection's region
+#: (each region serves its own models).
+_MODEL_FIX = "check the node's Model, and the region of the connection chosen for this node in Agent Connections"
 
-DEFAULT_QIANFAN_BASE_URL = 'https://qianfan.baidubce.com/v2'
 
-
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Create a Baidu Qianfan chat bot through Qianfan's OpenAI-compatible API.
+
+    One ``ChatOpenAI`` aimed at the egress proxy for the node's connection;
+    the model and its output window are the call's (``call_kwargs``). The chat
+    holds no key: the proxy writes the connection's own in.
     """
 
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
         """
         Initialize the Baidu Qianfan chat bot.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal); its ``url`` is
+                the region's API base (its version path is the region's origin).
         """
         super().__init__(provider, connConfig, bag)
 
-        config = self._config
-        apikey = config.get('apikey')
-        serverbase = config['serverbase'].rstrip('/')
-
-        if not isinstance(apikey, str) or not apikey.strip():
-            raise ValueError('Baidu Qianfan API key is required.')
+        # The connection and the two clients every SDK client sends through
+        self._egress_begin(credential)
 
         # One client for every call: each request binds its model and max_tokens
-        self._llm = ChatOpenAI(
-            model=UNBOUND_MODEL,
-            api_key=apikey.strip(),
-            base_url=serverbase,
-            temperature=0,
-        )
+        self._llm = ChatOpenAI(model=UNBOUND_MODEL, temperature=0, **self._chat_openai_kwargs())
 
     def is_retryable_error(self, error):
         """
         Determine if the error is retryable.
+
+        Args:
+            error: The provider's error.
+
+        Returns:
+            True for a rate limit or a transport failure (a timeout included).
         """
         if isinstance(error, AuthenticationError):
             return False
@@ -78,17 +99,24 @@ class Chat(ChatBase):
         else:
             return False
 
-    def map_exception(self, error):
+    def map_exception(self, error: Exception) -> Exception:
         """
-        Convert provider exceptions to user-facing errors.
+        Name what went wrong on a call in one sentence, and where to fix it.
+
+        The sentence is the one every egress chat shows
+        (``EgressChat.first_use_error``: the proxy's own refusal, a refused
+        key, a model that does not exist, or an unreachable / timed-out /
+        TLS-refused API, never a host, URL, key or the provider's own text),
+        with this node's own hint for a missing model: each region serves its
+        own models. Any other error (a rate limit, a provider's 5xx) keeps the
+        base's handling.
+
+        Args:
+            error: The exception the call raised.
+
+        Returns:
+            A ``ValueError`` with the sentence, caused by ``error``; else what
+            ``ChatBase.map_exception`` returns.
         """
-        if isinstance(error, AuthenticationError):
-            return ValueError('Baidu Qianfan API key is invalid or unauthorized.')
-        elif isinstance(error, RateLimitError):
-            return ValueError('Baidu Qianfan rate limit exceeded. Please try again later.')
-        elif isinstance(error, APIConnectionError):
-            return ValueError('Failed to connect to the Baidu Qianfan API.')
-        elif isinstance(error, APIError):
-            return ValueError('An error occurred with the Baidu Qianfan API.')
-        else:
-            return super().map_exception(error)
+        mapped = self.first_use_error(error, 'Baidu Qianfan', 'Baidu Qianfan', model_fix=_MODEL_FIX)
+        return mapped or super().map_exception(error)

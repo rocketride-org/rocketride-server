@@ -10,16 +10,17 @@ workflows. Questions arriving on the `questions` lane are answered by the config
 ERNIE model and emitted on the `answers` lane.
 
 Uses **langchain-openai** (`ChatOpenAI`) over the **openai** Python SDK, pointed at
-Qianfan's OpenAI-compatible endpoint. Temperature is fixed at `0` for deterministic
-output, and generation is capped at the selected model's output-token limit.
+Qianfan's OpenAI-compatible API through the egress proxy, on the node's Baidu Qianfan
+connection; the connection names the region (see Authentication). Temperature is fixed
+at `0` for deterministic output, and generation is capped at the selected model's
+output-token limit.
 
-When you save the node configuration, the node validates it live: it sends a tiny test
-completion (`"Hi"`, max 8 tokens) to the configured endpoint and surfaces a specific
-warning for an invalid API key, an empty model name, a non-positive token limit, a rate
-limit, an unreachable base URL, or any other API error.
+When the node configuration is validated, the node checks it against its schema, and
+warns about a model name that is blank once trimmed or a token limit that is not above 0;
+it no longer test-calls Qianfan: a connection's key is tested in Agent Connections.
 
 At runtime, rate-limit and connection errors are treated as retryable; authentication
-and other API errors fail immediately with a user-facing message.
+and other API errors fail immediately with one fixed sentence (see Error handling).
 
 ## Lanes
 
@@ -30,12 +31,12 @@ and other API errors fail immediately with a user-facing message.
 ## Configuration
 
 Choose a model from the **Model** selector: one of the listed ERNIE models, or
-**Custom model** for another model on your account. Each listed model pins its
-model id, context window, and output limit, so most pipelines only need an API key
-and the correct regional endpoint. The default is **ERNIE 4.5 Turbo 128K**
-(`ernie-4.5-turbo-128k`).
+**Custom model** for another model on your account, then choose a connection (see
+Authentication); the connection holds the key and names the region, for every model.
+Each listed model pins its model id, context window, and output limit. The default is
+**ERNIE 4.5 Turbo 128K** (`ernie-4.5-turbo-128k`).
 
-The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key and endpoint and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
 ### Models
 
@@ -52,28 +53,63 @@ Select **Custom model** to enter a Qianfan model id, its context length, and its
 output limit, so you can target any model available on your Qianfan account. The
 custom defaults are 32,768 total tokens and 4,096 output tokens.
 
-### Base URL
-
-Use `https://qianfan.baidubce.com/v2` for keys issued in China (the default) or
-`https://api.baiduqianfan.ai/v1` for international keys. The endpoint and key must
-belong to the same Qianfan environment.
-
 ## Authentication
 
-Provide a Qianfan API key in `apikey`: it is required, and the node refuses to start
-without one. The key must have access to the selected model.
+The node has no `apikey` or base URL field and holds no key. Its service declares a
+`qianfan` credential, so the key is the one held by an **Agent Connections** connection
+of the Baidu Qianfan type: add one in Settings → Agent Connections with your Qianfan API
+key and the region that issued it, then choose it for the node (for yourself, your team
+or the workspace). The key must have access to the selected model.
 
-An invalid or unauthorized key is reported as "Baidu Qianfan API key is invalid or
-unauthorized" both at save-time validation and at runtime.
+**The connection's region picks the API.** Each region's API version is part of its
+address, so the region alone says where requests go:
+
+| Region | Requests go to |
+|--------|----------------|
+| China (mainland), the default | `https://qianfan.baidubce.com/v2` |
+| International | `https://api.baiduqianfan.ai/v1` |
+
+The key and the region in one connection must belong to the same Qianfan environment.
+
+The node reaches Qianfan through the egress proxy, which writes the connection's key into
+each request; the node's client carries only a placeholder key. A pipeline started with no
+connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
+connection chosen"). A pipe saved before connections existed still opens: the `apikey` and
+`serverbase` it stored are dropped when it is converted, with a warning naming them and
+another naming the endpoint the pipe used, so choose a connection for that endpoint's
+region. A `serverbase` off Qianfan's two regional APIs was a server of the pipe's own: that
+pipe is refused with "this node now reaches only Baidu Qianfan's API; for your own server
+use the OpenAI-compatible node with an OpenAI-compatible connection", and moves to
+`llm_openai_api` with an OpenAI-compatible connection to that server.
 
 ## Notes
 
+### Error handling
+
+A call that fails for a known reason is shown as one fixed sentence that names the cause and
+where to fix it, never a host, a key or the provider's own text (the provider's error stays
+in the log):
+
+- A refused key (HTTP 401 or 403): "Baidu Qianfan: Baidu Qianfan refused the key: check the
+  connection chosen for this node in Agent Connections".
+- A model the region does not serve (HTTP 404): "Baidu Qianfan: the model does not exist at
+  Baidu Qianfan: check the node's Model, and the region of the connection chosen for this
+  node in Agent Connections".
+- A timeout, a refused TLS handshake or an unreachable host: "Baidu Qianfan: could not reach
+  Baidu Qianfan (timed out)", "(TLS refused)" or "(unreachable)", then "check the connection
+  chosen for this node in Agent Connections".
+- A request the egress proxy itself refused (no connection chosen, a rule): "Baidu Qianfan: "
+  and the proxy's own sentence, which names the connection's type and what was refused.
+
+Any other error (a rate limit, a server error) is left to the shared chat base, as for
+every other LLM node: a rate limit and a connection error are retried.
+
 ### Model sync
 
-The `sync_models` tooling has a provider for this node (`llm_baidu_qianfan`,
-`ROCKETRIDE_BAIDU_QIANFAN_KEY`) that reads Qianfan's own model list. Its filter keeps
-the `ernie-*` text chat models; embedding, rerank, image, vision-language (`vl`), audio
-and speech variants are excluded, because they belong in dedicated nodes.
+The `sync_models` tooling has a provider for this node (`llm_baidu_qianfan`) that reads
+Qianfan's own model list with a Qianfan key of its own. Its filter keeps the `ernie-*`
+text chat models; embedding, rerank, image, vision-language (`vl`), audio and speech
+variants are excluded, because they belong in dedicated nodes.
 
 The sync runs **only** with that key. Qianfan's IDs are its own — OpenRouter lists a
 single ERNIE model, and none of the three this node serves — so a keyless run could add

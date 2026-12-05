@@ -6,11 +6,13 @@ A RocketRide LLM node that connects Moonshot AI's Kimi models to a pipeline thro
 
 Provides chat completion using Kimi and Moonshot models as an `llm`-class invoke filter. It can be wired directly via lanes or consumed by any agent or node that needs an LLM backend.
 
-Built on **langchain-openai** (`ChatOpenAI`) pointed at the Moonshot endpoint; the **openai** SDK is used only for the save-time configuration probe. The request's `max_tokens` is set from the selected model's output token limit.
+Built on **langchain-openai** (`ChatOpenAI`) aimed at the Moonshot AI API (`/v1`) through the egress proxy, on the node's Moonshot AI connection; the connection names the region (see Authentication). The **openai** SDK streams the reasoning models. The request's `max_tokens` is set from the selected model's output token limit.
 
 Temperature is set automatically per model family: Kimi K2 models run at temperature `1` (the API rejects any other value with "invalid temperature: only 1 is allowed for this model"), while the classic Moonshot v1 models run at temperature `0` for deterministic pipeline output.
 
-When the node configuration is saved, cloud Moonshot endpoints (where `serverbase` contains `api.moonshot`) are validated with a minimal 1-token probe request. Failures are surfaced as warnings with the provider's HTTP status, error type, and message. Self-hosted or local OpenAI-compatible endpoints are not validated at save time.
+When the node configuration is saved, the node checks it against its schema; it no longer test-calls Moonshot AI: a connection's key is tested in Agent Connections.
+
+The node reaches only the Moonshot AI API. To run a Kimi model on a server of your own (vLLM, SGLang or any other OpenAI-compatible server), use the OpenAI-compatible node (`llm_openai_api`) with an OpenAI-compatible connection.
 
 ## Lanes
 
@@ -24,7 +26,7 @@ Choose a model from the **Model** selector. Each listed model pins its model id,
 context window, and output limit, so the UI requires no additional model settings.
 The default is **Kimi K2.6** (`kimi-k2.6`).
 
-The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key and endpoint and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
 ### Models
 
@@ -50,19 +52,54 @@ combined input and output token limit, and its output token limit. The custom de
 are 262,144 total tokens and 16,384 output tokens; set both to the actual limits of the
 model you select.
 
-### Server URL
-
-`serverbase` defaults to `https://api.moonshot.ai/v1`. Point it at a self-hosted
-OpenAI-compatible endpoint to run Kimi models there. `kimi.py` refuses to start with an
-empty URL.
-
 ## Authentication
 
-Cloud Moonshot endpoints require an API key starting with `sk-`. Any other format is rejected at startup with a key-format error. Keys are issued at the [Moonshot AI platform](https://platform.moonshot.ai/docs).
+The node has no `apikey` or `serverbase` field and holds no key. Its service declares a
+`moonshot` credential, so the key is the one held by an **Agent Connections** connection
+of the Moonshot AI type: add one in Settings → Agent Connections with your Moonshot AI
+API key (issued at the [Moonshot AI platform](https://platform.moonshot.ai/docs)) and the
+region that issued it, then choose it for the node (for yourself, your team or the
+workspace).
 
-If no API key is configured (typical for self-hosted OpenAI-compatible endpoints), a placeholder key (`sk-local-dummy-key`) is sent instead because the OpenAI client requires a non-empty value.
+**The connection's region picks the host.** The type adds the `/v1` path:
+
+| Region           | Host                          |
+|------------------|-------------------------------|
+| International    | `https://api.moonshot.ai`     |
+| China (mainland) | `https://api.moonshot.cn`     |
+| Kimi Code        | `https://api.kimi.com/coding` |
+
+The node reaches Moonshot AI through the egress proxy, which writes the connection's key
+into each request; the node's client carries only a placeholder key. A pipeline started
+with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the
+node ("no connection chosen").
+
+When a call fails, the error names what went wrong and where to fix it, without the
+provider's own text (which stays in the log): "Kimi (Moonshot): Moonshot AI refused the
+key: check the connection chosen for this node in Agent Connections"; "Kimi (Moonshot):
+could not reach Moonshot AI (unreachable / timed out / TLS refused): check the connection
+chosen for this node in Agent Connections"; "Kimi (Moonshot): the model does not exist at
+Moonshot AI: check the node's Model". A request the egress proxy itself refused shows the
+proxy's own sentence after "Kimi (Moonshot): ".
 
 ## Notes
+
+### Pipes saved before connections
+
+A pipe saved before connections existed still opens when it used the Moonshot AI API:
+the `apikey` and `serverbase` it stored are dropped when it is converted, with a warning
+naming them and another naming the endpoint the pipe used ("this pipe used the Moonshot
+AI endpoint `<value>`: choose a Moonshot AI connection of that endpoint's region in
+Settings > Agent Connections (api.moonshot.ai: International, api.moonshot.cn: China
+(mainland), api.kimi.com/coding: Kimi Code)"). Moonshot AI's
+API counts however its URL was written: `api.moonshot.ai` or `api.moonshot.cn` over https
+or http, with or without `:443`, bare or with `/v1`; Kimi Code's API
+(`https://api.kimi.com/coding/v1`) is Moonshot AI's own too, so a pipe on it converts and
+the warning names it: choose a connection of the Kimi Code region for it. A server URL
+other than Moonshot AI's API, a `${...}` reference included, is refused with "this node now reaches only
+Moonshot AI's API: remove the serverbase to use Moonshot AI's API, or for your own server
+use the OpenAI-compatible node with an OpenAI-compatible connection": move that component
+to `llm_openai_api`.
 
 ### Text-only models
 

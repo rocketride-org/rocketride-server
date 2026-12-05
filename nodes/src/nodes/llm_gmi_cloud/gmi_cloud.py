@@ -21,54 +21,77 @@
 # SOFTWARE.
 # =============================================================================
 
-"""GMI Cloud binding for the ChatLLM."""
+"""
+GMI Cloud binding for the ChatLLM.
+
+The node reaches GMI Cloud's OpenAI-compatible API through the egress proxy,
+on the connection its caller's levels chose (its service declares a ``gmi``
+credential). The connection holds the key and the endpoint host: the
+serverless API (``api.gmi-serving.com``) or a dedicated deployment's own host
+under ``gmi-serving.com``. The chat's clients are aimed at the connection's
+proxy URL (which ends in the type's ``/v1``) with a placeholder key, and the
+proxy writes the connection's own key into each request. No host is the
+node's: the type's template keeps every connection under gmi-serving.com, so
+the node checks none.
+"""
 
 from typing import Any, Dict
-from openai import AuthenticationError, APIError, RateLimitError, APIConnectionError
+from openai import APIConnectionError, RateLimitError
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import Credential
 from langchain_openai import ChatOpenAI
 
-from .IValidator import validate_serverbase
+#: Where to fix a model GMI Cloud does not serve: the node's Model, or the connection's endpoint host
+#: (a dedicated deployment serves only its own model).
+_MODEL_FIX = (
+    "check the node's Model, and that the endpoint host of the connection chosen for this node "
+    'in Agent Connections serves it'
+)
 
 
-class Chat(ChatBase):
-    """Creates a GMI Cloud chat bot."""
+class Chat(EgressChat, ChatBase):
+    """
+    Create a GMI Cloud chat bot via GMI Cloud's OpenAI-compatible API.
+
+    One ``ChatOpenAI`` aimed at the egress proxy for the node's connection;
+    the model and its output window are the call's (``call_kwargs``). The chat
+    holds no key: the proxy writes the connection's own in.
+    """
 
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
-        """Initialize the GMI Cloud chat bot.
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+        """
+        Initialize the GMI Cloud chat bot.
 
         Args:
-            provider (str): Provider name
-            connConfig (Dict[str, Any]): Node configuration
-            bag (Dict[str, Any]): The endpoint bag (read-only; the chat lives on the IGlobal)
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag (read-only; the chat lives on the IGlobal).
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal); its ``url``
+                already ends in the type's ``/v1``.
         """
         super().__init__(provider, connConfig, bag)
 
-        # Use a dummy key placeholder so the LLM client initialises without
-        # crashing when the user has not yet saved a valid API key. Each model
-        # branch names its endpoint, so the client is the call's (``_llm_for``).
-        self._apikey = self._config.get('apikey') or 'sk-dummy'
+        # The connection and the two clients every SDK client sends through
+        self._egress_begin(credential)
 
-    def _llm_for(self) -> ChatOpenAI:
-        """Return the client of the endpoint that serves this call's model (one per endpoint, keyed cache)."""
-        serverbase = self.call.settings.get('serverbase')
-        if not serverbase:
-            raise ValueError('GMI Cloud serverbase is required.')
-        return self._keyed_handle(('llm', serverbase), lambda: self._build(serverbase))
-
-    def _build(self, serverbase: str) -> ChatOpenAI:
-        """Build the client of one endpoint after its host check: every request binds its model and max_tokens."""
-        # The schema pins the shared endpoint per model and requires one for the
-        # deploy-on-demand models; only the host rule is checked here
-        err = validate_serverbase(serverbase)
-        if err:
-            raise ValueError(err)
-        return ChatOpenAI(model=UNBOUND_MODEL, base_url=serverbase, api_key=self._apikey, temperature=0)
+        # One client for every call: the connection names the one endpoint
+        # host, and each request binds its model and max_tokens
+        self._llm = ChatOpenAI(model=UNBOUND_MODEL, temperature=0, **self._chat_openai_kwargs())
 
     def is_retryable_error(self, error):
-        """Determine if the error is retryable."""
+        """
+        Determine if the error is retryable.
+
+        Args:
+            error: The provider's error.
+
+        Returns:
+            True for a rate limit or a transport failure (a timeout included).
+        """
         if isinstance(error, RateLimitError):
             return True
         elif isinstance(error, APIConnectionError):
@@ -76,15 +99,24 @@ class Chat(ChatBase):
         else:
             return False
 
-    def map_exception(self, error):
-        """Convert GMI Cloud API exceptions to friendlier messages."""
-        if isinstance(error, AuthenticationError):
-            return ValueError('Invalid API key.')
-        elif isinstance(error, RateLimitError):
-            return ValueError(f'GMI Cloud rate limit: {error}')
-        elif isinstance(error, APIConnectionError):
-            return ValueError('Failed to connect to the GMI Cloud API.')
-        elif isinstance(error, APIError):
-            return ValueError(f'GMI Cloud API error: {error}')
-        else:
-            return super().map_exception(error)
+    def map_exception(self, error: Exception) -> Exception:
+        """
+        Name what went wrong on a call in one sentence, and where to fix it.
+
+        The sentence is the one every egress chat shows
+        (``EgressChat.first_use_error``: the proxy's own refusal, a refused
+        key, a model that does not exist, or an unreachable / timed-out /
+        TLS-refused API, never a host, URL, key or the provider's own text),
+        with this node's own hint for a missing model: a dedicated
+        deployment's host serves only its model. Any other error (a rate
+        limit, a provider's 5xx) keeps the base's handling.
+
+        Args:
+            error: The exception the call raised.
+
+        Returns:
+            A ``ValueError`` with the sentence, caused by ``error``; else what
+            ``ChatBase.map_exception`` returns.
+        """
+        mapped = self.first_use_error(error, 'GMI Cloud', 'GMI Cloud', model_fix=_MODEL_FIX)
+        return mapped or super().map_exception(error)

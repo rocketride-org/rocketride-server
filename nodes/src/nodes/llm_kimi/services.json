@@ -81,23 +81,11 @@
 	// Optional:
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
-	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
-	//		The "custom" branch takes a model id the catalog does not list.
+	//		window and capabilities as constants. The "custom" branch takes a
+	//		model id the catalog does not list. The key and the region are the
+	//		connection's (see "credentials"), not the node's.
 	//
 	"propertyDefinitions": {
-		"llm_kimi.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "Moonshot AI API key (a self-hosted endpoint needs none)",
-			"env": "ROCKETRIDE_LLM_KIMI_APIKEY",
-			"required": false
-		},
-		"llm_kimi.serverbase": {
-			"base": "llm.local.serverbase",
-			"default": "https://api.moonshot.ai/v1",
-			"title": "Server URL",
-			"description": "Base URL of the OpenAI-compatible endpoint"
-		},
 		"llm_kimi.customModel": {
 			"param": true,
 			"tool": false,
@@ -227,18 +215,31 @@
 					"properties": ["llm_kimi.customModel", "llm_kimi.custom.modelTotalTokens", "llm_kimi.custom.modelOutputTokens"]
 				}
 			}
-		},
-		"llm_kimi.apikey",
-		"llm_kimi.serverbase"
+		}
 	],
+	//
+	// Optional:
+	//		The connection this node reaches Moonshot AI with: a keyring
+	//		connection of the shared "moonshot" type (core/services.credentials.json),
+	//		which holds the API key and its region (International, api.moonshot.ai,
+	//		or China, api.moonshot.cn). The node's config names none and holds no
+	//		key: each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request
+	//		it sends to that region.
+	//
+	"credentials": { "type": "moonshot" },
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
 	//		values of the "model" selector; the framework writes the selected one
-	//		at "model" and the mock credentials at their paths.
+	//		at "model". "connection" is the connection the test adds to the
+	//		keyring and chooses for the node: its fields and secret fields, as
+	//		rrext_credentials create takes them.
 	//
 	"test": {
 		"profiles": ["kimi-k2.6"],
+		// A dummy key: the mocked SDK sends nothing
+		"connection": { "fields": { "region": "global" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
@@ -260,8 +261,6 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 262144,
 				"modelOutputTokens": 16384,
-				"serverbase": "https://api.moonshot.ai/v1",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -272,8 +271,6 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 262144,
 				"modelOutputTokens": 16384,
-				"serverbase": "https://api.moonshot.ai/v1",
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -283,45 +280,35 @@
 				"model": "moonshot-v1-8k",
 				"modelSource": "manual",
 				"modelTotalTokens": 8192,
-				"modelOutputTokens": 4096,
-				"serverbase": "https://api.moonshot.ai/v1",
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"moonshot-v1-32k": {
 				"title": "Moonshot v1 32K",
 				"model": "moonshot-v1-32k",
 				"modelSource": "manual",
 				"modelTotalTokens": 32768,
-				"modelOutputTokens": 4096,
-				"serverbase": "https://api.moonshot.ai/v1",
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"moonshot-v1-128k": {
 				"title": "Moonshot v1 128K",
 				"model": "moonshot-v1-128k",
 				"modelSource": "manual",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 4096,
-				"serverbase": "https://api.moonshot.ai/v1",
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"kimi-k2": {
 				"title": "MoonshotAI: Kimi K2 0711",
 				"model": "kimi-k2",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 100352,
-				"serverbase": "https://api.moonshot.ai/v1",
-				"apikey": ""
+				"modelOutputTokens": 100352
 			},
 			"kimi-k2-0905": {
 				"title": "MoonshotAI: Kimi K2 0905",
 				"model": "kimi-k2-0905",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 262144,
-				"modelOutputTokens": 100352,
-				"serverbase": "https://api.moonshot.ai/v1",
-				"apikey": ""
+				"modelOutputTokens": 100352
 			},
 			"kimi-k2-7-code": {
 				"title": "MoonshotAI: Kimi K2.7 Code",
@@ -331,9 +318,7 @@
 				"modelOutputTokens": 235929,
 				"capabilities": {
 					"reasoning": true
-				},
-				"serverbase": "https://api.moonshot.ai/v1",
-				"apikey": ""
+				}
 			},
 			"kimi-k2-thinking": {
 				"title": "MoonshotAI: Kimi K2 Thinking",
@@ -343,9 +328,7 @@
 				"modelOutputTokens": 100352,
 				"capabilities": {
 					"reasoning": true
-				},
-				"serverbase": "https://api.moonshot.ai/v1",
-				"apikey": ""
+				}
 			},
 			"kimi-latest": {
 				"title": "MoonshotAI Kimi Latest",
@@ -355,9 +338,7 @@
 				"modelOutputTokens": 943718,
 				"capabilities": {
 					"reasoning": true
-				},
-				"serverbase": "https://api.moonshot.ai/v1",
-				"apikey": ""
+				}
 			},
 			"kimi-k3": {
 				"title": "MoonshotAI: Kimi K3",
@@ -367,9 +348,7 @@
 				"modelOutputTokens": 943718,
 				"capabilities": {
 					"reasoning": true
-				},
-				"serverbase": "https://api.moonshot.ai/v1",
-				"apikey": ""
+				}
 			},
 			"kimi-k3-batch": {
 				"title": "MoonshotAI: Kimi K3 (batch)",
@@ -381,16 +360,58 @@
 				"migration": "OpenRouter batch alias, not a Moonshot model ID. Please use 'kimi-k3' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"serverbase": "https://api.moonshot.ai/v1",
-				"apikey": ""
+				}
 			}
 		},
 		"dropped": [
+			"apikey",
 			"capabilities",
 			"deprecated",
 			"migration",
-			"modelSource"
+			"modelSource",
+			"serverbase"
+		],
+		//
+		// The node reaches only the Moonshot AI API (its "moonshot" connection).
+		// A pipe saved on a server of its own (a server URL other than the
+		// Moonshot AI API's, in either region) is refused with this message,
+		// never re-aimed at Moonshot AI. A pipe on the Moonshot AI API loses its
+		// serverbase with the usual warning, and the warning below names it.
+		//
+		"refuse": [
+			{
+				"key": "serverbase",
+				// Moonshot AI's API in each region however it was written: /v1, the bare origin, :443 or http.
+				// Kimi Code's OpenAI-compatible API (api.kimi.com/coding/v1) is Moonshot's own too: its
+				// "kimi_code" region reaches it, so it converts with the warning, never refused
+				"notIn": [
+					"https://api.kimi.com/coding",
+					"https://api.kimi.com:443/coding",
+					"https://api.kimi.com/coding/v1",
+					"https://api.kimi.com:443/coding/v1",
+					"http://api.kimi.com/coding/v1",
+					"https://api.moonshot.ai",
+					"https://api.moonshot.ai/v1",
+					"https://api.moonshot.ai:443",
+					"https://api.moonshot.ai:443/v1",
+					"http://api.moonshot.ai",
+					"http://api.moonshot.ai/v1",
+					"https://api.moonshot.cn",
+					"https://api.moonshot.cn/v1",
+					"https://api.moonshot.cn:443",
+					"https://api.moonshot.cn:443/v1",
+					"http://api.moonshot.cn",
+					"http://api.moonshot.cn/v1"
+				],
+				"message": "this node now reaches only Moonshot AI's API: remove the serverbase to use Moonshot AI's API, or for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
+			}
+		],
+		// The Moonshot AI endpoint a pipe used is named, so its connection is picked for that region
+		"warn": [
+			{
+				"key": "serverbase",
+				"message": "this pipe used the Moonshot AI endpoint {value}: choose a Moonshot AI connection of that endpoint's region in Settings > Agent Connections (api.moonshot.ai: International, api.moonshot.cn: China (mainland), api.kimi.com/coding: Kimi Code)"
+			}
 		]
 	}
 }
