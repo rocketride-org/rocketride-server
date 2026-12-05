@@ -125,6 +125,17 @@ class _Cursor:
         self.mogrified = []
         self.rendered = []
         self.closed = False
+        # What a query run on the cursor answers (the MySQL session read), and the queries run
+        self.row = None
+        self.executed = []
+
+    def execute(self, query):
+        """Run a query: record it; its answer is ``row``."""
+        self.executed.append(query)
+
+    def fetchone(self):
+        """The answer of the query run."""
+        return self.row
 
     def mogrify(self, text, binds):
         """Fill the values in, recording what was asked."""
@@ -182,10 +193,24 @@ def _postgres(quote=_pg_quote, conforming='on'):
     return _Conn('postgresql', 'psycopg2', raw), cursor
 
 
-def _mysql(backslash=True, quote=None, dialect='mysql', driver='pymysql'):
-    """A PyMySQL connection stand-in; server_status carries NO_BACKSLASH_ESCAPES (512) when backslash is off."""
+#: MySQL 8's default sql_mode.
+MYSQL_DEFAULT_MODE = (
+    'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,'
+    'NO_ENGINE_SUBSTITUTION'
+)
+
+
+def _mysql(backslash=True, quote=None, dialect='mysql', driver='pymysql', client_charset='utf8mb4', sql_mode=None):
+    """A PyMySQL connection stand-in, encoding in utf8mb4.
+
+    server_status carries NO_BACKSLASH_ESCAPES (512) when backslash is off, and the session read answers the client
+    charset and the sql_mode (MySQL's default, with NO_BACKSLASH_ESCAPES when backslash is off).
+    """
     cursor = _Cursor(quote or (lambda value: _mysql_quote(value, backslash)), encode=False)
-    raw = SimpleNamespace(cursor=lambda: cursor, server_status=2 if backslash else 2 | 512)
+    if sql_mode is None:
+        sql_mode = MYSQL_DEFAULT_MODE + ('' if backslash else ',NO_BACKSLASH_ESCAPES')
+    cursor.row = (client_charset, sql_mode)
+    raw = SimpleNamespace(cursor=lambda: cursor, charset='utf8mb4', server_status=2 if backslash else 2 | 512)
     return _Conn(dialect, driver, raw), cursor
 
 
@@ -839,12 +864,110 @@ def test_postgres_psycopg2_cannot_quote_a_dict_and_nothing_is_sent():
     assert conn.sent == []
 
 
-def _pymysql_connection(backslash=True):
-    """A real PyMySQL connection object that never connects, its status flags as a server would report them."""
+def _pymysql_connection(backslash=True, client_charset='utf8mb4', sql_mode=None):
+    """A real PyMySQL connection object that never connects, answering as a server in the given session would.
+
+    Its cursors are PyMySQL's own (their mogrify and quoting are the driver's), except that the one query the binding
+    runs, the session read, is answered here with the client charset and the sql_mode; the status flags carry
+    NO_BACKSLASH_ESCAPES as the server reports it.
+    """
     pymysql = pytest.importorskip('pymysql')
-    raw = pymysql.connections.Connection(defer_connect=True)
+    if sql_mode is None:
+        sql_mode = MYSQL_DEFAULT_MODE + ('' if backslash else ',NO_BACKSLASH_ESCAPES')
+
+    class _SessionCursor(pymysql.cursors.Cursor):
+        """PyMySQL's cursor; the session read is answered as the server would answer it."""
+
+        def execute(self, query, args=None):
+            """Answer the session read; nothing else is ever run on it here."""
+            assert query == 'SELECT @@SESSION.character_set_client, @@SESSION.sql_mode'
+            self.session = (client_charset, sql_mode)
+            return 1
+
+        def fetchone(self):
+            """The session read's one row."""
+            return self.session
+
+    raw = pymysql.connections.Connection(defer_connect=True, cursorclass=_SessionCursor)
     raw.server_status = 2 if backslash else 2 | 512
     return _Conn('mysql', 'pymysql', raw)
+
+
+#: A value whose quote PyMySQL escapes with a backslash: '中\'' in UTF-8 ends E4 B8 AD 5C, and gbk (big5, sjis,
+#: cp932 and gb18030 alike) reads AD 5C as one character, so a gbk session loses the backslash and the quote ends the
+#: string, leaving OR 1=1 as code.
+GBK_ATTACK = "中' OR 1=1 #"
+GBK_SQL = "SELECT * FROM t WHERE owner = 'me' AND name = $1"
+
+
+def test_the_gbk_attack_eats_the_backslash():
+    """What the refusal is for: PyMySQL's quoting of the value, read as gbk bytes, has lost its escaping backslash."""
+    wire = _pymysql_connection().connection.dbapi_connection.escape(GBK_ATTACK)
+    assert wire == "'中\\' OR 1=1 #'"
+    assert '\\' not in wire.encode('utf-8').decode('gbk', 'replace')
+
+
+@pytest.mark.parametrize('client_charset', ['gbk', 'big5', 'sjis', 'cp932', 'gb18030', 'latin1'])
+def test_mysql_a_session_reading_another_charset_is_refused(client_charset):
+    """The session's character_set_client is read on the connection; anything but UTF-8 is refused, nothing sent.
+
+    The driver encodes in utf8mb4 either way: the refusal follows what the session answered.
+    """
+    conn = _pymysql_connection(client_charset=client_charset)
+    with pytest.raises(StatementError, match='character_set_client'):
+        _run(conn, GBK_SQL, [GBK_ATTACK])
+    assert conn.sent == []
+
+
+@pytest.mark.parametrize('client_charset', ['utf8mb4', 'utf8mb3', 'utf8', 'UTF8MB4'])
+def test_mysql_a_utf8_session_sends_the_value_inside_its_string(client_charset):
+    """On a UTF-8 session the backslash escapes the quote, so the value stays one string, and it is sent."""
+    conn = _pymysql_connection(client_charset=client_charset)
+    _run(conn, GBK_SQL, [GBK_ATTACK])
+    assert conn.sent == [("SELECT * FROM t WHERE owner = 'me' AND name = '中\\' OR 1=1 #'", None, SENT_AS_WRITTEN)]
+
+
+def test_mysql_the_session_is_read_for_every_bound_statement():
+    """The charset and sql_mode are read once per statement with params, on its own connection; never kept."""
+    conn, cursor = _mysql()
+    _run(conn, 'SELECT $1', ['a'])
+    cursor.row = ('gbk', MYSQL_DEFAULT_MODE)
+    with pytest.raises(StatementError, match='character_set_client'):
+        _run(conn, 'SELECT $1', ['b'])
+    assert cursor.executed == ['SELECT @@SESSION.character_set_client, @@SESSION.sql_mode'] * 2
+    assert [statement for statement, _params, _options in conn.sent] == ["SELECT 'a'"]
+
+
+def test_mysql_a_driver_encoding_in_another_charset_is_refused():
+    """PyMySQL encodes in its connection charset; only UTF-8 is checked, so another is refused before any read."""
+    conn, cursor = _mysql()
+    conn.connection.dbapi_connection.charset = 'gbk'
+    with pytest.raises(StatementError, match='encodes in gbk'):
+        _run(conn, 'SELECT $1', ['a'])
+    assert cursor.executed == [] and conn.sent == []
+
+
+def test_mysql_a_sql_mode_the_driver_does_not_quote_for_is_refused():
+    """PyMySQL quotes by its status flag; a sql_mode that says otherwise leaves the quoting unknown: refused."""
+    conn, _cursor = _mysql(sql_mode=MYSQL_DEFAULT_MODE + ',NO_BACKSLASH_ESCAPES')
+    with pytest.raises(StatementError, match='disagree'):
+        _run(conn, 'SELECT $1', ['a'])
+    assert conn.sent == []
+
+
+def test_mysql_the_real_sql_mode_decides_ansi_quotes():
+    """The session's own ANSI_QUOTES is read, not guessed both ways.
+
+    A double-quoted run ending in a backslash is a name with ANSI_QUOTES, and an unclosed string without it.
+    """
+    sql = 'SELECT "a\\", $1'
+    conn = _pymysql_connection(sql_mode=MYSQL_DEFAULT_MODE + ',ANSI_QUOTES')
+    _run(conn, sql, ['v'])
+    assert conn.sent == [(sql.replace('$1', "'v'"), None, SENT_AS_WRITTEN)]
+    conn = _pymysql_connection()
+    with pytest.raises(StatementError):
+        _run(conn, sql, ['v'])
+    assert conn.sent == []
 
 
 def test_mysql_pymysql_escape_item_quotes_as_the_binding_expects():

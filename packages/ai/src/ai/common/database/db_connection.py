@@ -79,6 +79,15 @@ _SENT_AS_WRITTEN = {'no_parameters': True}
 #: status flags while the session's sql_mode has NO_BACKSLASH_ESCAPES, and what PyMySQL's quoting follows.
 _MYSQL_NO_BACKSLASH_ESCAPES = 512
 
+#: The MySQL client charsets the check reads as the server does: UTF-8 (MySQL 8 names its 3-byte form utf8mb3 and
+#: utf8), in which every byte of a multibyte character is 0x80 or more, so no backslash or quote byte is ever the
+#: tail of one. In gbk, big5, sjis, cp932 or gb18030 one can be: the server reads E4 B8 | AD 5C ('中\'') as two
+#: characters, the backslash PyMySQL wrote to escape a quote is eaten, and the quote ends the string.
+_MYSQL_UTF8 = frozenset({'utf8mb4', 'utf8mb3', 'utf8'})
+
+#: What the binding asks a MySQL or MariaDB session, on the statement's own connection, before it fills values in.
+_MYSQL_SESSION_QUERY = 'SELECT @@SESSION.character_set_client, @@SESSION.sql_mode'
+
 #: Whitespace in every dialect the binding reads; anything else between a value's tokens is a comment.
 _WHITESPACE = ' \t\n\r\f\v'
 
@@ -293,6 +302,63 @@ def _postgres_wire(conn: Connection, sql: str, params: list) -> str:
     return wire
 
 
+def _text(value) -> str:
+    """A server variable's value as text (PyMySQL answers str; bytes are read as UTF-8)."""
+    return value.decode('utf-8', 'replace') if isinstance(value, (bytes, bytearray)) else str(value or '')
+
+
+def _mysql_session(raw) -> Tuple[bool, bool]:
+    """Read the session's client charset and sql_mode on the statement's own connection, in one SELECT.
+
+    The check reads the Python text; the server reads the bytes PyMySQL encodes it to, in the session's
+    ``character_set_client``. The two read alike only when both are UTF-8 (``_MYSQL_UTF8``). A session can be
+    moved off it after connecting (a ``SET NAMES gbk`` sent without params, a server that skips the client's
+    charset handshake), so the charset is read for every bound statement, never kept; so is the sql_mode, whose
+    ``NO_BACKSLASH_ESCAPES`` and ``ANSI_QUOTES`` decide how strings and quoted names end. It costs one round trip per
+    statement sent with params.
+
+    Args:
+        raw: The PyMySQL connection.
+
+    Returns:
+        ``(backslash_escapes, ansi_quotes)``: how the session reads backslashes and double quotes.
+
+    Raises:
+        StatementError: PyMySQL does not encode in UTF-8, the session's client charset is not UTF-8, or PyMySQL's
+            own record of NO_BACKSLASH_ESCAPES (its status flag, which it quotes by) differs from the sql_mode.
+    """
+    # Step 1: the driver encodes the text in its connection charset
+    charset = _text(getattr(raw, 'charset', '')).lower()
+    if charset not in _MYSQL_UTF8:
+        raise StatementError(
+            f'This MySQL connection encodes in {charset or "an unknown charset"}; statements with params are checked '
+            'only for UTF-8 (utf8mb4): set the charset, or send the statement without params.'
+        )
+    # Step 2: the session's own charset and sql_mode, on this connection, now
+    cursor = raw.cursor()
+    try:
+        cursor.execute(_MYSQL_SESSION_QUERY)
+        row = cursor.fetchone()
+    finally:
+        cursor.close()
+    client_charset, sql_mode = (_text(row[0]).lower(), _text(row[1])) if row else ('', '')
+    if client_charset not in _MYSQL_UTF8:
+        raise StatementError(
+            f'This MySQL session reads statements in {client_charset or "an unknown charset"} '
+            '(character_set_client), where a value quoted for UTF-8 can end its string early: statements with params '
+            'need a UTF-8 session (SET NAMES utf8mb4), or send the statement without params.'
+        )
+    # Step 3: the sql_mode as the scan reads it; PyMySQL quotes by its status flag, which must say the same
+    modes = {mode.strip().upper() for mode in sql_mode.split(',') if mode.strip()}
+    backslash_escapes = 'NO_BACKSLASH_ESCAPES' not in modes
+    if backslash_escapes != (not raw.server_status & _MYSQL_NO_BACKSLASH_ESCAPES):
+        raise StatementError(
+            "The MySQL session's sql_mode and the driver disagree on NO_BACKSLASH_ESCAPES, so how a value is quoted "
+            'cannot be known: send the statement without params.'
+        )
+    return backslash_escapes, 'ANSI_QUOTES' in modes
+
+
 def _mysql_wire(conn: Connection, sql: str, params: list) -> str:
     """The MySQL or MariaDB statement as PyMySQL sends it, its values filled in, checked as one statement.
 
@@ -305,18 +371,19 @@ def _mysql_wire(conn: Connection, sql: str, params: list) -> str:
         The text to send, with no parameters.
 
     Raises:
-        StatementError: The text is not exactly one statement in every sql_mode the session may have, or with its
-            values filled in it is not, or reads differently outside its values.
+        StatementError: The session does not read the text as the check does (``_mysql_session``), the text is not
+            exactly one statement in the session's sql_mode, or with its values filled in it is not, or reads
+            differently outside its values.
     """
-    # Step 1: the session's escaping, which the server reports in its status flags with every reply and PyMySQL
-    # quotes by; only ANSI_QUOTES, which has no flag, is left unknown
+    # Step 1: the session's client charset and sql_mode, read on this connection for this statement
     dialect = conn.dialect.name
     raw = conn.connection.dbapi_connection
-    backslash_escapes = not raw.server_status & _MYSQL_NO_BACKSLASH_ESCAPES
-    # Step 2: the driver's text, read the same way in every sql_mode the session may have
-    bound = client_side.driver_sql(sql, params, dialect, backslash_escapes=backslash_escapes)
+    backslash_escapes, ansi_quotes = _mysql_session(raw)
+    session = {'backslash_escapes': backslash_escapes, 'ansi_quotes': ansi_quotes}
+    # Step 2: the driver's text, read in the session's sql_mode
+    bound = client_side.driver_sql(sql, params, dialect, **session)
     if bound.binds is None:
-        client_side.one_wire_statement(bound.text, dialect, bound.first_keyword, backslash_escapes=backslash_escapes)
+        client_side.one_wire_statement(bound.text, dialect, bound.first_keyword, **session)
         return bound.text
     # Step 3: the text exactly as PyMySQL's execute would send it (execute calls the same mogrify), and each value's
     # own text, by the same cursor
@@ -326,10 +393,10 @@ def _mysql_wire(conn: Connection, sql: str, params: list) -> str:
         own = {key: cursor.mogrify(_ONE_VALUE, {'v': value}) for key, value in bound.binds.items()}
     finally:
         cursor.close()
-    # Step 4: read again in the escaping PyMySQL quoted the values for: one statement, the node's own
-    client_side.one_wire_statement(wire, dialect, bound.first_keyword, backslash_escapes=backslash_escapes)
-    # Step 5: and outside its values, token for token the node's text, in every mode the session may be in
-    _client_side_values_in_place(sql, wire, own, dialect, backslash_escapes)
+    # Step 4: read again in the session's sql_mode, which PyMySQL quoted the values for: one statement, the node's own
+    client_side.one_wire_statement(wire, dialect, bound.first_keyword, **session)
+    # Step 5: and outside its values, token for token the node's text
+    _client_side_values_in_place(sql, wire, own, dialect, session)
     return wire
 
 
@@ -366,13 +433,11 @@ def _clickhouse_wire(conn: Connection, sql: str, params: list) -> str:
     client_side.one_wire_statement(wire, 'clickhouse', bound.first_keyword)
     # Step 4: and outside its values, token for token the node's text: clickhouse-driver writes a number as it is,
     # so x-$1 with -1 is x--1, whose -- is a comment to the end of the line
-    _client_side_values_in_place(sql, wire, own, 'clickhouse', None)
+    _client_side_values_in_place(sql, wire, own, 'clickhouse', {})
     return wire
 
 
-def _client_side_values_in_place(
-    sql: str, wire: str, own: dict, dialect: str, backslash_escapes: Optional[bool]
-) -> None:
+def _client_side_values_in_place(sql: str, wire: str, own: dict, dialect: str, session: dict) -> None:
     """The token check of ``_values_in_place`` on MySQL, MariaDB or ClickHouse text, in every mode the session may be in.
 
     Args:
@@ -380,14 +445,15 @@ def _client_side_values_in_place(
         wire: The text the driver made.
         own: Each bind's own text, by its key (``pN``).
         dialect: ``mysql``, ``mariadb`` or ``clickhouse``.
-        backslash_escapes: MySQL: the session's escaping, as the driver quoted by; None for ClickHouse.
+        session: MySQL: the session's sql_mode as ``backslash_escapes`` and ``ansi_quotes`` (``_mysql_session``);
+            empty for ClickHouse.
 
     Raises:
         StatementError: As ``_values_in_place``, or a mode cannot read either text.
     """
     # Step 1: the node's text and the wire, read in the same modes, in the same order
-    originals = client_side.readings(sql, dialect, find_placeholders=True, backslash_escapes=backslash_escapes)
-    wires = client_side.readings(wire, dialect, find_placeholders=False, backslash_escapes=backslash_escapes)
+    originals = client_side.readings(sql, dialect, find_placeholders=True, **session)
+    wires = client_side.readings(wire, dialect, find_placeholders=False, **session)
     # Step 2: the placeholders every mode agreed on (driver_sql refused any disagreement), and each one's value
     placeholders = [(start, end) for start, end, _n in originals[0].placeholders]
     renders = [own[f'p{n}'] for _start, _end, n in originals[0].placeholders]

@@ -53,10 +53,13 @@ MySQL and MariaDB (``sql/sql_lex.cc``)
 
 The session's ``sql_mode`` is not known when the text is read, so it is read four times, with and without
 ``NO_BACKSLASH_ESCAPES`` and ``ANSI_QUOTES``. Unless every reading finds the same placeholders and the same
-statements, it is refused. Where the connection says which escaping the session has (PyMySQL's
-``NO_BACKSLASH_ESCAPES`` status flag, which the server updates with every reply and PyMySQL quotes by), the caller
-passes it and only the two readings with that escaping are made; ``ANSI_QUOTES`` has no such flag, so both of its
-readings always are.
+statements, it is refused. Where the caller knows the session's sql_mode (the binding reads it on the statement's
+own connection), it passes ``NO_BACKSLASH_ESCAPES`` and ``ANSI_QUOTES`` as they are, and only that one reading is
+made.
+
+The reading is of the Python text. The server reads bytes in its ``character_set_client``, so the text read here
+is the text the server reads only when that charset is one in which no multibyte character holds a ``\`` or a
+quote byte (UTF-8); the binding refuses any other before it sends values (``db_connection._mysql_session``).
 
 ClickHouse (``src/Parsers/Lexer.cpp``)
 ======================================
@@ -541,21 +544,26 @@ def _readings(dialect: str) -> Tuple[Callable[[str, _Mode, bool], Scan], Tuple[_
     raise StatementError(f'The statement scanner does not read the {dialect} dialect.')
 
 
-def _modes(dialect: str, backslash_escapes: Optional[bool]) -> Tuple[_Mode, ...]:
+def _modes(dialect: str, backslash_escapes: Optional[bool], ansi_quotes: Optional[bool] = None) -> Tuple[_Mode, ...]:
     """
-    The modes a session of the dialect may be in: on MySQL and MariaDB, only those with the escaping it is known to have.
+    The modes a session of the dialect may be in: on MySQL and MariaDB, only those its known sql_mode allows.
 
     Args:
         dialect: One of :data:`DIALECTS`.
-        backslash_escapes: MySQL: whether the session reads backslash escapes (PyMySQL's ``NO_BACKSLASH_ESCAPES``
-            status flag says); None when it is not known, and both are read.
+        backslash_escapes: MySQL: whether the session reads backslash escapes (no ``NO_BACKSLASH_ESCAPES`` in its
+            sql_mode); None when it is not known, and both are read.
+        ansi_quotes: MySQL: whether the session's sql_mode has ``ANSI_QUOTES``; None when it is not known, and both
+            are read.
 
     Returns:
         The modes, in the dialect's order.
     """
     _scan_one, modes, _words = _readings(dialect)
-    if backslash_escapes is not None and dialect in (MYSQL, MARIADB):
-        modes = tuple(mode for mode in modes if mode.backslash == backslash_escapes)
+    if dialect in (MYSQL, MARIADB):
+        if backslash_escapes is not None:
+            modes = tuple(mode for mode in modes if mode.backslash == backslash_escapes)
+        if ansi_quotes is not None:
+            modes = tuple(mode for mode in modes if mode.ansi_quotes == ansi_quotes)
     return modes
 
 
@@ -600,16 +608,19 @@ def _agreed(sql: str, dialect: str, modes: Sequence[_Mode], find_placeholders: b
 # ==== Public =================================================================
 
 
-def scan(sql: str, dialect: str, *, backslash_escapes: Optional[bool] = None) -> Scan:
+def scan(
+    sql: str, dialect: str, *, backslash_escapes: Optional[bool] = None, ansi_quotes: Optional[bool] = None
+) -> Scan:
     """
     Read a node's text: its ``$n`` placeholders that are code, its statement count and first keyword.
 
     Args:
         sql: The text, at most ``statements.MAX_STATEMENT_CHARS`` characters.
         dialect: ``mysql``, ``mariadb`` or ``clickhouse``.
-        backslash_escapes: MySQL: whether the session reads backslash escapes, when that is known (the connection's
-            ``NO_BACKSLASH_ESCAPES`` status flag); the text is then read only in the modes with that escaping, so a
-            quote escaped with a backslash passes on a default session. None reads every mode.
+        backslash_escapes: MySQL: whether the session reads backslash escapes, when that is known (the session's
+            sql_mode, read on its connection); the text is then read only in the modes with that escaping, so a
+            quote escaped with a backslash passes on a default session. None reads both.
+        ansi_quotes: MySQL: whether the session's sql_mode has ``ANSI_QUOTES``, when known; None reads both.
 
     Returns:
         The reading every mode of the dialect agrees on.
@@ -623,11 +634,16 @@ def scan(sql: str, dialect: str, *, backslash_escapes: Optional[bool] = None) ->
             f'The SQL is {len(sql)} characters long; at most {MAX_STATEMENT_CHARS} (MAX_STATEMENT_CHARS) are read in '
             'one statement. Bind large values as $n parameters: they do not count.'
         )
-    return _agreed(sql, dialect, _modes(dialect, backslash_escapes), find_placeholders=True)
+    return _agreed(sql, dialect, _modes(dialect, backslash_escapes, ansi_quotes), find_placeholders=True)
 
 
 def readings(
-    text: str, dialect: str, *, find_placeholders: bool, backslash_escapes: Optional[bool] = None
+    text: str,
+    dialect: str,
+    *,
+    find_placeholders: bool,
+    backslash_escapes: Optional[bool] = None,
+    ansi_quotes: Optional[bool] = None,
 ) -> Tuple[Scan, ...]:
     """
     Read the text once in each mode the session may be in, and return every reading, each with its tokens.
@@ -640,6 +656,7 @@ def readings(
         dialect: ``mysql``, ``mariadb`` or ``clickhouse``.
         find_placeholders: Whether ``$n`` is a placeholder (a node's text) or read as the server reads it.
         backslash_escapes: As :func:`scan`.
+        ansi_quotes: As :func:`scan`.
 
     Returns:
         One reading per mode.
@@ -649,7 +666,8 @@ def readings(
     """
     _check_text(text)
     scan_one, _all_modes, _words = _readings(dialect)
-    return tuple(scan_one(text, mode, find_placeholders) for mode in _modes(dialect, backslash_escapes))
+    modes = _modes(dialect, backslash_escapes, ansi_quotes)
+    return tuple(scan_one(text, mode, find_placeholders) for mode in modes)
 
 
 def statement_count(sql: str, dialect: str) -> int:
@@ -670,7 +688,12 @@ def statement_count(sql: str, dialect: str) -> int:
 
 
 def driver_sql(
-    sql: str, params: Optional[Sequence[Any]], dialect: str, *, backslash_escapes: Optional[bool] = None
+    sql: str,
+    params: Optional[Sequence[Any]],
+    dialect: str,
+    *,
+    backslash_escapes: Optional[bool] = None,
+    ansi_quotes: Optional[bool] = None,
 ) -> DriverSql:
     """
     Make a node's one statement into a pyformat driver's text and binds.
@@ -680,6 +703,7 @@ def driver_sql(
         params: The values ``$1..$n`` name, or None.
         dialect: ``mysql``, ``mariadb`` or ``clickhouse``.
         backslash_escapes: MySQL: whether the session reads backslash escapes, when known (as :func:`scan`).
+        ansi_quotes: MySQL: whether the session's sql_mode has ``ANSI_QUOTES``, when known (as :func:`scan`).
 
     Returns:
         The text with ``%(pN)s`` at each placeholder and every other ``%`` doubled, the binds, and the first
@@ -690,7 +714,7 @@ def driver_sql(
             names a value past the end of ``params`` (in the words ``placeholder $n out of range for k param(s)``).
     """
     # Step 1: one statement, read the same in every mode the session may be in
-    found = scan(sql, dialect, backslash_escapes=backslash_escapes)
+    found = scan(sql, dialect, backslash_escapes=backslash_escapes, ansi_quotes=ansi_quotes)
     if found.statements == 0:
         raise StatementError('The SQL holds no statement.')
     if found.statements > 1:
@@ -719,7 +743,12 @@ def driver_sql(
 
 
 def one_wire_statement(
-    text: str, dialect: str, first_keyword: str, *, backslash_escapes: Optional[bool] = None
+    text: str,
+    dialect: str,
+    first_keyword: str,
+    *,
+    backslash_escapes: Optional[bool] = None,
+    ansi_quotes: Optional[bool] = None,
 ) -> None:
     """
     Check the text as it will be sent, values filled in: exactly one statement, starting with the expected keyword.
@@ -732,12 +761,13 @@ def one_wire_statement(
         first_keyword: The first keyword of the node's statement (:attr:`DriverSql.first_keyword`).
         backslash_escapes: MySQL: whether the session reads backslash escapes, as the driver that filled the values
             in knew it (PyMySQL quotes by the server's ``NO_BACKSLASH_ESCAPES`` status flag). None reads both.
+        ansi_quotes: MySQL: whether the session's sql_mode has ``ANSI_QUOTES``, when known; None reads both.
 
     Raises:
         StatementError: The text is not one statement, starts otherwise, or cannot be read for certain.
     """
     # Step 1: the modes the session can be in; a MySQL driver that quoted the values knew which escapes it used
-    found = _agreed(text, dialect, _modes(dialect, backslash_escapes), find_placeholders=False)
+    found = _agreed(text, dialect, _modes(dialect, backslash_escapes, ansi_quotes), find_placeholders=False)
     # Step 2: one statement, the node's own
     if found.statements != 1:
         raise StatementError(
