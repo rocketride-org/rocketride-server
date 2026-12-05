@@ -118,21 +118,16 @@ class BillableMetrics:
 #: is ever billed for. CPU (``cpu_compute``) is the task server's own reading
 #: of the engine's process tree; memory (``cpu_memory``) is listed so a rate
 #: row for it stays valid; GPU (``gpu_compute``, ``gpu_memory``) comes from
-#: ``ai.common.models`` on the calling request's context; the LLM and egress
-#: names are counted by the egress proxy (``TaskMetrics.add_control_usage``).
-#: Every other figure a node reports is recorded and shown, never billed. The
-#: saas imports this constant (its rates loader and rates admin), so its
-#: shape is stable
+#: ``ai.common.models`` on the calling request's context. No prefix is
+#: billable: the egress proxy's LLM and egress counts (``llm.*``,
+#: ``egress.*``, ``TaskMetrics.add_control_usage``) are ADVISORY, shown to the
+#: user and never priced or debited (Rod, 2026-12-05, item 18: "THIS IS ALL
+#: ADVISORY"), so no rate row can ever price them. Every other figure a node
+#: reports is recorded and shown, never billed. The saas imports this
+#: constant (its rates loader and rates admin), so its shape is stable
 CONST_BILLABLE_METRICS = BillableMetrics(
     names=frozenset({'cpu_compute', 'cpu_memory', 'gpu_compute', 'gpu_memory'}),
-    prefixes=(
-        'llm.input:',
-        'llm.output:',
-        'llm.cache_read:',
-        'llm.cache_write:',
-        'egress.bytes_in:',
-        'egress.bytes_out:',
-    ),
+    prefixes=(),
 )
 
 #: The only figures of a request tree's own bucket that are priced, on every
