@@ -35,6 +35,7 @@ import type { ServiceProperty } from 'rocketride';
 import type { IAgentNode, IConnection } from './api';
 import {
 	CANT_RUN_CAPTION,
+	EVERY_SCOPE,
 	SAVE_BEFORE_TEST_HINT,
 	UNUSABLE_CAPTION,
 	agentProblemCount,
@@ -50,7 +51,10 @@ import {
 	draftChanges,
 	draftDirty,
 	draftOf,
+	everyScopeHelp,
+	everyScopeLabel,
 	footerVerbs,
+	formFieldsFor,
 	levelKey,
 	levelOfKey,
 	missingScopes,
@@ -59,6 +63,8 @@ import {
 	rebaseDraft,
 	nodeTestTarget,
 	resolveChoices,
+	scopeChoiceOf,
+	scopeWordsOf,
 	sectionCaption,
 	sectionMissing,
 	shownVerdict,
@@ -68,6 +74,7 @@ import {
 	usableConnection,
 	usedByWords,
 	withChoice,
+	withScopeChoice,
 } from './model';
 import { AGENTS, CALLERS, CONNECTIONS, DEV, DS, TYPES } from './testSeed';
 
@@ -440,4 +447,48 @@ test('a node Test is bound to the target it tested: the connection, the scopes i
 	assert.notEqual(nodeTestTarget('conn-a', ['read'], 'db_postgres'), tested);
 	assert.notEqual(nodeTestTarget('conn-a', ['read', 'orders'], undefined), tested);
 	assert.equal(nodeTestTarget('conn-a', undefined, undefined), nodeTestTarget('conn-a', [], ''));
+});
+
+// =============================================================================
+// A STORAGE CONNECTION'S REACH
+// =============================================================================
+
+/** A storage type's fields: an endpoint, and its buckets list (titled as the shipped s3's). */
+const BUCKET_FIELDS = [
+	{ name: 'endpoint', path: 'endpoint', type: 'string', title: 'Endpoint' },
+	{ name: 'scopes', path: 'scopes', type: 'array', title: 'Buckets', item: { name: 'bucket', type: 'string', title: 'Bucket' } },
+] as unknown as ServiceProperty[];
+
+const BUCKETS = { type: 's3', label: 'Amazon S3', fields: BUCKET_FIELDS, scopePatterns: true };
+
+test("a storage connection's reach is an on/off control, labelled and helped in the type's own words", () => {
+	const words = scopeWordsOf(BUCKET_FIELDS)!;
+	assert.deepEqual(words, { one: 'bucket', many: 'buckets' });
+	assert.equal(everyScopeLabel(words), 'Every bucket in the account');
+	assert.equal(everyScopeHelp(words), 'This connection may reach any bucket the key can. Leave off to list buckets.');
+	const containers = { one: 'container', many: 'containers' };
+	assert.equal(everyScopeLabel(containers), 'Every container in the account');
+	assert.equal(everyScopeHelp(containers), 'This connection may reach any container the key can. Leave off to list containers.');
+});
+
+test('"*" among the scopes is every bucket (on); a type that takes no patterns has no control', () => {
+	assert.equal(scopeChoiceOf(BUCKETS, { scopes: ['logs-*', 'photos'] }), 'named');
+	assert.equal(scopeChoiceOf(BUCKETS, { scopes: [EVERY_SCOPE] }), 'every');
+	assert.equal(scopeChoiceOf(BUCKETS, { scopes: ['photos', EVERY_SCOPE] }), 'every');
+	assert.equal(scopeChoiceOf(BUCKETS, {}), 'named');
+	assert.equal(scopeChoiceOf({ ...BUCKETS, scopePatterns: undefined }, { scopes: [EVERY_SCOPE] }), null);
+	assert.equal(scopeChoiceOf({ ...BUCKETS, fields: [BUCKET_FIELDS[0]] }, {}), null);
+	assert.equal(scopeChoiceOf(undefined, {}), null);
+});
+
+test('on, every bucket is "*" in place of the list; off, the named ones come back as they were', () => {
+	const every = withScopeChoice({ endpoint: 'https://s3.example.com', scopes: ['logs-*'] }, 'every', ['logs-*']);
+	assert.deepEqual(every, { endpoint: 'https://s3.example.com', scopes: ['*'] });
+	assert.deepEqual(withScopeChoice(every, 'named', ['logs-*', 'photos']).scopes, ['logs-*', 'photos']);
+	// a connection that held only "*" names none when turned off
+	assert.deepEqual(withScopeChoice(every, 'named', ['*']).scopes, []);
+	// the form draws no list while it is on
+	assert.deepEqual(formFieldsFor(BUCKET_FIELDS, 'every').map((field) => field.path), ['endpoint']);
+	assert.deepEqual(formFieldsFor(BUCKET_FIELDS, 'named').map((field) => field.path), ['endpoint', 'scopes']);
+	assert.deepEqual(formFieldsFor(BUCKET_FIELDS, null).map((field) => field.path), ['endpoint', 'scopes']);
 });

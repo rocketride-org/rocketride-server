@@ -34,7 +34,7 @@ import { test } from 'node:test';
 import type { AgentConnections, ConnectionsContext, CredentialRecord, CredentialTypeInfo } from 'rocketride';
 
 import { agentProblemCount, connectionIndex, nodeRowStatus } from './model';
-import { sdkAgentConnectionsApi } from './sdkApi';
+import { sdkAgentConnectionsApi, typesFromServer } from './sdkApi';
 import type { IAgentConnectionsClient } from './sdkApi';
 
 // =============================================================================
@@ -270,6 +270,15 @@ test('a refusal is the server’s answer, passed on as an Error with its words',
 	await assert.rejects(api.setNodeChoices('a', 'n', [{ level: { kind: 'org' }, connectionId: 'k1' }]), /not yours to choose for/);
 	// Anything thrown that is no Error still reads as words, never as an object
 	await assert.rejects(api.listAgents(), (caught: unknown) => caught instanceof Error && /no keyring/.test(caught.message));
+});
+
+test('a type that takes patterns says so; one that does not carries no flag', () => {
+	const types = typesFromServer([
+		{ type: 's3', label: 'Amazon S3', description: '', fields: [], scopePatterns: true },
+		{ type: 'qdrant', label: 'Qdrant', description: '', fields: [] },
+	] as CredentialTypeInfo[]);
+	assert.equal(types[0].scopePatterns, true);
+	assert.equal('scopePatterns' in types[1], false);
 });
 
 

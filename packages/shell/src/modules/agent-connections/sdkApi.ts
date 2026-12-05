@@ -144,7 +144,7 @@ export function contextFromServer(context: ConnectionsContext): IAgentConnection
  * @returns The types.
  */
 export function typesFromServer(types: readonly CredentialTypeInfo[]): IConnectionType[] {
-	return types.map((info) => ({ type: info.type, label: info.label || info.type, fields: info.fields as unknown as ServiceProperty[] }));
+	return types.map((info) => ({ type: info.type, label: info.label || info.type, fields: info.fields as unknown as ServiceProperty[], ...(info.scopePatterns === true ? { scopePatterns: true } : {}) }));
 }
 
 /**

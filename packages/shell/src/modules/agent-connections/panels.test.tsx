@@ -53,12 +53,13 @@ import { InputField } from '../../components/input-field/InputField';
 import { ConfirmDialog } from '../../components/modal/ConfirmDialog';
 import NodeConfigForm from '../../components/node-config/NodeConfigForm';
 import type { INodeConfigFormProps } from '../../components/node-config/NodeConfigForm';
+import BooleanWidget from '../../components/node-config/widgets/BooleanWidget';
 import EnumWidget from '../../components/node-config/widgets/EnumWidget';
 import PropertyField from '../../components/node-config/widgets/PropertyField';
 import { buildSettingsNav } from '../../components/workspace/settingsNav';
 import { find, findAll, shallow } from '../../util/testShallow';
 
-import type { IAgent, IAgentNode } from './api';
+import type { IAgent, IAgentNode, IConnectionType } from './api';
 import { AGENT_CONNECTIONS_SOURCE_ID, AgentConnectionsPage, agentConnectionsSource } from './AgentConnectionsSettings';
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionPanelProps } from './ConnectionPanel';
@@ -649,6 +650,82 @@ test('the closed section’s badge counts the agents’ nodes needing attention;
 	assert.deepEqual(badge(), { total: 2, severity: new Set(['error']) });
 	assert.deepEqual(header(), { count: 2, severity: 'error' });
 	assert.deepEqual(counts(), ['Email pipeline 1', 'Sales report 1']);
+});
+
+// =============================================================================
+// A STORAGE CONNECTION'S REACH
+// =============================================================================
+
+/** The reach's field frame: its label and help line. */
+const everyScopeField = (element: React.ReactElement): boolean => element.type === PropertyField && (element.props as AnyProps).id === 'rr-connection-every-scope';
+
+test('a storage connection turns its reach on or off: off, named buckets; on, every one in the account, saved as "*"', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const level = data.connections[0].level;
+	const fields = [
+		{ name: 'endpoint', path: 'endpoint', type: 'string', title: 'Endpoint' },
+		{ name: 'scopes', path: 'scopes', type: 'array', title: 'Buckets', item: { name: 'bucket', type: 'string', title: 'Bucket' } },
+	] as unknown as IConnectionType['fields'];
+	const buckets: IConnectionType = { type: 's3', label: 'Amazon S3', fields, scopePatterns: true };
+	const created: AnyProps[] = [];
+	const actions = { ...store.actions, create: async (input: AnyProps) => (created.push(input), data.connections[0]) } as unknown as IConnectionPanelProps['actions'];
+	const panel = shallow(ConnectionPanel, { type: buckets, level, ctx: data.ctx, actions, onClose: () => undefined });
+	let tree = panel.render();
+
+	// Off first (the shell's checkbox, in its field frame with the label and help line), the bucket list among the form's fields
+	const field = (): AnyProps => propsOf(find(tree, everyScopeField), 'reach field');
+	const toggle = (): AnyProps => propsOf(find(tree, (element) => element.type === BooleanWidget), 'reach toggle');
+	const form = (): AnyProps => propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form');
+	const paths = (): string[] => form().schema.properties.map((property: AnyProps) => property.path);
+	assert.equal(toggle().value, false);
+	assert.equal(field().title, 'Every bucket in the account');
+	assert.equal(field().description, 'This connection may reach any bucket the key can. Leave off to list buckets.');
+	assert.equal(toggle().describedBy, 'rr-connection-every-scope-help');
+	assert.deepEqual(paths(), ['endpoint', 'scopes']);
+	form().onChange({ endpoint: 'https://s3.example.com', scopes: ['logs-*'] });
+	tree = panel.render();
+
+	// On: the list goes, the label and help stay, and the save sends "*"
+	toggle().onChange(true);
+	tree = panel.render();
+	assert.equal(toggle().value, true);
+	assert.deepEqual(paths(), ['endpoint']);
+	assert.equal(findAll(tree, everyScopeField).length, 1);
+	propsOf(find(tree, (element) => element.type === InputField), 'name').onChange({ target: { value: 'all-buckets' } });
+	tree = panel.render();
+	form().onSubmit({ endpoint: 'https://s3.example.com' });
+	await settle();
+	assert.equal(created.length, 1);
+	assert.deepEqual(created[0].fields.scopes, ['*']);
+
+	// Off again: the buckets it named before come back, in the list
+	toggle().onChange(false);
+	tree = panel.render();
+	assert.equal(toggle().value, false);
+	assert.deepEqual(form().config.scopes, ['logs-*']);
+	assert.deepEqual(paths(), ['endpoint', 'scopes']);
+});
+
+test('a saved storage connection holding "*" opens with every container on; a type that takes no patterns has no toggle', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const saved = data.connections[0];
+	const fields = [
+		{ name: 'scopes', path: 'scopes', type: 'array', title: 'Containers', item: { name: 'container', type: 'string', title: 'Container' } },
+	] as unknown as IConnectionType['fields'];
+	const containers: IConnectionType = { type: 'azure_blob', label: 'Azure Blob Storage', fields, scopePatterns: true };
+	const holding = { ...saved, type: 'azure_blob', fields: { scopes: ['*'] } };
+	let tree = shallow(ConnectionPanel, { type: containers, level: saved.level, connection: holding, ctx: data.ctx, actions: store.actions, onClose: () => undefined }).render();
+	assert.equal(propsOf(find(tree, (element) => element.type === BooleanWidget), 'reach toggle').value, true);
+	const field = propsOf(find(tree, everyScopeField), 'reach field');
+	assert.equal(field.title, 'Every container in the account');
+	assert.equal(field.description, 'This connection may reach any container the key can. Leave off to list containers.');
+
+	// Without scopePatterns: no toggle, the list as before
+	tree = shallow(ConnectionPanel, { type: { ...containers, scopePatterns: undefined }, level: saved.level, connection: holding, ctx: data.ctx, actions: store.actions, onClose: () => undefined }).render();
+	assert.equal(find(tree, (element) => element.type === BooleanWidget), undefined);
+	assert.equal(find(tree, everyScopeField), undefined);
 });
 
 // =============================================================================

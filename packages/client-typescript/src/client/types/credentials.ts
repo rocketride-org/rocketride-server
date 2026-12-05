@@ -204,6 +204,8 @@ export interface CredentialTypeInfo {
 	description: string;
 	/** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
 	fields: Record<string, unknown>[];
+	/** True on a type whose scopes may be patterns (a storage type: `*` is every bucket in the account); absent otherwise. */
+	scopePatterns?: boolean;
 }
 
 /** One level, addressed: a team level names its team. */

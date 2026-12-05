@@ -55,6 +55,7 @@ import NodeConfigForm from '../../components/node-config/NodeConfigForm';
 import type { INodeConfigFormHandle } from '../../components/node-config/NodeConfigForm';
 import { OAuthEnvProvider } from '../../components/node-config/OAuthEnvContext';
 import type { IOAuthEnv } from '../../components/node-config/OAuthEnvContext';
+import BooleanWidget from '../../components/node-config/widgets/BooleanWidget';
 import EnumWidget from '../../components/node-config/widgets/EnumWidget';
 import PropertyField from '../../components/node-config/widgets/PropertyField';
 import { commonStyles } from '../../themes/styles';
@@ -62,8 +63,8 @@ import { commonStyles } from '../../themes/styles';
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
-import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, footerVerbs, levelHeading, levelObject, shownVerdict, testVerb } from './model';
-import type { ITestRun } from './model';
+import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, everyScopeHelp, everyScopeLabel, footerVerbs, formFieldsFor, levelHeading, levelObject, scopeChoiceOf, scopeWordsOf, shownVerdict, testVerb, withScopeChoice } from './model';
+import type { ITestRun, ScopeChoice } from './model';
 import { TypeTile } from './TypeTile';
 
 // =============================================================================
@@ -75,6 +76,9 @@ const NAME_ID = 'rr-connection-name';
 
 /** The Service field's element id (adding from the Connections landing). */
 const SERVICE_ID = 'rr-connection-service';
+
+/** The reach's on/off control's element id (a storage type: every bucket in the account). */
+const EVERY_SCOPE_ID = 'rr-connection-every-scope';
 
 /** The tile's word before a service is picked. */
 const NEW_CONNECTION_LABEL = 'Connection';
@@ -219,8 +223,14 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	const [tested, setTested] = useState<ITestRun | null>(null);
 	const [confirm, setConfirm] = useState<Confirm>(null);
 
+	// A storage type's reach, an on/off control: off, the buckets it names; on, every one in the
+	// account ("*"), which stands in the bucket list's place; the named ones are kept while it is on
+	const scopeWords = scopeWordsOf(fields);
+	const scopeChoice = scopeChoiceOf(type, config);
+	const namedScopes = useRef<unknown[]>([]);
+
 	// The fields render through the node-config form as a schema of their own
-	const schema = useMemo((): INodeSchema => ({ properties: fields ?? [] }), [fields]);
+	const schema = useMemo((): INodeSchema => ({ properties: formFieldsFor(fields ?? [], scopeChoice) }), [fields, scopeChoice]);
 	const dirty = connectionDraftDirty(name, config, baseline.name, baseline.config);
 	// The last test's verdict, while the form is the one it ran against: an edit to the fields or a save retires it
 	const verdict = shownVerdict(tested, config, baseline);
@@ -237,11 +247,13 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	 * Commits the validated values: adds (then returns to the opener) or saves
 	 * (the panel stays open, clean).
 	 *
-	 * @param values - The fields' config, validated by the form.
+	 * @param submitted - The fields' config, validated by the form.
 	 */
-	const persist = async (values: IConfigTree): Promise<void> => {
+	const persist = async (submitted: IConfigTree): Promise<void> => {
 		// The name by the keyring's rule; no new sign-in connection; nothing twice
 		if (credentialNameProblem(name) !== null || busy || needsSignIn) return;
+		// Every bucket is "*", whatever the form (which no longer draws the list) hands back
+		const values = scopeChoice === 'every' ? withScopeChoice(submitted, 'every', []) : submitted;
 		setBusy('saving');
 		setError(null);
 		try {
@@ -323,6 +335,22 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 		setTested(null);
 	};
 
+	/**
+	 * The reach turned on or off: on (every bucket) keeps the named ones
+	 * aside, and off brings those back.
+	 *
+	 * @param every - On: every bucket in the account.
+	 */
+	const handleEveryScope = (every: boolean): void => {
+		const choice: ScopeChoice = every ? 'every' : 'named';
+		if (choice === scopeChoice) return;
+		if (choice === 'every') {
+			const scopes = config.scopes;
+			namedScopes.current = Array.isArray(scopes) ? scopes : [];
+		}
+		setConfig(withScopeChoice(config, choice, namedScopes.current));
+	};
+
 	/** Cancel: a dirty form asks first; silent discard is banned. */
 	const handleCancel = (): void => {
 		if (busy) return;
@@ -395,6 +423,12 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 					(fields ? (
 						<OAuthEnvProvider value={NO_OAUTH}>
 							<NodeConfigForm key={type.type} ref={formRef} schema={schema} config={config} onChange={setConfig} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={busy !== null} />
+							{/* A storage type's reach, under its bucket list (its last field): off, the named buckets; on, every one in the account */}
+							{scopeChoice && scopeWords && (
+								<PropertyField id={EVERY_SCOPE_ID} title={everyScopeLabel(scopeWords)} description={everyScopeHelp(scopeWords)}>
+									<BooleanWidget id={EVERY_SCOPE_ID} value={scopeChoice === 'every'} onChange={handleEveryScope} disabled={busy !== null} describedBy={`${EVERY_SCOPE_ID}-help`} />
+								</PropertyField>
+							)}
 						</OAuthEnvProvider>
 					) : (
 						<Banner variant="warning">The fields of a {type.label} connection are not available here yet.</Banner>

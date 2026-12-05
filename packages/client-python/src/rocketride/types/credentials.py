@@ -210,12 +210,16 @@ class CredentialTypeInfo(TypedDict):
         description: A sentence for people.
         fields: Its resolved property definitions, each with its ``name``
             and ``path``; ``secret`` is true on a secret one.
+        scopePatterns: True on a type whose scopes may be patterns (a
+            storage type: ``*`` is every bucket in the account); absent
+            otherwise.
     """
 
     type: str
     label: str
     description: str
     fields: list[dict[str, Any]]
+    scopePatterns: NotRequired[bool]
 
 
 class ConnectionLevel(TypedDict):

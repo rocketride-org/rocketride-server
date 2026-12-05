@@ -38,6 +38,9 @@
 //     stacking return (an Add from a section selects the new connection);
 //   - the connection panel's title, footer verbs, field config, test
 //     verdict and the create / update it sends;
+//   - a storage connection's reach: named buckets, or every bucket in the
+//     account ("*", an on/off control), with the words its label and
+//     help read in;
 //   - row words: summary, used-by, status dot, delete confirmation.
 // =============================================================================
 
@@ -838,4 +841,101 @@ export function buildConnectionUpdate(connection: IConnection, name: string, fie
 		if (Object.keys(replaced).length > 0) changes.secretFields = replaced;
 	}
 	return Object.keys(changes).length > 0 ? changes : null;
+}
+
+// =============================================================================
+// A STORAGE CONNECTION'S REACH
+// =============================================================================
+
+/** The connection's reach on a type that takes patterns: the buckets it names, or every one in the account. */
+export type ScopeChoice = 'named' | 'every';
+
+/** What the reach's label and help call one scope and several: `bucket` / `buckets`, `container` / `containers`. */
+export interface IScopeWords {
+	/** One (`bucket`). */
+	one: string;
+	/** Several (`buckets`). */
+	many: string;
+}
+
+/** The scopes field's path: what a connection allows (the server reads it as the connection's scopes). */
+const SCOPES_PATH = 'scopes';
+
+/** The scope that names every bucket in the account. */
+export const EVERY_SCOPE = '*';
+
+/**
+ * What a type's scopes are called, from its scopes field: its title for
+ * several (`Buckets`) and its item's for one (`Bucket`), in lower case.
+ *
+ * @param fields - The type's fields.
+ * @returns The words, or null when the type has no scopes field with both titles.
+ */
+export function scopeWordsOf(fields: readonly ServiceProperty[] | null): IScopeWords | null {
+	const field = (fields ?? []).find((candidate) => candidate.path === SCOPES_PATH) as (ServiceProperty & { title?: string; item?: { title?: string } }) | undefined;
+	const many = field?.title?.trim().toLowerCase();
+	const one = field?.item?.title?.trim().toLowerCase();
+	return many && one ? { one, many } : null;
+}
+
+/**
+ * The reach a form holds, on a type that takes patterns: every bucket when
+ * its scopes hold `*` (it names every one, whatever else is listed), else
+ * the buckets it names.
+ *
+ * @param type - The connection's type.
+ * @param config - The form's config.
+ * @returns The choice, or null when the type takes no patterns or has no scopes field.
+ */
+export function scopeChoiceOf(type: IConnectionType | undefined, config: IConfigTree): ScopeChoice | null {
+	if (!type?.scopePatterns || !scopeWordsOf(type.fields)) return null;
+	const scopes = config[SCOPES_PATH];
+	return Array.isArray(scopes) && scopes.includes(EVERY_SCOPE) ? 'every' : 'named';
+}
+
+/**
+ * The reach's on/off control's label, in the type's words: on is every
+ * bucket in the account, off the buckets the list names.
+ *
+ * @param words - What a scope is called.
+ * @returns `Every bucket in the account` (`Every container in the account`).
+ */
+export function everyScopeLabel(words: IScopeWords): string {
+	return `Every ${words.one} in the account`;
+}
+
+/**
+ * The control's help line, in the type's words: what on reaches, and that off lists them.
+ *
+ * @param words - What a scope is called.
+ * @returns `This connection may reach any bucket the key can. Leave off to list buckets.`
+ */
+export function everyScopeHelp(words: IScopeWords): string {
+	return `This connection may reach any ${words.one} the key can. Leave off to list ${words.many}.`;
+}
+
+/**
+ * The form's config with a reach chosen: every bucket is `["*"]`; the named
+ * buckets are the ones it named before every bucket was chosen (none for a
+ * connection that held only `*`).
+ *
+ * @param config - The config now.
+ * @param choice - The reach chosen.
+ * @param named - The buckets it named before (kept by the panel while every bucket is chosen).
+ * @returns The new config.
+ */
+export function withScopeChoice(config: IConfigTree, choice: ScopeChoice, named: readonly unknown[]): IConfigTree {
+	return { ...config, [SCOPES_PATH]: choice === 'every' ? [EVERY_SCOPE] : named.filter((scope) => scope !== EVERY_SCOPE) };
+}
+
+/**
+ * The fields the form draws: all of them, or, while every bucket is chosen,
+ * all but the scopes list (the control, on, stands in its place).
+ *
+ * @param fields - The type's fields.
+ * @param choice - The reach, or null when the type takes no patterns.
+ * @returns The fields.
+ */
+export function formFieldsFor(fields: readonly ServiceProperty[], choice: ScopeChoice | null): ServiceProperty[] {
+	return choice === 'every' ? fields.filter((field) => field.path !== SCOPES_PATH) : [...fields];
 }

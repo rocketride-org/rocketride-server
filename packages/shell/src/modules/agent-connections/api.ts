@@ -112,6 +112,8 @@ export interface IConnectionType {
 	fields: ServiceProperty[] | null;
 	/** Words for the scopes a connection of this type grants (`sheets` reads `Sheets: edit`). */
 	scopeLabels?: Record<string, string>;
+	/** A scope may be a pattern (`logs-*`, `*` for every bucket in the account): a storage type (`scopePatterns`). */
+	scopePatterns?: boolean;
 }
 
 // =============================================================================
