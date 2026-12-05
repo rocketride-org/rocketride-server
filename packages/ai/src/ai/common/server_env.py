@@ -47,6 +47,7 @@ a node reads its connection and its config, never an environment variable.
 
 import os
 from typing import Mapping, Optional
+from urllib.parse import urlsplit
 
 # ==== Constants ==================================================================
 
@@ -74,25 +75,33 @@ MEDIA_FFMPEG_TIMEOUT_SETTING = 'RR_MEDIA_FFMPEG_TIMEOUT'
 
 def check_server_environment(environ: Optional[Mapping[str, str]] = None) -> None:
     """
-    Refuse to start with a retired spelling of a server setting in the environment (``RENAMED_SETTINGS``).
+    Refuse to start with a retired spelling of a server setting (``RENAMED_SETTINGS``), or a bad OAuth broker URL.
 
     Called once the server has loaded its ``.env``, before anything reads a
     setting. Engine processes never call it: they read the values the server
-    hands them.
+    hands them. ``RR_OAUTH_BROKER_URL`` is checked here as well as where it is
+    read (``oauth_broker_url``), so a bad one stops the server at start rather
+    than failing every task it would have been handed to.
 
     Args:
         environ: The environment to check (default: this process's).
 
     Raises:
         EnvironmentError: Naming every retired variable that is set and what
-            replaced it.
+            replaced it, and a bad ``RR_OAUTH_BROKER_URL`` (never its value).
     """
     environ = os.environ if environ is None else environ
 
     # Step 1: every retired name that is set, with its replacement
     problems = [f'{old} has been renamed to {new}' for old, new in RENAMED_SETTINGS.items() if environ.get(old)]
 
-    # Step 2: one error naming them all, so one restart fixes the whole list
+    # Step 2: the OAuth broker every task is handed, when one is set
+    try:
+        oauth_broker_url(environ)
+    except ValueError as e:
+        problems.append(str(e))
+
+    # Step 3: one error naming them all, so one restart fixes the whole list
     if problems:
         raise EnvironmentError('; '.join(problems) + ' — update the deployment configuration.')
 
@@ -134,13 +143,36 @@ def oauth_broker_url(environ: Optional[Mapping[str, str]] = None) -> Optional[st
     """
     The operator's self-hosted OAuth broker (``RR_OAUTH_BROKER_URL``), for every task's ``--oauth-broker=``.
 
+    The Google and Microsoft nodes trust the broker's host with the tokens of
+    the accounts they connect, so only an https URL with a host and no
+    userinfo is accepted: a plain-http one would carry those tokens in the
+    clear, and a user name or password in it would reach every task's command
+    line.
+
     Args:
         environ: The environment to read (default: this process's).
 
     Returns:
         The URL, or None when unset or blank.
+
+    Raises:
+        ValueError: The URL is not https, names no host, or carries a user
+            name or password; the message names the setting, never its value.
     """
-    return _task_setting(OAUTH_BROKER_SETTING, environ)
+    # Step 1: the setting, stripped; unset or blank is no broker
+    url = _task_setting(OAUTH_BROKER_SETTING, environ)
+    if url is None:
+        return None
+
+    # Step 2: https, a host, no userinfo (urlsplit refuses a malformed one, such as an unclosed IPv6 bracket)
+    try:
+        parts = urlsplit(url)
+        valid = parts.scheme.lower() == 'https' and bool(parts.hostname) and '@' not in parts.netloc
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError(f'{OAUTH_BROKER_SETTING} must be an https URL with a host and no user name or password in it')
+    return url
 
 
 def media_ffmpeg(environ: Optional[Mapping[str, str]] = None) -> Optional[str]:

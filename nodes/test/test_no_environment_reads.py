@@ -49,7 +49,7 @@ import ast
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import pytest
 
@@ -58,16 +58,17 @@ import pytest
 #: The nodes' source tree.
 NODES = Path(__file__).resolve().parents[1] / 'src' / 'nodes'
 
-#: Each file allowed to read the environment (its path under ``NODES``), and why.
-EXEMPT: Dict[str, str] = {
+#: Each read allowed: its file (under ``NODES``) and the read exactly as written, and why. An exemption
+#: covers that one read, never its file: any other read in the same file fails.
+EXEMPT: Dict[Tuple[str, str], str] = {
     # A test instrument, not a node a pipe uses: it lists the NAMES (never the values) of the engine
     # process's environment, so the rung tests can check what the server leaves there
-    'test_doors/IInstance.py': 'the doors probe lists the environment variable names a task can see',
+    ('test_doors/IInstance.py', 'os.environ'): 'the doors probe lists the environment variable names a task can see',
     # The RR_TEST_MS_* stand-in for the engine-mod tests; T4 (named-pipes/298) moves the node to the
     # egress proxy and removes the seam with it
-    'msservices/src/msConnector/MsConnector.hpp': 'the Graph stand-in seam, removed by T4',
+    ('msservices/src/msConnector/MsConnector.hpp', 'std::getenv(variable)'): 'the Graph stand-in seam, removed by T4',
     # TWELVELABS_BASE_URL; the TwelveLabs assets-API change (R305, named-pipes/341) removes the read
-    'twelvelabs/IGlobal.py': 'TWELVELABS_BASE_URL, removed by R305',
+    ('twelvelabs/IGlobal.py', 'os.getenv(BASE_URL_ENV)'): 'TWELVELABS_BASE_URL, removed by R305',
 }
 # Outside this tree, and so outside this test: packages/ai's common/rocketride_db.py reads ROCKETRIDE_DB_DSNS
 # (a DSN the server hands the task) for rocketride_sql, rocketride_vector and rocketride_graph; the doors
@@ -76,9 +77,15 @@ EXEMPT: Dict[str, str] = {
 #: The ``os`` names that read or change the environment.
 _OS_ENVIRONMENT = frozenset({'environ', 'environb', 'getenv', 'getenvb', 'putenv', 'unsetenv'})
 
-#: C and C++ calls that read the environment.
+#: Libraries whose only job is to read the environment or a ``.env`` file: importing one is a read.
+_ENVIRONMENT_LIBRARIES = frozenset({'dotenv', 'environs', 'decouple', 'pydantic_settings'})
+
+#: The path modules whose ``expandvars`` expands ``$NAME`` from the environment.
+_PATH_MODULES = frozenset({'os.path', 'posixpath', 'ntpath'})
+
+#: C and C++ calls that read the environment, with their arguments when they are on the same line.
 _NATIVE_READ = re.compile(
-    r'\b(?:std::)?(?:getenv|secure_getenv|_wgetenv|_dupenv_s|_wdupenv_s|GetEnvironmentVariable\w*)\s*\('
+    r'\b(?:std::)?(?:getenv|secure_getenv|_wgetenv|_dupenv_s|_wdupenv_s|GetEnvironmentVariable\w*)\s*\([^)\n]*\)?'
 )
 
 #: C and C++ comments, line and block.
@@ -87,70 +94,100 @@ _NATIVE_COMMENT = re.compile(r'//[^\n]*|/\*.*?\*/', re.DOTALL)
 # ==== Readers ====================================================================
 
 
-def _python_reads(source: str) -> List[int]:
+def _python_reads(source: str) -> List[Tuple[int, str]]:
     """
-    The lines of a Python source that read the environment.
+    The reads of the environment in a Python source: each one's line and its text as written.
+
+    A read is ``os.environ`` (and the other ``os`` names) through any name the
+    module is bound to (``import os``, ``import os as o``, ``import os.path``),
+    ``getattr(os, 'environ')``, those names imported from ``os``, an
+    ``expandvars`` (``$NAME`` from the environment), pydantic's ``BaseSettings``,
+    and any import of a library whose job is to read the environment
+    (``dotenv``, ``environs``, ``decouple``, ``pydantic_settings``). The text is
+    the whole call when the read is called (``os.getenv(NAME)``), else the read
+    itself, so an exemption names one read.
 
     Args:
         source: The file's text.
 
     Returns:
-        Each line with a read, in order (empty when none).
+        Each read's line and text, in order (empty when none).
     """
     tree = ast.parse(source)
+    called = {id(node.func): node for node in ast.walk(tree) if isinstance(node, ast.Call)}
 
-    # Step 1: every name the os module is bound to (import os, import os as o)
-    bound = {
-        alias.asname or alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Import)
-        for alias in node.names
-        if alias.name == 'os'
-    }
+    def text(node: ast.AST) -> str:
+        return ast.get_source_segment(source, called.get(id(node), node)) or ''
 
-    # Step 2: the reads: os.environ through any of them, names imported from os, any dotenv import
-    lines = []
+    # Step 1: every name the os module is bound to: import os, import os as o, import os.path (which binds os)
+    bound = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr in _OS_ENVIRONMENT:
-            if isinstance(node.value, ast.Name) and node.value.id in bound:
-                lines.append(node.lineno)
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == 'os' or (alias.asname is None and alias.name.split('.')[0] == 'os'):
+                    bound.add(alias.asname or 'os')
+
+    # Step 2: the reads
+    reads = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            if node.attr in _OS_ENVIRONMENT and isinstance(node.value, ast.Name) and node.value.id in bound:
+                reads.append((node.lineno, text(node)))
+            elif node.attr == 'expandvars':
+                reads.append((node.lineno, text(node)))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'getattr':
+            target, *rest = node.args or [None]
+            name = rest[0] if rest else None
+            if (
+                isinstance(target, ast.Name)
+                and target.id in bound
+                and isinstance(name, ast.Constant)
+                and name.value in _OS_ENVIRONMENT
+            ):
+                reads.append((node.lineno, text(node)))
         elif isinstance(node, ast.ImportFrom):
-            if node.module == 'os' and any(alias.name in _OS_ENVIRONMENT for alias in node.names):
-                lines.append(node.lineno)
-            elif (node.module or '').split('.')[0] == 'dotenv':
-                lines.append(node.lineno)
-        elif isinstance(node, ast.Import) and any(alias.name.split('.')[0] == 'dotenv' for alias in node.names):
-            lines.append(node.lineno)
-    return sorted(lines)
+            names = {alias.name for alias in node.names}
+            module = node.module or ''
+            if (
+                (module == 'os' and names & _OS_ENVIRONMENT)
+                or (module in _PATH_MODULES and 'expandvars' in names)
+                or (module == 'pydantic' and 'BaseSettings' in names)
+                or module.split('.')[0] in _ENVIRONMENT_LIBRARIES
+            ):
+                reads.append((node.lineno, text(node)))
+        elif isinstance(node, ast.Import):
+            if any(alias.name.split('.')[0] in _ENVIRONMENT_LIBRARIES for alias in node.names):
+                reads.append((node.lineno, text(node)))
+    return sorted(reads)
 
 
-def _native_reads(source: str) -> List[int]:
+def _native_reads(source: str) -> List[Tuple[int, str]]:
     """
-    The lines of a C or C++ source that read the environment, comments removed.
+    The reads of the environment in a C or C++ source, comments removed: each one's line and text.
 
     Args:
         source: The file's text.
 
     Returns:
-        Each line with a read, in order (empty when none).
+        Each read's line and text (the call, with its arguments when they are on its line), in order.
     """
     # A removed comment keeps its newlines, so every line number stays the file's own
     code = _NATIVE_COMMENT.sub(lambda match: '\n' * match.group(0).count('\n'), source)
-    return [code.count('\n', 0, match.start()) + 1 for match in _NATIVE_READ.finditer(code)]
+    return [(code.count('\n', 0, match.start()) + 1, match.group(0)) for match in _NATIVE_READ.finditer(code)]
 
 
-def _reads() -> Dict[str, List[int]]:
-    """Every node file that reads the environment (its path under ``NODES``), with the lines."""
+def _reads() -> Dict[str, List[Tuple[int, str]]]:
+    """Every node file that reads the environment (its path under ``NODES``), with each read's line and text."""
     found = {}
     for path in sorted(NODES.rglob('*')):
         if path.suffix == '.py':
-            lines = _python_reads(path.read_text(encoding='utf-8'))
+            reads = _python_reads(path.read_text(encoding='utf-8'))
         elif path.suffix in ('.c', '.cc', '.cpp', '.h', '.hpp'):
-            lines = _native_reads(path.read_text(encoding='utf-8', errors='replace'))
+            reads = _native_reads(path.read_text(encoding='utf-8', errors='replace'))
         else:
             continue
-        if lines:
-            found[path.relative_to(NODES).as_posix()] = lines
+        if reads:
+            found[path.relative_to(NODES).as_posix()] = reads
     return found
 
 
@@ -158,18 +195,21 @@ def _reads() -> Dict[str, List[int]]:
 
 
 def test_no_node_reads_the_environment():
-    """Every read outside the named exemptions fails, with its file and lines."""
-    reads = {name: lines for name, lines in _reads().items() if name not in EXEMPT}
+    """Every read outside the named exemptions fails, with its file, line and text."""
+    reads = {
+        name: [(line, text) for line, text in found if (name, text) not in EXEMPT] for name, found in _reads().items()
+    }
+    reads = {name: found for name, found in reads.items() if found}
     assert reads == {}, (
         'A node reads the environment (R427: a node reads its connection and its config, never an '
-        'environment variable): ' + '; '.join(f'{name} lines {lines}' for name, lines in reads.items())
+        'environment variable): ' + '; '.join(f'{name}: {found}' for name, found in reads.items())
     )
 
 
 def test_every_exemption_still_reads_the_environment():
-    """An exemption whose file no longer reads the environment goes from the list, so the list only shrinks."""
-    reads = _reads()
-    stale = [name for name in EXEMPT if name not in reads]
+    """An exemption whose read is gone goes from the list, so the list only shrinks."""
+    reads = {(name, text) for name, found in _reads().items() for _, text in found}
+    stale = [exemption for exemption in EXEMPT if exemption not in reads]
     assert stale == [], f'These exemptions read nothing any more: remove them from EXEMPT: {stale}'
 
 
@@ -311,13 +351,30 @@ def test_every_validator_exemption_still_loads_one():
         ('import os\nos.environ["A"] = "1"\n', [2]),
         ('from dotenv import load_dotenv\n', [1]),
         ('import dotenv\n', [1]),
+        # import os.path binds os too; getattr; expandvars; the settings libraries
+        ('import os.path\nx = os.environ["A"]\n', [2]),
+        ('import os\nx = getattr(os, "environ")\n', [2]),
+        ('import os\nx = os.path.expandvars("$A")\n', [2]),
+        ('from os.path import expandvars\n', [1]),
+        ('from pydantic import BaseSettings\n', [1]),
+        ('from pydantic_settings import BaseSettings\n', [1]),
+        ('import environs\n', [1]),
+        ('from decouple import config\n', [1]),
         # Not reads: a string, a comment, a path, another module's attribute of the same name
         ('x = "os.environ"\n# os.getenv("A")\nimport os\np = os.path.join("a", "b")\n', []),
         ('import other\nx = other.environ\n', []),
+        ('import os.path as p\nx = p.join("a")\n', []),
+        ('from pydantic import BaseModel\n', []),
     ],
 )
 def test_the_python_reader_finds_reads_and_only_reads(source, lines):
-    assert _python_reads(source) == lines
+    assert [line for line, _ in _python_reads(source)] == lines
+
+
+def test_a_read_is_named_by_its_text_so_an_exemption_covers_one_read_only():
+    source = 'import os\na = os.getenv("A")\nb = os.getenv("B")\nc = sorted(os.environ)\n'
+    assert _python_reads(source) == [(2, 'os.getenv("A")'), (3, 'os.getenv("B")'), (4, 'os.environ')]
+    assert _native_reads('auto *v = std::getenv(variable);\n') == [(1, 'std::getenv(variable)')]
 
 
 @pytest.mark.parametrize(
@@ -330,4 +387,4 @@ def test_the_python_reader_finds_reads_and_only_reads(source, lines):
     ],
 )
 def test_the_native_reader_finds_reads_and_only_reads(source, lines):
-    assert _native_reads(source) == lines
+    assert [line for line, _ in _native_reads(source)] == lines

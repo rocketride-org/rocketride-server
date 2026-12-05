@@ -216,9 +216,11 @@ class AdmittedBinding(NamedTuple):
 # RR_SUBPROCESS_ENV is a comma- or space-separated list of extra names; a
 # trailing '*' passes a prefix ('SLACK_BOT_TOKEN,GH_*'). A bare '*' hands the
 # child the entire environment, which is the pre-allowlist behaviour — only
-# sensible on a single-user install. It lives in the operator-only RR_* tier
-# on purpose: ROCKETRIDE_* is writable by any authenticated client through the
-# account set_env command, so an opt-in there could be flipped by a user.
+# sensible on a single-user install, and refused on a hosted or shared-host
+# engine, as is any prefix that spans a name such an engine never passes
+# (_refuse_wide_opt_in). It lives in the operator-only RR_* tier on purpose:
+# ROCKETRIDE_* is writable by any authenticated client through the account
+# set_env command, so an opt-in there could be flipped by a user.
 CONST_SUBPROCESS_ENV_OPT_IN = 'RR_SUBPROCESS_ENV'
 
 CONST_SUBPROCESS_ENV_NAMES = frozenset(
@@ -332,9 +334,12 @@ CONST_SUBPROCESS_ENV_PREFIXES = (
     # config names no keys, is the engine's identity, and the engine's identity
     # no longer reaches a task by default (R436). A self-hosted operator opts
     # names in through RR_SUBPROCESS_ENV (by name, or 'AWS_*'); a hosted or
-    # shared-host engine never passes CONST_SUBPROCESS_ENV_AWS_IDENTITY.
+    # shared-host engine passes no AWS_* name at all
+    # (CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES).
     # ML runtime caches and thread tuning; the Hugging Face tokens among these
-    # names pass only by opt-in (CONST_SUBPROCESS_ENV_HF_TOKENS)
+    # names pass only by opt-in (CONST_SUBPROCESS_ENV_HF_TOKENS). On a hosted or
+    # shared-host engine a name these prefixes admit that looks like a secret
+    # does not pass (_looks_like_a_secret)
     'HF_',
     'HUGGINGFACE_',
     'TRANSFORMERS_',
@@ -375,7 +380,9 @@ def _subprocess_env_opt_in(environ: Mapping[str, str]) -> Tuple[frozenset, Tuple
 # (a harness, another entry point) would otherwise hand the bearer to pipeline
 # code through the ROCKETRIDE_ prefix every task gets. The server's own API key and its
 # MCP credential are what every client presents to this server: pipeline code
-# holding them could act as the server's operator.
+# holding them could act as the server's operator. The rest are the server's
+# own secrets, which no task has any use for: each is read by the server
+# process only (where, at each name).
 CONST_SUBPROCESS_ENV_NEVER = frozenset(
     {
         'RR_DATACORE_GRANT_KEY',
@@ -385,35 +392,30 @@ CONST_SUBPROCESS_ENV_NEVER = frozenset(
         'ROCKETRIDE_DB_BROKER_URL',
         'RR_APIKEY',
         'RR_MCP_ENGINE_AUTH',
+        # The object store's URL (it may carry credentials) and its secret (ai.account.store)
+        'RR_STORE_URL',
+        'RR_STORE_SECRET_KEY',
+        # The fetch-URL signing key (ai.account.file_store, ai.modules.task.fetch)
+        'RR_SIGNING_KEY',
+        # The parameter-token key's secret (CONST_PARAM_TOKEN_SECRET_ENV): the engine decodes for its tasks
+        'RR_PARAM_TOKEN_SECRET',
+        # The hosted server's (the SaaS extension's): its master encryption key, its
+        # database and Redis URLs (both may carry credentials), its Stripe key and
+        # webhook secrets, the MCP proxy's client secret, and the service tokens it
+        # presents to Zitadel, the OAuth Lambda and the model server
+        'RR_ENCRYPTION_KEY',
+        'RR_DB_URL',
+        'RR_REDIS_URL',
+        'RR_STRIPE_SECRET_KEY',
+        'RR_STRIPE_WEBHOOK_SECRET',
+        'RR_STRIPE_CONNECT_WEBHOOK_SECRET',
+        'RR_MCP_PROXY_CLIENT_SECRET',
+        'RR_ZITADEL_SERVICE_TOKEN',
+        'RR_LAMBDA_SERVICE_TOKEN',
+        'RR_MODEL_SERVER_AUTH_TOKEN',
     }
 )
 
-
-# The cloud identity the engine itself runs as: boto3's environment chain
-# (static keys, a profile and its files, the web-identity role Kubernetes
-# injects, the container credentials endpoint and its token). With the 'AWS_'
-# prefix gone none of it reaches a task by default; a self-hosted operator may
-# opt names in, but a hosted or shared-host engine never passes them, whatever
-# RR_SUBPROCESS_ENV says: there the engine's identity is the platform's, and
-# pipeline code holding it could act as the platform in its cloud account (R436).
-CONST_SUBPROCESS_ENV_AWS_IDENTITY = frozenset(
-    {
-        'AWS_ROLE_ARN',
-        'AWS_WEB_IDENTITY_TOKEN_FILE',
-        'AWS_CONTAINER_CREDENTIALS_FULL_URI',
-        'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI',
-        'AWS_CONTAINER_AUTHORIZATION_TOKEN',
-        'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE',
-        'AWS_ACCESS_KEY_ID',
-        'AWS_SECRET_ACCESS_KEY',
-        'AWS_SESSION_TOKEN',
-        'AWS_PROFILE',
-        'AWS_SHARED_CREDENTIALS_FILE',
-        'AWS_CONFIG_FILE',
-        # Bedrock's API key, which langchain-aws reads even beside explicit keys, and prefers to them
-        'AWS_BEARER_TOKEN_BEDROCK',
-    }
-)
 
 # The engine's Hugging Face tokens. The 'HF_' and 'HUGGINGFACE_' prefixes pass
 # the runtime's non-secret settings (HF_HOME, HF_HUB_CACHE, HF_ENDPOINT,
@@ -429,45 +431,219 @@ CONST_SUBPROCESS_ENV_HF_TOKENS = frozenset(
     }
 )
 
+# The cloud identity the engine itself runs as, and the endpoints that hand
+# it out. On a hosted or shared-host engine the engine's identity is the
+# platform's, and pipeline code holding it could act as the platform in its
+# cloud account (R436), so a name under these prefixes never passes there, not
+# by default, not by an opt-in name, not by an opt-in prefix (a prefix that
+# spans one is refused: _refuse_wide_opt_in). They cover boto3's environment
+# chain (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN,
+# AWS_SECURITY_TOKEN, AWS_PROFILE, AWS_DEFAULT_PROFILE, AWS_SHARED_CREDENTIALS_FILE,
+# AWS_CONFIG_FILE, AWS_ROLE_ARN, AWS_ROLE_SESSION_NAME, AWS_WEB_IDENTITY_TOKEN_FILE,
+# AWS_CONTAINER_*, AWS_EC2_METADATA_SERVICE_ENDPOINT[_MODE], Bedrock's
+# AWS_BEARER_TOKEN_BEDROCK), Google's (GOOGLE_APPLICATION_CREDENTIALS, the
+# gcloud CLI's CLOUDSDK_*, GCE_METADATA_HOST, GCE_METADATA_IP), Azure's
+# (AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID,
+# AZURE_FEDERATED_TOKEN_FILE, AZURE_CLIENT_CERTIFICATE_PATH, AZURE_USERNAME,
+# AZURE_PASSWORD) and the cluster's API server (KUBERNETES_SERVICE_HOST,
+# KUBERNETES_SERVICE_PORT). AWS_EC2_METADATA_DISABLED goes with its family: it
+# would only ask boto3 not to dial the instance metadata service, which
+# pipeline code can unset; the network is what keeps a task from it. A
+# self-hosted operator opts any of them in as before.
+CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES = ('AWS_', 'GOOGLE_', 'AZURE_', 'CLOUDSDK_', 'GCE_', 'KUBERNETES_')
 
-def filter_subprocess_env(environ: Mapping[str, str], hosted_or_shared_host: bool = False) -> Dict[str, str]:
+# And the names outside those families a hosted or shared-host engine never
+# passes, whatever the opt-in: the Hugging Face tokens, the file one is read
+# from (HF_TOKEN_PATH; the task's environment also turns the implicit token
+# off, CONST_HF_IMPLICIT_TOKEN_ENV), and Azure's managed-identity endpoints
+# (App Service, Functions, Arc, Cloud Shell) with the secret each is called with.
+CONST_SUBPROCESS_ENV_HOSTED_NEVER = CONST_SUBPROCESS_ENV_HF_TOKENS | {
+    'HF_TOKEN_PATH',
+    'MSI_ENDPOINT',
+    'MSI_SECRET',
+    'IDENTITY_ENDPOINT',
+    'IDENTITY_HEADER',
+}
+
+# On a hosted or shared-host engine a name admitted only by a prefix (a
+# default one, ROCKETRIDE_ included, or an operator's opt-in prefix), never by
+# its exact name, does not pass when it looks like a secret: one of its
+# '_'-separated parts is or starts with one of these words. So
+# HUGGINGFACE_API_KEY, HF_AUTH_TOKEN, NVIDIA_API_KEY, UV_PUBLISH_TOKEN,
+# UV_INDEX_<NAME>_PASSWORD and a ROCKETRIDE_*_KEY set in the engine's own
+# environment stay with the engine there. A part only containing one
+# (TIKTOKEN_CACHE_DIR's TIKTOKEN) does not count; APIKEY is a word of its own
+# for the names that run the two together (ROCKETRIDE_QDRANT_APIKEY).
+CONST_SUBPROCESS_ENV_SECRET_WORDS = ('TOKEN', 'KEY', 'APIKEY', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH')
+
+# The known settings of the prefixed families that match the words above and
+# are no secret, so they still pass.
+CONST_SUBPROCESS_ENV_NOT_SECRETS = frozenset(
+    {
+        # Hugging Face tokenizers' thread switch: TOKENIZERS starts with TOKEN
+        'TOKENIZERS_PARALLELISM',
+        # pip's and uv's choice of keyring helper ('auto', 'subprocess', 'disabled'): KEYRING starts with KEY
+        'PIP_KEYRING_PROVIDER',
+        'UV_KEYRING_PROVIDER',
+        # The keyring library's backend class name: KEYRING starts with KEY
+        'PYTHON_KEYRING_BACKEND',
+    }
+)
+
+# The URL-valued names a credential can ride in, as userinfo (user:password@):
+# pip's and uv's package indexes and find-links (each may be a space-separated
+# list, uv's UV_INDEX of name=url entries), and the proxies. On a hosted or
+# shared-host engine one is dropped when any URL in it carries userinfo, by
+# whatever rule it was admitted: dropped, not rewritten, since an index or a
+# proxy without the credentials it needs would fail anyway, and failing
+# without them is better than handing them to pipeline code.
+CONST_SUBPROCESS_ENV_URL_NAMES = frozenset(
+    {
+        'PIP_INDEX_URL',
+        'PIP_EXTRA_INDEX_URL',
+        'PIP_FIND_LINKS',
+        'UV_INDEX_URL',
+        'UV_EXTRA_INDEX_URL',
+        'UV_DEFAULT_INDEX',
+        'UV_INDEX',
+        'UV_FIND_LINKS',
+        'HTTP_PROXY',
+        'HTTPS_PROXY',
+        'ALL_PROXY',
+        'FTP_PROXY',
+    }
+)
+
+
+def _looks_like_a_secret(key: str) -> bool:
+    """
+    Whether a prefix-admitted name looks like a secret (``CONST_SUBPROCESS_ENV_SECRET_WORDS``).
+
+    Args:
+        key: The name, upper-cased.
+
+    Returns:
+        True when a part of it is or starts with a secret word, and it is not
+        a known non-secret (``CONST_SUBPROCESS_ENV_NOT_SECRETS``).
+    """
+    if key in CONST_SUBPROCESS_ENV_NOT_SECRETS:
+        return False
+    return any(part.startswith(CONST_SUBPROCESS_ENV_SECRET_WORDS) for part in key.split('_'))
+
+
+def _carries_userinfo(value: str) -> bool:
+    """
+    Whether any URL in a URL-valued variable carries userinfo (``user:password@``).
+
+    Args:
+        value: The variable's value: one URL, or several separated by spaces,
+            each optionally ``name=``-prefixed (uv's ``UV_INDEX``) or written
+            without a scheme (a proxy).
+
+    Returns:
+        True when an authority holds an ``@``.
+    """
+    for url in value.split():
+        authority = url.split('://', 1)[-1]
+        for stop in '/?#':
+            authority = authority.split(stop, 1)[0]
+        if '@' in authority:
+            return True
+    return False
+
+
+def _refuse_wide_opt_in(opt_prefixes: Tuple[str, ...]) -> None:
+    """
+    Refuse an opt-in prefix a hosted or shared-host engine would have to narrow.
+
+    A bare ``*``, or a prefix that spans a family or a name such an engine
+    never passes (``'AWS_*'``, ``'A*'``, ``'RR_*'``, ``'GOOGLE*'``,
+    ``'HF_*'``), or lies inside such a family (``'AWS_S3_*'``), is refused in
+    words rather than silently narrowed: the operator learns the task will not
+    get what the entry asks for, and names what it needs one by one instead.
+
+    Args:
+        opt_prefixes: The opt-in's prefixes, upper-cased, without their ``*``.
+
+    Raises:
+        ValueError: Naming the first such entry and why.
+    """
+    never = CONST_SUBPROCESS_ENV_NEVER | CONST_SUBPROCESS_ENV_HOSTED_NEVER
+    for prefix in opt_prefixes:
+        spans_a_family = any(
+            family.startswith(prefix) or prefix.startswith(family)
+            for family in CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES
+        )
+        if spans_a_family or any(name.startswith(prefix) for name in never):
+            raise ValueError(
+                f"{CONST_SUBPROCESS_ENV_OPT_IN} names '{prefix}*', which on a hosted engine, and for a task on "
+                "the engine's host, covers variables no task there may get (the engine's cloud identity, its "
+                "tokens or the server's own secrets): name the variables the task needs one by one instead."
+            )
+
+
+def filter_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host: bool) -> Dict[str, str]:
     """Return the subset of ``environ`` a task subprocess may inherit.
 
     Names are matched case-insensitively: Windows treats them that way, and the
     POSIX proxy variables are conventionally lowercase. Original spelling is
-    kept in the result. Names in CONST_SUBPROCESS_ENV_NEVER are never passed.
-    No ``AWS_*`` name passes by default, and the Hugging Face tokens
-    (CONST_SUBPROCESS_ENV_HF_TOKENS) pass only by the operator's opt-in, never
-    through the default prefixes. On a hosted or shared-host engine the
-    engine's cloud identity and those tokens (CONST_SUBPROCESS_ENV_AWS_IDENTITY,
-    CONST_SUBPROCESS_ENV_HF_TOKENS) are never passed, whatever the opt-in.
+    kept in the result. Names in CONST_SUBPROCESS_ENV_NEVER are never passed,
+    on any engine. No ``AWS_*`` name passes by default, and the Hugging Face
+    tokens (CONST_SUBPROCESS_ENV_HF_TOKENS) pass only by the operator's opt-in,
+    never through the default prefixes.
+
+    On a hosted or shared-host engine, whatever the opt-in: no name under
+    CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES and none in
+    CONST_SUBPROCESS_ENV_HOSTED_NEVER passes; a name admitted only by a prefix
+    does not pass when it looks like a secret (``_looks_like_a_secret``); a
+    URL-valued name (CONST_SUBPROCESS_ENV_URL_NAMES) does not pass when a URL
+    in it carries userinfo; and an opt-in prefix that would have to be
+    narrowed is refused (``_refuse_wide_opt_in``). A self-hosted engine's task
+    gets what it got before.
 
     Args:
         environ: The engine process's environment.
         hosted_or_shared_host: The engine is hosted, or the task shares its
             host: the facts that put --hosted and --shared-host on the task's
             command line (``_is_saas_engine``, ``TaskEngine._shares_host``),
-            never an environment variable.
+            never an environment variable. Required: a caller that forgot it
+            must not get the self-hosted rules by default.
 
     Returns:
         The names the task gets, with their values.
+
+    Raises:
+        ValueError: On a hosted or shared-host engine, for an opt-in prefix it
+            would have to narrow, naming the entry.
     """
+    # Step 1: the operator's opt-in; on a hosted or shared-host engine, one it would have to narrow is refused
     opt_names, opt_prefixes = _subprocess_env_opt_in(environ)
+    if hosted_or_shared_host:
+        _refuse_wide_opt_in(opt_prefixes)
     prefixes = CONST_SUBPROCESS_ENV_PREFIXES + opt_prefixes
     never = CONST_SUBPROCESS_ENV_NEVER
     if hosted_or_shared_host:
-        never = never | CONST_SUBPROCESS_ENV_AWS_IDENTITY | CONST_SUBPROCESS_ENV_HF_TOKENS
+        never = never | CONST_SUBPROCESS_ENV_HOSTED_NEVER
+
+    # Step 2: each name, by the rules above
     allowed: Dict[str, str] = {}
     for name, value in environ.items():
         key = name.upper()
         if key in never:
             continue
+        if hosted_or_shared_host:
+            if key.startswith(CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES):
+                continue
+            if key in CONST_SUBPROCESS_ENV_URL_NAMES and _carries_userinfo(value):
+                continue
         if key in CONST_SUBPROCESS_ENV_HF_TOKENS:
             # By the operator's own opt-in only, never through the default HF_/HUGGINGFACE_ prefixes
             if key in opt_names or key.startswith(opt_prefixes):
                 allowed[name] = value
             continue
-        if key in CONST_SUBPROCESS_ENV_NAMES or key in opt_names or key.startswith(prefixes):
+        if key in CONST_SUBPROCESS_ENV_NAMES or key in opt_names:
+            allowed[name] = value
+        elif key.startswith(prefixes) and not (hosted_or_shared_host and _looks_like_a_secret(key)):
             allowed[name] = value
     return allowed
 
@@ -478,6 +654,18 @@ def filter_subprocess_env(environ: Mapping[str, str], hosted_or_shared_host: boo
 # one in its working directory, or the engine's own beside engine.exe, which
 # load_dotenv() reaches walking up from the library's directory.
 CONST_DOTENV_DISABLED_ENV = 'PYTHON_DOTENV_DISABLED'
+
+# Set to '1' in the environment of every task of a hosted or shared-host
+# engine: huggingface_hub (0.36) then attaches no token it finds by itself
+# (HF_TOKEN, or the token file at HF_TOKEN_PATH, by default $HF_HOME/token) to
+# its Hub requests (utils/_headers.py get_token_to_send); a token passed
+# explicitly is still sent. HF_HOME itself still passes, so a token file the
+# platform left in that cache must not ride along on a tenant's downloads. It
+# covers the requests built through build_hf_headers (downloads and most of
+# HfApi), not the few calls that read get_token() themselves (InferenceClient's
+# providers, whoami): those find no environment token there (never passed) and
+# only a file the host left in HF_HOME.
+CONST_HF_IMPLICIT_TOKEN_ENV = 'HF_HUB_DISABLE_IMPLICIT_TOKEN'
 
 
 # Deployment secret the engine derives the parameter token key from. Like the
@@ -533,6 +721,16 @@ CONST_OPERATOR_ONLY_ARGS = frozenset(
 # engine the pipeline's author is the operator, and it stays as it was.
 CONST_SHARED_ENGINE_ONLY_ARGS = CONST_OPERATOR_ONLY_ARGS | {MODEL_SERVER_FLAG.rstrip('=')}
 
+# The skipped options that carry a value. The engine reads an option's value
+# only after its '=' (apLib's Options::init, rocketlib's hosting), and a token
+# not starting with '-' is another task file it runs (engLib's
+# executeArguments). So one of these written as two tokens ('--media-ffmpeg',
+# '/x') leaves its value as a task file to run: skipped, its value token goes
+# too, on every engine. '--dumps' takes none: alone it is 'true'.
+CONST_VALUE_ARGS = frozenset(
+    flag.rstrip('=') for flag in (OAUTH_BROKER_FLAG, MEDIA_FFMPEG_FLAG, MEDIA_FFMPEG_TIMEOUT_FLAG, MODEL_SERVER_FLAG)
+)
+
 # What EVERY engine refuses before launch, hosted or not: a node whose engine
 # environment still sets a variable the node once read (R427). A node reads
 # its connection and its config, never an environment variable, so each of
@@ -565,6 +763,13 @@ CONST_ENGINE_ENV_REFUSALS = (
         'requests there instead of through its connection. Another TwelveLabs endpoint is now the Custom '
         "endpoint of the node's TwelveLabs connection (Settings > Agent Connections): set that address there, "
         'then unset TWELVELABS_BASE_URL.',
+    ),
+    (
+        'nodes.llamaparse',
+        'LLAMA_CLOUD_BASE_URL',
+        "LLAMA_CLOUD_BASE_URL is set in the engine's environment: it chose this node's LlamaCloud endpoint (the EU "
+        "region, or your own LlamaCloud), which is now the region or the Custom endpoint of the node's LlamaParse "
+        'connection (Settings > Agent Connections). Set it there, then unset LLAMA_CLOUD_BASE_URL.',
     ),
 )
 
@@ -812,6 +1017,18 @@ def _is_saas_engine() -> bool:
 
     Either signal is enough: the engine's own ``--saas`` launch flag (its argv,
     which no pipeline can reach) or the account provider's ``saas`` capability.
+
+    An account provider that cannot be imported, or whose capabilities cannot
+    be read, fails CLOSED: the engine is treated as hosted. Every caller asks
+    to choose the stricter rule (the hosted policy, the task's --hosted and
+    --shared-host, what its environment and command line may carry), and an
+    engine that cannot tell must not hand a tenant's task the self-hosted
+    rules. This module imports ``ai.account.base`` at load, which runs
+    ``ai.account``'s own start-up, so a working engine reaches this only if
+    its provider's ``capabilities`` raises.
+
+    Returns:
+        True when hosted, or when that cannot be told.
     """
     if '--saas' in startup_args():
         return True
@@ -820,7 +1037,7 @@ def _is_saas_engine() -> bool:
 
         return 'saas' in (getattr(account, 'capabilities', None) or ())
     except Exception:
-        return False
+        return True
 
 
 async def _check_spend(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
@@ -1883,17 +2100,24 @@ class TaskEngine(DAPBase):
         carries no environment, and it never has DB nodes to authorize: a
         shape with one is owner-qualified (``TaskServer._engine_shape``).
         """
-        # The engine's cloud identity and Hugging Face tokens never reach a
-        # task of a hosted engine or one on the engine's host, by the same
-        # facts that give the task --hosted and --shared-host (R436)
-        subprocess_env = filter_subprocess_env(
-            os.environ, hosted_or_shared_host=_is_saas_engine() or self._shares_host()
-        )
+        # The engine's cloud identity, its tokens and anything else that looks
+        # like a secret never reach a task of a hosted engine or one on the
+        # engine's host, by the same facts that give the task --hosted and
+        # --shared-host (R436); an opt-in such an engine would have to narrow
+        # raises here, and the start fails naming it
+        hosted_or_shared_host = _is_saas_engine() or self._shares_host()
+        subprocess_env = filter_subprocess_env(os.environ, hosted_or_shared_host=hosted_or_shared_host)
 
         # No library in the child reads a .env into it (CONST_DOTENV_DISABLED_ENV):
         # its environment is the allowlist and what is added below, whatever
         # the parent's value or an operator's opt-in says
         subprocess_env[CONST_DOTENV_DISABLED_ENV] = '1'
+
+        # Nor does huggingface_hub attach a token it finds by itself on such an
+        # engine (CONST_HF_IMPLICIT_TOKEN_ENV); a self-hosted task keeps what
+        # its engine set
+        if hosted_or_shared_host:
+            subprocess_env[CONST_HF_IMPLICIT_TOKEN_ENV] = '1'
 
         subprocess_env.pop('ROCKETRIDE_DB_DSNS', None)
         subprocess_env.pop('ROCKETRIDE_DB_DSN', None)
@@ -4938,13 +5162,27 @@ class TaskEngine(DAPBase):
             # --media-ffmpeg-timeout is skipped, or a pipe could name the FFmpeg the media
             # nodes run, or a broker host the Google and Microsoft nodes trust, where the
             # operator set none. On a hosted or shared-host engine its own --modelserver
-            # is skipped too (R451)
-            skipped = (
-                CONST_SHARED_ENGINE_ONLY_ARGS if _is_saas_engine() or self._shares_host() else CONST_OPERATOR_ONLY_ARGS
-            )
+            # is skipped too (R451), and so is every token not starting with '-': the
+            # engine runs one as another task file (engLib's executeArguments), a file
+            # the tenant names on the platform's host
+            hosted_or_shared_host = _is_saas_engine() or self._shares_host()
+            skipped = CONST_SHARED_ENGINE_ONLY_ARGS if hosted_or_shared_host else CONST_OPERATOR_ONLY_ARGS
+            value_follows = False
             for arg in _user_args():
-                if arg.split('=', 1)[0].lower() not in skipped:
-                    child_args.append(arg)
+                # Step 1: the value token of a skipped option written as two tokens goes with it
+                if value_follows:
+                    value_follows = False
+                    if not arg.startswith('-'):
+                        continue
+                # Step 2: a skipped option; one of CONST_VALUE_ARGS without its '=' takes the next token
+                option = arg.split('=', 1)[0].lower()
+                if option in skipped:
+                    value_follows = '=' not in arg and option in CONST_VALUE_ARGS
+                    continue
+                # Step 3: on a hosted or shared-host engine, options only
+                if hosted_or_shared_host and not arg.startswith('-'):
+                    continue
+                child_args.append(arg)
 
             # The engine's own options: --dumps always, trace unless the caller set one
             for arg in startup_args():

@@ -47,8 +47,6 @@ from ai.modules.task.task_engine import (
     CONST_ENGINE_ENV_REFUSALS,
     CONST_HYDRADB_DEFAULT_BASE_URL,
     CONST_PARAM_TOKEN_SECRET_ENV,
-    CONST_SUBPROCESS_ENV_AWS_IDENTITY,
-    CONST_SUBPROCESS_ENV_HF_TOKENS,
     CONST_TRACE_PAYLOAD_CAP,
     CONST_TRACE_PREVIEW_BYTES,
     TaskEngine,
@@ -1359,6 +1357,24 @@ async def test_start_authorizes_the_resolved_pipeline(monkeypatch, components, e
         (True, [], ['--modelserver=10.0.0.5:5590'], ['--hosted', '--shared-host']),
         (True, [], ['--MODELSERVER=10.0.0.5:5590'], ['--hosted', '--shared-host']),
         (False, [], ['--modelserver=10.0.0.5:5590'], ['--modelserver=10.0.0.5:5590']),
+        # A token not starting with '-' is another task file the engine runs (engLib's executeArguments):
+        # dropped on a hosted or shared-host engine, kept on a self-hosted one
+        (True, [], ['evil.task'], ['--hosted', '--shared-host']),
+        (True, [], ['--trace=b other.json'], ['--hosted', '--shared-host', '--trace=b']),
+        (False, [], ['evil.task'], ['evil.task']),
+        # A skipped option written as two tokens takes its value token with it, on every engine: the engine
+        # reads a value only after '=', so the value would be run as a task file
+        (False, [], ['--media-ffmpeg', '/x'], []),
+        (True, [], ['--media-ffmpeg', '/x'], ['--hosted', '--shared-host']),
+        (False, [], ['--oauth-broker host.example'], []),
+        (True, [], ['--OAUTH-BROKER', 'host.example'], ['--hosted', '--shared-host']),
+        (False, [], ['--media-ffmpeg-timeout', '30', '--trace=x'], ['--trace=x']),
+        (True, [], ['--modelserver', '10.0.0.5:5590'], ['--hosted', '--shared-host']),
+        # ... but not an option that follows it, and not after '--dumps', which takes no value; a self-hosted
+        # engine's own --modelserver is no skipped option, so both its tokens stay
+        (False, [], ['--media-ffmpeg', '--trace=x'], ['--trace=x']),
+        (False, [], ['--dumps', 'evil.task'], ['evil.task']),
+        (False, [], ['--modelserver', '10.0.0.5:5590'], ['--modelserver', '10.0.0.5:5590']),
         # The trace level is the caller's if it set one, the engine's otherwise
         (False, ['--trace=a'], [], ['--trace=a']),
         (False, ['--trace=a'], ['--trace=b'], ['--trace=b']),
@@ -1372,7 +1388,8 @@ async def test_start_passes_only_the_operators_options(monkeypatch, saas, startu
     started. A pipeline's own --dumps is dropped, so a pipeline cannot turn
     dumps on, and so are its own --oauth-broker, --media-ffmpeg and
     --media-ffmpeg-timeout (R427), and, on a hosted engine, its own
-    --modelserver (R451).
+    --modelserver (R451) and every token not starting with '-'. A skipped
+    option written as two tokens takes its value token with it.
     """
     import ai.modules.task.task_engine as engine
 
@@ -1414,7 +1431,9 @@ async def test_start_passes_only_the_operators_options(monkeypatch, saas, startu
         '--media-ffmpeg',
         '--modelserver',
     )
-    options = [a for a in spawn.call_args.args if a.lower().startswith(operator_options)]
+    # And the tokens the cases above write that do not start with '-' (task files, values written apart)
+    positional = ('evil.task', 'other.json', '/x', 'host.example', '30', '10.0.0.5:5590')
+    options = [a for a in spawn.call_args.args if a.lower().startswith(operator_options) or a in positional]
     assert options == passed
 
 
@@ -1579,7 +1598,8 @@ def test_filter_subprocess_env_is_an_allowlist():
             'DATABASE_URL': 'postgresql://other',
             'SLACK_BOT_TOKEN': 'xoxb',
             'RR_REDIS_URL': 'redis://state',
-        }
+        },
+        hosted_or_shared_host=False,
     )
     assert env == {
         'PATH': '/usr/bin',
@@ -1612,8 +1632,12 @@ def test_filter_subprocess_env_is_an_allowlist():
 )
 def test_no_provider_key_reaches_a_task_unless_the_operator_opts_it_in(name):
     """R427: a node's key is its connection's or its config's; the bare names once passed as fallbacks don't."""
-    assert filter_subprocess_env({'PATH': '/usr/bin', name: 'engine-key'}) == {'PATH': '/usr/bin'}
-    opted = filter_subprocess_env({'PATH': '/usr/bin', name: 'engine-key', 'RR_SUBPROCESS_ENV': name})
+    assert filter_subprocess_env({'PATH': '/usr/bin', name: 'engine-key'}, hosted_or_shared_host=False) == {
+        'PATH': '/usr/bin'
+    }
+    opted = filter_subprocess_env(
+        {'PATH': '/usr/bin', name: 'engine-key', 'RR_SUBPROCESS_ENV': name}, hosted_or_shared_host=False
+    )
     assert opted[name] == 'engine-key'
 
 
@@ -1631,78 +1655,145 @@ def test_filter_subprocess_env_no_longer_passes_the_server_settings_or_the_hydra
             'RR_MEDIA_FFMPEG_TIMEOUT': '30',
             'HYDRA_DB_BASE_URL': 'https://hydradb.internal',
             'HYDRA_DB_API_KEY': 'hydra',
-        }
+        },
+        hosted_or_shared_host=False,
     )
     assert env == {'PATH': '/usr/bin', 'HF_HOME': '/cache/hf'}
 
 
-# The engine's cloud identity and Hugging Face tokens, with values (R436)
-_ENGINE_IDENTITY = {name: f'value-of-{name.lower()}' for name in CONST_SUBPROCESS_ENV_AWS_IDENTITY}
-_ENGINE_IDENTITY.update({name: f'value-of-{name.lower()}' for name in CONST_SUBPROCESS_ENV_HF_TOKENS})
-
-#: Every way an operator can opt them in: by exact name, by prefix, by a bare '*'
-_IDENTITY_OPT_INS = [
-    ','.join(sorted(_ENGINE_IDENTITY)),
-    'AWS_*,HF_*,HUGGING*',
-    'aws_* hf_* hugging*',
-    '*',
-]
-
-
-def test_the_identity_sets_hold_exactly_the_names_r436_lists():
-    assert CONST_SUBPROCESS_ENV_AWS_IDENTITY == {
+# What a hosted or shared-host engine never passes, per family, kept here rather than read from the code
+# (R436 and its review): the engine's cloud identity and the endpoints that hand it out, and its Hugging Face
+# tokens with the file one is read from
+_HOSTED_NEVER_BY_FAMILY = {
+    'aws': [
+        'AWS_ACCESS_KEY_ID',
+        'AWS_SECRET_ACCESS_KEY',
+        'AWS_SESSION_TOKEN',
+        'AWS_SECURITY_TOKEN',
+        'AWS_PROFILE',
+        'AWS_DEFAULT_PROFILE',
+        'AWS_SHARED_CREDENTIALS_FILE',
+        'AWS_CONFIG_FILE',
         'AWS_ROLE_ARN',
+        'AWS_ROLE_SESSION_NAME',
         'AWS_WEB_IDENTITY_TOKEN_FILE',
         'AWS_CONTAINER_CREDENTIALS_FULL_URI',
         'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI',
         'AWS_CONTAINER_AUTHORIZATION_TOKEN',
         'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE',
-        'AWS_ACCESS_KEY_ID',
-        'AWS_SECRET_ACCESS_KEY',
-        'AWS_SESSION_TOKEN',
-        'AWS_PROFILE',
-        'AWS_SHARED_CREDENTIALS_FILE',
-        'AWS_CONFIG_FILE',
+        'AWS_EC2_METADATA_SERVICE_ENDPOINT',
+        'AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE',
+        'AWS_EC2_METADATA_DISABLED',
         'AWS_BEARER_TOKEN_BEDROCK',
-    }
-    assert CONST_SUBPROCESS_ENV_HF_TOKENS == {
-        'HF_TOKEN',
-        'HUGGING_FACE_HUB_TOKEN',
-        'HUGGINGFACE_HUB_TOKEN',
-        'HF_API_TOKEN',
-    }
+        'AWS_REGION',
+    ],
+    'google': [
+        'GOOGLE_APPLICATION_CREDENTIALS',
+        'GOOGLE_CLOUD_PROJECT',
+        'CLOUDSDK_CONFIG',
+        'CLOUDSDK_AUTH_ACCESS_TOKEN_FILE',
+        'GCE_METADATA_HOST',
+        'GCE_METADATA_IP',
+    ],
+    'azure': [
+        'AZURE_CLIENT_ID',
+        'AZURE_CLIENT_SECRET',
+        'AZURE_TENANT_ID',
+        'AZURE_FEDERATED_TOKEN_FILE',
+        'AZURE_CLIENT_CERTIFICATE_PATH',
+        'AZURE_USERNAME',
+        'AZURE_PASSWORD',
+        'MSI_ENDPOINT',
+        'MSI_SECRET',
+        'IDENTITY_ENDPOINT',
+        'IDENTITY_HEADER',
+    ],
+    'kubernetes': ['KUBERNETES_SERVICE_HOST', 'KUBERNETES_SERVICE_PORT'],
+    'hugging face': ['HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN', 'HUGGINGFACE_HUB_TOKEN', 'HF_API_TOKEN', 'HF_TOKEN_PATH'],
+}
+_HOSTED_NEVER = [name for names in _HOSTED_NEVER_BY_FAMILY.values() for name in names]
+
+#: Each of them with a value, as the engine's environment holds them
+_ENGINE_IDENTITY = {name: f'value-of-{name.lower()}' for name in _HOSTED_NEVER}
+
+#: The opt-in forms a hosted or shared-host engine accepts for them: exact names, either case, either separator
+_ACCEPTED_OPT_INS = [','.join(_HOSTED_NEVER), ' '.join(name.lower() for name in _HOSTED_NEVER)]
+
+#: The forms it refuses, each with the entry the refusal names: a bare '*', a prefix spanning a family or a
+#: name it never passes (the server's own secrets included), and a prefix inside such a family
+_REFUSED_OPT_INS = [
+    ('*', '*'),
+    ('AWS_*', 'AWS_*'),
+    ('aws_*', 'AWS_*'),
+    ('A*', 'A*'),
+    ('RR_*', 'RR_*'),
+    ('GOOGLE*', 'GOOGLE*'),
+    ('CLOUDSDK_*', 'CLOUDSDK_*'),
+    ('GCE_*', 'GCE_*'),
+    ('AZURE_*', 'AZURE_*'),
+    ('KUBERNETES_*', 'KUBERNETES_*'),
+    ('MSI_*', 'MSI_*'),
+    ('IDENTITY_*', 'IDENTITY_*'),
+    ('HF_*', 'HF_*'),
+    ('HUGGING*', 'HUGGING*'),
+    ('AWS_S3_*', 'AWS_S3_*'),
+    ('PATH, GH_*, AWS_*', 'AWS_*'),
+]
+
+#: Five of the server's own secrets (read by the server process only)
+_SERVER_SECRETS = {
+    'RR_ENCRYPTION_KEY': 'fernet-master',
+    'RR_DB_URL': 'postgresql://platform:pw@db/rocketride',
+    'RR_STORE_URL': 's3://key:secret@bucket',
+    'RR_STORE_SECRET_KEY': 'store-secret',
+    'RR_SIGNING_KEY': 'signing-key',
+}
 
 
-@pytest.mark.parametrize('opt_in', _IDENTITY_OPT_INS)
-def test_a_hosted_or_shared_host_engine_never_passes_its_identity_whatever_the_opt_in(opt_in):
-    """R436: every AWS identity name and Hugging Face token set in the engine's environment AND opted
-    in, by name, by prefix or by '*', stays out of the task. What else the opt-in asked for still passes.
+@pytest.mark.parametrize('opt_in', _ACCEPTED_OPT_INS)
+@pytest.mark.parametrize('family', sorted(_HOSTED_NEVER_BY_FAMILY))
+def test_a_hosted_or_shared_host_engine_passes_none_of_a_family_whatever_the_opt_in(family, opt_in):
+    """No name of the family passes, opted in by name, upper or lower case, comma or space separated; what
+    else the engine passes still does.
     """
+    names = _HOSTED_NEVER_BY_FAMILY[family]
     environ = {
-        **_ENGINE_IDENTITY,
-        'aws_access_key_id': 'lower-case-spelling',
-        'AWS_REGION': 'eu-west-1',
+        **{name: f'value-of-{name.lower()}' for name in names},
+        names[0].lower(): 'lower-case-spelling',
         'HF_HOME': '/cache/hf',
         'PATH': '/usr/bin',
-        'RR_SUBPROCESS_ENV': f'{opt_in},AWS_REGION',
+        'RR_SUBPROCESS_ENV': opt_in,
     }
     env = filter_subprocess_env(environ, hosted_or_shared_host=True)
 
-    assert not {name.upper() for name in env} & (CONST_SUBPROCESS_ENV_AWS_IDENTITY | CONST_SUBPROCESS_ENV_HF_TOKENS)
-    assert env['AWS_REGION'] == 'eu-west-1'
-    assert env['HF_HOME'] == '/cache/hf'
-    assert env['PATH'] == '/usr/bin'
+    assert not {name.upper() for name in env} & set(names)
+    assert env == {'HF_HOME': '/cache/hf', 'PATH': '/usr/bin'}
+
+
+@pytest.mark.parametrize(('opt_in', 'entry'), _REFUSED_OPT_INS)
+def test_a_hosted_or_shared_host_engine_refuses_a_wide_opt_in_in_words(opt_in, entry):
+    """A wildcard it would have to narrow is refused, naming the entry and the setting, never a value."""
+    environ = {**_ENGINE_IDENTITY, 'PATH': '/usr/bin', 'RR_SUBPROCESS_ENV': opt_in}
+
+    with pytest.raises(ValueError) as raised:
+        filter_subprocess_env(environ, hosted_or_shared_host=True)
+    message = str(raised.value)
+    assert f"RR_SUBPROCESS_ENV names '{entry}'" in message
+    assert 'value-of-' not in message
+
+    # A self-hosted engine takes the same opt-in as before
+    filter_subprocess_env(environ, hosted_or_shared_host=False)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('opt_in', _IDENTITY_OPT_INS)
+@pytest.mark.parametrize('opt_in', _ACCEPTED_OPT_INS)
 @pytest.mark.parametrize(('saas', 'shared_host'), [(True, True), (True, False), (False, True)])
 async def test_the_task_of_a_hosted_or_shared_host_engine_gets_none_of_the_engines_identity(
     monkeypatch, opt_in, saas, shared_host
 ):
-    """R436, through the environment a start builds: a hosted engine, and separately a task on the
-    engine's host, gets none of the identity names even when the operator opted every one in. The
-    signal is the one that puts --hosted / --shared-host on the task's argv, not a variable.
+    """Through the environment a start builds: a hosted engine, and separately a task on the engine's host,
+    gets none of the names even when the operator opted every one in. The signal is the one that puts
+    --hosted / --shared-host on the task's argv, not a variable.
     """
     import ai.modules.task.task_engine as engine
 
@@ -1716,52 +1807,241 @@ async def test_the_task_of_a_hosted_or_shared_host_engine_gets_none_of_the_engin
 
     env = await _build_env(t)
 
-    assert not {name.upper() for name in env} & (CONST_SUBPROCESS_ENV_AWS_IDENTITY | CONST_SUBPROCESS_ENV_HF_TOKENS)
+    assert not {name.upper() for name in env} & set(_HOSTED_NEVER)
     assert env['HF_HOME'] == '/cache/hf'
 
 
 @pytest.mark.asyncio
-async def test_a_self_hosted_engines_task_gets_its_identity_only_by_opt_in(monkeypatch):
-    """Neither hosted nor on the engine's host: the identity names pass when opted in, and only then."""
+@pytest.mark.parametrize(('opt_in', 'entry'), _REFUSED_OPT_INS)
+async def test_a_hosted_engines_start_fails_on_a_wide_opt_in(monkeypatch, opt_in, entry):
+    """The refusal surfaces where the engine builds the task's environment, so the start fails naming it."""
     import ai.modules.task.task_engine as engine
 
-    for name, value in _ENGINE_IDENTITY.items():
-        monkeypatch.setenv(name, value)
+    monkeypatch.setenv('RR_SUBPROCESS_ENV', opt_in)
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
+    t = _env_task()
+
+    with pytest.raises(ValueError, match=re.escape(f"RR_SUBPROCESS_ENV names '{entry}'")):
+        await _build_env(t)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('saas', 'shared_host'), [(True, True), (True, False), (False, True)])
+async def test_a_hosted_or_shared_host_task_gets_no_token_file_and_no_implicit_token(monkeypatch, saas, shared_host):
+    """M1: HF_HOME still passes, HF_TOKEN_PATH never does, and huggingface_hub is told to attach no token it finds
+    by itself (HF_HUB_DISABLE_IMPLICIT_TOKEN=1), whatever the engine's own value or the opt-in.
+    """
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setenv('HF_HOME', '/cache/hf')
+    monkeypatch.setenv('HF_TOKEN_PATH', '/run/secrets/hf-token')
+    monkeypatch.setenv('HF_HUB_DISABLE_IMPLICIT_TOKEN', '0')
+    monkeypatch.setenv('RR_SUBPROCESS_ENV', 'HF_TOKEN_PATH')
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
+    t = _env_task()
+    t._shares_host = lambda: shared_host
+
+    env = await _build_env(t)
+
+    assert env['HF_HOME'] == '/cache/hf'
+    assert 'HF_TOKEN_PATH' not in {name.upper() for name in env}
+    assert env['HF_HUB_DISABLE_IMPLICIT_TOKEN'] == '1'
+
+
+@pytest.mark.asyncio
+async def test_a_self_hosted_task_keeps_its_token_file_and_no_implicit_token_is_forced(monkeypatch):
+    """Neither hosted nor on the engine's host: HF_TOKEN_PATH passes as before, and the switch is not set."""
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setenv('HF_HOME', '/cache/hf')
+    monkeypatch.setenv('HF_TOKEN_PATH', '/home/me/.hf-token')
+    monkeypatch.delenv('HF_HUB_DISABLE_IMPLICIT_TOKEN', raising=False)
+    monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
+    t = _env_task()
+    t._shares_host = lambda: False
+
+    env = await _build_env(t)
+
+    assert env['HF_HOME'] == '/cache/hf'
+    assert env['HF_TOKEN_PATH'] == '/home/me/.hf-token'
+    assert 'HF_HUB_DISABLE_IMPLICIT_TOKEN' not in env
+
+
+@pytest.mark.asyncio
+async def test_a_self_hosted_engines_task_gets_its_identity_only_by_opt_in(monkeypatch):
+    """Neither hosted nor on the engine's host: the AWS names and Hugging Face tokens pass when opted in by exact
+    name, and only then (R436's rule for a self-hosted engine).
+    """
+    import ai.modules.task.task_engine as engine
+
+    opted = _HOSTED_NEVER_BY_FAMILY['aws'] + [
+        'HF_TOKEN',
+        'HUGGING_FACE_HUB_TOKEN',
+        'HUGGINGFACE_HUB_TOKEN',
+        'HF_API_TOKEN',
+    ]
+    for name in opted:
+        monkeypatch.setenv(name, _ENGINE_IDENTITY[name])
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
     t = _env_task()
     t._shares_host = lambda: False
 
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
     env = await _build_env(t)
-    assert not {name.upper() for name in env} & set(_ENGINE_IDENTITY)
+    assert not {name.upper() for name in env} & set(opted)
 
-    monkeypatch.setenv('RR_SUBPROCESS_ENV', 'AWS_*,HF_TOKEN,HUGGING_FACE_HUB_TOKEN,HUGGINGFACE_HUB_TOKEN,HF_API_TOKEN')
+    monkeypatch.setenv('RR_SUBPROCESS_ENV', ','.join(opted))
     env = await _build_env(t)
-    assert {name: env[name] for name in _ENGINE_IDENTITY} == _ENGINE_IDENTITY
+    assert {name: env[name] for name in opted} == {name: _ENGINE_IDENTITY[name] for name in opted}
 
 
 def test_a_self_hosted_engine_passes_aws_and_hf_tokens_only_by_opt_in():
     """No AWS_* name passes by default (AWS_REGION included); HF_HOME still does, HF_TOKEN does not."""
     environ = {'AWS_REGION': 'eu-west-1', 'AWS_ROLE_ARN': 'arn', 'HF_HOME': '/cache/hf', 'HF_TOKEN': 'hf-token'}
 
-    assert filter_subprocess_env(environ) == {'HF_HOME': '/cache/hf'}
-    assert filter_subprocess_env({**environ, 'RR_SUBPROCESS_ENV': 'AWS_REGION'}) == {
+    assert filter_subprocess_env(environ, hosted_or_shared_host=False) == {'HF_HOME': '/cache/hf'}
+    assert filter_subprocess_env({**environ, 'RR_SUBPROCESS_ENV': 'AWS_REGION'}, hosted_or_shared_host=False) == {
         'AWS_REGION': 'eu-west-1',
         'HF_HOME': '/cache/hf',
     }
-    assert filter_subprocess_env({**environ, 'RR_SUBPROCESS_ENV': 'AWS_*,HF_TOKEN'}) == {
+    assert filter_subprocess_env({**environ, 'RR_SUBPROCESS_ENV': 'AWS_*,HF_TOKEN'}, hosted_or_shared_host=False) == {
         'AWS_REGION': 'eu-west-1',
         'AWS_ROLE_ARN': 'arn',
         'HF_HOME': '/cache/hf',
         'HF_TOKEN': 'hf-token',
     }
     # An opt-in prefix passes the token too: the operator asked for it
-    assert filter_subprocess_env({**environ, 'RR_SUBPROCESS_ENV': 'HF_*'})['HF_TOKEN'] == 'hf-token'
+    opted = filter_subprocess_env({**environ, 'RR_SUBPROCESS_ENV': 'HF_*'}, hosted_or_shared_host=False)
+    assert opted['HF_TOKEN'] == 'hf-token'
+
+
+@pytest.mark.parametrize(
+    ('hosted', 'opt_in'),
+    [
+        (False, ','.join(_SERVER_SECRETS)),
+        (False, ' '.join(name.lower() for name in _SERVER_SECRETS)),
+        (False, 'RR_*'),
+        (False, '*'),
+        (True, ','.join(_SERVER_SECRETS)),
+        (True, ''),
+    ],
+)
+def test_the_servers_own_secrets_never_reach_a_task_in_any_edition(hosted, opt_in):
+    """M3: the server's master key, database, object store and signing key stay with it, opted in by name, by
+    'RR_*' or by a bare '*' (a hosted engine refuses the last two outright).
+    """
+    environ = {**_SERVER_SECRETS, 'PATH': '/usr/bin', 'RR_SUBPROCESS_ENV': opt_in}
+    env = filter_subprocess_env(environ, hosted_or_shared_host=hosted)
+
+    assert not {name.upper() for name in env} & set(_SERVER_SECRETS)
+    assert env['PATH'] == '/usr/bin'
+
+
+# Names a prefix admits that look like a secret, and the known settings that only seem to
+_SECRET_SHAPED = [
+    'HUGGINGFACE_API_KEY',
+    'HF_AUTH_TOKEN',
+    'NVIDIA_API_KEY',
+    'UV_INDEX_FOO_PASSWORD',
+    'UV_PUBLISH_TOKEN',
+    'UV_PUBLISH_PASSWORD',
+    'PIP_PASSWD',
+    'TORCH_HUB_CREDENTIALS',
+    'PYTHON_SECRET',
+    'ROCKETRIDE_OPENAI_KEY',
+    'ROCKETRIDE_QDRANT_APIKEY',
+]
+_NOT_SECRETS = [
+    'TOKENIZERS_PARALLELISM',
+    'PIP_KEYRING_PROVIDER',
+    'UV_KEYRING_PROVIDER',
+    'PYTHON_KEYRING_BACKEND',
+    'TIKTOKEN_CACHE_DIR',
+    'XDG_SESSION_TYPE',
+    'HF_HOME',
+    'CUDA_VISIBLE_DEVICES',
+    'UV_PUBLISH_USERNAME',
+    'ROCKETRIDE_QDRANT_HOST',
+]
+
+
+def test_a_hosted_engine_drops_a_prefixed_name_that_looks_like_a_secret():
+    """M2: admitted only by a prefix (a default one or an opt-in one), a secret-shaped name stays with a hosted
+    or shared-host engine; a known non-secret and a name the operator opted in exactly still pass.
+    """
+    environ = {name: 'x' for name in _SECRET_SHAPED + _NOT_SECRETS}
+    environ.update({'GH_TOKEN': 'ghp', 'GH_HOST': 'github.example', 'SLACK_BOT_TOKEN': 'xoxb'})
+    environ['RR_SUBPROCESS_ENV'] = 'GH_*,SLACK_BOT_TOKEN'
+
+    env = filter_subprocess_env(environ, hosted_or_shared_host=True)
+
+    assert set(env) == set(_NOT_SECRETS) | {'GH_HOST', 'SLACK_BOT_TOKEN'}
+
+    # A self-hosted engine passes them all, as before
+    assert set(filter_subprocess_env(environ, hosted_or_shared_host=False)) == set(environ) - {'RR_SUBPROCESS_ENV'}
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        'PIP_INDEX_URL',
+        'PIP_EXTRA_INDEX_URL',
+        'PIP_FIND_LINKS',
+        'UV_INDEX_URL',
+        'UV_EXTRA_INDEX_URL',
+        'UV_DEFAULT_INDEX',
+        'UV_INDEX',
+        'UV_FIND_LINKS',
+        'HTTP_PROXY',
+        'https_proxy',
+        'ALL_PROXY',
+        'ftp_proxy',
+    ],
+)
+@pytest.mark.parametrize(
+    ('value', 'credentialed'),
+    [
+        ('https://user:pw@pypi.example/simple', True),
+        ('https://pypi.example/simple https://token@private.example/simple', True),
+        ('public=https://pypi.example/simple private=https://u:p@private.example/simple', True),
+        ('user:pw@proxy.example:3128', True),
+        ('https://pypi.example/simple', False),
+        ('http://proxy.example:3128', False),
+        ('https://pypi.example/simple/@scope', False),
+    ],
+)
+def test_a_hosted_engine_drops_a_url_that_carries_credentials(name, value, credentialed):
+    """M2: a URL-valued name whose URL carries userinfo stays with a hosted or shared-host engine, whatever admitted
+    it; without userinfo it passes. A self-hosted engine passes it either way.
+    """
+    environ = {name: value, 'RR_SUBPROCESS_ENV': name}
+
+    assert (name in filter_subprocess_env(environ, hosted_or_shared_host=True)) is not credentialed
+    assert filter_subprocess_env(environ, hosted_or_shared_host=False)[name] == value
+
+
+def test_an_engine_that_cannot_read_its_account_capabilities_counts_as_hosted(monkeypatch):
+    """L5: _is_saas_engine fails closed, so a tenant's task never gets the self-hosted rules by an error."""
+    import ai.account
+    import ai.modules.task.task_engine as engine
+
+    def unreadable(_self):
+        raise RuntimeError('the provider is broken')
+
+    monkeypatch.setattr(engine, 'startup_args', lambda: [])
+    monkeypatch.setattr(type(ai.account.account), 'capabilities', property(unreadable))
+    assert engine._is_saas_engine() is True
+
+    monkeypatch.setattr(type(ai.account.account), 'capabilities', ())
+    assert engine._is_saas_engine() is False
 
 
 def test_filter_subprocess_env_no_longer_passes_the_exa_or_crustdata_key():
     """The Exa and Crustdata keys are Agent Connections connections' (R290): neither bare name reaches an engine."""
-    env = filter_subprocess_env({'PATH': '/usr/bin', 'EXA_API_KEY': 'exa', 'CRUSTDATA_API_KEY': 'crust'})
+    env = filter_subprocess_env(
+        {'PATH': '/usr/bin', 'EXA_API_KEY': 'exa', 'CRUSTDATA_API_KEY': 'crust'}, hosted_or_shared_host=False
+    )
     assert env == {'PATH': '/usr/bin'}
 
 
@@ -1777,7 +2057,8 @@ def test_filter_subprocess_env_opt_in_names_and_prefixes():
             'GH_TOKEN': 'ghp',
             'GH_HOST': 'github.example',
             'RR_MASTER_KEY': 'fernet',
-        }
+        },
+        hosted_or_shared_host=False,
     )
     assert env == {
         'SLACK_BOT_TOKEN': 'xoxb',
@@ -1790,14 +2071,16 @@ def test_filter_subprocess_env_ignores_caller_writable_opt_in():
     """ROCKETRIDE_* is writable by any authenticated client (account set_env),
     so an opt-in spelled there must have no effect.
     """
-    env = filter_subprocess_env({'ROCKETRIDE_SUBPROCESS_ENV': '*', 'RR_MASTER_KEY': 'fernet', 'PATH': '/usr/bin'})
+    env = filter_subprocess_env(
+        {'ROCKETRIDE_SUBPROCESS_ENV': '*', 'RR_MASTER_KEY': 'fernet', 'PATH': '/usr/bin'}, hosted_or_shared_host=False
+    )
     assert env == {'ROCKETRIDE_SUBPROCESS_ENV': '*', 'PATH': '/usr/bin'}
 
 
 def test_filter_subprocess_env_star_passes_everything():
     """A bare '*' is the explicit opt-out back to full inheritance."""
     src = {'RR_SUBPROCESS_ENV': '*', 'RR_MASTER_KEY': 'fernet', 'PATH': '/usr/bin'}
-    assert filter_subprocess_env(src) == src
+    assert filter_subprocess_env(src, hosted_or_shared_host=False) == src
 
 
 def test_filter_subprocess_env_passes_the_mocks_and_not_the_servers_own_keys():
@@ -1810,7 +2093,8 @@ def test_filter_subprocess_env_passes_the_mocks_and_not_the_servers_own_keys():
             'RR_APIKEY': 'server-key',
             'RR_MCP_ENGINE_AUTH': 'mcp-key',
             'RR_MCP_ENGINE_URI': 'wss://engine',
-        }
+        },
+        hosted_or_shared_host=False,
     )
     assert env == {'RR_MOCK': '/mocks'}
 
@@ -1848,7 +2132,8 @@ def test_no_opt_in_forwards_a_datacore_credential(opt_in):
             'ROCKETRIDE_X': '1',
             'RR_OTHER': 'x',
             'RR_SUBPROCESS_ENV': opt_in,
-        }
+        },
+        hosted_or_shared_host=False,
     )
     assert not {name.upper() for name in env} & secrets
     # The ROCKETRIDE_* namespace still reaches the child, minus the token.
@@ -1869,7 +2154,8 @@ def test_no_opt_in_forwards_the_servers_own_credentials(opt_in):
             'RR_OTHER': 'x',
             'PATH': '/usr/bin',
             'RR_SUBPROCESS_ENV': opt_in,
-        }
+        },
+        hosted_or_shared_host=False,
     )
     assert not {name.upper() for name in env} & {'RR_APIKEY', 'RR_MCP_ENGINE_AUTH'}
     assert env.get('PATH') == '/usr/bin'
@@ -1932,13 +2218,17 @@ def test_resolve_parameter_tokens_reads_process_environment(engine_resolve, monk
 
 def test_param_token_secret_stays_out_of_subprocess():
     """The child never gets the secret, which is why the engine decodes for it."""
-    env = filter_subprocess_env({'PATH': '/usr/bin', CONST_PARAM_TOKEN_SECRET_ENV: 'param-token-secret'})
+    env = filter_subprocess_env(
+        {'PATH': '/usr/bin', CONST_PARAM_TOKEN_SECRET_ENV: 'param-token-secret'}, hosted_or_shared_host=False
+    )
     assert env == {'PATH': '/usr/bin'}
 
 
 def test_filter_subprocess_env_matches_names_case_insensitively():
     """Windows env names are case-insensitive; the child sees the original spelling."""
-    env = filter_subprocess_env({'Path': 'C:\\Windows', 'SystemRoot': 'C:\\Windows', 'Rr_Master_Key': 'fernet'})
+    env = filter_subprocess_env(
+        {'Path': 'C:\\Windows', 'SystemRoot': 'C:\\Windows', 'Rr_Master_Key': 'fernet'}, hosted_or_shared_host=False
+    )
     assert env == {'Path': 'C:\\Windows', 'SystemRoot': 'C:\\Windows'}
 
 
@@ -1952,6 +2242,10 @@ async def test_subprocess_env_drops_engine_credentials(monkeypatch):
     monkeypatch.setenv('ROCKETRIDE_OPENAI_KEY', 'sk-pipe')
     monkeypatch.setenv('PATH', '/usr/bin')
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
+    # A self-hosted engine: a hosted one keeps a secret-shaped ROCKETRIDE_* name too (_looks_like_a_secret)
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
 
     env = await _build_env(_env_task())  # no DB nodes
 
@@ -2777,6 +3071,7 @@ _ENV_SERVICES = {
     'graph_hydradb': {'capabilities': ['invoke'], 'path': 'nodes.graph_hydradb'},
     'reducto': {'capabilities': [], 'path': 'nodes.reducto'},
     'twelvelabs': {'capabilities': [], 'path': 'nodes.twelvelabs'},
+    'llamaparse': {'capabilities': [], 'path': 'nodes.llamaparse'},
     # another provider on the HydraDB node: matching is on the module
     'hydra_alias': {'capabilities': [], 'path': 'nodes.graph_hydradb'},
     'llm_openai': {'capabilities': ['invoke'], 'path': 'nodes.llm_openai'},
@@ -2814,7 +3109,7 @@ def _sentence(variable):
 
 @pytest.mark.parametrize(
     ('provider', 'variable'),
-    [('reducto', 'REDUCTO_BASE_URL'), ('twelvelabs', 'TWELVELABS_BASE_URL')],
+    [('reducto', 'REDUCTO_BASE_URL'), ('twelvelabs', 'TWELVELABS_BASE_URL'), ('llamaparse', 'LLAMA_CLOUD_BASE_URL')],
 )
 def test_env_refusal_refuses_a_node_while_its_variable_is_set(provider, variable):
     """Set, the variable refuses the component, naming it and the variable, never the value."""
@@ -2827,7 +3122,7 @@ def test_env_refusal_refuses_a_node_while_its_variable_is_set(provider, variable
 
 @pytest.mark.parametrize(
     ('provider', 'variable'),
-    [('reducto', 'REDUCTO_BASE_URL'), ('twelvelabs', 'TWELVELABS_BASE_URL')],
+    [('reducto', 'REDUCTO_BASE_URL'), ('twelvelabs', 'TWELVELABS_BASE_URL'), ('llamaparse', 'LLAMA_CLOUD_BASE_URL')],
 )
 @pytest.mark.parametrize('value', [None, '', '   '])
 def test_env_refusal_passes_a_node_whose_variable_is_unset_or_blank(provider, variable, value):
@@ -2837,7 +3132,12 @@ def test_env_refusal_passes_a_node_whose_variable_is_unset_or_blank(provider, va
 
 def test_env_refusal_reads_each_nodes_own_variable_only():
     """Another node's variable refuses nothing; a pipe without these nodes is never refused."""
-    environ = {'REDUCTO_BASE_URL': 'x', 'TWELVELABS_BASE_URL': 'x', 'HYDRA_DB_BASE_URL': _HYDRADB_ELSEWHERE}
+    environ = {
+        'REDUCTO_BASE_URL': 'x',
+        'TWELVELABS_BASE_URL': 'x',
+        'LLAMA_CLOUD_BASE_URL': 'x',
+        'HYDRA_DB_BASE_URL': _HYDRADB_ELSEWHERE,
+    }
     assert _env_violation(environ, {'id': 'a', 'provider': 'llm_openai'}, {'id': 'b', 'provider': 'unknown'}) is None
     assert _env_violation({'REDUCTO_BASE_URL': 'x'}, {'id': 't', 'provider': 'twelvelabs'}) is None
 

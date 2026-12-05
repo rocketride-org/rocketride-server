@@ -45,7 +45,8 @@ inherit the engine's full environment, only an allowlist:
   except the Hugging Face tokens (`HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`,
   `HUGGINGFACE_HUB_TOKEN`, `HF_API_TOKEN`), which pass only when you opt them
   in with `RR_SUBPROCESS_ENV`
-- every `ROCKETRIDE_` variable except three the engine removes:
+- every `ROCKETRIDE_` variable (on a hosted engine, every one whose name does
+  not look like a secret; below) except three the engine removes:
   `ROCKETRIDE_DB_DSNS`, `ROCKETRIDE_DB_DSN`, and `ROCKETRIDE_DB_RESOLVE_ERROR`.
   A task that uses a RocketRide database node then gets `ROCKETRIDE_DB_DSNS`,
   holding the DSN of each database the run was approved for.
@@ -68,13 +69,29 @@ in the engine.
 No `AWS_*` variable reaches a task by default: the engine's AWS identity
 (boto3's environment chain: keys, profile, web-identity role, container
 credentials) is the engine's, not a pipeline's. On a self-hosted engine you
-can opt names in with `RR_SUBPROCESS_ENV` (`AWS_REGION`, or `AWS_*`). A
-hosted engine, and any task that shares the engine's host, never passes the
-AWS identity variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-`AWS_SESSION_TOKEN`, `AWS_PROFILE`, `AWS_SHARED_CREDENTIALS_FILE`,
-`AWS_CONFIG_FILE`, `AWS_ROLE_ARN`, `AWS_WEB_IDENTITY_TOKEN_FILE` and the
-`AWS_CONTAINER_*` credential variables) or the Hugging Face tokens, even when
-`RR_SUBPROCESS_ENV` names them.
+can opt names in with `RR_SUBPROCESS_ENV` (`AWS_REGION`, or `AWS_*`).
+
+A hosted engine, and any task that shares the engine's host, is stricter,
+whatever `RR_SUBPROCESS_ENV` says:
+
+- no `AWS_*`, `GOOGLE_*`, `AZURE_*`, `CLOUDSDK_*`, `GCE_*` or `KUBERNETES_*`
+  variable passes, nor `MSI_ENDPOINT`, `MSI_SECRET`, `IDENTITY_ENDPOINT`,
+  `IDENTITY_HEADER`, the Hugging Face tokens or `HF_TOKEN_PATH`, even when
+  `RR_SUBPROCESS_ENV` names them; the task gets
+  `HF_HUB_DISABLE_IMPLICIT_TOKEN=1`, so the Hugging Face library attaches no
+  token it finds by itself to its downloads
+- a variable that passes only by a prefix (a `ROCKETRIDE_` one included) does
+  not pass when its name looks like a secret: a `_`-separated part of it is or
+  starts with `TOKEN`, `KEY`, `APIKEY`, `SECRET`, `PASSWORD`, `PASSWD`,
+  `CREDENTIAL` or `AUTH` (`TOKENIZERS_PARALLELISM`, `PIP_KEYRING_PROVIDER`,
+  `UV_KEYRING_PROVIDER` and `PYTHON_KEYRING_BACKEND` still pass)
+- a package index, find-links or proxy variable (`PIP_INDEX_URL`,
+  `PIP_EXTRA_INDEX_URL`, `PIP_FIND_LINKS`, `UV_INDEX_URL`,
+  `UV_EXTRA_INDEX_URL`, `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_FIND_LINKS`,
+  `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `FTP_PROXY`) does not pass when a
+  URL in it carries a user name or password
+- a pipeline's own arguments carry options only: any other argument is not
+  passed to the task
 
 Three server settings reach a task without being in its environment. The
 server reads `RR_OAUTH_BROKER_URL` (a self-hosted OAuth broker),
@@ -95,18 +112,24 @@ to start.
 
 | Variable            | Effect                                                                                                                                                                                                                                                                                           |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `RR_SUBPROCESS_ENV` | Extra variables to pass to tasks: names separated by commas or spaces, a trailing `*` for a prefix (`SLACK_BOT_TOKEN,GH_*`). A bare `*` passes the whole environment except the three `ROCKETRIDE_DB_` variables the engine removes (listed above) and the names below; use a bare `*` only on a single-user install. |
+| `RR_SUBPROCESS_ENV` | Extra variables to pass to tasks: names separated by commas or spaces, a trailing `*` for a prefix (`SLACK_BOT_TOKEN,GH_*`). A bare `*` passes the whole environment except the three `ROCKETRIDE_DB_` variables the engine removes (listed above) and the names below; use a bare `*` only on a single-user install. A hosted engine refuses to start a task under a bare `*`, or under a prefix that covers a variable it never passes (such as `AWS_*`, `RR_*` or `HF_*`), and names the entry. |
 | `RR_PROC_PRIVATE`   | `1` makes the engine and each task restrict their sensitive `/proc/<pid>` entries (environment, memory, open files) to root. Linux only. Hosted engines turn this on automatically.                                                                                                              |
 | `RR_DUMPABLE`       | Linux only. The engine and each task clear their dumpable flag as they start, so the kernel writes no core dump of their memory (also through a piped `core_pattern`), their sensitive `/proc/<pid>` entries are root-only, and a same-user debugger cannot attach. `1` keeps the flag, for development; hosted engines ignore it, and `RR_PROC_PRIVATE=1` overrides it. |
 
-Five of the engine's own settings never reach a task, whatever
-`RR_SUBPROCESS_ENV` names, a prefix such as `RR_*` and a bare `*` included:
-`RR_APIKEY`, `RR_MCP_ENGINE_AUTH`, `RR_DATACORE_GRANT_KEY`,
-`RR_DB_BROKER_TOKEN` and `RR_DB_BROKER_URL` (a URL may carry credentials).
-The broker's retired `ROCKETRIDE_DB_BROKER_URL` and
-`ROCKETRIDE_DB_BROKER_TOKEN` spellings never reach a task either. On a hosted
-engine, and for a task that shares the engine's host, the same holds for the
-engine's AWS identity variables and Hugging Face tokens listed above.
+The engine's own secrets never reach a task, whatever `RR_SUBPROCESS_ENV`
+names, a prefix such as `RR_*` and a bare `*` included: `RR_APIKEY`,
+`RR_MCP_ENGINE_AUTH`, `RR_DATACORE_GRANT_KEY`, `RR_DB_BROKER_TOKEN`,
+`RR_DB_BROKER_URL`, `RR_STORE_URL` and `RR_DB_URL` (a URL may carry
+credentials), `RR_STORE_SECRET_KEY`, `RR_SIGNING_KEY`,
+`RR_PARAM_TOKEN_SECRET`, and the hosted server's `RR_ENCRYPTION_KEY`,
+`RR_REDIS_URL`, `RR_STRIPE_SECRET_KEY`, `RR_STRIPE_WEBHOOK_SECRET`,
+`RR_STRIPE_CONNECT_WEBHOOK_SECRET`, `RR_MCP_PROXY_CLIENT_SECRET`,
+`RR_ZITADEL_SERVICE_TOKEN`, `RR_LAMBDA_SERVICE_TOKEN` and
+`RR_MODEL_SERVER_AUTH_TOKEN`. The broker's retired
+`ROCKETRIDE_DB_BROKER_URL` and `ROCKETRIDE_DB_BROKER_TOKEN` spellings never
+reach a task either. On a hosted engine, and for a task that shares the
+engine's host, the same holds for the cloud identity and Hugging Face
+variables listed above.
 
 Set them in the engine's own environment or its `.env` file. Pipelines cannot
 change `RR_` variables.

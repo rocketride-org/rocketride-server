@@ -112,10 +112,18 @@ _TASK_SETTINGS = [
     (media_ffmpeg_timeout, 'RR_MEDIA_FFMPEG_TIMEOUT'),
 ]
 
+#: A valid value of each, the broker's an https URL (L4)
+_TASK_SETTING_VALUES = {
+    'RR_OAUTH_BROKER_URL': 'https://broker.example/oauth with spaces inside',
+    'RR_MEDIA_FFMPEG': 'value/with spaces inside',
+    'RR_MEDIA_FFMPEG_TIMEOUT': '30',
+}
+
 
 @pytest.mark.parametrize('reader, name', _TASK_SETTINGS)
 def test_a_task_setting_is_read_from_its_rr_name_stripped(reader, name):
-    assert reader({name: '  value/with spaces inside  '}) == 'value/with spaces inside'
+    value = _TASK_SETTING_VALUES[name]
+    assert reader({name: f'  {value}  '}) == value
 
 
 @pytest.mark.parametrize('reader, name', _TASK_SETTINGS)
@@ -133,7 +141,67 @@ def test_a_task_setting_is_read_from_its_new_name_only():
 
 @pytest.mark.parametrize('reader, name', _TASK_SETTINGS)
 def test_a_task_setting_defaults_to_this_process_environment(monkeypatch, reader, name):
-    monkeypatch.setenv(name, 'from-the-server')
-    assert reader() == 'from-the-server'
+    monkeypatch.setenv(name, _TASK_SETTING_VALUES[name])
+    assert reader() == _TASK_SETTING_VALUES[name]
     monkeypatch.delenv(name)
     assert reader() is None
+
+
+# ==== The OAuth broker's URL (L4) ================================================
+
+_GOOD_BROKER_URLS = [
+    'https://broker.example',
+    'https://broker.example:8443/oauth/',
+    'HTTPS://broker.example',
+    'https://[2001:db8::1]/oauth',
+]
+
+_BAD_BROKER_URLS = [
+    'http://broker.example',
+    'broker.example',
+    '//broker.example',
+    'https://',
+    'https:///oauth',
+    'https://admin:hunter2@broker.example',
+    'https://hunter2@broker.example',
+    'ftp://broker.example',
+    'https://[2001:db8::1/oauth',
+]
+
+
+@pytest.mark.parametrize('url', _GOOD_BROKER_URLS)
+def test_an_https_broker_url_with_a_host_is_read_and_starts_the_server(url):
+    assert oauth_broker_url({'RR_OAUTH_BROKER_URL': url}) == url
+    check_server_environment({'RR_OAUTH_BROKER_URL': url})
+
+
+@pytest.mark.parametrize('url', _BAD_BROKER_URLS)
+def test_a_bad_broker_url_is_refused_naming_the_setting_never_the_value(url):
+    with pytest.raises(ValueError) as raised:
+        oauth_broker_url({'RR_OAUTH_BROKER_URL': url})
+    assert 'RR_OAUTH_BROKER_URL' in str(raised.value)
+    assert 'hunter2' not in str(raised.value) and 'broker.example' not in str(raised.value)
+
+
+@pytest.mark.parametrize('url', _BAD_BROKER_URLS)
+def test_a_bad_broker_url_refuses_the_server_start(url):
+    with pytest.raises(EnvironmentError) as raised:
+        check_server_environment({'RR_OAUTH_BROKER_URL': url})
+    assert 'RR_OAUTH_BROKER_URL must be an https URL' in str(raised.value)
+    assert 'hunter2' not in str(raised.value) and 'broker.example' not in str(raised.value)
+
+
+def test_a_bad_broker_url_is_named_beside_a_retired_setting():
+    # One error names every problem, so one restart fixes the whole list
+    with pytest.raises(EnvironmentError) as raised:
+        check_server_environment({'RR_OAUTH_BROKER_URL': 'http://broker.example', 'ROCKETRIDE_MOCK': 'x'})
+    assert 'ROCKETRIDE_MOCK has been renamed to RR_MOCK' in str(raised.value)
+    assert 'RR_OAUTH_BROKER_URL' in str(raised.value)
+
+
+def test_the_server_exits_on_a_bad_broker_url(monkeypatch):
+    from ai import eaas
+
+    monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'http://broker.example')
+    with pytest.raises(SystemExit, match='RR_OAUTH_BROKER_URL must be an https URL'):
+        eaas._require_current_settings()
