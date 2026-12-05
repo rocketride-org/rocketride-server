@@ -46,5 +46,18 @@ All three services name the same `msservices` library, which the engine loads
 once, on the first lookup of any of them. That load registers the factories of
 all three. Outlook is a source only; configuring it as a target is refused.
 
+### What a lasting failure costs
+
+A Graph request that keeps failing (the network, or an answer the call does
+not expect) is retried, 15 s apart, 10 times; the call that made it then asks
+again, up to 10 times. A failure that lasts therefore costs up to 10 x 10
+tries, about 25 minutes per request, before the object (or the scan) fails.
+
+### Stat
+
+A stat whose lookup fails (no client, or a request that failed or ran out of
+retries) fails that one object, and the task goes on with the next; only
+Graph's own answer that the item is not there reports it deleted.
+
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->

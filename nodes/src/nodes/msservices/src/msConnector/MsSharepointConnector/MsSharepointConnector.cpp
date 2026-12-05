@@ -1005,13 +1005,17 @@ ErrorOr<Text> MsSharepointNode::getItemPath(const Text &siteId,
         return request(methods::GET, urlMeta);
     };
 
+    // A request that failed (retries spent) is an error stat fails the
+    // object with; Graph's answer that the item is not where it was is
+    // Ec::NotFound, which alone stat reports deleted
     auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
                                      SHAREPOINT_MAX_RETRIES);
     if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Items not found");
+        return MONERR(warning, Ec::Warning,
+                      "Item lookup failed:", ccode.ccode().message());
     response = ccode.value();
     if (response.status_code() != status_codes::OK) {
-        return MONERR(warning, Ec::Warning, "Items not found",
+        return MONERR(warning, Ec::NotFound, "Items not found",
                       response.status_code());
     }
     web::json::value value = extract_data<web::json::value>(
@@ -1021,18 +1025,18 @@ ErrorOr<Text> MsSharepointNode::getItemPath(const Text &siteId,
     if (value.has_field(U_STRING_T("parentReference")))
         parentIdObject = value[U_STRING_T("parentReference")];
     else
-        return MONERR(warning, Ec::Warning, "Items not found");
+        return MONERR(warning, Ec::NotFound, "Items not found");
 
     if (parentIdObject.has_field(U_STRING_T("path"))) {
         Text tempUrl = parentIdObject[U_STRING_T("path")].as_string();
         auto pos = tempUrl.find(":");
         // set the path as url, so that it is picked up by scan
         if (pos == tempUrl.length() - 1)
-            return MONERR(warning, Ec::Warning, "Items not found");
+            return MONERR(warning, Ec::NotFound, "Items not found");
         else
             return tempUrl.substr(pos + 1);
     }
-    return MONERR(warning, Ec::Warning, "Items not found");
+    return MONERR(warning, Ec::NotFound, "Items not found");
 }
 
 //------------------------------------------------------------------

@@ -415,12 +415,23 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     auto fullPath = object.uniqueUrl().path();
     Text siteId = fullPath.at(0);
     Text driveId = fullPath.at(DRIVE_POS);
+
+    // No client, or a lookup that failed (a request refused, or its retries
+    // spent), says nothing of the item: this object fails and the task goes
+    // on with the next. Never "deleted", which would mark every object so
+    // when SharePoint cannot be reached
     if (auto ccode = getClient()) {
-        return true;
+        object.completionCode(ccode);
+        return false;
     }
 
     auto pathDetails =
         m_msSharepointNode->getItemPath(siteId, driveId, object.uniqueName());
+    if (pathDetails.hasCcode() && !(pathDetails.ccode() == Ec::NotFound)) {
+        object.completionCode(pathDetails.ccode());
+        return false;
+    }
+    // Graph's answer that the item is not there: deleted
     if (pathDetails.hasCcode() || !pathDetails.hasValue()) return true;
 
     Text pathValue = pathDetails.value();

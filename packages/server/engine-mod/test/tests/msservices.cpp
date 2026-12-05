@@ -352,3 +352,102 @@ TEST_CASE(
     REQUIRE_NO_ERROR(outlookSource());
     REQUIRE(graph.requests().size() == 1);
 }
+
+namespace msservices_test {
+//-------------------------------------------------------------------------
+/// @details
+///		A SharePoint source endpoint on the stand-in
+//-------------------------------------------------------------------------
+ErrorOr<ServiceEndpoint> sharepointSource() {
+    json::Value job;
+    job["taskId"] = "5de21787-1b81-44da-a5e5-eb64e9a49832";
+    job["nodeId"] = "fa880af7-0299-471a-aa92-dca1062f1f7f";
+    job["config"]["service"] =
+        json::parse(_ts(
+                        R"({"type": "ms-sharepointcpp", "name": "SharePoint",
+            "mode": "source", "parameters": {"tenant": ")",
+                        Tenant,
+                        R"(", "clientId": "client", "clientSecret": "secret"},
+            "include": [{"path": "Archive/Documents"}]})"))
+            .value();
+    return IServiceEndpoint::getSourceEndpoint(
+        {.jobConfig = job,
+         .taskConfig = job["config"],
+         .serviceConfig = job["config"]["service"],
+         .openMode = OPEN_MODE::SOURCE});
+}
+
+/// The item item-1 in Archive's drive Documents (drive-1), as a scan names
+/// it: its path by names, its unique URL by ids
+Entry sharepointFile(TextView path) {
+    Url url;
+    REQUIRE_NO_ERROR(
+        Url::toUrl("ms-sharepointcpp"_itv, engine::store::Path{path}, url));
+    Url root;
+    REQUIRE_NO_ERROR(Url::toUrl("ms-sharepointcpp"_itv, "", root));
+    Entry entry(url);
+    entry.objectId("obj1");
+    entry.version(1);
+    entry.name(url.fileName());
+    entry.uniqueName("item-1");
+    entry.uniqueUrl(root / "site-2" / "drive-1" / "item-1");
+    entry.size(5);
+    return entry;
+}
+
+/// The item lookup stat sends
+bool isItemLookup(const test::StandInRequest &request) {
+    return request.method == "GET" &&
+           request.path == "/v1.0/sites/site-2/drives/drive-1/items/item-1";
+}
+
+/// Throttled with Retry-After: 0, which the node gives up on after its
+/// retries without waiting
+test::StandInReply throttled() {
+    return test::StandInReply{
+        429,
+        {{"Content-Type", "application/json"}, {"Retry-After", "0"}},
+        R"({"error": {"code": "TooManyRequests"}})"};
+}
+}  // namespace msservices_test
+
+TEST_CASE(
+    "sharepoint: a stat whose lookup fails fails that object, and the task "
+    "goes on; only Graph's \"not there\" is deleted") {
+    // A failed lookup (no client, a request that failed or ran out of
+    // retries) was reported "deleted", so a SharePoint that could not be
+    // reached marked every object deleted
+    using namespace msservices_test;
+    auto answer = std::make_shared<Text>("throttled");
+    test::StandInProxy graph{[answer](const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (isItemLookup(request) && *answer == "throttled") return throttled();
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+
+    SECTION("a lookup that ran out of retries: the object fails") {
+        auto entry = sharepointFile("Archive/Documents/a.txt");
+        auto deleted = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(deleted);
+        REQUIRE(!deleted.value());
+        REQUIRE(entry.objectFailed());
+    }
+
+    SECTION("Graph's 404: deleted") {
+        *answer = "gone";
+        auto entry = sharepointFile("Archive/Documents/a.txt");
+        auto deleted = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(deleted);
+        REQUIRE(deleted.value());
+        REQUIRE(!entry.objectFailed());
+    }
+
+    (*endpoint)->putPipe(*pipe);
+}
