@@ -2540,12 +2540,33 @@ class TaskEngine(DAPBase):
         from here (R327): the server's end of the binding, never the
         snapshot's own mark, closes it.
 
+        The file handles the binding's nodes opened through ``self.files``
+        close with it (DA-6): a handle lives no longer than its binding.
+
         Args:
             correlation_id: The binding's request id.
         """
         binding = self._bindings.pop(correlation_id, None)
         if binding is not None and binding.trace_id is not None and self._task_metrics is not None:
             self._task_metrics.end_tree(binding.trace_id)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # No loop (a synchronous teardown): the engine's end closes every handle (release_engine)
+            return
+        loop.create_task(self._release_binding(correlation_id))
+
+    async def _release_binding(self, correlation_id: str) -> None:
+        """
+        Close one ended binding's file handles, never raising into the loop.
+
+        Args:
+            correlation_id: The binding's request id.
+        """
+        try:
+            await node_doors.release_binding(self, correlation_id)
+        except Exception as e:
+            self.debug_message(f'Error closing the binding file handles: {e}')
 
     @contextlib.contextmanager
     def request_in_flight(self, control_key: str) -> Iterator[None]:
