@@ -138,6 +138,37 @@ def test_a_port_the_schema_lets_through_as_text_is_a_warning_not_an_exception(no
     assert warnings == ['Port must be a whole number']
 
 
+@pytest.mark.parametrize('port', [9200, '9200', ' 9200 ', 9200.0], ids=['int', 'text', 'padded-text', 'whole-float'])
+def test_a_port_that_reads_as_a_whole_number_passes(warnings, port):
+    """A numeric string passed int() before the save stopped probing, and still passes."""
+    search_validator.check_elasticsearch({'index': 'docs', 'port': port})
+
+    assert warnings == []
+
+
+@pytest.mark.parametrize(
+    'port',
+    [float('nan'), float('inf'), float('-inf'), 9200.5, '9200.0', 'nine', None, [9200], True],
+    ids=['nan', 'infinity', 'minus-infinity', 'fraction', 'float-text', 'word', 'none', 'list', 'bool'],
+)
+def test_a_port_that_is_not_a_whole_number_is_a_warning_not_an_exception(warnings, port):
+    """NaN and Infinity used to raise at int(port); they, and a fraction, are reported instead."""
+    search_validator.check_elasticsearch({'index': 'docs', 'port': port})
+
+    assert warnings == ['Port must be a whole number']
+
+
+@pytest.mark.parametrize('port, port_words', [('nine', 'Port must be a whole number'), ('0', 'Port cannot be 0')])
+def test_every_check_runs_whatever_another_found(warnings, port, port_words):
+    """A bad index name does not hide a bad port: both are reported."""
+    search_validator.check_elasticsearch({'index': 'Bad/Index', 'port': port})
+
+    assert warnings == [
+        "Index name is invalid. Use 1-255 lowercase chars: letters, digits, '_', '-', '.'; no '/' or spaces",
+        port_words,
+    ]
+
+
 def test_the_validator_imports_no_client_or_probe_helper():
     """The probes' imports and helpers are gone with them."""
     source = Path(search_validator.__file__).read_text(encoding='utf-8')

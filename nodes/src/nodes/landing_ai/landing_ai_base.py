@@ -99,8 +99,6 @@ def no_api_key_sentence(title: str) -> str:
 #: What a sentence ends with when Landing.ai gave no words of its own, or its words are not shown (a 5xx).
 _SEE_THE_LOG = 'the run log holds its message'
 
-#: The most of Landing.ai's raw text the sanitizer is given, so a huge error page costs little to scan.
-_RAW_SCAN_LIMIT = 4000
 
 #: The prefix the SDK puts on a status error's message (landingai_ade/_base_client.py:518, "Error code: 422 - {...}").
 _SDK_PREFIX = re.compile(r'^Error code: \d{3}(?: - )?')
@@ -141,9 +139,7 @@ def _provider_words(error: BaseException) -> str:
         text = body
     if not text.strip():
         text = _SDK_PREFIX.sub('', str(getattr(error, 'message', '') or ''), count=1)
-    if len(text) > _RAW_SCAN_LIMIT:
-        # A key the cut splits would fall under the sanitizer's 24-character rule and show its head
-        text = re.sub(r'[A-Za-z0-9_\-*]+$', '', text[:_RAW_SCAN_LIMIT])
+    # The sanitizer bounds its own input (a key split by its cut is dropped whole)
     return sanitize_provider_message(text)
 
 

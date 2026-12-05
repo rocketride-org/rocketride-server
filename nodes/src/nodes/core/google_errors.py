@@ -49,13 +49,27 @@ that lacks a class classifies nothing under it. The names, as installed
   MalformedError :79 (a DefaultCredentialsError: a bad service-account body,
   raised by google/auth/_service_account_info.py:49), TimeoutError :103.
 
-Shared by db_firestore and tool_vertex_search; it may move into
-core/gcp_auth.py, which another change owns at the moment.
+Where a non-retryable RefreshError comes from (google-auth 2.63.3), which says
+whose credentials failed:
+
+- google/oauth2/_client.py:51 ``_handle_error_response``: the token endpoint
+  refused the sign-in (``invalid_grant``, ``invalid_client``, ...); the text is
+  ``"<error>: <error_description>"``. This is a service-account key's path
+  (and that of ADC's gcloud user credentials).
+  ``invalid_grant`` there also means a JWT whose ``iat``/``exp`` Google finds
+  out of range, that is, this server's clock is wrong.
+- google/auth/compute_engine/credentials.py:153 and :548: the metadata
+  server's TransportError (google/auth/compute_engine/_metadata.py:366, :377,
+  :406, "...from the Google Compute Engine metadata service..."; a 404 when
+  the instance has no service account) wrapped as ``RefreshError(caught_exc)``
+  from it; and :120, "Unexpected response from metadata server". Both are the
+  server's default credentials not being there, never a refused key.
+
+Shared by db_firestore and tool_vertex_search.
 """
 
 from __future__ import annotations
 
-import re
 from typing import Any, List, Optional
 
 #: Where a sentence points for the SDK's own words.
@@ -89,6 +103,27 @@ def _chain(error: BaseException) -> List[BaseException]:
     return chain
 
 
+def _from_metadata_server(error: BaseException) -> bool:
+    """
+    Whether a refresh failure came from the Compute Engine metadata server (the server's default credentials).
+
+    compute_engine/credentials.py:153 and :548 raise ``RefreshError(caught_exc)`` from the metadata server's
+    TransportError, so that error is the cause and its text the RefreshError's; :120 says "metadata server"
+    itself. gRPC carries only the text, inside its own.
+
+    Args:
+        error: A RefreshError, or the ServiceUnavailable gRPC raised for one.
+
+    Returns:
+        True for a metadata-server failure.
+    """
+    under = error.__cause__ or error.__context__
+    if under is not None and 'TransportError' in {cls.__name__ for cls in type(under).__mro__}:
+        return True
+    text = str(error).lower()
+    return 'metadata server' in text or 'metadata service' in text
+
+
 def _kind_of(error: BaseException) -> Optional[str]:
     """
     The fixed classification of one error by its class names, or None.
@@ -97,7 +132,8 @@ def _kind_of(error: BaseException) -> Optional[str]:
         error: One error of a chain.
 
     Returns:
-        ``'key refused'``, ``'no credentials'``, ``'TLS refused'``,
+        ``'key refused'``, ``'sign-in refused'`` (``invalid_grant``: the key,
+        or this server's clock), ``'no credentials'``, ``'TLS refused'``,
         ``'timed out'``, ``'unreachable'``, ``'permission denied'``,
         ``'not found'``, ``'rate limit'``, ``'HTTP <n>'``, ``'google error'``,
         or None for an error that is none of Google's.
@@ -108,7 +144,13 @@ def _kind_of(error: BaseException) -> Optional[str]:
         return 'key refused'
     if 'RefreshError' in names:
         # A retryable refresh failure is Google's token service failing, not the key
-        return 'google error' if getattr(error, 'retryable', False) else 'key refused'
+        if getattr(error, 'retryable', False):
+            return 'google error'
+        # compute_engine wraps the metadata server's failure as a non-retryable RefreshError: no default
+        # credentials on this server, not a key Google refused (see the module docstring)
+        if _from_metadata_server(error):
+            return 'no credentials'
+        return 'sign-in refused' if 'invalid_grant' in str(error) else 'key refused'
     if names & {'Unauthenticated', 'Unauthorized'}:
         return 'key refused'
     if 'DefaultCredentialsError' in names:
@@ -118,8 +160,11 @@ def _kind_of(error: BaseException) -> Optional[str]:
     if names & {'DeadlineExceeded', 'GatewayTimeout', 'RetryError', 'TimeoutError', 'ReadTimeout', 'ConnectTimeout'}:
         return 'timed out'
     if 'ServiceUnavailable' in names:
-        # gRPC reports a token its auth plugin was refused as UNAVAILABLE, the refusal only in its text
-        return 'key refused' if 'invalid_grant' in str(error) else 'unreachable'
+        # gRPC reports a credential its auth plugin could not refresh as UNAVAILABLE, the RefreshError's text
+        # inside its own ("Getting metadata from plugin failed with error: ..."): read it the same way
+        if 'invalid_grant' in str(error):
+            return 'sign-in refused'
+        return 'no credentials' if _from_metadata_server(error) else 'unreachable'
     if names & {'TransportError', 'ConnectionError', 'gaierror'}:
         return 'unreachable'
     if names & {'PermissionDenied', 'Forbidden'}:
@@ -182,9 +227,8 @@ def _said(error: BaseException) -> str:
         return ''
     for link in _chain(error):
         if 'GoogleAPICallError' in {cls.__name__ for cls in type(link).__mro__}:
-            # Cut before sanitizing, a partial key run dropped, so a cut key cannot slip under the 24-character rule
-            text = re.sub(r'[A-Za-z0-9_\-*]+$', '', str(getattr(link, 'message', '') or '')[:4000])
-            return sanitize_provider_message(text)
+            # The sanitizer bounds its own input (a key split by its cut is dropped whole)
+            return sanitize_provider_message(str(getattr(link, 'message', '') or ''))
     return ''
 
 
@@ -206,6 +250,17 @@ def sentence(title: str, error: BaseException, not_found: str, auth_type: Any = 
         if auth_type == 'adc':
             return f'{title}: Google refused the default credentials: choose a service account key on the node'
         return f"{title}: Google refused the service account key: check the node's {_KEY_FIELD}"
+    if kind == 'sign-in refused':
+        # invalid_grant is a bad key, or a token dated wrong by this server's clock: name both
+        if auth_type == 'adc':
+            return (
+                f"{title}: Google refused the default credentials' sign-in (invalid_grant): choose a service "
+                "account key on the node, and check that this server's clock is right"
+            )
+        return (
+            f"{title}: Google refused the service account's sign-in (invalid_grant): check the node's "
+            f"{_KEY_FIELD}, and that this server's clock is right"
+        )
     if kind == 'no credentials':
         return f'{title}: no Google credentials: choose a service account key on the node'
     if kind in ('TLS refused', 'timed out', 'unreachable'):
@@ -249,8 +304,7 @@ def _local_words(error: BaseException) -> str:
         from ai.common.egress_chat import sanitize_provider_message
     except ImportError:
         return ''
-    text = re.sub(r'[A-Za-z0-9_\-*]+$', '', str(error)[:4000]) if len(str(error)) > 4000 else str(error)
-    return sanitize_provider_message(text)
+    return sanitize_provider_message(str(error))
 
 
 def credentials_sentence(title: str, config: Any, error: BaseException, not_found: str) -> str:

@@ -70,7 +70,11 @@ the node's Host and Port" ("... check the node's Host" on the cloud profile,
 `TLS refused` in place of `unreachable`), or "Weaviate: Weaviate refused the
 key: check the node's API key" ("... check the node's Type of Weaviate host" on
 the local profile, which has no key field). Either can mean the selected profile
-does not match the service.
+does not match the service. A 403, which Weaviate sends for a key it knows whose
+roles do not permit the call, is not a refused key: it reads "Weaviate: Weaviate
+answered with an error (HTTP 403): " followed by Weaviate's own explanation, with
+any address or key in it removed (any other HTTP error status reads the same
+way). The full error stays in the run log.
 
 ### Collection
 

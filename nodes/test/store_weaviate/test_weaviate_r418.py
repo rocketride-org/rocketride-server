@@ -12,7 +12,8 @@ local collection-name check with its words, and no longer calls ``/v1/meta``,
 lists the collections or opens a gRPC channel. A refused key, an unreachable
 host or a closed gRPC port is named when the store opens its client
 (``weaviate.Store.__init__``), in one fixed sentence that carries neither the
-host, the key nor the client's text.
+host, the key nor the client's text. A 403 is not a refused key: it is named
+with its status and Weaviate's own words, sanitized (no host, URL or key).
 """
 
 import socket
@@ -183,6 +184,84 @@ def test_a_refused_cloud_key_names_the_api_key_field_without_the_key(monkeypatch
 
     assert str(error) == "Weaviate: Weaviate refused the key: check the node's API key"
     assert _KEY not in str(error)
+
+
+class _InsufficientPermissionsError(Exception):
+    """Stands in for weaviate-client 4.25's 403: ``status_code``, ``error`` the parsed body, ``message`` the text."""
+
+    def __init__(self, body, status_code=403):
+        self.message = f'forbidden! Unexpected status code: {status_code}, with response body: {body}.'
+        super().__init__(self.message)
+        self.status_code = status_code
+        self.error = body
+
+
+def _wrapped(cause):
+    """A client error raised from ``cause``, as the client wraps the transport's error."""
+    try:
+        raise cause
+    except BaseException as inner:
+        error = Exception('Connection to Weaviate failed.')
+        error.__cause__ = inner
+        return error
+
+
+@pytest.mark.parametrize('profile', ['local', 'cloud'])
+def test_a_403_is_not_a_refused_key_and_shows_weaviate_s_words(monkeypatch, profile):
+    """A 403 is a key Weaviate knows whose roles do not permit the call: its words say which."""
+    body = {'error': [{'message': "authorization, forbidden action: user 'reader' has insufficient permissions"}]}
+    forbidden = _InsufficientPermissionsError(body)
+
+    error = _open(monkeypatch, _raising(forbidden), profile=profile)
+
+    assert str(error) == (
+        "Weaviate: Weaviate answered with an error (HTTP 403): authorization, forbidden action: user 'reader' "
+        'has insufficient permissions'
+    )
+    assert error.__cause__ is forbidden
+
+
+def test_a_403_s_words_lose_the_host_and_the_key(monkeypatch):
+    body = {'error': [{'message': f'forbidden: key {_KEY} may not read https://{_HOST}:8080/v1/schema'}]}
+
+    error = _open(monkeypatch, _raising(_InsufficientPermissionsError(body)))
+
+    assert str(error).startswith('Weaviate: Weaviate answered with an error (HTTP 403): forbidden: key ')
+    assert _KEY not in str(error)
+    assert _HOST not in str(error)
+    assert 'refused the key' not in str(error)
+
+
+def test_a_403_with_no_words_points_to_the_run_log(monkeypatch):
+    forbidden = _InsufficientPermissionsError(None)
+    forbidden.message = ''
+
+    error = _open(monkeypatch, _raising(forbidden))
+
+    assert str(error) == 'Weaviate: Weaviate answered with an error (HTTP 403): the run log holds its message'
+
+
+def test_a_401_answer_is_a_refused_key(monkeypatch):
+    error = _open(monkeypatch, _raising(_InsufficientPermissionsError({'error': []}, status_code=401)), 'cloud')
+
+    assert str(error) == "Weaviate: Weaviate refused the key: check the node's API key"
+
+
+def test_a_refused_connection_under_urllib3_is_unreachable_not_timed_out(monkeypatch):
+    """urllib3 2's NewConnectionError (NameResolutionError under it) subclasses ConnectTimeoutError."""
+    from urllib3.exceptions import NameResolutionError, NewConnectionError
+
+    for cause in (NewConnectionError(None, 'Connection refused'), NameResolutionError(_HOST, None, OSError())):
+        error = _open(monkeypatch, _raising(_wrapped(cause)))
+
+        assert str(error) == "Weaviate: could not reach Weaviate (unreachable): check the node's Host and Port"
+
+
+def test_an_httpx_connect_timeout_is_still_timed_out(monkeypatch):
+    """An httpx ConnectTimeout, which 4.25 lets through on a connect that never answers, is a timeout."""
+    error = _open(monkeypatch, _raising(_wrapped(httpx.ConnectTimeout('timed out'))), profile='cloud')
+
+    assert str(error) == "Weaviate: could not reach Weaviate (timed out): check the node's Host"
 
 
 def test_a_failure_that_is_not_about_reaching_weaviate_is_left_as_it_is(monkeypatch):

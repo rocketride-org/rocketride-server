@@ -13,7 +13,10 @@ indexes. A refused key, an unreachable service or an existing index of the
 other type is named by the store's first call instead
 (``pinecone.Store._doesCollectionExist``), in one fixed sentence that carries
 neither the key nor the SDK's text; a data-plane call that fails the same way
-later (``pinecone.Store._index``) is named in the same sentence.
+later (``pinecone.Store._index``) is named in the same sentence. Every other
+failure of a call to Pinecone, a 403 included, is a sentence too: an answer
+with its status and Pinecone's own words, anything else with its kind and its
+words, both sanitized (no URL, host or key), the SDK's error as the cause.
 """
 
 import socket
@@ -247,33 +250,146 @@ class _ForbiddenError(Exception):
     status_code = 403
 
 
-def test_a_403_keeps_pinecone_s_explanation_and_is_not_called_a_refused_key():
+class _ApiError(Exception):
+    """Stands in for pinecone 10's ApiError: ``message`` is the server's words, ``body`` the parsed answer."""
+
+    def __init__(self, status_code, message, body=None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+        self.body = body
+
+
+class _PineconeValueError(ValueError):
+    """Stands in for pinecone 10's PineconeValueError, raised by the SDK's own checks before any request."""
+
+    def __init__(self, message):
+        super().__init__(message)
+        self.message = message
+
+
+def _shows_nothing_secret(sentence):
+    """The sentence carries no key, host or URL."""
+    for secret in (_KEY, 'https://', 'pinecone.io', 'svc.pinecone'):
+        assert secret not in sentence, secret
+
+
+def test_a_403_is_named_with_pinecone_s_words_not_as_a_refused_key():
     store = _store()
     quota = _ForbiddenError('Request failed. You have reached the storage limit of your plan.')
     store.client.Index.return_value.upsert.side_effect = quota
 
-    with pytest.raises(_ForbiddenError) as raised:
+    with pytest.raises(RuntimeError) as raised:
         store._index().upsert(vectors=[])
 
-    assert raised.value is quota
+    assert str(raised.value) == (
+        'Pinecone: Pinecone answered with an error (HTTP 403): '
+        'Request failed. You have reached the storage limit of your plan.'
+    )
+    assert raised.value.__cause__ is quota
 
 
-def test_a_data_plane_failure_that_is_not_about_reaching_pinecone_is_left_as_it_is():
+def test_a_403_s_words_lose_the_url_and_the_key():
     store = _store()
-    store.client.Index.return_value.query.side_effect = ValueError('vector dimension 3 does not match the index')
+    protected = _ApiError(
+        403,
+        'Deletion protection is enabled for index docs; disable it at https://app.pinecone.io/org/x/indexes '
+        f'(api key {_KEY})',
+    )
+    store.client.Index.return_value.delete.side_effect = protected
+
+    with pytest.raises(RuntimeError) as raised:
+        store._index().delete(filter={})
+
+    sentence = str(raised.value)
+    assert sentence.startswith(
+        'Pinecone: Pinecone answered with an error (HTTP 403): Deletion protection is enabled for index docs'
+    )
+    _shows_nothing_secret(sentence)
+    assert raised.value.__cause__ is protected
+
+
+def test_an_answer_with_no_message_reads_the_body_then_points_to_the_log():
+    store = _store()
+    store.client.has_index.side_effect = _ApiError(500, '', body={'error': {'message': 'Internal error'}})
+
+    with pytest.raises(RuntimeError) as raised:
+        store._doesCollectionExist()
+
+    assert str(raised.value) == 'Pinecone: Pinecone answered with an error (HTTP 500): Internal error'
+
+    store.client.has_index.side_effect = _ApiError(502, '')
+    with pytest.raises(RuntimeError) as raised:
+        store._doesCollectionExist()
+
+    assert str(raised.value) == 'Pinecone: Pinecone answered with an error (HTTP 502): the run log holds its message'
+
+
+def test_creating_the_index_at_its_quota_is_named_with_pinecone_s_words():
+    store = _store()
+    store.client.has_index.return_value = False
+    quota = _ForbiddenError('Request failed. You have reached the max serverless indexes allowed in project docs.')
+    store.client.create_index.side_effect = quota
+
+    with pytest.raises(RuntimeError) as raised:
+        store._createCollection(1536)
+
+    assert str(raised.value) == (
+        'Pinecone: Pinecone answered with an error (HTTP 403): '
+        'Request failed. You have reached the max serverless indexes allowed in project docs.'
+    )
+    assert raised.value.__cause__ is quota
+
+
+def test_reading_the_index_metric_is_named_too():
+    store = _store()
+    store.metric = None
+    store.client.describe_index.side_effect = _ApiError(404, 'Resource docs not found')
+
+    with pytest.raises(RuntimeError) as raised:
+        store._indexMetric()
+
+    assert str(raised.value) == 'Pinecone: Pinecone answered with an error (HTTP 404): Resource docs not found'
+
+
+def test_a_data_plane_failure_with_no_answer_is_named_with_its_kind_and_words():
+    store = _store()
+    mismatch = ValueError('vector dimension 3 does not match the index')
+    store.client.Index.return_value.query.side_effect = mismatch
     store.client.Index.return_value.dimension = 1536
 
-    with pytest.raises(ValueError, match='dimension'):
+    with pytest.raises(RuntimeError) as raised:
         store._index().query(vector=[1, 2, 3], top_k=1)
+
+    assert str(raised.value) == (
+        'Pinecone: the call to Pinecone failed (ValueError): vector dimension 3 does not match the index'
+    )
+    assert raised.value.__cause__ is mismatch
     assert store._index().dimension == 1536
 
 
-def test_a_failure_that_is_not_about_reaching_pinecone_is_left_as_it_is():
+def test_a_failure_with_no_answer_loses_the_url_and_the_key():
     store = _store()
-    store.client.has_index.side_effect = KeyError('name')
+    refused = _PineconeValueError(f'host https://docs-abc.svc.pinecone.io is not legal for api_key={_KEY}')
+    store.client.has_index.side_effect = refused
 
-    with pytest.raises(KeyError):
+    with pytest.raises(RuntimeError) as raised:
         store._doesCollectionExist()
+
+    sentence = str(raised.value)
+    assert sentence.startswith('Pinecone: the call to Pinecone failed (_PineconeValueError): host ')
+    _shows_nothing_secret(sentence)
+    assert raised.value.__cause__ is refused
+
+
+def test_a_failure_with_no_words_points_to_the_run_log():
+    store = _store()
+    store.client.has_index.side_effect = KeyError()
+
+    with pytest.raises(RuntimeError) as raised:
+        store._doesCollectionExist()
+
+    assert str(raised.value) == 'Pinecone: the call to Pinecone failed (KeyError): the run log holds its message'
 
 
 def test_an_index_of_the_other_type_is_reported_once(monkeypatch):

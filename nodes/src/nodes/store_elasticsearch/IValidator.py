@@ -32,6 +32,7 @@ loop, so nothing here calls the server: a wrong key or password, or an
 unreachable host, is reported when the node starts (``IGlobal.beginGlobal``).
 """
 
+import math
 import re
 from typing import Mapping
 
@@ -46,13 +47,46 @@ from .constants import BACKEND_OPENSEARCH
 INDEX_NAME_RE = re.compile(r'^[a-z0-9._-]{1,255}$')
 
 
+def port_number(port: object) -> int | None:
+    """
+    Read a stored port as a whole number, or None when it is not one.
+
+    An int is taken as it is, and so is a float with no fraction (9200.0),
+    which ``int()`` took before the save stopped probing. A string is
+    stripped and read by ``int()`` ("9200", " 9200 "), as the probe's
+    ``int(config['port'])`` read it. Anything else is not a port: a bool, a
+    float with a fraction, NaN or Infinity (``int()`` of either raises), a
+    blank string or a ${...} no variable filled (the schema passes both as
+    text), or any other type.
+
+    Args:
+        port: The stored value.
+
+    Returns:
+        The port, or None.
+    """
+    if isinstance(port, bool):
+        return None
+    if isinstance(port, int):
+        return port
+    if isinstance(port, float):
+        return int(port) if math.isfinite(port) and port.is_integer() else None
+    if isinstance(port, str):
+        try:
+            return int(port.strip())
+        except ValueError:
+            return None
+    return None
+
+
 def check_elasticsearch(config: Mapping) -> None:
     """
     Check the Elasticsearch config's index name and port.
 
-    Reports the first problem with ``warning()`` and never raises: the user
-    is still editing the node. A port that is not a number (blank, or a
-    ${...} no variable filled) is reported as such.
+    Reports each problem with ``warning()`` and never raises: the user is
+    still editing the node. Each check runs whatever the other found, so a
+    bad index name and a bad port are both reported. A port that is not a
+    whole number (``port_number``) is reported as such.
 
     Args:
         config: The resolved node config (index, port).
@@ -60,14 +94,10 @@ def check_elasticsearch(config: Mapping) -> None:
     index = (config['index'] or '').strip()
     if not INDEX_NAME_RE.fullmatch(index):
         warning("Index name is invalid. Use 1-255 lowercase chars: letters, digits, '_', '-', '.'; no '/' or spaces")
-        return
-    port = config['port']
-    # The schema passes a blank port and a ${...} no variable filled as text:
-    # neither is a port, and int() of either would raise out of the save
-    if isinstance(port, bool) or not isinstance(port, (int, float)):
+    port = port_number(config['port'])
+    if port is None:
         warning('Port must be a whole number')
-        return
-    if int(port) == 0:
+    elif port == 0:
         warning('Port cannot be 0')
 
 

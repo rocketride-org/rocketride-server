@@ -13,8 +13,8 @@ debug log only and stays on the raised error's cause.
 
 ``google_errors`` matches the SDK's classes by name, so the classes here are
 stand-ins with the SDK's names and hierarchy (google/api_core/exceptions.py,
-google/auth/exceptions.py); the same module sits in tool_vertex_search and the
-two copies must stay the same.
+google/auth/exceptions.py); the module is core/google_errors.py, which
+tool_vertex_search shares.
 """
 
 import importlib
@@ -111,6 +111,12 @@ def _chained(outer, inner):
     return outer
 
 
+def _caused(outer, inner):
+    """``outer`` raised ``from inner``, as compute_engine/credentials.py:154 raises its RefreshError."""
+    outer.__cause__ = inner
+    return outer
+
+
 # --- the classification ----------------------------------------------------------
 
 
@@ -121,6 +127,10 @@ def errors():
 
 _NOT_FOUND = "the database does not exist: check the node's Database ID and Project ID"
 _REACH = "could not reach Google ({}): check this server's network access to Google Cloud"
+_SIGN_IN = (
+    "Google refused the service account's sign-in (invalid_grant): check the node's Service Account Key JSON, "
+    "and that this server's clock is right"
+)
 
 
 @pytest.mark.parametrize(
@@ -129,11 +139,29 @@ _REACH = "could not reach Google ({}): check this server's network access to Goo
         (Unauthenticated(_SECRET), "Google refused the service account key: check the node's Service Account Key JSON"),
         (RefreshError(_SECRET), "Google refused the service account key: check the node's Service Account Key JSON"),
         (MalformedError(_SECRET), "Google refused the service account key: check the node's Service Account Key JSON"),
+        # invalid_grant is a bad key or a token dated wrong by this server's clock (google/oauth2/_client.py:51)
         (
-            ServiceUnavailable('Getting metadata from plugin failed: invalid_grant: Invalid JWT Signature.'),
-            "Google refused the service account key: check the node's Service Account Key JSON",
+            ServiceUnavailable('Getting metadata from plugin failed with error: invalid_grant: Invalid JWT Signature.'),
+            _SIGN_IN,
         ),
+        (RefreshError('invalid_grant: Invalid JWT: Token must be a short-lived token (60 minutes)'), _SIGN_IN),
         (DefaultCredentialsError(_SECRET), 'no Google credentials: choose a service account key on the node'),
+        # The metadata server's failure, wrapped by compute_engine/credentials.py:153, is no refused key
+        (
+            _caused(RefreshError(TransportError(_SECRET)), TransportError(_SECRET)),
+            'no Google credentials: choose a service account key on the node',
+        ),
+        (
+            RefreshError("Unexpected response from metadata server: service account info is missing 'email' field."),
+            'no Google credentials: choose a service account key on the node',
+        ),
+        (
+            ServiceUnavailable(
+                'Getting metadata from plugin failed with error: Failed to retrieve the Google Compute Engine '
+                'metadata service. Status: 404'
+            ),
+            'no Google credentials: choose a service account key on the node',
+        ),
         (ServiceUnavailable(_SECRET), _REACH.format('unreachable')),
         (DeadlineExceeded(_SECRET), _REACH.format('timed out')),
         (_chained(TransportError(_SECRET), SSLError(_SECRET)), _REACH.format('TLS refused')),
@@ -169,6 +197,20 @@ def test_each_failure_is_one_fixed_sentence(errors, error, tail):
 def test_a_refused_default_credential_points_to_a_service_account_key(errors):
     said = errors.sentence('Firestore', RefreshError(_SECRET), _NOT_FOUND, auth_type='adc')
     assert said == 'Firestore: Google refused the default credentials: choose a service account key on the node'
+
+
+def test_a_refused_default_credential_sign_in_names_the_clock_too(errors):
+    said = errors.sentence('Firestore', RefreshError('invalid_grant: Bad Request'), _NOT_FOUND, auth_type='adc')
+    assert said == (
+        "Firestore: Google refused the default credentials' sign-in (invalid_grant): choose a service account key "
+        "on the node, and check that this server's clock is right"
+    )
+
+
+def test_a_metadata_server_failure_under_adc_is_no_credentials(errors):
+    error = _caused(RefreshError(TransportError(_SECRET)), TransportError(_SECRET))
+    said = errors.sentence('Firestore', error, _NOT_FOUND, auth_type='adc')
+    assert said == 'Firestore: no Google credentials: choose a service account key on the node'
 
 
 def test_a_400_carries_googles_words_without_url_or_key(errors):
@@ -309,6 +351,15 @@ def test_a_database_that_does_not_exist_fails_the_start(node_module, monkeypatch
     with pytest.raises(RuntimeError) as raised:
         _start(monkeypatch, glb, _CONFIG, failure=NotFound(_SECRET))
     assert str(raised.value) == f'Firestore: {_NOT_FOUND}'
+
+
+def test_a_refused_sign_in_fails_the_start_naming_key_and_clock(node_module, monkeypatch):
+    glb, _inst, _logs = node_module
+    failure = ServiceUnavailable('Getting metadata from plugin failed with error: invalid_grant: Invalid JWT')
+    with pytest.raises(RuntimeError) as raised:
+        _start(monkeypatch, glb, _CONFIG, failure=failure)
+    assert str(raised.value) == f'Firestore: {_SIGN_IN}'
+    assert raised.value.__cause__ is failure
 
 
 def test_a_listing_refused_by_iam_only_warns_and_the_node_starts(node_module, monkeypatch):

@@ -79,8 +79,11 @@ processing fails; an empty service response is emitted as
 When TwelveLabs stops an analysis at its response length limit
 (`finish_reason` `length`), the node emits the partial text it returned and
 logs the warning "TwelveLabs: the analysis stopped at the response length
-limit (finish_reason length): the text is partial". An analysis error that
-comes with no text fails the video, naming TwelveLabs' error code.
+limit (finish_reason length): the text is partial". An analysis that comes
+back with an error and text but any other `finish_reason` keeps the text and
+logs "TwelveLabs: the analysis came back with an error (<code>) and with text:
+the text may be incomplete", quoting only TwelveLabs' error code. An analysis
+error that comes with no text fails the video, naming TwelveLabs' error code.
 
 ### Limits
 

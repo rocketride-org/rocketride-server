@@ -886,8 +886,8 @@ def test_an_inactive_old_block_loses_its_key_and_url_and_is_never_refused():
     assert not result.errors
     assert kept == {'custom': {'customModel': 'my-model', 'modelTotalTokens': 8192}}
     assert [w['message'] for w in result.warnings] == [
-        'removed custom.apikey, custom.serverbase, which llm_example no longer takes, '
-        'from settings of a profile the pipe does not select'
+        'removed custom.apikey, custom.serverbase from the settings of a profile the pipe does not select '
+        '(llm_example keeps no such setting there)'
     ]
     assert SECRET not in json.dumps(result.as_body())
 
@@ -898,8 +898,8 @@ def test_a_key_an_inactive_block_has_no_place_for_goes_with_the_warning_and_neve
     assert not result.errors
     assert kept == {'custom': {'customModel': 'my-model'}}
     assert [w['message'] for w in result.warnings] == [
-        'removed custom.stray, custom.apikey, which llm_example no longer takes, '
-        'from settings of a profile the pipe does not select'
+        'removed custom.stray, custom.apikey from the settings of a profile the pipe does not select '
+        '(llm_example keeps no such setting there)'
     ]
 
 

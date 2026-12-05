@@ -55,7 +55,7 @@ The node uses RocketRide's shared Google Cloud credential resolution and request
 
 Grant the credential enough IAM to read and write the documents the agent will touch. Listing collections is not required — see the startup probe under Notes.
 
-Saving the node checks the authentication type and that an uploaded key is present and parses as a JSON object; it never contacts Google or builds credentials. The credentials are resolved when the pipeline starts, where a problem is one sentence naming the field: "Firestore: Google refused the service account key: check the node's Service Account Key JSON", or "Firestore: no Google credentials: choose a service account key on the node".
+Saving the node checks the authentication type and that an uploaded key is present and parses as a JSON object; it never contacts Google or builds credentials. The credentials are resolved when the pipeline starts, where a problem is one sentence naming the field: "Firestore: Google refused the service account key: check the node's Service Account Key JSON", "Firestore: Google refused the service account's sign-in (invalid_grant): check the node's Service Account Key JSON, and that this server's clock is right" (Google answers `invalid_grant` for a bad key and for a token dated wrong by a server clock that is off), or "Firestore: no Google credentials: choose a service account key on the node" (also when the Compute Engine metadata server has no credentials to give).
 
 ## Limitations
 

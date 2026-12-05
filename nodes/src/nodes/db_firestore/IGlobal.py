@@ -55,7 +55,7 @@ TITLE = 'Firestore'
 NOT_FOUND = "the database does not exist: check the node's Database ID and Project ID"
 
 #: A failure of the start's collection listing that no narrower IAM role explains: the node cannot work.
-_FATAL_AT_START = ('key refused', 'no credentials', 'not found')
+_FATAL_AT_START = ('key refused', 'sign-in refused', 'no credentials', 'not found')
 
 
 class IGlobal(IGlobalBase):
@@ -111,7 +111,7 @@ class IGlobal(IGlobalBase):
 
         # Optional connectivity probe. Listing collections needs broader IAM
         # than document get/set, so a refusal of access only warns and narrowly
-        # scoped service accounts can still start; a refused key, no
+        # scoped service accounts can still start; a refused key or sign-in, no
         # credentials or a missing database cannot work at all and fail here.
         try:
             next(self.client.collections(), None)

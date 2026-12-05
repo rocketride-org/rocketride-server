@@ -1339,7 +1339,7 @@ class _Component:
 
     def place_inactive_block(self, out: Dict[str, Any], name: str, block: Mapping[str, Any]) -> List[str]:
         """
-        Write an old inactive block that names a new branch under that branch, less what the node no longer takes.
+        Write an old inactive block that names a new branch under that branch, less what has no place there.
 
         The old node never read a block its profile did not select, so nothing
         that ran depends on it; it is kept so switching back finds its values
@@ -1410,15 +1410,15 @@ class _Component:
             if branch is not None and branch != selector.default:
                 _set_path(out, selector.path, branch)
         # A switched-away block that names a real branch survives (plan 5.6.2), less the keys
-        # the node no longer takes: its old apikey and serverbase go as the active block's do,
+        # that have no place under it: its old apikey and serverbase go as the active block's do,
         # named in one warning, since the person never sees a block the pipe does not select
         inactive_gone: List[str] = []
         for key, block in self.inactive_branch_blocks(config, profile).items():
             inactive_gone.extend(self.place_inactive_block(out, key, block))
         if inactive_gone:
             self.warnings.append(
-                f'removed {", ".join(inactive_gone)}, which {self.provider} no longer takes, '
-                'from settings of a profile the pipe does not select'
+                f'removed {", ".join(inactive_gone)} from the settings of a profile the pipe does not select '
+                f'({self.provider} keeps no such setting there)'
             )
 
         for key, value in user.items():

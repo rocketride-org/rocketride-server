@@ -38,7 +38,7 @@ from rocketlib import IValidatorBase, warning
 
 import nodes.core.gcp_auth as gcp_auth
 
-#: The words core/gcp_auth.py refuses a key that is not a JSON object with once the Egres change (340) lands.
+#: The words for a key that is not a JSON object, which core/gcp_auth.py's parser does not refuse itself.
 _NOT_AN_OBJECT = (
     'The Service Account JSON key is not a JSON object: upload the key file Google Cloud gave for the service account.'
 )
@@ -63,8 +63,8 @@ class IValidator(IValidatorBase):
         try:
             # The authType and the uploaded key, parsed without google-auth
             key_info = gcp_auth._parse_auth_config(config)
-            # A key of JSON null, a list, a string or a number would start as ADC. Once 340 lands,
-            # _parse_auth_config refuses it itself in the same words and this check is redundant but harmless
+            # A key of JSON null, a list, a string or a number would start as ADC. Once core/gcp_auth's
+            # parser refuses a non-object key itself, in the same words, this check is redundant but harmless
             if config.get('authType', 'adc') == 'service_account' and not isinstance(key_info, dict):
                 raise gcp_auth.GCPAuthError(_NOT_AN_OBJECT)
         except gcp_auth.GCPAuthError as e:

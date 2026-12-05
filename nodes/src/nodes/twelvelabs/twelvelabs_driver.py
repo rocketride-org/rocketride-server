@@ -36,7 +36,7 @@ before anything is sent, and never calls the SDK's ``multipart_upload``.
 
 import os
 import time
-from typing import Any, List
+from typing import Any, List, Optional
 
 from rocketlib import debug, warning
 
@@ -59,6 +59,22 @@ POLL_SECONDS = 5
 #: cannot change a pipe's output unseen: pegasus1.5 is analyze's documented default in SDK 1.3.8. The index the
 #: node made before asked for pegasus1.2, which only the index path offered.
 MODEL_NAME = 'pegasus1.5'
+
+
+def error_warning(code: Optional[str]) -> str:
+    """
+    The warning for an analysis that came back with an error and text, not stopped at the length limit.
+
+    Args:
+        code: TwelveLabs' error code (``AnalyzeTaskError.code``), which it may omit.
+
+    Returns:
+        The warning the node logs; it quotes the code only, never TwelveLabs' message.
+    """
+    return (
+        f'TwelveLabs: the analysis came back with an error ({code or "no code given"}) and with text: '
+        'the text may be incomplete'
+    )
 
 
 def too_large_message(name: str, size: int) -> str:
@@ -92,8 +108,8 @@ def process_video(client: Any, video_path: str, instructions: List[str], name: s
         name:         The object's name, used only to name the video in a refusal.
 
     Returns:
-        Generated text from TwelveLabs; partial text, with a warning logged, when the analysis stopped at the
-        response length limit.
+        Generated text from TwelveLabs; with a warning logged, partial text when the analysis stopped at the
+        response length limit (``finish_reason`` ``length``), or the text that came with any other error.
 
     Raises:
         ValueError: The video is larger than a direct upload carries.
@@ -137,17 +153,23 @@ def process_video(client: Any, video_path: str, instructions: List[str], name: s
 
         debug(f'TwelveLabs: generating text, asset_id={asset_id}')
         result = client.analyze(model_name=MODEL_NAME, video=VideoContext_AssetId(asset_id=asset_id), prompt=prompt)
+        finish_reason = getattr(result, 'finish_reason', None)
         if result.error is not None:
             # The provider's own words go to the log only, never into the node's message or warning
-            debug(f'TwelveLabs: analysis error {result.error.code}: {result.error.message}')
-            # In SDK 1.3.8 a synchronous analysis's error is a warning: the answer stopped at the response length
-            # limit (finish_reason length) and the partial text is in data. A real failure is an HTTP error the
-            # SDK raises. So the text is kept and the truncation said; only an error with no text fails the video
+            debug(f'TwelveLabs: analysis error {result.error.code} ({finish_reason}): {result.error.message}')
+            # In SDK 1.3.8 a synchronous analysis's error is a warning, the partial text in data
+            # (types/analyze_task_error.py): a real failure is an HTTP error the SDK raises. So text that came
+            # is kept and only an error with no text fails the video
             if not result.data:
                 raise RuntimeError(
                     f'TwelveLabs could not analyze this video ({result.error.code or "no reason given"})'
                 )
+        # The SDK says to read finish_reason for truncation, never the error's text (types/analyze_task_error.py);
+        # an error with text and any other finish_reason is said by its code, not called a length limit
+        if finish_reason == 'length':
             warning(TRUNCATED_WARNING)
+        elif result.error is not None:
+            warning(error_warning(result.error.code))
         generated_text = result.data or ''
         debug(f'TwelveLabs: generated text length={len(generated_text)}')
         return generated_text

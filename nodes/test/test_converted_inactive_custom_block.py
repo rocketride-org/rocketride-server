@@ -103,8 +103,8 @@ def test_an_old_custom_block_left_behind_keeps_its_model_and_loses_its_key_and_u
     assert not result.errors
     assert kept == {'custom': {'customModel': 'm'}}
     assert (
-        'removed custom.apikey, custom.serverbase, which llm_glm no longer takes, '
-        'from settings of a profile the pipe does not select'
+        'removed custom.apikey, custom.serverbase from the settings of a profile the pipe does not select '
+        '(llm_glm keeps no such setting there)'
     ) in _messages(result.warnings)
     assert SECRET not in json.dumps(result.as_body())
 

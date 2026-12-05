@@ -89,8 +89,12 @@ the key: check the node's API key" and a service it cannot reach as "Pinecone:
 could not reach Pinecone (unreachable): check this server's network access to
 Pinecone" (or `timed out` / `TLS refused` in place of `unreachable`). Every later
 call to the index (query, upsert, update, delete) names the same failures in the
-same words. A 403, which Pinecone sends for a valid key whose roles, quota or a
-deletion-protection setting refuse the operation, keeps Pinecone's explanation.
+same words. Any other answer, a 403 included (Pinecone sends it for a valid key
+whose roles, quota or a deletion-protection setting refuse the operation), reads
+"Pinecone: Pinecone answered with an error (HTTP 403): " followed by Pinecone's
+own explanation, with any address or key in it removed; a failure with no answer
+from Pinecone reads "Pinecone: the call to Pinecone failed (" with the error's
+kind and its words. The full error stays in the run log.
 Rotate or replace the key when authentication fails rather than changing the
 collection name. Keep one key per intended service boundary when the node should
 not see every index available to a broader application credential.

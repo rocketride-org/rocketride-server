@@ -447,6 +447,51 @@ def test_a_truncated_analysis_returns_its_partial_text_with_a_warning(node, monk
     assert upstream.calls()[-1] == ('DELETE', '/assets/asset-1')
 
 
+def test_an_error_with_text_and_no_length_finish_is_warned_by_its_code_not_as_truncation(node, monkeypatch, tmp_path):
+    """Only finish_reason length is truncation (types/analyze_task_error.py); another error with text keeps the
+    text and is warned by TwelveLabs' code, never its message.
+    """
+    answered = {
+        'id': 'gen-1',
+        'data': 'A cat plays the piano.',
+        'finish_reason': 'stop',
+        'error': {'code': 'some_code', 'message': 'provider words'},
+    }
+    upstream, warnings, video = _analyzed(node, monkeypatch, tmp_path, answered)
+    with upstream:
+        iglobal = _started(node, monkeypatch, upstream)
+        text = node.driver.process_video(iglobal.client, video, [])
+
+    assert text == 'A cat plays the piano.'
+    assert warnings == [
+        'TwelveLabs: the analysis came back with an error (some_code) and with text: the text may be incomplete'
+    ]
+    assert upstream.calls()[-1] == ('DELETE', '/assets/asset-1')
+
+
+def test_an_error_with_text_and_no_code_or_finish_reason_says_no_code_was_given(node, monkeypatch, tmp_path):
+    answered = {'id': 'gen-1', 'data': 'A cat plays the piano.', 'error': {'message': 'provider words'}}
+    upstream, warnings, video = _analyzed(node, monkeypatch, tmp_path, answered)
+    with upstream:
+        iglobal = _started(node, monkeypatch, upstream)
+        assert node.driver.process_video(iglobal.client, video, []) == 'A cat plays the piano.'
+
+    assert warnings == [
+        'TwelveLabs: the analysis came back with an error (no code given) and with text: the text may be incomplete'
+    ]
+
+
+def test_a_complete_analysis_logs_no_warning(node, monkeypatch, tmp_path):
+    upstream, warnings, video = _analyzed(
+        node, monkeypatch, tmp_path, {'id': 'gen-1', 'data': 'A cat plays the piano.', 'finish_reason': 'stop'}
+    )
+    with upstream:
+        iglobal = _started(node, monkeypatch, upstream)
+        assert node.driver.process_video(iglobal.client, video, []) == 'A cat plays the piano.'
+
+    assert warnings == []
+
+
 def test_an_analysis_error_with_no_text_fails_the_video_by_its_code(node, monkeypatch, tmp_path):
     """An error with no data has nothing to keep: it fails, naming TwelveLabs' code only, and the asset is deleted."""
     failed = {'id': 'gen-1', 'finish_reason': 'length', 'error': {'code': 'some_code', 'message': 'provider words'}}
