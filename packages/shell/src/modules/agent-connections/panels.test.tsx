@@ -764,6 +764,29 @@ test('turning every bucket off brings back the buckets a saved connection names 
 	assert.deepEqual(form(tree).config.scopes, ['logs', 'photos']);
 });
 
+test('typing "*" into the bucket list keeps the unsaved buckets named before it, for turning every bucket off', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const saved = data.connections[0];
+	const fields = [{ name: 'scopes', path: 'scopes', type: 'array', title: 'Buckets', item: { name: 'bucket', type: 'string', title: 'Bucket' } }] as unknown as IConnectionType['fields'];
+	const buckets: IConnectionType = { type: 's3', label: 'Amazon S3', fields, scopePatterns: true };
+	const toggle = (tree: React.ReactElement): AnyProps => propsOf(find(tree, (element) => element.type === BooleanWidget), 'reach toggle');
+	const form = (tree: React.ReactElement): AnyProps => propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form');
+
+	// A new connection (CodeRabbit #3742 round 4): logs typed, never saved, then "*" typed beside it
+	const panel = shallow(ConnectionPanel, { type: buckets, level: saved.level, ctx: data.ctx, actions: store.actions, onClose: () => undefined });
+	let tree = panel.render();
+	form(tree).onChange({ scopes: ['logs'] });
+	tree = panel.render();
+	form(tree).onChange({ scopes: ['logs', '*'] });
+	tree = panel.render();
+	assert.equal(toggle(tree).value, true);
+	// Turning every bucket off names logs again, though no save ever held it
+	toggle(tree).onChange(false);
+	tree = panel.render();
+	assert.deepEqual(form(tree).config.scopes, ['logs']);
+});
+
 // =============================================================================
 // TEST FOR THIS NODE
 // =============================================================================

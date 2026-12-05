@@ -245,6 +245,18 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	const current = baseline.connection;
 
 	/**
+	 * An edit made in the form: one that puts every bucket ("*") among the
+	 * buckets enters every-bucket mode, so the named ones it held, saved or
+	 * not, are kept aside first, as the toggle keeps them.
+	 *
+	 * @param next - The config the form now holds.
+	 */
+	const handleFormChange = (next: IConfigTree): void => {
+		if (scopeChoice === 'named' && scopeChoiceOf(type, next) === 'every') namedScopes.current = keptScopes(namedScopes.current, config.scopes);
+		setConfig(next);
+	};
+
+	/**
 	 * Commits the validated values: adds (then returns to the opener) or saves
 	 * (the panel stays open, clean).
 	 *
@@ -425,7 +437,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				{type &&
 					(fields ? (
 						<OAuthEnvProvider value={NO_OAUTH}>
-							<NodeConfigForm key={type.type} ref={formRef} schema={schema} config={config} onChange={setConfig} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={busy !== null} />
+							<NodeConfigForm key={type.type} ref={formRef} schema={schema} config={config} onChange={handleFormChange} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={busy !== null} />
 							{/* A storage type's reach, under its bucket list (its last field): off, the named buckets; on, every one in the account */}
 							{scopeChoice && scopeWords && (
 								<PropertyField id={EVERY_SCOPE_ID} title={everyScopeLabel(scopeWords)} description={everyScopeHelp(scopeWords)}>
