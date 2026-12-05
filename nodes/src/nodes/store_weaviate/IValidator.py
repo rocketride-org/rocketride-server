@@ -48,13 +48,18 @@ def check_collection(config: Mapping) -> None:
     Check the collection name against Weaviate's rule (no existence check).
 
     Reports a problem with ``warning()`` and never raises: the user is still
-    editing the node.
+    editing the node. A name that is not text is a problem too: the resolver
+    skips the type check for a value holding a ${...}, a list or dict holding
+    one included.
 
     Args:
         config: The resolved node config (``collection``).
     """
-    collection = (config['collection'] or '').strip()
-    if not WEAVIATE_COLLECTION_RE.fullmatch(collection):
+    collection = config['collection'] or ''
+    if not isinstance(collection, str):
+        warning('Collection name must be text')
+        return
+    if not WEAVIATE_COLLECTION_RE.fullmatch(collection.strip()):
         warning(
             'Start with uppercase; only letters/numbers/underscore; no spaces or special characters '
             '(/ , . : ; \' " { } ( ) % ^ & $ # @ - ! ? * + = [ ] | \\ ~ < >).'

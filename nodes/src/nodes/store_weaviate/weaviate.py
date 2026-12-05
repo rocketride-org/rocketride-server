@@ -48,6 +48,8 @@ import weaviate.classes.config as wc
 
 from weaviate.exceptions import UnexpectedStatusCodeError, WeaviateBaseError
 
+from rocketlib import debug
+
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
 
@@ -215,12 +217,36 @@ def _answered_message(e: BaseException) -> str | None:
     return f'Weaviate: Weaviate answered with an error (HTTP {status}): {said or _SEE_THE_LOG}'
 
 
+def _log_failed_start(e: BaseException) -> None:
+    """
+    Write what the client raised to the engine log, sanitized, before a sentence replaces it.
+
+    The engine keeps only ``str()`` of what a node raises, not its
+    ``__cause__``, so the client's own error reaches no log unless it is
+    written here. Its type and its text go to ``debug``, the text through
+    ``ai.common.egress_chat.sanitize_provider_message`` (no URL, host or
+    key, one bounded line); never the raw text.
+
+    Args:
+        e: What the client raised.
+    """
+    said = ''
+    try:
+        # Imported here, as in _answered_message: only a failed start needs the egress module
+        from ai.common.egress_chat import sanitize_provider_message
+    except ImportError:
+        pass
+    else:
+        said = sanitize_provider_message(str(e))
+    debug(f'Weaviate: the client start raised {type(e).__name__}: {said or "(no message)"}')
+
+
 def _first_use_message(profile: str, reason: str, e: BaseException) -> str:
     """
     The sentence a failed client start raises: the cause, and the node's field to fix.
 
-    Never the host, the key or the client's text: the chained exception
-    keeps those for the log.
+    Never the host, the key or the client's text: ``_log_failed_start``
+    writes the client's error to the engine log, sanitized.
 
     Args:
         profile: The host type, ``'cloud'`` or ``'local'``.
@@ -311,9 +337,12 @@ class Store(DocumentStoreBase):
         except Exception as e:
             reason = _first_use_reason(e)
             if reason is not None:
+                # The engine keeps only the sentence's str(), not the chained error
+                _log_failed_start(e)
                 raise RuntimeError(_first_use_message(profile, reason, e)) from e
             answered = _answered_message(e)
             if answered is not None:
+                _log_failed_start(e)
                 raise RuntimeError(answered) from e
             raise
 

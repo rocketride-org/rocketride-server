@@ -80,6 +80,9 @@ _KEY_FIELD = 'Service Account Key JSON'
 _AUTH_FIELD = 'Authentication Type'
 _PROJECT_FIELD = 'Project ID'
 
+#: Google's answers that a retry cannot change: beneath a RetryError, one of these is the reason, not the timeout.
+_REFUSALS = ('key refused', 'sign-in refused', 'no credentials', 'permission denied', 'not found')
+
 
 def _chain(error: BaseException) -> List[BaseException]:
     """
@@ -132,8 +135,9 @@ def _kind_of(error: BaseException) -> Optional[str]:
         error: One error of a chain.
 
     Returns:
-        ``'key refused'``, ``'sign-in refused'`` (``invalid_grant``: the key,
-        or this server's clock), ``'no credentials'``, ``'TLS refused'``,
+        ``'key refused'`` (``invalid_client`` among them), ``'sign-in
+        refused'`` (``invalid_grant``: the key, or this server's clock),
+        ``'no credentials'``, ``'TLS refused'``,
         ``'timed out'``, ``'unreachable'``, ``'permission denied'``,
         ``'not found'``, ``'rate limit'``, ``'HTTP <n>'``, ``'google error'``,
         or None for an error that is none of Google's.
@@ -164,6 +168,10 @@ def _kind_of(error: BaseException) -> Optional[str]:
         # inside its own ("Getting metadata from plugin failed with error: ..."): read it the same way
         if 'invalid_grant' in str(error):
             return 'sign-in refused'
+        # invalid_client is the token endpoint refusing the key itself (deleted, disabled, not Google's), as
+        # the RefreshError branch above reads it: no clock is involved, so it is not named invalid_grant
+        if 'invalid_client' in str(error):
+            return 'key refused'
         return 'no credentials' if _from_metadata_server(error) else 'unreachable'
     if names & {'TransportError', 'ConnectionError', 'gaierror'}:
         return 'unreachable'
@@ -185,9 +193,16 @@ def classify(error: BaseException) -> Optional[str]:
     """
     The fixed classification of a failed Google call, read along its chain.
 
-    The outermost error that is Google's decides, except that a transport
-    failure is named by what lies under it when that is a TLS refusal or a
-    timeout (google-auth wraps both in a TransportError).
+    The outermost error that is Google's decides, with two exceptions:
+
+    - A ``RetryError`` says only that the retries ran out; the last attempt's
+      error lies beneath it (google/api_core/retry/retry_base.py:160 sets it
+      as the ``cause``, :216 raises ``from`` it). When that error is a refusal
+      no retry changes (:data:`_REFUSALS`), the refusal decides, so a refused
+      key or sign-in is never masked as 'timed out'. Anything else beneath it
+      (an unreachable service, a 5xx, nothing) leaves it 'timed out'.
+    - A transport failure is named by what lies under it when that is a TLS
+      refusal or a timeout (google-auth wraps both in a TransportError).
 
     Args:
         error: What the call raised.
@@ -195,9 +210,14 @@ def classify(error: BaseException) -> Optional[str]:
     Returns:
         The classification (see :func:`_kind_of`), or None.
     """
-    kinds = [kind for kind in (_kind_of(link) for link in _chain(error)) if kind]
-    if not kinds:
+    links = [(link, kind) for link, kind in ((link, _kind_of(link)) for link in _chain(error)) if kind]
+    if not links:
         return None
+    kinds = [kind for _link, kind in links]
+    if 'RetryError' in {cls.__name__ for cls in type(links[0][0]).__mro__}:
+        for deeper in kinds[1:]:
+            if deeper in _REFUSALS:
+                return deeper
     if kinds[0] == 'unreachable':
         for deeper in ('TLS refused', 'timed out'):
             if deeper in kinds:

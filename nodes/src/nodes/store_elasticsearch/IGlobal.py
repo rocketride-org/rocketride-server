@@ -151,11 +151,20 @@ class IGlobal(IGlobalBase):
         # The save no longer probes (R418): the start names what fails every call
         field = 'Deployment Type' if config['profile'] == 'self-managed' else 'API key'
         # elasticsearch-py's info() takes no timeout; options() returns a copy of
-        # the client on the same transport with its own request timeout
-        # (elasticsearch 8.19 _sync/client/__init__.py:503, request_timeout at :511)
+        # the client on the same transport with its own request timeout and
+        # retry settings (elasticsearch 8.19 _sync/client/__init__.py:503,
+        # request_timeout at :511, max_retries, retry_on_status and
+        # retry_on_timeout at :513-515). The timeout bounds one attempt and the
+        # transport retries 3 times (429, 502, 503 and 504 among them), so the
+        # probe makes one attempt; the store's own calls keep their retries
         client = self.store.client
         self._check_reachable(
-            lambda: client.options(request_timeout=START_CHECK_TIMEOUT).info(),
+            lambda: client.options(
+                request_timeout=START_CHECK_TIMEOUT,
+                max_retries=0,
+                retry_on_status=(),
+                retry_on_timeout=False,
+            ).info(),
             "Elasticsearch: Elasticsearch refused the key: check the node's " + field,
             "Elasticsearch: could not reach Elasticsearch ({reason}): check the node's Host and Port",
         )
@@ -194,13 +203,32 @@ class IGlobal(IGlobalBase):
         field = 'Username and Password' if use_auth else 'Authentication'
         # opensearch-py's query_params wrapper moves request_timeout into the
         # call's params, which the transport reads as that request's timeout
-        # (opensearch-py 3.2 client/utils.py:166, transport.py:512)
-        client = self.client.client
-        self._check_reachable(
-            lambda: client.info(request_timeout=START_CHECK_TIMEOUT),
-            "OpenSearch: OpenSearch refused the sign-in: check the node's " + field,
-            "OpenSearch: could not reach OpenSearch ({reason}): check the node's Host",
+        # (opensearch-py 3.2 client/utils.py:166, transport.py:512). The timeout
+        # bounds one attempt, and the transport retries a connection error and
+        # 502, 503 and 504 up to max_retries (3) times; opensearch-py has no
+        # per-call retry setting (no options(), and perform_request reads the
+        # transport's own max_retries, transport.py:414), so the probe runs on
+        # a client of its own that makes one attempt, closed after it. The
+        # store's client keeps its retries
+        probe = OpenSearchClient(
+            host=self.host,
+            username=username,
+            password=password,
+            verify_certs=False,
+            ssl_show_warn=False,
+            max_retries=0,
+            retry_on_status=(),
+            retry_on_timeout=False,
         )
+        try:
+            client = probe.client
+            self._check_reachable(
+                lambda: client.info(request_timeout=START_CHECK_TIMEOUT),
+                "OpenSearch: OpenSearch refused the sign-in: check the node's " + field,
+                "OpenSearch: could not reach OpenSearch ({reason}): check the node's Host",
+            )
+        finally:
+            probe.close()
 
         self._load_search_flags(config)
         debug(f'OpenSearch beginGlobal host={self.host} collection={self.collection}')
@@ -209,9 +237,9 @@ class IGlobal(IGlobalBase):
         """
         Make the node's first call to the server and name what fails every call after it.
 
-        The call is ``info()`` with its own ``START_CHECK_TIMEOUT``, so a host
-        that never answers stops the start in the probe's 10 seconds rather
-        than the store client's 60; ``info()`` raises where a ping answers
+        The call is ``info()`` with its own ``START_CHECK_TIMEOUT`` and no
+        retries, so a host that never answers stops the start in the probe's
+        10 seconds rather than the store client's 60; ``info()`` raises where a ping answers
         False. A refused credential, TLS, a timeout or no connection is raised
         as one fixed sentence that carries neither the host, the credential
         nor the client's text (that stays chained, for the log). Any other

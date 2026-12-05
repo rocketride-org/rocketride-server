@@ -102,6 +102,22 @@ def test_a_bad_collection_name_still_warns_with_its_words(no_network, warnings):
     ]
 
 
+def test_a_list_holding_a_placeholder_is_a_warning_not_an_exception(no_network, warnings):
+    """The resolver skips the type check for any value holding a ${...}; .strip() of the list used to raise."""
+    _validator(collection=['${ROCKETRIDE_COLLECTION}']).validateConfig()
+
+    assert warnings == ['Collection name must be text']
+
+
+@pytest.mark.parametrize(
+    'collection', [['${ROCKETRIDE_COLLECTION}'], {'name': '${ROCKETRIDE_COLLECTION}'}], ids=['list', 'dict']
+)
+def test_a_collection_that_is_not_text_is_a_warning(warnings, collection):
+    weaviate_validator.check_collection({'collection': collection})
+
+    assert warnings == ['Collection name must be text']
+
+
 def test_the_validator_imports_no_client_or_probe_helper():
     """The probe's imports and helpers are gone with it."""
     source = Path(weaviate_validator.__file__).read_text(encoding='utf-8')
@@ -143,14 +159,16 @@ def _raising(error):
     return connect
 
 
-def _open(monkeypatch, connect, profile='local'):
-    """Open a store whose client connect is ``connect``; return what it raised."""
+def _open(monkeypatch, connect, profile='local', logged=None):
+    """Open a store whose client connect is ``connect``; return what it raised (its debug lines into ``logged``)."""
     store_class = _load_store_class()
     monkeypatch.setitem(
         store_class.__init__.__globals__,
         'weaviate',
         types.SimpleNamespace(connect_to_local=connect, connect_to_weaviate_cloud=connect),
     )
+    if logged is not None:
+        monkeypatch.setitem(store_class.__init__.__globals__, 'debug', logged.append)
     config = {
         'collection': 'ROCKETRIDE',
         'host': _HOST,
@@ -262,6 +280,31 @@ def test_an_httpx_connect_timeout_is_still_timed_out(monkeypatch):
     error = _open(monkeypatch, _raising(_wrapped(httpx.ConnectTimeout('timed out'))), profile='cloud')
 
     assert str(error) == "Weaviate: could not reach Weaviate (timed out): check the node's Host"
+
+
+def test_an_unreachable_server_s_own_error_reaches_the_engine_log_sanitized(monkeypatch):
+    """The engine keeps only str() of the raised sentence, not its __cause__: the client's error is logged first."""
+    logged = []
+
+    _open(monkeypatch, _refused_connection, logged=logged)
+
+    assert len(logged) == 1
+    assert logged[0].startswith(
+        'Weaviate: the client start raised _WeaviateStartUpError: Could not connect to Weaviate'
+    )
+    assert _HOST not in logged[0]
+
+
+def test_a_403_s_own_error_reaches_the_engine_log_sanitized(monkeypatch):
+    body = {'error': [{'message': f'forbidden: key {_KEY} may not read https://{_HOST}:8080/v1/schema'}]}
+    logged = []
+
+    _open(monkeypatch, _raising(_InsufficientPermissionsError(body)), logged=logged)
+
+    assert len(logged) == 1
+    assert logged[0].startswith('Weaviate: the client start raised _InsufficientPermissionsError: forbidden!')
+    assert _KEY not in logged[0]
+    assert _HOST not in logged[0]
 
 
 def test_a_failure_that_is_not_about_reaching_weaviate_is_left_as_it_is(monkeypatch):

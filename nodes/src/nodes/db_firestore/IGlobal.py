@@ -250,7 +250,8 @@ class IGlobal(IGlobalBase):
             GatewayError: This engine has no egress proxy, or the node has no connection.
             RuntimeError: The node names no project, the client could not be
                 opened, or the collection listing found a refused key or
-                sign-in or no such database.
+                sign-in or no such database (the client and its channel are
+                closed first).
         """
         if firestore is None:
             raise ImportError('google-cloud-firestore is not installed.')
@@ -281,8 +282,12 @@ class IGlobal(IGlobalBase):
         except Exception as e:
             debug(f'db_firestore: collection listing failed: {logged(e)}')
             if classify(e) in _FATAL_AT_START:
-                # The node will not run: its channel to the proxy is not left open
-                self.endGlobal()
+                # The engine calls no endGlobal for a start that fails, so the client and its channel to the
+                # proxy are closed here; a failed close only logs, so the person still sees why the start failed
+                try:
+                    self.endGlobal()
+                except Exception as close_error:
+                    debug(f'db_firestore: closing the client failed: {type(close_error).__name__}')
                 raise RuntimeError(say(e)) from e
             warning(
                 f'Firestore: listing collections at start failed ({classify(e) or type(e).__name__}); '
@@ -290,10 +295,12 @@ class IGlobal(IGlobalBase):
             )
 
     def endGlobal(self) -> None:
-        """Close the Firestore client and its channel to the proxy."""
-        if self.client is not None:
-            self.client.close()
-            self.client = None
-        if self.channel is not None:
-            self.channel.close()
-            self.channel = None
+        """Close the Firestore client and its channel to the proxy, each let go first: a failed close leaves none."""
+        client, self.client = self.client, None
+        channel, self.channel = self.channel, None
+        try:
+            if client is not None:
+                client.close()
+        finally:
+            if channel is not None:
+                channel.close()

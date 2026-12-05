@@ -513,7 +513,7 @@ def test_the_processing_wait_is_capped_by_the_clock_not_by_counting_sleeps(node,
     retrieved: List[str] = []
     deleted: List[str] = []
 
-    def _retrieve(asset_id: str) -> Any:
+    def _retrieve(asset_id: str, *, request_options=None) -> Any:
         # Each poll takes 400 s on the clock: three pass the 900 s cap, where counting 5 s sleeps would allow 180
         now[0] += 400
         retrieved.append(asset_id)
@@ -534,6 +534,66 @@ def test_the_processing_wait_is_capped_by_the_clock_not_by_counting_sleeps(node,
 
     assert retrieved == ['asset-1'] * 3
     assert deleted == ['asset-1']
+
+
+def _clocked_client(monkeypatch, node, retrieve_takes: float, status: str):
+    """
+    A client on a fake clock: sleeps and retrieves advance it, and each sleep, retrieve timeout and analysis is kept.
+
+    The upload answers ``processing`` at 0 s; each retrieve takes ``retrieve_takes`` seconds and answers ``status``.
+    """
+    now = [0.0]
+    seen: Dict[str, List[Any]] = {'sleeps': [], 'timeouts': [], 'analyzed': [], 'deleted': []}
+
+    def _sleep(seconds: float) -> None:
+        seen['sleeps'].append(seconds)
+        now[0] += seconds
+
+    def _retrieve(asset_id: str, *, request_options=None) -> Any:
+        seen['timeouts'].append((request_options or {}).get('timeout_in_seconds'))
+        now[0] += retrieve_takes
+        return SimpleNamespace(id=asset_id, status=status)
+
+    monkeypatch.setattr(node.driver, 'time', SimpleNamespace(monotonic=lambda: now[0], sleep=_sleep))
+    monkeypatch.setattr(node.driver, 'POLL_SECONDS', 5)
+    return seen, SimpleNamespace(
+        assets=SimpleNamespace(
+            create=lambda **kwargs: SimpleNamespace(id='asset-1', status='processing'),
+            retrieve=_retrieve,
+            delete=seen['deleted'].append,
+        ),
+        analyze=lambda **kwargs: seen['analyzed'].append(kwargs),
+    )
+
+
+def test_the_last_sleep_and_retrieve_are_held_to_what_is_left_of_the_cap(node, monkeypatch, tmp_path):
+    """A poll near the cap sleeps only what is left, and no retrieve starts once the cap has passed."""
+    # The first poll sleeps 5 s, then its retrieve (given the 895 s left) takes 892 s: 3 s are left
+    seen, client = _clocked_client(monkeypatch, node, retrieve_takes=892, status='processing')
+    video = tmp_path / 'clip.mp4'
+    video.write_bytes(b'video')
+
+    with pytest.raises(RuntimeError, match='did not finish processing this video within 15 minutes'):
+        node.driver.process_video(client, str(video), [])
+
+    assert seen['sleeps'] == [5, 3]
+    assert seen['timeouts'] == [895]
+    assert seen['analyzed'] == []
+    assert seen['deleted'] == ['asset-1']
+
+
+def test_a_ready_answer_that_comes_after_the_cap_starts_no_analysis(node, monkeypatch, tmp_path):
+    """A retrieve that outlasts its timeout (the SDK retries) and then says ready is past the cap: no analysis."""
+    seen, client = _clocked_client(monkeypatch, node, retrieve_takes=1000, status='ready')
+    video = tmp_path / 'clip.mp4'
+    video.write_bytes(b'video')
+
+    with pytest.raises(RuntimeError, match='did not finish processing this video within 15 minutes'):
+        node.driver.process_video(client, str(video), [])
+
+    assert seen['timeouts'] == [895]
+    assert seen['analyzed'] == []
+    assert seen['deleted'] == ['asset-1']
 
 
 # =============================================================================

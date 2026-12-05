@@ -382,9 +382,20 @@ _KEYISH = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'
             'rate limit',
         ),
         (
+            # A 5xx shows Landing.ai's words too, sanitized: the URL and the key it echoes are redacted
             _status(_APIStatusError, 503, {'message': f'upstream at https://internal.landing.ai failed {_KEYISH}'}),
-            'Landing.ai answered with an error (HTTP 503): the run log holds its message',
+            'Landing.ai answered with an error (HTTP 503): upstream at <url> failed <redacted>',
             'HTTP 503',
+        ),
+        (
+            _status(_APIStatusError, 503, {'message': 'Maintenance ends at 14:00 UTC'}),
+            'Landing.ai answered with an error (HTTP 503): Maintenance ends at 14:00 UTC',
+            'HTTP 503',
+        ),
+        (
+            _status(_APIStatusError, 500, None, 'Error code: 500'),
+            'Landing.ai answered with an error (HTTP 500): the run log holds its message',
+            'HTTP 500',
         ),
         (
             # A 403 says why, in Landing.ai's words, sanitized: the key it echoes is redacted

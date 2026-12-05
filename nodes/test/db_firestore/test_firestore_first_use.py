@@ -76,6 +76,23 @@ class DeadlineExceeded(GoogleAPICallError):
     code = 504
 
 
+class GoogleAPIError(Exception):
+    pass
+
+
+class RetryError(GoogleAPIError):
+    """Retries ran out; ``cause`` is the last attempt's error (google/api_core/exceptions.py:75)."""
+
+    def __init__(self, message, cause):
+        super().__init__(message)
+        self.message = message
+        self._cause = cause
+
+    @property
+    def cause(self):
+        return self._cause
+
+
 class GoogleAuthError(Exception):
     def __init__(self, *args, retryable=False):
         super().__init__(*args)
@@ -121,6 +138,15 @@ def _caused(outer, inner):
     return outer
 
 
+def _retried(last):
+    """Retries that ran out on ``last``, as google/api_core/retry/retry_base.py:160 and :216 raise them."""
+    return _caused(RetryError('Timeout of 60.0s exceeded', last), last)
+
+
+#: gRPC's UNAVAILABLE for a token its auth plugin could not refresh, with the token endpoint's OAuth text.
+_PLUGIN = 'Getting metadata from plugin failed with error: '
+
+
 # --- the classification ----------------------------------------------------------
 
 
@@ -135,20 +161,37 @@ _SIGN_IN = (
     "Google refused the service account's sign-in (invalid_grant): check the node's Service Account Key JSON, "
     "and that this server's clock is right"
 )
+#: The shared module's words for a key on the node (tool_vertex_search's); the converted node's are the connection's.
+_KEY_ON_NODE = "Google refused the service account key: check the node's Service Account Key JSON"
 
 
 @pytest.mark.parametrize(
     ('error', 'tail'),
     [
-        (Unauthenticated(_SECRET), "Google refused the service account key: check the node's Service Account Key JSON"),
-        (RefreshError(_SECRET), "Google refused the service account key: check the node's Service Account Key JSON"),
-        (MalformedError(_SECRET), "Google refused the service account key: check the node's Service Account Key JSON"),
+        (Unauthenticated(_SECRET), _KEY_ON_NODE),
+        (RefreshError(_SECRET), _KEY_ON_NODE),
+        (MalformedError(_SECRET), _KEY_ON_NODE),
         # invalid_grant is a bad key or a token dated wrong by this server's clock (google/oauth2/_client.py:51)
         (
             ServiceUnavailable('Getting metadata from plugin failed with error: invalid_grant: Invalid JWT Signature.'),
             _SIGN_IN,
         ),
         (RefreshError('invalid_grant: Invalid JWT: Token must be a short-lived token (60 minutes)'), _SIGN_IN),
+        # invalid_client is the key itself refused, through gRPC as directly: it names no invalid_grant, no clock
+        (ServiceUnavailable(_PLUGIN + 'invalid_client: The OAuth client was not found.'), _KEY_ON_NODE),
+        (RefreshError('invalid_client: The OAuth client was not found.'), _KEY_ON_NODE),
+        # Retries that ran out on a refusal are named by the refusal, not 'timed out'
+        (_retried(ServiceUnavailable(_PLUGIN + 'invalid_grant: Invalid JWT Signature.')), _SIGN_IN),
+        (_retried(Unauthenticated(_SECRET)), _KEY_ON_NODE),
+        (_retried(NotFound(_SECRET)), _NOT_FOUND),
+        # The last attempt as RetryError.cause alone (no __cause__) is read too
+        (
+            RetryError('Timeout of 60.0s exceeded', DefaultCredentialsError(_SECRET)),
+            'no Google credentials: choose a service account key on the node',
+        ),
+        # Retries that ran out on anything else are still a timeout
+        (_retried(ServiceUnavailable(_SECRET)), _REACH.format('timed out')),
+        (RetryError('Timeout of 60.0s exceeded', None), _REACH.format('timed out')),
         (DefaultCredentialsError(_SECRET), 'no Google credentials: choose a service account key on the node'),
         # The metadata server's failure, wrapped by compute_engine/credentials.py:153, is no refused key
         (
@@ -318,6 +361,13 @@ class _Collections:
         self.closed = True
 
 
+class _CloseFails(_Collections):
+    """A client whose close raises too, as a channel already torn down might."""
+
+    def close(self):
+        raise OSError('channel already closed')
+
+
 class _Channel:
     """The node's channel to the proxy: only closed."""
 
@@ -355,7 +405,7 @@ def _assert_logged_sanitized(lines, kind):
     assert not any(_SECRET in line or 'firestore.googleapis.com' in line for line in lines), lines
 
 
-def _start(monkeypatch, glb, config, failure=None, build=None, opened=None):
+def _start(monkeypatch, glb, config, failure=None, build=None, opened=None, client_class=_Collections):
     """
     Run beginGlobal over ``config`` on a stand-in connection, the client (or its build) stood in for.
 
@@ -363,6 +413,7 @@ def _start(monkeypatch, glb, config, failure=None, build=None, opened=None):
         failure: What the client's collection listing raises, if anything.
         build: What building the client raises, if anything.
         opened: A list each client and channel the start opens is added to.
+        client_class: The client stand-in's class.
     """
     monkeypatch.setattr(glb.IGlobal, 'config', property(lambda self: _View(config)), raising=False)
     monkeypatch.setattr(glb.IGlobal, 'server', types.SimpleNamespace(credential=lambda: 'the connection'))
@@ -374,7 +425,7 @@ def _start(monkeypatch, glb, config, failure=None, build=None, opened=None):
         assert credential == 'the connection'
         if build is not None:
             raise build
-        opened.append((_Collections(failure, project=project), _Channel()))
+        opened.append((client_class(failure, project=project), _Channel()))
         return opened[-1]
 
     monkeypatch.setattr(glb, 'proxied_client', proxied_client)
@@ -421,10 +472,63 @@ def test_a_refused_sign_in_fails_the_start_naming_the_connection_and_clock(node_
     assert client.closed and channel.closed
 
 
+def test_a_refused_sign_in_beneath_a_retry_timeout_fails_the_start(node_module, monkeypatch):
+    glb, _inst, _logs = node_module
+    failure = _retried(ServiceUnavailable(_PLUGIN + 'invalid_grant: Invalid JWT Signature.'))
+    with pytest.raises(RuntimeError) as raised:
+        _start(monkeypatch, glb, _CONFIG, failure=failure)
+    assert str(raised.value) == _SIGN_IN_REFUSED
+    assert raised.value.__cause__ is failure
+
+
+def test_a_refused_client_through_grpc_fails_the_start_without_naming_invalid_grant(node_module, monkeypatch):
+    glb, _inst, _logs = node_module
+    with pytest.raises(RuntimeError) as raised:
+        _start(monkeypatch, glb, _CONFIG, failure=ServiceUnavailable(_PLUGIN + 'invalid_client: Unauthorized'))
+    assert str(raised.value) == _KEY_REFUSED
+    assert 'invalid_grant' not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    'failure',
+    [
+        Unauthenticated(_SECRET),
+        NotFound(_SECRET),
+        _retried(ServiceUnavailable(_PLUGIN + 'invalid_grant: Invalid JWT Signature.')),
+    ],
+    ids=['key refused', 'not found', 'sign-in refused beneath a retry'],
+)
+def test_a_start_that_fails_closes_the_client_and_channel_it_opened(node_module, monkeypatch, failure):
+    # The engine calls no endGlobal for a start that fails, so beginGlobal closes the client and its channel itself
+    glb, _inst, _logs = node_module
+    opened = []
+    with pytest.raises(RuntimeError):
+        _start(monkeypatch, glb, _CONFIG, failure=failure, opened=opened)
+    [(client, channel)] = opened
+    assert client.closed and channel.closed
+
+
+def test_a_close_that_fails_still_raises_the_start_sentence(node_module, monkeypatch):
+    glb, _inst, logs = node_module
+    opened = []
+    failure = Unauthenticated(_SECRET)
+    with pytest.raises(RuntimeError) as raised:
+        _start(monkeypatch, glb, _CONFIG, failure=failure, opened=opened, client_class=_CloseFails)
+    assert str(raised.value) == _KEY_REFUSED
+    assert raised.value.__cause__ is failure
+    assert 'db_firestore: closing the client failed: OSError' in logs['debug']
+    # The client's failed close does not leave the channel to the proxy open
+    [(_client, channel)] = opened
+    assert channel.closed
+
+
 def test_a_listing_refused_by_iam_only_warns_and_the_node_starts(node_module, monkeypatch):
     glb, _inst, logs = node_module
-    node = _start(monkeypatch, glb, _CONFIG, failure=PermissionDenied(_SECRET))
-    assert node.client is not None and node.channel is not None
+    opened = []
+    node = _start(monkeypatch, glb, _CONFIG, failure=PermissionDenied(_SECRET), opened=opened)
+    [(client, channel)] = opened
+    assert node.client is client and node.channel is channel
+    assert not client.closed and not channel.closed
     assert logs['warning'] == [
         'Firestore: listing collections at start failed (permission denied); continuing, the document tools may still work'
     ]
