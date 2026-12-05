@@ -149,6 +149,12 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 	const displayTitle = data.name || service?.title;
 	const displayDescription = data.description || service?.description;
 
+	// What the endpoint modal and a source's opened links are called: the
+	// pipeline's display name (its `name`) with this node's title beside it
+	const { currentProject } = useFlowProject();
+	const pipeName = typeof currentProject?.name === 'string' ? currentProject.name.trim() : '';
+	const endpointTitle = pipeName && displayTitle ? `${pipeName} · ${displayTitle}` : pipeName || displayTitle;
+
 	// =========================================================================
 	// Invoke logic
 	// =========================================================================
@@ -274,7 +280,7 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 
 			{/* Pipeline execution status — persists after completion for source nodes */}
 			<ConditionalRender condition={hasStatus}>
-				<NodeStatus componentProvider={id} isSourceNode={isSourceNode} taskStatus={taskStatus} componentPipeCounts={componentPipeCounts} totalPipes={totalPipes} onOpenStatus={onOpenStatus} onOpenLink={onOpenLink} serverHost={serverHost} onOpenTool={onOpenTool} openTools={openTools} onCreateEndpointKey={onCreateEndpointKey} displayName={displayTitle} params={endpointParams} lanes={endpointLanes} startTool={startTool.button} onStartTool={startTool.onStart} startToolBusy={startTool.busy} waitText={startTool.waitText} />
+				<NodeStatus componentProvider={id} isSourceNode={isSourceNode} taskStatus={taskStatus} componentPipeCounts={componentPipeCounts} totalPipes={totalPipes} onOpenStatus={onOpenStatus} onOpenLink={onOpenLink} serverHost={serverHost} onOpenTool={onOpenTool} openTools={openTools} onCreateEndpointKey={onCreateEndpointKey} displayName={endpointTitle} params={endpointParams} lanes={endpointLanes} startTool={startTool.button} onStartTool={startTool.onStart} startToolBusy={startTool.busy} waitText={startTool.waitText} />
 			</ConditionalRender>
 
 			{/* Spacer to reserve vertical space for invoke source labels */}

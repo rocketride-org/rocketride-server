@@ -40,7 +40,8 @@ import { Explorer, NOOP_VFS, SidebarMenu } from 'shell';
 import type { ExplorerConfig, ExplorerEntry, ExplorerStatus, ViewMenu } from 'shell';
 import type { ExplorerFileAction } from 'shell';
 import { PANEL_HOVER_BG, panelStyles } from '../../core/chrome/panelStyles';
-import type { ActiveTaskState, ProjectEntry, UnknownTask } from './types';
+import { runCanBeNamed } from './taskFold';
+import type { ActiveTaskState, ProjectEntry, TaskRunRef, UnknownTask } from './types';
 import { collapseBundles, entryPathOfFile, fileOfEntry } from './bundles';
 import type { IntroMode } from '../../introCatalog';
 
@@ -75,12 +76,12 @@ export interface IPipelinesSidebarPanelProps {
 	onFileManage?: (action: 'rename' | 'delete' | 'createFolder' | 'createFile', path: string, newName?: string) => void | Promise<void>;
 	/** Extra per-file actions (e.g. Export). */
 	fileActions?: ExplorerFileAction[];
-	/** Run/stop a source component. */
-	onSourceAction: (action: 'run' | 'stop', filePath: string, sourceId: string, projectId?: string) => void;
+	/** Run/stop a source component; `run` names the run an ad-hoc row's Stop acts on. */
+	onSourceAction: (action: 'run' | 'stop', filePath: string, sourceId: string, projectId?: string, run?: TaskRunRef) => void;
 	/** Refresh the discovery. */
 	onRefresh: () => void;
-	/** Open the status page for an ad-hoc task. */
-	onOpenUnknownTask?: (projectId: string, sourceId: string, displayName: string) => void;
+	/** Open the status page for an ad-hoc task: the run `run` names. */
+	onOpenUnknownTask?: (projectId: string, sourceId: string, displayName: string, run?: TaskRunRef) => void;
 	/** Open the embedded Introduction page. */
 	onShowIntro?: (mode: IntroMode) => void;
 }
@@ -108,6 +109,8 @@ export const PipelinesSidebarPanel: React.FC<IPipelinesSidebarPanelProps> = ({ i
 		path: e.path,
 		type: e.type,
 		documentId: e.projectId,
+		// The pipeline's own `name`, as an app row shows its manifest name
+		...(e.name ? { label: e.name } : {}),
 		children: e.sources?.map((s) => ({ id: s.id, name: s.name, provider: s.provider })),
 	}));
 
@@ -176,20 +179,25 @@ export const PipelinesSidebarPanel: React.FC<IPipelinesSidebarPanelProps> = ({ i
 					</div>
 					{unknownExpanded &&
 						unknownTasks!.map((ut) => {
-							const utKey = `ut:${ut.projectId}:${ut.sourceId}`;
+							// One row per run: two developers' runs of one project and source are two rows
+							const utKey = `ut:${ut.address ?? `${ut.projectId}:${ut.sourceId}`}`;
+							// The row's own run, for its Open and its Stop: project and
+							// source alone would name the caller's run of them
+							const run: TaskRunRef = { ...(ut.controlId ? { controlId: ut.controlId } : {}), ...(ut.address ? { address: ut.address } : {}) };
 							return (
-								<div key={utKey} style={{ ...panelStyles.row, paddingLeft: 28, ...hoverBg(utKey) }} onMouseEnter={() => setHoveredRow(utKey)} onMouseLeave={() => setHoveredRow(null)} onClick={() => onOpenUnknownTask?.(ut.projectId, ut.sourceId, ut.displayName)} title={`Project: ${ut.projectId}\nSource: ${ut.sourceId}\nRunning (no local .pipe file)`}>
+								<div key={utKey} style={{ ...panelStyles.row, paddingLeft: 28, ...hoverBg(utKey) }} onMouseEnter={() => setHoveredRow(utKey)} onMouseLeave={() => setHoveredRow(null)} onClick={() => onOpenUnknownTask?.(ut.projectId, ut.sourceId, ut.displayName, run)} title={`Project: ${ut.projectId}\nSource: ${ut.sourceId}\nRunning (no local .pipe file)`}>
 									<div style={panelStyles.dot('var(--rr-color-success)')} />
 									<span style={panelStyles.rowName}>{ut.displayName}</span>
 									<span style={{ fontSize: 10, color: 'var(--rr-text-secondary)', marginLeft: 4 }}>{ut.projectLabel}</span>
 									<span style={panelStyles.spacer} />
-									{hoveredRow === utKey && isConnected && (
+									{/* Stop only where it can end THIS row's run (runCanBeNamed) */}
+									{hoveredRow === utKey && isConnected && runCanBeNamed(run) && (
 										<button
 											style={panelStyles.actionBtn('var(--rr-color-error)')}
 											title="Stop"
 											onClick={(e) => {
 												e.stopPropagation();
-												onSourceAction('stop', '', ut.sourceId, ut.projectId);
+												onSourceAction('stop', '', ut.sourceId, ut.projectId, run);
 											}}
 										>
 											<BxStop size={16} />

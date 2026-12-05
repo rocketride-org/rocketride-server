@@ -3355,6 +3355,9 @@ class TaskEngine(DAPBase):
             return
         body['project_id'] = control.project_id or body.get('project_id')
         body['source'] = control.source or body.get('source')
+        # The control's full address, rung and version: what a client matches
+        # the run to its own pipeline by (project and source are not unique)
+        body.update(control.run_identity())
         body['runKind'] = control.run_kind or body.get('runKind')
         if control.teamId:
             body['teamId'] = control.teamId

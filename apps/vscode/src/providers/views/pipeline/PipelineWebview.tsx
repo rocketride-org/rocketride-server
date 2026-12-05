@@ -283,8 +283,9 @@ const PipelineWebview: React.FC = () => {
 			promptSubscribe: () => setShowCheckout(true),
 			openLink: (url) => ConnectionManager.getInstance().emitOp('host.pipeline.openLink', { url }),
 			// A node's front end: the extension opens the dev-tool panel bound
-			// to the running control's address and the node (plan 3.6).
-			openTool: (appId, address, nodeId) => ConnectionManager.getInstance().emitOp('host.pipeline.openTool', { appId, address, nodeId }),
+			// to the running control's address and the node (plan 3.6), and
+			// titles it with this document's pipeline name.
+			openTool: (appId, address, nodeId) => ConnectionManager.getInstance().emitOp('host.pipeline.openTool', { appId, address, nodeId, doc: docRef.current }),
 			// The webview holds no client: the extension host mints the key.
 			createEndpointKey: (address) => ConnectionManager.getInstance().request('host.pipeline.createEndpointKey', { address } as never) as Promise<IMintedEndpointKey>,
 			// Developer-id onboarding: the webview has no shell identity, so the
