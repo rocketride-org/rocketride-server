@@ -6,10 +6,13 @@
 """Firestore's first use names the problem in one fixed sentence (R418).
 
 Saving no longer contacts Google, so the start and the first tool call say what
-the old save-time check said: a key Google refuses, no credentials, Google out
-of reach, a database that does not exist. Each sentence names the cause and the
-node's field to fix, never a host, key or the SDK's text, which goes to the
-debug log only and stays on the raised error's cause.
+the old save-time check said: a key Google refuses, Google out of reach, a
+database that does not exist. Each sentence names the cause and where to fix
+it, never a host, key or the SDK's text, which goes to the debug log only and
+stays on the raised error's cause. The node holds no key (it reaches Firestore
+on a ``firestore`` connection), so a refused key points to the connection
+chosen for it in Agent Connections; the shared module's own words for a key on
+the node are tool_vertex_search's, tested here as the module's.
 
 ``google_errors`` matches the SDK's classes by name, so the classes here are
 stand-ins with the SDK's names and hierarchy (google/api_core/exceptions.py,
@@ -285,6 +288,17 @@ def test_words_shown_carry_no_url_and_no_key_body(errors, error):
 
 # --- the start and the tools say it ------------------------------------------------
 
+#: The converted node's words for a key Google refused: the connection's, never the node's.
+_KEY_REFUSED = (
+    'Firestore: Google refused the service account key: check the connection chosen for this node in Agent Connections'
+)
+
+#: The converted node's words for a refused sign-in (invalid_grant): the connection's key, and the server's clock.
+_SIGN_IN_REFUSED = (
+    "Firestore: Google refused the service account's sign-in (invalid_grant): check the key of the connection "
+    "chosen for this node in Agent Connections, and that the RocketRide server's clock is right"
+)
+
 
 class _Collections:
     """A Firestore client whose collection listing raises, or yields nothing."""
@@ -292,6 +306,7 @@ class _Collections:
     def __init__(self, failure=None, **kwargs):
         self.failure = failure
         self.project = kwargs.get('project')
+        self.closed = False
 
     def collections(self):
         if self.failure is not None:
@@ -299,7 +314,17 @@ class _Collections:
         return iter(())
 
     def close(self):
-        pass
+        self.closed = True
+
+
+class _Channel:
+    """The node's channel to the proxy: only closed."""
+
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
 
 
 @pytest.fixture
@@ -317,85 +342,122 @@ def node_module(monkeypatch):
     return glb, inst, logs
 
 
-def _start(monkeypatch, glb, config, credentials=None, failure=None):
-    """Run beginGlobal over ``config`` with the credential build and the client stood in for."""
+def _start(monkeypatch, glb, config, failure=None, build=None, opened=None):
+    """
+    Run beginGlobal over ``config`` on a stand-in connection, the client (or its build) stood in for.
+
+    Args:
+        failure: What the client's collection listing raises, if anything.
+        build: What building the client raises, if anything.
+        opened: A list each client and channel the start opens is added to.
+    """
     monkeypatch.setattr(glb.IGlobal, 'config', property(lambda self: _View(config)), raising=False)
-    if credentials is None:
-        monkeypatch.setattr(glb, 'get_gcp_credentials', lambda cfg, scopes: (object(), 'acme'))
-    else:
-        monkeypatch.setattr(glb, 'get_gcp_credentials', credentials)
-    monkeypatch.setattr(glb, 'firestore', types.SimpleNamespace(Client=lambda **kw: _Collections(failure, **kw)))
+    monkeypatch.setattr(glb.IGlobal, 'server', types.SimpleNamespace(credential=lambda: 'the connection'))
+    # The SDK's module only needs to be there: the client itself is the stand-in
+    monkeypatch.setattr(glb, 'firestore', types.SimpleNamespace(Client=None))
+    opened = [] if opened is None else opened
+
+    def proxied_client(credential, project, database):
+        assert credential == 'the connection'
+        if build is not None:
+            raise build
+        opened.append((_Collections(failure, project=project), _Channel()))
+        return opened[-1]
+
+    monkeypatch.setattr(glb, 'proxied_client', proxied_client)
     node = glb.IGlobal()
     node.beginGlobal()
     return node
 
 
-_CONFIG = {'authType': 'service_account', 'serviceAccountKey': _KEY, 'database': '(default)'}
+_CONFIG = {'projectId': 'acme', 'database': '(default)'}
 
 
-def test_a_refused_key_at_start_is_one_sentence_with_the_sdk_error_as_cause(node_module, monkeypatch):
+def test_a_refused_key_at_start_names_the_connection_with_the_sdk_error_as_cause(node_module, monkeypatch):
     glb, _inst, logs = node_module
     failure = Unauthenticated(_SECRET)
     with pytest.raises(RuntimeError) as raised:
         _start(monkeypatch, glb, _CONFIG, failure=failure)
-    assert str(raised.value) == (
-        "Firestore: Google refused the service account key: check the node's Service Account Key JSON"
-    )
+    assert str(raised.value) == _KEY_REFUSED
     assert raised.value.__cause__ is failure
     assert any(_SECRET in line for line in logs['debug'])
     assert not any(_SECRET in line for line in logs['warning'])
 
 
-def test_a_database_that_does_not_exist_fails_the_start(node_module, monkeypatch):
+def test_a_database_that_does_not_exist_fails_the_start_and_closes_the_channel(node_module, monkeypatch):
     glb, _inst, _logs = node_module
+    opened = []
     with pytest.raises(RuntimeError) as raised:
-        _start(monkeypatch, glb, _CONFIG, failure=NotFound(_SECRET))
+        _start(monkeypatch, glb, _CONFIG, failure=NotFound(_SECRET), opened=opened)
     assert str(raised.value) == f'Firestore: {_NOT_FOUND}'
+    # The node will not run: its client and its channel to the proxy are not left open
+    [(client, channel)] = opened
+    assert client.closed and channel.closed
 
 
-def test_a_refused_sign_in_fails_the_start_naming_key_and_clock(node_module, monkeypatch):
+def test_a_refused_sign_in_fails_the_start_naming_the_connection_and_clock(node_module, monkeypatch):
     glb, _inst, _logs = node_module
+    opened = []
     failure = ServiceUnavailable('Getting metadata from plugin failed with error: invalid_grant: Invalid JWT')
     with pytest.raises(RuntimeError) as raised:
-        _start(monkeypatch, glb, _CONFIG, failure=failure)
-    assert str(raised.value) == f'Firestore: {_SIGN_IN}'
+        _start(monkeypatch, glb, _CONFIG, failure=failure, opened=opened)
+    assert str(raised.value) == _SIGN_IN_REFUSED
     assert raised.value.__cause__ is failure
+    # The node will not run: its client and its channel to the proxy are not left open
+    [(client, channel)] = opened
+    assert client.closed and channel.closed
 
 
 def test_a_listing_refused_by_iam_only_warns_and_the_node_starts(node_module, monkeypatch):
     glb, _inst, logs = node_module
     node = _start(monkeypatch, glb, _CONFIG, failure=PermissionDenied(_SECRET))
-    assert node.client is not None
+    assert node.client is not None and node.channel is not None
     assert logs['warning'] == [
         'Firestore: listing collections at start failed (permission denied); continuing, the document tools may still work'
     ]
 
 
-def test_credentials_that_cannot_be_built_fail_the_start_in_one_sentence(node_module, monkeypatch):
-    glb, _inst, logs = node_module
-    failure = _chained(gcp_auth.GCPAuthError(f'Failed to acquire ADC: {_SECRET}'), DefaultCredentialsError(_SECRET))
-
-    def refuse(cfg, scopes):
-        raise failure
-
+def test_a_node_with_no_project_is_refused_before_any_client(node_module, monkeypatch):
+    glb, _inst, _logs = node_module
+    opened = []
     with pytest.raises(RuntimeError) as raised:
-        _start(monkeypatch, glb, {'authType': 'adc', 'database': '(default)'}, credentials=refuse)
-    assert str(raised.value) == 'Firestore: no Google credentials: choose a service account key on the node'
+        _start(monkeypatch, glb, {'projectId': ' ', 'database': '(default)'}, opened=opened)
+    assert str(raised.value) == "Firestore: no Google Cloud project: set the node's Project ID"
+    assert opened == []
+
+
+def test_a_client_that_cannot_be_built_fails_the_start_in_one_sentence(node_module, monkeypatch):
+    glb, _inst, logs = node_module
+    failure = _chained(ServiceUnavailable(_SECRET), OSError(_SECRET))
+    with pytest.raises(RuntimeError) as raised:
+        _start(monkeypatch, glb, _CONFIG, build=failure)
+    assert str(raised.value) == 'Firestore: ' + _REACH.format('unreachable')
     assert raised.value.__cause__ is failure
     assert any(_SECRET in line for line in logs['debug'])
 
 
-def test_a_failed_tool_call_returns_the_sentence_not_the_sdk_text(node_module):
+@pytest.mark.parametrize(
+    ('failure', 'said'),
+    [
+        (NotFound(_SECRET), f'Firestore: {_NOT_FOUND}'),
+        (Unauthenticated(_SECRET), _KEY_REFUSED),
+        (RefreshError(_SECRET), _KEY_REFUSED),
+        (RefreshError(f'invalid_grant: {_SECRET}'), _SIGN_IN_REFUSED),
+        (DeadlineExceeded(_SECRET), 'Firestore: ' + _REACH.format('timed out')),
+    ],
+    ids=['not-found', 'key-refused', 'refresh-refused', 'sign-in-refused', 'timed-out'],
+)
+def test_a_failed_tool_call_returns_the_sentence_not_the_sdk_text(node_module, failure, said):
     _glb, inst, logs = node_module
 
     class _Failing:
         def collection(self, name):
-            raise NotFound(_SECRET)
+            raise failure
 
     node = inst.IInstance()
-    node.IGlobal = types.SimpleNamespace(client=_Failing(), auth_type='service_account')
+    node.IGlobal = types.SimpleNamespace(client=_Failing())
     written = node.set_document({'collection': 'orders', 'document_id': 'a', 'data': {'x': 1}})
-    assert written == f'Failed to set document: Firestore: {_NOT_FOUND}'
+    assert written == f'Failed to set document: {said}'
     read = node.get_document({'collection': 'orders', 'document_id': 'a'})
-    assert read == {'error': f'Failed to get document: Firestore: {_NOT_FOUND}'}
+    assert read == {'error': f'Failed to get document: {said}'}
     assert any(_SECRET in line for line in logs['debug'])
