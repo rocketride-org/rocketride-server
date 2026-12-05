@@ -57,8 +57,7 @@ from ai.egress.client import (
     sent_binding,
     set_binding_source,
     shared_ssl_context,
-    sqlalchemy_binding_hook,
-    sqlalchemy_token_hook,
+    sqlalchemy_login_hook,
 )
 from ai.egress.core import ProxyCore
 from ai.egress.http_relay import create_http_app, create_upstream_client
@@ -360,12 +359,17 @@ def test_a_login_types_url_logs_in_as_its_type_and_label():
 
 
 def test_the_token_is_the_password_under_spawn_only():
-    hook = sqlalchemy_token_hook(ProxyEndpoints.from_task_file(_section()))
+    hook = sqlalchemy_login_hook(ProxyEndpoints.from_task_file(_section()))
     params = {'user': 'x'}
     hook(None, None, (), params)
     assert params['password'] == TOKEN
+    # under docker and k8s the one listener still names the binding part, and sends no password and no token
     for runtime, ca in (('docker', None), ('k8s', '/etc/ca.pem')):
-        assert sqlalchemy_token_hook(ProxyEndpoints.from_task_file(_section(runtime=runtime, ca=ca))) is None
+        hook = sqlalchemy_login_hook(ProxyEndpoints.from_task_file(_section(runtime=runtime, ca=ca)))
+        params = {'user': 'x'}
+        hook(None, None, (), params)
+        assert params == {'user': f'x/{NO_BINDING}'}
+        assert TOKEN not in repr(params)
 
 
 def test_the_httpx_hook_adds_both_headers_to_every_request_for_the_proxy_only():
@@ -492,7 +496,7 @@ def test_the_login_lane_user_names_the_binding_as_each_connection_opens(bound):
     ]
 
     # db_engine's do_connect listener does the same for each connection the engine opens
-    hook = sqlalchemy_binding_hook()
+    hook = sqlalchemy_login_hook(endpoints)
     bound['binding'] = BINDING
     params = {'user': f'postgres/{HEX}~db~write'}
     hook(None, None, (), params)

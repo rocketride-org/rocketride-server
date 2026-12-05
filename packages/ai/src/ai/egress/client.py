@@ -35,7 +35,7 @@ Everything here runs inside an engine and works without a round trip:
   computed by the server from its catalog and runtime address and found under
   ``credential`` in the node's config).
 - The client hooks (:class:`EgressAuth` for httpx, :class:`EgressRequestsAuth`
-  for requests, :func:`sqlalchemy_token_hook` for database drivers under spawn):
+  for requests, :func:`sqlalchemy_login_hook` for database drivers):
   they add the label and the engine's token to each request, so neither ever
   sits in a node variable, a log line or a trace. Both headers go to the
   proxy's own origin only: a redirect elsewhere is followed without them.
@@ -533,7 +533,7 @@ def db_url(
     Under docker and k8s the proxy completes the login without a password,
     because the connection's address names the engine. Under spawn the
     database base adds the engine's token as the password when each connection
-    opens (:func:`sqlalchemy_token_hook`), so no URL a node holds carries one.
+    opens (:func:`sqlalchemy_login_hook`), so no URL a node holds carries one.
 
     Prefer :func:`db_engine` or :func:`db_connect`, which install the hooks.
     An engine built from the bare URL is unhooked (it names no binding part;
@@ -575,49 +575,40 @@ def db_url(
     return f'{driver}://{label}@{host}:{port}/{quote(database, safe="")}'
 
 
-def sqlalchemy_token_hook(endpoints: ProxyEndpoints) -> Optional[Callable[..., None]]:
+def sqlalchemy_login_hook(endpoints: ProxyEndpoints) -> Callable[..., None]:
     """
-    A ``do_connect`` listener that puts the engine's token in as the password, under spawn only.
+    The engine's one ``do_connect`` listener: the binding in the login user, and under spawn the token as password.
 
-    The database base installs it with
-    ``sqlalchemy.event.listen(engine, 'do_connect', hook)``.
+    :func:`db_engine` installs it with
+    ``sqlalchemy.event.listen(engine, 'do_connect', hook)``, as the engine's
+    only ``do_connect`` listener, under every runtime.
+
+    The engine's URL names the login ``<type>/<label>``; the connection logs
+    in as ``<type>/<label>/<binding>`` when a request is current where it
+    opens, and as ``<type>/<label>/-`` when none is
+    (:func:`login_with_binding`, R396), so the proxy uses the label only
+    inside a request of its own control and knows the login hooked. A pooled
+    connection keeps the binding it logged in under; the login lane's engines
+    pool nothing (``NullPool``), so each request opens its own.
+
+    Under spawn the engine's token is the password, so the node never holds
+    it; under docker and k8s the proxy knows the engine by its address and no
+    password is sent.
 
     Args:
         endpoints: This engine's proxy.
 
     Returns:
-        The listener, or None under docker and k8s, where no password is sent.
-    """
-    if endpoints.runtime != 'spawn':
-        return None
-    token = endpoints.token
-
-    def hook(dialect: Any, conn_rec: Any, cargs: Any, cparams: Dict[str, Any]) -> None:
-        cparams['password'] = token
-
-    return hook
-
-
-def sqlalchemy_binding_hook() -> Callable[..., None]:
-    """
-    A ``do_connect`` listener that puts the current binding into the login lane user as each connection opens (R396).
-
-    The engine's URL names the login ``<type>/<label>``; the connection logs
-    in as ``<type>/<label>/<binding>`` when a request is current where it
-    opens, and as ``<type>/<label>/-`` when none is
-    (:func:`login_with_binding`), so the proxy uses the label only inside a
-    request of its own control and knows the login hooked. A pooled connection keeps the
-    binding it logged in under; the login lane's engines pool nothing
-    (``NullPool``), so each request opens its own.
-
-    Returns:
         The listener.
     """
+    token = endpoints.token if endpoints.runtime == 'spawn' else None
 
     def hook(dialect: Any, conn_rec: Any, cargs: Any, cparams: Dict[str, Any]) -> None:
         user = cparams.get('user')
         if isinstance(user, str) and user:
             cparams['user'] = login_with_binding(user)
+        if token is not None:
+            cparams['password'] = token
 
     return hook
 
@@ -761,10 +752,11 @@ def db_engine(
 
     The URL is built from :func:`db_params`, so it names the login the
     server resolved (``<type>/<label>``, escaped where the URL needs it).
-    Under spawn :func:`sqlalchemy_token_hook` is installed as the engine's
-    ``do_connect`` listener, so the engine's token is the password of each
-    connection as it opens and the node never holds it; under docker the
-    proxy knows the engine by its address and no password is sent.
+    :func:`sqlalchemy_login_hook` is installed as the engine's one
+    ``do_connect`` listener: as each connection opens it puts the current
+    binding into the login user (R396) and, under spawn, the engine's token in
+    as the password, so the node never holds it; under docker the proxy knows
+    the engine by its address and no password is sent.
 
     Args:
         endpoints: This engine's proxy.
@@ -810,13 +802,10 @@ def db_engine(
         query=query,
     )
 
-    # Step 2: the engine, the hook that puts the current binding into the login
-    # user (R396), and under spawn the one that puts the token in, each as a connection opens
+    # Step 2: the engine and its one do_connect listener, which puts the current
+    # binding into the login user (R396) and under spawn the token in, as each connection opens
     engine = create_engine(url, **create_engine_kwargs)
-    event.listen(engine, 'do_connect', sqlalchemy_binding_hook())
-    hook = sqlalchemy_token_hook(endpoints)
-    if hook is not None:
-        event.listen(engine, 'do_connect', hook)
+    event.listen(engine, 'do_connect', sqlalchemy_login_hook(endpoints))
     return engine
 
 

@@ -338,6 +338,10 @@ def test_a_connection_of_another_region_reaches_that_hosts_compatible_mode_api()
         async def grant(self, engine, label, provider):
             return Grant(label.control_id, label.account, 'dashscope', intl, {'apikey': key}, (), {'url': intl})
 
+        async def admits(self, engine, label):
+            # The cache asks it before every grant (R396): the tests' engine holds its label's control
+            return None
+
     async def upstream_client():
         return httpx.AsyncClient(transport=httpx.MockTransport(answer))
 
