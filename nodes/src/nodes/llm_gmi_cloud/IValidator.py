@@ -48,9 +48,13 @@ class IValidator(IValidatorBase):
 
         The schema check, then one local check: a model name that looks like a
         vision/multimodal model is warned about (a vision node takes images).
+        A stored value of the wrong type is skipped, never an exception.
 
         Args:
             syntaxOnly: Run the schema check alone.
+
+        Raises:
+            ConfigError: The stored configuration does not fit the schema.
         """
         # The schema check: a config that does not fit raises ConfigError here.
         # syntaxOnly asks for that check alone.
@@ -61,6 +65,8 @@ class IValidator(IValidatorBase):
             return
 
         # Vision heuristic: the listed models are text models, so this speaks to a custom model id
-        model = config.get('customModel') or config.model
+        # get(), not attribute access: a model the view does not declare is no
+        # reason to raise out of the save, and a non-text one is skipped below
+        model = config.get('customModel') or config.get('model')
         if isinstance(model, str) and any(hint in model.lower() for hint in _VISION_HINTS):
             warning('This model appears to be a vision/multimodal model. For image input, use a vision node instead.')

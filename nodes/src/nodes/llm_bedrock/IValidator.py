@@ -45,6 +45,9 @@ class IValidator(IValidatorBase):
         """
         Validate the configuration for the Amazon Bedrock node.
 
+        Nothing here leaves the process (R418). A stored value of the wrong
+        type is a warning, never an exception.
+
         Args:
             syntaxOnly: Run the schema check alone.
 
@@ -68,16 +71,27 @@ class IValidator(IValidatorBase):
         if not str(config.get('accessKey') or '').strip() or not str(config.get('secretKey') or '').strip():
             warning("Amazon Bedrock: no AWS key: set the node's Access key and Secret key.")
 
-        model = config.get('customModel') or config.model
+        model = config.get('customModel') or config.get('model')
         modelTotalTokens = config.get('modelTotalTokens')
 
-        # Lower-bound token check (UI shows tokens only for custom models)
-        if modelTotalTokens is not None and modelTotalTokens <= 0:
+        # Lower-bound token check (UI shows tokens only for custom models). The
+        # schema passes a blank limit and a ${...} no variable filled as text,
+        # which is no limit either; comparing it with 0 would raise out of the save
+        if modelTotalTokens is not None and (
+            isinstance(modelTotalTokens, bool)
+            or not isinstance(modelTotalTokens, (int, float))
+            or modelTotalTokens <= 0
+        ):
             warning('Token limit must be greater than 0 for custom models')
 
         # Model identifier sanity: must be provider-prefixed ID or ARN
         # Examples: "anthropic.claude-3-7-sonnet-20250219-v1:0" or "arn:aws:bedrock:..."
-        if model:
+        if model and not isinstance(model, str):
+            # The schema types the model as text; anything else is named, never raised
+            warning(
+                "Enter a full Bedrock model identifier (e.g., 'anthropic.claude-3-7-sonnet-20250219-v1:0') or an ARN"
+            )
+        elif model:
             has_region_prefix = bool(re.match(r'^(us\.|eu\.|apac\.)', model))
             has_provider_prefix = bool(re.match(r'^[a-z0-9]+\.', model))
             is_arn = model.startswith('arn:')

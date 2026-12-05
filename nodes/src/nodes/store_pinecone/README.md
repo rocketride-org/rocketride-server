@@ -82,11 +82,15 @@ Retrieval Score (`score`, default `0.7`) is the minimum converted score a semant
 The API key is trimmed before the Pinecone client is created, and a key of
 blank spaces stops the node at start with "Pinecone: no API key: set the node's
 API key." Saving the node never contacts Pinecone: a save checks the settings'
-shape, the collection name and that the key is not an unfilled reference. The key
-is first used by the store's first call, which names a refused key as "Pinecone:
-Pinecone refused the key: check the node's API key" and a service it cannot reach
-as "Pinecone: could not reach Pinecone (unreachable): check this server's network
-access to Pinecone" (or `timed out` / `TLS refused` in place of `unreachable`).
+shape, the collection name and that the key is not an unfilled reference, and
+warns about a key of blank spaces in the same words. The key is first used by
+the store's first call, which names a refused key as "Pinecone: Pinecone refused
+the key: check the node's API key" and a service it cannot reach as "Pinecone:
+could not reach Pinecone (unreachable): check this server's network access to
+Pinecone" (or `timed out` / `TLS refused` in place of `unreachable`). Every later
+call to the index (query, upsert, update, delete) names the same failures in the
+same words. A 403, which Pinecone sends for a valid key whose roles, quota or a
+deletion-protection setting refuse the operation, keeps Pinecone's explanation.
 Rotate or replace the key when authentication fails rather than changing the
 collection name. Keep one key per intended service boundary when the node should
 not see every index available to a broader application credential.

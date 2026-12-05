@@ -51,7 +51,8 @@ def check_elasticsearch(config: Mapping) -> None:
     Check the Elasticsearch config's index name and port.
 
     Reports the first problem with ``warning()`` and never raises: the user
-    is still editing the node.
+    is still editing the node. A port that is not a number (blank, or a
+    ${...} no variable filled) is reported as such.
 
     Args:
         config: The resolved node config (index, port).
@@ -60,7 +61,13 @@ def check_elasticsearch(config: Mapping) -> None:
     if not INDEX_NAME_RE.fullmatch(index):
         warning("Index name is invalid. Use 1-255 lowercase chars: letters, digits, '_', '-', '.'; no '/' or spaces")
         return
-    if int(config['port']) == 0:
+    port = config['port']
+    # The schema passes a blank port and a ${...} no variable filled as text:
+    # neither is a port, and int() of either would raise out of the save
+    if isinstance(port, bool) or not isinstance(port, (int, float)):
+        warning('Port must be a whole number')
+        return
+    if int(port) == 0:
         warning('Port cannot be 0')
 
 
@@ -98,7 +105,8 @@ class IValidator(IValidatorBase):
 
         Nothing here leaves the process (R418): a save runs on the server's
         event loop. The server and the credential are checked when the node
-        starts.
+        starts. A stored value of the wrong type is a warning, never an
+        exception.
 
         Args:
             syntaxOnly (bool): True checks the shape only.

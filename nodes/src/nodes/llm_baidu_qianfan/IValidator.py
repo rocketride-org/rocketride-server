@@ -41,10 +41,14 @@ class IValidator(IValidatorBase):
         Validate the configuration for the Baidu Qianfan LLM node.
 
         The schema check, then the local checks: a model name that is blank
-        once trimmed, and a token limit that is not above 0.
+        once trimmed, and a token limit that is not above 0. A stored value of
+        the wrong type is a warning, never an exception.
 
         Args:
             syntaxOnly: Run the schema check alone.
+
+        Raises:
+            ConfigError: The stored configuration does not fit the schema.
         """
         # The schema check: a config that does not fit raises ConfigError here.
         # syntaxOnly asks for that check alone.
@@ -54,8 +58,10 @@ class IValidator(IValidatorBase):
         if syntaxOnly:
             return
 
-        # The schema requires a custom model id, but whitespace alone passes it
-        model = config.get('customModel') or config.model
+        # The schema requires a custom model id, but whitespace alone passes it.
+        # get(), not attribute access: a model the view does not declare is
+        # warned about below, never raised out of the save
+        model = config.get('customModel') or config.get('model')
         if not isinstance(model, str) or not model.strip():
             warning('Baidu Qianfan model name must not be empty.')
             return
@@ -64,7 +70,8 @@ class IValidator(IValidatorBase):
         if modelTotalTokens is not None:
             try:
                 model_total_tokens = int(modelTotalTokens)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
+                # OverflowError: JSON's Infinity parses as a float int() refuses
                 warning('Token limit must be greater than 0')
                 return
             if model_total_tokens <= 0:

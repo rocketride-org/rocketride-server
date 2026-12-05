@@ -130,6 +130,14 @@ def test_a_local_check_still_warns_with_its_words(no_network, warnings, logical_
     assert warnings == [words]
 
 
+@pytest.mark.parametrize('port', ['', '${ROCKETRIDE_ES_PORT}'], ids=['blank', 'unfilled-variable'])
+def test_a_port_the_schema_lets_through_as_text_is_a_warning_not_an_exception(no_network, warnings, port):
+    """The schema passes a blank value and a ${...} untyped; int() of either used to raise out of the save."""
+    _validator('elasticsearch', **{'self-managed': {'port': port}}).validateConfig()
+
+    assert warnings == ['Port must be a whole number']
+
+
 def test_the_validator_imports_no_client_or_probe_helper():
     """The probes' imports and helpers are gone with them."""
     source = Path(search_validator.__file__).read_text(encoding='utf-8')
@@ -183,7 +191,7 @@ def _begin_elasticsearch(monkeypatch, conn_config, error):
     """Start the Elasticsearch backend with a store whose first call raises ``error``; return what the start raised."""
     stub = types.ModuleType('nodes.store_elasticsearch.elasticsearch_store')
     stub.Store = MagicMock()
-    stub.Store.return_value.client.info.side_effect = error
+    stub.Store.return_value.client.options.return_value.info.side_effect = error
     monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)
     with pytest.raises(Exception) as raised:
         _iglobal('elasticsearch', conn_config)._begin_elasticsearch(_resolve('elasticsearch', conn_config), {})
@@ -242,6 +250,45 @@ def test_an_opensearch_timeout_names_the_host(monkeypatch):
     assert str(error) == "OpenSearch: could not reach OpenSearch (timed out): check the node's Host"
 
 
+def test_a_refused_connection_under_urllib3_is_unreachable_not_timed_out(monkeypatch):
+    """urllib3 2's NewConnectionError subclasses ConnectTimeoutError; the transports chain it under their own error."""
+    from urllib3.exceptions import NameResolutionError, NewConnectionError
+
+    for cause in (NewConnectionError(None, 'Connection refused'), NameResolutionError(_HOST, None, OSError())):
+        error = _ConnectionError('Connection error caused by: NewConnectionError')
+        error.__cause__ = cause
+        raised = _begin_elasticsearch(monkeypatch, {}, error)
+
+        assert str(raised) == (
+            "Elasticsearch: could not reach Elasticsearch (unreachable): check the node's Host and Port"
+        )
+
+
+def test_the_elasticsearch_start_check_is_bounded_at_ten_seconds(monkeypatch):
+    """The store client waits 60 seconds for a bulk write; the start check gives up after the probe's 10."""
+    stub = types.ModuleType('nodes.store_elasticsearch.elasticsearch_store')
+    stub.Store = MagicMock()
+    monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)
+
+    _iglobal('elasticsearch', {})._begin_elasticsearch(_resolve('elasticsearch', {}), {})
+
+    client = stub.Store.return_value.client
+    client.options.assert_called_once_with(request_timeout=10)
+    client.options.return_value.info.assert_called_once_with()
+    client.info.assert_not_called()
+
+
+def test_the_opensearch_start_check_is_bounded_at_ten_seconds(monkeypatch):
+    client = MagicMock()
+    module = types.ModuleType('nodes.store_elasticsearch.opensearch_client')
+    module.OpenSearchClient = client
+    monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.opensearch_client', module)
+
+    _iglobal('opensearch', {'auth': 'none'})._begin_opensearch(_resolve('opensearch', {'auth': 'none'}))
+
+    client.return_value.client.info.assert_called_once_with(request_timeout=10)
+
+
 @pytest.mark.parametrize(
     'error', [_AuthorizationException('403: no monitor privilege'), KeyError('version')], ids=['403', 'other']
 )
@@ -249,7 +296,7 @@ def test_a_server_that_answers_lets_the_start_go_on(monkeypatch, error):
     """A key scoped to an index gets a 403 on the root: the server is there, so the node starts as before R418."""
     stub = types.ModuleType('nodes.store_elasticsearch.elasticsearch_store')
     stub.Store = MagicMock()
-    stub.Store.return_value.client.info.side_effect = error
+    stub.Store.return_value.client.options.return_value.info.side_effect = error
     monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)
     glb = _iglobal('elasticsearch', {})
 

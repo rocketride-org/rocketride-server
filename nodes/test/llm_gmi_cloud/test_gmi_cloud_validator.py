@@ -108,3 +108,22 @@ def test_syntax_only_skips_the_local_checks(warnings):
     )
 
     assert warnings == []
+
+
+class _View(dict):
+    """A resolved view holding what the schema would refuse, to reach the guards behind it."""
+
+    node = types.SimpleNamespace(provider=_LOGICAL_TYPE)
+
+    def overlay(self, _params):
+        return self
+
+
+@pytest.mark.parametrize('view', [_View(model=7), _View()], ids=['not-text', 'missing'])
+def test_a_model_that_is_not_text_or_is_missing_raises_nothing(warnings, view):
+    validator = _validator({'model': _SHARED_MODEL})
+    validator._config_restricted = view
+
+    validator.validateConfig(syntaxOnly=False)
+
+    assert warnings == []

@@ -118,6 +118,19 @@ def _first_use_reason(e: BaseException) -> str | None:
     wraps a refused connection or a TLS failure in a retry error whose
     ``reason`` is the real cause.
 
+    The names matched are the classes' own, checked against the installed
+    pinecone 10.3: ``UnauthorizedError`` (401) carries ``status_code``; a
+    ``ForbiddenError`` (403) is not classified, because pinecone documents it
+    as a valid key whose roles, quota or a protection setting refuse the
+    operation, which "refused the key" would misname, so it keeps the
+    server's explanation. ``PineconeTimeoutError`` subclasses the built-in
+    ``TimeoutError`` and ``PineconeConnectionError`` is a failed connection;
+    the REST client raises them over httpx (``_internal/http_client.py``) and
+    the gRPC data plane raises the same classes. Older clients raise urllib3's
+    errors, and urllib3 2's ``NewConnectionError`` (a refused connection or an
+    unknown host) subclasses ``ConnectTimeoutError``, so it is matched before
+    the word ``timeout``: a refused connection is unreachable, not timed out.
+
     Args:
         e: What the SDK raised.
 
@@ -144,15 +157,83 @@ def _first_use_reason(e: BaseException) -> str | None:
     def named(*words: str) -> bool:
         return any(word in name for name in names for word in words)
 
-    if 401 in statuses or 403 in statuses or named('unauthorized', 'forbidden', 'authentic'):
+    if 401 in statuses or named('unauthorized', 'authentic'):
         return 'refused the key'
     if named('ssl', 'tls', 'certificate'):
         return 'TLS refused'
+    if named('newconnectionerror'):
+        return 'unreachable'
     if named('timeout'):
         return 'timed out'
     if named('connect', 'maxretry', 'protocolerror', 'unavailable'):
         return 'unreachable'
     return None
+
+
+def _raise_named(e: BaseException) -> None:
+    """
+    Raise the fixed sentence for a call that failed reaching Pinecone or signing in.
+
+    The SDK's own error rides as the cause, for the log; the sentence carries
+    neither the key, the host nor the SDK's text. Any other failure is left to
+    the caller, which re-raises it as it is.
+
+    Args:
+        e: What the SDK raised.
+
+    Raises:
+        RuntimeError: Pinecone refused the key, or could not be reached.
+    """
+    reason = _first_use_reason(e)
+    if reason is None:
+        return
+    if reason == 'refused the key':
+        raise RuntimeError("Pinecone: Pinecone refused the key: check the node's API key") from e
+    raise RuntimeError(
+        f"Pinecone: could not reach Pinecone ({reason}): check this server's network access to Pinecone"
+    ) from e
+
+
+class _NamedIndex:
+    """
+    A Pinecone index whose failed calls name the problem as the first call does.
+
+    Every data-plane call (query, upsert, update, delete, describe_index_stats)
+    goes through here, gRPC or REST, so a key revoked or a network lost after
+    the store's first call is named in the same sentence, not the SDK's text.
+    """
+
+    def __init__(self, index: Any) -> None:
+        """
+        Wrap an index the client opened.
+
+        Args:
+            index: What ``client.Index(name)`` returned.
+        """
+        self._index = index
+
+    def __getattr__(self, name: str) -> Any:
+        """
+        Return the index's attribute; a method comes back with its failures named.
+
+        Args:
+            name: The attribute asked for.
+
+        Returns:
+            The attribute, or a callable that calls the method and names a failure.
+        """
+        attribute = getattr(self._index, name)
+        if not callable(attribute):
+            return attribute
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return attribute(*args, **kwargs)
+            except Exception as e:
+                _raise_named(e)
+                raise
+
+        return call
 
 
 """
@@ -246,18 +327,32 @@ class Store(DocumentStoreBase):
         try:
             exists = self.client.has_index(self.collection)
         except Exception as e:
-            reason = _first_use_reason(e)
-            if reason is None:
-                raise
-            if reason == 'refused the key':
-                raise RuntimeError("Pinecone: Pinecone refused the key: check the node's API key") from e
-            raise RuntimeError(
-                f"Pinecone: could not reach Pinecone ({reason}): check this server's network access to Pinecone"
-            ) from e
+            _raise_named(e)
+            raise
 
         if exists and not self._profile_checked:
             self._warn_profile_mismatch()
         return exists
+
+    def _index(self) -> _NamedIndex:
+        """
+        Open the node's index for data-plane calls, every failure named as the first call names it.
+
+        Opening the index can itself ask Pinecone for the index's host, so
+        that call is named too.
+
+        Returns:
+            The index, its calls' failures named.
+
+        Raises:
+            RuntimeError: Pinecone refused the key, or could not be reached.
+        """
+        try:
+            index = self.client.Index(self.collection)
+        except Exception as e:
+            _raise_named(e)
+            raise
+        return _NamedIndex(index)
 
     def _warn_profile_mismatch(self) -> None:
         """
@@ -420,7 +515,7 @@ class Store(DocumentStoreBase):
         if not self.doesCollectionExist():
             return 0
 
-        index = self.client.Index(self.collection)
+        index = self._index()
         return int(index.describe_index_stats()['total_vector_count'])
 
     def searchKeyword(self, query: QuestionText, docFilter: DocFilter) -> List[Doc]:
@@ -467,7 +562,7 @@ class Store(DocumentStoreBase):
         self.doesCollectionExist(query.embedding_model)
 
         # Getting index
-        index = self.client.Index(self.collection)
+        index = self._index()
 
         # Check embedding
         if query.embedding is None:
@@ -525,7 +620,7 @@ class Store(DocumentStoreBase):
         filter = self._convertFilter(docFilter=docFilter)
 
         # Getting index
-        index = self.client.Index(self.collection)
+        index = self._index()
         vector_size = int(index.describe_index_stats()['dimension'])
 
         # Perform the search
@@ -557,7 +652,7 @@ class Store(DocumentStoreBase):
         filter = {'$and': filterList}
 
         # Getting index
-        index = self.client.Index(self.collection)
+        index = self._index()
         vector_size = int(index.describe_index_stats()['dimension'])
 
         # Pinecone doesn't support offset directly, so we need to query with a larger top_k
@@ -630,7 +725,7 @@ class Store(DocumentStoreBase):
             nonlocal objectIds
 
             # Getting index
-            index = self.client.Index(self.collection)
+            index = self._index()
 
             # Batch operation for deletion
             if len(objectIds):
@@ -701,7 +796,7 @@ class Store(DocumentStoreBase):
             return
 
         # Getting index
-        index = self.client.Index(self.collection)
+        index = self._index()
         object_ids_filter = {'objectId': {'$in': objectIds}}
 
         # Deleting if we need to fully remove documents

@@ -30,7 +30,7 @@
 from __future__ import annotations
 
 import os
-from typing import Mapping
+from typing import Callable, Mapping
 
 from rocketlib import IGlobalBase, debug
 
@@ -38,6 +38,10 @@ from ai.common.config import check_credential_resolved
 
 from .backend import normalize_opensearch_host, resolve_backend
 from .constants import BACKEND_ELASTICSEARCH, BACKEND_OPENSEARCH, DEFAULT_HIGHLIGHT_FRAGMENT_SIZE, MODE_VSTORE
+
+# The start check's own bound, in seconds: the save-time probe it replaces gave
+# up after 10, where the store's client waits 60 for a bulk write
+START_CHECK_TIMEOUT = 10
 
 
 def _first_use_reason(e: BaseException) -> str | None:
@@ -49,6 +53,16 @@ def _first_use_reason(e: BaseException) -> str | None:
     call too is classified: a 401 (the server does not know the credential),
     TLS, a timeout or no connection. A 403 is not: the credential signed in,
     and a key scoped to an index may lack the privilege the probing call needs.
+
+    The names matched are the classes' own, checked against the installed
+    clients: elasticsearch 8.19 re-exports elastic_transport 8.19's
+    ``ConnectionError``, ``ConnectionTimeout`` and ``TlsError`` and raises
+    ``AuthenticationException`` for a 401; opensearch-py 3.2 raises
+    ``ConnectionError``, ``ConnectionTimeout``, ``SSLError`` and
+    ``AuthenticationException``. Both chain urllib3's error, and urllib3 2's
+    ``NewConnectionError`` (a refused connection or an unknown host)
+    subclasses ``ConnectTimeoutError``, so it is matched before the word
+    ``timeout``: a refused connection is unreachable, not timed out.
 
     Args:
         e: What the client raised.
@@ -78,6 +92,8 @@ def _first_use_reason(e: BaseException) -> str | None:
         return 'refused the key'
     if named('ssl', 'tls', 'certificate'):
         return 'TLS refused'
+    if named('newconnectionerror'):
+        return 'unreachable'
     if named('timeout'):
         return 'timed out'
     if named('connect'):
@@ -134,8 +150,12 @@ class IGlobal(IGlobalBase):
 
         # The save no longer probes (R418): the start names what fails every call
         field = 'Deployment Type' if config['profile'] == 'self-managed' else 'API key'
+        # elasticsearch-py's info() takes no timeout; options() returns a copy of
+        # the client on the same transport with its own request timeout
+        # (elasticsearch 8.19 _sync/client/__init__.py:503, request_timeout at :511)
+        client = self.store.client
         self._check_reachable(
-            self.store.client,
+            lambda: client.options(request_timeout=START_CHECK_TIMEOUT).info(),
             "Elasticsearch: Elasticsearch refused the key: check the node's " + field,
             "Elasticsearch: could not reach Elasticsearch ({reason}): check the node's Host and Port",
         )
@@ -172,8 +192,12 @@ class IGlobal(IGlobalBase):
 
         # The save no longer pings the server (R418): the start names what fails every call
         field = 'Username and Password' if use_auth else 'Authentication'
+        # opensearch-py's query_params wrapper moves request_timeout into the
+        # call's params, which the transport reads as that request's timeout
+        # (opensearch-py 3.2 client/utils.py:166, transport.py:512)
+        client = self.client.client
         self._check_reachable(
-            self.client.client,
+            lambda: client.info(request_timeout=START_CHECK_TIMEOUT),
             "OpenSearch: OpenSearch refused the sign-in: check the node's " + field,
             "OpenSearch: could not reach OpenSearch ({reason}): check the node's Host",
         )
@@ -181,20 +205,22 @@ class IGlobal(IGlobalBase):
         self._load_search_flags(config)
         debug(f'OpenSearch beginGlobal host={self.host} collection={self.collection}')
 
-    def _check_reachable(self, client, refused: str, unreachable: str) -> None:
+    def _check_reachable(self, first_call: Callable[[], object], refused: str, unreachable: str) -> None:
         """
         Make the node's first call to the server and name what fails every call after it.
 
-        ``info()`` raises where a ping answers False. A refused credential,
-        TLS, a timeout or no connection is raised as one fixed sentence that
-        carries neither the host, the credential nor the client's text (that
-        stays chained, for the log). Any other answer (a 403 for a key scoped
-        to an index, a server that does not serve its root) means the server
-        is there: the start goes on and the calls meet what they meet, as
-        before the save stopped probing.
+        The call is ``info()`` with its own ``START_CHECK_TIMEOUT``, so a host
+        that never answers stops the start in the probe's 10 seconds rather
+        than the store client's 60; ``info()`` raises where a ping answers
+        False. A refused credential, TLS, a timeout or no connection is raised
+        as one fixed sentence that carries neither the host, the credential
+        nor the client's text (that stays chained, for the log). Any other
+        answer (a 403 for a key scoped to an index, a server that does not
+        serve its root) means the server is there: the start goes on and the
+        calls meet what they meet, as before the save stopped probing.
 
         Args:
-            client: The raw Elasticsearch or OpenSearch client.
+            first_call: Calls ``info()`` on the raw Elasticsearch or OpenSearch client, bounded.
             refused: The sentence for a refused credential.
             unreachable: The sentence for the other reasons, with a ``{reason}`` slot.
 
@@ -202,7 +228,7 @@ class IGlobal(IGlobalBase):
             RuntimeError: The server refused the credential or could not be reached.
         """
         try:
-            client.info()
+            first_call()
         except Exception as e:
             reason = _first_use_reason(e)
             if reason is None:

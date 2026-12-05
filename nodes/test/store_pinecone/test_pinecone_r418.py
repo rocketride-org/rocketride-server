@@ -12,7 +12,8 @@ local collection-name check with its words, and no longer lists the account's
 indexes. A refused key, an unreachable service or an existing index of the
 other type is named by the store's first call instead
 (``pinecone.Store._doesCollectionExist``), in one fixed sentence that carries
-neither the key nor the SDK's text.
+neither the key nor the SDK's text; a data-plane call that fails the same way
+later (``pinecone.Store._index``) is named in the same sentence.
 """
 
 import socket
@@ -93,6 +94,20 @@ def test_a_bad_collection_name_still_warns_with_its_words(no_network, warnings):
     ]
 
 
+def test_a_key_of_spaces_is_named_at_save_in_the_start_s_words(no_network, warnings):
+    """The schema refuses an empty key but passes spaces; the save names it as the start would."""
+    _validator(apikey='   ').validateConfig()
+
+    assert warnings == ["Pinecone: no API key: set the node's API key."]
+
+
+def test_a_collection_that_is_not_text_is_a_warning_not_an_exception(warnings):
+    """The schema types the name as text; a value past it of another type is reported, never raised."""
+    pinecone_validator.check_collection({'collection': 7})
+
+    assert warnings == ['Collection name must be text']
+
+
 def test_the_validator_imports_no_sdk_or_probe_helper():
     """The probe's imports and helpers are gone with it."""
     source = Path(pinecone_validator.__file__).read_text(encoding='utf-8')
@@ -155,6 +170,102 @@ def test_an_unreachable_service_is_named_without_the_sdk_text():
         "Pinecone: could not reach Pinecone (unreachable): check this server's network access to Pinecone"
     )
     assert 'api.pinecone.io' not in str(raised.value)
+
+
+def test_a_refused_connection_under_urllib3_is_unreachable_not_timed_out():
+    """urllib3 2's NewConnectionError subclasses ConnectTimeoutError; a refused connection is not a timeout."""
+    from urllib3.exceptions import NameResolutionError, NewConnectionError
+
+    causes = (NewConnectionError(None, 'Connection refused'), NameResolutionError('api.pinecone.io', None, OSError()))
+    for cause in causes:
+        store = _store()
+        store.client.has_index.side_effect = _MaxRetryError(cause)
+
+        with pytest.raises(RuntimeError) as raised:
+            store._doesCollectionExist()
+
+        assert str(raised.value) == (
+            "Pinecone: could not reach Pinecone (unreachable): check this server's network access to Pinecone"
+        )
+
+
+# =============================================================================
+# The data plane, after the first call
+# =============================================================================
+
+
+class _UnauthorizedError(Exception):
+    """Stands in for pinecone 10's UnauthorizedError, which the gRPC data plane raises too."""
+
+    status_code = 401
+
+
+class _PineconeTimeoutError(TimeoutError):
+    """Stands in for pinecone 10's PineconeTimeoutError, a built-in TimeoutError."""
+
+
+def test_a_key_revoked_after_the_first_call_is_named_at_the_data_plane_call():
+    store = _store()
+    refusal = _UnauthorizedError(f'UNAUTHENTICATED: Invalid API Key {_KEY}')
+    store.client.Index.return_value.upsert.side_effect = refusal
+
+    with pytest.raises(RuntimeError) as raised:
+        store._index().upsert(vectors=[])
+
+    assert str(raised.value) == "Pinecone: Pinecone refused the key: check the node's API key"
+    assert raised.value.__cause__ is refusal
+    store.client.Index.assert_called_once_with('docs')
+
+
+def test_a_data_plane_timeout_in_a_store_operation_is_named_without_the_sdk_text():
+    store = _store()
+    store.doesCollectionExist = lambda *_args: True
+    store.client.Index.return_value.describe_index_stats.side_effect = _PineconeTimeoutError(
+        'deadline exceeded; request to https://docs-abc.svc.pinecone.io'
+    )
+
+    with pytest.raises(RuntimeError) as raised:
+        store.count_documents()
+
+    assert str(raised.value) == (
+        "Pinecone: could not reach Pinecone (timed out): check this server's network access to Pinecone"
+    )
+
+
+def test_opening_the_index_is_named_too():
+    """Opening an index can ask Pinecone for its host: that call is the data plane's first."""
+    store = _store()
+    store.client.Index.side_effect = _MaxRetryError(_NewConnectionError('Connection refused'))
+
+    with pytest.raises(RuntimeError, match=r'^Pinecone: could not reach Pinecone \(unreachable\)'):
+        store._index()
+
+
+class _ForbiddenError(Exception):
+    """Stands in for pinecone 10's ForbiddenError: a valid key that roles, a quota or a protection refuse."""
+
+    status_code = 403
+
+
+def test_a_403_keeps_pinecone_s_explanation_and_is_not_called_a_refused_key():
+    store = _store()
+    quota = _ForbiddenError('Request failed. You have reached the storage limit of your plan.')
+    store.client.Index.return_value.upsert.side_effect = quota
+
+    with pytest.raises(_ForbiddenError) as raised:
+        store._index().upsert(vectors=[])
+
+    assert raised.value is quota
+
+
+def test_a_data_plane_failure_that_is_not_about_reaching_pinecone_is_left_as_it_is():
+    store = _store()
+    store.client.Index.return_value.query.side_effect = ValueError('vector dimension 3 does not match the index')
+    store.client.Index.return_value.dimension = 1536
+
+    with pytest.raises(ValueError, match='dimension'):
+        store._index().query(vector=[1, 2, 3], top_k=1)
+    assert store._index().dimension == 1536
 
 
 def test_a_failure_that_is_not_about_reaching_pinecone_is_left_as_it_is():

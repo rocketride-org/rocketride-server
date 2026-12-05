@@ -26,8 +26,8 @@ Pinecone save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no provider: the key is
-not an unfilled ${...} and the collection (index) name follows Pinecone's
-rules. A save runs on the server's event loop, so nothing here calls
+not an unfilled ${...} nor blank, and the collection (index) name follows
+Pinecone's rules. A save runs on the server's event loop, so nothing here calls
 Pinecone: a wrong key or an index of the other type is reported by the
 store's first call (``pinecone.Store._doesCollectionExist``).
 """
@@ -50,7 +50,11 @@ def check_collection(config: Mapping) -> None:
     Args:
         config: The resolved node config (``collection``).
     """
-    collection = config['collection']
+    collection = config.get('collection')
+    # The schema types the name as text; anything else is reported, never raised out of the save
+    if collection is not None and not isinstance(collection, str):
+        warning('Collection name must be text')
+        return
     violations: list[str] = []
     if not collection:
         violations.append('is missing')
@@ -75,8 +79,9 @@ class IValidator(IValidatorBase):
         Validate the stored config: its shape, then, unless ``syntaxOnly``, the local checks.
 
         Nothing here leaves the process (R418): a save runs on the server's
-        event loop. The key and the index type are checked by the store's
-        first call to Pinecone.
+        event loop. A blank key is named here; whether Pinecone takes the key,
+        and the index type, are checked by the store's first call to Pinecone.
+        A stored value of the wrong type is a warning, never an exception.
 
         Args:
             syntaxOnly (bool): True checks the shape only.
@@ -90,5 +95,10 @@ class IValidator(IValidatorBase):
         if syntaxOnly:
             return
         # An unfilled reference is reported as such, naming the missing variable
-        warn_if_credential_unresolved(self.config.node.provider, 'apikey', config['apikey'])
+        apikey = config.get('apikey')
+        warn_if_credential_unresolved(self.config.node.provider, 'apikey', apikey)
+        # The schema refuses an empty key, but a key of spaces passes it; the start
+        # refuses it in these words (IGlobal.beginGlobal), so the save names it first
+        if not isinstance(apikey, str) or not apikey.strip():
+            warning("Pinecone: no API key: set the node's API key.")
         check_collection(config)

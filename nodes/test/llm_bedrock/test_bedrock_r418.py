@@ -8,15 +8,18 @@
 ``validateConfig`` runs on the server's event loop, so it keeps the schema check
 and the checks that need no provider (an unfilled ${...} key, the model id's
 shape) and calls nothing: no ChatBedrock, no boto3 client or session, no
-dependency install, no socket, whatever the keys hold.
+dependency install, no socket, whatever the keys hold. The tests make importing
+boto3, botocore or langchain_aws fail outright, so a save that so much as
+imported an SDK would fail them.
 """
 
+import importlib
+import importlib.abc
 import importlib.util
 import os
 import socket
 import sys
 import types
-from unittest.mock import MagicMock
 
 import pytest
 from rocketlib.config import ConfigError
@@ -34,23 +37,40 @@ def _refuse(what: str):
     return refuse
 
 
+# The SDKs a save must not load: importing any of them, or a submodule, fails
+_SDKS = ('boto3', 'botocore', 'langchain_aws')
+
+
+def _is_sdk(name: str) -> bool:
+    """Whether ``name`` is one of the AWS SDKs or a submodule of one."""
+    return name.split('.')[0] in _SDKS
+
+
+class _NoSdkImport(importlib.abc.MetaPathFinder):
+    """An import hook ahead of every other: an SDK import raises instead of loading."""
+
+    def find_spec(self, fullname, path=None, target=None):
+        if _is_sdk(fullname):
+            raise ImportError(f'{fullname} must not be imported at save time')
+        return None
+
+
 @pytest.fixture
 def offline(monkeypatch):
-    """Make every way out of the process fail: ChatBedrock, the installer and sockets."""
-    langchain_aws = types.ModuleType('langchain_aws')
-    langchain_aws.ChatBedrock = MagicMock(side_effect=AssertionError('ChatBedrock must not be built at save time'))
+    """Make every way out of the process fail: the AWS SDKs' imports, the installer and sockets."""
+    # A copy already loaded would answer the import without the hook: drop them for the test
+    for name in [name for name in sys.modules if _is_sdk(name)]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, 'meta_path', [_NoSdkImport(), *sys.meta_path])
     depends = types.ModuleType('depends')
     depends.depends = _refuse('depends()')
     depends.load_depends = _refuse('load_depends()')
-    boto3 = types.ModuleType('boto3')
-    boto3.Session = _refuse('a boto3 session')
-    boto3.client = _refuse('a boto3 client')
-    monkeypatch.setitem(sys.modules, 'langchain_aws', langchain_aws)
-    monkeypatch.setitem(sys.modules, 'boto3', boto3)
     monkeypatch.setitem(sys.modules, 'depends', depends)
     monkeypatch.setattr(socket.socket, 'connect', _refuse('a socket connect'))
     monkeypatch.setattr(socket, 'create_connection', _refuse('a socket connection'))
-    return langchain_aws
+    yield
+    loaded = [name for name in sys.modules if _is_sdk(name)]
+    assert loaded == [], f'save time loaded {loaded}'
 
 
 def _load(name: str, filename: str):
@@ -92,7 +112,6 @@ def test_validate_makes_no_call_to_aws(offline, monkeypatch):
     validator, warned = _validator(monkeypatch, _config())
     validator.validateConfig(syntaxOnly=False)
     assert warned == []
-    offline.ChatBedrock.assert_not_called()
 
 
 @pytest.mark.parametrize('blank', [{'accessKey': '   '}, {'secretKey': '   '}, {'accessKey': ' ', 'secretKey': ' '}])
@@ -103,7 +122,6 @@ def test_a_blank_key_is_named_in_our_words_and_builds_no_client_or_session(offli
     validator, warned = _validator(monkeypatch, _config(**blank))
     validator.validateConfig(syntaxOnly=False)
     assert warned == ["Amazon Bedrock: no AWS key: set the node's Access key and Secret key."]
-    offline.ChatBedrock.assert_not_called()
 
 
 def test_a_config_that_does_not_fit_the_schema_still_raises(offline, monkeypatch):
@@ -120,3 +138,46 @@ def test_a_model_id_without_a_provider_prefix_still_warns(offline, monkeypatch):
     assert warned == [
         "Enter a full Bedrock model identifier (e.g., 'anthropic.claude-3-7-sonnet-20250219-v1:0') or an ARN"
     ]
+
+
+def test_the_sdk_imports_fail_under_the_fixture(offline):
+    """The proof above holds only if the SDKs cannot be imported: each import raises."""
+    for name in ('boto3', 'botocore', 'botocore.config', 'langchain_aws'):
+        with pytest.raises(ImportError):
+            importlib.import_module(name)
+
+
+# --- a wrong type is a warning, never an exception --------------------------
+
+
+@pytest.mark.parametrize('tokens', ['', '${ROCKETRIDE_BEDROCK_TOKENS}'], ids=['blank', 'unfilled-variable'])
+def test_a_token_limit_the_schema_lets_through_as_text_is_a_warning(offline, monkeypatch, tokens):
+    # The schema passes a blank value and a ${...} untyped; comparing either with 0 used to raise
+    config = _config()
+    config['custom'] = dict(config['custom'], modelTotalTokens=tokens)
+    validator, warned = _validator(monkeypatch, config)
+    validator.validateConfig(syntaxOnly=False)
+    assert warned == ['Token limit must be greater than 0 for custom models']
+
+
+class _View(dict):
+    """A resolved view holding what the schema would refuse, to reach the guards behind it."""
+
+    node = types.SimpleNamespace(provider=_LOGICAL_TYPE)
+
+    def overlay(self, _params):
+        return self
+
+
+def test_a_model_that_is_not_text_is_a_warning_and_a_missing_one_is_no_exception(offline, monkeypatch):
+    validator, warned = _validator(monkeypatch, _config())
+    validator._config_restricted = _View(accessKey='AKIDEXAMPLE', secretKey='secret-example', customModel=7)
+    validator.validateConfig(syntaxOnly=False)
+    assert warned == [
+        "Enter a full Bedrock model identifier (e.g., 'anthropic.claude-3-7-sonnet-20250219-v1:0') or an ARN"
+    ]
+
+    validator, warned = _validator(monkeypatch, _config())
+    validator._config_restricted = _View(accessKey='AKIDEXAMPLE', secretKey='secret-example')
+    validator.validateConfig(syntaxOnly=False)
+    assert warned == []
