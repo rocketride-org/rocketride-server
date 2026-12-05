@@ -259,6 +259,47 @@ def test_a_login_connection_without_a_usable_host_and_port_is_refused(fields, co
     assert 'example' not in str(info.value)
 
 
+@pytest.mark.parametrize(
+    'host, origin',
+    [
+        # libpq's host list (R121 store_postgres item 10): every host, in the order given
+        ('db1.example.com,db2.example.com', 'postgres://db1.example.com:5432,db2.example.com:5432'),
+        # Each its own port or the port field's
+        ('db1.example.com, db2.example.com:5433', 'postgres://db1.example.com:5432,db2.example.com:5433'),
+        ('[fd00::1]:6000,10.0.0.7,fd00::2', 'postgres://[fd00::1]:6000,10.0.0.7:5432,[fd00::2]:5432'),
+        # One host may carry its own port too
+        ('db.example.com:5433', 'postgres://db.example.com:5433'),
+        (','.join(f'h{n}' for n in range(8)), 'postgres://' + ','.join(f'h{n}:5432' for n in range(8))),
+    ],
+)
+def test_a_postgres_connections_host_list_is_its_origin_in_order(host, origin):
+    from ai.egress.task_identity import _origin
+
+    assert _origin(_login_type(), {'host': host, 'port': '5432'}) == origin
+
+
+@pytest.mark.parametrize(
+    'protocol, host, sentence',
+    [
+        ('mysql', 'db1,db2', 'a host list is PostgreSQL'),
+        ('mariadb', 'db1,db2', 'a host list is PostgreSQL'),
+        ('postgres', ','.join(f'h{n}' for n in range(9)), 'more than 8 hosts'),
+        ('postgres', 'db1.example.com,', 'not an address'),
+        ('postgres', 'db1.example.com,db2.example.com:0', 'not an address'),
+        ('postgres', 'db1.example.com,[db2.example.com]', 'not an address'),
+        ('postgres', 'db1.example.com,db 2', 'not an address'),
+    ],
+)
+def test_a_host_list_that_is_not_one_is_refused_naming_the_field(protocol, host, sentence):
+    from ai.egress.task_identity import _origin
+
+    with pytest.raises(IdentityError) as info:
+        _origin(_login_type(protocol=protocol), {'host': host, 'port': '5432'})
+    assert (info.value.code, sentence in str(info.value)) == ('bad_origin', True)
+    # The refusal names the field, never an entry of the list it holds
+    assert not [entry for entry in host.split(',') if entry.strip() and entry.strip() in str(info.value)]
+
+
 def test_a_literal_host_and_port_need_no_fields():
     from ai.egress.task_identity import _origin
 

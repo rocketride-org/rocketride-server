@@ -109,6 +109,7 @@ from rocketride import (
 )
 from .dbg_stdio import DbgStdio
 from .launcher import Launch, Launcher, LaunchSpec
+from .launcher.base import LAUNCH_LINE_VERSION, LaunchLine, check_launch_line, is_secret_egress_key
 from .engine_key import (
     IndexMap,
     index_map_of,
@@ -304,17 +305,17 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         # default). New nodes should read ROCKETRIDE_* instead. EXA_API_KEY
         # and CRUSTDATA_API_KEY no longer pass: no node reads them, and the
         # Exa and Crustdata keys are Agent Connections connections' (R290).
+        # HYDRA_DB_API_KEY and HOTDATA_API_KEY, _WORKSPACE and _DATABASE_ID no
+        # longer pass either: no node reads them, and the HydraDB and Hotdata
+        # keys are connections' (R121). HYDRA_DB_BASE_URL still passes, so
+        # graph_hydradb can say at start where it pointed before.
         'OPENAI_API_KEY',
         'ELEVENLABS_API_KEY',
         'RIME_API_KEY',
         'NOTION_API_KEY',
         'MEM0_API_KEY',
         'COGNEE_API_KEY',
-        'HYDRA_DB_API_KEY',
         'HYDRA_DB_BASE_URL',
-        'HOTDATA_API_KEY',
-        'HOTDATA_WORKSPACE',
-        'HOTDATA_DATABASE_ID',
         'LASER_CONNECTION_STRING',
         'XTRACE_API_KEY',
         'XTRACE_ORG_ID',
@@ -1768,6 +1769,7 @@ class TaskEngine(DAPBase):
         env: Optional[Dict[str, str]] = None,
         data_path: Optional[str] = None,
         egress: Optional[Dict[str, Any]] = None,
+        line: Optional[LaunchLine] = None,
     ) -> Dict[str, Any]:
         """
         Construct complete task configuration for subprocess: the SHAPE of the spec.
@@ -1788,19 +1790,30 @@ class TaskEngine(DAPBase):
         included (``_self_driven_configs``, which refuses an engine it
         cannot name exactly one such control for).
 
+        The task never carries the launch's secrets (R293, R294): its
+        ``config.env`` is empty and its ``egress`` section keeps the proxy's
+        addresses without the token. They go on ``line``, which the runtime
+        writes to the engine's stdin, and the engine merges them into the task
+        in memory. A task that has them says so with ``launchLine``, and the
+        engine refuses it without its line. A shared engine has no env, but
+        still a token: it gets a line too.
+
         Args:
             pipeline: The pipeline dict as the engine runs it: ``${ROCKETRIDE_*}``
                       placeholders KEPT (plan 6.2). Must not be stored.
             env: The engine's default environment, the referenced
                  ``ROCKETRIDE_*`` values of a private engine's owner (empty on
-                 a shared engine), written beside the spec; a self-driven
-                 engine's configs are filled with these values.
+                 a shared engine), put on ``line``; a self-driven engine's
+                 configs are filled with these values.
             data_path: The engine data directory as the task sees it; the
                       runtime's (``Launcher.task_data_path``), this engine's by default.
             egress: This launch's egress block (``TaskServer.egress_admit``):
-                    the proxy's addresses and the launch's token. None writes
+                    the proxy's addresses and the launch's token. The task
+                    gets the addresses, ``line`` the whole block. None writes
                     no ``egress`` key: no proxy runs, or the runtime is not
                     wired to it yet.
+            line: Receives the secrets the task does not carry. None drops
+                  them (the task is the same either way).
 
         Returns:
             Complete subprocess task configuration
@@ -1861,8 +1874,9 @@ class TaskEngine(DAPBase):
             # shared engine, whose every value rides its control's open. The
             # engine fills no placeholder from it: the server fills every
             # config it sends (an open's, a self-driven engine's here). Never
-            # part of the engine key.
-            'env': {} if self.shared else dict(env or {}),
+            # part of the engine key. Always empty in the file: the values
+            # ride the launch line, and the engine puts them here in memory
+            'env': {},
             # The engine DEFAULT level, for work outside any binding; the
             # per-binding level rides getPipe() (plan 7.4)
             'pipelineTraceLevel': self._pipelineTraceLevel or None,
@@ -1881,11 +1895,22 @@ class TaskEngine(DAPBase):
             'type': 'pipeline',
         }
 
-        # Where the engine reaches its egress proxy and the token that proves
-        # this launch to it (egress proxy plan §2, §3): here and nowhere else,
-        # never the engine's environment
+        # Where the engine reaches its egress proxy (egress proxy plan §2,
+        # §3): the addresses here, the token that proves this launch to it on
+        # the launch line alone, never the engine's environment. The members
+        # held back are the ones egress.cpp masks in a log line
         if egress is not None:
-            task['egress'] = egress
+            task['egress'] = {name: value for name, value in egress.items() if not is_secret_egress_key(name)}
+
+        # The launch's secrets (R293, R294): the whole egress block and a
+        # private engine's env values ride the line; the task only says one
+        # is due, so the engine refuses to run it without
+        env_values = {} if self.shared else dict(env or {})
+        if egress is not None or env_values:
+            task['launchLine'] = LAUNCH_LINE_VERSION
+            if line is not None:
+                line.egress = dict(egress) if egress is not None else None
+                line.env = env_values
         return task
 
     def _self_driven_configs(self, pipeline: Dict[str, Any], env: Optional[Dict[str, str]]) -> Dict[str, Any]:
@@ -2008,6 +2033,7 @@ class TaskEngine(DAPBase):
         data_path: str,
         env: Optional[Dict[str, str]] = None,
         egress: Optional[Dict[str, Any]] = None,
+        line: Optional[LaunchLine] = None,
     ) -> bytes:
         """
         Serialize the task configuration for the runtime.
@@ -2021,11 +2047,13 @@ class TaskEngine(DAPBase):
             data_path: The engine data directory as the task sees it.
             env: The engine's default environment (see ``_default_env``).
             egress: This launch's egress block, or None (see ``_build_task``).
+            line: Receives the launch's secrets, which the task file never
+                  carries (see ``_build_task``).
 
         Returns:
             The task file, UTF-8 encoded.
         """
-        pipeline_task = self._build_task(pipeline, env, data_path, egress)
+        pipeline_task = self._build_task(pipeline, env, data_path, egress, line)
         return (json.dumps(pipeline_task, indent=2) + '\n\n').encode('utf-8')
 
     def _is_debugging(self) -> bool:
@@ -4686,7 +4714,7 @@ class TaskEngine(DAPBase):
             # The engine's default environment (a private engine's owner values;
             # nothing on a shared one), loaded at this start only, and the
             # engine's VIEW of the spec for the checks below. Neither is
-            # stored on self: secrets live in the task file and nowhere else.
+            # stored on self: secrets live in the launch line and nowhere else.
             default_env = await self._default_env(self._pipeline)
             resolved = resolve_pipeline_env(self._pipeline, default_env)
 
@@ -4736,12 +4764,23 @@ class TaskEngine(DAPBase):
             # The egress proxy's addresses and this launch's token (egress proxy
             # plan §3), registered before the task file is written; from here
             # on any end of the run revokes it (_terminated). Held only in this
-            # local and the task file, never on self. None without a proxy or
-            # under a runtime not wired to it yet
+            # local and the launch line, never on self or in the task file.
+            # None without a proxy or under a runtime not wired to it yet
             egress = self._server.egress_admit(self, self._launcher.name)
 
-            # Serialize it for the runtime
-            task_file = self._task_file_bytes(spec, self._launcher.task_data_path, env=default_env, egress=egress)
+            # Serialize it for the runtime: the task file without a secret,
+            # and the launch line the runtime writes to the engine's stdin
+            # with the token and the env values (R293, R294)
+            line = LaunchLine()
+            task_file = self._task_file_bytes(
+                spec, self._launcher.task_data_path, env=default_env, egress=egress, line=line
+            )
+            launch_line = line.encode() if line.due else None
+
+            # A runtime that cannot deliver the line, or a line over its cap,
+            # refuses the start here, before anything is placed or launched:
+            # the secrets have nowhere else to go
+            check_launch_line(self._launcher, launch_line)
 
             # The nodes it names that the server does not carry go on disk first: the run's start-up scan
             # loads them. Every control that attaches later runs this engine's spec, so its nodes are these
@@ -4750,8 +4789,8 @@ class TaskEngine(DAPBase):
             except Exception as e:
                 raise RuntimeError(f"Refusing to run: could not get the pipeline's nodes ({e})") from e
             # Let the copies go out of scope (the token's only other copy is
-            # task_file, dropped once the runtime has it)
-            del resolved, spec, default_env, egress
+            # launch_line, dropped once the runtime has it)
+            del resolved, spec, default_env, egress, line
 
             # VS Code subprocess debugging goes through the python shim (subprocess runtime)
             debug_attach = self._is_debugging() and self._get_attach_subprocesses()
@@ -4818,9 +4857,10 @@ class TaskEngine(DAPBase):
                     hosted=_is_saas_engine(),
                     shared_host=self._shares_host(),
                     debug_attach=debug_attach,
+                    launch_line=launch_line,
                 )
             )
-            del task_file
+            del task_file, launch_line
 
             # A stop that arrived while the runtime started the task found
             # nothing to end: end the task here

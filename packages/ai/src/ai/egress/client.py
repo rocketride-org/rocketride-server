@@ -29,7 +29,9 @@ Everything here runs inside an engine and works without a round trip:
 - :class:`ProxyEndpoints`: where this engine reaches its proxy and the
   engine's per-launch token, read from the ``egress`` section of the task file
   (written by the server at launch; nothing of the proxy is in the engine's
-  environment except ``HTTPS_PROXY``/``HTTP_PROXY`` for open egress).
+  environment: an engine inherits the server's own ``HTTPS_PROXY``/``HTTP_PROXY``
+  through the child-env allowlist, R371, and pointing them at the CONNECT
+  listener is E8's step, R77, not built).
 - :func:`credential`: a node's proxy URL and label, from its credential's
   resolved value (``{node, control, url, host, port, user, verify, scopes}``,
   computed by the server from its catalog and runtime address and found under
@@ -191,12 +193,19 @@ class Credential:
         key: The label (``<control>~<account>~<scopes>``). Not a secret.
         verify: The TLS setting for the hop: the process's shared context.
         token: The engine's per-launch token, added to each request by the hooks.
+        connection: The connection the node runs on, by a stable id that is
+            no secret (R377): the same across the connection's edits and key
+            rotations, another for another connection. A node keys its own
+            state by it (a scratch database per connection), never by its
+            label (which names the control) or the provider's URL; empty
+            when the server named none.
     """
 
     url: str
     key: str
     verify: ssl.SSLContext = field(repr=False)
     token: str = field(repr=False)
+    connection: str = ''
 
     def headers(self) -> Dict[str, str]:
         """The headers the hooks add to each request."""
@@ -355,11 +364,13 @@ def credential(endpoints: ProxyEndpoints, account_value: Mapping[str, Any], scop
     url = account_value.get('url')
     if not url:
         raise EgressConfigError("The credential's resolved value names no proxy URL")
+    connection = account_value.get('connection')
     return Credential(
         url=url.replace(LABEL_PLACEHOLDER, str(label)),
         key=str(label),
         verify=shared_ssl_context(endpoints.ca),
         token=endpoints.token,
+        connection=connection if isinstance(connection, str) else '',
     )
 
 
@@ -904,9 +915,10 @@ def http_client(credential_: Credential, **kwargs: Any) -> httpx.Client:
     """
     An httpx client aimed at the proxy for one account.
 
-    ``trust_env`` is off: the engine's ``HTTPS_PROXY`` points at the CONNECT
-    listener for open egress, and a request already addressed to the proxy
-    must not be tunnelled through it.
+    ``trust_env`` is off: a request already addressed to the proxy must not
+    be tunnelled through whatever the engine's ``HTTPS_PROXY`` names (the
+    server's own proxy, inherited, today; the CONNECT listener once E8, R77,
+    points it there).
 
     Args:
         credential_: The account's credential.
