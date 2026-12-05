@@ -1203,3 +1203,35 @@ TEST_CASE(
     REQUIRE(drive->asked[0] == 2);
     REQUIRE(drive->asked[1] == 2);
 }
+
+TEST_CASE(
+    "msservices: a token whose lifetime is written 3599.0 is kept for its "
+    "lifetime, not asked for at every request",
+    "[review-308]") {
+    // graphInteger read a lifetime written with a fraction as 0, so the
+    // token expired at once and every request signed in again
+    using namespace msservices_test;
+    auto signIns = std::make_shared<std::atomic<int>>(0);
+    test::StandInProxy graph{[signIns](const test::StandInRequest &request) {
+        if (isSignIn(request)) {
+            ++*signIns;
+            return reply(200, R"({"access_token": "graph-token",
+                "expires_in": 3599.0, "token_type": "Bearer"})");
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+
+    // A stat: a client of its own, and a lookup Graph answers 404
+    auto entry = sharepointFile("Archive/Documents/a.txt");
+    auto deleted = (*pipe)->stat(entry);
+    REQUIRE_NO_ERROR(deleted);
+    REQUIRE(deleted.value());
+    REQUIRE(*signIns == 1);
+    (*endpoint)->putPipe(*pipe);
+}

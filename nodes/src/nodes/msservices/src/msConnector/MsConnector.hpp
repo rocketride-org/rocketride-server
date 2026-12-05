@@ -181,12 +181,17 @@ inline static utility::string_t graphText(const web::json::value &object,
     return object.at(U_STRING_T(key)).as_string();
 }
 
-/// An integer member, or 0 when it is missing or not an integer
+/// An integer member, or 0 when it is missing or not a number: one written
+/// with a fraction (3599.0) is taken whole, never read as 0
 inline static int graphInteger(const web::json::value &object,
                                const Text &key) noexcept {
     if (!object.has_number_field(U_STRING_T(key))) return 0;
     const auto &number = object.at(U_STRING_T(key));
-    return number.is_integer() ? number.as_integer() : 0;
+    if (number.is_integer()) return number.as_integer();
+    const double value = number.as_double();
+    if (!(value >= 0 && value <= (double)std::numeric_limits<int>::max()))
+        return 0;
+    return (int)value;
 }
 
 /// A client on a URL Graph handed back (a next page's link, a download or an
