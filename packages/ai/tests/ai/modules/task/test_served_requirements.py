@@ -366,7 +366,8 @@ async def test_an_app_version_served_records_each_listed_pipe_under_its_app_key(
     await served.on_serve_change(ORG, APP, 'build')
     assert ring.rows(f'app:{APP}/doc') == [_need('store_1')]
 
-    # A file that is not the one the version recorded is never read
+    # A file that is not the one the version recorded is never read: what it needs is unknown, not empty
+    # (review M2), so the rows the readable version wrote are kept, never emptied
     registry.publishes[APP] = [_row(1, TEAM, build='ok')]
     _app_version(
         monkeypatch,
@@ -379,7 +380,7 @@ async def test_an_app_version_served_records_each_listed_pipe_under_its_app_key(
         {f'{path}/source/p/doc.pipe': raw},
     )
     await served.on_serve_change(ORG, APP, 'deploy')
-    assert ring.rows(f'app:{APP}/doc') == []
+    assert ring.rows(f'app:{APP}/doc') == [_need('store_1')]
 
 
 @pytest.mark.asyncio
@@ -424,7 +425,7 @@ async def test_a_member_of_another_org_running_a_public_pipe_gets_rows_read_from
     ring, registry = world
     publisher, caller = ORG, 'org-b'
     registry.artifacts[1] = {'needs': [_need('store_1')]}
-    _serve(registry, 1, _row(1, PUBLIC))
+    _serve(registry, 1, _row(1, PUBLIC, review='ready'))
     real_publishes = registry.publish_of_app
 
     async def publish_of_app(org_id, kind, artifact_id):
@@ -459,7 +460,7 @@ async def test_another_orgs_member_never_gets_the_nodes_of_a_version_served_only
     caller = 'org-b'
     registry.artifacts[1] = {'needs': [_need('store_1')]}
     registry.artifacts[2] = {'needs': [_need('store_internal')]}
-    _serve(registry, 1, _row(1, PUBLIC))
+    _serve(registry, 1, _row(1, PUBLIC, review='ready'))
     _serve(registry, 2, _row(2, TEAM))
     _cross_org(registry)
 
@@ -479,15 +480,15 @@ async def test_a_publishers_serve_change_makes_another_orgs_next_run_recompute(w
     caller = 'org-b'
     registry.artifacts[1] = {'needs': [_need('store_old')]}
     registry.artifacts[2] = {'needs': [_need('store_new')]}
-    _serve(registry, 1, _row(1, PUBLIC))
+    _serve(registry, 1, _row(1, PUBLIC, review='ready'))
     _cross_org(registry)
 
     await served.on_run(caller, PIPE, served_org=ORG)
     assert ring.needs[(caller, PIPE, None)] == [_need('store_old')]
 
     # A withdraws v1 and serves v2 publicly
-    _serve(registry, 1, _row(1, PUBLIC, state='disabled'))
-    _serve(registry, 2, _row(2, PUBLIC))
+    _serve(registry, 1, _row(1, PUBLIC, state='disabled', review='ready'))
+    _serve(registry, 2, _row(2, PUBLIC, review='ready'))
     served.schedule_serve_change(ORG, PIPE, 'publish')
     await asyncio.gather(*list(served._tasks))
 
@@ -542,7 +543,7 @@ async def test_a_validation_by_reference_before_the_run_never_marks_the_publishe
     ring, registry = world
     caller = 'org-b'
     registry.artifacts[1] = {'needs': [_need('store_1')]}
-    _serve(registry, 1, _row(1, PUBLIC))
+    _serve(registry, 1, _row(1, PUBLIC, review='ready'))
     _cross_org(registry)
 
     await served.on_run(caller, PIPE)

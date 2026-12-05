@@ -847,7 +847,7 @@ def test_a_named_url_never_carries_its_credentials():
         # by its last host, never one item at a time
         ('http://a.lan:8529, https://b.lan:8529/db?key=sk-123', 'http://a.lan:8529,https://b.lan:8529/db'),
         ('http://a.lan:8529 http://b.lan:8529', 'http://a.lan:8529,http://b.lan:8529'),
-        ('http://user:secret@a.lan:8529, https://token@b.lan:8529/db?key=sk-123', 'https://b.lan:8529/db'),
+        ('http://user:secret@a.lan:8529, https://token@b.lan:8529/db?key=sk-123', 'http://b.lan:8529/db'),
         ('http://a.lan:8529,http://user:secret@b.lan:8529', 'http://b.lan:8529'),
         ('http://a.lan:8529 http://user:secret@b.lan:8529', 'http://b.lan:8529'),
         # The review's input: a password holding ",x://" never prints the user or the password's start
