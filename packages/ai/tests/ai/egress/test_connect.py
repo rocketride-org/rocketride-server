@@ -51,7 +51,7 @@ from ai.egress.connect import (
     host_matches,
 )
 from ai.egress.core import ProxyCore
-from ai.egress.destination import DestinationRefused
+from ai.egress.destination import REFUSAL_REASONS, DestinationRefused
 from ai.egress.identity import EngineRef, Grant, IdentityError
 from ai.egress.label import Label, parse_label
 
@@ -270,6 +270,7 @@ def test_the_real_destination_check_refuses_addresses_that_are_not_public(stack,
     host = target.rsplit(':', 1)[0].strip('[]')
     assert body['message'].startswith('The proxy does not reach this destination: its address is ')
     assert host not in body['message']
+    assert body['reason'] in REFUSAL_REASONS
 
 
 @pytest.mark.parametrize(

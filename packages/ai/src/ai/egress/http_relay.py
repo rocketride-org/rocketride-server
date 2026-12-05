@@ -377,30 +377,38 @@ def upstream_timeout(ctype: CredentialType) -> httpx.Timeout:
 #: that reads no body (a HEAD's answer has none): ``<code>: <sentence>``.
 REFUSAL_HEADER = 'x-rr-proxy-error'
 
+#: The header that carries a destination refusal's stable code (R493), beside REFUSAL_HEADER's sentence.
+REFUSAL_REASON_CODE_HEADER = 'x-rr-proxy-reason'
 
-def _error(status: int, code: str, message: str) -> JSONResponse:
+
+def _error(status: int, code: str, message: str, reason: Optional[str] = None) -> JSONResponse:
     """
     The proxy's own refusal, never the upstream's.
 
     Its code and sentence go in the JSON body and, for a client that reads
     no body (a HEAD's answer has none: an SDK's stat), in
     :data:`REFUSAL_HEADER` too, printable ASCII and 300 characters at most.
-    Neither ever names a value.
+    Neither ever names a value. A destination refusal also carries its
+    class as a stable code (``reason``, :data:`~ai.egress.destination.REFUSAL_REASONS`),
+    in the body and in :data:`REFUSAL_REASON_CODE_HEADER`, so a node branches
+    on the code and never on the words (R493).
 
     Args:
         status: The HTTP status.
         code: A stable error code.
         message: A sentence for the user.
+        reason: The refusal's class as a stable code, or None.
 
     Returns:
         The JSON response.
     """
-    reason = ''.join(c for c in f'{code}: {message}' if ' ' <= c <= '~')[:300]
-    return JSONResponse(
-        {'error': code, 'message': message},
-        status_code=status,
-        headers={'x-rr-proxy': 'refused', REFUSAL_HEADER: reason},
-    )
+    header = ''.join(c for c in f'{code}: {message}' if ' ' <= c <= '~')[:300]
+    body = {'error': code, 'message': message}
+    headers = {'x-rr-proxy': 'refused', REFUSAL_HEADER: header}
+    if reason:
+        body['reason'] = reason
+        headers[REFUSAL_REASON_CODE_HEADER] = reason
+    return JSONResponse(body, status_code=status, headers=headers)
 
 
 def login_type_refusal(ctype: CredentialType) -> str:
@@ -1879,6 +1887,7 @@ def create_http_app(
                     403,
                     'destination_refused',
                     f'{provider.name}: the proxy does not reach its destination: {error.kind}',
+                    error.reason,
                 )
             )
         # Whether the request reached the provider decides the code, so a node can tell a
@@ -2271,6 +2280,7 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
             raise DestinationRefused(
                 f'The proxy sends a key to a public address over TLS only, not to http://{host}',
                 'the proxy sends a key to a public address over TLS only, not over plain http',
+                'plain_http_public',
             )
 
         # Step 3: connect to a checked address, never to the name again: direct,
@@ -2320,7 +2330,7 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
             DestinationRefused: Always.
         """
         raise DestinationRefused(
-            'The proxy reaches an upstream over TCP only', 'the proxy reaches an upstream over TCP only'
+            'The proxy reaches an upstream over TCP only', 'the proxy reaches an upstream over TCP only', 'not_tcp'
         )
 
     async def sleep(self, seconds: float) -> None:
@@ -2382,6 +2392,7 @@ class _PublicTransport(httpx.AsyncHTTPTransport):
             raise DestinationRefused(
                 f'The proxy sends a key over TLS only, not to {scheme}://{request.url.host}',
                 f'the proxy sends a key over TLS only, not over {scheme}',
+                'plain_http',
             )
         # The backend opens this request's connection in this task: it reads the scheme here
         token = _SCHEME.set(scheme)

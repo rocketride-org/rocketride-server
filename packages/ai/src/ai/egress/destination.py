@@ -94,14 +94,19 @@ class DestinationRefused(Exception):
     server's DNS answer, and a connection's host is the connection's, not the
     node's.
 
+    :attr:`reason` is the same class as a stable code a node can branch on
+    (:data:`REFUSAL_REASONS`), so no node matches the words.
+
     Attributes:
         kind: The refusal's class, with no value in it.
+        reason: The class as a stable code.
     """
 
-    def __init__(self, message: str, kind: str = 'the destination is refused') -> None:
-        """Keep the sentence and its value-free class."""
+    def __init__(self, message: str, kind: str = 'the destination is refused', reason: str = 'refused') -> None:
+        """Keep the sentence, its value-free class and the class's code."""
         super().__init__(message)
         self.kind = kind
+        self.reason = reason
 
 
 class NameUnresolved(DestinationRefused):
@@ -238,6 +243,40 @@ def _refusal(address: IPAddress, extra: Sequence[IPNetwork], allow_private: bool
     return None
 
 
+#: Each address class :func:`_refusal` names, as the stable code a refusal carries (:attr:`DestinationRefused.reason`).
+_REASON_CODES = {
+    'a cluster address': 'cluster_address',
+    'a metadata address': 'metadata_address',
+    'an unspecified address': 'unspecified_address',
+    'a loopback address': 'loopback_address',
+    'a link-local address': 'link_local_address',
+    'a multicast address': 'multicast_address',
+    'not a public address': 'not_public_address',
+    'a site-local address': 'site_local_address',
+    'a reserved address': 'reserved_address',
+}
+
+#: Every code a destination refusal carries (R493): what a node may branch on, never on the refusal's words.
+#: The address classes, then: not_an_address and not_a_host_name (the destination's text is neither);
+#: does_not_resolve and resolves_to_no_address; metadata_name and never_public_name (refused by name);
+#: plain_http_public (a key to a public address without TLS) and plain_http (a key without TLS); not_tcp; and
+#: refused, which no check raises (a refusal built without a class).
+REFUSAL_REASONS = frozenset(
+    {
+        *_REASON_CODES.values(),
+        'not_an_address',
+        'not_a_host_name',
+        'does_not_resolve',
+        'resolves_to_no_address',
+        'metadata_name',
+        'never_public_name',
+        'plain_http_public',
+        'plain_http',
+        'not_tcp',
+        'refused',
+    }
+)
+
 #: What a refusal of a private address adds when the server's setting would let it through.
 PRIVATE_HINT = (
     ": a connection reaches a private or loopback address only where the RocketRide server's "
@@ -296,12 +335,16 @@ def check_address(address: str, extra_refused: Iterable[Union[str, IPNetwork]] =
     try:
         parsed = ipaddress.ip_address(address)
     except ValueError:
-        raise DestinationRefused(f'{address!r} is not an IP address', 'its address is not an IP address') from None
+        raise DestinationRefused(
+            f'{address!r} is not an IP address', 'its address is not an IP address', 'not_an_address'
+        ) from None
 
     # Step 2: refused with the reason, or returned
     reason = _refusal(parsed, _networks(extra_refused))
     if reason is not None:
-        raise DestinationRefused(f'Open egress does not reach {parsed} ({reason})', f'its address is {reason}')
+        raise DestinationRefused(
+            f'Open egress does not reach {parsed} ({reason})', f'its address is {reason}', _REASON_CODES[reason]
+        )
     return parsed
 
 
@@ -345,7 +388,9 @@ def resolve_destination(
         if reason is not None:
             hint = _private_hint(literal, networks, allow_private)
             raise DestinationRefused(
-                f'Open egress does not reach {literal} ({reason}){hint}', f'its address is {reason}{hint}'
+                f'Open egress does not reach {literal} ({reason}){hint}',
+                f'its address is {reason}{hint}',
+                _REASON_CODES[reason],
             )
         return [literal]
 
@@ -353,7 +398,9 @@ def resolve_destination(
     try:
         answers = resolver(name, port, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError) as error:
-        raise NameUnresolved(f'{name!r} does not resolve: {error}', 'its host name does not resolve') from None
+        raise NameUnresolved(
+            f'{name!r} does not resolve: {error}', 'its host name does not resolve', 'does_not_resolve'
+        ) from None
 
     # Step 3: every answer must pass, or the whole name is refused
     addresses: List[IPAddress] = []
@@ -366,11 +413,14 @@ def resolve_destination(
             raise DestinationRefused(
                 f'Open egress does not reach {name} ({parsed} is {reason}){hint}',
                 f'its host name resolves to {reason}{hint}',
+                _REASON_CODES[reason],
             )
         if parsed not in addresses:
             addresses.append(parsed)
     if not addresses:
-        raise NameUnresolved(f'{name!r} resolves to no address', 'its host name resolves to no address')
+        raise NameUnresolved(
+            f'{name!r} resolves to no address', 'its host name resolves to no address', 'resolves_to_no_address'
+        )
     return addresses
 
 
@@ -401,7 +451,9 @@ def host_name(host: str) -> str:
     try:
         encoded = bare.rstrip('.').encode('idna').decode('ascii')
     except UnicodeError:
-        raise DestinationRefused(f'{host!r} is not a host name', 'its host is not a valid host name') from None
+        raise DestinationRefused(
+            f'{host!r} is not a host name', 'its host is not a valid host name', 'not_a_host_name'
+        ) from None
     return encoded.lower()
 
 
@@ -443,11 +495,15 @@ def check_proxy_name(
     name = host_name(host)
     if name in METADATA_NAMES:
         raise DestinationRefused(
-            f'Open egress does not reach {name} (a cloud metadata service)', 'its host is a cloud metadata service'
+            f'Open egress does not reach {name} (a cloud metadata service)',
+            'its host is a cloud metadata service',
+            'metadata_name',
         )
     if not allow_private and (name == 'localhost' or name.endswith(_PRIVATE_SUFFIXES)):
         raise DestinationRefused(
-            f'Open egress does not reach {name} (a name that is never public)', 'its host name is never public'
+            f'Open egress does not reach {name} (a name that is never public)',
+            'its host name is never public',
+            'never_public_name',
         )
     try:
         return name, resolve_destination(

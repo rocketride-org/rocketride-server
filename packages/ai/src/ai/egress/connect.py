@@ -286,7 +286,7 @@ def default_checker(extra_refused: Iterable[str] = ()) -> Checker:
     return check
 
 
-def _reply(status: int, reason: str, code: str = '', message: str = '') -> bytes:
+def _reply(status: int, reason: str, code: str = '', message: str = '', refusal: str = '') -> bytes:
     """
     A short HTTP reply on the raw stream: the proxy's own refusal, or the tunnel's 200.
 
@@ -295,17 +295,24 @@ def _reply(status: int, reason: str, code: str = '', message: str = '') -> bytes
         reason: The reason phrase.
         code: An error code for a refusal.
         message: A sentence for the user.
+        refusal: A destination refusal's class as a stable code (R493), in the body's ``reason`` and the
+            ``X-RR-Proxy-Reason`` header; empty for none.
 
     Returns:
         The bytes to write.
     """
     if status == 200:
         return b'HTTP/1.1 200 Connection Established\r\n\r\n'
-    body = json.dumps({'error': code, 'message': message}).encode()
+    fields = {'error': code, 'message': message}
+    extra = ''
+    if refusal:
+        fields['reason'] = refusal
+        extra = f'X-RR-Proxy-Reason: {refusal}\r\n'
+    body = json.dumps(fields).encode()
     head = (
         f'HTTP/1.1 {status} {reason}\r\n'
         f'Content-Type: application/json\r\nContent-Length: {len(body)}\r\n'
-        f'X-RR-Proxy: refused\r\nConnection: close\r\n\r\n'
+        f'X-RR-Proxy: refused\r\n{extra}Connection: close\r\n\r\n'
     )
     return head.encode('latin-1') + body
 
@@ -815,6 +822,7 @@ def connect_handler(
                         'Forbidden',
                         'destination_refused',
                         f'The proxy does not reach this destination: {error.kind}',
+                        refusal=error.reason,
                     )
                 )
                 return

@@ -1687,6 +1687,7 @@ class _Upstream:
             raise DestinationRefused(
                 f'The proxy sends a key to a public address over TLS only, not to http://{host}',
                 'the proxy sends a key to a public address over TLS only, not over plain http',
+                'plain_http_public',
             )
 
         # Step 2: connect to a checked address, never to the name again: direct, or
