@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { showGate } from './showRelay';
+import { playGate, showGate } from './showRelay';
 import type { TaskShowItem } from './useTaskEvents';
 
 const event = (seq: number): TaskShowItem => ({ event: { event: 'apaevt_flow', body: { eventTime: 1000 + seq, logSeq: seq } } });
@@ -53,4 +53,36 @@ test('items that name no show (a play still in flight) are not the show\'s', () 
 	gate(null);
 	gate('not an item');
 	assert.equal(seen.length, 0);
+});
+
+// --- the play's gate ----------------------------------------------------------
+
+test('a resume takes what the show it resumes still had in flight, then its own events', () => {
+	const seen: number[] = [];
+	const gate = playGate(3, (item) => seen.push(item.event.body.logSeq as number));
+	// Delivered by show 3 on the broker's side before the resume landed: the same fold
+	gate({ ...event(4), showId: 3 });
+	gate({ ...event(5), showId: 3 });
+	// The resume's own
+	gate(event(6));
+	assert.deepEqual(seen, [4, 5, 6]);
+});
+
+test('a resume drops the items of any show but the one it resumes, and a snapshot', () => {
+	const seen: number[] = [];
+	const gate = playGate(3, (item) => seen.push(item.event.body.logSeq as number));
+	gate({ ...event(1), showId: 2 });
+	gate({ ...snapshot(), showId: 3 });
+	gate(snapshot());
+	gate(null);
+	assert.deepEqual(seen, []);
+});
+
+test("a play with a position takes only its own events: the show before it is stale", () => {
+	const seen: number[] = [];
+	const gate = playGate(null, (item) => seen.push(item.event.body.logSeq as number));
+	gate({ ...event(9), showId: 3 });
+	gate(event(1));
+	gate(event(2));
+	assert.deepEqual(seen, [1, 2]);
 });
