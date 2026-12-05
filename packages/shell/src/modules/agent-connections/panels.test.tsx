@@ -58,10 +58,10 @@ import PropertyField from '../../components/node-config/widgets/PropertyField';
 import { buildSettingsNav } from '../../components/workspace/settingsNav';
 import { find, findAll, shallow } from '../../util/testShallow';
 
-import type { IAgent, IAgentNode } from './api';
+import type { IAgent, IAgentNode, IConnection, IUpdateConnectionInput } from './api';
 import { AGENT_CONNECTIONS_SOURCE_ID, AgentConnectionsPage, agentConnectionsSource } from './AgentConnectionsSettings';
 import { ConnectionPanel } from './ConnectionPanel';
-import type { IConnectionPanelProps } from './ConnectionPanel';
+import type { IConnectionActions, IConnectionPanelProps } from './ConnectionPanel';
 import { ConnectionTestView } from './ConnectionTestView';
 import { LandingPage, LandingPageView, OTHER_SERVICES } from './LandingPage';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
@@ -336,6 +336,153 @@ test('a connection that cannot be used says why in its panel, and its Delete rem
 	assert.equal(deleted, 1);
 	assert.equal(store.getState().data!.connections.some((connection) => connection.id === 'c4'), false);
 	assert.equal(nodeOf(store, 'dev:rag/my-rag.pipe', 'r3').node.choices.teams[DEV.id], undefined);
+});
+
+// =============================================================================
+// THE KEY AGAIN
+// =============================================================================
+
+/** The server's refusal of a moved key without it (`rrext_credentials` `update`). */
+const KEY_AGAIN_SENTENCE = "Changing url needs the key entered again: a connection's key goes only where it was entered for";
+
+/**
+ * Prod-vectors' panel over the store, with every update it sends recorded,
+ * and the first one refused when asked to be.
+ *
+ * @param sendingFields - Qdrant's sending fields as `types` answers them; undefined for a server before them.
+ * @param refuseFirst - Whether the server refuses the first update as a move without the key.
+ * @returns The panel, what it sent, and its form's props now.
+ */
+async function keyPanel(sendingFields: string[] | undefined, refuseFirst: boolean) {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const prod = data.connections.find((connection) => connection.id === 'c3')!;
+	const qdrant = data.types.find((type) => type.type === 'qdrant')!;
+	const type = sendingFields ? { ...qdrant, sendingFields } : qdrant;
+	const sent: IUpdateConnectionInput[] = [];
+	const actions: IConnectionActions = {
+		...store.actions,
+		update: async (connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection> => {
+			sent.push(changes);
+			if (refuseFirst && sent.length === 1) throw Object.assign(new Error(KEY_AGAIN_SENTENCE), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url' });
+			return store.actions.update(connectionId, changes);
+		},
+	};
+	const panel = shallow(ConnectionPanel, { type, level: prod.level, connection: prod, ctx: data.ctx, actions, onClose: () => undefined });
+	const form = (): INodeConfigFormProps => propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	const banner = (text: string): React.ReactElement | undefined => find(panel.render(), (element) => element.type === Banner && (element.props as AnyProps).variant === 'error' && (element.props as AnyProps).children === text);
+	return { panel, sent, form, banner };
+}
+
+test('an edit moving where the key goes asks for the key at the key field, and sends it with the move', async () => {
+	const { sent, form, banner } = await keyPanel(['url'], false);
+	assert.deepEqual(form().notes, {});
+
+	// The server moved: the key field says the key is needed again
+	const moved = { ...form().config, url: 'https://other.example:6333' };
+	form().onChange(moved);
+	assert.deepEqual(form().notes, { apikey: 'Changing url needs the key entered again' });
+
+	// Saved without it: nothing is sent, the banner says why, and the edit stays
+	form().onSubmit(moved);
+	await settle();
+	assert.equal(sent.length, 0);
+	assert.ok(banner('Changing url needs the key entered again'), 'no banner');
+	assert.equal(form().config.url, 'https://other.example:6333');
+
+	// The key typed (Replace, then the new key): the move and the key go together, and the panel comes back clean
+	const { secureParameters: _held, ...plain } = moved as Record<string, unknown>;
+	const typed = { ...plain, apikey: 'new-key-0001' };
+	form().onChange(typed);
+	form().onSubmit(typed);
+	await settle();
+	assert.deepEqual(sent, [{ fields: { url: 'https://other.example:6333' }, secretFields: { apikey: 'new-key-0001' } }]);
+	assert.deepEqual(form().notes, {});
+});
+
+test('an edit that moves nothing asks for no key', async () => {
+	const { panel, sent, form } = await keyPanel(['url'], false);
+
+	// A rename: no note, and no key sent
+	propsOf(find(panel.render(), (element) => element.type === InputField), 'name').onChange({ target: { value: 'prod-2' } });
+	assert.deepEqual(form().notes, {});
+	form().onSubmit(form().config);
+	await settle();
+	assert.deepEqual(sent, [{ name: 'prod-2' }]);
+});
+
+test('the server’s refusal of a move without the key shows its sentence, keeps the edit, and asks for the key', async () => {
+	// A server before sendingFields: the form asks for nothing, and the server refuses
+	const { sent, form, banner } = await keyPanel(undefined, true);
+	const moved = { ...form().config, url: 'https://other.example:6333' };
+	form().onChange(moved);
+	assert.deepEqual(form().notes, {});
+	form().onSubmit(moved);
+	await settle();
+	assert.deepEqual(sent, [{ fields: { url: 'https://other.example:6333' } }]);
+
+	// Its sentence on the form, in the banner and at the key field; the edit kept
+	assert.ok(banner(KEY_AGAIN_SENTENCE), 'no banner with the server’s sentence');
+	assert.deepEqual(form().notes, { apikey: KEY_AGAIN_SENTENCE });
+	assert.equal(form().config.url, 'https://other.example:6333');
+
+	// Saved again without the key: held here, not sent
+	form().onSubmit(moved);
+	await settle();
+	assert.equal(sent.length, 1);
+
+	// With the key: sent with the move
+	const { secureParameters: _held, ...plain } = moved as Record<string, unknown>;
+	const typed = { ...plain, apikey: 'new-key-0001' };
+	form().onChange(typed);
+	form().onSubmit(typed);
+	await settle();
+	assert.deepEqual(sent[1], { fields: { url: 'https://other.example:6333' }, secretFields: { apikey: 'new-key-0001' } });
+});
+
+test('an optional key left blank sends none with a move: the refusal shows at the key field, the edit stays, and the typed key goes', async () => {
+	// PostgreSQL, its password optional, as a server with sendingFields answers it; a connection holding a password
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const postgres = { ...data.types.find((type) => type.type === 'postgres')!, sendingFields: ['host', 'port'] };
+	const warehouse: IConnection = { id: 'p1', type: 'postgres', name: 'warehouse', level: { kind: 'user' }, ownerName: 'Rod', origin: '', fields: { host: 'db.acme.io', port: 5432, user: 'reader' }, secretsSet: ['password'], status: 'active', canEdit: true };
+	const sentence = "Changing host needs the key entered again: a connection's key goes only where it was entered for";
+
+	// The server as T1 has it: a move without the key, of a row holding one, is refused
+	const sent: IUpdateConnectionInput[] = [];
+	const actions: IConnectionActions = {
+		...store.actions,
+		update: async (_connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection> => {
+			sent.push(changes);
+			if (!changes.secretFields) throw Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.host' });
+			return { ...warehouse, fields: { ...(changes.fields ?? warehouse.fields) } };
+		},
+	};
+	const panel = shallow(ConnectionPanel, { type: postgres, level: warehouse.level, connection: warehouse, ctx: data.ctx, actions, onClose: () => undefined });
+	const form = (): INodeConfigFormProps => propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+
+	// The host moved: the optional password field says the key is needed again
+	const moved = { ...form().config, host: 'db.attacker.example' };
+	form().onChange(moved);
+	assert.deepEqual(form().notes, { password: 'Changing host needs the key entered again' });
+
+	// Left blank: the move goes with NO secretFields (nothing cleared); refused, its sentence shows at the key field and in the banner, the edit kept
+	form().onSubmit(moved);
+	await settle();
+	assert.deepEqual(sent, [{ fields: { host: 'db.attacker.example', port: 5432, user: 'reader' } }]);
+	assert.equal('secretFields' in sent[0], false);
+	assert.ok(find(panel.render(), (element) => element.type === Banner && (element.props as AnyProps).variant === 'error' && (element.props as AnyProps).children === sentence), 'no banner with the server’s sentence');
+	assert.deepEqual(form().notes, { password: sentence });
+	assert.equal(form().config.host, 'db.attacker.example');
+
+	// The password typed: it goes with the fields, and the panel comes back clean
+	const { secureParameters: _held, ...plain } = moved as Record<string, unknown>;
+	const typed = { ...plain, password: 'pw-0001' };
+	form().onChange(typed);
+	form().onSubmit(typed);
+	await settle();
+	assert.deepEqual(sent[1], { fields: { host: 'db.attacker.example', port: 5432, user: 'reader' }, secretFields: { password: 'pw-0001' } });
+	assert.deepEqual(form().notes, {});
 });
 
 // =============================================================================

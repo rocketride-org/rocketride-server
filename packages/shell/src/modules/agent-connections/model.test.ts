@@ -51,6 +51,9 @@ import {
 	draftDirty,
 	draftOf,
 	footerVerbs,
+	keyAgainNote,
+	keyAgainNotes,
+	keyAgainRefusal,
 	levelKey,
 	levelOfKey,
 	missingScopes,
@@ -59,6 +62,7 @@ import {
 	rebaseDraft,
 	resolveChoices,
 	sectionCaption,
+	sendingChanges,
 	sectionMissing,
 	shownVerdict,
 	testVerb,
@@ -402,6 +406,160 @@ test('an update sends only what changed; a kept secret is never sent', () => {
 	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', QDRANT.fields, { ...config, apikey: 'new-key-1234' }), { secretFields: { apikey: 'new-key-1234' } });
 	// A moved server is its field, and only its field: where requests go is the type's to say, never a sent origin
 	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', QDRANT.fields, { ...config, url: 'https://other.example:6333' }), { fields: { url: 'https://other.example:6333' } });
+});
+
+// =============================================================================
+// THE KEY AGAIN: an edit that moves where the key goes carries it
+// =============================================================================
+
+/**
+ * One class of sending field, as the server derives it (`sending_fields`) and
+ * answers it in `types`' `sendingFields`: a type's fields, its sending fields
+ * (the fixture: the form holds no list of its own), what a connection holds,
+ * and an edit that moves where its key goes.
+ */
+interface ISendingClass {
+	/** The class, as the server's derivation names it. */
+	name: string;
+	/** The type's fields; the key is `apikey` (or a login's `password`). */
+	fields: ServiceProperty[];
+	/** The type's `sendingFields`, as `types` answers them. */
+	sendingFields: string[];
+	/** What the connection holds. */
+	held: Record<string, unknown>;
+	/** The edit: values typed over what it holds. */
+	edit: Record<string, unknown>;
+	/** The sending field the edit changes. */
+	moved: string;
+	/** The secret field, by path. */
+	secret: string;
+}
+
+/** A required key, as most types have. */
+const APIKEY = { name: 'apikey', path: 'apikey', title: 'API key', type: 'string', secret: true, required: true } as ServiceProperty;
+
+/** A login's fields (PostgreSQL's): host, port, its TLS by libpq's names, a user and a password. */
+const LOGIN_FIELDS = [
+	{ name: 'host', path: 'host', title: 'Host', type: 'string', required: true },
+	{ name: 'port', path: 'port', title: 'Port', type: 'number', default: 5432 },
+	{ name: 'sslmode', path: 'sslmode', title: 'SSL mode', type: 'string', default: 'prefer' },
+	{ name: 'sslrootcert', path: 'sslrootcert', title: 'Root certificate', type: 'string', format: 'textarea' },
+	{ name: 'user', path: 'user', title: 'User', type: 'string' },
+	{ name: 'password', path: 'password', title: 'Password', type: 'string', secret: true, required: true },
+] as unknown as ServiceProperty[];
+
+/** A login held: a host, its user; the port and TLS at their defaults. */
+const LOGIN_HELD = { host: 'db.acme.io', user: 'reader' };
+
+/** The login's sending fields, as `types` answers them. */
+const LOGIN_SENDING = ['host', 'port', 'sslmode', 'sslrootcert'];
+
+/** One case per class of sending field the server derives. */
+const SENDING_CLASSES: ISendingClass[] = [
+	{ name: 'origin "$field" (Qdrant’s url)', fields: [{ name: 'url', path: 'url', title: 'Server', type: 'string', required: true } as ServiceProperty, APIKEY], sendingFields: ['url'], held: { url: 'https://qdrant.acme.io:6333' }, edit: { url: 'https://attacker.example:6333' }, moved: 'url', secret: 'apikey' },
+	{ name: 'customOrigin (Reducto’s customEndpoint)', fields: [APIKEY, { name: 'customEndpoint', path: 'customEndpoint', title: 'Custom endpoint', type: 'string' } as ServiceProperty], sendingFields: ['customEndpoint'], held: {}, edit: { customEndpoint: 'https://attacker.example' }, moved: 'customEndpoint', secret: 'apikey' },
+	{ name: 'region (Qianfan’s region)', fields: [APIKEY, { name: 'region', path: 'region', title: 'Region', type: 'string', default: 'china' } as ServiceProperty], sendingFields: ['region'], held: { region: 'china' }, edit: { region: 'global' }, moved: 'region', secret: 'apikey' },
+	{ name: 'a host template (Pipedrive’s company)', fields: [APIKEY, { name: 'company', path: 'company', title: 'Company', type: 'string', required: true } as ServiceProperty], sendingFields: ['company'], held: { company: 'acme' }, edit: { company: 'attacker' }, moved: 'company', secret: 'apikey' },
+	{ name: 'a login’s host', fields: LOGIN_FIELDS, sendingFields: LOGIN_SENDING, held: LOGIN_HELD, edit: { host: 'db.attacker.example' }, moved: 'host', secret: 'password' },
+	{ name: 'a login’s port', fields: LOGIN_FIELDS, sendingFields: LOGIN_SENDING, held: LOGIN_HELD, edit: { port: 6543 }, moved: 'port', secret: 'password' },
+	{ name: 'a login’s sslmode', fields: LOGIN_FIELDS, sendingFields: LOGIN_SENDING, held: LOGIN_HELD, edit: { sslmode: 'disable' }, moved: 'sslmode', secret: 'password' },
+	{ name: 'a login’s sslrootcert', fields: LOGIN_FIELDS, sendingFields: LOGIN_SENDING, held: LOGIN_HELD, edit: { sslrootcert: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----' }, moved: 'sslrootcert', secret: 'password' },
+	{ name: 'tls.ca (S3’s caCertificate)', fields: [APIKEY, { name: 'endpoint', path: 'endpoint', title: 'Endpoint', type: 'string' } as ServiceProperty, { name: 'caCertificate', path: 'caCertificate', title: 'CA certificate', type: 'string', format: 'textarea' } as ServiceProperty], sendingFields: ['caCertificate', 'endpoint'], held: { endpoint: 'https://s3.acme.io' }, edit: { caCertificate: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----' }, moved: 'caCertificate', secret: 'apikey' },
+	{ name: 'tls.verify (S3’s verifyCertificate off)', fields: [APIKEY, { name: 'endpoint', path: 'endpoint', title: 'Endpoint', type: 'string' } as ServiceProperty, { name: 'verifyCertificate', path: 'verifyCertificate', title: 'Verify certificate', type: 'boolean', default: true } as ServiceProperty], sendingFields: ['endpoint', 'verifyCertificate'], held: { endpoint: 'https://s3.acme.io' }, edit: { verifyCertificate: false }, moved: 'verifyCertificate', secret: 'apikey' },
+];
+
+/**
+ * A saved connection of a class's type, holding its key.
+ *
+ * @param held - Its fields.
+ * @param secret - Its secret field.
+ * @returns The connection.
+ */
+function heldConnection(held: Record<string, unknown>, secret: string): IConnection {
+	return { id: 'k1', type: 'kind', name: 'held', level: { kind: 'user' }, ownerName: 'Rod', origin: '', fields: { ...held }, secretsSet: [secret], status: 'active', canEdit: true };
+}
+
+for (const sendingClass of SENDING_CLASSES) {
+	test(`an edit of ${sendingClass.name} needs the key entered again, and carries it`, () => {
+		const { fields, sendingFields, held, edit, moved, secret } = sendingClass;
+		const connection = heldConnection(held, secret);
+		const config = { ...configOfConnection(connection, fields), ...edit };
+		const note = keyAgainNote([moved]);
+		assert.equal(note, `Changing ${moved} needs the key entered again`);
+
+		// The edit changes that sending field, and the secret field says the key is needed again
+		assert.deepEqual(sendingChanges(connection, fields, config, sendingFields), [moved]);
+		assert.deepEqual(keyAgainNotes(connection, fields, config, sendingFields), { [secret]: note });
+
+		// Without the key typed, nothing is sent: the save is held with the note
+		assert.throws(() => buildConnectionUpdate(connection, 'held', fields, config, sendingFields), { message: note });
+
+		// With it typed (Replace clears the held marker, the key is typed): the fields and the key go together
+		const { secureParameters: _held, ...plain } = config as Record<string, unknown>;
+		const changes = buildConnectionUpdate(connection, 'held', fields, { ...plain, [secret]: 'new-key-0001' }, sendingFields);
+		assert.equal(JSON.stringify(changes?.fields?.[moved]), JSON.stringify(edit[moved]));
+		assert.deepEqual(changes?.secretFields, { [secret]: 'new-key-0001' });
+	});
+}
+
+test('an edit that changes no sending field asks for no key and sends none', () => {
+	// A login: its user, and a resent default the row never stored (port 5432, sslmode prefer), change nothing that sends
+	const connection = heldConnection(LOGIN_HELD, 'password');
+	const config = { ...configOfConnection(connection, LOGIN_FIELDS), user: 'writer', port: 5432, sslmode: 'prefer' };
+	assert.deepEqual(sendingChanges(connection, LOGIN_FIELDS, config, LOGIN_SENDING), []);
+	assert.deepEqual(keyAgainNotes(connection, LOGIN_FIELDS, config, LOGIN_SENDING), {});
+	const changes = buildConnectionUpdate(connection, 'held', LOGIN_FIELDS, config, LOGIN_SENDING);
+	assert.equal(changes?.fields?.user, 'writer');
+	assert.equal(changes?.secretFields, undefined);
+
+	// A rename, the form resending the defaults it shows: no key
+	const renamed = buildConnectionUpdate(connection, 'renamed', LOGIN_FIELDS, configOfConnection(connection, LOGIN_FIELDS), LOGIN_SENDING);
+	assert.equal(renamed?.name, 'renamed');
+	assert.equal(renamed?.secretFields, undefined);
+
+	// A type whose server answers no sending fields (one before them): a moved server asks for nothing, as before
+	const qdrant = BY_ID.get('c3')!;
+	const moved = { ...configOfConnection(qdrant, QDRANT.fields), url: 'https://other.example:6333' };
+	assert.deepEqual(keyAgainNotes(qdrant, QDRANT.fields, moved, []), {});
+	assert.deepEqual(buildConnectionUpdate(qdrant, 'prod-vectors', QDRANT.fields, moved, []), { fields: { url: 'https://other.example:6333' } });
+
+	// A connection holding no secret moves freely
+	const keyless = { ...heldConnection(LOGIN_HELD, 'password'), secretsSet: [] };
+	assert.equal(buildConnectionUpdate(keyless, 'held', LOGIN_FIELDS, { ...configOfConnection(keyless, LOGIN_FIELDS), host: 'db2.acme.io' }, LOGIN_SENDING)?.secretFields, undefined);
+});
+
+test('a key the type does not require: left blank, a move sends no secret fields (never clears it); typed, it goes with the fields', () => {
+	// PostgreSQL as the seed has it: the password optional, held
+	const postgres = TYPES.find((type) => type.type === 'postgres')!;
+	const connection = heldConnection({ host: 'db.acme.io' }, 'password');
+	const config = { ...configOfConnection(connection, postgres.fields), host: 'db.attacker.example' };
+
+	// The note still says the key is needed again
+	assert.deepEqual(keyAgainNotes(connection, postgres.fields, config, ['host', 'port']), { password: keyAgainNote(['host']) });
+
+	// Left blank: the fields alone, no secretFields at all (the server takes it for a row holding none, refuses it for one holding a key)
+	const blank = buildConnectionUpdate(connection, 'held', postgres.fields, config, ['host', 'port']);
+	assert.deepEqual(blank, { fields: { host: 'db.attacker.example', port: 5432 } });
+	assert.equal(blank && 'secretFields' in blank, false);
+
+	// Typed: it goes with the fields
+	const { secureParameters: _held, ...plain } = config as Record<string, unknown>;
+	assert.deepEqual(buildConnectionUpdate(connection, 'held', postgres.fields, { ...plain, password: 'pw-0001' }, ['host', 'port']), { fields: { host: 'db.attacker.example', port: 5432 }, secretFields: { password: 'pw-0001' } });
+});
+
+test('the server’s refusal of a move without the key is read from its code, argument and words', () => {
+	const sentence = "Changing url needs the key entered again: a connection's key goes only where it was entered for";
+	const refused = Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url' });
+	assert.deepEqual(keyAgainRefusal(refused), { paths: ['url'], sentence });
+	// Another refusal of the same field, another code, a bare value: not this one
+	assert.equal(keyAgainRefusal(Object.assign(new Error('url must be an http(s) URL'), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url' })), null);
+	assert.equal(keyAgainRefusal(Object.assign(new Error(sentence), { code: 'TASK_NOT_REGISTERED', field: 'fields.url' })), null);
+	assert.equal(keyAgainRefusal(sentence), null);
+
+	// Its field joins the sending fields (none answered), and the secret field shows the server's sentence
+	const qdrant = BY_ID.get('c3')!;
+	const moved = { ...configOfConnection(qdrant, QDRANT.fields), url: 'https://other.example:6333' };
+	assert.deepEqual(keyAgainNotes(qdrant, QDRANT.fields, moved, ['url'], sentence), { apikey: sentence });
 });
 
 test('a create splits secret and non-secret fields at the panel’s level', () => {

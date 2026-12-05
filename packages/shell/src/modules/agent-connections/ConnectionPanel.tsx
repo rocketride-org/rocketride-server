@@ -36,6 +36,12 @@
  * type no longer takes) says why above its fields; Delete is in the footer
  * as for any other.
  *
+ * An edit that changes where a connection's key goes, or how safely (one of
+ * its type's `sendingFields`: endpoint, region, host, port, TLS), needs the
+ * key entered again: each secret field says so inline, and Save sends the key
+ * with the move. Should the server still refuse the move without it, its
+ * sentence shows there and in the error banner, and the edit stays.
+ *
  * The footer contract: [Delete] on the left (edit only); [Save] / [Add
  * connection] appears on the first change, left of a stationary [Cancel]; a
  * dirty Cancel, X or Escape asks "Discard changes?"; Save commits and the
@@ -62,8 +68,8 @@ import { commonStyles } from '../../themes/styles';
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
-import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, footerVerbs, levelHeading, levelObject, shownVerdict, testVerb } from './model';
-import type { ITestRun } from './model';
+import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, footerVerbs, keyAgainNotes, keyAgainRefusal, levelHeading, levelObject, shownVerdict, testVerb } from './model';
+import type { IKeyAgainRefusal, ITestRun } from './model';
 import { TypeTile } from './TypeTile';
 
 // =============================================================================
@@ -218,6 +224,8 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	const [error, setError] = useState<string | null>(null);
 	const [tested, setTested] = useState<ITestRun | null>(null);
 	const [confirm, setConfirm] = useState<Confirm>(null);
+	// The server's refusal of a move without the key: the field it named joins the sending fields until a save goes through
+	const [refused, setRefused] = useState<IKeyAgainRefusal | null>(null);
 
 	// The fields render through the node-config form as a schema of their own
 	const schema = useMemo((): INodeSchema => ({ properties: fields ?? [] }), [fields]);
@@ -232,6 +240,10 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	// A sign-in cannot finish here: a new connection holding one cannot be added yet
 	const needsSignIn = !editing && fields !== null && signInRequired(fields, config);
 	const current = baseline.connection;
+	// The fields deciding where the key goes, as the server answers them, and any its refusal named
+	const sending = useMemo(() => [...(type?.sendingFields ?? []), ...(refused?.paths ?? [])], [type, refused]);
+	// An edit moving where the key goes: each secret field says the key is needed again
+	const notes = useMemo(() => (current ? keyAgainNotes(current, fields, config, sending, refused?.sentence) : {}), [current, fields, config, sending, refused]);
 
 	/**
 	 * Commits the validated values: adds (then returns to the opener) or saves
@@ -252,15 +264,19 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				onCreated?.(created);
 				return;
 			}
-			// Step 1 (edit): only what changed; nothing changed is already saved
-			const changes = buildConnectionUpdate(current, name, fields, values);
+			// Step 1 (edit): only what changed, the key with a move of where it goes; nothing changed is already saved
+			const changes = buildConnectionUpdate(current, name, fields, values, sending);
 			const saved = changes ? await actions.update(current.id, changes) : current;
 			// Step 2: the saved state is the new baseline, so the form is clean and stays open
 			const savedConfig = configOfConnection(saved, fields);
 			setBaseline({ name: saved.name, config: savedConfig, connection: saved });
 			setName(saved.name);
 			setConfig(savedConfig);
+			setRefused(null);
 		} catch (caught) {
+			// The edit stays in the form; a refusal of a move without the key asks for it at the secret fields
+			const refusal = keyAgainRefusal(caught);
+			if (refusal) setRefused(refusal);
 			setError(errorMessage(caught));
 		} finally {
 			setBusy(null);
@@ -394,7 +410,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				{type &&
 					(fields ? (
 						<OAuthEnvProvider value={NO_OAUTH}>
-							<NodeConfigForm key={type.type} ref={formRef} schema={schema} config={config} onChange={setConfig} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={busy !== null} />
+							<NodeConfigForm key={type.type} ref={formRef} schema={schema} config={config} onChange={setConfig} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={busy !== null} notes={notes} />
 						</OAuthEnvProvider>
 					) : (
 						<Banner variant="warning">The fields of a {type.label} connection are not available here yet.</Banner>

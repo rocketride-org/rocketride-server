@@ -138,13 +138,14 @@ export function contextFromServer(context: ConnectionsContext): IAgentConnection
 /**
  * The server's credential types as the seam names them. The fields are the
  * engine's resolved property definitions (each with its `name` and `path`),
- * which is what the node-config form draws from.
+ * which is what the node-config form draws from. The sending fields ride
+ * along when the server answers them (a server before them answers none).
  *
  * @param types - The SDK's answer.
  * @returns The types.
  */
 export function typesFromServer(types: readonly CredentialTypeInfo[]): IConnectionType[] {
-	return types.map((info) => ({ type: info.type, label: info.label || info.type, fields: info.fields as unknown as ServiceProperty[] }));
+	return types.map((info) => ({ type: info.type, label: info.label || info.type, fields: info.fields as unknown as ServiceProperty[], ...(Array.isArray(info.sendingFields) ? { sendingFields: [...info.sendingFields] } : {}) }));
 }
 
 /**

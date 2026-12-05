@@ -112,6 +112,13 @@ export interface IConnectionType {
 	fields: ServiceProperty[] | null;
 	/** Words for the scopes a connection of this type grants (`sheets` reads `Sheets: edit`). */
 	scopeLabels?: Record<string, string>;
+	/**
+	 * The paths of the fields that decide where a connection's key goes, or how
+	 * safely (its endpoint, region, host, port, TLS), as the server derives them
+	 * (`types`' `sendingFields`). An update that changes one sends the key
+	 * again, or the server refuses it. Absent (a server before it): none known.
+	 */
+	sendingFields?: string[];
 }
 
 // =============================================================================
