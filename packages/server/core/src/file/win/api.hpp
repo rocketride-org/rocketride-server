@@ -78,7 +78,7 @@ inline ErrorOr<StatInfo> stat(const Path &path, bool full) noexcept {
     // It'll return a platform specific stat info and a name
     auto entry = scanner.next();
     if (!entry) return entry.ccode();
-    auto [name, stat] = _mv(*entry);
+    auto [name, stat] = std::move(*entry);
 
     return _tr<StatInfo>(stat, path);
 }
@@ -109,9 +109,9 @@ inline ErrorOr<std::vector<Path>> loadRoots() noexcept {
 // Hash a file
 template <typename Api>
 inline ErrorOr<typename Api::Type> hash(const file::Path &path,
-                                        Opt<Ref<StatInfo>> info) noexcept {
+                                        std::optional<std::reference_wrapper<StatInfo>> info) noexcept {
     // Record the current access time and restore after signing
-    Opt<time::SystemStamp> atime;
+    std::optional<time::SystemStamp> atime;
     _using(auto res = file::stat(path)) {
         if (res)
             atime = res->accessTime;
@@ -128,7 +128,7 @@ inline ErrorOr<typename Api::Type> hash(const file::Path &path,
     if (info) {
         auto _info = stream.stat();
         if (!_info) return _info.ccode();
-        info->get() = _mv(_info);
+        info->get() = std::move(_info);
     }
 
     auto res =
@@ -185,9 +185,9 @@ inline ErrorOr<Path> normalizePathCase(const Path &source) noexcept {
 
 // Gets the mount point for a path, for example c:/test.txt => c:/
 inline ErrorOr<Path> getVolumePathName(const Path &source) noexcept {
-    Array<WCHAR, MAX_PATH + 1> name;
+    std::array<WCHAR, MAX_PATH + 1> name;
     if (!::GetVolumePathNameW(source.plat(), &name.front(),
-                              _cast<DWORD>(name.size())))
+                              static_cast<DWORD>(name.size())))
         return Error{::GetLastError(), _location,
                      "Failed to determine volume name for path {}", source};
     return Path{&name.front()};
@@ -195,7 +195,7 @@ inline ErrorOr<Path> getVolumePathName(const Path &source) noexcept {
 
 // Get the volume path of a mount point, for example c:/ => //?/Volume{GUID}/
 inline ErrorOr<Path> getVolumeNameFromPath(
-    const Path &source, Opt<Ref<Path>> mountPoint = {}) noexcept {
+    const Path &source, std::optional<std::reference_wrapper<Path>> mountPoint = {}) noexcept {
     // First resolve the mount point from the path
     auto mountPointPath = getVolumePathName(source);
     if (!mountPointPath) return mountPointPath.ccode();
@@ -203,9 +203,9 @@ inline ErrorOr<Path> getVolumeNameFromPath(
     if (mountPoint) mountPoint->get() = *mountPointPath;
 
     // Now get the volume name from the mount point path
-    Array<WCHAR, MAX_PATH + 1> name;
+    std::array<WCHAR, MAX_PATH + 1> name;
     if (!::GetVolumeNameForVolumeMountPointW(
-            mountPointPath->plat(), &name.front(), _cast<DWORD>(name.size())))
+            mountPointPath->plat(), &name.front(), static_cast<DWORD>(name.size())))
         return Error{::GetLastError(), _location,
                      "Failed to determine volume name for path {}", source};
 
@@ -298,9 +298,9 @@ inline ErrorOr<uint64_t> getDiskClusterSize(const Path &path) noexcept {
         return APERR(::GetLastError(), "GetDiskFreeSpaceW failed", path);
 
     // Cache and return the result
-    auto diskClusterSize = _cast<uint64_t>(sectorsPerCluster * bytesPerSector);
+    auto diskClusterSize = static_cast<uint64_t>(sectorsPerCluster * bytesPerSector);
     auto writeLock = cacheLock.writeLock();
-    auto inserted = cachedDiskClusterSizes.emplace(_mv(path), diskClusterSize);
+    auto inserted = cachedDiskClusterSizes.emplace(std::move(path), diskClusterSize);
     return diskClusterSize;
 }
 
@@ -313,7 +313,7 @@ inline ErrorOr<uint64_t> getCompressedFileSize(const Path &path) noexcept {
     if (compressedSizeLow == INVALID_FILE_SIZE)
         return APERR(::GetLastError(), "GetCompressedFileSizeW failed", path);
 
-    return (_cast<uint64_t>(compressedSizeHigh) << 32) + compressedSizeLow;
+    return (static_cast<uint64_t>(compressedSizeHigh) << 32) + compressedSizeLow;
 }
 
 // Get on-disk size of file i.e. the actual file size aligned to the disk sector

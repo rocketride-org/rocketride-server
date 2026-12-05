@@ -35,13 +35,13 @@ ErrorOr<Arg> fromStringEx(const BufferType &buffer,
 template <typename Arg, typename BufferType>
 inline auto fromString(const BufferType &buffer,
                        FormatOptions options = {}) noexcept {
-    return _mv(fromStringEx<Arg>(buffer, options + Format::NOFAIL).value());
+    return std::move(fromStringEx<Arg>(buffer, options + Format::NOFAIL).value());
 }
 
 template <typename Arg, typename BufferType>
 inline auto fromStringOptions(const FormatOptions &options,
                               const BufferType &buffer) noexcept {
-    return _mv(fromStringEx<Arg>(buffer, options + Format::NOFAIL).value());
+    return std::move(fromStringEx<Arg>(buffer, options + Format::NOFAIL).value());
 }
 
 // Simple wrappers for parsing hex strings, the most common use of

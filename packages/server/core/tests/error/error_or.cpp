@@ -36,7 +36,7 @@ struct MoveCheck {
         return *this;
     }
 
-    MoveCheck(MoveCheck &&mc) { operator=(_mv(mc)); }
+    MoveCheck(MoveCheck &&mc) { operator=(std::move(mc)); }
 
     MoveCheck(const MoveCheck &) = default;
 };
@@ -92,7 +92,7 @@ TEST_CASE("ErrorOr") {
 
     SECTION("Object") {
         SECTION("Implicit value move rvalue scope") {
-            Function<MoveCheck()> fetch{[&] {
+            std::function<MoveCheck()> fetch{[&] {
                 ErrorOr<MoveCheck> ec{MoveCheck{}};
                 g_moveCount = {};
                 return ec;
@@ -112,10 +112,10 @@ TEST_CASE("ErrorOr") {
     }
 
     SECTION("Implicit ccode cast") {
-        Function<Error()> fetch{[&]() -> Error {
+        std::function<Error()> fetch{[&]() -> Error {
             ErrorOr<MoveCheck> ec;
             ec = APERR(Ec::InvalidParam);
-            return _cast<Error>(ec);
+            return static_cast<Error>(ec);
         }};
 
         auto ccode = fetch();

@@ -39,12 +39,12 @@ namespace rocketride::store::filter::objstore::base {
 ///    @returns
 ///        Error or shared_ptr to the client
 //---------------------------------------------------------------------
-ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseEndpoint::getScanClient() noexcept {
+ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseEndpoint::getScanClient() noexcept {
     auto guard = m_scanClientLock.acquire();
     if (!m_scanClient) {
         auto client = IBaseInstance::getClient(m_storeConfig);
         if (!client) return client.ccode();
-        m_scanClient = _mv(*client);
+        m_scanClient = std::move(*client);
     }
     return m_scanClient;
 }
@@ -116,7 +116,7 @@ Error IBaseEndpoint::processEntry(const S3Object &s3Object, Entry &object,
         }
     }
 
-    if (!metadata.empty()) object.metadata(_mv(metadata));
+    if (!metadata.empty()) object.metadata(std::move(metadata));
 
     // Add the object
     return addObject(object);
@@ -138,7 +138,7 @@ Error IBaseEndpoint::scanObjects(Path &path,
     // Get the cached aws client shared by the scanner threads
     auto clientOr = getScanClient();
     if (!clientOr) return clientOr.ccode();
-    auto client = _mv(*clientOr);
+    auto client = std::move(*clientOr);
 
     if (tempPath == delimiter) {
         if (ccode = processBuckets(client, callback)) return ccode;
@@ -151,7 +151,7 @@ Error IBaseEndpoint::scanObjects(Path &path,
     uint64_t count = 0;
     Aws::String continuationToken;
 
-    _forever() {
+    while (true) {
         // Define the request to list one page of objects. Default max keys to
         // retrieve is 1000. FetchOwner is needed for the owner info below
         auto listObjectsReq = Aws::S3::Model::ListObjectsV2Request()
@@ -228,7 +228,7 @@ Error IBaseEndpoint::scanObjects(Path &path,
 ///    @returns
 ///        Error
 //-----------------------------------------------------------------
-Error IBaseEndpoint::processBuckets(const SharedPtr<Aws::S3::S3Client> &client,
+Error IBaseEndpoint::processBuckets(const std::shared_ptr<Aws::S3::S3Client> &client,
                                     const ScanAddObject &callback) noexcept {
     // request and return buckets
     auto s3Buckets = IBaseInstance::getBuckets(client);

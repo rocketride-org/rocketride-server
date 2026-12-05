@@ -38,13 +38,13 @@ public:
     ///	@details
     ///		Define our log level
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobClassifyFiles;
+    static constexpr auto LogLevel = Lvl::JobClassifyFiles;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<Task, ITask>("classifyFiles");
+    static constexpr auto Factory = Factory::makeFactory<Task, ITask>("classifyFiles");
 
 protected:
     //-----------------------------------------------------------------
@@ -66,7 +66,7 @@ protected:
     ///		The results from the classification
     //-----------------------------------------------------------------
     void addResult(json::Value &value) noexcept {
-        m_results.emplace_back(_mv(value));
+        m_results.emplace_back(std::move(value));
     }
 
     //-----------------------------------------------------------------

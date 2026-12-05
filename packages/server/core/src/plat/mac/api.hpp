@@ -32,7 +32,7 @@ inline ErrorOr<Text> osVersion() noexcept {
                        nullptr, 0) != 0)
         return APERR(errno, "sysctlbyname failed");
 
-    return _fmt("OSX {}", _reCast<const char *>(osProductVersion));
+    return _fmt("OSX {}", reinterpret_cast<const char *>(osProductVersion));
 }
 
 inline std::vector<file::Path> getModulePaths() noexcept {

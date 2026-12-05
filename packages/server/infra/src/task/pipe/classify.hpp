@@ -38,7 +38,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobClassify;
+    static constexpr auto LogLevel = Lvl::JobClassify;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -50,7 +50,7 @@ public:
     /// @details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory =
+    static constexpr auto Factory =
         Factory::makeFactory<Task, IPipeTask<Lvl::JobClassify>>("classify");
 
     //-----------------------------------------------------------------

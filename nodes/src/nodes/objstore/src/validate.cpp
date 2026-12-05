@@ -77,14 +77,14 @@ Error IBaseEndpoint::validateConfig(bool syntaxOnly) noexcept {
             std::function<bool(TextChr chr)> checkChar;
 
             if (config.serviceMode == SERVICE_MODE::SOURCE) {
-                checkChar = _mv(lowerCaseOrNumOrSpecialSource);
+                checkChar = std::move(lowerCaseOrNumOrSpecialSource);
                 // Verify the bucket size
                 if (bucket.size() < 1)
                     return APERR(
                         Ec::Error,
                         "Bucket name must be at least 1 character '*'");
             } else if (config.serviceMode == SERVICE_MODE::TARGET) {
-                checkChar = _mv(lowerCaseOrNumOrSpecialTarget);
+                checkChar = std::move(lowerCaseOrNumOrSpecialTarget);
                 // Verify the bucket size
                 if (bucket.size() < 3)
                     return APERR(Ec::Error,

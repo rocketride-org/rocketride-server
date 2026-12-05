@@ -167,7 +167,7 @@ TEST_CASE("string::Str") {
             Text rh("right");
             // Empty string on left-hand side of append(&&) should move
             // right-hand side
-            lh.append(_mv(rh));
+            lh.append(std::move(rh));
             REQUIRE(lh == "right");
             REQUIRE(rh.empty());
         }
@@ -177,7 +177,7 @@ TEST_CASE("string::Str") {
             Text rh("right");
             // Empty string on left-hand side of +=(&&) should move right-hand
             // side
-            lh += _mv(rh);
+            lh += std::move(rh);
             REQUIRE(lh == "right");
             REQUIRE(rh.empty());
         }

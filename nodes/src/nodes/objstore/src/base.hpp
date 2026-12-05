@@ -41,7 +41,7 @@ class IBaseGlobal;
 ///  @details
 ///    The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServiceObjectStore;
+inline constexpr auto Level = Lvl::ServiceObjectStore;
 
 //-------------------------------------------------------------------------
 // Define our configuration info - this
@@ -155,7 +155,7 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     }
 
     // Create the error
-    return APERRLL(ServiceObjectStore, errorCode, _location, _mv(msg));
+    return APERRLL(ServiceObjectStore, errorCode, _location, std::move(msg));
 }
 
 template <typename Type>
@@ -221,7 +221,7 @@ public:
     ///  @details
     ///    The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -243,7 +243,7 @@ public:
                               const ScanAddObject &callback) noexcept override;
     virtual Error processEntry(const S3Object &s3Object, Entry &object,
                                const ScanAddObject &addObject) noexcept;
-    virtual Error processBuckets(const SharedPtr<Aws::S3::S3Client> &client,
+    virtual Error processBuckets(const std::shared_ptr<Aws::S3::S3Client> &client,
                                  const ScanAddObject &callback) noexcept;
 
     void extractBucketAndKeyFromPath(TextView path, Text &bucket,
@@ -266,7 +266,7 @@ public:
     Text m_type;
 
 protected:
-    ErrorOr<SharedPtr<Aws::S3::S3Client>> getScanClient() noexcept;
+    ErrorOr<std::shared_ptr<Aws::S3::S3Client>> getScanClient() noexcept;
     void resetScanClient() noexcept;
 
 private:
@@ -275,7 +275,7 @@ private:
     ///    Cached client shared by the scanner threads, reset on error
     ///    so the next scan re-connects
     //-----------------------------------------------------------------
-    SharedPtr<Aws::S3::S3Client> m_scanClient;
+    std::shared_ptr<Aws::S3::S3Client> m_scanClient;
     mutable async::MutexLock m_scanClientLock;
 };
 
@@ -301,7 +301,7 @@ public:
     ///  @details
     ///    The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 };
 
 //-------------------------------------------------------------------------
@@ -317,7 +317,7 @@ public:
     ///  @details
     ///    The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -332,25 +332,25 @@ public:
     ///	@details
     ///		Marker for AWS related memory allocations
     //-----------------------------------------------------------------
-    _const auto AllocTag = "ObjectStoreClient";
+    static constexpr auto AllocTag = "ObjectStoreClient";
 
     //-----------------------------------------------------------------
     ///  @details
     ///    Number of ThreadTasks used to download the data from S3.
     //-----------------------------------------------------------------
-    _const auto AwsThreadExecutorPoolSize = 25;
+    static constexpr auto AwsThreadExecutorPoolSize = 25;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Default size of the single part at multipart upload
     //-----------------------------------------------------------------
-    _const auto AwsDefaultPartSize = 8_mb;
+    static constexpr auto AwsDefaultPartSize = 8_mb;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Max number of parts at multipart upload
     //-----------------------------------------------------------------
-    _const auto AwsMaxPartNumber = 10000;
+    static constexpr auto AwsMaxPartNumber = 10000;
 
     //-----------------------------------------------------------------
     // Public API
@@ -382,17 +382,17 @@ public:
     ///  @details
     ///    Allocate and get a new AWS client
     //-----------------------------------------------------------------
-    static ErrorOr<SharedPtr<Aws::S3::S3Client>> newClient(
+    static ErrorOr<std::shared_ptr<Aws::S3::S3Client>> newClient(
         const Aws::Client::ClientConfiguration &conf,
         const Aws::Auth::AWSCredentials &creds);
-    static ErrorOr<SharedPtr<Aws::S3::S3Client>> getClient(AWSConfig &config);
+    static ErrorOr<std::shared_ptr<Aws::S3::S3Client>> getClient(AWSConfig &config);
 
     //-----------------------------------------------------------------
     ///  @details
     ///    Get bucket names from an AWS client
     //-----------------------------------------------------------------
     static ErrorOr<std::vector<Text>> getBuckets(
-        const SharedPtr<Aws::S3::S3Client> &client) noexcept;
+        const std::shared_ptr<Aws::S3::S3Client> &client) noexcept;
 
 protected:
     //-----------------------------------------------------------------

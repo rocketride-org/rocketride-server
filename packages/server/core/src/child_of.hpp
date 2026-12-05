@@ -51,7 +51,7 @@ protected:
     decltype(auto) parent() const noexcept { return m_parent.get(); }
 
     // Reference to parent
-    Ref<ParentType> m_parent;
+    std::reference_wrapper<ParentType> m_parent;
 };
 
 }  // namespace rocketride

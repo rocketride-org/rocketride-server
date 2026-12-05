@@ -30,7 +30,7 @@ namespace rocketride::async::work {
 class Executor final {
 public:
     // Declare the log level used by this class
-    _const auto LogLevel = Lvl::WorkExec;
+    static constexpr auto LogLevel = Lvl::WorkExec;
 
     Executor(Text name) noexcept;
     ~Executor() noexcept;
@@ -38,7 +38,7 @@ public:
     ROCKETRIDE_CORE_API ErrorOr<Item> submit(Location location, Text name, Callback &&cb) noexcept;
     void deinit() noexcept;
     Error init(uint32_t threadCount = 10,
-               size_t maxTasks = MaxValue<size_t>) noexcept;
+               size_t maxTasks = std::numeric_limits<size_t>::max()) noexcept;
     auto flush(bool setCompleted = true) noexcept {
         return m_queue.flush(setCompleted);
     }

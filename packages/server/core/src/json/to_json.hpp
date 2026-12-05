@@ -37,13 +37,13 @@ inline json::Value operator""_json(const char *str,
 namespace rocketride::json {
 // Uses the schema system to render a json type
 template <typename Values, typename Paths>
-inline ErrorOr<Value> renderSchema(const Pair<Values, Paths> &schema) noexcept {
+inline ErrorOr<Value> renderSchema(const std::pair<Values, Paths> &schema) noexcept {
     Error ccode;
     Value val;
     util::tuple::forEach(schema, [&](auto &value, auto &path) noexcept {
-        auto res = toJsonEx(get<0>(value));
+        auto res = toJsonEx(std::get<0>(value));
         if (res)
-            val[get<0>(path)] = _mv(*res);
+            val[std::get<0>(path)] = std::move(*res);
         else if (!ccode)
             ccode = res.ccode();
     });
@@ -109,8 +109,8 @@ inline ErrorOr<Value> toJsonEx(const T &type) noexcept {
         Value result = ValueType::arrayValue;
         for (auto &elem : type) {
             auto res = toJsonEx(elem);
-            if (!res) return _mv(res.ccode());
-            result.append(_mv(*res));
+            if (!res) return std::move(res.ccode());
+            result.append(std::move(*res));
         }
         return result;
     }
@@ -121,9 +121,9 @@ inline ErrorOr<Value> toJsonEx(const T &type) noexcept {
         for (auto &[key, val] : type) {
             auto keyRes = _tsc(key);
             auto valRes = _tjc(val);
-            if (!keyRes) return _mv(keyRes.ccode());
-            if (!valRes) return _mv(valRes.ccode());
-            result[_mv(*keyRes)] = _mv(*valRes);
+            if (!keyRes) return std::move(keyRes.ccode());
+            if (!valRes) return std::move(valRes.ccode());
+            result[std::move(*keyRes)] = std::move(*valRes);
         }
 
         return result;
@@ -135,8 +135,8 @@ inline ErrorOr<Value> toJsonEx(const T &type) noexcept {
         static_assert(!traits::IsContainerV<T>, "Unsupported container type");
         Value result;
         auto res = _tsc(type);
-        if (!res) return _mv(res.ccode());
-        result = _mv(*res);
+        if (!res) return std::move(res.ccode());
+        result = std::move(*res);
         return result;
     }
 }
@@ -147,7 +147,7 @@ inline Value toJson(const T &type) noexcept {
     auto res = toJsonEx(type);
     ASSERTD_MSG(res, "Failed to convert to json type:", util::typeName<T>(),
                 res);
-    return _mv(*res);
+    return std::move(*res);
 }
 
 }  // namespace rocketride::json

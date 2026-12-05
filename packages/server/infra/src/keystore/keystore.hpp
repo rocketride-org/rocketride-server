@@ -26,7 +26,7 @@
 namespace rocketride::keystore {
 
 class KeyStore;
-using KeyStorePtr = SharedPtr<KeyStore>;
+using KeyStorePtr = std::shared_ptr<KeyStore>;
 
 /**
  * @brief Definition of `KeyStore` interface

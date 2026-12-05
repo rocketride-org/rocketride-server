@@ -29,7 +29,7 @@ namespace rocketride::crypto {
 // instantiate it once per thread (not once per thread, per integer type), as
 // the construction costs of these is high, and they consume ~5KB on the stack.
 inline auto &randomGenerator() noexcept {
-    _thread_local async::Tls<std::mt19937> g(_location, std::random_device{}());
+    static thread_local async::Tls<std::mt19937> g(_location, std::random_device{}());
     return *g;
 }
 
@@ -37,11 +37,11 @@ inline auto &randomGenerator() noexcept {
 // used mainly for testing
 template <typename IntegerType = uint32_t>
 inline IntegerType randomNumber(
-    IntegerType start = MinValue<IntegerType>,
-    IntegerType end = MaxValue<IntegerType>) noexcept {
+    IntegerType start = std::numeric_limits<IntegerType>::lowest(),
+    IntegerType end = std::numeric_limits<IntegerType>::max()) noexcept {
     if constexpr (sizeof(IntegerType) == sizeof(uint8_t)) {
         std::uniform_int_distribution<int16_t> d(start, end);
-        return _cast<IntegerType>(d(randomGenerator()));
+        return static_cast<IntegerType>(d(randomGenerator()));
     } else {
         std::uniform_int_distribution<IntegerType> d(start, end);
         return d(randomGenerator());

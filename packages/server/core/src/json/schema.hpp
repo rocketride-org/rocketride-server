@@ -43,14 +43,14 @@ inline auto makeSchema(Args &&...args) noexcept {
                   "Invalid json schema argument list");
 
     // Step 1 make a tuple of all the args
-    auto bundle = makeTuple(std::forward_as_tuple<Args>(args)...);
+    auto bundle = std::make_tuple(std::forward_as_tuple<Args>(args)...);
 
     // Step 2 split odds and evens out, odds are the names, evens are the values
     auto values = util::tuple::justEvens(bundle);
     auto names = util::tuple::justOdds(bundle);
 
     // Now return a pair
-    return makePair<>(_mv(values), _mv(names));
+    return std::make_pair(std::move(values), std::move(names));
 }
 
 }  // namespace rocketride::json

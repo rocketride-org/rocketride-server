@@ -57,7 +57,7 @@ public:
 
 private:
     // Declare our whitespace characters
-    _const auto WhiteSpace = " \r\t"_tv;
+    static constexpr auto WhiteSpace = " \r\t"_tv;
 
     // Line represents a line in the config file, it holds the line
     // which is determined at load time
@@ -141,7 +141,7 @@ private:
         static auto parse(const Line &line) noexcept {
             ASSERT(line.type() == Line::TYPE::Option);
             auto [name, value] = line.value().slice('=');
-            return makePair(iText{Line::sanitize(name)},
+            return std::make_pair(iText{Line::sanitize(name)},
                             value.trimLeft(WhiteSpace));
         }
     };
@@ -151,7 +151,7 @@ private:
     struct Key final {
         static auto parse(TextView key) noexcept {
             auto [section, option] = key.slice('[').second.slice(']');
-            return makePair(section, iTextView{option.trim(WhiteSpace)});
+            return std::make_pair(section, iTextView{option.trim(WhiteSpace)});
         }
     };
 
@@ -160,8 +160,8 @@ private:
         auto [sectionName, optionName] = Key::parse(key);
         auto iter = m_sections.find(sectionName);
         if (iter == m_sections.end())
-            return makeTuple(sectionName, optionName, m_sections.end());
-        return makeTuple(sectionName, optionName, _mv(iter));
+            return std::make_tuple(sectionName, optionName, m_sections.end());
+        return std::make_tuple(sectionName, optionName, std::move(iter));
     }
 
     // A section holds lines in it
@@ -192,15 +192,15 @@ public:
             !(traits::IsStdStringViewV<T> && traits::IsStdStringViewV<T>),
             "Cannot read config with views");
         auto [sectionName, optionName, section] = lookupSection(key);
-        if (section == m_sections.end()) return _mv(defaultValue);
+        if (section == m_sections.end()) return defaultValue;
 
         auto option = section->options.find(optionName);
-        if (option == section->options.end()) return _mv(defaultValue);
+        if (option == section->options.end()) return defaultValue;
 
         auto [_optionName, value] = Option::parse(*option->second);
         auto res = _fsc<T>(value);
-        if (res.check()) return _mv(defaultValue);
-        return _mv(res.value());
+        if (res.check()) return defaultValue;
+        return std::move(res.value());
     }
 
     // Looks up a value from the global section
@@ -241,7 +241,7 @@ public:
         }
 
         // Delete all lines up to the final option or the next section
-        Opt<LinePos> lastOption;
+        std::optional<LinePos> lastOption;
         for (auto iter = std::next(section->linePos); iter != m_lines.end();) {
             if (iter->type() == Line::TYPE::Section) {
                 if (!lastOption) lastOption = iter;
@@ -273,7 +273,7 @@ private:
 
         // Load the data
         auto data = file::fetch<TextChr>(m_path);
-        if (!data) return _mv(data.ccode());
+        if (!data) return std::move(data.ccode());
 
         // Transform the text lines into line objects
         m_lines = util::transform<Lines>(
@@ -283,7 +283,7 @@ private:
 
         // Now build the section index, always a global section on first
         // use
-        Opt<Ref<const Section>> section;
+        std::optional<std::reference_wrapper<const Section>> section;
 
         for (auto iter = m_lines.begin(); iter != m_lines.end(); iter++) {
             if (iter->type() == Line::TYPE::Section) {
@@ -295,7 +295,7 @@ private:
                     section =
                         *m_sections.emplace(Section{"", m_lines.begin()}).first;
                 auto [optionName, value] = Option::parse(iter->value());
-                section->get().options[_mv(optionName)] = iter;
+                section->get().options[std::move(optionName)] = iter;
             }
         }
         return {};

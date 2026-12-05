@@ -26,13 +26,13 @@
 namespace rocketride::memory {
 
 template <typename DataT = uint8_t, typename Arg>
-_const auto viewCast(Arg &arg) noexcept {
+constexpr auto viewCast(Arg &arg) noexcept {
     if constexpr (traits::IsPodV<Arg>)
-        return DataView<DataT>{_reCast<DataT *>(&arg),
+        return DataView<DataT>{reinterpret_cast<DataT *>(&arg),
                                sizeof(Arg) / sizeof(DataT)};
     else if constexpr (traits::IsPairV<Arg>) {
         if constexpr (traits::IsPodPairV<Arg>)
-            return DataView<DataT>{_reCast<DataT *>(&arg),
+            return DataView<DataT>{reinterpret_cast<DataT *>(&arg),
                                    sizeof(Arg) / sizeof(DataT)};
         else
             static_assert(sizeof(DataT) == 0,
@@ -41,7 +41,7 @@ _const auto viewCast(Arg &arg) noexcept {
         if constexpr (traits::IsPairV<typename Arg::value_type>) {
             if constexpr (traits::IsPodPairV<typename Arg::value_type>)
                 return DataView<DataT>{
-                    _reCast<DataT *>(arg.data()),
+                    reinterpret_cast<DataT *>(arg.data()),
                     (sizeof(typename Arg::value_type) * arg.size()) /
                         sizeof(DataT)};
             else
@@ -49,32 +49,32 @@ _const auto viewCast(Arg &arg) noexcept {
                               "Unable to cast vector of pairs to data view");
         } else if constexpr (traits::IsPodV<typename Arg::value_type>)
             return DataView<DataT>{
-                _reCast<DataT *>(arg.data()),
+                reinterpret_cast<DataT *>(arg.data()),
                 (sizeof(typename Arg::value_type) * arg.size()) /
                     sizeof(DataT)};
         else
             static_assert(sizeof(DataT) == 0,
                           "Unable to cast vector data view");
     } else if constexpr (traits::IsDataV<Arg>) {
-        return DataView<DataT>{_reCast<DataT *>(arg.data()),
+        return DataView<DataT>{reinterpret_cast<DataT *>(arg.data()),
                                arg.byteSize() / sizeof(DataT)};
     } else if constexpr (traits::IsDataViewV<Arg>) {
-        return DataView<DataT>{_reCast<DataT *>(arg.data()),
+        return DataView<DataT>{reinterpret_cast<DataT *>(arg.data()),
                                arg.byteSize() / sizeof(DataT)};
     } else if constexpr (std::is_convertible_v<Arg, DataView<DataT>>)
-        return _cast<DataView<DataT>>(arg);
+        return static_cast<DataView<DataT>>(arg);
     else
         static_assert(sizeof(DataT) == 0, "Unable to cast type to data view");
 }
 
 template <typename DataT = uint8_t, typename Arg>
-_const auto viewCast(const Arg &arg) noexcept {
+constexpr auto viewCast(const Arg &arg) noexcept {
     if constexpr (traits::IsPodV<Arg>)
-        return DataView<const DataT>{_reCast<const DataT *>(&arg),
+        return DataView<const DataT>{reinterpret_cast<const DataT *>(&arg),
                                      sizeof(Arg) / sizeof(DataT)};
     else if constexpr (traits::IsPairV<Arg>) {
         if constexpr (traits::IsPodPairV<Arg>)
-            return DataView<const DataT>{_reCast<const DataT *>(&arg),
+            return DataView<const DataT>{reinterpret_cast<const DataT *>(&arg),
                                          sizeof(Arg) / sizeof(DataT)};
         else
             static_assert(sizeof(DataT) == 0,
@@ -83,7 +83,7 @@ _const auto viewCast(const Arg &arg) noexcept {
         if constexpr (traits::IsPairV<typename Arg::value_type>) {
             if constexpr (traits::IsPodPairV<typename Arg::value_type>)
                 return DataView<const DataT>{
-                    _reCast<const DataT *>(arg.data()),
+                    reinterpret_cast<const DataT *>(arg.data()),
                     (sizeof(typename Arg::value_type) * arg.size()) /
                         sizeof(DataT)};
             else
@@ -91,20 +91,20 @@ _const auto viewCast(const Arg &arg) noexcept {
                               "Unable to cast vector of pairs to data view");
         } else if constexpr (traits::IsPodV<typename Arg::value_type>)
             return DataView<const DataT>{
-                _reCast<const DataT *>(arg.data()),
+                reinterpret_cast<const DataT *>(arg.data()),
                 (sizeof(typename Arg::value_type) * arg.size()) /
                     sizeof(DataT)};
         else
             static_assert(sizeof(DataT) == 0,
                           "Unable to cast vector data view");
     } else if constexpr (traits::IsDataV<Arg>) {
-        return DataView<const DataT>{_reCast<const DataT *>(arg.data()),
+        return DataView<const DataT>{reinterpret_cast<const DataT *>(arg.data()),
                                      arg.byteSize() / sizeof(DataT)};
     } else if constexpr (traits::IsDataViewV<Arg>) {
-        return DataView<const DataT>{_reCast<const DataT *>(arg.data()),
+        return DataView<const DataT>{reinterpret_cast<const DataT *>(arg.data()),
                                      arg.byteSize() / sizeof(DataT)};
     } else if constexpr (std::is_convertible_v<Arg, DataView<const DataT>>)
-        return _cast<DataView<const DataT>>(arg);
+        return static_cast<DataView<const DataT>>(arg);
     else
         static_assert(sizeof(DataT) == 0, "Unable to cast type to data view");
 }

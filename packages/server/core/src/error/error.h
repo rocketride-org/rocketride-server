@@ -44,7 +44,7 @@ public:
 
     Error(const Error& errorCode, Location location) noexcept
         : Error(errorCode.m_code, location) {
-        makeChain(_mv(errorCode));
+        makeChain(std::move(errorCode));
     }
 
     template <typename... Msg>
@@ -55,19 +55,19 @@ public:
 
     Error(Error&& errorCode, Location location) noexcept
         : m_code(errorCode.m_code),
-          m_message(_mv(errorCode.m_message)),
-          m_trace(_mv(errorCode.m_trace)),
-          m_cachedWhat(_mv(errorCode.m_cachedWhat)),
-          m_chain(_mv(errorCode.m_chain)),
+          m_message(std::move(errorCode.m_message)),
+          m_trace(std::move(errorCode.m_trace)),
+          m_cachedWhat(std::move(errorCode.m_cachedWhat)),
+          m_chain(std::move(errorCode.m_chain)),
           m_location(location ? location : errorCode.m_location) {}
 
     template <typename... Msg>
     Error(Error&& errorCode, Location location, Msg&&... msg) noexcept
         : Error(errorCode.m_code, location, std::forward<Msg>(msg)...) {
-        makeChain(_mv(errorCode));
+        makeChain(std::move(errorCode));
     }
 
-    bool isSet() const noexcept { return _cast<bool>(m_code); }
+    bool isSet() const noexcept { return static_cast<bool>(m_code); }
 
     explicit operator bool() const noexcept { return isSet(); }
 
@@ -78,12 +78,12 @@ public:
 
     Location location() const noexcept { return m_location; }
 
-    operator ErrorCode() const noexcept { return m_code; }
-    ErrorCode code() const noexcept { return m_code; }
+    operator std::error_code() const noexcept { return m_code; }
+    std::error_code code() const noexcept { return m_code; }
     int plat() const noexcept { return m_code.value(); }
     template <typename T>
     T codeAs() const noexcept {
-        return _cast<T>(plat());
+        return static_cast<T>(plat());
     }
 
     template <typename ErrC>
@@ -103,10 +103,10 @@ public:
         return m_code != ccode.m_code;
     }
 
-    bool operator==(const ErrorCode& code) const noexcept {
+    bool operator==(const std::error_code& code) const noexcept {
         return m_code == code;
     }
-    bool operator!=(const ErrorCode& code) const noexcept {
+    bool operator!=(const std::error_code& code) const noexcept {
         return m_code != code;
     }
 
@@ -181,13 +181,13 @@ protected:
     static void toString(const Error& ccode, Buffer& buff, FormatOptions opts,
                          uint32_t index = 0) noexcept;
 
-    ErrorCode m_code;
-    mutable Opt<Text> m_message;
-    mutable Opt<dev::Backtrace> m_trace;
+    std::error_code m_code;
+    mutable std::optional<Text> m_message;
+    mutable std::optional<dev::Backtrace> m_trace;
     // For what() support, holds the last rendered string
-    mutable Opt<Text> m_cachedWhat;
+    mutable std::optional<Text> m_cachedWhat;
     // Chain of errors leading up to this one
-    SharedPtr<const Error> m_chain;
+    std::shared_ptr<const Error> m_chain;
     Location m_location;
 };
 

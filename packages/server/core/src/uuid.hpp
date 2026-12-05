@@ -72,12 +72,12 @@ public:
         auto res = error::call(_location, [&] {
             uuid.m_uuid = boost::lexical_cast<UnderlyingType>(buff.toString());
         });
-        if (res.check()) return _mv(res.ccode());
+        if (res.check()) return std::move(res.ccode());
         return {};
     }
 
 private:
-    Opt<UnderlyingType> m_uuid;
+    std::optional<UnderlyingType> m_uuid;
 };
 
 }  // namespace rocketride

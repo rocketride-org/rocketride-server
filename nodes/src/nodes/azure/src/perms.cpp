@@ -140,7 +140,7 @@ Error IFilterInstance::getPermissions(Entry &entry) noexcept {
                       entry);
 
     // Add the permissions and get a set number
-    auto permSetId = endpoint.permissionInfo.add(_mv(permSet));
+    auto permSetId = endpoint.permissionInfo.add(std::move(permSet));
 
     // Save them into the entry
     entry.permissionId(permSetId);

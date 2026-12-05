@@ -79,7 +79,7 @@ inline HdrT skip(const memory::adapter::Input<InT> &in) noexcept(false) {
 // Read two headers, skips Hdr1 (expects it to have no data), then reads Hdr2
 // if either of these headers aren't found it will throw an error
 template <typename SkipHdrT, typename ReadHdrT, typename InT>
-inline Pair<SkipHdrT, ReadHdrT> skipRead(
+inline std::pair<SkipHdrT, ReadHdrT> skipRead(
     const memory::adapter::Input<InT> &in) noexcept(false) {
     auto skipHdr = *_fd<SkipHdrT>(in);
     return {skipHdr, *_fd<ReadHdrT>(in)};

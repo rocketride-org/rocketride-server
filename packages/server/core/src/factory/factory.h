@@ -61,7 +61,7 @@ struct FACTORY {
 class Factory {
 public:
     // Log level for factory
-    _const auto LogLevel = Lvl::Factory;
+    static constexpr auto LogLevel = Lvl::Factory;
 
     // Alias our factory name list
     using Names = std::vector<iTextView>;
@@ -122,13 +122,13 @@ public:
 
         // Alternate compare between a FACTORY and a pair, supports prefix
         // checks against wildcard factory names e.g. access.*
-        bool operator()(const Pair<iTextView, iTextView> &lhs,
+        bool operator()(const std::pair<iTextView, iTextView> &lhs,
                         const FACTORY &rhs) const noexcept {
             return operator()(FACTORY{lhs.first, lhs.second}, rhs);
         }
 
         bool operator()(const FACTORY &lhs,
-                        const Pair<iTextView, iTextView> &rhs) const noexcept {
+                        const std::pair<iTextView, iTextView> &rhs) const noexcept {
             return operator()(FACTORY{rhs.first, rhs.second}, lhs);
         }
     };
@@ -161,7 +161,7 @@ public:
     // The static_cast refuses to compile an InterfaceType whose FactoryArgs
     // differ from the FactoryArgs of its root
     template <typename ObjectType, typename InterfaceType>
-    _const auto makeFactory(iTextView name, uint32_t flags = {}) {
+    static constexpr auto makeFactory(iTextView name, uint32_t flags = {}) {
         return FACTORY{
             InterfaceType::FactoryType, name, flags,
             (void *)static_cast<Method<InterfaceType>>(
@@ -238,7 +238,7 @@ private:
         // this allows the type to report additional state information
         // about itself. Note this is only used for debug logging
         // as generally it may not be thread safe to call this.
-        Function<Text()> render;
+        std::function<Text()> render;
 
         // Render this instance as a string
         template <typename Buffer>
@@ -256,16 +256,16 @@ private:
     static auto lockInstanceMap() noexcept {
         static async::Mutex mutex = {};
         static InstanceMap instances = {};
-        return makePair(std::unique_lock{mutex}, makeRef(instances));
+        return std::make_pair(std::unique_lock{mutex}, std::ref(instances));
     }
 
     // Adds a tracked instance
     template <typename T>
     static auto addInstance(Location location, T *instance) noexcept {
-        auto key = _reCast<uintptr_t>(instance);
+        auto key = reinterpret_cast<uintptr_t>(instance);
         auto [guard, instances] = lockInstanceMap();
 
-        Function<Text()> render;
+        std::function<Text()> render;
         if constexpr (traits::IsDetected<DetectFactory, T>())
             render = []() noexcept {
                 return _ts(util::typeName<T>(), " ", T::Factory);
@@ -275,25 +275,25 @@ private:
 
         auto iter = instances.find(key);
         if (iter != instances.end())
-            iter->second.render = _mv(render);
+            iter->second.render = std::move(render);
         else
             iter =
-                instances.emplace(key, Instance{location, _mv(render)}).first;
+                instances.emplace(key, Instance{location, std::move(render)}).first;
 
         ASSERT(instances.find(key) != instances.end());
-        return makePair(key, makeRef(iter->second));
+        return std::make_pair(key, std::ref(iter->second));
     }
 
     // Removes an instance from the tracked instance list
     template <typename T>
     static auto removeInstance(T *instance) noexcept {
-        auto ptr = _reCast<uintptr_t>(instance);
+        auto ptr = reinterpret_cast<uintptr_t>(instance);
         auto [guard, instances] = lockInstanceMap();
         auto iter = instances.find(ptr);
         ASSERT(iter != instances.end());
-        auto info = _mv(iter->second);
+        auto info = std::move(iter->second);
         instances.erase(iter);
-        return makePair(ptr, _mv(info));
+        return std::make_pair(ptr, std::move(info));
     }
 
 public:

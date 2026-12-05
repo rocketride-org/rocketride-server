@@ -26,6 +26,13 @@
 //
 #pragma once
 
+// Bit flag with the given position
+#define BIT(n) ((uint32_t)(1l << n))
+
+// Scoped statement helpers
+#define _using(...) if (__VA_ARGS__; true)
+#define _block() if (true)
+
 // Help indirection for converting pre-processor bits to string
 #define APUTIL_MAKE_STR(...) #__VA_ARGS__
 
@@ -91,9 +98,9 @@
                                                                              \
     EnumType Name : uint32_t{_begin = Begin, __VA_ARGS__, _end = End};       \
                                                                              \
-    _const size_t Max##Name##s = End;                                        \
+    static constexpr size_t Max##Name##s = End;                                        \
                                                                              \
-    _const auto Name##Names = ::rocketride::string::view::tokenizeEnum<Begin, End>(  \
+    static constexpr auto Name##Names = ::rocketride::string::view::tokenizeEnum<Begin, End>(  \
         ::rocketride::string::StrView<char, ::rocketride::string::NoCase<char>>{             \
             APUTIL_MAKE_STR(__VA_ARGS__)});                                  \
                                                                              \

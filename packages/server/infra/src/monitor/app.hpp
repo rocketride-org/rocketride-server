@@ -36,28 +36,28 @@ class App : public Monitor {
     ///	@details
     ///		Define the constant types we need to output
     //-----------------------------------------------------------------
-    _const auto CountsTag = ">CNT"_tv;
-    _const auto DumpTag = ">DUMP"_tv;
-    _const auto ErrorTag = ">ERR"_tv;
-    _const auto ExitTag = ">EXIT"_tv;
-    _const auto InfoTag = ">INF"_tv;
-    _const auto JobTag = ">JOB"_tv;
-    _const auto ObjectTag = ">OBJ"_tv;
-    _const auto WarningTag = ">WRN"_tv;
-    _const auto MetricsTag = ">MET"_tv;
-    _const auto ServiceTag = ">SVC"_tv;
-    _const auto DependencyDownloadTag = ">DL"_tv;
+    static constexpr auto CountsTag = ">CNT"_tv;
+    static constexpr auto DumpTag = ">DUMP"_tv;
+    static constexpr auto ErrorTag = ">ERR"_tv;
+    static constexpr auto ExitTag = ">EXIT"_tv;
+    static constexpr auto InfoTag = ">INF"_tv;
+    static constexpr auto JobTag = ">JOB"_tv;
+    static constexpr auto ObjectTag = ">OBJ"_tv;
+    static constexpr auto WarningTag = ">WRN"_tv;
+    static constexpr auto MetricsTag = ">MET"_tv;
+    static constexpr auto ServiceTag = ">SVC"_tv;
+    static constexpr auto DependencyDownloadTag = ">DL"_tv;
 
 public:
     //-----------------------------------------------------------------
     //	Factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<App, Monitor>("App");
+    static constexpr auto Factory = Factory::makeFactory<App, Monitor>("App");
 
     //-----------------------------------------------------------------
     //	Constructor/destructor
     //-----------------------------------------------------------------
-    App(FactoryArgs args) noexcept : Monitor(_mv(args)) {
+    App(FactoryArgs args) noexcept : Monitor(std::move(args)) {
         log::options().disableAllColors = true;
         log::options().forceDecoration = false;
     }
@@ -79,9 +79,9 @@ public:
     //-----------------------------------------------------------------
     virtual Error warning(Error &&ccode) noexcept override {
         auto mon = ccode;
-        Monitor::warning(_mv(mon));
+        Monitor::warning(std::move(mon));
 
-        return outputWarningOrError(WarningTag, _mv(ccode));
+        return outputWarningOrError(WarningTag, std::move(ccode));
     }
 
     //-----------------------------------------------------------------
@@ -92,9 +92,9 @@ public:
     //-----------------------------------------------------------------
     virtual Error error(Error &&ccode) noexcept override {
         auto mon = ccode;
-        Monitor::error(_mv(mon));
+        Monitor::error(std::move(mon));
 
-        return outputWarningOrError(ErrorTag, _mv(ccode));
+        return outputWarningOrError(ErrorTag, std::move(ccode));
     }
 
     //-----------------------------------------------------------------
@@ -105,7 +105,7 @@ public:
     //-----------------------------------------------------------------
     virtual Error exit(Error &&ccode) noexcept override {
         auto mon = ccode;
-        Monitor::exit(_mv(mon));
+        Monitor::exit(std::move(mon));
 
         // If this has already been called once, bail
         if (m_exitCalled.exchange(true)) return ccode;
@@ -116,7 +116,7 @@ public:
         // If there is an exist code, output it else output
         // just the exit success
         if (ccode)
-            return outputWarningOrError(ExitTag, _mv(ccode));
+            return outputWarningOrError(ExitTag, std::move(ccode));
         else
             return outputWarningOrError(
                 ExitTag, APERR(TaskEc::COMPLETED, ccode.location()));
@@ -259,8 +259,8 @@ public:
             _tsbo(msg, {Format::HEX, {}, '*'}, total().size, total().count,
                   completed().size, completed().count, failed().size,
                   failed().count, words().size, words().count,
-                  _cast<uint64_t>(rate().rateSize * 100),
-                  _cast<uint32_t>(rate().rateCount * 100));
+                  static_cast<uint64_t>(rate().rateSize * 100),
+                  static_cast<uint32_t>(rate().rateCount * 100));
 
             // Output it
             outputTag(CountsTag, msg);
@@ -334,7 +334,7 @@ private:
 
         // Output the tag
         outputTag(tag, msg);
-        return _mv(ccode);
+        return ccode;
     }
 
     //-----------------------------------------------------------------

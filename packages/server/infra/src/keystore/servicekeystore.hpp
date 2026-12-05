@@ -38,9 +38,9 @@ public:
     /**
      * @brief The trace flag for KeyStore component
      */
-    _const auto LogLevel = Lvl::KeyStore;
+    static constexpr auto LogLevel = Lvl::KeyStore;
 
-    ServiceKeyStore(TextView serviceKey, SharedPtr<KeyStore> keystore) noexcept;
+    ServiceKeyStore(TextView serviceKey, std::shared_ptr<KeyStore> keystore) noexcept;
 
     virtual Url getUrl() const noexcept override;
 
@@ -74,7 +74,7 @@ private:
      * @brief Pointer to the real keystore
      *
      */
-    SharedPtr<KeyStore> m_keystore;
+    std::shared_ptr<KeyStore> m_keystore;
 };
 
 }  // namespace rocketride::keystore

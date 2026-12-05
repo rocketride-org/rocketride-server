@@ -37,7 +37,7 @@ template <typename... DebugInfo>
 [[noreturn]] void fatality(Location location, DebugInfo&&... info) noexcept;
 
 using FatalityHandler =
-    Function<void(Location location, const Error& ccode)>;
+    std::function<void(Location location, const Error& ccode)>;
 
 [[nodiscard]] size_t registerFatalityHandler(
     FatalityHandler&& handler) noexcept;

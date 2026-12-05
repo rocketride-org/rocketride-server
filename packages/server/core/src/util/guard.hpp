@@ -41,10 +41,10 @@ public:
 
     // @description
     // Move operator/constructor - efficiently move the scope around
-    Guard(Guard &&scope) noexcept { operator=(_mv(scope)); }
+    Guard(Guard &&scope) noexcept { operator=(std::move(scope)); }
 
     Guard &operator=(Guard &&scope) noexcept {
-        m_post = _mv(scope.m_post);
+        m_post = std::move(scope.m_post);
         scope.m_post = {};
         return *this;
     }
@@ -58,8 +58,8 @@ public:
     // then stashes post for call on destruction
     template <typename PreCallType>
     Guard(PreCallType &&pre, CallType &&post) noexcept(false)
-        : Guard(_mv(post)) {
-        std::invoke(_mv(pre));
+        : Guard(std::move(post)) {
+        std::invoke(std::move(pre));
     }
 
     // @description
@@ -85,7 +85,7 @@ public:
     void cancel() noexcept { m_post = {}; }
 
 protected:
-    Function<void()> m_post;
+    std::function<void()> m_post;
 };
 
 // Concrete specialization suitable for member variables, etc.

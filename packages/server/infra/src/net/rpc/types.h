@@ -28,6 +28,6 @@ namespace rocketride::net::rpc {
 // Types of rpcs, just two, request, reply
 APUTIL_DEFINE_ENUM(Type, 0, 3, NONE = 0, RQU, RPL);
 
-using ConnectionPtr = SharedPtr<class Connection>;
+using ConnectionPtr = std::shared_ptr<class Connection>;
 
 }  // namespace rocketride::net::rpc

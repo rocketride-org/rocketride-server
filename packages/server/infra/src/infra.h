@@ -151,6 +151,7 @@
 #include "store/core/virtual_buffer.hpp"
 
 // Word DB
+#include "index/db/config.h"
 #include "index/db/inverted_index_container.hpp"
 #include "index/db/word_doc_bucket_array.hpp"
 #include "index/db/types.h"

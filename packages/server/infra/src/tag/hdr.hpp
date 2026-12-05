@@ -36,8 +36,8 @@ struct Hdr final {
     using PodType = std::true_type;
 
     // Forward the template args as concrete values
-    _const auto ClassId = ClassIdT;
-    _const auto TypeId = TypeIdT;
+    static constexpr auto ClassId = ClassIdT;
+    static constexpr auto TypeId = TypeIdT;
 
     // Conditionally enable methods based on the type of this header
     template <typename T>
@@ -78,11 +78,11 @@ struct Hdr final {
 
     // Allow casting to data views for binary i/o
     operator InputData() const noexcept {
-        return {_reCast<const uint8_t *>(this), sizeof(*this)};
+        return {reinterpret_cast<const uint8_t *>(this), sizeof(*this)};
     }
 
     operator OutputData() noexcept {
-        return {_reCast<uint8_t *>(this), sizeof(*this)};
+        return {reinterpret_cast<uint8_t *>(this), sizeof(*this)};
     }
 
     template <typename Buffer>
@@ -111,10 +111,10 @@ struct HdrData {
     using HdrType = HdrT;
 
     // Our argument type, collection of tuples
-    using ArgsType = Tuple<Args...>;
+    using ArgsType = std::tuple<Args...>;
 
     // Size of all the arguments
-    _const auto Size = (0 + ... + sizeof(Args));
+    static constexpr auto Size = (0 + ... + sizeof(Args));
 };
 
 #pragma pack(pop)

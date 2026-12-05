@@ -77,18 +77,18 @@ public:
     using IfPtr = std::enable_if_t<error::ResultTraits<T>::IsSmartPtr, T>;
 
     // Instantiate concrete attributes
-    _const auto IsWeakPtr = traits::IsWeakPtrV<ResultType>;
-    _const auto IsSharedPtr = traits::IsSharedPtrV<ResultType>;
-    _const auto IsUniquePtr = traits::IsUniquePtrV<ResultType>;
-    _const auto IsFactoryPtr = traits::IsPtrV<ResultType>;
-    _const auto IsPtr = error::ResultTraits<ResultT>::IsSmartPtr;
+    static constexpr auto IsWeakPtr = traits::IsWeakPtrV<ResultType>;
+    static constexpr auto IsSharedPtr = traits::IsSharedPtrV<ResultType>;
+    static constexpr auto IsUniquePtr = traits::IsUniquePtrV<ResultType>;
+    static constexpr auto IsFactoryPtr = traits::IsPtrV<ResultType>;
+    static constexpr auto IsPtr = error::ResultTraits<ResultT>::IsSmartPtr;
 
     // Two primary states, hasCcode (failure), hasValue (success)
     bool hasCcode() const noexcept {
-        return holds<Error>(*this) && ccode().isSet();
+        return std::holds_alternative<Error>(*this) && ccode().isSet();
     }
 
-    bool hasValue() const noexcept { return holds<ResultType>(*this); }
+    bool hasValue() const noexcept { return std::holds_alternative<ResultType>(*this); }
 
     // Ptr forwards for get, returns a ref to the ptr type
     template <typename T = ResultType, typename = IfPtr<T>>
@@ -109,21 +109,21 @@ public:
 
     // Ccode accessor
     const Error &ccode() const & noexcept(false) {
-        if (!holds<Error>(*this))
+        if (!std::holds_alternative<Error>(*this))
             throw APERR(Ec::Bug, "Access of ccode when no ccode present");
         return std::get<Error>(*this);
     }
 
     Error &ccode() & noexcept(false) {
-        if (!holds<Error>(*this))
+        if (!std::holds_alternative<Error>(*this))
             throw APERR(Ec::Bug, "Access of ccode when no ccode present");
         return std::get<Error>(*this);
     }
 
     Error &&ccode() && noexcept(false) {
-        if (!holds<Error>(*this))
+        if (!std::holds_alternative<Error>(*this))
             throw APERR(Ec::Bug, "Access of ccode when no ccode present");
-        return _mv(std::get<Error>(_cast<ErrorOr &&>(*this)));
+        return std::move(std::get<Error>(static_cast<ErrorOr &&>(*this)));
     }
 
     // Value accessor, throws if ccode held
@@ -138,8 +138,8 @@ public:
     }
 
     ResultType &&value() && noexcept(false) {
-        if (!hasValue()) throw _mv(_cast<ErrorOr &&>(*this).ccode());
-        return _mv(std::get<ResultType>(_cast<ErrorOr &&>(*this)));
+        if (!hasValue()) throw std::move(static_cast<ErrorOr &&>(*this).ccode());
+        return std::move(std::get<ResultType>(static_cast<ErrorOr &&>(*this)));
     }
 
     // Deref, automatically forwards the -> along if the type supports it
@@ -163,7 +163,7 @@ public:
     ResultType &operator*() & noexcept(false) { return value(); }
 
     ResultType &&operator*() && noexcept(false) {
-        return _mv(_cast<ErrorOr &&>(*this).value());
+        return std::move(static_cast<ErrorOr &&>(*this).value());
     }
 
     // No throw valueOr conditional return
@@ -172,16 +172,16 @@ public:
     }
 
     ResultType &&valueOr(ResultType &&def) && noexcept {
-        if (hasValue()) return _mv(_cast<ErrorOr &&>(*this).value());
-        return _mv(def);
+        if (hasValue()) return std::move(static_cast<ErrorOr &&>(*this).value());
+        return std::move(def);
     }
 
     const ResultType &valueOr(const ResultType &def) const & noexcept {
         return hasValue() ? value() : def;
     }
 
-    // Cast to an ErrorCode, explicit
-    explicit operator ErrorCode() const noexcept {
+    // Cast to an std::error_code, explicit
+    explicit operator std::error_code() const noexcept {
         if (hasCcode()) return ccode().code();
         return {};
     }
@@ -189,7 +189,7 @@ public:
     // Result type casting
     template <typename T = ResultType, typename = IfNotNumeric<T>>
     [[nodiscard]] operator ResultType &&() && noexcept(false) {
-        return _mv(_cast<ErrorOr &&>(*this).value());
+        return std::move(static_cast<ErrorOr &&>(*this).value());
     }
 
     template <typename T = ResultType, typename = IfNotNumeric<T>>
@@ -222,7 +222,7 @@ public:
     }
 
     [[nodiscard]] explicit operator Error &&() && noexcept(false) {
-        return _mv(_cast<ErrorOr &&>(*this).check());
+        return std::move(static_cast<ErrorOr &&>(*this).check());
     }
 
     // Throws if error set
@@ -253,7 +253,7 @@ public:
                 *this = err.ccode();
         } else {
             if (err.hasValue())
-                *this = _cast<ResultType>(err.value());
+                *this = static_cast<ResultType>(err.value());
             else
                 *this = err.ccode();
         }
@@ -279,7 +279,7 @@ public:
 };
 
 template <typename T>
-inline ErrorCode make_error_code(const ErrorOr<T> &code) noexcept {
+inline std::error_code make_error_code(const ErrorOr<T> &code) noexcept {
     if (code.hasCcode()) return code.ccode().code();
     return {};
 }

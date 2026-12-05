@@ -33,7 +33,7 @@ struct File final {
     using EntryType = StatInfo;
     using PathType = FilePath<ChrT, AllocT>;
     using StrType = typename PathType::StrType;
-    _const auto LogLevel = LevelT;
+    static constexpr auto LogLevel = LevelT;
 
     // Close on destruction
     ~File() noexcept { close(); }
@@ -72,7 +72,7 @@ struct File final {
             auto info = stat(pathOf(name));
             if (!info) continue;
             if (m_dirOnly && !info->isDir) continue;
-            entry = _mv(*info);
+            entry = std::move(*info);
             return {};
         }
 
@@ -85,7 +85,7 @@ struct File final {
 
     // Close a directory scan
     void close() noexcept {
-        if (auto d = _exch(m_dir, nullptr)) {
+        if (auto d = std::exchange(m_dir, nullptr)) {
             ::closedir(d);
             m_path = {};
             m_parentPath = {};

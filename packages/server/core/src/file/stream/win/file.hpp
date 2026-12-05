@@ -38,8 +38,8 @@ public:
         uint64_t size = {};
     };
 
-    _const auto LogLevel = Lvl::FileStream;
-    _const auto MaxIOSize = 500_mb;
+    static constexpr auto LogLevel = Lvl::FileStream;
+    static constexpr auto MaxIOSize = 500_mb;
 
     File() = default;
 
@@ -53,11 +53,11 @@ public:
 
     File(const File &) = delete;
 
-    File(File &&file) noexcept { move(_mv(file)); }
+    File(File &&file) noexcept { move(std::move(file)); }
 
     File &operator=(const File &) = delete;
 
-    File &operator=(File &&file) noexcept { return move(_mv(file)); }
+    File &operator=(File &&file) noexcept { return move(std::move(file)); }
 
     Error close(bool flush = false) noexcept {
         if (flush && m_hFile) {
@@ -147,7 +147,7 @@ public:
 
         // Cheating, but there are no const reads of files in Win32-- reading
         // always changes the file pointer
-        if (auto ccode = _constCast<File *>(this)->setOffset(offset))
+        if (auto ccode = const_cast<File *>(this)->setOffset(offset))
             return ccode;
 
         return read(data);
@@ -180,7 +180,7 @@ public:
         auto low = ::GetFileSize(m_hFile.get(), &high);
         if (low == INVALID_FILE_SIZE)
             return APERRT(::GetLastError(), "Failed to get length");
-        return (_cast<uint64_t>(high) << 32) + low;
+        return (static_cast<uint64_t>(high) << 32) + low;
     }
 
     ErrorOr<uint64_t> sizeAt(uint64_t pos) const noexcept {
@@ -208,7 +208,7 @@ public:
     }
 
     Error mapInit(Mode mode, uint64_t requestedSize,
-                  Opt<Ref<uint64_t>> adjustedMapSize = {}) noexcept {
+                  std::optional<std::reference_wrapper<uint64_t>> adjustedMapSize = {}) noexcept {
         if (m_hMap)
             return APERRT(Ec::InvalidParam, "Mapping already initialized",
                           m_mappedSize);
@@ -223,7 +223,7 @@ public:
         // Ignore a request to map a 0 byte file, mapping just 'works'
         if (requestedSize == 0) return {};
 
-        auto mapSize = alignUp(requestedSize, plat::pageSize());
+        auto mapSize = memory::alignUp(requestedSize, plat::pageSize());
 
         // Cap it if the file has a size already and we're in read mode
         if (isReadMode(mode)) {
@@ -257,7 +257,7 @@ public:
 
     ErrorOr<MappedCtx> map(Mode mode, uint64_t requestedOffset,
                            uint64_t requestedSize) noexcept {
-        auto offset = alignUp(requestedOffset, plat::pageSize());
+        auto offset = memory::alignUp(requestedOffset, plat::pageSize());
 
         // Just return an empty context if the size requested is zero we
         // can't actually map a zero length file (nor does it make sense)
@@ -272,8 +272,8 @@ public:
 
         // If in write mode, align up to page boundary
         if (isWriteMode(mode)) {
-            mapSize = alignUp(requestedSize, plat::pageSize());
-            mapOffset = alignUp(requestedOffset, plat::pageSize());
+            mapSize = memory::alignUp(requestedSize, plat::pageSize());
+            mapOffset = memory::alignUp(requestedOffset, plat::pageSize());
         }
         // Read mode, verify we're not beyond the file length
         else {
@@ -308,7 +308,7 @@ public:
         return MappedCtx{mode, data, mapOffset, mapSize};
     }
 
-    void unmap(Opt<Ref<MappedCtx>> ctx = {}) noexcept {
+    void unmap(std::optional<std::reference_wrapper<MappedCtx>> ctx = {}) noexcept {
         if (ctx) {
             // If these fail our assumptions are wrong or there is data
             // corruption
@@ -323,9 +323,9 @@ private:
         if (this == &file) return *this;
 
         close();
-        m_hFile = _mv(file.m_hFile);
-        m_hMap = _mv(file.m_hMap);
-        m_mappedSize = _exch(file.m_mappedSize, 0);
+        m_hFile = std::move(file.m_hFile);
+        m_hMap = std::move(file.m_hMap);
+        m_mappedSize = std::exchange(file.m_mappedSize, 0);
         return *this;
     }
 

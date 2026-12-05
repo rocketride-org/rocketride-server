@@ -103,7 +103,7 @@ Error IBaseSysEndpoint<LvlT>::processEntry(
             }
 
             uint32_t pathHash = crypto::crc32(
-                {_reCast<const uint8_t *>(finalPath->data()),
+                {reinterpret_cast<const uint8_t *>(finalPath->data()),
                  finalPath->size() * sizeof(finalPath->data()[0])});
 
             // If this directory or the target directory of the this link is
@@ -286,11 +286,11 @@ ErrorOr<std::wstring> getFinalPath(const Path &objectPath) noexcept {
     util::Guard guard([hFile] { CloseHandle(hFile); });
 
     std::wstring finalPath;
-    _forever() {
+    while (true) {
         finalPath.resize(finalPath.size() + MAX_PATH);
 
         DWORD dwRet = GetFinalPathNameByHandleW(hFile, finalPath.data(),
-                                                _cast<DWORD>(finalPath.size()),
+                                                static_cast<DWORD>(finalPath.size()),
                                                 FILE_NAME_NORMALIZED);
 
         if (dwRet == 0)

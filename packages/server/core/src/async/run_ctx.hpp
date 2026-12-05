@@ -30,10 +30,10 @@ namespace rocketride::async {
 class RunCtx {
 public:
     // Alias our name as a basic array of bytes
-    using Name = Array<char, 127>;
+    using Name = std::array<char, 127>;
 
     // Construct and copy the callers name string, without allocating
-    RunCtx(Location location, Variant<Name, TextView, Text> name) noexcept
+    RunCtx(Location location, std::variant<Name, TextView, Text> name) noexcept
         : m_location(location) {
         setName(name);
     }
@@ -48,7 +48,7 @@ public:
     // we provide an api which copies into the array, always stopping
     // one before the end, so we don't need to bother with a lock since
     // the final character will always be null
-    Text setName(Variant<Name, TextView, Text> name) noexcept {
+    Text setName(std::variant<Name, TextView, Text> name) noexcept {
         // Copy the previous name on the heap
         Text prev = this->name();
 
@@ -119,7 +119,7 @@ protected:
     Name m_name = {};
 
     // Atomic cancel flag, set by other ctxs to cancel this ctx
-    Atomic<bool> m_cancelled = {};
+    std::atomic<bool> m_cancelled = {};
 
     // Location where this ctx was born from
     Location m_location;

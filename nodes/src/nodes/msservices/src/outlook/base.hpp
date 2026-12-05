@@ -40,7 +40,7 @@ using namespace rocketride::store::filter::msservices::email_container;
 ///	@details
 ///		The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServiceOutlook;
+inline constexpr auto Level = Lvl::ServiceOutlook;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -80,7 +80,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -95,9 +95,9 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto FactoryEnterprise =
+    static constexpr auto FactoryEnterprise =
         Factory::makeFactory<IFilterEndpoint, Parent>(TypeEnterprise);
-    _const auto FactoryPersonal =
+    static constexpr auto FactoryPersonal =
         Factory::makeFactory<IFilterEndpoint, Parent>(TypePersonal);
 
     //-----------------------------------------------------------------
@@ -123,7 +123,7 @@ private:
     //-----------------------------------------------------------------
     ErrorOr<Path> processPath(PATH_PROCESSING_TYPE type,
                               const Path &path) noexcept {
-        return path.subpth(_cast<uint32_t>(type));
+        return path.subpth(static_cast<uint32_t>(type));
     }
 
     //-----------------------------------------------------------------
@@ -183,15 +183,15 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto FactoryEnterprise =
+    static constexpr auto FactoryEnterprise =
         Factory::makeFactory<IFilterGlobal, Parent>(TypeEnterprise);
-    _const auto FactoryPersonal =
+    static constexpr auto FactoryPersonal =
         Factory::makeFactory<IFilterGlobal, Parent>(TypePersonal);
 };
 
@@ -208,7 +208,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -223,9 +223,9 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto FactoryEnterprise =
+    static constexpr auto FactoryEnterprise =
         Factory::makeFactory<IFilterInstance, Parent>(TypeEnterprise);
-    _const auto FactoryPersonal =
+    static constexpr auto FactoryPersonal =
         Factory::makeFactory<IFilterInstance, Parent>(TypePersonal);
 
     //-----------------------------------------------------------------

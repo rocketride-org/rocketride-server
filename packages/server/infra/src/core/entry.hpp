@@ -65,7 +65,7 @@ public:
     ///		The value to set
     //-----------------------------------------------------------------
     T &operator()(T &&value) noexcept {
-        m_value = _mv(value);
+        m_value = std::move(value);
         m_hasValue = true;
         return m_value;
     }
@@ -219,7 +219,7 @@ public:
                 "; skipping assignment of compononentId");
             return;
         }
-        Parent::operator()(_mv(*hash));
+        Parent::operator()(std::move(*hash));
     }
 
     //=================================================================
@@ -256,7 +256,7 @@ public:
     ///		The direct value
     //-----------------------------------------------------------------
     void set(const json::Value &value) noexcept {
-        _cast<json::Value &>(*this) = value;
+        static_cast<json::Value &>(*this) = value;
     }
 
     //-----------------------------------------------------------------
@@ -266,7 +266,7 @@ public:
     ///		The direct value
     //-----------------------------------------------------------------
     void set(json::Value &&value) noexcept {
-        _cast<json::Value &>(*this) = _mv(value);
+        static_cast<json::Value &>(*this) = std::move(value);
     }
 
     //-----------------------------------------------------------------
@@ -287,7 +287,7 @@ public:
     ///		The value to set
     //-----------------------------------------------------------------
     json::Value &operator()(json::Value &&value) noexcept {
-        set(_mv(value));
+        set(std::move(value));
         return *this;
     }
 
@@ -342,9 +342,9 @@ public:
 ///     A for Add or M for Modify or D for Delete operation.
 //-------------------------------------------------------------------------
 struct ENTRY_OPERATION {
-    _const Text::CharacterType ADD = 'A';
-    _const Text::CharacterType MODIFY = 'M';
-    _const Text::CharacterType REMOVE = 'D';
+    static constexpr Text::CharacterType ADD = 'A';
+    static constexpr Text::CharacterType MODIFY = 'M';
+    static constexpr Text::CharacterType REMOVE = 'D';
 
     ENTRY_OPERATION() = delete;
     ~ENTRY_OPERATION() = delete;
@@ -512,14 +512,8 @@ public:
     //-----------------------------------------------------------------
     EntryValue<Url> uniqueUrl;
 
-    Text fileName() const noexcept {
-        Text t = url().fileName();
-        return _mv(t);
-    }
-    Text path() const noexcept {
-        Text t = (TextView)url().path();
-        return _mv(t);
-    }
+    Text fileName() const noexcept { return url().fileName(); }
+    Text path() const noexcept { return (TextView)url().path(); }
     Text uniquePath() const noexcept {
         return uniqueUrl ? (TextView)uniqueUrl().path() : "";
     }
@@ -675,7 +669,7 @@ public:
                     uniqueName = value->asString();
 
                 // Get the unique url
-                Url uniqueUrl{_mv(parentUniqueUrl / uniqueName)};
+                Url uniqueUrl{std::move(parentUniqueUrl / uniqueName)};
 
                 // Set the unique url to the entry
                 entry.uniqueUrl(uniqueUrl);

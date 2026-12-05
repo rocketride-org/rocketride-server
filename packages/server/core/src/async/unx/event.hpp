@@ -86,7 +86,7 @@ public:
                 return true;
             }
 
-            _const long NSEC_IN_SEC = 1'000'000'000;
+            static constexpr long NSEC_IN_SEC = 1'000'000'000;
 
             ::timespec wait_time = {};
             if (0 != ::clock_gettime(CLOCK_REALTIME, &wait_time)) {
@@ -111,7 +111,7 @@ public:
     }
 
     static ErrorOr<size_t> waitAny(
-        std::initializer_list<Ref<Event>> events) noexcept {
+        std::initializer_list<std::reference_wrapper<Event>> events) noexcept {
         if (!events.size())
             return APERR(Ec::InvalidParam, "require at least 1 event");
 
@@ -135,7 +135,7 @@ public:
     }
 
     static ErrorOr<size_t> waitAll(
-        std::initializer_list<Ref<Event>> events) noexcept {
+        std::initializer_list<std::reference_wrapper<Event>> events) noexcept {
         return APERR(Ec::NotSupported, "not implemented");
     }
 
@@ -143,7 +143,7 @@ private:
     Event(const Event &) = delete;
     void operator=(const Event &) = delete;
 
-    Error lockedCall(Function<Error()> &&call) noexcept {
+    Error lockedCall(std::function<Error()> &&call) noexcept {
         if (0 != ::pthread_mutex_lock(&m_mutex))
             return APERR(errno, "failed to lock mutex");
         util::Guard lockGuard{
@@ -153,7 +153,7 @@ private:
     }
 
     template <class T>
-    ErrorOr<T> lockedCall(Function<ErrorOr<T>()> &&call) noexcept {
+    ErrorOr<T> lockedCall(std::function<ErrorOr<T>()> &&call) noexcept {
         if (0 != ::pthread_mutex_lock(&m_mutex))
             return APERR(errno, "failed to lock mutex");
         util::Guard lockGuard{

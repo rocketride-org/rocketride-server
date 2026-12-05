@@ -60,7 +60,7 @@ Error setPaths() {
 ///		Main entry point -- setup the environment and call the
 ///		TestMain to actually execute the tests
 //-------------------------------------------------------------------------
-ErrorCode Main() {
+std::error_code Main() {
     // This binary links infra statically - a node would load a 2nd engine
     Factory::nodeModulesSupported() = false;
 

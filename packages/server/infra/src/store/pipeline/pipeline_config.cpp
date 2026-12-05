@@ -25,13 +25,13 @@
 
 namespace rocketride::store::pipeline {
 
-PipelineConfig::PipelineConfig(json::Value root) noexcept : m_root(_mv(root)) {}
+PipelineConfig::PipelineConfig(json::Value root) noexcept : m_root(std::move(root)) {}
 
 /**
  * @brief Sets the root JSON value for the pipeline configuration.
  */
 void PipelineConfig::setRoot(json::Value root) noexcept {
-    m_root = _mv(root);
+    m_root = std::move(root);
     m_sourcePos = 0;
     m_targetConfig = {};
 }
@@ -694,7 +694,7 @@ json::Value &PipelineConfig::targetConfig() noexcept {
 
             // Put this prepared remoted pipeline configuration into the service
             // entry
-            remotePipeline = _mv(python::pyjson::dictToJson(pyRemotePipeline));
+            remotePipeline = std::move(python::pyjson::dictToJson(pyRemotePipeline));
         };
         if (auto ccode = callPython(python))
             // Skip error for now

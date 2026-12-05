@@ -25,6 +25,6 @@
 
 namespace rocketride {
 
-ROCKETRIDE_CORE_API ErrorCode make_error_code(DWORD code) noexcept;
+ROCKETRIDE_CORE_API std::error_code make_error_code(DWORD code) noexcept;
 
 }  // namespace rocketride

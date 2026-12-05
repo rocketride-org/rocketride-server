@@ -48,7 +48,7 @@ file::Path CmdLine::setExecPath(Text path) noexcept {
 #if ROCKETRIDE_PLAT_UNX
     m_execPath = file::realpath(path);
 #else
-    m_execPath = _mv(path);
+    m_execPath = std::move(path);
 #endif
     return m_execPath.value();
 }

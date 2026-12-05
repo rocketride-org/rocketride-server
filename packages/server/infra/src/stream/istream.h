@@ -33,7 +33,7 @@ public:
     ///	@details
     ///		The factory class type
     //-----------------------------------------------------------------
-    _const auto FactoryType = "iStream";
+    static constexpr auto FactoryType = "iStream";
     // Interfaces derived from this class share its factory registry, and every
     // method stored in it returns a pointer to this root
     using FactoryRoot = iStream;
@@ -221,7 +221,7 @@ public:
     ///		Will write nulls until offset is at this alignment
     //-----------------------------------------------------------------
     void writeAlign(Size alignment = plat::pageSize()) noexcept(false) {
-        auto offsetTo = alignUp(offset(), alignment);
+        auto offsetTo = memory::alignUp(offset(), alignment);
         Buffer pad(offsetTo - offset());
         write(pad);
     }

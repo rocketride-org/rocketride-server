@@ -41,7 +41,7 @@ struct Context {
 
 #if !defined(ROCKETRIDE_PLAT_MAC)
     // Platform specific client object performing the snap operations
-    Opt<Client> client;
+    std::optional<Client> client;
 #endif
 
     // Snapshot info from the context may be exported out to json and

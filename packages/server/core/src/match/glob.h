@@ -41,7 +41,7 @@ public:
     Glob &operator=(Glob &&) = default;
 
     //	Set this magic var to tell LOGT what level to use
-    _const auto LogLevel = log::Lvl::Glob;
+    static constexpr auto LogLevel = log::Lvl::Glob;
 
     // The mode defines the style of the glob, it lets us skip
     // parsing and just resort to comparisons, it also lets us
@@ -293,7 +293,7 @@ private:
 
     Error init() noexcept;
     size_t countEscaped(TextView str,
-                        Opt<TextChr> additional = {}) const noexcept;
+                        std::optional<TextChr> additional = {}) const noexcept;
 
     // The mode of the glob accelerates matching as it guides us on whether
     // we have to parse the entire string or not

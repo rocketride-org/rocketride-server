@@ -41,7 +41,7 @@ public:
     //-----------------------------------------------------------------
     //	Factory info
     //-----------------------------------------------------------------
-    _const auto FactoryType = "Monitor";
+    static constexpr auto FactoryType = "Monitor";
     // Interfaces derived from this class share its factory registry, and every
     // method stored in it returns a pointer to this root
     using FactoryRoot = Monitor;
@@ -52,11 +52,12 @@ public:
     //-----------------------------------------------------------------
     //	Constructor/destructor
     //-----------------------------------------------------------------
-    Monitor(FactoryArgs args) noexcept : m_type(_mv(args.type)) {
+    Monitor(FactoryArgs args) noexcept : m_type(std::move(args.type)) {
         // To ensure we capture all cases of exit register our own handler to
         // call exit
         m_fatalitySlot = dev::registerFatalityHandler(
-            _bind(&Monitor::onFatality, this, _1, _2));
+            std::bind(&Monitor::onFatality, this, std::placeholders::_1,
+                      std::placeholders::_2));
     }
     virtual ~Monitor() noexcept {
         // Deregister our notification
@@ -188,14 +189,14 @@ protected:
     ///		Error to output
     //-----------------------------------------------------------------
     void onFatality(Location location, Error ccode) noexcept {
-        exit(_mv(ccode));
+        exit(std::move(ccode));
     }
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Flag to indicate we have output the >EXIT code
     //-----------------------------------------------------------------
-    Atomic<bool> m_exitCalled{};
+    std::atomic<bool> m_exitCalled{};
 
 private:
     //-----------------------------------------------------------------
@@ -255,7 +256,7 @@ private:
     /// @details
     ///		thisis the thread that is going to do the auto updates
     //-------------------------------------------------------------
-    Opt<async::Thread> m_updateThread;
+    std::optional<async::Thread> m_updateThread;
 
     //-------------------------------------------------------------
     /// @details

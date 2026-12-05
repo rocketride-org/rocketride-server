@@ -40,7 +40,7 @@ namespace rocketride::store::filter::objstore::base {
 /// @returns
 ///     Error or shared_ptr to a new client
 //-----------------------------------------------------------------
-ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::newClient(
+ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::newClient(
     const Aws::Client::ClientConfiguration &conf,
     const Aws::Auth::AWSCredentials &creds) {
     return _call([&] {
@@ -59,7 +59,7 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::newClient(
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------
-ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
+ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
     AWSConfig &config) {
     // This is really ugly, but we have to set the default region so
     // ClientConfiguration doesn't call AWS to get it from the account
@@ -109,7 +109,7 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
 ///		Error or list of buckets
 //-----------------------------------------------------------------
 ErrorOr<std::vector<Text>> IBaseInstance::getBuckets(
-    const SharedPtr<Aws::S3::S3Client> &client) noexcept {
+    const std::shared_ptr<Aws::S3::S3Client> &client) noexcept {
     std::vector<Text> result;
     auto outcome = client->ListBuckets();
 
@@ -149,7 +149,7 @@ Error IBaseInstance::ensureClient() noexcept {
     auto clientOr = getClient(endpoint.m_storeConfig);
     if (!clientOr) return clientOr.ccode();
 
-    m_streamClient = _mv(*clientOr);
+    m_streamClient = std::move(*clientOr);
 
     return {};
 }
@@ -221,7 +221,7 @@ Error IBaseEndpoint::setConfig(const json::Value &jobConfig,
 //-----------------------------------------------------------------
 void IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
                                                 Text &prefixOrKey) noexcept {
-    _const auto delimiter = "/"_tv;
+    static constexpr auto delimiter = "/"_tv;
 
     prefixOrKey = path;
     Path fullPath{path};

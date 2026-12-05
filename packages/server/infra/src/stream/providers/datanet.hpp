@@ -28,13 +28,13 @@ namespace rocketride::stream::datanet {
 ///	@details
 ///		The trace flag for this component
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::StreamDatanet;
+inline constexpr auto Level = Lvl::StreamDatanet;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The type of this stream
 //-------------------------------------------------------------------------
-_const auto Type = "datanet"_itv;
+inline constexpr auto Type = "datanet"_itv;
 
 //-------------------------------------------------------------------------
 // Register the protocol config with the Url system. This
@@ -108,19 +108,19 @@ class DataNet : public iStream {
 public:
     using Parent = iStream;
     using Parent::Parent;
-    using ConnPtr = SharedPtr<net::rpc::Connection>;
+    using ConnPtr = std::shared_ptr<net::rpc::Connection>;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<DataNet, iStream>(Type);
+    static constexpr auto Factory = Factory::makeFactory<DataNet, iStream>(Type);
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -141,7 +141,7 @@ public:
         ErrorOr<ConnPtr> conn = makeConnection(url);
         if (!conn) return conn.ccode();
 
-        m_conn = _mv(*conn);
+        m_conn = std::move(*conn);
 
         // Open it
         LOGT("Opening path: {} mode: ", url, remoteMode);
@@ -153,7 +153,7 @@ public:
             APERRT_THROW(Ec::InvalidRpc, "Could not open", path());
 
         LOGT("Successfully opened", path());
-        m_hStream = _mv(file->data.hFile);
+        m_hStream = std::move(file->data.hFile);
         return Parent::open(url, mode);
     }
 
@@ -169,7 +169,7 @@ public:
     void write(InputData data) noexcept(false) override {
         if (!data.size()) return;
 
-        auto res = _mv(*m_conn->submitData<net::rpc::v3::file::Write>(
+        auto res = std::move(*m_conn->submitData<net::rpc::v3::file::Write>(
             data, m_hStream, data.size(), m_offset));
 
         if (res->data.length != data.size())
@@ -203,7 +203,7 @@ public:
         For more details see https://rocketride.atlassian.net/browse/APPLAT-3664
         */
         while (sizeToRead > 0) {
-            auto res = _mv(*m_conn->submit<net::rpc::v3::file::Read>(
+            auto res = std::move(*m_conn->submit<net::rpc::v3::file::Read>(
                 m_hStream, sizeToRead, m_offset));
 
             resSize = res.data().size();
@@ -245,7 +245,7 @@ public:
     }
 
     size_t size() noexcept(false) override {
-        auto res = _mv(*m_conn->submit<net::rpc::v3::file::Length>(m_hStream));
+        auto res = std::move(*m_conn->submit<net::rpc::v3::file::Length>(m_hStream));
         const auto length = res->data.size;
         LOGT("{} size {}", m_hStream, Size(length));
         return (size_t)length;
@@ -267,7 +267,7 @@ private:
         }
 
         // Allocate the connection
-        auto conn = makeShared<net::rpc::Connection>();
+        auto conn = std::make_shared<net::rpc::Connection>();
         if (!conn)
             return APERR(Ec::InvalidRpc, "Unable to create a connection");
 
@@ -280,7 +280,7 @@ private:
         return conn;
     }
 
-    SharedPtr<net::rpc::Connection> m_conn;
+    std::shared_ptr<net::rpc::Connection> m_conn;
     Text m_hStream;
     uint64_t m_offset = 0;
 };

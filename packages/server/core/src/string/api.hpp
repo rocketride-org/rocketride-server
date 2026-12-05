@@ -180,7 +180,7 @@ inline Text extract(TextView str, TextChr firstDelim, TextChr secondDelim,
 // Split a string into a series of components
 template <typename ContainerT>
 inline ContainerT split(TextView str, TextView delim, bool includeEmpty,
-                        Opt<size_t> max, bool caseAware) noexcept {
+                        std::optional<size_t> max, bool caseAware) noexcept {
     return str.split<ContainerT>(delim, includeEmpty, max, caseAware);
 }
 
@@ -234,7 +234,7 @@ inline Text addTrailing(TextView str, TextView trailing,
 
 // Remove one or more tokens from this string.
 template <typename... Tokens>
-inline Text remove(TextView str, Opt<bool> caseAware,
+inline Text remove(TextView str, std::optional<bool> caseAware,
                    Tokens &&...tokens) noexcept {
     return Text{str}.remove(caseAware, std::forward<Tokens>(tokens)...);
 }
@@ -263,13 +263,13 @@ inline Text removeTrailing(TextView str, TextView trailing,
 }
 
 // Trims characters from the front of the string
-inline Text trimLeading(TextView str, InitList<char> leading,
+inline Text trimLeading(TextView str, std::initializer_list<char> leading,
                         bool caseAware) noexcept {
     return str.trimLeading<Text>(leading, caseAware);
 }
 
 // Trims trailing characters
-inline Text trimTrailing(TextView str, InitList<char> trailing,
+inline Text trimTrailing(TextView str, std::initializer_list<char> trailing,
                          bool caseAware) noexcept {
     return str.trimTrailing<Text>(trailing, caseAware);
 }
@@ -303,12 +303,12 @@ inline bool endsWithControlOrColor(TextView str) noexcept {
 
 // Slices a string into two at a delimiter
 template <typename F, typename S>
-inline Pair<F, S> slice(TextView str, TextView delim, bool caseAware,
+inline std::pair<F, S> slice(TextView str, TextView delim, bool caseAware,
                         bool retainDelimInFirst) noexcept {
     auto [first, second] = str.slice(delim, caseAware, retainDelimInFirst);
     static_assert(!traits::IsStrViewV<F> && !traits::IsStrViewV<S>,
                   "Cannot extract a view from another view");
-    return Pair<F, S>{_mv(first), _mv(second)};
+    return std::pair<F, S>{std::move(first), std::move(second)};
 }
 
 // Replace a string portion with another string portion

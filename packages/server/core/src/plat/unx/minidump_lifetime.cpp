@@ -31,7 +31,7 @@ namespace rocketride::plat {
 namespace detail {
 
 auto &minidumpLifetime() noexcept {
-    static Opt<Minidump> minidump;
+    static std::optional<Minidump> minidump;
     return minidump;
 }
 

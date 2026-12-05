@@ -60,7 +60,7 @@ typedef PlatStatInfoT<InternalStatEx> PlatStatInfoEx;
 // Forward declarations
 struct MntEntInfo;
 struct MntEntInfoCache;
-using MntEntInfoCachePtr = SharedPtr<MntEntInfoCache>;
+using MntEntInfoCachePtr = std::shared_ptr<MntEntInfoCache>;
 using MntEntInfoMap = std::map<dev_t, file::MntEntInfo>;
 
 struct MntEntInfoHolder {

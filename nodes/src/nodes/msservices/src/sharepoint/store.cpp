@@ -64,7 +64,7 @@ Error IFilterInstance::open(Entry &entry) noexcept {
 //-------------------------------------------------------------------------
 Error IFilterInstance::writeTag(const TAG *pTag) noexcept {
     // Switch it to generic format so we can read the data values from it
-    const TAGS *pTagData = _reCast<const TAGS *>(pTag);
+    const TAGS *pTagData = reinterpret_cast<const TAGS *>(pTag);
 
     // Based on the tag type
     switch (pTag->tagId) {
@@ -108,7 +108,7 @@ Error IFilterInstance::processObjectStreamData(
 
     auto filePath = m_targetObjectUrl.path();
 
-    auto data = _cast<const Byte *>(pTag->data.data);
+    auto data = static_cast<const Byte *>(pTag->data.data);
     auto dataSize = pTag->size;
     size_t totalSize = currentEntry->size();
     if (m_uploadInParts) {
@@ -135,13 +135,13 @@ Error IFilterInstance::processObjectStreamData(
         while (dataSize > 0) {
             const size_t lastUploaded = m_msSharepointNode->getPartUploaded();
 
-            auto copySize = _cast<size_t>(SharePointDefaultPartSize) > dataSize
+            auto copySize = static_cast<size_t>(SharePointDefaultPartSize) > dataSize
                                 ? dataSize
-                                : _cast<size_t>(SharePointDefaultPartSize);
+                                : static_cast<size_t>(SharePointDefaultPartSize);
 
             m_targetObjectDataBuffer.append(data, copySize);
             data += copySize;
-            dataSize -= _cast<Dword>(copySize);
+            dataSize -= static_cast<Dword>(copySize);
 
             if (m_targetObjectDataBuffer.size() >= SharePointDefaultPartSize ||
                 m_targetObjectDataBuffer.size() + lastUploaded >= totalSize) {

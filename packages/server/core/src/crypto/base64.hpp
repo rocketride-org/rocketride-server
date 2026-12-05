@@ -27,18 +27,18 @@ namespace rocketride::crypto {
 
 // Base64 encoded table, the way this works is, during decode operations
 // the offset of each found character is itself a character
-_const auto Base64Table =
+inline constexpr auto Base64Table =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"_tv;
 
 // Reverse lookup: alphabet character -> 0..63, 0xFF for everything else
 // (including '=', whitespace, and any other byte). A single lookup per input
 // character then reproduces both the "stop at '='" and "stop at first invalid"
 // behavior of the previous double linear scan.
-_const auto B64Reverse = [] {
+inline constexpr auto B64Reverse = [] {
     std::array<uint8_t, 256> table{};
     for (auto &entry : table) entry = 0xFF;
     for (uint8_t i = 0; i < Base64Table.size(); ++i)
-        table[_cast<uint8_t>(Base64Table[i])] = i;
+        table[static_cast<uint8_t>(Base64Table[i])] = i;
     return table;
 }();
 
@@ -106,7 +106,7 @@ inline ErrorOr<Buffer> base64Decode(TextView input) noexcept {
     // non-alphabet byte, so this one check reproduces both the stop-at-'=' and
     // stop-at-first-invalid termination of the original loop.
     while (input) {
-        uint8_t value = B64Reverse[_cast<uint8_t>(*input)];
+        uint8_t value = B64Reverse[static_cast<uint8_t>(*input)];
         if (value == 0xFF) break;
         chr4[i++] = value;
         ++input;
@@ -127,7 +127,7 @@ inline ErrorOr<Buffer> base64Decode(TextView input) noexcept {
         for (j = 0; (j < i - 1); j++) result += chr3[j];
     }
 
-    return Buffer(_reCast<const uint8_t *>(result.data()), result.length());
+    return Buffer(reinterpret_cast<const uint8_t *>(result.data()), result.length());
 }
 
 }  // namespace rocketride::crypto

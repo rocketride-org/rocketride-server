@@ -331,16 +331,16 @@ inline bool matchesRegularExpression(QueryCtx &ctx,
 // Builds a list of sets, each containing all possible variations of a given
 // word, for case-insensitive lookup
 template <typename ContainerT>
-inline Opt<WordVariationList> lookupWordVariations(
+inline std::optional<WordVariationList> lookupWordVariations(
     const WordDbRead &db, const ContainerT &words) noexcept {
     WordVariationList variations;
     variations.reserve(words.size());
     for (auto &word : words) {
         if (auto wordIds = db.lookupWordIds(word); !wordIds.empty())
-            variations.emplace_back(_mv(wordIds));
+            variations.emplace_back(std::move(wordIds));
         // No variation of the word was found; done
         else
-            return NullOpt;
+            return std::nullopt;
     }
     ASSERT(variations.size() == words.size());
     return variations;
@@ -353,13 +353,13 @@ inline WordIdSet lookupWordIds(const WordDbRead &db,
     return wordIds;
 }
 
-inline Opt<WordIdList> lookupSequence(const WordDbRead &db,
+inline std::optional<WordIdList> lookupSequence(const WordDbRead &db,
                                       const std::vector<Text> &words) noexcept {
     WordIdList sequence;
     sequence.reserve(words.size());
     for (auto &word : words) {
         auto wordId = db.lookupWordId(word);
-        if (!wordId) return NullOpt;
+        if (!wordId) return std::nullopt;
         sequence.push_back(wordId);
     }
     return sequence;

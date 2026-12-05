@@ -57,7 +57,7 @@ inline auto init() noexcept {
 
     using Scope = decltype(scope);
     if (ccode) return ErrorOr<Scope>{ccode};
-    return ErrorOr<Scope>{_mv(scope)};
+    return ErrorOr<Scope>{std::move(scope)};
 }
 
 }  // namespace rocketride

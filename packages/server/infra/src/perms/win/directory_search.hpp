@@ -30,14 +30,14 @@ _COM_SMARTPTR_TYPEDEF(IDirectorySearch, __uuidof(IDirectorySearch));
 
 class DirectorySearch {
 public:
-    _const auto LogLevel = Lvl::Permissions;
+    static constexpr auto LogLevel = Lvl::Permissions;
 
     DirectorySearch(const Text &ldapPath, const Text &filter) noexcept(false)
         : m_ldapPath{ldapPath}, m_filter{filter} {
         // Open searcher object for the LDAP path
         if (HRESULT hr =
                 ADsGetObject(ldapPath.ptr<WCHAR>(), IID_IDirectorySearch,
-                             _reCast<void **>(&m_searcher));
+                             reinterpret_cast<void **>(&m_searcher));
             FAILED(hr))
             APERRT_THROW(hr);
 
@@ -46,7 +46,7 @@ public:
         if (HRESULT hr = m_searcher->ExecuteSearch(
                 const_cast<LPWSTR>(filter.ptr<WCHAR>()),
                 const_cast<LPWSTR *>(attributes),
-                _cast<DWORD>(std::size(attributes)), &m_hSearch))
+                static_cast<DWORD>(std::size(attributes)), &m_hSearch))
             APERRT_THROW(hr);
     }
 
@@ -61,7 +61,7 @@ public:
         }
     }
 
-    Opt<perms::Sid> next() noexcept(false) {
+    std::optional<perms::Sid> next() noexcept(false) {
         // Fetch the next row
         if (HRESULT hr = m_searcher->GetNextRow(m_hSearch)) {
             if (hr == S_ADS_NOMORE_ROWS) return {};

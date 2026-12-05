@@ -35,7 +35,7 @@ namespace rocketride {
 ///     Well-known metadata property names
 //-------------------------------------------------------------------------
 namespace metadata::intrinsics {
-_const auto XRocketRideIsEncrypted = "X-RocketRide:IsEncrypted"_tv;
+inline constexpr auto XRocketRideIsEncrypted = "X-RocketRide:IsEncrypted"_tv;
 }  // namespace metadata::intrinsics
 
 //-------------------------------------------------------------------------
@@ -54,7 +54,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::Index;
+    static constexpr auto LogLevel = Lvl::Index;
 
     //-----------------------------------------------------------------
     // Public functions

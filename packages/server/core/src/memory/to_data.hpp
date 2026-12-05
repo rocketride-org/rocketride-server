@@ -51,7 +51,7 @@ inline void packPodVector(Output &out, const T &entry) noexcept(false) {
 
     // And now the data in the vector (if its not empty anyway)
     if (!entry.empty())
-        out.write({_reCast<const uint8_t *>(&entry.front()), size});
+        out.write({reinterpret_cast<const uint8_t *>(&entry.front()), size});
 
     LOG(Data, "{} Packed {} pod vector elements totaling {,s}", out,
         entry.size(), size);

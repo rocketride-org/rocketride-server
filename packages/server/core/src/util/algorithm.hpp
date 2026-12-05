@@ -37,7 +37,7 @@ namespace {
 template <typename Callback, typename Entry>
 inline decltype(auto) callbackExpand(Callback &&pred, Entry &entry) {
     if constexpr (traits::IsPairV<std::decay_t<Entry>>)
-        return pred(entry.first, _mv(entry.second));
+        return pred(entry.first, std::move(entry.second));
     else
         return pred(entry);
 };
@@ -145,7 +145,7 @@ inline bool includes(const Container &haystack,
 
 template <typename To, typename From>
 inline auto copyTo(To &to, const From &from,
-                   Opt<size_t> size = {}) noexcept(false) {
+                   std::optional<size_t> size = {}) noexcept(false) {
     auto count = size.value_or(std::size(from));
     ASSERT_MSG(std::size(to) >= count,
                "Target smaller then requested copy count");
@@ -477,7 +477,7 @@ inline auto addEach(Container &&c, Init start,
 // Are two iterable things equal to each other
 template <typename To, typename From>
 inline auto equalTo(const To &to, const From &from,
-                    Opt<size_t> size = {}) noexcept(false) {
+                    std::optional<size_t> size = {}) noexcept(false) {
     auto count = size.value_or(from.size());
 
     ASSERT_MSG(count <= std::size(from), "Count", count,
@@ -498,7 +498,7 @@ inline auto equalTo(const To &to, const From &from,
 // was found, or haystack::end if it could not be found
 template <typename Haystack, typename Needle>
 inline auto searchIn(const Haystack &haystack, const Needle &needle,
-                     Opt<size_t> size = {}) noexcept(false) {
+                     std::optional<size_t> size = {}) noexcept(false) {
     auto count = size.value_or(needle.size());
 
     ASSERT_MSG(count <= std::size(needle), "Count", count,

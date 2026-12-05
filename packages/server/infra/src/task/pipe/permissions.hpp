@@ -38,13 +38,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobPermissions;
+    static constexpr auto LogLevel = Lvl::JobPermissions;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory =
+    static constexpr auto Factory =
         Factory::makeFactory<Task, IPipeTask<Lvl::JobPermissions>>(
             "permissions");
 

@@ -84,7 +84,7 @@ Text extract(TextView str, TextChr firstDelim = '\'',
 
 template <typename ContainerT = std::vector<Text>>
 ContainerT split(TextView str, TextView delim, bool includeEmpty = false,
-                 Opt<size_t> max = {}, bool caseAware = true) noexcept;
+                 std::optional<size_t> max = {}, bool caseAware = true) noexcept;
 
 Text joinVector(TextView delim, const std::vector<Text>& comps) noexcept;
 
@@ -104,7 +104,7 @@ Text addTrailing(TextView str, TextView trailing,
                  bool caseAware = true) noexcept;
 
 template <typename... Tokens>
-Text remove(TextView str, Opt<bool> caseAware, Tokens&&... tokens) noexcept;
+Text remove(TextView str, std::optional<bool> caseAware, Tokens&&... tokens) noexcept;
 
 template <typename... Tokens>
 Text remove(TextView str, Tokens&&... tokens) noexcept;
@@ -115,20 +115,20 @@ Text removeTrailing(TextView str, TextView trailing,
                     bool caseAware = true) noexcept;
 
 Text trimLeading(TextView str,
-                 InitList<char> leading = {'\t', '\n', '\r', ' ', '\0'},
+                 std::initializer_list<char> leading = {'\t', '\n', '\r', ' ', '\0'},
                  bool caseAware = true) noexcept;
 Text trimTrailing(TextView str,
-                  InitList<char> trailing = {'\t', '\n', '\r', ' ', '\0'},
+                  std::initializer_list<char> trailing = {'\t', '\n', '\r', ' ', '\0'},
                   bool caseAware = true) noexcept;
 
 inline Text trim(TextView str,
-                 InitList<char> chars = {'\t', '\n', '\r', ' ', '\0'},
+                 std::initializer_list<char> chars = {'\t', '\n', '\r', ' ', '\0'},
                  bool caseAware = true) noexcept {
     return trimTrailing(trimLeading(str, chars, caseAware), chars, caseAware);
 }
 
 template <typename F = Text, typename S = Text>
-Pair<F, S> slice(TextView str, TextView delim, bool caseAware = true,
+std::pair<F, S> slice(TextView str, TextView delim, bool caseAware = true,
                  bool retainDelimInFirst = false) noexcept;
 
 Text replace(TextView _str, TextView token, TextView replacement,
@@ -155,7 +155,7 @@ Text repeat(TextView val, size_t count) noexcept;
 // constexpr compatible hence declaration being in this .h
 template <typename ChrT, typename = std::enable_if_t<traits::IsPodV<ChrT>>>
 constexpr bool isAscii(ChrT chr) noexcept {
-    return (chr & (~_cast<ChrT>(0x7f))) == 0;
+    return (chr & (~static_cast<ChrT>(0x7f))) == 0;
 }
 
 template <typename ContT,

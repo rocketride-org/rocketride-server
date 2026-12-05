@@ -33,16 +33,16 @@ namespace rocketride::perms {
 ///        Error
 //-------------------------------------------------------------------------
 ErrorOr<Text> outputPermission(
-    const Variant<CRef<PermissionSet>, CRef<GroupRecord>, CRef<UserRecord>>
+    const std::variant<std::reference_wrapper<const PermissionSet>, std::reference_wrapper<const GroupRecord>, std::reference_wrapper<const UserRecord>>
         &arg) noexcept {
     MONITOR(status, "Writing permissions");
 
     Text line;
 
     // Based on the type -- pack it and output
-    _visit(
+    std::visit(
         overloaded{
-            [&](const CRef<PermissionSet> permSetRef) noexcept {
+            [&](const std::reference_wrapper<const PermissionSet> permSetRef) noexcept {
                 auto &permSet = permSetRef.get();
                 json::Value value;
                 json::Value permValue;
@@ -59,7 +59,7 @@ ErrorOr<Text> outputPermission(
                        0, '*'},
                       'P', value.stringify(false), '\n');
             },
-            [&](const CRef<GroupRecord> groupRef) noexcept {
+            [&](const std::reference_wrapper<const GroupRecord> groupRef) noexcept {
                 auto &group = groupRef.get();
                 json::Value value;
                 value["groupId"] = group.id;
@@ -81,7 +81,7 @@ ErrorOr<Text> outputPermission(
                        0, '*'},
                       'G', value.stringify(false), '\n');
             },
-            [&](const CRef<UserRecord> userRef) noexcept {
+            [&](const std::reference_wrapper<const UserRecord> userRef) noexcept {
                 auto &user = userRef.get();
                 json::Value value;
                 value["userId"] = user.id;
@@ -138,7 +138,7 @@ ErrorOr<PermissionSet> getPermissions(Text &osPath) noexcept {
     SidRights rights;
 
     // Retrieve the owner and impute permissions
-    if (auto sid = ownerSid(_reCast<PSECURITY_DESCRIPTOR>(sdBuffer->data()))) {
+    if (auto sid = ownerSid(reinterpret_cast<PSECURITY_DESCRIPTOR>(sdBuffer->data()))) {
         rights.setOwner(sid);
     } else {
         MONERR(error, ::GetLastError(), "Failed to retrieve file owner",
@@ -147,7 +147,7 @@ ErrorOr<PermissionSet> getPermissions(Text &osPath) noexcept {
 
     // Walk the entries in the DACL and build a map of each SID's permissions
     if (auto ccode =
-            rights.importDacl(_reCast<PSECURITY_DESCRIPTOR>(sdBuffer->data())))
+            rights.importDacl(reinterpret_cast<PSECURITY_DESCRIPTOR>(sdBuffer->data())))
         MONERR(error, ccode, "Failed to import file DACL");
 
     // Treat a file as failed if we weren't able to determine owner or DACL
@@ -156,7 +156,7 @@ ErrorOr<PermissionSet> getPermissions(Text &osPath) noexcept {
         return APERRX(log::Lvl::JobPermissions, Ec::NoPermissions,
                       "No mappable rights found for file");
 
-    return _cast<PermissionSet>(rights);
+    return static_cast<PermissionSet>(rights);
 }
 #endif
 

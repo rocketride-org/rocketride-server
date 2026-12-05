@@ -30,9 +30,9 @@ public:
     // Mapped IO not supported for SMB files
     struct MappedCtx {};
 
-    _const auto LogLevel = Lvl::FileStream;
+    static constexpr auto LogLevel = Lvl::FileStream;
     // We have a much more stable SMB connection with smaller packet sizes
-    _const auto MaxIOSize = 64_kb;
+    static constexpr auto MaxIOSize = 64_kb;
 
     SmbFile() = default;
 
@@ -46,18 +46,18 @@ public:
 
     SmbFile(const SmbFile &) = delete;
 
-    SmbFile(SmbFile &&file) noexcept { move(_mv(file)); }
+    SmbFile(SmbFile &&file) noexcept { move(std::move(file)); }
 
     SmbFile &operator=(const SmbFile &) = delete;
 
-    SmbFile &operator=(SmbFile &&file) noexcept { return move(_mv(file)); }
+    SmbFile &operator=(SmbFile &&file) noexcept { return move(std::move(file)); }
 
     Error close(bool flush = false) noexcept {
         m_path = "";
         m_mode = Mode::NONE;
         m_offset = {};
 
-        if (auto h = _exch(m_hFile, -1); h != -1)
+        if (auto h = std::exchange(m_hFile, -1); h != -1)
             return smb::client().closeFile(h);
 
         return {};
@@ -111,8 +111,8 @@ public:
             pos.check())
             return pos;
         else {
-            m_offset = _mv(*pos);
-            return _cast<size_t>(m_offset);
+            m_offset = std::move(*pos);
+            return static_cast<size_t>(m_offset);
         }
     }
 
@@ -165,7 +165,7 @@ public:
 
     ErrorOr<uint64_t> size() const noexcept {
         auto res = stat();
-        if (res) return _cast<uint64_t>(res->st_size);
+        if (res) return static_cast<uint64_t>(res->st_size);
         return res.ccode();
     }
 
@@ -186,7 +186,7 @@ public:
     }
 
     Error mapInit(Mode mode, uint64_t requestedSize,
-                  Opt<Ref<uint64_t>> adjustedMapSize = {}) noexcept {
+                  std::optional<std::reference_wrapper<uint64_t>> adjustedMapSize = {}) noexcept {
         return APERRT(Ec::NotSupported,
                       "Mapped IO not supported for SMB files");
     }
@@ -197,7 +197,7 @@ public:
                       "Mapped IO not supported for SMB files");
     }
 
-    void unmap(Opt<Ref<MappedCtx>> ctx = {}) noexcept {
+    void unmap(std::optional<std::reference_wrapper<MappedCtx>> ctx = {}) noexcept {
         LOGT("Cannot unmap; mapped IO not supported for SMB files");
     }
 
@@ -209,10 +209,10 @@ private:
 
         close();
 
-        m_hFile = _exch(file.m_hFile, -1);
-        m_offset = _exch(file.m_offset, 0);
-        m_path = _exch(file.m_path, Text{});
-        m_mode = _exch(file.m_mode, Mode::NONE);
+        m_hFile = std::exchange(file.m_hFile, -1);
+        m_offset = std::exchange(file.m_offset, 0);
+        m_path = std::exchange(file.m_path, Text{});
+        m_mode = std::exchange(file.m_mode, Mode::NONE);
         return *this;
     }
 

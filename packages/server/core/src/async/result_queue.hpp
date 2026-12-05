@@ -46,11 +46,11 @@ public:
     ResultQueue &operator=(ResultQueue &&) = delete;
 
     // Construct from a logical queue name
-    ResultQueue(Text name) noexcept : m_name(_mv(name)) {}
+    ResultQueue(Text name) noexcept : m_name(std::move(name)) {}
 
     // Create a result queue with threads
     ResultQueue(Text name, size_t threadCount, size_t maxDepth = 100) noexcept
-        : ResultQueue(_mv(name)) {
+        : ResultQueue(std::move(name)) {
         start(threadCount, maxDepth);
     }
 
@@ -80,7 +80,7 @@ public:
         // An atomically incremented value which is assigned on
         // submission of an entry. We use this field to ensure the
         // results are ordered based on submission order.
-        Opt<size_t> orderId = {};
+        std::optional<size_t> orderId = {};
 
         // The callback which the caller defined for the work
         CallbackType callback;
@@ -90,7 +90,7 @@ public:
         time::PreciseStamp submitTime, serviceTime, completedTime;
 
         // The held result of the callback
-        Opt<ResultT> result;
+        std::optional<ResultT> result;
     };
 
     // Submit a callback, will block if the queue depth
@@ -107,7 +107,7 @@ public:
 
         // Populate the item and set its state to pending
         ASSERT(callback);
-        entry->get().callback = _mv(callback);
+        entry->get().callback = std::move(callback);
         setState(entry->get(), State::PENDING);
 
         return true;
@@ -139,7 +139,7 @@ public:
     // is specified, it will also wait for items, this version
     // will only wait for the given duration, and returns false if
     // it times out.
-    auto flush(Opt<time::Duration> maxWait = {}) const noexcept {
+    auto flush(std::optional<time::Duration> maxWait = {}) const noexcept {
         auto guard = lock();
         auto pred = [&]() noexcept {
             if (m_completionHandler)
@@ -191,7 +191,7 @@ public:
             // uncompleted entry
             if (entry.state != State::COMPLETED) break;
 
-            results.push_back(_mv(*entry.result));
+            results.push_back(std::move(*entry.result));
 
             // Set entry state to init and loop
             setState(entry, State::INIT);
@@ -208,12 +208,12 @@ public:
 
     // Starts the queue
     Error start(size_t threadCount, size_t maxDepth = 100,
-                Opt<CompletionCallbackType> completionHandler = {}) noexcept {
+                std::optional<CompletionCallbackType> completionHandler = {}) noexcept {
         // Make sure we're stopped
         stop();
 
         // Pre-reserve our flat index and entry max size
-        m_completionHandler = _mv(completionHandler);
+        m_completionHandler = std::move(completionHandler);
         m_entries.reserve(maxDepth);
         m_index.container.reserve(maxDepth);
 
@@ -308,7 +308,7 @@ public:
 
 private:
     // Counts the entries with a matching state value
-    auto countIndexState(InitList<State> states) const noexcept {
+    auto countIndexState(std::initializer_list<State> states) const noexcept {
         return util::countIf(
             m_index, [&](const auto &orderid, const auto &index) noexcept {
                 return util::anyOf(states, m_entries[index].state);
@@ -317,9 +317,9 @@ private:
 
     // Waits for an available initialized entry entry to populate
     // during a submit
-    Opt<Ref<Entry>> waitEntryInit(Guard &guard,
-                                  Opt<time::Duration> maxWait = {}) noexcept {
-        Opt<Ref<Entry>> result;
+    std::optional<std::reference_wrapper<Entry>> waitEntryInit(Guard &guard,
+                                  std::optional<time::Duration> maxWait = {}) noexcept {
+        std::optional<std::reference_wrapper<Entry>> result;
 
         auto pred = [&]() noexcept {
             if (m_stop) return true;
@@ -347,9 +347,9 @@ private:
     }
 
     // Waits for an indexed entry state, returns the found entry state
-    Opt<Ref<Entry>> waitIndexState(Guard &guard,
-                                   InitList<State> states) noexcept {
-        Opt<Ref<Entry>> result;
+    std::optional<std::reference_wrapper<Entry>> waitIndexState(Guard &guard,
+                                   std::initializer_list<State> states) noexcept {
+        std::optional<std::reference_wrapper<Entry>> result;
         m_cond.wait(guard, [&]() noexcept {
             if (m_stop) return true;
 
@@ -378,7 +378,7 @@ private:
 
             // Wait for pending or stop
             auto guard = lock();
-            Opt<Ref<Entry>> entry;
+            std::optional<std::reference_wrapper<Entry>> entry;
             if (m_completionHandler)
                 entry =
                     waitIndexState(guard, {State::PENDING, State::COMPLETED});
@@ -492,7 +492,7 @@ private:
     }
 
     // Locates an entry by its state
-    Opt<Ref<Entry>> locate(State state) noexcept {
+    std::optional<std::reference_wrapper<Entry>> locate(State state) noexcept {
         auto iter = util::findIf(m_entries, [&](const auto &entry) noexcept {
             return entry.state == state;
         });
@@ -524,7 +524,7 @@ private:
 
     // Optional completion handler that will forward in order
     // completed results
-    Opt<CompletionCallbackType> m_completionHandler;
+    std::optional<CompletionCallbackType> m_completionHandler;
 
     // Atomic flag that is set to true for the first thread
     // that grants it exclusive access to forward completed

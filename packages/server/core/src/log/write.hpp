@@ -49,7 +49,7 @@ inline void removeColors(Str &str) noexcept {
 // modes which by default will include decoration as a template argument.
 template <typename Prefix, size_t MaxFields, typename... Args>
 inline void writeEx(const FormatOptions &fmtOptions, Location location,
-                    Opt<Ref<const Prefix>> prefix,
+                    std::optional<std::reference_wrapper<const Prefix>> prefix,
                     const string::FormatStr<MaxFields> &fmt,
                     Args &&...args) noexcept {
     if (!initialized()) return;
@@ -68,7 +68,7 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
                      std::forward<Args>(args)...);
 
     // Walk the formatted message once and figure out a few things
-    Opt<size_t> hasInPlace, hasNewLines, hasColors;
+    std::optional<size_t> hasInPlace, hasNewLines, hasColors;
     for (auto i = 0; i < message.size(); i++) {
         auto &chr = message[i];
         if (!hasInPlace && chr == '\r')
@@ -123,7 +123,7 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
         // If we had previously performed an in-place write,
         // write a new line since we're not an in-place write, and we
         // want to start at the right position
-        if (_exch(lastInPlaceLineLength(), 0)) write("\n");
+        if (std::exchange(lastInPlaceLineLength(), 0)) write("\n");
 
         writeHeader(header);
 
@@ -134,7 +134,7 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
             TextView messageView = message;
 
             auto first = true;
-            Opt<Text> headerPrefix;
+            std::optional<Text> headerPrefix;
             auto lines = messageView.template split<std::vector<Text>>('\n');
             if (lines.empty()) {
                 write("\n");
@@ -142,7 +142,7 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
             }
 
             for (auto &&line : lines) {
-                if (header && !_exch(first, false)) {
+                if (header && !std::exchange(first, false)) {
                     if (!headerPrefix)
                         headerPrefix.emplace(
                             string::repeat(" ", header.size() + 1));

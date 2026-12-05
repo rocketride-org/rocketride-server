@@ -48,7 +48,7 @@ Error Task::ScanCatalog::packObject(const Entry &object, Text &line) noexcept {
     }
 
     // Build the result
-    json::Value result = _mv(_tj(object));
+    json::Value result = std::move(_tj(object));
 
     auto operation = Entry::OPERATION::ADD;
 
@@ -155,7 +155,7 @@ Error Task::ScanCatalog::flushContext(ScanContext &context) noexcept {
         LOGT("Writing context objects");
 
         // Create a view of the buffer
-        const auto buffer = InputData{_reCast<const uint8_t *>(context.buffer),
+        const auto buffer = InputData{reinterpret_cast<const uint8_t *>(context.buffer),
                                       context.bufferOffset};
 
         // Write to the stream

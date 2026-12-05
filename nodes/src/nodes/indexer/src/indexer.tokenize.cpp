@@ -66,7 +66,7 @@ Error IFilterInstance::Tokenize::parseText(Utf16View text) noexcept {
     auto flushScope = util::Guard{[&] { m_parent.addWords(results); }};
 
     // Allocate an iterator if we don't have one yet
-    _thread_local async::Tls<Utf16TokenIter<>> tokenizer(_location);
+    static thread_local async::Tls<Utf16TokenIter<>> tokenizer(_location);
 
     // Set the buffer to tokenize
     tokenizer->setText(text);
@@ -84,7 +84,7 @@ Error IFilterInstance::Tokenize::parseText(Utf16View text) noexcept {
         } else {
             // Convert the UTF-16 LE text to UTf-8 and store
             __transform(word, utf8);
-            results.emplace_back(_mv(utf8));
+            results.emplace_back(std::move(utf8));
         }
     }
 

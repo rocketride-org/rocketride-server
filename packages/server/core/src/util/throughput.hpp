@@ -341,7 +341,7 @@ protected:
 
     // Internal function that sums up the rates of all our buckets
     // then averages them across the sample size
-    Pair<long double, long double> calculateRate() noexcept {
+    std::pair<long double, long double> calculateRate() noexcept {
         // No samples no rate
         if (m_buckets.empty()) return {};
 

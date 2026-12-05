@@ -29,20 +29,20 @@ class Group final {
 public:
     Group() = default;
 
-    Group(Group &&grp) noexcept : m_items(_mv(grp.m_items)) {}
+    Group(Group &&grp) noexcept : m_items(std::move(grp.m_items)) {}
 
     Group &operator=(Group &&grp) noexcept {
         if (this == &grp) return *this;
-        m_items = _mv(grp.m_items);
+        m_items = std::move(grp.m_items);
         return *this;
     }
 
     template <typename... ItemsT>
     Group(ItemsT &&...items) noexcept {
-        add(_mv(items)...);
+        add(std::move(items)...);
     }
 
-    Group(Item &&item) noexcept { add(_mv(item)); }
+    Group(Item &&item) noexcept { add(std::move(item)); }
 
     ~Group() noexcept { waitForAll(true); }
 
@@ -54,7 +54,7 @@ public:
         return *this;
     }
 
-    decltype(auto) operator<<(Item &&item) noexcept { return add(_mv(item)); }
+    decltype(auto) operator<<(Item &&item) noexcept { return add(std::move(item)); }
 
     auto size() const noexcept {
         auto guard = m_lock.acquire();

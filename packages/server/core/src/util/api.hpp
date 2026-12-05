@@ -37,21 +37,21 @@ inline double adjustPrecision(double value, size_t maxPrecision = 2) noexcept {
 
 // Checks if an arbitrary type is within a range, exclusive
 template <typename T>
-_const bool inRangeExclusive(const T &start, const T &elem,
+constexpr bool inRangeExclusive(const T &start, const T &elem,
                              const T &stop) noexcept {
     return start < elem && stop > elem;
 }
 
 // Checks if an arbitrary type is within a range, inclusive
 template <typename T>
-_const bool inRangeInclusive(const T &start, const T &elem,
+constexpr bool inRangeInclusive(const T &start, const T &elem,
                              const T &stop) noexcept {
     return start <= elem && stop >= elem;
 }
 
 // Makes a range of elements, type has to be incrementable
 template <auto First, auto Last>
-_const auto makeRange() noexcept {
+constexpr auto makeRange() noexcept {
     if constexpr (First > Last) {
         std::array<decltype(First), First - Last> result = {};
         auto index = 0;
@@ -88,8 +88,8 @@ inline int compare(ChrT lhs, ChrT rhs) noexcept {
 }
 
 template <typename Low = uint32_t, typename High = uint32_t>
-_const auto split64(uint64_t val) noexcept {
-    return makePair(_cast<Low>(val), _cast<High>(val >> 32));
+constexpr auto split64(uint64_t val) noexcept {
+    return std::make_pair(static_cast<Low>(val), static_cast<High>(val >> 32));
 }
 
 }  // namespace rocketride::util

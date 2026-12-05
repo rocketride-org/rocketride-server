@@ -25,6 +25,9 @@
 
 namespace rocketride::plat {
 
+// Longest path the Windows API accepts with the \\?\ prefix
+inline constexpr uint32_t MAX_PATHNAME = 32768;
+
 // Types for UsnWalker class which is required to make sure the
 // static constexpr function is available to the UsnWalker class
 struct UsnWalkerTypes {
@@ -34,7 +37,7 @@ struct UsnWalkerTypes {
     using VersionType =
         decltype(std::declval<USN_RECORD_COMMON_HEADER &>().MajorVersion);
     using ReasonType = decltype(std::declval<USN_RECORD_V4 &>().Reason);
-    using RawBufferArray = Array<uint8_t, 4_kb + sizeof(UsnType)>;
+    using RawBufferArray = std::array<uint8_t, 4_kb + sizeof(UsnType)>;
     using PlatformFileIdDescriptor = FILE_ID_DESCRIPTOR;
 
     // Normalize windows reason flags into consumable reasons
@@ -47,12 +50,12 @@ struct UsnWalkerTypes {
         // complete LUT, an enum is needed as an ignored placeholder
         Ignored)
 
-    using ReasonLutPair = Pair<ReasonType, Reason>;
+    using ReasonLutPair = std::pair<ReasonType, Reason>;
 
     // Lookup table to map change attribute flags to the most significant
     // change notification type about the journal entry
     // https://docs.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_record_v4
-    _const Pair<uint32_t, Reason> WindowsToNormalizedReasonLut[] = {
+    static constexpr std::pair<uint32_t, Reason> WindowsToNormalizedReasonLut[] = {
         {USN_REASON_BASIC_INFO_CHANGE, Reason::AttributesChanged},
         {USN_REASON_CLOSE, Reason::ContentsChanged},
         {USN_REASON_COMPRESSION_CHANGE, Reason::Ignored},
@@ -95,7 +98,7 @@ class UsnWalker final : public UsnWalkerTypes {
     struct JournalToken;
 
 public:
-    _const auto LogLevel = Lvl::Usn;
+    static constexpr auto LogLevel = Lvl::Usn;
 
     ~UsnWalker() noexcept { close(); }
 
@@ -231,7 +234,7 @@ public:
 
     // Reads the next journal entry if available,
     // or returns an error if the journal error if a failure occurs
-    ErrorOr<Opt<Entry>> next(
+    ErrorOr<std::optional<Entry>> next(
         bool includeFilesNoLongerPresent = false) noexcept {
         ASSERT(m_volume);
         ASSERT(m_buffer);
@@ -249,11 +252,11 @@ public:
             USN_RECORD_V4 v4;
         } record;
 
-        _forever() {
+        while (true) {
             if (auto ccode = primeNextResult()) return ccode;
 
-            if (!m_buffer) return NullOpt;
-            if (!m_buffer->common) return NullOpt;
+            if (!m_buffer) return std::nullopt;
+            if (!m_buffer->common) return std::nullopt;
 
             // Read the raw source buffer record into an aligned record so
             // the actual data can be directly accessed via the union/structure
@@ -282,7 +285,7 @@ public:
                     descriptor.Type = FILE_ID_TYPE::FileIdType;
                     descriptor.FileId.QuadPart = useRecord.FileReferenceNumber;
                     fileIdRaw = {
-                        _reCast<uint8_t *>(&useRecord.FileReferenceNumber),
+                        reinterpret_cast<uint8_t *>(&useRecord.FileReferenceNumber),
                         sizeof(useRecord.FileReferenceNumber)};
                     break;
                 }
@@ -292,7 +295,7 @@ public:
                     descriptor.Type = FILE_ID_TYPE::ExtendedFileIdType;
                     descriptor.ExtendedFileId = useRecord.FileReferenceNumber;
                     fileIdRaw = {
-                        _reCast<uint8_t *>(&useRecord.FileReferenceNumber),
+                        reinterpret_cast<uint8_t *>(&useRecord.FileReferenceNumber),
                         sizeof(useRecord.FileReferenceNumber)};
                     break;
                 }
@@ -302,7 +305,7 @@ public:
                     descriptor.Type = FILE_ID_TYPE::ExtendedFileIdType;
                     descriptor.ExtendedFileId = useRecord.FileReferenceNumber;
                     fileIdRaw = {
-                        _reCast<uint8_t *>(&useRecord.FileReferenceNumber),
+                        reinterpret_cast<uint8_t *>(&useRecord.FileReferenceNumber),
                         sizeof(useRecord.FileReferenceNumber)};
                     break;
                 }
@@ -319,8 +322,8 @@ public:
             m_buffer->bytesRead -= record.common.RecordLength;
 
             // Point the next record to the record after this one
-            m_buffer->common = _reCast<decltype(m_buffer->common)>(
-                _reCast<uint8_t *>(m_buffer->common) +
+            m_buffer->common = reinterpret_cast<decltype(m_buffer->common)>(
+                reinterpret_cast<uint8_t *>(m_buffer->common) +
                 record.common.RecordLength);
 
             // Normalize the reason into a reason more easily interpreted
@@ -351,7 +354,7 @@ public:
             auto readFileName{[&]() noexcept -> bool {
                 // Read the file name on the stack unless the file name is
                 // so massive that it must be read on the heap
-                _forever() {
+                while (true) {
                     fileName.resize(fileName.size() + MAX_PATH);
                     auto result = GetFinalPathNameByHandleW(
                         handle.get(), fileName.data(),
@@ -404,7 +407,7 @@ public:
                          totalSkipped, descriptor};
         }
 
-        return NullOpt;
+        return std::nullopt;
     }
 
     template <typename Buffer>
@@ -421,13 +424,13 @@ private:
         const PlatformFileIdDescriptor &id) noexcept {
         switch (id.Type) {
             case FILE_ID_TYPE::FileIdType:
-                return {_reCast<const uint8_t *>(&id.FileId.QuadPart),
+                return {reinterpret_cast<const uint8_t *>(&id.FileId.QuadPart),
                         sizeof(id.FileId.QuadPart)};
             case FILE_ID_TYPE::ObjectIdType:
-                return {_reCast<const uint8_t *>(&id.ObjectId),
+                return {reinterpret_cast<const uint8_t *>(&id.ObjectId),
                         sizeof(id.ObjectId)};
             case FILE_ID_TYPE::ExtendedFileIdType:
-                return {_reCast<const uint8_t *>(&id.ExtendedFileId),
+                return {reinterpret_cast<const uint8_t *>(&id.ExtendedFileId),
                         sizeof(id.ExtendedFileId)};
         }
         return {};
@@ -489,7 +492,7 @@ private:
 
         if (m_buffer->bytesRead >= sizeof(UsnType)) {
             // Grab a pointer to the "next" USN from the buffer
-            auto nextUsn = _reCast<UsnType *>(m_buffer->rawData.data());
+            auto nextUsn = reinterpret_cast<UsnType *>(m_buffer->rawData.data());
 
             // Extract the next USN into our current token
             memcpy(&(m_token->usnId), nextUsn, sizeof(m_token->usnId));
@@ -501,7 +504,7 @@ private:
                 LOGTO(UsnDetails,
                       "Found at least one record to consume, bytes read",
                       m_buffer->bytesRead);
-                m_buffer->common = _reCast<USN_RECORD_COMMON_HEADER *>(
+                m_buffer->common = reinterpret_cast<USN_RECORD_COMMON_HEADER *>(
                     &(m_buffer->rawData.data()[sizeof(UsnType)]));
                 return primeNextResult();
             }
@@ -576,11 +579,11 @@ private:
     // If the token generation's algorithm need to change in the future,
     // this magic value must change to ensure that old tokens no longer
     // supported are discarded
-    _const UsnType MagicToken = 0xBEEF;
+    static constexpr UsnType MagicToken = 0xBEEF;
 
     // Scan the lookup table to create a filter bitfield that Windows
     // can use to ignore changes a consumer would never care about
-    _const ReasonType FilterReasons = UsnWalkerTypes::makeReasonFilter();
+    static constexpr ReasonType FilterReasons = UsnWalkerTypes::makeReasonFilter();
 
     wil::unique_hfile m_volume;
     file::Path m_rootPath;
@@ -591,7 +594,7 @@ private:
         JournalIdType journalId{};
         UsnType usnId{};
     };
-    Opt<JournalToken> m_token{};
+    std::optional<JournalToken> m_token{};
 
     // A buffer to consume to read the USN records (if available)
     struct ParseBuffer {
@@ -608,7 +611,7 @@ private:
             readData.ReasonMask = 0xFFFFFFFF ^ FilterReasons;
         }
     };
-    Opt<ParseBuffer> m_buffer;
+    std::optional<ParseBuffer> m_buffer;
 };
 
 }  // namespace rocketride::plat

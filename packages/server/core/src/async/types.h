@@ -34,10 +34,10 @@ using Pid = uint32_t;
 class TaskManager;
 class Task;
 
-using TaskPtr = SharedPtr<Task>;
-using TaskWPtr = WeakPtr<Task>;
+using TaskPtr = std::shared_ptr<Task>;
+using TaskWPtr = std::weak_ptr<Task>;
 
-using ThreadName = Array<char, 127>;
+using ThreadName = std::array<char, 127>;
 
 #if ROCKETRIDE_PLAT_WIN
 using SystemTid = HANDLE;

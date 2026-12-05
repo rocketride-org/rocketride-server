@@ -27,7 +27,7 @@
 namespace rocketride::keystore {
 
 app::Opt optKeyStoreNetUrl{"--url.keystorenet"};
-_const TextView defaultKeyStoreFile = "kvsfile://data/keystore.json"_tv;
+constexpr TextView defaultKeyStoreFile = "kvsfile://data/keystore.json"_tv;
 
 /**
  * Tests main functionality of the KeyStore
@@ -247,7 +247,7 @@ void runKeyStoreServiceTests(TextView keystoreName) {
     if (errorOrKeystore.hasCcode()) throw errorOrKeystore.ccode();
     KeyStorePtr keystore = errorOrKeystore.value();
     const auto serviceKey = "service"_tv;
-    errorOrKeystore = makeShared<ServiceKeyStore>(serviceKey, keystore);
+    errorOrKeystore = std::make_shared<ServiceKeyStore>(serviceKey, keystore);
     if (errorOrKeystore.hasCcode()) throw errorOrKeystore.ccode();
     KeyStorePtr servicekeystore = errorOrKeystore.value();
 
@@ -313,7 +313,7 @@ void runKeyStoreServiceTests(TextView keystoreName) {
 
 TEST_CASE("keystore/net", "[.]") {
     REQUIRE(optKeyStoreNetUrl);
-    runKeyStoreTests<KeyStoreNet>(_cast<TextView>(optKeyStoreNetUrl));
+    runKeyStoreTests<KeyStoreNet>(static_cast<TextView>(optKeyStoreNetUrl));
 }
 
 TEST_CASE("keystore/file") {
@@ -322,7 +322,7 @@ TEST_CASE("keystore/file") {
 
 TEST_CASE("keystoreservice/net", "[.]") {
     REQUIRE(optKeyStoreNetUrl);
-    runKeyStoreServiceTests<KeyStoreNet>(_cast<TextView>(optKeyStoreNetUrl));
+    runKeyStoreServiceTests<KeyStoreNet>(static_cast<TextView>(optKeyStoreNetUrl));
 }
 
 TEST_CASE("keystoreservice/file") {
