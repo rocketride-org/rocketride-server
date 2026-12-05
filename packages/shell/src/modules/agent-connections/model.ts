@@ -408,6 +408,20 @@ export function decidingChoice(choices: INodeChoices, ctx: IAgentConnectionsCont
  * @param type - The node's credential type.
  * @returns The resolution, or null when nothing resolves.
  */
+/**
+ * What a node's "Test for this node" tested: the connection, the node's scopes and its provider, as one
+ * key. A result is shown only while the panel would test the same target again, so a result never sits
+ * under another connection (a Save that picks another) or a changed scope list.
+ *
+ * @param connectionId - The connection tested.
+ * @param scopes - The scopes the node reaches.
+ * @param provider - The node's component, when the server records it.
+ * @returns The key; equal for the same target, different for any change.
+ */
+export function nodeTestTarget(connectionId: string, scopes: readonly string[] | undefined, provider: string | undefined): string {
+	return JSON.stringify([connectionId, [...(scopes ?? [])].sort(), provider ?? '']);
+}
+
 export function resolveChoices(choices: INodeChoices, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>, type: string): IResolution | null {
 	const deciding = decidingChoice(choices, ctx);
 	const connection = deciding ? usableConnection(deciding.connectionId, byId, type) : undefined;

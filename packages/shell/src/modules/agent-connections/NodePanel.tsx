@@ -50,7 +50,7 @@ import type { IAgent, IAgentConnectionsContext, IAgentNode, IConnection, IConnec
 import { ConnectionTestView } from './ConnectionTestView';
 import { ConnectionPanel, RECORD_PANEL_WIDTH } from './ConnectionPanel';
 import type { IConnectionActions } from './ConnectionPanel';
-import { connectionIndex, connectionSummary, connectionsOwnedBy, draftChanges, draftDirty, draftOf, nodePanelSections, rebaseDraft, resolveChoices, scopeWords, sectionCaption, sectionMissing, unlistedAdditions, withChoice } from './model';
+import { connectionIndex, connectionSummary, connectionsOwnedBy, draftChanges, draftDirty, draftOf, nodePanelSections, nodeTestTarget, rebaseDraft, resolveChoices, scopeWords, sectionCaption, sectionMissing, unlistedAdditions, withChoice } from './model';
 import type { ChoiceDraft, INodePanelSection } from './model';
 import { TypeTile } from './TypeTile';
 
@@ -202,7 +202,13 @@ export function NodePanel({ agent, node, ctx, connections, types, actions, onClo
 
 	// The connection the node uses for the person, from its saved choices: what "Test for this node" tests
 	const resolution = useMemo(() => resolveChoices(node.choices, ctx, byId, node.type), [node.choices, ctx, byId, node.type]);
-	const [nodeTest, setNodeTest] = useState<IConnectionTestResult | null>(null);
+	// A Test's result with the target it tested (nodeTestTarget): shown only while it is the target now
+	const [nodeTest, setNodeTest] = useState<{ target: string; result: IConnectionTestResult } | null>(null);
+	const target = resolution ? nodeTestTarget(resolution.connection.id, node.scopes, node.provider) : null;
+	// The target now, read when a Test answers: an answer for another target is dropped
+	const currentTarget = useRef(target);
+	currentTarget.current = target;
+	const shownTest = nodeTest && nodeTest.target === target ? nodeTest.result : null;
 	const [testing, setTesting] = useState(false);
 
 	// Once the page's list holds an added connection the list speaks for it: the copy here retires,
@@ -244,17 +250,21 @@ export function NodePanel({ agent, node, ctx, connections, types, actions, onClo
 	 * reaches and, once the server records the node's component, what the node needs.
 	 */
 	const handleNodeTest = async (): Promise<void> => {
-		if (!resolution || testing) return;
+		if (!resolution || testing || target === null) return;
+		const tested = target;
 		setTesting(true);
 		setNodeTest(null);
+		let result: IConnectionTestResult;
 		try {
-			setNodeTest(await actions.test({ connectionId: resolution.connection.id, scopes: node.scopes, ...(node.provider ? { node: node.provider } : {}) }));
+			result = await actions.test({ connectionId: resolution.connection.id, scopes: node.scopes, ...(node.provider ? { node: node.provider } : {}) });
 		} catch (caught) {
 			// A test that could not run reads as a failed one, in the same words
-			setNodeTest({ ok: false, message: errorMessage(caught) });
+			result = { ok: false, message: errorMessage(caught) };
 		} finally {
 			setTesting(false);
 		}
+		// An answer for a target the panel no longer tests (another connection saved meanwhile) is dropped
+		if (currentTarget.current === tested) setNodeTest({ target: tested, result });
 	};
 
 	/** Cancel: a dirty draft asks first. */
@@ -373,8 +383,8 @@ export function NodePanel({ agent, node, ctx, connections, types, actions, onClo
 							</Button>
 						</div>
 						<span style={styles.nodeTestHint}>{`Tests ${resolution.connection.name} for what this node reaches.`}</span>
-						{nodeTest && <ConnectionTestView typeLabel={type.label} result={nodeTest} />}
-						{nodeTest && !node.provider && <span style={styles.nodeTestHint}>Run the agent once to check what this node needs.</span>}
+						{shownTest && <ConnectionTestView typeLabel={type.label} result={shownTest} />}
+						{shownTest && !node.provider && <span style={styles.nodeTestHint}>Run the agent once to check what this node needs.</span>}
 					</div>
 				)}
 

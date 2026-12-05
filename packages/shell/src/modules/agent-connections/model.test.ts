@@ -57,6 +57,7 @@ import {
 	nodePanelSections,
 	nodeRowStatus,
 	rebaseDraft,
+	nodeTestTarget,
 	resolveChoices,
 	sectionCaption,
 	sectionMissing,
@@ -428,4 +429,15 @@ test('used-by words and the delete confirmation', () => {
 	assert.equal(deleteConfirmMessage({ ...connection, usedBy: 0 }), 'team-vectors will be deleted.');
 	assert.equal(deleteConfirmMessage({ ...connection, usedBy: 1 }), 'team-vectors will be deleted. The 1 node choice that uses it will go back to their default.');
 	assert.equal(deleteConfirmMessage({ ...connection, usedBy: 3 }), 'team-vectors will be deleted. The 3 node choices that use it will go back to their default.');
+});
+
+test('a node Test is bound to the target it tested: the connection, the scopes in any order, and the provider', () => {
+	const tested = nodeTestTarget('conn-a', ['read', 'orders'], 'db_postgres');
+	// The same target, its scopes in another order: the result still stands
+	assert.equal(nodeTestTarget('conn-a', ['orders', 'read'], 'db_postgres'), tested);
+	// Another connection saved (CodeRabbit #3742: A's pass must not sit under B), other scopes, or a provider learned
+	assert.notEqual(nodeTestTarget('conn-b', ['read', 'orders'], 'db_postgres'), tested);
+	assert.notEqual(nodeTestTarget('conn-a', ['read'], 'db_postgres'), tested);
+	assert.notEqual(nodeTestTarget('conn-a', ['read', 'orders'], undefined), tested);
+	assert.equal(nodeTestTarget('conn-a', undefined, undefined), nodeTestTarget('conn-a', [], ''));
 });
