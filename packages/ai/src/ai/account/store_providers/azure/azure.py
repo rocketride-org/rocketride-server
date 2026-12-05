@@ -4,8 +4,26 @@ import asyncio
 import json
 from fnmatch import fnmatch
 from typing import Optional
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception, retry_if_exception_type
 from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, STORE_MAX_RETRY_ATTEMPTS
+
+
+def _is_transient(error: BaseException) -> bool:
+    """
+    Whether an upload failure is a connection or timeout one, worth another attempt.
+
+    The built-in ConnectionError and TimeoutError, and the Azure SDK's own
+    transport errors (ServiceRequestError: the request never reached the
+    service; ServiceResponseError: no answer came back), which derive from
+    neither. The SDK is imported here, not at module load: it is optional.
+    """
+    if isinstance(error, (ConnectionError, TimeoutError)):
+        return True
+    try:
+        from azure.core.exceptions import ServiceRequestError, ServiceResponseError
+    except ImportError:
+        return False
+    return isinstance(error, (ServiceRequestError, ServiceResponseError))
 
 
 class AzureBlobStore(IStore):
@@ -58,7 +76,7 @@ class AzureBlobStore(IStore):
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
         wait=wait_exponential(multiplier=1, min=1),
-        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
+        retry=retry_if_exception(_is_transient),
         reraise=True,
     )
     async def write_object(self, filename: str, data: bytes) -> None:
@@ -73,7 +91,8 @@ class AzureBlobStore(IStore):
         with the handle API, which returns the blob's raw bytes
         (``FileStore.put_bytes``).
 
-        Retries with exponential backoff on connection or timeout errors.
+        Retries with exponential backoff on connection or timeout errors,
+        the Azure SDK's transport errors included (``_is_transient``).
         """
         try:
             client = self._get_client()
@@ -83,10 +102,10 @@ class AzureBlobStore(IStore):
             )
             await asyncio.to_thread(blob_client.upload_blob, bytes(data), overwrite=True)
 
-        except (ConnectionError, TimeoutError):
-            # Let these bubble up for retry
-            raise
         except Exception as e:
+            # A connection or timeout failure bubbles up for the retry; anything else is the store's error
+            if _is_transient(e):
+                raise
             raise StorageError(f'Failed to write file {filename} to Azure: {e}') from e
 
     @retry(

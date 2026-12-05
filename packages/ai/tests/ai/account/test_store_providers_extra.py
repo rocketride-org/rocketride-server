@@ -316,6 +316,37 @@ async def test_azure_write_object_uploads_the_bytes_unchanged(azure_store, azure
 
 
 @pytest.mark.asyncio
+async def test_azure_write_object_retries_the_sdks_transport_errors(azure_store, azure_mocks, monkeypatch):
+    """The SDK's ServiceRequestError derives from neither ConnectionError nor TimeoutError: it is retried all the same; another error is the store's, at once."""
+    import types
+
+    from tenacity import wait_none
+
+    class ServiceRequestError(Exception):
+        """The request never reached the service."""
+
+    class ServiceResponseError(Exception):
+        """No answer came back."""
+
+    exceptions = types.ModuleType('azure.core.exceptions')
+    exceptions.ServiceRequestError = ServiceRequestError
+    exceptions.ServiceResponseError = ServiceResponseError
+    monkeypatch.setitem(sys.modules, 'azure.core.exceptions', exceptions)
+    monkeypatch.setattr(AzureBlobStore.write_object.retry, 'wait', wait_none())
+    _, mock_blob = azure_mocks
+
+    mock_blob.upload_blob.side_effect = [ServiceRequestError('no route'), ServiceResponseError('reset'), None]
+    await azure_store.write_object('seg/0.jsonl', b'ok')
+    assert mock_blob.upload_blob.call_count == 3
+
+    mock_blob.upload_blob.reset_mock()
+    mock_blob.upload_blob.side_effect = ValueError('the blob name is not valid')
+    with pytest.raises(StorageError):
+        await azure_store.write_object('seg/0.jsonl', b'ok')
+    assert mock_blob.upload_blob.call_count == 1
+
+
+@pytest.mark.asyncio
 async def test_azure_write_object_reads_back_through_the_handle_api_byte_for_byte(azure_store, azure_mocks):
     """Every byte value 0x00-0xFF written by write_object comes back unchanged from open_read + read_chunk (the run log's segment read)."""
     _, mock_blob = azure_mocks

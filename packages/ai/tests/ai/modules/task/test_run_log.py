@@ -1295,9 +1295,15 @@ async def test_one_deadline_bounds_the_whole_stop(istore, spool_root, monkeypatc
     deadline = loop.time() + 0.3
     started = time.monotonic()
     assert await run_log.end_live_runs(deadline=deadline) == 0
-    # The second seal of the same stop: the deadline has passed, so it waits for nothing
+    assert time.monotonic() - started < 2.0
+
+    # A run started between the seals, stuck too: the second seal of the same
+    # stop finds the deadline passed and spends only the floor, never a fresh bound
+    late = await open_writer(istore, spool_root)
+    monkeypatch.setattr(late._store, 'put_bytes', hangs)
+    second = time.monotonic()
     assert await run_log.end_live_runs(deadline=deadline) == 0
-    assert time.monotonic() - started < 10.0
+    assert time.monotonic() - second < run_log._STOP_SEAL_FLOOR_SECONDS + 1.5
 
 
 @pytest.mark.asyncio
