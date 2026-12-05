@@ -181,3 +181,28 @@ async def test_another_callers_call_cannot_write_through_a_handle_opened_on_alic
         pass
     content = _alice_file(files).read_bytes()
     assert b'bob' not in content, f"Bob's call (org-2) replaced Alice's (org-1) @me file: {content!r}"
+
+
+async def test_another_callers_concurrent_call_cannot_use_a_handle_alices_live_call_holds(files):
+    """Both calls live at once on one control: Bob's call (org-2) presents Alice's open read and write handles: refused."""
+    engine = _Engine()
+    engine.bindings['a1'] = (PUBLIC, ALICE)
+    await _ask(engine, 'fs_put_json', correlationId='a1', path='secret.txt', value='alice-live-secret')
+    reader, _ = await _ask(engine, 'fs_open', correlationId='a1', path='secret.txt')
+    engine.bindings['b1'] = (PUBLIC, BOB)
+    leaked = None
+    try:
+        _, leaked = await _ask(engine, 'fs_read', correlationId='b1', handle=reader['handle'], offset=0)
+    except RuntimeError:
+        pass
+    assert not leaked, f"Bob's concurrent call read Alice's live handle: {leaked!r}"
+    await _ask(engine, 'fs_close', correlationId='a1', handle=reader['handle'])
+    writer, _ = await _ask(engine, 'fs_open', correlationId='a1', path='secret.txt', mode='w')
+    try:
+        await _ask(engine, 'fs_write', correlationId='b1', handle=writer['handle'], data=b'"bob concurrent"')
+    except RuntimeError:
+        pass
+    await _ask(engine, 'fs_write', correlationId='a1', handle=writer['handle'], data=b'"alice final"')
+    await _ask(engine, 'fs_close', correlationId='a1', handle=writer['handle'], mode='w')
+    content = _alice_file(files).read_bytes()
+    assert b'bob' not in content, f"Bob's concurrent call wrote into Alice's live handle: {content!r}"
