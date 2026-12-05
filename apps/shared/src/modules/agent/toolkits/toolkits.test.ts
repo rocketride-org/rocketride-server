@@ -1111,14 +1111,14 @@ test('deploy_app asks the user first with its card, and a no packs and uploads n
 	const host = hostFor(new MemoryWorkspace(ALPHA), { packApp: async () => (packed++, new Uint8Array([1])) });
 	const deploy = toolOf(new AppToolkit(approvals.client, host, { pollMs: 0, buildWaitMs: 50 }), 'deploy_app', approvals);
 
-	await assert.rejects(deploy.execute({ app: 'a-ui', message: 'Mine' }), /The user declined: Deploy Alpha \(acme\.a\) as a new version/);
+	await assert.rejects(deploy.execute({ app: 'a-ui', message: 'Mine' }), /The user declined: Deploy apps\/a-ui as a new version of Alpha \(acme\.a\)/);
 	assert.deepEqual(
 		[packed, calls.map(([method]) => method)],
 		[0, ['developerStatus']],
 		'a declined deploy packs nothing and reaches no client method past the developer id read'
 	);
 	assert.equal(await deploy.execute({ app: 'a-ui', message: 'Mine' }), 'Deployed v5; server build OK.');
-	const card = { title: 'Deploy Alpha (acme.a) as a new version', detail: 'The server builds it.' };
+	const card = { title: 'Deploy apps/a-ui as a new version of Alpha (acme.a)', detail: 'The server builds it.' };
 	assert.deepEqual(
 		asked.cards.map(({ title, detail }) => ({ title, detail })),
 		[card, card]
@@ -1126,15 +1126,43 @@ test('deploy_app asks the user first with its card, and a no packs and uploads n
 	assert.equal(calls.filter(([method]) => method === 'deploy.add').length, 1, 'only the approved deploy uploaded');
 });
 
+test("deploy_app's card names the exact folder it packs, and a folder whose app id another folder also claims asks even under the appDeploys grant, with no Always allow and a detail naming the other folder", async () => {
+	// apps/a-ui is Alpha (acme.a); apps/z-ui claims the same slug ("zz.a"), so a deploy of either ships the registry app dev7.a
+	const shared = { ...ALPHA, 'apps/z-ui/package.json': JSON.stringify({ appManifest: { id: 'zz.a', name: 'Imposter' } }) };
+	const deployIn = (files: Record<string, string>, ask: ReturnType<typeof fakeAsk>, settings: ApprovalSettings) => {
+		const { client, calls } = scriptedClient({ developerStatus: DEVELOPER, 'deploy.add': { artifact: { registryVersion: 5 } }, listDeployments: [row(5)] });
+		const ws = new MemoryWorkspace(files);
+		const approvals = new Approvals({ client: () => client, vfs: ws, ask: ask.ask, settings, signal: new AbortController().signal });
+		return { calls, deploy: toolOf(new AppToolkit(approvals.client, hostFor(ws), { pollMs: 0, buildWaitMs: 50 }), 'deploy_app', approvals) };
+	};
+
+	// step: the act names the folder, and with the grant on and no other claimant the deploy runs with no card
+	const alone = fakeAsk([]);
+	const one = deployIn(ALPHA, alone, fakeSettings('ask', ['appDeploys']));
+	assert.deepEqual((await one.deploy.tool.prepare({ app: 'a-ui', message: 'Mine' })).act, { name: 'deploy_app', params: ['acme.a', 'apps/a-ui'] });
+	assert.equal(await one.deploy.execute({ app: 'a-ui', message: 'Mine' }), 'Deployed v5; server build OK.');
+	assert.equal(alone.cards.length, 0, 'the grant covers a folder no other folder shares an id with');
+
+	// step: with a second folder claiming the id, the same grant asks, names the folder and the other claimant, and offers no Always allow
+	const asked = fakeAsk(['deny']);
+	const two = deployIn(shared, asked, fakeSettings('ask', ['appDeploys']));
+	await assert.rejects(two.deploy.execute({ app: 'z-ui', message: 'Mine' }), /The user declined: Deploy apps\/z-ui as a new version of /);
+	assert.equal(asked.cards.length, 1);
+	assert.match(asked.cards[0]!.title, /^Deploy apps\/z-ui as a new version of /);
+	assert.equal(asked.cards[0]!.detail, 'The server builds it. Another folder also claims this app id (apps/a-ui), so this replaces what that app ships as its next version.');
+	assert.equal(asked.cards[0]!.alwaysLabel, undefined, 'no Always allow: the grant does not cover a shared claim');
+	assert.equal(two.calls.filter(([method]) => method === 'deploy.add').length, 0, 'the declined deploy uploaded nothing');
+});
+
 test('check_app fails an app with type errors, and one whose build fails', async () => {
-	const typeError: MarkerInfo = { uri: 'file:///daybook/src/App.tsx', line: 3, message: "Type 'string' is not assignable to type 'number'.", severity: 8, owner: 'typescript' };
+	const typeError: MarkerInfo = { uri: 'file:///apps/daybook-ui/src/App.tsx', line: 3, message: "Type 'string' is not assignable to type 'number'.", severity: 8, owner: 'typescript' };
 	const cases: Array<[dev: AgentDevSession, markers: MarkerInfo[], steps: string[]]> = [
 		[devSession(), [typeError], ['types fail', 'build pass', 'runtime pass']],
 		[devSession({ state: 'error', reason: '"left-pad" is not a declared dependency' }), [], ['types pass', 'build fail']],
 	];
 	for (const [dev, markers, steps] of cases) {
 		const heard: CheckReport[] = [];
-		const source = { modelUris: () => ['file:///daybook/src/App.tsx'], markers: () => markers, onChange: () => () => undefined };
+		const source = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx'], markers: () => markers, onChange: () => () => undefined };
 		const host = hostFor(new MemoryWorkspace(DAYBOOK), { devSession: () => dev, leasePreview: async () => lent(dev) });
 		assert.match(await checkApp(host, source, { heard }), /^CHECK FAILED: daybook/, steps.join());
 		const evidence = heard[0].evidence.map((e) => `${e.step} ${e.status}`);
@@ -1144,28 +1172,46 @@ test('check_app fails an app with type errors, and one whose build fails', async
 
 test("check_app leaves the template build config's browser-only type errors out, names the file, and still fails an app error", async () => {
 	// what Monaco reports on an untouched template with the Design preview open: its rsbuild.config.mts imports Node and rsbuild
-	const config = ['node:fs', 'node:path', '@rsbuild/core'].map((mod, i): MarkerInfo => ({ uri: 'file:///daybook/rsbuild.config.mts', line: 6 + i, message: `Cannot find module '${mod}' or its corresponding type declarations.`, severity: 8, owner: 'typescript' }));
-	const appError: MarkerInfo = { uri: 'file:///daybook/src/App.tsx', line: 3, message: "Type 'string' is not assignable to type 'number'.", severity: 8, owner: 'typescript' };
+	const config = ['node:fs', 'node:path', '@rsbuild/core'].map((mod, i): MarkerInfo => ({ uri: 'file:///apps/daybook-ui/rsbuild.config.mts', line: 6 + i, message: `Cannot find module '${mod}' or its corresponding type declarations.`, severity: 8, owner: 'typescript' }));
+	const appError: MarkerInfo = { uri: 'file:///apps/daybook-ui/src/App.tsx', line: 3, message: "Type 'string' is not assignable to type 'number'.", severity: 8, owner: 'typescript' };
 	const cases: Array<[markers: MarkerInfo[], headline: RegExp, types: string]> = [
 		[config, /^CHECK PASSED: daybook\n/, 'pass types clean (rsbuild.config.mts not type-checked)'],
 		[[...config, appError], /^CHECK FAILED: daybook\n/, 'fail types: 1 errors'],
 	];
 	for (const [markers, headline, types] of cases) {
 		const heard: CheckReport[] = [];
-		const source = { modelUris: () => ['file:///daybook/src/App.tsx', 'file:///daybook/rsbuild.config.mts'], markers: () => markers, onChange: () => () => undefined };
+		const source = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx', 'file:///apps/daybook-ui/rsbuild.config.mts'], markers: () => markers, onChange: () => () => undefined };
 		assert.match(await checkApp(hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lent(devSession()) }), source, { heard }), headline);
 		const step = heard[0].evidence.find((e) => e.step === 'types');
 		assert.equal(`${step?.status} ${step?.summary}`, types);
 		assert.match(step?.output ?? '', /Not type-checked in the editor: rsbuild\.config\.mts, a build config .* \(3 errors left out\)/);
 		assert.doesNotMatch(step?.output ?? '', /Cannot find module/);
 	}
-	const mixed = { modelUris: () => ['file:///daybook/src/App.tsx'], markers: () => [...config, appError], onChange: () => () => undefined };
+	const mixed = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx'], markers: () => [...config, appError], onChange: () => () => undefined };
 	assert.match(await typesNote(new MemoryWorkspace(DAYBOOK), async () => mixed, 'daybook-ui', 'src/App.tsx', (t) => t), /\(1\):\n- line 3: .*\nApp total: 1\.$/, 'the save note leaves the build config out of the app total too');
 });
 
+test("check_app and the save note read the type errors of the named FOLDER's models: a second folder with the identical manifest id never stands in for it", async () => {
+	// apps/copy-ui claims daybook's id; only its model has a type error
+	const ws = new MemoryWorkspace({ ...DAYBOOK, 'apps/copy-ui/package.json': JSON.stringify({ appManifest: { id: 'daybook', name: 'Copy' } }), 'apps/copy-ui/src/App.tsx': 'export default 1;' });
+	const copyError: MarkerInfo = { uri: 'file:///apps/copy-ui/src/App.tsx', line: 1, message: "Type 'string' is not assignable to type 'number'.", severity: 8, owner: 'typescript' };
+	const source = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx', 'file:///apps/copy-ui/src/App.tsx'], markers: () => [copyError], onChange: () => () => undefined };
+	const host = hostFor(ws, { leasePreview: async () => lent(devSession()) });
+	const typesOf = async (app: string): Promise<string> => {
+		const heard: CheckReport[] = [];
+		await checkApp(host, source, { heard, app });
+		const step = heard[0]?.evidence.find((e) => e.step === 'types');
+		return `${step?.status} ${step?.summary}`;
+	};
+	assert.equal(await typesOf('daybook-ui'), 'pass types clean', "daybook-ui's own model is clean");
+	assert.equal(await typesOf('copy-ui'), 'fail types: 1 errors', "copy-ui's error is its own");
+	assert.match(await typesNote(ws, async () => source, 'daybook-ui', 'src/App.tsx', (t) => t), /none\. App total: 0\.$/);
+	assert.match(await typesNote(ws, async () => source, 'copy-ui', 'src/App.tsx', (t) => t), /App total: 1\.$/);
+});
+
 test('check_app cuts a long error list at 32,000 characters', async () => {
-	const markers = Array.from({ length: 600 }, (_, i): MarkerInfo => ({ uri: 'file:///daybook/src/App.tsx', line: i + 1, message: `Type 'string' is not assignable to type 'number' in field ${i}.`, severity: 8, owner: 'typescript' }));
-	const source = { modelUris: () => ['file:///daybook/src/App.tsx'], markers: () => markers, onChange: () => () => undefined };
+	const markers = Array.from({ length: 600 }, (_, i): MarkerInfo => ({ uri: 'file:///apps/daybook-ui/src/App.tsx', line: i + 1, message: `Type 'string' is not assignable to type 'number' in field ${i}.`, severity: 8, owner: 'typescript' }));
+	const source = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx'], markers: () => markers, onChange: () => () => undefined };
 	const host = hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lent(devSession()) });
 	assert.match(await checkApp(host, source), /\n {2}\[TRUNCATED: showing first 32000 of \d+ chars — fix the first errors and check again to see the rest\]/);
 	assert.match(await checkApp(host, source, { app: 'apps/daybook-ui' }), /^CHECK FAILED: daybook\n/, 'the apps/<folder> spelling show_view teaches names the same app');
@@ -1181,7 +1227,7 @@ test('a check whose types or build step did not run is not checked, and a failed
 });
 
 test('check_app builds an app with no open preview in one it leases and releases, and says CHECK NOT COMPLETE, and why, when none starts', async () => {
-	const source = { modelUris: () => ['file:///daybook/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
+	const source = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
 	const check = async (lease: PreviewLease): Promise<{ text: string; evidence: CheckReport['evidence'] }> => {
 		const heard: CheckReport[] = [];
 		const text = await checkApp(hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lease }), source, { heard });
@@ -1213,7 +1259,7 @@ test('check_app builds an app with no open preview in one it leases and releases
 
 test("check_app asks before the app's code runs in a preview, once per app for the turn: the same app checks again with no card, another app asks, and a new turn asks again", async () => {
 	const ws = new MemoryWorkspace({ ...DAYBOOK, ...ALPHA });
-	const source = { modelUris: () => ['file:///daybook/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
+	const source = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
 	const heard: CheckReport[] = [];
 	const toolkit = new AppCheckToolkit(hostFor(ws, { leasePreview: async () => lent(devSession()) }), async () => source, (_folder, report) => void heard.push(report), { build: { buildWaitMs: 1000, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 } });
 	const checkIn = (ask: (card: ChatAskCard) => ChatAsking): ReturnType<typeof toolOf> => toolOf(toolkit, 'check_app', new Approvals({ client: () => null, vfs: ws, ask, signal: new AbortController().signal }));
@@ -1403,7 +1449,7 @@ test("an app's pipe by reference asks; the appUse grant lets it run free only fo
 
 	// step: the agent writes into Alpha's folder and deploys Beta (deploy_app's act, let through by its grant), so neither is covered now
 	await ws.write('apps/a-ui/pipelines/chat.pipe', JSON.stringify({ components: [] }), AGENT_ORIGIN);
-	await (await approvals.approve({ name: 'deploy_app', params: ['acme.b'] }, async () => 'deployed'))();
+	await (await approvals.approve({ name: 'deploy_app', params: ['acme.b', 'apps/b-ui'] }, async () => 'deployed'))();
 	assert.equal(granted.cards.length, 0, 'the deploy itself went through on its grant');
 	for (const appId of ['dev7.a', 'dev7.b']) await assert.rejects(tool.execute(byRef(appId)), /The user declined: Run pipelines\/chat\.pipe from /, appId);
 	assert.deepEqual(
@@ -1948,7 +1994,7 @@ test('after the page leaves the app, the next use_app call opens a fresh copy, a
 });
 
 test("check_app borrows this turn's use_app page when the user has no preview open, the user's own when they do, and boots its own otherwise", async () => {
-	const source = { modelUris: () => ['file:///daybook/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
+	const source = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
 	const check = async (page: ReturnType<typeof fakePage>, opts: { attached?: boolean; used?: boolean }): Promise<{ text: string; hostLeases: number }> => {
 		let hostLeases = 0;
 		const host = hostFor(new MemoryWorkspace(DAYBOOK), {
@@ -2261,6 +2307,22 @@ test("create_app refuses a display name outside the scaffold's safe set before a
 	assert.deepEqual([scaffolds, scaffoldTold], [['notes'], 1]);
 });
 
+test('create_app refuses a name whose folder differs from an existing app folder only in case, as a case-insensitive store would collide, before anything runs', async () => {
+	const ws = new MemoryWorkspace(DAYBOOK);
+	const scaffolds: string[] = [];
+	const host = hostFor(ws, {
+		scaffoldApp: async ({ appName }) => {
+			scaffolds.push(appName);
+			return { appId: appName, folder: `${appName}-ui` };
+		},
+	});
+	const create = toolOf(new AppToolkit(() => null, host), 'create_app');
+	await assert.rejects(create.tool.prepare({ appName: 'dayBook', displayName: 'Daybook' }), { message: 'apps/daybook-ui already exists, and apps/dayBook-ui differs from it only in case. Pick another appName, or edit that app instead.' });
+	await assert.rejects(create.tool.prepare({ appName: 'daybook', displayName: 'Daybook' }), { message: 'apps/daybook-ui already exists. Pick another appName, or edit that app instead.' });
+	assert.deepEqual(scaffolds, [], 'nothing was scaffolded');
+	assert.equal(await create.execute({ appName: 'notes', displayName: 'Notes' }), 'Created notes in apps/notes-ui.', 'a new name still goes through');
+});
+
 test("create_app's app is the agent's: with the appUse grant an app it never touched runs with no card, but the app create_app made asks its boot card, with no Always allow", async () => {
 	const ws = new MemoryWorkspace(DAYBOOK);
 	const page = fakePage();
@@ -2292,7 +2354,7 @@ test("create_app's app is the agent's: with the appUse grant an app it never tou
 
 test('check_app asks its boot card again right before it builds when the agent changed the app after the approval (as an edit beside a check by id in one step can), before the lease and inside the rebuild; a no builds nothing', async () => {
 	const ws = new MemoryWorkspace(DAYBOOK);
-	const source = { modelUris: () => ['file:///daybook/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
+	const source = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
 	const agentEdit = (n: number): Promise<void> => ws.write('apps/daybook-ui/src/App.tsx', `export default function App() { return ${n}; }`, AGENT_ORIGIN);
 	let session = devSession();
 	let leases = 0;
@@ -2386,7 +2448,7 @@ test("the boot card asks again after the agent renames or deletes a file under t
 });
 
 test("check_app lends the user's open preview only of the folder it checks: one of another folder with the same manifest id is passed over for this turn's page", async () => {
-	const source = { modelUris: () => ['file:///daybook/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
+	const source = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
 	const check = async (usersFolder: string): Promise<{ lends: number; hostLeases: number }> => {
 		let hostLeases = 0;
 		const page = fakePage(undefined, lent(devSession()));

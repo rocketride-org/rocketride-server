@@ -242,7 +242,16 @@ export class AppToolkit extends AgentToolkit {
 
 		const path = `apps/${appName}-ui`;
 		if ((await this.host.vfs.stat(path)) !== null) throw new Error(`${path} already exists. Pick another appName, or edit that app instead.`);
+		// step: a store may compare names without case, where a folder differing only in case is the same folder
+		const alias = (await this.appFolders()).find((name) => name.toLowerCase() === `${appName}-ui`.toLowerCase());
+		if (alias !== undefined) throw new Error(`apps/${alias} already exists, and ${path} differs from it only in case. Pick another appName, or edit that app instead.`);
 		return { act: { name: 'create_app', params: [path] }, run: () => this.create(appName, displayName, template) };
+	}
+
+	/** The folder names under apps/; none when apps/ does not exist yet. */
+	private async appFolders(): Promise<string[]> {
+		if ((await this.host.vfs.stat('apps')) === null) return [];
+		return (await this.host.vfs.list('apps')).filter((entry) => entry.type === 'dir').map((entry) => entry.name);
 	}
 
 	/**
@@ -280,7 +289,8 @@ export class AppToolkit extends AgentToolkit {
 		const message = textArg(args, 'message');
 		if (!message) throw new Error('message is required. Say in a few words what changed; the registry keeps it with the version.');
 		return {
-			act: { name: 'deploy_app', params: [app.id] },
+			// the folder is what is packed: the card names it, and another folder claiming the same id makes it ask (approval.ts)
+			act: { name: 'deploy_app', params: [app.id, app.path] },
 			run: () => this.deploy(client, app, message),
 		};
 	}

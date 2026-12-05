@@ -121,7 +121,8 @@ function formatReport(report: CheckReport): string {
 
 /**
  * The type half of an app check. It reads the TypeScript errors Monaco keeps as markers on each app file's
- * model (`file:///${appId}/${relPath}`), so it costs no build. Only `typescript` Error markers count; the
+ * model (`file:///apps/${folder}/${relPath}`, keyed by FOLDER as the dev session names them, since two
+ * folders may share a manifest id), so it costs no build. Only `typescript` Error markers count; the
  * `rr-appdev` link errors belong to the build evidence. An app with no models is `not_run` (no models means
  * no markers, not no errors), and a file with no model is named so a clean result never hides it. A model
  * with no markers yet looks clean, so callers wait on `settleMarkers` first. Only `monacoMarkerSource` needs
@@ -159,7 +160,7 @@ export const ERRORS_MAX_CHARS = 32_000;
 
 /** One diagnostic Monaco holds for a model. */
 export interface MarkerInfo {
-	/** The model uri, unencoded (`file:///${appId}/${relPath}` for an app file). */
+	/** The model uri, unencoded (`file:///apps/${folder}/${relPath}` for an app file). */
 	uri: string;
 	/** The 1-based line the diagnostic starts on. */
 	line: number;
@@ -177,8 +178,10 @@ export interface MarkerSource {
 	/**
 	 * The model uri of an app file, spelled the way `modelUris()` and the markers spell it. Absent, the
 	 * path is used as it is.
+	 *
+	 * @param folder - The app's folder under `apps/`.
 	 */
-	modelUri?(appId: string, relPath: string): string;
+	modelUri?(folder: string, relPath: string): string;
 	/** Every marker Monaco holds, for every model. */
 	markers(): MarkerInfo[];
 	/**
@@ -213,10 +216,10 @@ export async function monacoMarkerSource(): Promise<MarkerSource> {
 	const { loadMonaco } = await import('../../../components/monaco/loader');
 	const monaco = await loadMonaco();
 	return {
-		// step: skipEncoding keeps the uri as `file:///${appId}/${relPath}`, even for names that need escaping
+		// step: skipEncoding keeps the uri as `file:///apps/${folder}/${relPath}`, even for names that need escaping
 		modelUris: () => monaco.editor.getModels().map((model) => model.uri.toString(true)),
 		// step: the dev session names a model with Uri.parse (devSession.ts), which decodes each %XX: src/foo%20bar.ts is src/foo bar.ts
-		modelUri: (appId, relPath) => monaco.Uri.parse(`${prefixOf(appId)}${relPath}`).toString(true),
+		modelUri: (folder, relPath) => monaco.Uri.parse(`${prefixOf(folder)}${relPath}`).toString(true),
 		markers: () =>
 			monaco.editor.getModelMarkers({}).map((m) => ({
 				uri: m.resource.toString(true),
@@ -291,18 +294,22 @@ function settleMarkers(src: MarkerSource, opts: { quietMs?: number; maxMs?: numb
 // READING
 // =============================================================================
 
-/** The uri prefix of an app's models; the closing slash keeps `app` apart from `app-two`. */
-function prefixOf(appId: string): string {
-	return `file:///${appId}/`;
+/**
+ * The uri prefix of an app folder's models, as the dev session names them (devSession.ts appModelUri): by
+ * folder, so a folder that claims another's manifest id never reads as it. The closing slash keeps `app-ui`
+ * apart from `app-ui-two`.
+ */
+function prefixOf(folder: string): string {
+	return `file:///apps/${folder}/`;
 }
 
 function isTypeError(marker: MarkerInfo): boolean {
 	return marker.owner === TYPESCRIPT_OWNER && marker.severity === SEVERITY_ERROR;
 }
 
-/** The app's loaded models as paths inside the app (e.g. `src/App.tsx`); empty when the app is not open. */
-function appModelPaths(src: MarkerSource, appId: string): string[] {
-	const prefix = prefixOf(appId);
+/** The app folder's loaded models as paths inside the app (e.g. `src/App.tsx`); empty when the app is not open. */
+function appModelPaths(src: MarkerSource, folder: string): string[] {
+	const prefix = prefixOf(folder);
 	return src
 		.modelUris()
 		.filter((uri) => uri.startsWith(prefix))
@@ -328,9 +335,9 @@ interface TypeErrorEntry {
 	message: string;
 }
 
-/** The app's type errors, with the build config's (BUILD_CONFIG) apart, since they say nothing about the app. */
-function typeErrorsOf(src: MarkerSource, appId: string): { errors: TypeErrorEntry[]; config: TypeErrorEntry[] } {
-	const prefix = prefixOf(appId);
+/** The app folder's type errors, with the build config's (BUILD_CONFIG) apart, since they say nothing about the app. */
+function typeErrorsOf(src: MarkerSource, folder: string): { errors: TypeErrorEntry[]; config: TypeErrorEntry[] } {
+	const prefix = prefixOf(folder);
 	const all = src
 		.markers()
 		.filter((m) => m.uri.startsWith(prefix) && isTypeError(m))
@@ -345,15 +352,15 @@ function typeErrorsOf(src: MarkerSource, appId: string): { errors: TypeErrorEntr
  * because the editor keeps a deleted file's model, and so are the build config's (BUILD_CONFIG).
  */
 async function appTypeEvidence(src: MarkerSource, app: AppEntry, tsFiles: string[], hide: (text: string) => string): Promise<CheckEvidence> {
-	const appId = app.id;
-	const prefix = appId ? prefixOf(appId) : undefined;
-	const models = new Set(prefix ? src.modelUris().filter((uri) => uri.startsWith(prefix)) : []);
-	if (!appId || !prefix || models.size === 0) return NOT_OPEN_EVIDENCE;
+	// step: the models are the FOLDER's (a dev session opens only a folder with a manifest id)
+	const prefix = prefixOf(app.folder);
+	const models = new Set(src.modelUris().filter((uri) => uri.startsWith(prefix)));
+	if (!app.id || models.size === 0) return NOT_OPEN_EVIDENCE;
 
 	// step: a TypeScript file whose model no live file would get was deleted; its stale errors prove nothing
-	const uriOf = (file: string): string => src.modelUri?.(appId, file) ?? `${prefix}${file}`;
+	const uriOf = (file: string): string => src.modelUri?.(app.folder, file) ?? `${prefix}${file}`;
 	const live = new Set(tsFiles.map(uriOf));
-	const { errors: found, config } = typeErrorsOf(src, appId);
+	const { errors: found, config } = typeErrorsOf(src, app.folder);
 	const gone = found.filter((e) => TYPESCRIPT_FILE.test(e.relPath) && !live.has(e.uri));
 	const errors = found.filter((e) => !gone.includes(e)).sort((a, b) => (a.relPath === b.relPath ? a.line - b.line : a.relPath < b.relPath ? -1 : 1));
 	const checked = tsFiles.filter((file) => models.has(uriOf(file)));
@@ -414,13 +421,13 @@ export async function typesNote(vfs: IWorkspaceFileSystem, markers: () => Promis
 		}
 
 		// step: an app with no models is not open; there is nothing to settle, so do not wait
-		if (!src || appModelPaths(src, app.id).length === 0) return NOT_OPEN;
+		if (!src || appModelPaths(src, folder).length === 0) return NOT_OPEN;
 		await settleMarkers(src);
 
 		// step: the file's own model may only have appeared while settling, so look for it now
-		if (!appModelPaths(src, app.id).includes(relPath)) return NOT_OPEN;
+		if (!appModelPaths(src, folder).includes(relPath)) return NOT_OPEN;
 
-		const all = typeErrorsOf(src, app.id).errors;
+		const all = typeErrorsOf(src, folder).errors;
 		const errors = all.filter((e) => e.relPath === relPath).sort((a, b) => a.line - b.line);
 		const total = all.length;
 		if (errors.length === 0) return `\n\nType errors in this file: none. App total: ${total}.`;

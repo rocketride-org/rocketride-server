@@ -32,8 +32,9 @@
  *    the content cache, and the models' overlays, so `vfs.read()` always
  *    serves the CURRENT truth (the buffer while dirty, the cache/store
  *    otherwise).
- *  - The MODELS: every working-tree TEXT file as a Monaco model (per-app
- *    URI namespace file:///<appId>/...), loaded in one fsReadMany sweep —
+ *  - The MODELS: every working-tree TEXT file as a Monaco model (per-FOLDER
+ *    URI namespace file:///apps/<folder>/..., appModelUri: two folders may
+ *    share a manifest id), loaded in one fsReadMany sweep —
  *    the compiler's input. There is NO editor over them anymore (the
  *    workspace Explorer's file tabs are the editing surface); the session
  *    adopts those tabs' saves off the notification bus and re-renders.
@@ -72,7 +73,7 @@ import type { PackageJsonLike } from 'shared/tools/appdev';
 import { fetchPlatformTypeLibs } from './typesFeed';
 import { linkModules, revokeLink, ensureLexer } from './linker';
 import type { LinkModule, LinkResult } from './linker';
-import { prepareDependencies } from './deps';
+import { prepareDependencies, relinkDependencies } from './deps';
 import type { DependencySet } from './deps';
 import { createAtaEngine } from './ata';
 import type { AtaEngine } from './ata';
@@ -91,6 +92,19 @@ const ENTRY_PATH = 'src/AppDescriptor.ts';
 
 /** Marker owner for the session's diagnostics. */
 const MARKER_OWNER = 'rr-appdev';
+
+/**
+ * The Monaco model URI of one file of an app folder: keyed by the FOLDER, never the manifest id, since two
+ * folders may share an id and must never share models (or the emits cached by model URI). The `apps/`
+ * level keeps the namespace apart from the workspace file tabs' `file:///workspace/` and the type libs'
+ * `file:///node_modules/`. appCheck.ts reads the markers under the same prefix.
+ *
+ * @param folder - The app's folder under apps/.
+ * @param path - The file's path inside the folder.
+ */
+export function appModelUri(folder: string, path: string): string {
+	return `file:///apps/${folder}/${path}`;
+}
 
 /** Renders a feed timestamp ("09:12:11"). */
 function feedTime(): string {
@@ -132,8 +146,8 @@ function dropEmits(uri: string): void {
 // SHARED MONACO STATE — reference-counted across sessions
 // =============================================================================
 
-// Split panels of one app adopt the SAME Monaco models (one per
-// file:///<appId>/ URI), and every session shares the page's one TypeScript
+// Split panels of one app folder adopt the SAME Monaco models (one per
+// file:///apps/<folder>/ URI), and every session shares the page's one TypeScript
 // defaults. Teardown is therefore reference-counted: the closing session
 // releases its claim, and only the LAST release disposes — otherwise closing
 // one panel would yank live models (and the React/platform type libs) out
@@ -211,12 +225,20 @@ export function findAgentOpenedSession(view: Workspace['view'], folder: string):
 // (adoptExternalChanges false) and links the folder's last approved build, never newer files. Every build
 // of such a session from the files asks the folder's boot approval first (`confirm`, the latest show_view's),
 // the first build included. A builder the user opened themselves is not here and keeps the default.
+//
+// Only the agent's opens name a folder in the document key (builderDocKey), so EVERY session mounted from
+// a by-folder key starts held (builderSession), the folder's record here or not: a page reload or a team
+// switch and back restores the document from the workspace, but not this memory-only record. With no record
+// and no approved build, such a session builds nothing (HELD_MESSAGE) until a live agent turn's approval
+// reaches it (check_app's catch-up, or a show_view that holds the folder again) or the user's own Reload
+// preview (approveByUser), which builds and makes that builder the user's from then on.
 
 /** A build a session let through: each module's emitted, uninstrumented source, and the dependencies it linked against. */
 interface ApprovedBuild {
 	readonly sources: ReadonlyMap<string, LinkModule>;
+	/** The dependencies as linked: another session relinks exactly their recorded entry URLs (relinkDependencies), never the live lock map. */
 	readonly deps: DependencySet;
-	/** The package.json the dependencies were settled from: a session other than `scopeKey`'s settles its own from it. */
+	/** The package.json the build was approved with, for the registration meta of a session that relinks it. */
 	readonly pkg: PackageJsonLike;
 	/** The session the dependencies were settled for (their share shims carry its scope key). */
 	readonly scopeKey: string;
@@ -283,8 +305,8 @@ export function isAgentOpenedBuilder(view: Workspace['view'], folder: string): b
 	return agentOpenedFolder(view, folder) !== undefined;
 }
 
-/** What an agent-opened builder shows when it has no approval to ask for a build from the files. */
-const NOT_APPROVED = "Rocket opened this App Builder, and its approval to run the app's files has ended, so nothing newer is shown. Close it and open the app from the Apps list to run its current files.";
+/** What a held builder shows when it has no approval to ask for a build from the files; the preview area offers the Reload preview action beside it. */
+export const HELD_MESSAGE = 'Rocket changed this app. Reload preview to run it.';
 
 // =============================================================================
 // SESSION
@@ -419,8 +441,8 @@ export class WebDevSession {
 	// ── Settling (settled()) ─────────────────────────────────────────────
 	/** File changes being adopted: added in onFsChange, removed when the adoption ends. Covers the gap between a write and `building`. */
 	private readonly adoptions = new Set<Promise<void>>();
-	/** Whether the preview re-renders on its own when a file changes (the constructor's `adoptExternalChanges`). */
-	private readonly adoptsOnItsOwn: boolean;
+	/** Whether the preview re-renders on its own when a file changes (the constructor's `adoptExternalChanges`; approveByUser turns it on). */
+	private adoptsOnItsOwn: boolean;
 	/** A session that does not re-render on its own adopted a change the preview does not show yet; the next build clears it. */
 	private unbuilt = false;
 	/**
@@ -431,8 +453,10 @@ export class WebDevSession {
 	 * record instead (approved), so every session of the folder links the same one.
 	 */
 	private approvedBuild: ApprovedBuild | null = null;
-	/** Whether this is a session of a builder the agent opened (the constructor's `agentOpened`): its builds from the files ask the folder's boot approval first. */
-	public readonly agentOpened: boolean;
+	/** Whether this is a session of a builder the agent opened (the constructor's `agentOpened`) not yet made the user's (approveByUser). */
+	private held: boolean;
+	/** Set when a held build from the files stopped with no approval and the preview shows no build; cleared by the next build. */
+	private awaiting = false;
 	/** The boot approval a catch-up was given, which the build it starts asks again right before it reads the files (confirmFiles). */
 	private nextConfirm: (() => Promise<void>) | null = null;
 	/** The package.json `deps` was settled from. */
@@ -484,7 +508,7 @@ export class WebDevSession {
 	 *   preview keeps running the code it was approved with until catchUp() is called, a reload of the
 	 *   preview included (attachPreview links the last approved build again). The agent's hidden preview
 	 *   passes false; the user's own preview keeps the default. `agentOpened`: a session of a builder the
-	 *   agent opened (isAgentOpenedBuilder on its folder). It adopts no change on its own whatever
+	 *   agent opened (a document opened by folder, builderSession). It adopts no change on its own whatever
 	 *   `adoptExternalChanges` says, links its folder's last approved build when there is one, and asks the
 	 *   folder's boot approval right before any build reads the files, the first one included.
 	 */
@@ -492,8 +516,8 @@ export class WebDevSession {
 		this.appId = appId;
 		this.folder = folder;
 		this.appName = appName;
-		this.agentOpened = opts.agentOpened === true;
-		this.adoptsOnItsOwn = !this.agentOpened && (opts.adoptExternalChanges ?? true);
+		this.held = opts.agentOpened === true;
+		this.adoptsOnItsOwn = !this.held && (opts.adoptExternalChanges ?? true);
 		// The dev container is named by this host: the org's developer id plus
 		// the slug, or local_<slug> before the org has claimed one
 		this.moduleId = devContainerNameOf(appId, client.getAccountInfo()?.organization?.developerId);
@@ -624,34 +648,71 @@ export class WebDevSession {
 		await this.queueBuild();
 	}
 
-	/** The last approved build this session links on a reload: an agent-opened builder's folder's, else its own. */
+	/**
+	 * The last approved build this session links on a reload: a held builder's folder's when the folder's
+	 * record has one, else its own (a held session with no record, restored after a page reload, keeps the
+	 * build a live turn's catch-up approved in it).
+	 */
 	private get approved(): ApprovedBuild | null {
-		return this.agentOpened ? (agentOpenedFolder(this.workspace.view, this.folder)?.approved ?? null) : this.approvedBuild;
+		return this.held ? (agentOpenedFolder(this.workspace.view, this.folder)?.approved ?? this.approvedBuild) : this.approvedBuild;
 	}
 
-	/** Records an approved build where `approved` reads it. */
+	/** Records an approved build where `approved` reads it: the session's own, and a held builder's folder record when there is one. */
 	private setApproved(build: ApprovedBuild): void {
-		if (!this.agentOpened) {
-			this.approvedBuild = build;
-			return;
-		}
+		this.approvedBuild = build;
+		if (!this.held) return;
 		const record = agentOpenedFolder(this.workspace.view, this.folder);
 		if (record) record.approved = build;
 	}
 
 	/**
-	 * The dependencies an approved build links against in this session: its own when this session settled
-	 * them, else settled here once from the package.json the build was approved with (their share shims
-	 * carry the session's scope key), which also refreshes the registration meta from it.
+	 * The dependencies an approved build links against in this session: its own when this session linked
+	 * them, else linked here once from exactly the entry URLs the build recorded (relinkDependencies: their
+	 * share shims carry this session's scope key, and the live lock map is never read), which also refreshes
+	 * the registration meta from the package.json the build was approved with.
 	 */
 	private async approvedDeps(build: ApprovedBuild, scope: Record<string, unknown>): Promise<DependencySet> {
 		if (build.scopeKey === this.scopeKey) return build.deps;
 		if (this.relinkDeps?.build === build) return this.relinkDeps.deps;
-		const deps = await prepareDependencies(this.folder, this.scopeKey, build.pkg, scope, this.workspace.view);
+		const deps = await relinkDependencies(build.deps.entries, this.scopeKey, scope);
 		for (const problem of deps.problems) this.pushError(`[deps] ${problem}`);
 		await this.refreshRegistrationMeta(build.pkg as Record<string, unknown>);
 		this.relinkDeps = { build, deps };
 		return deps;
+	}
+
+	/**
+	 * Whether this is a session of a builder the agent opened (a document opened by folder, builderSession):
+	 * it adopts no change on its own and builds from the files only through an approval. False once the user
+	 * made it theirs (approveByUser).
+	 */
+	get agentOpened(): boolean {
+		return this.held;
+	}
+
+	/**
+	 * Whether a held build from the files stopped for want of an approval while the preview shows no build
+	 * of the app (HELD_MESSAGE): the preview area shows the message and the Reload preview action then.
+	 */
+	get awaitingApproval(): boolean {
+		return this.awaiting;
+	}
+
+	/**
+	 * The user's own approval of this held builder (their Reload preview action): from now on it is the
+	 * user's, adopts every change on its own and builds from the files with nothing asked, as a builder the
+	 * user opened does. The caller reloads the preview, whose attach builds the files. Does nothing on a
+	 * session that is not held.
+	 */
+	approveByUser(): void {
+		if (!this.held) return;
+		this.held = false;
+		this.adoptsOnItsOwn = true;
+		this.nextConfirm = null;
+		this.relinkApproved = false;
+		this.awaiting = false;
+		this.unbuilt = false;
+		this.setWatch({ state: 'idle' });
 	}
 
 	/** Whether the session adopts file changes on its own (false: held, it builds only through an approved catch-up). */
@@ -725,6 +786,16 @@ export class WebDevSession {
 		}
 	}
 
+	/** Whether the document the preview shows now has some build of the app linked into it (not necessarily the latest). */
+	private showsAnyLink(): boolean {
+		if (this.linkedDocument === null) return false;
+		try {
+			return this.previewWindow?.document === this.linkedDocument;
+		} catch {
+			return false;
+		}
+	}
+
 	/** Re-checks the settle waiters; called wherever a settle condition may have changed. */
 	private poke(): void {
 		for (const waiter of [...this.settleWaiters]) waiter();
@@ -785,7 +856,8 @@ export class WebDevSession {
 	 */
 	private wireModel(path: string, text: string): MonacoEditorNs.ITextModel {
 		const monaco = this.monaco!;
-		const uri = monaco.Uri.parse(`file:///${this.appId}/${path}`);
+		// step: by FOLDER: a folder that claims another folder's manifest id never shares its models or emits
+		const uri = monaco.Uri.parse(appModelUri(this.folder, path));
 		const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(text, detectLanguage(path), uri);
 		// step: claim the model — adopted or created, every session holds one
 		// reference, and dispose() releases rather than destroys (split panels)
@@ -918,6 +990,8 @@ export class WebDevSession {
 	 *
 	 * @returns The folder's versions the approval saw, for the build to compare once it has read the files;
 	 *   null when the approval was refused or there is none to ask (the watch says why), and nothing is built.
+	 *   With none to ask (a held builder restored with no record, or whose agent hold ended) it says
+	 *   HELD_MESSAGE, and the preview area offers the user's own Reload preview (approveByUser).
 	 */
 	private async confirmFiles(): Promise<ReadonlyMap<string, number> | null> {
 		for (;;) {
@@ -926,7 +1000,8 @@ export class WebDevSession {
 			const confirm = this.nextConfirm ?? agentOpenedFolder(this.workspace.view, this.folder)?.confirm;
 			if (!confirm) {
 				this.unbuilt = true;
-				this.setWatch({ state: 'error', reason: NOT_APPROVED });
+				this.awaiting = !this.showsAnyLink();
+				this.setWatch({ state: 'error', reason: HELD_MESSAGE });
 				return null;
 			}
 			try {
@@ -936,6 +1011,7 @@ export class WebDevSession {
 				this.unbuilt = true;
 				const reason = err instanceof Error ? err.message : String(err);
 				this.pushConsole('warn', `[approval] ${reason}`);
+				this.awaiting = !this.showsAnyLink();
 				this.setWatch({ state: 'error', reason });
 				return null;
 			}
@@ -1150,6 +1226,7 @@ export class WebDevSession {
 		const confirmed = !relink && this.agentOpened ? await this.confirmFiles() : null;
 		if (!relink && this.agentOpened && !confirmed) return;
 		if (this.disposed) return;
+		this.awaiting = false;
 		const started = performance.now();
 		// step: a build from the models reads them as they stand, so a change adopted from here on is owed again
 		if (!relink) {
@@ -1405,13 +1482,16 @@ export class WebDevSession {
 
 /**
  * The dev session an App Builder document mounts, in the current workspace. A document opened by its
- * FOLDER whose folder the agent's builder holds (isAgentOpenedBuilder) gets an agent-opened session: held,
- * linking the folder's last approved build, building from the files only through the folder's boot
- * approval. Every other document gets the user's default, which re-renders on every save.
+ * FOLDER is only ever the agent's open (builderDocKey), so it ALWAYS gets an agent-opened session, fresh or
+ * restored with the workspace after a page reload or a team switch, whether or not the folder's in-memory
+ * record (holdAgentOpenedBuilder) is there: held, linking the folder's last approved build when there is
+ * one, building from the files only through an approval (the folder's boot approval, a live turn's
+ * catch-up, or the user's own Reload preview, approveByUser). Every other document gets the user's
+ * default, which re-renders on every save.
  *
- * @param opts.byFolder - Whether the document names its folder (`tool:apps/<slug>/<folder>`, builderDocKey).
+ * @param opts.byFolder - Whether the document names its folder (`tool:apps/<slug>/<folder>`, builderDocKey)
+ *   and the user has not made that builder theirs (approveByUser) yet.
  */
 export function builderSession(client: RocketRideClient, appId: string, folder: string, appName: string, opts: { byFolder: boolean }): WebDevSession {
-	const agentOpened = opts.byFolder && isAgentOpenedBuilder(getWorkspace().view, folder);
-	return new WebDevSession(client, appId, folder, appName, agentOpened ? { agentOpened } : {});
+	return new WebDevSession(client, appId, folder, appName, opts.byFolder ? { agentOpened: true } : {});
 }

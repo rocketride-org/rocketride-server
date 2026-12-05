@@ -96,6 +96,11 @@ export async function openWorkspaceFile(path: string, opts: { appByFolder?: bool
 				console.log('[openWorkspaceFile] package.json has no appManifest.id:', `apps/${folder}/package.json`);
 				return false;
 			}
+			// step: a '/' in the id would read as another folder in the document key (parseBuilderDocKey)
+			if (m.id.includes('/')) {
+				console.log('[openWorkspaceFile] appManifest.id contains a "/", so the builder is not opened:', `apps/${folder}/package.json`, m.id);
+				return false;
+			}
 			const name = typeof m.name === 'string' && m.name ? m.name : (pkg.name ?? m.id);
 			docs.openStaticDocument(`tool:apps/${opts.appByFolder ? builderDocKey(m.id, folder) : m.id}`, name);
 			return true;

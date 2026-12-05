@@ -153,6 +153,11 @@ export async function scanApps(): Promise<StoredApp[]> {
 				console.log('[appStore] skipping apps/' + folder + ' — appManifest.id "' + m.id + '" has no slug after its last dot');
 				continue;
 			}
+			// step: a builder document key with a '/' names a folder (builderDocKey), so an id holding one could open another folder's builder
+			if (id.includes('/')) {
+				console.log('[appStore] skipping apps/' + folder + ' — appManifest.id "' + m.id + '" contains a "/"');
+				continue;
+			}
 			apps.push({
 				id,
 				name: typeof m.name === 'string' && m.name ? m.name : (pkg.name ?? id),
@@ -180,6 +185,9 @@ export async function scanApps(): Promise<StoredApp[]> {
  * it; or the slug and the FOLDER, `<slug>/<folder>`, which shows exactly that folder. Two folders may share
  * a manifest id, so every open the agent causes names the folder.
  *
+ * A manifest id holding a '/' would read as a slug and a folder, so it is never opened by id: scanApps
+ * skips it and openWorkspaceFile refuses it.
+ *
  * @param appId - The manifest id; the key holds its slug, as scanApps does.
  * @param folder - The app's folder under apps/, for an open by folder.
  */
@@ -187,10 +195,27 @@ export function builderDocKey(appId: string, folder?: string): string {
 	return folder === undefined ? appId : `${appSlugOf(appId)}/${folder}`;
 }
 
-/** The app id and, for an open by folder, the folder an App Builder document key names (builderDocKey). */
+/**
+ * The app id and, for an open by folder, the folder an App Builder document key names (builderDocKey).
+ * Only the exact shape builderDocKey writes, `<slug>/<folder>` with one '/' and both parts non-empty, is an
+ * open by folder; any other key is an id as it stands (which no scanned app has, so nothing opens).
+ */
 export function parseBuilderDocKey(key: string): { appId: string; folder?: string } {
-	const slash = key.indexOf('/');
-	return slash < 0 ? { appId: key } : { appId: key.slice(0, slash), folder: key.slice(slash + 1) };
+	const match = /^([^/]+)\/([^/]+)$/.exec(key);
+	return match ? { appId: match[1]!, folder: match[2]! } : { appId: key };
+}
+
+/**
+ * The working copy an App Builder document shows (AppBuilderProvider): with `folder` (an open by folder),
+ * exactly that folder and only while its manifest still has the id, never another folder that shares the
+ * id; without it, the first scanned folder with the id, as the Apps list opens it.
+ *
+ * @param apps - The scanned apps (scanApps).
+ * @param appId - The id the document names.
+ * @param folder - The folder the document names, for an open by folder.
+ */
+export function pickStoredApp(apps: readonly StoredApp[], appId: string, folder?: string): StoredApp | null {
+	return apps.find((a) => a.id === appId && (folder === undefined || a.folder === folder)) ?? null;
 }
 
 // =============================================================================
@@ -335,8 +360,10 @@ export async function scaffoldApp(req: ScaffoldRequest, ws: Workspace = getWorks
 
 	// step: refuse a live collision (the form checks too, but the scan can
 	// be stale by the time Create lands)
+	// a store may compare names without case, so a folder differing only in case is the same folder there
 	const existing = await listAppFolders(ws.view);
-	if (existing.includes(folder)) throw new Error(`Folder "${APPDEV_DIR}/${folder}" already exists.`);
+	const taken = existing.find((name) => name.toLowerCase() === folder.toLowerCase());
+	if (taken !== undefined) throw new Error(`Folder "${APPDEV_DIR}/${taken}" already exists.`);
 
 	// step: render the shared template set — identical files to the VSCode
 	// scaffold, so the packed source is host-independent

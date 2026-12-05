@@ -60,6 +60,11 @@ export interface DependencySet {
 	resolve: (specifier: string) => string | null;
 	/** Problems collected while preparing (missing deps, fetch failures). */
 	problems: string[];
+	/**
+	 * The module-source entry URL each dependency was linked from, by package name: what a build linked
+	 * against, which relinkDependencies links again with nothing read from the lock map.
+	 */
+	entries: ReadonlyMap<string, string>;
 }
 
 /** The base module-source URL (the enterprise passthrough swaps in here). */
@@ -70,6 +75,25 @@ const EXTERNAL_SHARES = ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-d
 
 /** Graph ceiling — defense, not policy. */
 const MAX_MODULES_PER_DEP = 200;
+
+/**
+ * An exact semver version (major.minor.patch, an optional pre-release and build): the only lock-map
+ * value that goes into a URL. The lock file is a workspace file anyone (the agent included) can write.
+ */
+const SEMVER_RE = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
+
+/** npm's package name rules: lower case, URL-safe, an optional `@scope/`, at most 214 characters. */
+const NPM_NAME_RE = /^(?:@[a-z0-9-*~][a-z0-9-*._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+
+/** Whether a declared dependency name is a valid npm package name, so it can go into a module-source URL. */
+export function isValidPackageName(name: string): boolean {
+	return name.length <= 214 && NPM_NAME_RE.test(name);
+}
+
+/** Whether a version is an exact semver version, so it can go into a module-source URL. */
+export function isExactVersion(version: unknown): version is string {
+	return typeof version === 'string' && SEMVER_RE.test(version);
+}
 
 // =============================================================================
 // LOCK MAP
@@ -110,11 +134,16 @@ async function readLockMap(folder: string, view: IWorkspaceFileSystem): Promise<
 async function settleVersion(folder: string, name: string, range: string, lock: Record<string, string>, view: IWorkspaceFileSystem): Promise<string> {
 	const existing = lock[name];
 	const rangeKey = `${name}#range`;
-	if (existing && lock[rangeKey] === (range || 'latest')) return existing;
+	if (existing && lock[rangeKey] === (range || 'latest')) {
+		// step: only an exact version goes into a URL; anything else is ignored and the range resolves again
+		if (isExactVersion(existing)) return existing;
+		console.log(`[deps] ${LOCK_FILE} holds ${JSON.stringify(existing)} for ${name}, which is not an exact version; resolving ${range || 'latest'} again`);
+	}
 	const response = await fetch(`${BASE_URL}/${name}@${encodeURIComponent(range || 'latest')}/package.json`);
 	if (!response.ok) throw new Error(`Cannot resolve ${name}@${range || 'latest'}: registry answered ${response.status}.`);
-	const pkg = (await response.json()) as { version?: string };
+	const pkg = (await response.json()) as { version?: unknown };
 	if (!pkg.version) throw new Error(`Cannot resolve ${name}@${range || 'latest'}: no version in its package.json.`);
+	if (!isExactVersion(pkg.version)) throw new Error(`Cannot resolve ${name}@${range || 'latest'}: the registry answered ${JSON.stringify(pkg.version)}, which is not an exact version.`);
 	lock[name] = pkg.version;
 	lock[rangeKey] = range || 'latest';
 	await view.write(`apps/${folder}/${LOCK_FILE}`, `${JSON.stringify(lock, null, '\t')}\n`);
@@ -210,30 +239,61 @@ async function linkDependencyGraph(entryUrl: string, shims: Map<string, string>)
  */
 export async function prepareDependencies(folder: string, appId: string, pkg: PackageJsonLike, scope: Record<string, unknown>, view: IWorkspaceFileSystem = getWorkspaceVfs()): Promise<DependencySet> {
 	const problems: string[] = [];
-	const resolved = new Map<string, string>();
+	const entries = new Map<string, string>();
 
 	// step: platform packages never resolve from the registry
 	const declared = Object.entries((pkg.dependencies as Record<string, string> | undefined) ?? {}).filter(([name]) => !['react', 'react-dom', 'shell', 'rocketride'].includes(name));
 	if (declared.length === 0) {
-		return { resolve: () => null, problems };
-	}
-
-	// step: mint the external share shims the dep graphs rewrite onto
-	const shims = new Map<string, string>();
-	for (const name of EXTERNAL_SHARES) {
-		const moduleObject = scope[name] as Record<string, unknown> | undefined;
-		if (moduleObject) shims.set(name, mintShareShim(appId, name, moduleObject));
+		return { resolve: () => null, problems, entries };
 	}
 
 	const lock = await readLockMap(folder, view);
 	for (const [name, range] of declared) {
+		// step: the name goes into a URL, so only a valid npm package name is resolved
+		if (!isValidPackageName(name)) {
+			problems.push(`${name}: not a valid npm package name, so it is not resolved.`);
+			continue;
+		}
 		try {
-			const version = await settleVersion(folder, name, range, lock, view);
-			const entryUrl = `${BASE_URL}/${name}@${version}?external=react,react-dom`;
-			const blob = await linkDependencyGraph(entryUrl, shims);
-			resolved.set(name, blob);
+			const version = await settleVersion(folder, name, typeof range === 'string' ? range : '', lock, view);
+			entries.set(name, `${BASE_URL}/${name}@${version}?external=react,react-dom`);
 		} catch (err) {
 			problems.push(`${name}: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+	return linkEntries(entries, appId, scope, problems);
+}
+
+/**
+ * Links again exactly the dependencies a build was linked against (DependencySet.entries), for another
+ * preview realm's share scope: the same module-source URLs, with nothing read from or settled into the
+ * lock map, so a lock file changed since cannot change what an approved build runs.
+ *
+ * @param entries - The entry URLs by package name, as the build's DependencySet recorded them.
+ * @param appId - The shim registry key (the session's scope key).
+ * @param scope - The preview realm's share scope (for the external shims).
+ * @returns The dependency set for the linker, with the same entries.
+ */
+export async function relinkDependencies(entries: ReadonlyMap<string, string>, appId: string, scope: Record<string, unknown>): Promise<DependencySet> {
+	return linkEntries(new Map(entries), appId, scope, []);
+}
+
+/** Links each entry URL's module graph against fresh share shims; a dependency that fails is a problem, and the rest still link. */
+async function linkEntries(entries: Map<string, string>, appId: string, scope: Record<string, unknown>, problems: string[]): Promise<DependencySet> {
+	const resolved = new Map<string, string>();
+	if (entries.size > 0) {
+		// step: mint the external share shims the dep graphs rewrite onto
+		const shims = new Map<string, string>();
+		for (const name of EXTERNAL_SHARES) {
+			const moduleObject = scope[name] as Record<string, unknown> | undefined;
+			if (moduleObject) shims.set(name, mintShareShim(appId, name, moduleObject));
+		}
+		for (const [name, entryUrl] of entries) {
+			try {
+				resolved.set(name, await linkDependencyGraph(entryUrl, shims));
+			} catch (err) {
+				problems.push(`${name}: ${err instanceof Error ? err.message : String(err)}`);
+			}
 		}
 	}
 
@@ -244,5 +304,6 @@ export async function prepareDependencies(folder: string, appId: string, pkg: Pa
 			return resolved.get(specifier) ?? resolved.get(root) ?? null;
 		},
 		problems,
+		entries,
 	};
 }

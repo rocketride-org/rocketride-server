@@ -521,7 +521,8 @@ const TOOL_LIST: Readonly<Record<string, Rule>> = {
 	// the turn's Undo puts a deleted file back, but a turn that deletes a folder can't be undone (undo.ts), so a folder has no grant
 	delete_file: ask(async ([path]) => ({ title: `Delete ${text(path)}`, detail: "The turn's Undo can put it back." }), { grant: 'fileDeletes' }),
 	delete_folder: ask(async ([path]) => ({ title: `Delete the folder ${text(path)} and everything in it`, detail: 'There is no undo.' })),
-	deploy_app: ask(async ([appId], n) => ({ title: `Deploy ${await n.app(appId)} as a new version`, detail: 'The server builds it.' }), { grant: 'appDeploys' }),
+	// params are [appId, folder] (appTools.ts): the card names the exact folder that is packed. A folder whose id another folder also claims asks even under the grant (Approvals.rated)
+	deploy_app: ask(async ([appId, folder], n) => ({ title: `Deploy ${text(folder)} as a new version of ${await n.app(appId)}`, detail: 'The server builds it.' }), { grant: 'appDeploys' }),
 	// params are [appId, folder] (Approvals.bootApproved): check_app and use_app run the app's code in a preview signed in as the user; one approval per folder
 	// holds for the turn until the agent changes anything under the folder. The grant never covers an app the agent wrote or deployed (Approvals.rated)
 	[BOOT_ACT]: ask(async ([appId, folder], n) => ({ title: `Run ${await n.app(appId)}'s code in a preview signed in as you`, detail: `The code in ${text(folder)} can run your pipelines, read your files and change your data.` }), { grant: 'appUse' }),
@@ -1057,6 +1058,24 @@ export class Approvals {
 		return deployed(appId) || this.slugTouched(appId);
 	}
 
+	/**
+	 * The other app folders whose manifest id has the slug of `appId`, besides `folder` (deploy_app's act
+	 * params): each would be shipped over by a deploy of `folder`. A folder or id that is not text, or apps
+	 * that can't be listed, count as claimed (`['another folder']`), so the deploy asks.
+	 */
+	private async otherClaimants(appId: unknown, folder: unknown): Promise<string[]> {
+		const slug = typeof appId === 'string' ? appSlugOf(appId) : '';
+		if (!slug || typeof folder !== 'string') return ['another folder'];
+		const own = normPath(folder);
+		try {
+			const apps = await readApps(this.o.vfs, () => false);
+			return apps.filter((app) => app.id !== undefined && appSlugOf(app.id) === slug && normPath(app.path) !== own).map((app) => app.path);
+		} catch (err) {
+			console.log(`[agent] the apps could not be listed, so another folder may claim ${text(appId)}: ${messageOf(err)}`);
+			return ['another folder'];
+		}
+	}
+
 	/** Whether the agent touched any app folder whose manifest has the slug of `appId` (agentTouched); apps that can't be listed count as touched. */
 	private async slugTouched(appId: unknown): Promise<boolean> {
 		const slug = typeof appId === 'string' ? appSlugOf(appId) : '';
@@ -1078,6 +1097,22 @@ export class Approvals {
 	private async rated(act: ToolAct): Promise<Rule> {
 		const rule = rate(act.name, act.params, true, this.o.runs, this.o.vfs);
 		if (rule !== FREE && rule.tier === 'ask' && rule.grant && (act.name === BOOT_ACT || PIPELINE_RUNS.has(act.name)) && (await this.agentMade(act))) return { ...rule, grant: undefined };
+		// step: a deploy of a folder whose app id another folder also claims ships this folder as that app's next version, so it asks with no grant
+		if (rule !== FREE && rule.tier === 'ask' && act.name === DEPLOY_APP) {
+			const others = await this.otherClaimants(act.params[0], act.params[1]);
+			if (others.length > 0) {
+				const own = rule.card;
+				const note = `Another folder also claims this app id (${others.join(', ')}), so this replaces what that app ships as its next version.`;
+				return {
+					...rule,
+					grant: undefined,
+					card: async (params, n) => {
+						const base = await own(params, n);
+						return { ...base, detail: [base.detail, note].filter(Boolean).join(' ') };
+					},
+				};
+			}
+		}
 		const listed = listedRule(act.name, true);
 		if (rule !== FREE || listed === FREE || listed.tier !== 'ask' || !listed.target) return rule;
 		return (await this.moved(listed.target(act.params))) === null ? rule : listed;

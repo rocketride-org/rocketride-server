@@ -49,15 +49,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { appSlugOf, devContainerNameOf, registryIdOf } from 'rocketride';
 import type { CSSProperties } from 'react';
-import { useShellConnection, ConnectionManager, scopedPrefs } from 'shell';
+import { useShellConnection, ConnectionManager, scopedPrefs, Button, EmptyState } from 'shell';
 import { AppBuilderScreen } from 'shared/tools/appdev/views';
 import type { AppSummary } from 'shared/tools/appdev';
-import { readAppPackage, scanApps } from './session/appStore';
+import { pickStoredApp, readAppPackage, scanApps } from './session/appStore';
 import { getWorkspaceVfs } from '../workspace/vfs/workspace';
 import type { StoredApp } from './session/appStore';
 import { createWebAppBuilderHost } from './session/webHost';
 import { createDevPreviewPage } from './session/devPreviewPage';
-import { builderSession, type WebDevSession } from './session/devSession';
+import { builderSession, HELD_MESSAGE, type WebDevSession } from './session/devSession';
 import { answerPreviewMessage } from './session/previewHandshake';
 import { appPrefsStore } from '../devtools/devToolPins';
 
@@ -106,6 +106,16 @@ const styles: Record<string, CSSProperties> = {
 		background: 'var(--rr-bg-default)',
 		borderRadius: 'inherit',
 	},
+	// Over the preview while a held builder waits for an approval: the message and the user's Reload preview.
+	heldOverlay: {
+		position: 'absolute',
+		inset: 0,
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'center',
+		padding: 16,
+		background: 'var(--rr-bg-default)',
+	},
 };
 
 // =============================================================================
@@ -120,12 +130,15 @@ const styles: Record<string, CSSProperties> = {
  * @param props.liveUrl - The rrdev linked-preview URL.
  * @param props.reloadSeq - Bumping remounts the iframe.
  * @param props.onIframe - Exposes the live iframe element to the provider.
+ * @param props.held - The held builder's message and Reload preview action, shown over the preview while
+ *   it waits for an approval with nothing built (WebDevSession.awaitingApproval); null otherwise.
  */
 const PreviewSurface: React.FC<{
 	liveUrl: string;
 	reloadSeq: number;
 	onIframe: (el: HTMLIFrameElement | null) => void;
-}> = ({ liveUrl, reloadSeq, onIframe }) => {
+	held: { onReload: () => void } | null;
+}> = ({ liveUrl, reloadSeq, onIframe, held }) => {
 	const [loaded, setLoaded] = useState(false);
 	// step: a reload starts hidden again
 	useEffect(() => {
@@ -142,6 +155,15 @@ const PreviewSurface: React.FC<{
 					style={{ ...styles.iframe, visibility: loaded ? 'visible' : 'hidden' }}
 					onLoad={() => setLoaded(true)}
 				/>
+				{held && (
+					<div style={styles.heldOverlay}>
+						<EmptyState
+							title={HELD_MESSAGE}
+							description="Rocket's changes run only once you or a Rocket chat approves them."
+							action={<Button variant="primary" small onClick={held.onReload}>Reload preview</Button>}
+						/>
+					</div>
+				)}
 			</div>
 		</div>
 	);
@@ -174,7 +196,7 @@ const AppBuilderProvider: React.FC<{
 		let cancelled = false;
 		void scanApps().then((apps) => {
 			// step: an open by folder shows that folder only, and only while its manifest still has the id
-			if (!cancelled) setStored(apps.find((a) => a.id === appId && (folder === undefined || a.folder === folder)) ?? null);
+			if (!cancelled) setStored(pickStoredApp(apps, appId, folder));
 		});
 		return () => {
 			cancelled = true;
@@ -189,13 +211,15 @@ const AppBuilderProvider: React.FC<{
 	const storedFolder = stored?.folder;
 	const storedName = stored?.name;
 	const [session, setSession] = useState<WebDevSession | null>(null);
+	/** Set by the user's Reload preview on a held builder (approveByUser): this builder is the user's from then on, a re-scan's new session too. */
+	const userApprovedRef = useRef(false);
 	useEffect(() => {
 		if (!client || !storedFolder || storedName === undefined) return;
-		// step: a builder the agent opened (show_view, by folder) adopts no change on its own while its document
-		// stays open, and every session of it, a split's or a re-scan's too, links the folder's last approved
-		// build and builds the files only through the folder's boot approval. One the user opened keeps the
-		// default and re-renders on every save
-		const next = builderSession(client, appId, storedFolder, storedName, { byFolder: folder !== undefined });
+		// step: a builder opened by folder is the agent's (show_view), fresh or restored after a page reload: it
+		// adopts no change on its own, and every session of it, a split's or a re-scan's too, links the folder's
+		// last approved build and builds the files only through an approval. One the user opened, or made theirs
+		// with Reload preview, keeps the default and re-renders on every save
+		const next = builderSession(client, appId, storedFolder, storedName, { byFolder: folder !== undefined && !userApprovedRef.current });
 		setSession(next);
 		void next.open();
 		return () => {
@@ -208,6 +232,30 @@ const AppBuilderProvider: React.FC<{
 	const [reloadSeq, setReloadSeq] = useState(0);
 	const iframeRef = useRef<HTMLIFrameElement | null>(null);
 	const debugWindowRef = useRef<Window | null>(null);
+
+	// ── Held with nothing approved ───────────────────────────────────────
+	// A held builder (the agent's, by folder) whose build stopped for want of an approval, with no build in
+	// the preview, says so over the preview and offers the user's own Reload preview.
+	const [awaitingApproval, setAwaitingApproval] = useState(false);
+	useEffect(() => {
+		if (!session) {
+			setAwaitingApproval(false);
+			return;
+		}
+		const off = session.subscribeWatch(() => setAwaitingApproval(session.awaitingApproval));
+		return () => {
+			off();
+		};
+	}, [session]);
+
+	/** The user's Reload preview: on a held builder it is the user's own approval (approveByUser), then the preview reloads and builds. */
+	const reloadPreview = useCallback((): void => {
+		if (session?.agentOpened) {
+			userApprovedRef.current = true;
+			session.approveByUser();
+		}
+		setReloadSeq((n) => n + 1);
+	}, [session]);
 
 	// ── Preview session (parity with the VS Code panel) ──────────────────
 	// Two principals, one precedence: the PREVIEW's own session (an explicit
@@ -350,7 +398,7 @@ const AppBuilderProvider: React.FC<{
 			hasReviewLadder,
 			previewUrl: liveUrl,
 			session,
-			onReloadPreview: () => setReloadSeq((n) => n + 1),
+			onReloadPreview: reloadPreview,
 			onOpenDebugTab: () => {
 				// step: open the LIVE preview as a first-class tab; the
 				// message handler above adopts it as the injection target
@@ -358,7 +406,7 @@ const AppBuilderProvider: React.FC<{
 			},
 			onSetInheritAuth: setInheritAuth,
 		});
-	}, [client, stored, appId, liveUrl, session, appdevPrefs]);
+	}, [client, stored, appId, liveUrl, session, appdevPrefs, reloadPreview]);
 
 	// ── Live manifest facts for the header ──────────────────────────────
 	// `stored` stays FROZEN on purpose (the dev-session effect keys on its
@@ -416,6 +464,7 @@ const AppBuilderProvider: React.FC<{
 						onIframe={(el) => {
 							iframeRef.current = el;
 						}}
+						held={awaitingApproval ? { onReload: reloadPreview } : null}
 					/>
 				}
 			/>

@@ -41,7 +41,7 @@ import { AGENT_MODEL_KEY, APPROVAL_SETTING_KEYS } from 'shared/tools/toolSetting
 import { getDocs } from '../docs';
 import { appPrefsStore } from '../surfaces/devtools/devToolPins';
 import { scaffoldApp } from '../surfaces/preview/session/appStore';
-import { findAgentOpenedSession, findDevSession, holdAgentOpenedBuilder, renewAgentOpenedBuilder, type WebDevSession } from '../surfaces/preview/session/devSession';
+import { findAgentOpenedSession, findDevSession, holdAgentOpenedBuilder, isAgentOpenedBuilder, renewAgentOpenedBuilder, type WebDevSession } from '../surfaces/preview/session/devSession';
 import { packAppSource } from '../surfaces/preview/session/pack';
 import { openWorkspaceFile } from '../surfaces/workspace/vfs/openWorkspaceFile';
 import { getWorkspace, listStoredDir, type Workspace } from '../surfaces/workspace/vfs/workspace';
@@ -321,15 +321,24 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 			if (users) return showBeside(docs, view, conversationId, users);
 			const uri = builderUri(app.id, app.folder);
 			const open = docs.getState().documents[uri] !== undefined;
+			const held = isAgentOpenedBuilder(ws.view, app.folder);
 			// step: the agent's builder of the folder, open from an earlier call, asks this chat from now on
-			if (open) renewAgentOpenedBuilder(ws.view, app.folder, confirmBuild);
-			const opening = open ? null : holdUntilClosed(docs, uri, () => holdAgentOpenedBuilder(ws.view, app.folder, confirmBuild));
+			if (open && held) renewAgentOpenedBuilder(ws.view, app.folder, confirmBuild);
+			// step: a builder open with no hold (restored after a page reload or a team switch: the record is memory
+			// only) is held again until its document closes, so its builds ask this chat
+			const opening = open && held ? null : holdUntilClosed(docs, uri, () => holdAgentOpenedBuilder(ws.view, app.folder, confirmBuild));
 			try {
 				await showBeside(docs, view, conversationId, uri);
 			} finally {
 				opening?.settle();
 			}
-			if (opening) await firstBuild(app, ws, FIRST_BUILD_LIMIT_MS);
+			if (!open) {
+				await firstBuild(app, ws, FIRST_BUILD_LIMIT_MS);
+				return;
+			}
+			// step: a restored builder waiting with nothing approved builds now, through the approval just handed it
+			const waiting = held ? null : findAgentOpenedSession(ws.view, app.folder);
+			if (waiting?.awaitingApproval) void waiting.rebuild();
 		},
 		// step: a conversation's chat is gone when its last tab closes or this team's editor area goes. A tab a
 		// layout change draws again keeps its document in Documents, so that is no close (the canvas tells the

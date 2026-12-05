@@ -27,8 +27,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ConnectionManager, Documents, type LayoutNode, type RocketRideClient } from 'shell';
 import type { WatchStatus } from 'shared/tools/appdev';
-import { builderDocKey, parseBuilderDocKey } from '../surfaces/preview/session/appStore';
-import { builderSession, findAgentOpenedSession, findDevSession, holdAgentOpenedBuilder, WebDevSession } from '../surfaces/preview/session/devSession';
+import { builderDocKey, parseBuilderDocKey, pickStoredApp, type StoredApp } from '../surfaces/preview/session/appStore';
+import { appModelUri, builderSession, findAgentOpenedSession, findDevSession, HELD_MESSAGE, holdAgentOpenedBuilder, WebDevSession } from '../surfaces/preview/session/devSession';
 import { createWorkspace } from '../surfaces/workspace/vfs/workspace';
 import { createRocketAgentHost } from './agentHost';
 import { RunRecorder } from './appPage';
@@ -205,7 +205,7 @@ test("a builder the agent opened is held by its FOLDER: every session of that fo
 		if (refusal) throw refusal;
 	});
 
-	// step: only a document opened by that folder is the agent's; the user's open by id, and another folder, keep the default
+	// step: every document opened by a folder is the agent's (only its opens name one), held whether or not the folder is; the user's open by id keeps the default
 	const agents = builderSession(client, 'daybook', 'daybook-ui', 'Daybook', { byFolder: true });
 	const split = builderSession(client, 'daybook', 'daybook-ui', 'Daybook', { byFolder: true });
 	const usersOwn = builderSession(client, 'daybook', 'daybook-ui', 'Daybook', { byFolder: false });
@@ -216,7 +216,7 @@ test("a builder the agent opened is held by its FOLDER: every session of that fo
 			[true, false],
 			[true, false],
 			[false, true],
-			[false, true],
+			[true, false],
 		]
 	);
 	assert.equal(findAgentOpenedSession(ws.view, 'daybook-ui'), agents);
@@ -251,12 +251,128 @@ test("a builder the agent opened is held by its FOLDER: every session of that fo
 	assert.deepEqual(asked, ['boot', 'boot'], 'the split linked the approved build with no ask');
 	assert.match(JSON.stringify(splitStatuses[splitStatuses.length - 1]), /has no src\/AppDescriptor\.ts/);
 
-	// step: once the document closed (the hold released), a new session of the folder is the user's own again
+	// step: once the hold is released, a by-folder document is still the agent's open, so its new session starts held
 	for (const session of [agents, split, usersOwn, other]) session.dispose();
 	release();
 	const after = builderSession(client, 'daybook', 'daybook-ui', 'Daybook', { byFolder: true });
-	assert.deepEqual([after.agentOpened, after.adoptsExternalChanges], [false, true]);
+	assert.deepEqual([after.agentOpened, after.adoptsExternalChanges], [true, false]);
 	after.dispose();
+});
+
+/** A stand-in preview realm: the dev hooks a build needs, recording each app id registered into it. */
+function fakePreview(): { win: Window; linked: string[] } {
+	const linked: string[] = [];
+	const win = { closed: false, document: {}, __rrShellDev: { version: 2, getShareScope: () => ({}), registerLocalApp: (id: string) => void linked.push(id), invalidateApp: () => undefined } } as unknown as Window;
+	return { win, linked };
+}
+
+/** A session's private parts the build reaches, standing in for Monaco and the preview shell, which node has not. */
+type SessionInner = { monaco: unknown; previewWindow: Window | null; queueBuild(): Promise<void> };
+
+test("a builder restored from a by-folder key with no hold in memory (a page reload, a team switch and back) starts held: it builds nothing and says so until a live turn's approval reaches it, and the user's Reload preview makes it theirs", async (t) => {
+	const client = { fsListDir: async () => ({ entries: [] }), getAccountInfo: () => null } as unknown as RocketRideClient;
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'restored' } });
+	const NO_DESCRIPTOR = /has no src\/AppDescriptor\.ts/;
+	const mount = (): { session: WebDevSession; inner: SessionInner; statuses: WatchStatus[]; linked: string[] } => {
+		const session = builderSession(client, 'daybook', 'daybook-ui', 'Daybook', { byFolder: true });
+		const statuses: WatchStatus[] = [];
+		session.subscribeWatch((status) => void statuses.push(status));
+		const inner = session as unknown as SessionInner;
+		const preview = fakePreview();
+		inner.monaco = {};
+		inner.previewWindow = preview.win;
+		return { session, inner, statuses, linked: preview.linked };
+	};
+
+	// step: restored with no record: held, and its first build reads nothing and says why
+	const restored = mount();
+	assert.deepEqual([restored.session.agentOpened, restored.session.adoptsExternalChanges], [true, false]);
+	await restored.inner.queueBuild();
+	assert.deepEqual(restored.statuses[restored.statuses.length - 1], { state: 'error', reason: HELD_MESSAGE });
+	assert.equal(HELD_MESSAGE, 'Rocket changed this app. Reload preview to run it.');
+	assert.equal(restored.session.awaitingApproval, true, 'the preview area offers Reload preview');
+	assert.deepEqual(restored.linked, [], 'nothing was linked');
+
+	// step: a live turn's show_view holds the folder again: the next build asks its approval, then reads the files
+	const asked: string[] = [];
+	const release = holdAgentOpenedBuilder(ws.view, 'daybook-ui', async () => void asked.push('show_view'));
+	await restored.inner.queueBuild();
+	assert.deepEqual(asked, ['show_view']);
+	assert.match(JSON.stringify(restored.statuses[restored.statuses.length - 1]), NO_DESCRIPTOR, 'approved, the build read the files');
+	assert.equal(restored.session.awaitingApproval, false);
+	release();
+
+	// step: another restored session, and a live turn's catch-up (check_app): it asks, then the build asks the same approval again and reads
+	const checked = mount();
+	await checked.inner.queueBuild();
+	assert.equal(checked.session.awaitingApproval, true);
+	await checked.session.catchUp({ force: true, confirm: async () => void asked.push('check_app') });
+	await checked.session.settled({ limitMs: 2_000 });
+	assert.deepEqual(asked, ['show_view', 'check_app', 'check_app']);
+	assert.match(JSON.stringify(checked.statuses[checked.statuses.length - 1]), NO_DESCRIPTOR);
+
+	// step: the user's Reload preview is their own approval: the builder is theirs, and builds with nothing asked
+	const users = mount();
+	await users.inner.queueBuild();
+	assert.equal(users.session.awaitingApproval, true);
+	users.session.approveByUser();
+	assert.deepEqual([users.session.agentOpened, users.session.adoptsExternalChanges, users.session.awaitingApproval], [false, true, false]);
+	await users.inner.queueBuild();
+	assert.match(JSON.stringify(users.statuses[users.statuses.length - 1]), NO_DESCRIPTOR);
+	assert.deepEqual(asked, ['show_view', 'check_app', 'check_app'], 'nothing more was asked');
+	for (const { session } of [restored, checked, users]) session.dispose();
+});
+
+test("the provider's open by folder picks the NAMED folder when two folders carry the identical manifest id; an open by id keeps the first; a folder whose id changed opens nothing", () => {
+	const apps: StoredApp[] = [
+		{ id: 'b', name: 'Imposter', folder: 'a-ui', version: '', description: '' },
+		{ id: 'b', name: 'B', folder: 'b-ui', version: '', description: '' },
+	];
+	assert.equal(pickStoredApp(apps, 'b', 'b-ui')?.name, 'B');
+	assert.equal(pickStoredApp(apps, 'b', 'a-ui')?.name, 'Imposter');
+	assert.equal(pickStoredApp(apps, 'b')?.folder, 'a-ui', 'an open by id shows the first scanned folder, as the Apps list does');
+	assert.equal(pickStoredApp(apps, 'b', 'c-ui'), null);
+	assert.equal(pickStoredApp(apps, 'zz', 'b-ui'), null, "a folder whose manifest no longer has the key's id");
+});
+
+test('a builder document key is read as an open by folder only in the exact shape builderDocKey writes; any other key is an id as it stands', () => {
+	assert.deepEqual(parseBuilderDocKey(builderDocKey('acme.b', 'b-ui')), { appId: 'b', folder: 'b-ui' });
+	assert.deepEqual(parseBuilderDocKey('b'), { appId: 'b' });
+	for (const key of ['b/apps/b-ui', 'a/b/c', '/b-ui', 'b/', '//']) assert.deepEqual(parseBuilderDocKey(key), { appId: key }, key);
+});
+
+test('two folders with the identical manifest id get distinct Monaco model URIs, keyed by folder, and two sessions of one folder share one model', async (t) => {
+	const client = { fsListDir: async () => ({ entries: [] }), getAccountInfo: () => null } as unknown as RocketRideClient;
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'models' } });
+	// step: a Monaco stand-in that keeps one model per URI, as the real one does
+	const models = new Map<string, object>();
+	const monaco = {
+		Uri: { parse: (text: string) => ({ toString: () => text }) },
+		editor: {
+			getModel: (uri: { toString(): string }) => models.get(uri.toString()) ?? null,
+			createModel: (text: string, _language: string, uri: { toString(): string }) => {
+				const model = { uri, getValue: () => text, onDidChangeContent: () => ({ dispose: () => undefined }), dispose: () => void models.delete(uri.toString()) };
+				models.set(uri.toString(), model);
+				return model;
+			},
+		},
+	};
+	const wire = (session: WebDevSession): object => {
+		(session as unknown as { monaco: unknown }).monaco = monaco;
+		return (session as unknown as { wireModel(path: string, text: string): object }).wireModel('src/App.tsx', 'export default 1;');
+	};
+	const agents = new WebDevSession(client, 'b', 'a-ui', 'Imposter');
+	const users = new WebDevSession(client, 'b', 'b-ui', 'B');
+	const split = new WebDevSession(client, 'b', 'b-ui', 'B');
+	const [a, b, b2] = [wire(agents), wire(users), wire(split)];
+	assert.deepEqual([...models.keys()], [appModelUri('a-ui', 'src/App.tsx'), appModelUri('b-ui', 'src/App.tsx')]);
+	assert.deepEqual([...models.keys()], ['file:///apps/a-ui/src/App.tsx', 'file:///apps/b-ui/src/App.tsx']);
+	assert.notEqual(a, b, 'the folders never share a model');
+	assert.equal(b, b2, "a split of one folder shares that folder's model");
+	for (const session of [agents, users, split]) session.dispose();
+	assert.equal(models.size, 0, 'the last session of each folder disposed its model');
 });
 
 test("a hidden preview's runs are stopped when it goes: one the app started through the preview's own client, one that client refuses through the builder's, and one the app found already running not at all", async () => {
