@@ -84,6 +84,21 @@ test('an empty credential is not recorded, and an account with no user has no id
 	assert.equal(ALICE_ACME, 'alice/acme');
 });
 
+test("an entry made while the account was not known is claimed when the account arrives, so another account never adopts it", () => {
+	const sessions = createTakenSessions();
+	const backlogs = createBuilderMemory(() => ({ console: [] as string[], errors: [] as string[] }));
+	// The builder mounts offline and takes a handoff, rows arrive
+	const atMount = backlogs.of('acme.shop', UNKNOWN);
+	sessions.take('acme.shop', UNKNOWN, 'window', 'alice-token');
+	atMount.console.push("alice's build output");
+	// Alice's account arrives while the builder stays mounted: it follows the account (AppWebview), claiming both
+	assert.equal(backlogs.of('acme.shop', ALICE_ACME), atMount, 'the same arrays: claimed, not replaced');
+	assert.equal(sessions.of('acme.shop', ALICE_ACME).authToken, 'alice-token');
+	// Later another account mounts the builder: nothing of Alice's is handed over
+	assert.deepEqual(backlogs.of('acme.shop', BOB_ACME), { console: [], errors: [] });
+	assert.deepEqual(sessions.of('acme.shop', BOB_ACME), { authToken: '', previewToken: '' });
+});
+
 test("the Console and Errors backlogs outlive the builder's unmount: the next mount gets the same rows", () => {
 	const backlogs = createBuilderMemory(() => ({ console: [] as string[], errors: [] as string[] }));
 	// The builder pushes into the arrays it was given at mount

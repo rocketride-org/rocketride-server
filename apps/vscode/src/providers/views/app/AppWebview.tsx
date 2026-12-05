@@ -560,6 +560,30 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 	const consoleBuffer = useRef<ConsoleRow[]>(feedBacklog.console);
 	const errorBuffer = useRef<AppErrorRow[]>(feedBacklog.errors);
 
+	// The webview's memory follows the account while this builder is mounted,
+	// not only at its mount: an entry made while the account was not known is
+	// claimed at once by the identity that arrives (before any other identity
+	// could mount and adopt it), and a different known identity moves the
+	// backlogs and the preview credentials to its own, fresh entry. A moment
+	// with no known account changes nothing.
+	useEffect(() => {
+		const follow = (): void => {
+			const identity = sessionIdentityOf(currentAccountOf(cm));
+			if (!identity) return;
+			const backlog = FEED_BACKLOGS.of(stampedAppId, identity);
+			const session = TAKEN_SESSIONS.of(stampedAppId, identity);
+			// The same entry (this identity's, or adopted just now): nothing moves
+			if (backlog.console === consoleBuffer.current) return;
+			consoleBuffer.current = backlog.console;
+			errorBuffer.current = backlog.errors;
+			setAuthToken(session.authToken);
+			setPreviewToken(session.previewToken);
+		};
+		follow();
+		const offs = [cm.on('shell:accountUpdate', follow), cm.on('shell:statusChange', follow), cm.on('shell:login', follow), cm.on('shell:logout', follow)];
+		return () => offs.forEach((off) => off());
+	}, [cm, stampedAppId]);
+
 	// Push a row into a bounded backlog (oldest dropped past FEED_BACKLOG),
 	// then fan it out to the currently-subscribed listeners. Stable identities
 	// ([] deps) so message handlers can depend on them without churn.
