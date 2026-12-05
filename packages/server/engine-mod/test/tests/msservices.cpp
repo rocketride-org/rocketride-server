@@ -771,3 +771,70 @@ TEST_CASE(
         REQUIRE(added == 0);
     }
 }
+
+TEST_CASE(
+    "sharepoint: a drive listed in two pages hands each file to the scan "
+    "once, in order",
+    "[paging-proof]") {
+    // The scan's listing of a drive (scanObjects -> getItems ->
+    // getItemsAndFolders -> getItems(siteId, driveId, itemId) ->
+    // requestValuesWithCallBack on <drive>/items/<root>/delta): page one
+    // holds A and B and an @odata.nextLink, page two holds C and D and the
+    // @odata.deltaLink. requestValuesWithCallBack left page one's values in
+    // its container after the first callback, so page two's callback handed
+    // A and B out again
+    using namespace msservices_test;
+    auto base = std::make_shared<Text>();
+    test::StandInProxy graph{[base](const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (request.method == "GET" && request.path == "/v1.0/sites/")
+            return reply(200, R"({"value": [{"id": "site-2",
+                "displayName": "Archive"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives")
+            return reply(200, R"({"value": [{"id": "drive-1",
+                "name": "Documents"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root")
+            return reply(200, R"({"id": "root-1"})");
+        if (request.path ==
+            "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
+            const auto file = [](TextView id, TextView name) {
+                return _ts(R"({"id": ")", id, R"(", "name": ")", name,
+                           R"(", "size": 5, "file": {},
+                    "createdDateTime": "2026-01-01T00:00:00Z",
+                    "lastModifiedDateTime": "2026-01-02T00:00:00Z",
+                    "parentReference": {"id": "root-1",
+                        "path": "/drives/drive-1/root:"}})");
+            };
+            const auto delta = _ts(
+                *base, "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta");
+            if (request.query.find("skiptoken=page2") == Text::npos)
+                return reply(200, _ts(R"({"value": [)", file("item-a", "A.txt"),
+                                      ",", file("item-b", "B.txt"),
+                                      R"(], "@odata.nextLink": ")", delta,
+                                      R"(?$skiptoken=page2"})"));
+            return reply(
+                200, _ts(R"({"value": [)", file("item-c", "C.txt"), ",",
+                         file("item-d", "D.txt"), R"(], "@odata.deltaLink": ")",
+                         delta, R"(?token=next"})"));
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    *base = graph.url();
+    StandInEndpoints endpoints{graph};
+
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    std::vector<Text> files;
+    engine::store::Path path{"Archive/Documents"};
+    REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, [&](Entry &entry) {
+        if (!entry.isContainer()) files.push_back(entry.name());
+        return Error{};
+    }));
+
+    Text emitted;
+    for (const auto &name : files) emitted += _ts(emitted ? ", " : "", name);
+    INFO("the scan emitted " << files.size() << " files: " << emitted.c_str());
+    REQUIRE(files == std::vector<Text>{"A.txt", "B.txt", "C.txt", "D.txt"});
+}

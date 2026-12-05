@@ -767,11 +767,11 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
     auto values = graphValues(responseValue, url);
     if (!values) return values.ccode();
     msContainer.pushValues(*values);
-    // callback
-    if (auto callbackCcode = callback(msContainer)) {
+    // callback, then the page is done: left in the container, its entries
+    // were handed out again with the next page's
+    if (auto callbackCcode = callback(msContainer))
         MONERR(warning, Ec::Warning, "Call back failed");
-        msContainer.cleanValues();
-    }
+    msContainer.cleanValues();
     // get next link values
     while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
         // check if config has expired: a sign-in that fails here stops the
