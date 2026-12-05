@@ -4,28 +4,29 @@
 // =============================================================================
 
 /**
- * What a Play offers in an organization that has no developer id.
+ * What an organization with no developer id may do: nothing, until an org
+ * admin registers one.
  *
  * Every run is named `<developerId>.<pipeline>.<source>`, and the id is the
  * organization's: an org admin claims it once. An organization that has
- * none cannot run a pipeline; it registers first (Rod's ruling, item 54).
- * So a Play there is not an error to read and dismiss, it is an OFFER: what
- * is missing, and the action that supplies it, in the same dialog.
+ * none cannot run, deploy or publish anything; it registers first (Rod's
+ * ruling, item 54, and the developer-id gate of 2026-12-05). On SaaS the
+ * UI says so before anything else: Rocket Builder and every VS Code view
+ * that edits or runs open on the gate page (DeveloperIdGate) until the id
+ * is set ({@link developerGateOf} decides).
  *
- * Two ways in, one offer:
+ * Behind the gate, a run that is still asked for without an id fails with
+ * one plain sentence ({@link DEVELOPER_REQUIRED_MESSAGE}):
  * - the host already knows the account has no id: Play asks nothing of the
- *   server, starts nothing, and shows the offer;
+ *   server and starts nothing;
  * - the host could not tell (or the account changed under it) and the
  *   server refuses the run: the refusal is recognised by its CODE and what
  *   it says the account REQUIRES (`requires: 'developerId'`), never by its
- *   words, and shows the same offer. The field alone is not enough: a
- *   malformed developer segment in an address is refused with the same
- *   code and field, by an organization that has an id.
- *
- * Rocket Builder shows the offer in the shell's ConfirmDialog
- * (DeveloperRequiredDialog); the agent's client tool tells the model the
- * same thing in a sentence (DEVELOPER_REQUIRED_GUIDANCE). The words live
- * here once.
+ *   words. The field alone is not enough: a malformed developer segment in
+ *   an address is refused with the same code and field, by an organization
+ *   that has an id.
+ * The agent's client tool tells the model the same thing in a sentence
+ * (DEVELOPER_REQUIRED_GUIDANCE). The words live here once.
  *
  * Pure: tested under node:test without a server.
  */
@@ -40,33 +41,27 @@ export const TASK_INVALID_ARGUMENT = 'TASK_INVALID_ARGUMENT';
 /** What that refusal says the account requires when the organization has no developer id to run under. */
 export const DEVELOPER_ID_REQUIRED = 'developerId';
 
-/** The label of the choice that claims the id. */
-export const REGISTER_DEVELOPER_ID = 'Register';
+/** What a Play in an organization with no developer id fails with: what is missing, and where it is set. */
+export const DEVELOPER_REQUIRED_MESSAGE = 'Your organization has no developer id, so nothing can run yet. An org admin registers it on the page RocketRide opens with.';
 
 /** What the agent's client tool adds to that refusal, for the model. */
 export const DEVELOPER_REQUIRED_GUIDANCE =
-	"The user's organization has no developer id, so no pipeline can run until an org admin registers one. Tell the user to press Play on the pipeline, which offers the registration, and stop; do not call use again until they say it is done.";
+	"The user's organization has no developer id, so no pipeline can run until an org admin registers one on the page RocketRide opens with. Tell the user that, and stop; do not call use again until they say it is done.";
 
 // =============================================================================
 // TYPES
 // =============================================================================
 
-/** The offer a host shows in place of a run. */
-export interface IDeveloperOffer {
-	/** The dialog's title. */
-	title: string;
-	/** What is missing and what registering does, in plain sentences. */
-	message: string;
-	/**
-	 * Whether this viewer may register: true for an org admin, false for a
-	 * member (the offer then says who to ask and has no form), undefined
-	 * when the host cannot tell (the form shows and the server decides).
-	 */
+/** What the developer-id gate decides for the signed-in account ({@link developerGateOf}). */
+export interface IDeveloperGate {
+	/** True when the UI must show only the gate page: a SaaS organization known to have no developer id. */
+	blocked: boolean;
+	/** Whether the viewer may register: true for an org admin, false for a member, undefined when the host cannot tell. */
 	canRegister: boolean | undefined;
-	/** The registering choice; the acknowledging one for a member. */
-	confirmLabel: string;
-	/** The choice that leaves things as they are. */
-	cancelLabel: string;
+	/** The signed-in organization's id, when the account names one. */
+	organizationId?: string;
+	/** The signed-in organization's display name, when the account names one. */
+	organizationName?: string;
 }
 
 // =============================================================================
@@ -87,10 +82,12 @@ export function lacksDeveloperId(developerId: string | null | undefined): boolea
 	return developerId === '';
 }
 
-/** The part of a connection's account a Play reads (the SDK's account info satisfies it). */
+/** The part of a connection's account a Play and the gate read (the SDK's account info satisfies it). */
 export interface IPlayAccount {
+	/** What the server offers ('saas' on the hosted platform); absent when the host does not report it. */
+	capabilities?: readonly string[];
 	/** The signed-in organization; absent when the account names none. */
-	organization?: { id?: string; developerId?: string | null; permissions?: readonly string[] } | null;
+	organization?: { id?: string; name?: string; developerId?: string | null; permissions?: readonly string[] } | null;
 }
 
 /**
@@ -164,42 +161,26 @@ export function isDeveloperRequiredRefusal(err: unknown): boolean {
 }
 
 /**
- * The offer a host shows for a Play in an organization with no developer id.
+ * Whether the UI must stop at the developer-id gate for this account.
  *
- * @param pipelineName - The pipeline's display name ('' when unknown).
- * @param canRegister - Whether the viewer may register (see {@link IDeveloperOffer.canRegister}).
- * @returns The offer.
+ * Blocked only on SaaS (the account's capabilities name 'saas') AND when
+ * the organization is KNOWN to have no id ({@link developerStateOf} says
+ * ''): an id the host cannot tell never blocks (the server decides then),
+ * and an OSS server has no developer ids to set. An id registered in this
+ * page ({@link noteRegistered}) opens the gate before the account push
+ * names it.
+ *
+ * @param account - The connection's account info, or nothing.
+ * @returns Whether the gate is shut, whether the viewer may register, and the organization it is for.
  */
-export function developerOffer(pipelineName: string, canRegister: boolean | undefined): IDeveloperOffer {
-	const name = pipelineName.trim() || 'This pipeline';
-	const why = `${name} cannot run yet: your organization has no developer id. Every run is named <developerId>.<pipeline>.<source>, so the id comes first.`;
-	if (canRegister === false) {
-		return {
-			title: 'A developer id is needed',
-			message: `${why} An organization admin registers it once; ask yours, then press Play again.`,
-			canRegister,
-			confirmLabel: 'OK',
-			cancelLabel: 'Close',
-		};
-	}
+export function developerGateOf(account: IPlayAccount | null | undefined): IDeveloperGate {
+	const { developerId, canRegister } = developerStateOf(account);
+	const saas = (account?.capabilities ?? []).includes('saas');
+	const organization = account?.organization;
 	return {
-		title: 'Register a developer id',
-		message: `${why} Register it here, once and for good: it cannot be changed afterwards. Then press Play again.`,
+		blocked: saas && lacksDeveloperId(developerId),
 		canRegister,
-		confirmLabel: REGISTER_DEVELOPER_ID,
-		cancelLabel: 'Not now',
+		...(organization?.id ? { organizationId: organization.id } : {}),
+		...(organization?.name ? { organizationName: organization.name } : {}),
 	};
-}
-
-/**
- * The offer for a refused run, or null when the refusal is not about the
- * developer id (the host shows its usual error then).
- *
- * @param err - What the failed `use()` threw.
- * @param pipelineName - The pipeline's display name ('' when unknown).
- * @param canRegister - Whether the viewer may register.
- * @returns The offer, or null.
- */
-export function developerOfferOf(err: unknown, pipelineName: string, canRegister: boolean | undefined): IDeveloperOffer | null {
-	return isDeveloperRequiredRefusal(err) ? developerOffer(pipelineName, canRegister) : null;
 }

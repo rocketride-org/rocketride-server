@@ -26,7 +26,7 @@
 // =============================================================================
 //
 // One implementation behind both register forms: the New App wizard's
-// Developer ID field and the Deploy tab's banner. The state transitions are
+// Developer ID field and the developer-id gate (DeveloperIdGate). The state transitions are
 // a plain reducer and the claim is a plain async function, so both are
 // unit-tested without rendering (useDeveloperRegistration.test.ts); the hook
 // only wires them to React.

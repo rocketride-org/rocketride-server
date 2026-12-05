@@ -47,6 +47,7 @@ import { buildFooterMenuItems } from './footerMenu';
 import { isAppSubscribed } from 'shared/utils/subscriptionGate';
 import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
 import { attachBusRealm } from '../hooks/busRealm';
+import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
 
 // A TOOL IS AN APP: the builtin tools register once per realm; this host's
 // sidebar renders them by iterating the registry.
@@ -70,11 +71,33 @@ function toolbarPins(snap: Record<string, unknown>): string[] {
 // per realm lifetime — request('client.*') reaches the broker, the mirror
 // feed re-emits root state locally (busRealm.ts).
 
+// =============================================================================
+// STYLES
+// =============================================================================
+
+const styles: Record<string, React.CSSProperties> = {
+	// The developer-id gate in place of the chrome: the page, then the
+	// footer (sign-in/out, org switch) pinned beneath it, as SidebarChrome
+	// lays out its own column
+	gated: {
+		display: 'flex',
+		flexDirection: 'column',
+		height: '100vh',
+		fontFamily: 'var(--rr-font-family, system-ui, sans-serif)',
+		fontSize: 13,
+		color: 'var(--rr-text-primary)',
+		overflow: 'hidden',
+	},
+};
 
 const SidebarViewWebview: React.FC = () => {
 	// Attach this realm to the shell bus FIRST (idempotent; failure-isolated
 	// inside) — mirror state and brokered client.* ops ride it.
 	attachBusRealm();
+
+	// ── Developer-id gate (SaaS): its page replaces the tools until the
+	// organization has a developer id; the footer stays ─────────────────────
+	const developerGate = useDeveloperIdGate();
 
 	// ── Dev connection state ────────────────────────────────────────────────
 	const [connection, setConnection] = useState<ConnectionInfo>({ state: 'disconnected' });
@@ -535,6 +558,17 @@ const SidebarViewWebview: React.FC = () => {
 	// No headerSlot: the VS Code host has no home-app destination, so it injects no
 	// host-specific top nav. The "Home" button is a SaaS-shell concept owned by the
 	// web host (rocket-ui), intentionally absent from shared / this extension.
+
+	// No developer id (SaaS): the gate page, with the footer still there to
+	// sign out or switch organization
+	if (developerGate) {
+		return (
+			<div style={styles.gated}>
+				{developerGate}
+				{footerSlot}
+			</div>
+		);
+	}
 
 	return (
 		<ToolHostProvider value={toolServices}>

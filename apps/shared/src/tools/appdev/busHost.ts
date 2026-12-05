@@ -95,19 +95,11 @@ interface IAppBuilderClient {
 	withdrawApp(appId: string, version: number): Promise<unknown>;
 	replyApp(appId: string, message: string, version?: number): Promise<unknown>;
 	call<T>(command: string, args?: Record<string, unknown>): Promise<T>;
-	developerStatus(options?: { timeout?: number }): Promise<{ developerId: string | null }>;
-	registerDeveloper(developerId: string, options?: { timeout?: number }): Promise<{ developerId?: string } | undefined>;
 	deploy: {
 		history(projectId: string, options?: { page?: number; pageSize?: number }): Promise<unknown>;
 		delete(projectId: string, version: number): Promise<unknown>;
 	};
 }
-
-/** Longest wait for the developer_status lookup (matches the New App wizard's). */
-const DEVELOPER_STATUS_TIMEOUT_MS = 10_000;
-
-/** Longest wait for a register request (matches the New App wizard's; under the bus's 120 s). */
-const DEVELOPER_REGISTER_TIMEOUT_MS = 30_000;
 
 /** Inputs fixed per mounted App Builder surface. */
 export interface IBusAppBuilderHostOptions {
@@ -151,7 +143,7 @@ export function createBusAppBuilderHost(o: IBusAppBuilderHostOptions): Partial<I
 	/** The registry name for a verb that needs one, or the claim message. */
 	const needRegistryId = (): string => {
 		const id = registryId();
-		if (!id) throw new Error('Deploying or publishing an app requires a registered developer id, and your organization has none. Claim one on the Deploy tab.');
+		if (!id) throw new Error('Deploying or publishing an app requires a registered developer id, and your organization has none. An org admin registers it on the page RocketRide opens with.');
 		return id;
 	};
 
@@ -239,19 +231,6 @@ export function createBusAppBuilderHost(o: IBusAppBuilderHostOptions): Partial<I
 					await client().withdrawApp(needRegistryId(), version);
 				}
 			: undefined,
-		getDeveloperId: async () => {
-			// Bounded like the New App wizard's lookup: a silent server hides the
-			// banner (the caller's catch) instead of holding the request open.
-			const res = await client().developerStatus({ timeout: DEVELOPER_STATUS_TIMEOUT_MS });
-			return res?.developerId ?? '';
-		},
-		registerDeveloper: async (developerId) => {
-			// Bounded like the New App wizard's claim: a stalled server rejects here
-			// (the form shows the error) instead of holding the request open.
-			const res = await client().registerDeveloper(developerId, { timeout: DEVELOPER_REGISTER_TIMEOUT_MS });
-			return res?.developerId ?? developerId;
-		},
-
 		// ── Dashboard + review thread ─────────────────────────────────────────
 		loadHistory: async () =>
 			walkDeploymentHistory(async (page, pageSize) => (await client().deploy.history(needRegistryId(), { page, pageSize })) as { rows?: WireHistoryRow[]; total?: number } | undefined),

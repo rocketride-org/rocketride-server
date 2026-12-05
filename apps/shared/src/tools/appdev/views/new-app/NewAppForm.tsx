@@ -336,9 +336,9 @@ export function footerNote(state: IFooterNoteState): string {
 	} else if (state.lookupFailed) {
 		return "Could not confirm your organization's developer id with the server. The files carry the app slug only, so the app can still be created; the id is attached at deploy.";
 	} else if (state.canRegister) {
-		return 'The files carry the app slug only. Deploying needs a registered organization developer id; claim one above, or later on the Deploy tab.';
+		return 'The files carry the app slug only. Deploying needs a registered organization developer id; claim one above, or later on the page RocketRide opens with.';
 	} else if (state.source === 'default') {
-		return 'The files carry the app slug only. Deploying needs a registered organization developer id; claim one on the Deploy tab.';
+		return 'The files carry the app slug only. Deploying needs a registered organization developer id; an org admin registers it on the page RocketRide opens with.';
 	}
 	return 'The files carry the app slug only; the organization developer id is attached at deploy.';
 }
@@ -423,7 +423,7 @@ export const NewAppForm: React.FC<INewAppFormProps> = ({ identity, creating, err
 	/** True once the user edits the display name directly. */
 	const [displayTouched, setDisplayTouched] = useState(false);
 
-	/** The Developer ID register field (shared with the Deploy tab's form). */
+	/** The Developer ID register field (shared with the developer-id gate). */
 	const registration = useDeveloperRegistration(onRegisterDeveloper, isValidDeveloperId);
 
 	// ── Derivations ──────────────────────────────────────────────────────

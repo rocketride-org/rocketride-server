@@ -50,7 +50,7 @@ function needClient(): RocketRideClient {
  */
 function needRegistryId(projectId: string): string {
 	const id = registryIdOf(projectId, cm().getAccountInfo()?.organization?.developerId);
-	if (!id) throw new Error("A pipeline's store review needs your organization's developer id, and it has none yet. Claim one in the banner above.");
+	if (!id) throw new Error("A pipeline's store review needs your organization's developer id, and it has none yet. An org admin registers it on the page RocketRide opens with.");
 	return id;
 }
 

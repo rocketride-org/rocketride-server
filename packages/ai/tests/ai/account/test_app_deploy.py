@@ -733,16 +733,17 @@ async def test_publish_refuses_a_version_whose_stored_manifest_no_entry_can_carr
 async def test_add_requires_a_developer_id(registry):
     """An org with no developer id owns no namespace and cannot deploy apps.
 
-    The refusal names the ways a user can actually register (the Deploy tab,
-    the npm CLI verb and both SDK spellings), never ``rrext_app
-    developer_register``, a subcommand ``rrext_app`` rejects (#2471).
+    The refusal names the ways a user can actually register (the page
+    RocketRide opens with, the npm CLI verb and both SDK spellings), never
+    ``rrext_app developer_register``, a subcommand ``rrext_app`` rejects
+    (#2471).
     """
     conn = _FakeConn(developer_id=None)
     result = await handle_app_add(conn, _add_request(data=_app_zip()))
     assert result['success'] is False
     message = result['message']
     assert 'developer id' in message
-    assert 'Deploy tab' in message
+    assert 'the page RocketRide opens with' in message
     assert 'npm CLI' in message
     assert 'rocketride app developer register <id>' in message
     assert 'registerDeveloper(id)' in message
@@ -2356,7 +2357,7 @@ def test_developer_id_required_names_the_ways_in():
     """One refusal for every door that needs a developer id (#3077)."""
     message = developer_id_required('Running a deployment')
     assert message.startswith('Running a deployment requires a registered developer id')
-    assert 'Deploy tab' in message
+    assert 'the page RocketRide opens with' in message
     assert 'npm CLI' in message
     assert 'rocketride app developer register <id>' in message
     assert 'registerDeveloper(id)' in message

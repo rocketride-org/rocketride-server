@@ -439,12 +439,6 @@ export interface IAppBuilderHost {
 	 * build worker stores beside the version's artifacts ('' = no log).
 	 * The Deploy card's "failed" badge opens it. */
 	loadBuildLog?: (version: number) => Promise<string>;
-	/** The org's registered developer id ('' = not a developer yet). Deploying
-	 * attaches it to the app's slug: the registry name is `<developerId>.<slug>`. */
-	getDeveloperId?: () => Promise<string>;
-	/** Claim the org's developer id slug (org.admin, self-service — letters and
-	 * underscore only). Returns the assigned slug. */
-	registerDeveloper?: (developerId: string) => Promise<string>;
 
 	// ── Dashboard ────────────────────────────────────────────────────────
 	/** Load the app's full deployment history, oldest first — the ONE fetch

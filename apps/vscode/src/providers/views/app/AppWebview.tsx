@@ -39,6 +39,7 @@ import { base64ToBytes, bytesToBase64 } from 'shared/components/assets/assetsMod
 // The UNBOUND builder's body: the New App wizard (the builder's empty state).
 import { NewAppWizard } from 'shared/tools/appdev/views/new-app/NewAppWizard';
 import { createBusNewAppWizardHost } from 'shared/tools/appdev/views/new-app/newAppWizardBusHost';
+import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
 
 // =============================================================================
 // IDENTITY + WIRING
@@ -986,6 +987,10 @@ const APPS_CHANNEL = createToolChannel(createFrameBusPeer('apps', ConnectionMana
 
 const AppDocRoot: React.FC = () => {
 	React.useEffect(() => announceFramePresence('apps', ConnectionManager.getInstance()), []);
+	// No developer id (SaaS): the gate page in place of the builder and the
+	// wizard; nothing deploys or publishes until it is set
+	const developerGate = useDeveloperIdGate();
+	if (developerGate) return developerGate;
 	return (
 		<ToolHostProvider value={SERVICES}>
 			<AppsToolFrame channel={APPS_CHANNEL} docKey={STAMPED_APP_ID || 'newapp'} />

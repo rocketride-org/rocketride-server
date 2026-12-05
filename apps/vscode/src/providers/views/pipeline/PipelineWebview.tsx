@@ -29,6 +29,7 @@ import type { NewPipelineIdentity } from 'shared/tools/pipelines/components/NewP
 import { PipelineEditor } from 'shared/tools/pipelines/PipelineEditor';
 import type { IPipelineEditorHost } from 'shared/tools/pipelines/PipelineEditor';
 import { pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
+import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
 import type { ViewState } from 'shared/tools/pipelines';
 import { CheckoutModal } from 'shell';
 import type { CheckoutPlan, PlanAction } from 'shell';
@@ -58,6 +59,10 @@ const RUN_ANSWER_TIMEOUT_MS = 10 * 60_000;
 // =============================================================================
 
 const PipelineWebview: React.FC = () => {
+	// --- Developer-id gate (SaaS): its page in place of the editor -------------
+
+	const developerGate = useDeveloperIdGate();
+
 	// --- Document state (host-owned, mirrored here) ---------------------------
 
 	const [project, setProject] = useState<any>(null);
@@ -288,8 +293,8 @@ const PipelineWebview: React.FC = () => {
 			openTool: (appId, address, nodeId) => ConnectionManager.getInstance().emitOp('host.pipeline.openTool', { appId, address, nodeId, doc: docRef.current }),
 			// The webview holds no client: the extension host mints the key.
 			createEndpointKey: (address) => ConnectionManager.getInstance().request('host.pipeline.createEndpointKey', { address } as never) as Promise<IMintedEndpointKey>,
-			// Developer-id onboarding: the webview has no shell identity, so the
-			// extension answers the org's id and performs the claim.
+			// The org's developer id: the webview has no shell identity, so the
+			// extension answers it.
 			getDeveloperId: () => (ConnectionManager.getInstance().request('host.pipeline.developerId', {} as never) as Promise<{ developerId: string }>).then((r) => r.developerId),
 			// The New Pipeline form (an untitled document with no id yet): the
 			// extension lists the names in use, creates the bundle and swaps the
@@ -298,7 +303,6 @@ const PipelineWebview: React.FC = () => {
 			createPipeline: (name, displayName, project) => ConnectionManager.getInstance().request('host.pipeline.create', { doc: docRef.current, name, displayName, project } as never).then(() => undefined),
 			cancelNew: () => ConnectionManager.getInstance().emitOp('host.pipeline.cancelNew', { doc: docRef.current }),
 			...assetOps,
-			registerDeveloper: (developerId) => (ConnectionManager.getInstance().request('host.pipeline.registerDeveloper', { developerId } as never) as Promise<{ developerId: string }>).then((r) => r.developerId),
 			openCloudSetup: () => {
 				// Focus the Development tab only — the prompt must not stage a
 				// connection-mode change the user never typed.
@@ -344,6 +348,10 @@ const PipelineWebview: React.FC = () => {
 		// exactly as BillingApi wraps its other verbs.
 		await needBillingClient().call('rrext_account_billing', { subcommand: 'confirm_pending', appId: PIPE_BUILDER_APP_ID, subscriptionId, priceId });
 	}, [needBillingClient]);
+
+	// --- No developer id (SaaS): nothing edits or runs until it is set ---------
+
+	if (developerGate) return developerGate;
 
 	// --- Wait for initial state from host before rendering --------------------
 

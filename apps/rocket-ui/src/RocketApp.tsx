@@ -54,6 +54,7 @@ import { appdevFrames } from './surfaces/preview/session/appdevFrames';
 import HtmlPageProvider from './surfaces/pages/HtmlPageProvider';
 import DesktopProvider from './surfaces/pages/DesktopProvider';
 import { BuilderTour } from './surfaces/tour/BuilderTour';
+import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
 import DevToolReadmeProvider from './surfaces/pages/DevToolReadmeProvider';
 import DevToolMount from './surfaces/devtools/DevToolMount';
 import { ToolGlyph } from './surfaces/devtools/ToolGlyph';
@@ -154,6 +155,9 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	const { loaded, appState, updateAppState, flushWorkspaceNow, activeAppId, settings, updateSetting } = useWorkspace();
 	// The agent's reporter: real here, inside the shell's TelemetryProvider, and stable for the page's life
 	const report = useReport();
+	// The developer-id gate (SaaS): while the organization has no developer
+	// id, its page is all this app shows (hooks before every early return)
+	const developerGate = useDeveloperIdGate();
 	const [ready, setReady] = useState(false);
 	// Bootstrap failure (createWorkspace / Documents init) — renders in place
 	// of the "Initialising..." placeholder instead of hanging it forever.
@@ -419,6 +423,12 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// SidebarProvider shares the singleton with the editor surface. Below the
 	// compact breakpoint the shell renders the classic drawer regardless of
 	// mode, where SidebarProvider falls back to its own tab strip.
+	// No developer id (SaaS): the gate page and the status bar, nothing else
+	// (the guided tour stays closed: it lives in the ready branch). The empty
+	// sidebar declaration keeps the shell's sidebar frame, whose footer is
+	// the account menu: a member who cannot register still signs out or
+	// switches organization from there
+	if (developerGate) return <AppLayout sidebar={<></>} showStatus>{developerGate}</AppLayout>;
 	if (!ready) {
 		return (
 			<AppLayout showStatus>

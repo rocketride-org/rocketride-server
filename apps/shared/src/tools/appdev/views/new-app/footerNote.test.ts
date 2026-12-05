@@ -34,15 +34,15 @@ test('footer note: no workspace uses the host phrasing, then the default', () =>
 	assert.match(footerNote({ workspaceOpen: false, canRegister: false, lookupFailed: false, source: 'organization' }), /Open a workspace folder first/);
 });
 
-test('footer note: can register points at the field, and at the Deploy tab for later', () => {
+test('footer note: can register points at the field, and at the developer-id gate for later', () => {
 	const note = footerNote({ workspaceOpen: true, canRegister: true, lookupFailed: false, source: 'default' });
 	assert.match(note, /claim one above/);
-	assert.match(note, /Deploy tab/);
+	assert.match(note, /the page RocketRide opens with/);
 });
 
-test('footer note: no id and no field points at the Deploy tab', () => {
+test('footer note: no id and no field points at the developer-id gate', () => {
 	const note = footerNote({ workspaceOpen: true, canRegister: false, lookupFailed: false, source: 'default' });
-	assert.match(note, /claim one on the Deploy tab/);
+	assert.match(note, /an org admin registers it on the page RocketRide opens with/);
 	assert.doesNotMatch(note, /above/);
 });
 

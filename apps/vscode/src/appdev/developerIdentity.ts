@@ -95,7 +95,7 @@ export class DeveloperIdentity {
 		}
 
 		try {
-			// Same typed request the Deploy tab makes (busHost getDeveloperId), bounded.
+			// The typed developer_status request, bounded.
 			const status = await client.developerStatus({ timeout: this.statusTimeoutMs });
 			if (status?.developerId) return { ...fallback, developerId: status.developerId, source: 'organization' };
 			return { ...fallback, canRegisterDeveloper: true };

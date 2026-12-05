@@ -4,14 +4,14 @@
 // =============================================================================
 
 /**
- * A Play in an organization with no developer id is an offer to register,
- * and starts nothing.
+ * An organization with no developer id: what is known of it, when the
+ * gate shuts, and the refusal a run without one is told apart by.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { developerOffer, developerOfferOf, developerStateOf, isDeveloperRequiredRefusal, lacksDeveloperId, noteRegistered, REGISTER_DEVELOPER_ID } from './developerRequired';
+import { developerGateOf, developerStateOf, isDeveloperRequiredRefusal, lacksDeveloperId, noteRegistered } from './developerRequired';
 
 test('noteRegistered: an id just registered is the organization\'s before the account push arrives, and only that organization\'s', () => {
 	const stale = { organization: { id: 'org-registered', developerId: '', permissions: ['org.admin'] } };
@@ -81,28 +81,33 @@ test('isDeveloperRequiredRefusal: the code and what the account requires decide,
 	assert.equal(isDeveloperRequiredRefusal(null), false);
 });
 
-test('developerOffer: an admin, or a viewer the host cannot place, is offered the registration itself', () => {
-	for (const canRegister of [true, undefined]) {
-		const offer = developerOffer('My Pipe', canRegister);
-		assert.equal(offer.title, 'Register a developer id');
-		assert.equal(offer.confirmLabel, REGISTER_DEVELOPER_ID);
-		assert.match(offer.message, /^My Pipe cannot run yet: your organization has no developer id\./);
-		assert.match(offer.message, /cannot be changed afterwards/);
-	}
+// ── developerGateOf: the gate shuts only on SaaS, for an id known to be none ──
+
+test('developerGateOf: an OSS server with an empty id is not blocked (it has no developer ids to set)', () => {
+	assert.equal(developerGateOf({ capabilities: [], organization: { id: 'org-oss', developerId: '', permissions: ['org.admin'] } }).blocked, false);
+	assert.equal(developerGateOf({ organization: { id: 'org-oss', developerId: '', permissions: ['org.admin'] } }).blocked, false);
 });
 
-test('developerOffer: a member is told who registers it, and is offered no form', () => {
-	const offer = developerOffer('My Pipe', false);
-	assert.equal(offer.canRegister, false);
-	assert.equal(offer.confirmLabel, 'OK');
-	assert.match(offer.message, /An organization admin registers it once; ask yours/);
+test('developerGateOf: SaaS with an empty id is blocked; an admin may register, a member may not', () => {
+	const admin = developerGateOf({ capabilities: ['saas'], organization: { id: 'org-gate-admin', name: 'Acme Labs', developerId: '', permissions: ['org.admin'] } });
+	assert.deepEqual(admin, { blocked: true, canRegister: true, organizationId: 'org-gate-admin', organizationName: 'Acme Labs' });
+	const member = developerGateOf({ capabilities: ['saas'], organization: { id: 'org-gate-member', developerId: null, permissions: ['task.run'] } });
+	assert.deepEqual(member, { blocked: true, canRegister: false, organizationId: 'org-gate-member' });
 });
 
-test('developerOffer: a pipeline with no name is "This pipeline"', () => {
-	assert.match(developerOffer('  ', true).message, /^This pipeline cannot run yet/);
+test('developerGateOf: SaaS with an id set is not blocked', () => {
+	assert.equal(developerGateOf({ capabilities: ['saas'], organization: { id: 'org-gate-set', developerId: 'acme', permissions: [] } }).blocked, false);
 });
 
-test('developerOfferOf: the refusal becomes the offer; any other failure stays the usual error', () => {
-	assert.equal(developerOfferOf(REFUSAL, 'My Pipe', true)?.title, 'Register a developer id');
-	assert.equal(developerOfferOf(new Error('boom'), 'My Pipe', true), null);
+test('developerGateOf: an id the host cannot tell never blocks (the key absent, no organization, no account)', () => {
+	assert.equal(developerGateOf({ capabilities: ['saas'], organization: { id: 'org-gate-unknown', permissions: ['org.admin'] } }).blocked, false);
+	assert.equal(developerGateOf({ capabilities: ['saas'] }).blocked, false);
+	assert.deepEqual(developerGateOf(undefined), { blocked: false, canRegister: undefined });
+});
+
+test('developerGateOf: an id registered here opens the gate before the account push names it', () => {
+	const stale = { capabilities: ['saas'], organization: { id: 'org-gate-registered', developerId: '', permissions: ['org.admin'] } };
+	assert.equal(developerGateOf(stale).blocked, true);
+	noteRegistered(stale.organization.id, 'acme_labs');
+	assert.equal(developerGateOf(stale).blocked, false);
 });
