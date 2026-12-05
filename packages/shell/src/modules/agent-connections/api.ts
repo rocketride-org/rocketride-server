@@ -119,6 +119,8 @@ export interface IConnectionType {
 	 * again, or the server refuses it. Absent (a server before it): none known.
 	 */
 	sendingFields?: string[];
+	/** A scope may be a pattern (`logs-*`, `*` for every bucket in the account): a storage type (`scopePatterns`). */
+	scopePatterns?: boolean;
 }
 
 // =============================================================================
@@ -155,6 +157,8 @@ export interface IAgentNode {
 	scopes: string[];
 	/** The choices made for it. */
 	choices: INodeChoices;
+	/** The node's component (`store_postgres`), once the server records it: what a Test for the node checks it needs. */
+	provider?: string;
 }
 
 /**
@@ -307,7 +311,29 @@ export interface IUpdateConnectionInput {
 }
 
 /** What a test is run against: a saved connection, or one not added yet. */
-export type ConnectionTestTarget = { connectionId: string } | { input: ICreateConnectionInput };
+export type ConnectionTestTarget =
+	| {
+			connectionId: string;
+			/** The targets to test (a node's own); absent, the connection's own. */
+			scopes?: string[];
+			/** The component the Test runs for (`store_postgres`): a database lacking what it needs fails. */
+			node?: string;
+	  }
+	| { input: ICreateConnectionInput };
+
+/** One target's (a database's, a bucket's) outcome within a test. */
+export interface IConnectionTestRow {
+	/** The target it was run for; absent for a type with no targets. */
+	scope?: string;
+	/** Which user a database login was tested as: the connection's (`write`) or its read-only user (`read`). */
+	tier?: 'write' | 'read';
+	/** Whether it passed. */
+	ok: boolean;
+	/** What it found, in words a person reads: never a server's own message or a secret. */
+	message: string;
+	/** Whether pgvector is installed in the database (a Postgres connection's test reports it). */
+	pgvector?: boolean;
+}
 
 /** A test's result: one cheap request to the provider. */
 export interface IConnectionTestResult {
@@ -317,6 +343,8 @@ export interface IConnectionTestResult {
 	available?: boolean;
 	/** What the test found, in words a person reads. */
 	message?: string;
+	/** One per target and tier, in order; absent when the server sent none. */
+	results?: IConnectionTestRow[];
 }
 
 // =============================================================================

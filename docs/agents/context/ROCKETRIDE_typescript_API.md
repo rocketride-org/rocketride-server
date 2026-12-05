@@ -340,15 +340,21 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 `use({ app })`, `submit({ app })` and `validate({ app })` name one of the app's deployed `.pipe` files instead of sending a pipeline. The server loads it itself, so the run is verifiably the app's: it uses the connections your organization chose for the app (Agent Connections lists it under the agent key `app:<appId>/<project_id>`, the same on every version of the app), and a body-sent run of the same app never shares its control.
 
 ```typescript
-// In an app on the shell: pass only the pipe. The app's client fills appId and the
-// registry version the shell loaded, so the pipe always matches the UI that is running
+// In an app on the shell loaded from a deployed version: pass only the pipe. The app's
+// client fills appId and the registry version the shell loaded, so the pipe always
+// matches the UI that is running
 const { client } = useShellConnection();
 const started = await client!.use({ app: { pipe: 'pipelines/summarize.pipe' }, useExisting: true });
 const answer = await client!.submit({ app: { pipe: 'pipelines/summarize.pipe' }, data: 'Summarize this' });
 
+// In a dev preview (App Builder): the app names a deployed version itself
+await client!.use({ app: { pipe: 'pipelines/summarize.pipe', version: 7 } });
+
 // Anywhere else (a Node script, getClient()): pass all three
 await client.use({ app: { appId: 'acme.brandy', pipe: 'pipelines/summarize.pipe', version: 7 } });
 ```
+
+- **Dev previews.** The server serves an app's pipes by reference only from a deployed version, and holds no dev state: a dev preview's code (App Builder, an `rrdev` page) came from no registry version, so its client has no version to fill and refuses `app` without one, before any request. To run by reference from a preview, the app's code passes `app.version` itself: a deployed version the server serves you (its pipe is that version's, not your workspace's edits). A preview by an organization with no developer id loads as `local.<slug>`: it has no registry name (nothing it could have deployed), so it runs its pipes by body only (`use({ pipeline })`).
 
 - `pipe` is the file's path in the app's deployed source: from the app's own folder (`pipelines/summarize.pipe`), or, for a file an `appManifest.include` brings in from outside it, its path from the workspace root the app was packed from.
 - `version` must be a version the server serves you right now (the same check that decides whether the app's bundle loads for you; a subscription app's version needs the subscription). Anything else is refused with one message for a version that is not served to you and one that does not exist.

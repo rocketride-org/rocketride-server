@@ -70,6 +70,7 @@ import contextvars
 import json
 import logging
 import hashlib
+import ipaddress
 import re
 import socket
 import ssl
@@ -100,8 +101,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from .credential_types import CredentialType, CredentialTypes, FieldMissing, pem_problem
-from .destination import DestinationRefused, Resolver, is_private, resolve_destination
+from .credential_types import ConnectionFieldError, CredentialType, CredentialTypes, FieldMissing, pem_problem
+from .destination import DestinationRefused, IPAddress, Resolver, check_proxy_name, is_private, resolve_destination
 from .flows import FlowError
 from .identity import EngineRef, Grant, Identity, IdentityError
 
@@ -126,6 +127,18 @@ from .rules import (
     usable_target,
 )
 from .signers import SigningError
+from .trust import OperatorRoots, http_context
+from .upstream_proxy import (
+    ADDRESS_REFUSALS,
+    ProxyTunnelError,
+    ProxyTunnelTimeout,
+    UpstreamProxy,
+    UpstreamProxyError,
+    bypasses,
+    through_proxy,
+    tunnel_httpcore,
+    tunnels_by_name,
+)
 from .usage import MAX_JSON, Usage, add_stream_usage, make_tap
 
 _log = logging.getLogger(__name__)
@@ -181,10 +194,11 @@ _HEADER_UNSAFE = re.compile(r'[^\t\x20-\x7e]')
 #: matched only as a header's whole value or one of its tokens.
 _LEAK_MIN = 8
 
-#: What separates a response header's tokens, where a short secret is looked
-#: for: list and parameter separators, and the ``=``, ``&`` and ``?`` of a
-#: cookie's assignment or an echoed query, so a value assigned there is a token.
-_HEADER_TOKENS = re.compile(r'[\s,;=&?]+')
+#: A response header's tokens, where a short secret is looked for: the runs
+#: between list and parameter separators and the ``=``, ``&`` and ``?`` of a
+#: cookie's assignment or an echoed query (so a value assigned there is a
+#: token), each with the ``=`` run after it, so base64 keeps its padding.
+_HEADER_TOKENS = re.compile(r'[^\s,;=&?]+=*')
 
 #: Response headers a body cannot be read without: one that holds a secret
 #: withholds the response, rather than relaying the body without it.
@@ -334,6 +348,31 @@ Meter = Callable[[Grant, Traffic], None]
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=300.0, pool=30.0)
 
 
+def upstream_timeout(ctype: CredentialType) -> httpx.Timeout:
+    """
+    The timeouts a type's requests go upstream with: its own (``timeouts``), else the relay's :data:`DEFAULT_TIMEOUT`.
+
+    A type's read timeout covers a body going out too (a large upload), so
+    the write timeout is the longer of the two.
+
+    Args:
+        ctype: The credential type.
+
+    Returns:
+        The timeouts.
+    """
+    own = ctype.timeouts
+    if own.connect is None and own.read is None:
+        return DEFAULT_TIMEOUT
+    read = own.read or DEFAULT_TIMEOUT.read
+    return httpx.Timeout(
+        connect=own.connect or DEFAULT_TIMEOUT.connect,
+        read=read,
+        write=max(read, DEFAULT_TIMEOUT.write),
+        pool=DEFAULT_TIMEOUT.pool,
+    )
+
+
 #: The header a refusal names its code and sentence in as well, for a client
 #: that reads no body (a HEAD's answer has none): ``<code>: <sentence>``.
 REFUSAL_HEADER = 'x-rr-proxy-error'
@@ -428,9 +467,12 @@ def label_and_path(
 
     The hooks' ``x-rr-credential`` comes first; a client with no hook carries
     the label in the type's own slot: a header or query parameter, read
-    without the value's literal text (``Bearer``), or the path where a url
-    placement puts the key (``/bot<label>/...``). That path slot is taken out
-    whichever way the label came, so the key is never written beside it.
+    without the value's literal text (``Bearer``), the user of a Basic
+    credential (``Basic base64(<label>:)``), or the path where a url
+    placement puts the key (``/bot<label>/...``). On a header two placements
+    share, each reads the slot only when its own literal text is there. That
+    path slot is taken out whichever way the label came, so the key is never
+    written beside it.
 
     Args:
         ctype: The credential type.
@@ -732,6 +774,8 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
     connection leaves out or empty is left out whole: a keyless connection
     sends no ``Authorization`` at all, never a bare ``Bearer``. The engine's
     own header in that slot is dropped all the same (:func:`_upstream_headers`).
+    A Basic placement writes ``Basic base64(user:password)`` as requests does,
+    left out (when optional) for an empty user; an empty password is written.
 
     Args:
         ctype: The credential type.
@@ -744,7 +788,8 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
         Refused: 403 ``credential_incomplete`` for a field the connection
             does not hold that a placement other than an optional one
             names (named, never a value), 403 ``unsupported_credential``
-            for a value no header can carry.
+            for a value no header can carry (a Basic user holding ``:``, a
+            Basic user or password outside Latin-1 among them).
     """
     headers: List[Tuple[str, str]] = []
     query: List[Tuple[str, str]] = []
@@ -764,8 +809,8 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
                         if name in placement.signer.required:
                             raise
             elif placement.kind == 'header':
-                # base64 is ASCII, so an encoded value always passes the check below
-                value = placement.encode(placement.value.render(grant.value))
+                # base64 is ASCII (an encoded value, a Basic credential), so it always passes the check below
+                value = placement.write(grant.value)
                 if _HEADER_UNSAFE.search(value):
                     raise Refused(
                         403, 'unsupported_credential', f'The {ctype.name} connection holds a value no header can carry'
@@ -779,6 +824,9 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
         raise Refused(
             403, 'credential_incomplete', f'The {ctype.name} connection has no {missing.name} field'
         ) from None
+    except ConnectionFieldError as unwritable:
+        # A Basic user holding ":", or a user or password outside Latin-1: named, never quoted
+        raise Refused(403, 'unsupported_credential', f"The {ctype.name} connection's {unwritable}") from None
     return Rendered(tuple(headers), tuple(query), prefix, tuple(signed))
 
 
@@ -810,12 +858,16 @@ class SecretTexts:
             one's is the whole value or one of its tokens (split on
             whitespace, ``,``, ``;``, ``=``, ``&`` and ``?``: the value of
             ``api_key=<key>`` or of an echoed query parameter is a token).
+            A token is matched with the ``=`` run after it and without, so
+            a short base64 form keeps its padding (``Basic cjo=``).
         """
         if any(text in value for text in self.anywhere):
             return True
         if not self.whole:
             return False
-        return value.strip() in self.whole or any(token in self.whole for token in _HEADER_TOKENS.split(value))
+        if value.strip() in self.whole:
+            return True
+        return any(token in self.whole or token.rstrip('=') in self.whole for token in _HEADER_TOKENS.findall(value))
 
 
 def secret_texts(grant: Grant, ctype: Optional[CredentialType] = None) -> SecretTexts:
@@ -824,7 +876,8 @@ def secret_texts(grant: Grant, ctype: Optional[CredentialType] = None) -> Secret
 
     With the type, a header placement that base64-encodes a value with text
     around the secret (``"Bearer $apikey"``) adds the encoded rendered value
-    too: its base64 is not the base64 of the secret alone.
+    too: its base64 is not the base64 of the secret alone. So does a Basic
+    placement reading a secret field (``Basic base64(user:password)``).
 
     Args:
         grant: The grant.
@@ -853,16 +906,19 @@ def secret_texts(grant: Grant, ctype: Optional[CredentialType] = None) -> Secret
             base64.b64encode(value.encode('utf-8', 'surrogatepass')).decode('ascii'),
         }
         (anywhere if len(value) >= _LEAK_MIN else whole).update(forms)
-    # Each base64 header placement that reads a secret field, as it is written
+    # Each base64 header placement (an encoded value, a Basic credential) that reads a secret field, as it is written
     for placement in ctype.auth if ctype is not None else ():
-        if placement.kind != 'header' or placement.encoding != 'base64' or placement.value is None:
+        if placement.kind != 'header' or (placement.encoding != 'base64' and placement.basic is None):
             continue
-        if not set(placement.value.names) & set(grant.secrets):
+        if not set(placement.reads) & set(grant.secrets):
             continue
         try:
-            encoded = placement.encode(placement.value.render(grant.value))
-        except FieldMissing:
+            encoded = placement.write(grant.value)
+        except (FieldMissing, ConnectionFieldError):
             continue
+        # A Basic credential's base64 alone: found inside an echoed "Basic ..." as well
+        if placement.basic is not None:
+            encoded = encoded.partition(' ')[2]
         if encoded:
             (anywhere if len(encoded) >= _LEAK_MIN else whole).add(encoded)
     return SecretTexts(frozenset(anywhere), frozenset(whole))
@@ -1191,6 +1247,29 @@ class TlsLease:
             self._owner._release(self.client)
 
 
+def _no_tls_factory(_verify: Any) -> httpx.AsyncClient:
+    """
+    The factory of a :class:`TlsClients` given none: it refuses, so no caller falls back to an unchecked client.
+
+    A plain ``httpx.AsyncClient`` here once stood in (review item 10, latent:
+    no production path reached it): it had no destination check and no
+    operator's proxy. A client for a connection's own TLS is built only by
+    the service's factory (``create_upstream_client``).
+
+    A connection Test that runs while the service is still starting (its
+    clients set before its TLS factory) reaches it, so it refuses in words, a
+    request's answer, never a server error.
+
+    Raises:
+        Refused: Always: 503 tls_unavailable.
+    """
+    raise Refused(
+        503,
+        'tls_unavailable',
+        'The egress proxy cannot reach a connection with its own TLS settings yet: it is still starting; try again',
+    )
+
+
 class TlsClients:
     """
     The upstream clients for a store's own TLS (O7): the shared one, and one per CA or with the check off.
@@ -1210,20 +1289,27 @@ class TlsClients:
     is the service's own to close.
     """
 
-    def __init__(self, shared: httpx.AsyncClient, factory: Optional[Callable[[Any], httpx.AsyncClient]] = None) -> None:
+    def __init__(
+        self,
+        shared: httpx.AsyncClient,
+        factory: Optional[Callable[[Any], httpx.AsyncClient]] = None,
+        roots: Optional[OperatorRoots] = None,
+    ) -> None:
         """
         Args:
             shared: The relay's shared upstream client.
             factory: Builds a client like the shared one from a TLS context
                 (``create_upstream_client(verify=...)`` with the service's
-                settings); None builds a plain one (tests).
+                settings). None: a connection with its own CA or its check
+                off is refused (:func:`_no_tls_factory`), never sent on a
+                plain client, which would skip the destination check and
+                the operator's proxy.
+            roots: The operator's CA bundles (``trust.operator_roots``),
+                trusted beside a connection's CA; none when None.
         """
         self._shared = shared
-        self._factory = factory or (
-            lambda verify: httpx.AsyncClient(
-                verify=verify, follow_redirects=False, trust_env=False, timeout=DEFAULT_TIMEOUT
-            )
-        )
+        self._roots = roots or OperatorRoots()
+        self._factory = factory or _no_tls_factory
         self._clients: 'OrderedDict[Tuple[str, bool], httpx.AsyncClient]' = OrderedDict()
         self._warned: set = set()
         # How many requests hold each kept or retired client; a retired one
@@ -1286,9 +1372,7 @@ class TlsClients:
             problem = pem_problem(ctype.tls.ca, ca)
             if problem:
                 raise Refused(403, 'unsupported_credential', f'The {ctype.name} connection cannot be used: {problem}')
-        context = httpx.create_ssl_context(verify=verify, trust_env=False)
-        if ca and verify:
-            context.load_verify_locations(cadata=ca)
+        context = http_context(self._roots, ca_pem=ca, verify=verify)
         client = self._clients[key] = self._factory(context)
         if len(self._clients) > MAX_TLS_CLIENTS:
             # The oldest out; closed now if no request holds it, else when the last lets it go
@@ -1369,6 +1453,10 @@ def unreachable_cause(error: BaseException) -> str:
     while current is not None and len(seen) < 8:
         seen.append(current)
         current = current.__cause__ or current.__context__
+    # The operator's proxy (R368): its own words, naming it as scheme://host:port only
+    for item in seen:
+        if isinstance(item, (UpstreamProxyError, ProxyTunnelError, ProxyTunnelTimeout)):
+            return str(item)
     for item in seen:
         if isinstance(item, ssl.SSLCertVerificationError):
             text = f'{item.verify_message or ""} {item}'.lower()
@@ -1430,7 +1518,8 @@ def create_http_app(
             engine.
         tls_factory: Builds a client like ``client`` from a TLS context, for
             a connection with its own CA or with the check off (O7,
-            :class:`TlsClients`); None builds a plain one.
+            :class:`TlsClients`); None: such a connection is refused
+            (:func:`_no_tls_factory`), never sent on an unchecked client.
         tls_clients: Those clients, kept by the caller to share with another
             app (a connection's Test, R344 group 4b, uses the listener's, so
             it builds and leaves behind no client of its own); None builds
@@ -1772,21 +1861,44 @@ def create_http_app(
         # (R261); a failure to reach the upstream is the proxy's to report,
         # and still metered and audited: part of the body may have gone out
         try:
+            # the type's own timeouts, where its provider is slower than the relay's defaults
             upstream = upstream_client.build_request(
-                request.method, url, headers=wire, content=content, extensions={'target': target}
+                request.method,
+                url,
+                headers=wire,
+                content=content,
+                extensions={'target': target},
+                timeout=upstream_timeout(provider),
             )
             response = await upstream_client.send(upstream, stream=True)
         except DestinationRefused as error:
             lease.done()
             return unreached(_error(403, 'destination_refused', str(error)))
+        # Whether the request reached the provider decides the code, so a node can tell a
+        # request safe to send again (nothing went out) from one that may have been acted on:
+        # its own client before the conversion retried a POST only when it never connected
+        except (httpx.ConnectTimeout, httpx.PoolTimeout) as error:
+            lease.done()
+            # A silent upstream proxy is a timeout too (504), and says which proxy (CodeRabbit round 2)
+            silent = f': {error.__cause__}' if isinstance(error.__cause__, ProxyTunnelTimeout) else ''
+            return unreached(_error(504, 'upstream_timeout', f'{provider.name} did not answer in time{silent}'))
         except httpx.TimeoutException:
             lease.done()
-            return unreached(_error(504, 'upstream_timeout', f'{provider.name} did not answer in time'))
-        except httpx.TransportError as error:
+            # Read or write: the request had begun to go out
+            return unreached(
+                _error(504, 'upstream_slow', f'{provider.name} did not answer in time once the request was sent')
+            )
+        except httpx.ConnectError as error:
             lease.done()
             # Its cause named (O7, O16): a TLS failure is not a network fault, and says what to fix
             return unreached(
                 _error(502, 'upstream_unreachable', f'{provider.name} could not be reached: {unreachable_cause(error)}')
+            )
+        except httpx.TransportError as error:
+            lease.done()
+            # The connection was made and the request began to go out, then broke
+            return unreached(
+                _error(502, 'upstream_broken', f'{provider.name} broke off the request: {unreachable_cause(error)}')
             )
         except BaseException:
             lease.done()
@@ -1993,6 +2105,15 @@ def create_http_app(
     return app
 
 
+def _is_address(host: str) -> bool:
+    """Whether a URL's host is an address literal (``10.0.0.5``, ``::1``), which is never tunnelled by name."""
+    try:
+        ipaddress.ip_address(host.strip('[]'))
+    except ValueError:
+        return False
+    return True
+
+
 class _PublicBackend(httpcore.AsyncNetworkBackend):
     """
     Opens upstream connections to public addresses only, and to the very address it checked.
@@ -2016,6 +2137,8 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
         resolver: Resolver = socket.getaddrinfo,
         inner: Optional[httpcore.AsyncNetworkBackend] = None,
         allow_private: bool = False,
+        proxy: Optional[UpstreamProxy] = None,
+        roots: Optional[OperatorRoots] = None,
     ) -> None:
         """
         Args:
@@ -2024,11 +2147,16 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
             inner: The backend that opens the connection; httpcore's anyio one by default.
             allow_private: Let loopback and the private ranges through (never
                 link-local or a metadata address).
+            proxy: The operator's outbound proxy (``upstream_proxy.proxy_settings``):
+                a checked address is reached through it (R368); None goes direct.
+            roots: The operator's CA bundles, for an ``https://`` proxy.
         """
         self._refused = tuple(extra_refused)
         self._resolver = resolver
         self._inner = inner or httpcore.AnyIOBackend()
         self._allow_private = allow_private
+        self._proxy = proxy
+        self._roots = roots or OperatorRoots()
 
     async def connect_tcp(
         self,
@@ -2044,8 +2172,9 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
         Args:
             host: The upstream's host, as the URL names it.
             port: The upstream's port.
-            timeout: The connect timeout. It bounds the name's resolution, and
-                each address's connect gets what remains of it.
+            timeout: The connect timeout, one clock from this call: it bounds
+                the name's resolution (its by-name check included), and each
+                address's connect gets what remains of it.
             local_address: The local address to connect from.
             socket_options: Options for the socket.
 
@@ -2060,42 +2189,118 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
                 or the last address tried did not answer within what remained.
             httpcore.ConnectError: No address answered.
         """
-        # Step 1: resolve and check, on the proxy's worker pool (resolution
-        # blocks). The connect timeout bounds the lookup as well: httpcore sets
-        # no deadline of its own around this call, so a stalled resolver would
-        # otherwise hold the request past it
+        # Step 0 (R368, Rod's decision b): where only the operator's proxy
+        # resolves public names, its opt-in sends a TLS connection's CONNECT
+        # by name (the proxy then decides where the key goes). What this
+        # server can tell it still refuses (check_proxy_name: a metadata name,
+        # a name never public, one resolving here to a refused address), and a
+        # name resolving here meets NO_PROXY's address entries; cleartext is
+        # still resolved here, private only. One clock for the whole connect,
+        # from here, and one lookup: a name the check resolved here that does
+        # not go by name (NO_PROXY names an address of it) is connected to at
+        # the addresses it checked, never resolved again
+        proxy = self._proxy
         loop = asyncio.get_running_loop()
         started = loop.time()
-        try:
-            addresses = await asyncio.wait_for(
-                loop.run_in_executor(
-                    None,
-                    lambda: resolve_destination(
-                        host,
-                        port,
-                        extra_refused=self._refused,
-                        resolver=self._resolver,
-                        allow_private=self._allow_private,
+        checked: Optional[List[IPAddress]] = None
+
+        def left() -> Optional[float]:
+            return None if timeout is None else max(timeout - (loop.time() - started), 0.0)
+
+        if (
+            proxy is not None
+            and proxy.by_name
+            and _SCHEME.get() not in ('http', 'ws')
+            and not _is_address(host)
+            and not bypasses(proxy, host, port)
+        ):
+            try:
+                host, checked = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None,
+                        lambda: check_proxy_name(
+                            host,
+                            port,
+                            extra_refused=self._refused,
+                            resolver=self._resolver,
+                            allow_private=self._allow_private,
+                        ),
                     ),
-                ),
-                timeout,
-            )
-        except asyncio.TimeoutError:
-            raise httpcore.ConnectTimeout(f'{host} did not resolve within the connect timeout') from None
-        remaining = None if timeout is None else max(timeout - (loop.time() - started), 0.0)
+                    timeout,
+                )
+            except asyncio.TimeoutError:
+                raise httpcore.ConnectTimeout(f'{host} did not resolve within the connect timeout') from None
+            if tunnels_by_name(proxy, host, port, checked):
+                try:
+                    through_proxy(proxy, host, port, None)
+                except UpstreamProxyError as error:
+                    raise ProxyTunnelError(str(error)) from None
+                return await tunnel_httpcore(proxy, self._inner, host, port, left(), self._roots, socket_options)
+
+        # Step 1: resolve and check, on the proxy's worker pool (resolution
+        # blocks), unless Step 0's check already did (the same check, on the
+        # same resolver). The connect timeout bounds the lookup as well:
+        # httpcore sets no deadline of its own around this call, so a stalled
+        # resolver would otherwise hold the request past it
+        if checked:
+            addresses = list(checked)
+        else:
+            try:
+                addresses = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None,
+                        lambda: resolve_destination(
+                            host,
+                            port,
+                            extra_refused=self._refused,
+                            resolver=self._resolver,
+                            allow_private=self._allow_private,
+                        ),
+                    ),
+                    left(),
+                )
+            except asyncio.TimeoutError:
+                raise httpcore.ConnectTimeout(f'{host} did not resolve within the connect timeout') from None
+        remaining = left()
 
         # Step 2: plain http only to a private address, never across a public network
         if _SCHEME.get() in ('http', 'ws') and not all(is_private(address) for address in addresses):
             raise DestinationRefused(f'The proxy sends a key to a public address over TLS only, not to http://{host}')
 
-        # Step 3: connect to a checked address, never to the name again
+        # Step 3: connect to a checked address, never to the name again: direct,
+        # or through the operator's proxy with CONNECT to that very address (R368)
+        # Each address gets what is left of the one connect timeout, not the whole of it
+        # again (A3): n dead addresses take the timeout, never n times it, as httpcore's own
+        # backend bounds every address of a name within one timeout
         failure: Optional[Exception] = None
         for address in addresses:
+            if timeout is not None:
+                remaining = timeout - (loop.time() - started)
+                if remaining <= 0:
+                    raise failure or httpcore.ConnectTimeout(f'{host} could not be reached within the connect timeout')
             try:
+                tunnelled = through_proxy(proxy, host, port, address)
+            except UpstreamProxyError as error:
+                raise ProxyTunnelError(str(error)) from None
+            try:
+                if tunnelled:
+                    return await tunnel_httpcore(
+                        proxy, self._inner, str(address), port, remaining, self._roots, socket_options
+                    )
                 return await self._inner.connect_tcp(
                     str(address), port, timeout=remaining, local_address=local_address, socket_options=socket_options
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
+                # A tunnel through the operator's proxy that fails for any reason
+                # but a refusal about this address (ADDRESS_REFUSALS) ends the
+                # attempt, as in the gRPC and CONNECT lanes: the proxy refusing
+                # for its own reasons (407, 403), failing with no status (its TLS
+                # not verifying) or not answering in time (ProxyTunnelTimeout).
+                # A later address could otherwise be one that goes direct (a
+                # private one), round the proxy. A direct connection's own
+                # error still tries the next address
+                if tunnelled and not (isinstance(error, ProxyTunnelError) and error.status in ADDRESS_REFUSALS):
+                    raise
                 failure = error
         raise failure or httpcore.ConnectError(f'{host} has no address to connect to')
 
@@ -2126,6 +2331,8 @@ class _PublicTransport(httpx.AsyncHTTPTransport):
         limits: httpx.Limits,
         extra_refused: Iterable[str],
         allow_private: bool = False,
+        proxy: Optional[UpstreamProxy] = None,
+        roots: Optional[OperatorRoots] = None,
     ) -> None:
         """
         Args:
@@ -2135,6 +2342,8 @@ class _PublicTransport(httpx.AsyncHTTPTransport):
             extra_refused: The cluster's pod and service ranges, refused as well.
             allow_private: Let loopback and the private ranges through, plain
                 http included; never link-local or a metadata address.
+            proxy: The operator's outbound proxy (R368), or None.
+            roots: The operator's CA bundles, for an ``https://`` proxy.
         """
         super().__init__(verify=verify, http2=http2, limits=limits, trust_env=False)
         self._allow_private = allow_private
@@ -2147,7 +2356,7 @@ class _PublicTransport(httpx.AsyncHTTPTransport):
             keepalive_expiry=limits.keepalive_expiry,
             http1=True,
             http2=http2,
-            network_backend=_PublicBackend(extra_refused, allow_private=allow_private),
+            network_backend=_PublicBackend(extra_refused, allow_private=allow_private, proxy=proxy, roots=roots),
         )
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -2178,6 +2387,8 @@ def create_upstream_client(
     public_only: bool = False,
     extra_refused: Iterable[str] = (),
     allow_private: bool = False,
+    proxy: Optional[UpstreamProxy] = None,
+    roots: Optional[OperatorRoots] = None,
 ) -> httpx.AsyncClient:
     """
     The client the relay sends upstream with, one per proxy.
@@ -2199,6 +2410,10 @@ def create_upstream_client(
             a Qdrant on the LAN): where the workspace's doors allow its
             connections its own network. Link-local and metadata addresses
             are refused all the same, and plain http to a public address.
+        proxy: With ``public_only``, the operator's outbound proxy
+            (``upstream_proxy.proxy_settings``): each checked address is
+            reached through it with CONNECT (R368); None goes direct.
+        roots: With ``proxy``, the operator's CA bundles, for an ``https://`` proxy.
 
     Returns:
         The client.
@@ -2210,7 +2425,13 @@ def create_upstream_client(
     limits = httpx.Limits(max_connections=None, max_keepalive_connections=200, keepalive_expiry=60.0)
     transport = (
         _PublicTransport(
-            http2=http2, verify=verify, limits=limits, extra_refused=extra_refused, allow_private=allow_private
+            http2=http2,
+            verify=verify,
+            limits=limits,
+            extra_refused=extra_refused,
+            allow_private=allow_private,
+            proxy=proxy,
+            roots=roots,
         )
         if public_only
         else None

@@ -1164,8 +1164,33 @@ wins.
   `use({ pipeline, useExisting: true })` again through your app's client, which
   returns the live control.
 
-The browser has no filesystem — always pass `pipeline:` (the imported
-object), never `filepath:` (Node-only). Read
+### Your app's own pipe, by reference: `app`
+
+Instead of sending the imported pipeline, your app can name one of its
+deployed `.pipe` files: `use({ app: { pipe: 'pipelines/summarize.pipe' } })`
+(also `submit` and `validate`). The server loads the pipe from a deployed
+version of your app that it serves the user, so the run uses the connections
+the user's organization chose for your app. In an app loaded from a deployed
+version, your app's client fills `appId` and the version the shell loaded.
+The full rules are in `ROCKETRIDE_typescript_API.md` ("Running an app's own
+pipe by reference").
+
+- **In a dev preview, name the version yourself.** The server serves pipes
+  by reference only from deployed versions and holds no dev state. A dev
+  preview (App Builder, an `rrdev` page) runs code from no registry version,
+  so your app's client has no version to fill and refuses `app` without one,
+  before any request. To try a by-reference run from a preview, pass a
+  deployed version the server serves you:
+  `use({ app: { pipe: 'pipelines/summarize.pipe', version: 7 } })`. The pipe
+  that runs is that version's, not your workspace's edits; to run your
+  edits, send the pipeline (`use({ pipeline })`).
+- **A `local.<slug>` preview runs by body only.** A preview by an
+  organization with no developer id has no registry name, so it has no
+  deployed app to name: run its pipes with `use({ pipeline })`.
+
+The browser has no filesystem: a run that sends its pipeline's body passes
+`pipeline:` (the imported object), never `filepath:` (Node-only). A run
+by reference passes `app:` instead, as above. Read
 `ROCKETRIDE_PIPELINES.md` and `ROCKETRIDE_COMPONENT_REFERENCE.md`
 before authoring the `.pipe` content itself, and
 `ROCKETRIDE_typescript_API.md` for the full client reference.

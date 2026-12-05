@@ -456,8 +456,9 @@ loader.endLoad()
     assert _case(lines, 'inside-write') == 'written'
     assert _case(lines, 'kept-write') == 'refused RuntimeError'
     assert _case(lines, 'kept-after-reuse') == 'refused RuntimeError'
+    # A RuntimeError, as every other use of an ended binding is (R367)
     for name in ('put-twice', 'put-the-other-callers'):
-        assert _case(lines, name).startswith('refused '), name
+        assert _case(lines, name) == 'refused RuntimeError', name
     # The refused put did not end the caller now on the slot
     assert _case(lines, 'second-write') == 'written'
 
@@ -509,7 +510,7 @@ loader.endLoad()
         check=True,
     )
     assert next(line for line in lines if line.startswith('ALIAS ')) == 'ALIAS IBoundInstance'
-    assert _case(lines, 'put-alias-in-pass').startswith('refused '), _case(lines, 'put-alias-in-pass')
+    assert _case(lines, 'put-alias-in-pass') == 'refused RuntimeError'
     assert _case(lines, 'put-first') == 'written'
     assert _case(lines, 'second-write') == 'written'
     assert _case(lines, 'put-second') == 'written'

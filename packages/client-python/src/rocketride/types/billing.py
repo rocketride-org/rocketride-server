@@ -38,6 +38,7 @@ Types Defined:
 
 from typing import Literal
 
+# TypedDict comes with NotRequired: on Python 3.10, typing's TypedDict takes typing_extensions' NotRequired as required
 from typing_extensions import NotRequired, TypedDict
 
 

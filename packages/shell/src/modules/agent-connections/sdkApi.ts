@@ -87,7 +87,7 @@ export interface IAgentConnectionsClient {
 		/** Deletes a credential. */
 		delete(credentialId: string): Promise<void>;
 		/** Tests a credential. */
-		test(credentialId: string): Promise<CredentialTestResult>;
+		test(credentialId: string, scopes?: string[], node?: string): Promise<CredentialTestResult>;
 	};
 }
 
@@ -145,7 +145,13 @@ export function contextFromServer(context: ConnectionsContext): IAgentConnection
  * @returns The types.
  */
 export function typesFromServer(types: readonly CredentialTypeInfo[]): IConnectionType[] {
-	return types.map((info) => ({ type: info.type, label: info.label || info.type, fields: info.fields as unknown as ServiceProperty[], ...(Array.isArray(info.sendingFields) ? { sendingFields: [...info.sendingFields] } : {}) }));
+	return types.map((info) => ({
+		type: info.type,
+		label: info.label || info.type,
+		fields: info.fields as unknown as ServiceProperty[],
+		...(Array.isArray(info.sendingFields) ? { sendingFields: [...info.sendingFields] } : {}),
+		...(info.scopePatterns === true ? { scopePatterns: true } : {}),
+	}));
 }
 
 /**
@@ -168,7 +174,15 @@ export function agentsFromServer(agents: readonly AgentConnections[]): IAgent[] 
 	return agents.map((agent) => ({
 		key: agent.key,
 		name: agent.name,
-		nodes: agent.nodes.map((node) => ({ nodeId: node.nodeId, title: node.title, type: node.type, scopes: [...(node.scopes ?? [])], choices: choicesFromServer(node.choices) })),
+		// The node's component only when the server records one: a Test for the node then checks what it needs
+		nodes: agent.nodes.map((node) => ({
+			nodeId: node.nodeId,
+			title: node.title,
+			type: node.type,
+			scopes: [...(node.scopes ?? [])],
+			choices: choicesFromServer(node.choices),
+			...(node.provider ? { provider: node.provider } : {}),
+		})),
 	}));
 }
 
@@ -346,8 +360,21 @@ export function sdkAgentConnectionsApi(client: IAgentConnectionsClient): AgentCo
 		async testConnection(target) {
 			// The keyring tests saved credentials only: one not added yet has no test (never a failure)
 			if (!('connectionId' in target)) return { ok: false, available: false, message: TEST_ONCE_ADDED };
-			const result = await surfaced(() => client.credentials.test(target.connectionId));
-			return { ok: result.ok, ...(result.available !== undefined ? { available: result.available } : {}), ...(result.message !== undefined ? { message: result.message } : {}) };
+			const result = await surfaced(() => client.credentials.test(target.connectionId, target.scopes, target.node));
+			// Each target's and tier's outcome rides along: a node's Test shows them one by one
+			const results = result.results?.map((row) => ({
+				...(row.scope !== undefined ? { scope: row.scope } : {}),
+				...(row.tier !== undefined ? { tier: row.tier } : {}),
+				ok: row.ok,
+				message: row.message,
+				...(row.pgvector !== undefined ? { pgvector: row.pgvector } : {}),
+			}));
+			return {
+				ok: result.ok,
+				...(result.available !== undefined ? { available: result.available } : {}),
+				...(result.message !== undefined ? { message: result.message } : {}),
+				...(results && results.length > 0 ? { results } : {}),
+			};
 		},
 
 		async allowAccess(connectionId, scopes) {

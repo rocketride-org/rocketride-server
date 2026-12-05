@@ -26,7 +26,15 @@
 Reads config and builds a REST client: what this configuration determines,
 shared by every caller whose resolved configuration is the same.
 
-The global keeps the client (env-bound, no network at construction) and the
+The node holds no key: its service declares a ``hotdata`` credential, so the
+server resolves the connection the caller's levels chose, and the client
+reaches Hotdata through the egress proxy, which writes the connection's key
+and workspace into each request and sends it to the connection's origin
+(``https://api.hotdata.dev``, or its Custom endpoint). The bytes of an upload
+go to the storage host Hotdata names through the proxy's open-egress
+listener, labelled with this control, so the org's open-egress policy applies.
+
+The global keeps the client (no network at construction) and the
 shape of the database a caller gets: an existing one the configuration names
 (``database_id``, attached, the same for every caller), or a scratch database
 of the configured lifetime (``ttl``). A scratch database is the caller's
@@ -52,6 +60,9 @@ from typing import Any, Dict, Optional
 
 from rocketlib import IGlobalBase, debug
 
+from ai.egress.client import http_client
+from ai.egress.label import parse_label
+
 from .hotdata_client import HotdataClient
 
 #: Seconds each ``ttl`` choice keeps a scratch database alive after its creation
@@ -63,46 +74,56 @@ class IGlobal(IGlobalBase):
 
     client: Optional[HotdataClient] = None
 
-    apikey: str = ''
-    workspace_id: str = ''
     database_id: str = ''
     attached: bool = False
     ttl: str = '24h'
     # Names this configuration's scratch database in a caller's node state: a
-    # digest of the account and the lifetime, so a caller's pipelines with the
-    # same Hotdata settings share one database and different settings never do
+    # digest of the connection and the lifetime, so a caller's pipelines on the
+    # same connection and lifetime share one database and different ones never do
     area: str = ''
 
     def beginGlobal(self) -> None:
-        """Read the resolved config and build the REST client; no database is created here.
+        """Build the REST client on the node's connection at the egress proxy; no database is created here.
 
-        The schema marks the API key and workspace required, so the resolver
-        has refused anything this method could not run with. Only what builds
-        the client and the database is read here: every other setting is a
-        per-call parameter.
+        Only what builds the client and the database is read here: every
+        other setting is a per-call parameter.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         cfg = self.config
 
-        # Step 1: the account, and the database: an existing one to attach to,
-        # or the lifetime of each caller's scratch database
-        self.apikey = cfg.apikey.strip()
-        self.workspace_id = cfg.workspace_id.strip()
+        # Step 1: the database: an existing one to attach to, or the lifetime
+        # of each caller's scratch database
         self.database_id = cfg.database_id.strip()
         self.attached = bool(self.database_id)
         self.ttl = cfg.ttl
-        api_url = cfg.api_url.strip()
 
-        # Step 2: the client. The retry budget stays the client's default here;
-        # a call's own budget (its job_timeout_secs) rides a per-call view of it
+        # Step 2: the connection's URL and label at the proxy; no key and no
+        # workspace are in either
+        credential = self.server.credential()
+
+        # Step 3: the clients. The API client's base URL is the Hotdata API at
+        # the proxy, and its hook adds the label and the engine's token to each
+        # request. The upload client reaches the storage host an upload names
+        # through the open-egress listener, under this control's label, so the
+        # org's open-egress policy applies (with no label only the platform
+        # hosts are reached). The retry budget stays the client's default
+        # here; a call's own budget (its job_timeout_secs) rides a per-call view
         self.client = HotdataClient(
-            apikey=self.apikey,
-            workspace_id=self.workspace_id,
-            base_url=api_url,
+            http=http_client(credential),
+            uploads=self.server.http(None, label=parse_label(credential.key)),
         )
 
-        # Step 3: the name a caller's scratch database of this configuration is
-        # kept under, hashed so no key appears in the caller's state
-        shape = [self.apikey, self.workspace_id, api_url, self.ttl]
+        # Step 4: the name a caller's scratch database of this configuration is
+        # kept under: a digest of the connection, by its stable id (R377: the
+        # same across its edits and key rotations, another for another
+        # connection, no secret), and the lifetime, as the key and workspace
+        # kept it apart before. A server that names no connection gives '':
+        # then exactly the lifetime-only key, and a saved database Hotdata says
+        # is gone is replaced on use (IInstance._on_database)
+        connection = credential.connection
+        shape = ['hotdata', connection, self.ttl] if connection else ['hotdata', self.ttl]
         self.area = hashlib.sha256(json.dumps(shape).encode('utf-8')).hexdigest()[:16]
 
     def attached_database(self) -> Dict[str, Any]:
@@ -124,7 +145,9 @@ class IGlobal(IGlobalBase):
         return database
 
     def endGlobal(self) -> None:
-        """Drop the client and the account; callers' scratch databases end by their own TTL."""
-        self.client = None
-        self.apikey = ''
-        self.workspace_id = ''
+        """Close the control's two clients and let them go; callers' scratch databases end by their own TTL."""
+        client, self.client = self.client, None
+        if client is not None:
+            for transport in (getattr(client, 'http', None), getattr(client, 'uploads', None)):
+                if transport is not None:
+                    transport.close()

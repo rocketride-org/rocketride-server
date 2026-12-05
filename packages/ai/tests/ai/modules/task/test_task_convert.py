@@ -824,6 +824,46 @@ def test_a_dropped_value_that_said_where_requests_went_is_named_in_either_shape(
     assert not any('used region' in w['message'] for w in result.warnings)
 
 
+def test_a_secret_rule_gives_its_fixed_notice_once_to_a_config_holding_the_key_and_never_names_it():
+    # The only key every pipe saved before a conversion holds may be the secret the node
+    # dropped: a secret rule hangs a notice on it that names nothing of the value
+    notice = 'this node no longer holds a key: if it was the variable EXAMPLE_APIKEY, give it to a connection'
+    rules = {'dropped': ['apikey', 'serverbase'], 'warn': [{'key': 'apikey', 'message': notice, 'secret': True}]}
+
+    # A current config holding the key, its own or a variable: the notice, once, without the value
+    for stored in ('sk-OWN-key', '${EXAMPLE_APIKEY}'):
+        result, kept = _provider({'model': 'm', 'apikey': stored}, **rules)
+        messages = [w['message'] for w in result.warnings]
+        assert not result.errors and kept == {'model': 'm'}
+        assert messages.count(notice) == 1 and not any(stored in m for m in messages)
+
+    # An old config holding it in a block
+    result, _ = _provider({'profile': 'api', 'api': {'model': 'm', 'apikey': 'sk-OWN-key'}}, **rules)
+    assert [w['message'] for w in result.warnings].count(notice) == 1
+
+    # A config without the key, or with an empty one, is told nothing
+    for config in ({'model': 'm'}, {'model': 'm', 'apikey': ''}):
+        result, _ = _provider(config, **rules)
+        assert notice not in [w['message'] for w in result.warnings]
+
+    # A secret rule whose author wrote {value} into it is malformed (the CI rule check refuses it)
+    # and gives nothing: no notice of a secret rule can ever hold the value
+    result, _ = _provider(
+        {'model': 'm', 'apikey': 'sk-OWN-key'},
+        dropped=['apikey', 'serverbase'],
+        warn=[{'key': 'apikey', 'message': 'the key was {value}', 'secret': True}],
+    )
+    assert not any('sk-OWN-key' in w['message'] or 'the key was' in w['message'] for w in result.warnings)
+
+    # A rule whose secret is anything but true is an ordinary rule: with no {value}, it is skipped
+    result, _ = _provider(
+        {'model': 'm', 'apikey': 'k'},
+        dropped=['apikey', 'serverbase'],
+        warn=[{'key': 'apikey', 'message': notice, 'secret': 'yes'}],
+    )
+    assert notice not in [w['message'] for w in result.warnings]
+
+
 def test_a_named_url_never_carries_its_credentials():
     # The warning is shown to the person and may be logged: a URL loses its userinfo, query and fragment
     rules = {
@@ -1074,7 +1114,7 @@ def _strip_jsonc():
 
 
 #: The members a warn rule may have.
-WARN_RULE_MEMBERS = {'key', 'message'}
+WARN_RULE_MEMBERS = {'key', 'message', 'secret'}
 
 
 def _state_key_rule_problems(where: str, legacy: dict, service: dict) -> list:
@@ -1166,7 +1206,15 @@ def _warn_rule_problems(where: str, legacy: dict) -> list:
             problems.append(f'{at}: unknown members {sorted(set(rule) - WARN_RULE_MEMBERS)}')
         if not isinstance(rule.get('key'), str) or not rule['key'].strip():
             problems.append(f'{at}: no string key')
-        if not isinstance(rule.get('message'), str) or '{value}' not in rule['message']:
+        if 'secret' in rule and rule['secret'] is not True:
+            problems.append(f'{at}: secret is not true')
+        if rule.get('secret') is True:
+            # A secret's notice names nothing of it
+            if not isinstance(rule.get('message'), str) or not rule['message'].strip():
+                problems.append(f'{at}: no message')
+            elif '{value}' in rule['message']:
+                problems.append(f'{at}: a secret rule names {{value}}')
+        elif not isinstance(rule.get('message'), str) or '{value}' not in rule['message']:
             problems.append(f'{at}: no message naming {{value}}')
     return problems
 
@@ -1421,6 +1469,9 @@ def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
                         {'key': 'region', 'message': 'names no value'},
                         {'message': 'used {value}'},
                         {'key': 'region', 'message': 'used {value}', 'in': ['cn']},
+                        {'key': 'apikey', 'message': 'used {value}', 'secret': True},
+                        {'key': 'apikey', 'message': 'M', 'secret': 'yes'},
+                        {'key': 'apikey', 'message': ' ', 'secret': True},
                     ],
                 }
             }
@@ -1442,6 +1493,9 @@ def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
         'legacy.warn[1]: no message naming {value}',
         'legacy.warn[2]: no string key',
         "legacy.warn[3]: unknown members ['in']",
+        'legacy.warn[4]: a secret rule names {value}',
+        'legacy.warn[5]: secret is not true',
+        'legacy.warn[6]: no message',
     ):
         assert expected in report, expected
 

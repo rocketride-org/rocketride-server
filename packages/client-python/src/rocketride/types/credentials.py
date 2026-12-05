@@ -49,6 +49,7 @@ Types Defined:
 
 from typing import Any, Literal, Optional
 
+# TypedDict comes with NotRequired: on Python 3.10, typing's TypedDict takes typing_extensions' NotRequired as required
 from typing_extensions import NotRequired, TypedDict
 
 #: Whose credential it is: the person's own, a team's, or the org's.
@@ -134,6 +135,10 @@ class CredentialTargetResult(TypedDict):
             the provider saw it (``request_not_allowed``; for gRPC, the
             status's name).
         message: What it found, in words a person reads; never a body, a header's value or a secret.
+        tier: A database login's user: the connection's (``write``) or
+            its read-only user (``read``).
+        pgvector: Whether pgvector is installed in the database (a
+            Postgres connection's test).
     """
 
     scope: NotRequired[str]
@@ -142,6 +147,8 @@ class CredentialTargetResult(TypedDict):
     code: NotRequired[str]
     refusal: NotRequired[str]
     message: str
+    tier: NotRequired[Literal['write', 'read']]
+    pgvector: NotRequired[bool]
 
 
 class CredentialTestResult(TypedDict):
@@ -208,6 +215,9 @@ class CredentialTypeInfo(TypedDict):
         description: A sentence for people.
         fields: Its resolved property definitions, each with its ``name``
             and ``path``; ``secret`` is true on a secret one.
+        scopePatterns: True on a type whose scopes may be patterns (a
+            storage type: ``*`` is every bucket in the account); absent
+            otherwise.
         sendingFields: The paths of the fields that decide where its key
             goes, or how safely (its endpoint, region, host, port, TLS): an
             edit that changes one must send the key again, or ``update``
@@ -218,6 +228,7 @@ class CredentialTypeInfo(TypedDict):
     label: str
     description: str
     fields: list[dict[str, Any]]
+    scopePatterns: NotRequired[bool]
     sendingFields: NotRequired[list[str]]
 
 
@@ -273,6 +284,8 @@ class AgentNode(TypedDict):
         scopes: What it needs, resolved from its config: scope names and
             targets (a collection's name); a connection must allow each.
         choices: The choices made for it.
+        provider: The node's component (``store_postgres``), when the
+            server records it: what a Test for the node checks it needs.
     """
 
     nodeId: str
@@ -280,6 +293,7 @@ class AgentNode(TypedDict):
     type: str
     scopes: list[str]
     choices: NodeChoices
+    provider: NotRequired[str]
 
 
 class AgentConnections(TypedDict):

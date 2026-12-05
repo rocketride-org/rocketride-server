@@ -178,8 +178,9 @@ function editedScopes(held: string[], loaded: string[], saved: string[]): string
 
 /**
  * What is wrong with the secret fields a create or update sends, by the
- * server's rule (`_sealed_secret`): an object of non-empty text, and one
- * field at most, the one key the proxy places. `{}` is well formed: a
+ * server's rule (`_sealed_secret`): an object of non-empty text. It may hold
+ * several (a database login's password beside its read-only user's, an S3
+ * key's session token): the proxy reads every one. `{}` is well formed: a
  * connection holding no secret, which only a type requiring none takes
  * (`declaredProblem` refuses it for a type that requires its key).
  *
@@ -189,7 +190,6 @@ function editedScopes(held: string[], loaded: string[], saved: string[]): string
 function secretsProblem(secrets: Record<string, unknown>): string | null {
 	const values = Object.values(secrets);
 	if (!values.every((value) => typeof value === 'string' && value.length > 0)) return "secretFields is an object of the credential's secret fields, each non-empty text";
-	if (values.length > 1) return 'secretFields has one field: multi-field secrets are not supported by the proxy yet';
 	return null;
 }
 
@@ -364,7 +364,7 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 
 		async createConnection(input: ICreateConnectionInput) {
 			// Step 1: the arguments, as the server checks them before anything else: a name the keyring
-			// accepts, at most one secret field of non-empty text, no field both secret and not, and only the
+			// accepts, secret fields of non-empty text (several allowed), no field both secret and not, and only the
 			// fields the type declares, every required one there
 			const problem = credentialNameProblem(input.name);
 			if (problem) throw new Error(`The connection name ${problem}`);

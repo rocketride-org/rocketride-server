@@ -239,7 +239,7 @@ export function entriesFor(state: IStoreState): INavEntry[] {
 	const agents = [...data.agents]
 		.sort((a, b) => a.name.localeCompare(b.name))
 		.map((agent): INavEntry => {
-			const problems = agentProblemCount(agent, data.ctx, byId);
+			const problems = agentProblemCount(agent, data.ctx, byId, data.types);
 			return { id: agentConnectionsSection(agent.key), title: agent.name, page: { kind: 'agent', key: agent.key }, ...(problems > 0 ? { count: problems } : {}) };
 		});
 	return [landing, ...agents];
