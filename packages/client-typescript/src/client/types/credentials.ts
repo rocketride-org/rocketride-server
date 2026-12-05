@@ -61,6 +61,12 @@ export interface CredentialSummary {
 	origin: string;
 	/** Whether it can be used now. */
 	status: CredentialStatus;
+	/**
+	 * What a create or an update says of the connection as stored, beside a save that stands: sentences, never a
+	 * value; absent when there is nothing to say. A database connection that allows read with no read-only user
+	 * has one (every read-tier login on it is refused until one is entered).
+	 */
+	warnings?: string[];
 }
 
 /** What adding a credential sends: non-secret fields and secret fields apart. Its origin is its type's: none is sent. */

@@ -138,6 +138,8 @@ from ai.common.dap import DAPConn, TransportBase
 from ai.egress.credential_types import (
     ORIGIN_SEPARATOR,
     ConnectionFieldError,
+    FieldMissing,
+    allowed_scopes,
     basic_auth_problem,
     credential_types,
     custom_origin_problem,
@@ -159,7 +161,7 @@ from ai.egress.keyring import (
     keyring_backend,
     secret_fields,
 )
-from ai.egress.login.lane import client_cert_problem, options_problem, rootcert_problem
+from ai.egress.login.lane import READ_SCOPE, client_cert_problem, options_problem, rootcert_problem
 from ai.egress.origins import effective_fields, origin_problem
 from ai.egress.rules import target_refusal, usable_target
 from ai.egress.signers import SigningError
@@ -250,6 +252,13 @@ _EGRESS_CHANGES = frozenset({'secret', 'fields', 'scopes', 'scope_edit', 'status
 
 #: The refusal of a ``scopesLoaded`` with no scopes saved beside it.
 _LOADED_ALONE = 'scopesLoaded goes with the scopes among the fields: what the form loaded beside what it saves'
+
+#: What a create or an update of a login type's connection says beside the save, which stands, when
+#: the connection allows read and holds no read-only user: every run's read-tier login is refused
+#: (the login lane's ``no_read_user``), as the old database nodes' save warned and never refused
+READ_WITHOUT_USER = (
+    'The connection allows read, but has no read-only user: every read-tier login on it is refused until one is entered'
+)
 
 
 # =============================================================================
@@ -1009,6 +1018,63 @@ def _summary(row: AccountRef, caller: _Caller, scope_id: str) -> Dict[str, Any]:
         'origin': row.origin,
         'status': 'active',
     }
+
+
+def _login_warnings(row: Any, secrets: Optional[Mapping[str, Any]] = None, held: Iterable[str] = ()) -> List[str]:
+    """
+    What a create or an update says of a login type's connection as stored, beside a save that stands.
+
+    The read-only user is found as the login lane finds it for a read-tier
+    login (``LoginLane.upstream_for``): the type's read tier's user rendered
+    from the connection's values, a field the connection does not hold or
+    an empty one meaning none. Its values are its fields as its type reads
+    them, the secret fields this save gives, and the secret fields it keeps,
+    by name (a kept secret is a held one, as ``held_fields`` counts it).
+
+    Args:
+        row: The connection as the keyring holds it now (``AccountRef`` or ``StoredRow``).
+        secrets: The secret fields this save gives, or None.
+        held: The names of the secret fields it keeps, where the save read them.
+
+    Returns:
+        :data:`READ_WITHOUT_USER` when the type is a login type with a read
+        tier, the scopes the connection allows include read and it holds no
+        read-only user; else none. Never a value.
+    """
+    # Step 1: a login type with a read tier, whose connection allows read
+    ctype = credential_types().get(row.provider)
+    tier = ctype.read_tier if ctype is not None and ctype.protocol else None
+    if tier is None or READ_SCOPE not in allowed_scopes(ctype, row.scopes or ()):
+        return []
+
+    # Step 2: the read-only user, rendered as the lane renders it (Grant.value: a secret first, then a
+    # plain field; a flag or a number as text). A kept secret counts as held: only emptiness is asked
+    fields = effective_fields(row, ctype)
+    given = dict(secrets or {})
+    kept = set(held)
+
+    def value_of(name: str) -> Optional[str]:
+        if isinstance(given.get(name), str):
+            return given[name]
+        if name in kept:
+            return 'held'
+        value = fields.get(name)
+        if isinstance(value, bool):
+            return 'true' if value else 'false'
+        return str(value) if isinstance(value, (str, int, float)) else None
+
+    try:
+        user = tier.user.render(value_of)
+    except FieldMissing:
+        user = ''
+    return [] if user else [READ_WITHOUT_USER]
+
+
+def _with_warnings(body: Dict[str, Any], warnings: List[str]) -> Dict[str, Any]:
+    """A receipt with ``warnings`` when there are any; absent otherwise."""
+    if warnings:
+        body['warnings'] = list(warnings)
+    return body
 
 
 async def _visible(
@@ -1809,7 +1875,10 @@ class CredentialsCommands(DAPConn):
 
         Returns:
             The new connection's summary: ``{id, scope, scopeId, scopeName,
-            type, name, origin, status}``.
+            type, name, origin, status}``, and ``warnings`` (sentences, never
+            a value) for one stored as no run can use it whole: a login
+            type's connection that allows read with no read-only user
+            (:data:`READ_WITHOUT_USER`). The save stands either way.
 
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
@@ -1921,7 +1990,9 @@ class CredentialsCommands(DAPConn):
         row = await asyncio.to_thread(backend.get, created.id)
         if row is None:
             raise RuntimeError('The credential was added, but the keyring no longer lists it')
-        return self.build_response(request, body=_summary(row, caller, scope_id))
+        # What it is stored as that a run would refuse: said, never refused (the save stands)
+        warnings = _login_warnings(row, secrets)
+        return self.build_response(request, body=_with_warnings(_summary(row, caller, scope_id), warnings))
 
     async def _credentials_list(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -1999,7 +2070,9 @@ class CredentialsCommands(DAPConn):
                 another call allowed since the form loaded stays allowed.
 
         Returns:
-            The credential as it is now, as ``list`` shows it.
+            The credential as it is now, as ``list`` shows it, and ``warnings``
+            as ``create`` answers them, of the credential as it is now. The
+            save stands either way.
 
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
@@ -2085,6 +2158,7 @@ class CredentialsCommands(DAPConn):
         # Step 3: a field is secret or not, never both, as the credential will
         # be: the fields given, else those it keeps; the secret fields given,
         # else the names of those it keeps, read without their values
+        secret_names: Optional[Iterable[str]] = None
         if 'fields' in changes or secrets is not None:
             plain = changes['fields'] if 'fields' in changes else (row.fields or {})
             secret_names = secrets if secrets is not None else await _secret_names(backend, row)
@@ -2130,7 +2204,10 @@ class CredentialsCommands(DAPConn):
         # from the row goes. A new name alone changes nothing it uses
         if _EGRESS_CHANGES & changes.keys():
             await self._egress_forget_row(row.id)
-        return self.build_response(request, body=_listed(updated, reach))
+        # What it is stored as that a run would refuse: said, never refused (the save stands).
+        # The secret kept, by the names Step 3 read (none read: only the fields and the secret given)
+        warnings = _login_warnings(updated, secrets, () if secrets is not None else (secret_names or ()))
+        return self.build_response(request, body=_with_warnings(_listed(updated, reach), warnings))
 
     async def _credentials_delete(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """

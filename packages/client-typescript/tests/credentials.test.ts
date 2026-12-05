@@ -90,6 +90,16 @@ describe('CredentialsApi', () => {
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'create', type: 'qdrant', scope: 'team', name: 'shared', fields: {}, secretFields: { 'apikey': 'k' } });
 	});
 
+	it('create and update answer the server\'s warnings beside a save that stands, and none when it sends none', async () => {
+		const warning = 'The connection allows read, but has no read-only user: every read-tier login on it is refused until one is entered';
+		const created = await new CredentialsApi(fakeClient({ ...summary, type: 'postgres', warnings: [warning] })).create({ type: 'postgres', scope: 'user', name: 'db', fields: { 'host': 'db.example.com', 'scopes': ['read'] }, secretFields: { 'password': 'p' } });
+		expect(created.warnings).toEqual([warning]);
+		const updated = await new CredentialsApi(fakeClient({ ...record, type: 'postgres', warnings: [warning] })).update('row-1', { name: 'db' });
+		expect(updated.warnings).toEqual([warning]);
+		const plain = await new CredentialsApi(fakeClient(summary)).create({ type: 'qdrant', scope: 'user', name: 'prod-vectors', secretFields: { 'apikey': 'k' } });
+		expect(plain.warnings).toBeUndefined();
+	});
+
 	it('create names the team only when one is given', async () => {
 		const client = fakeClient(summary);
 		await new CredentialsApi(client).create({ type: 'qdrant', scope: 'team', teamId: 'team-2', name: 'shared', secretFields: { 'apikey': 'k' } });

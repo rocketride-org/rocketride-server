@@ -61,6 +61,7 @@ from ai.modules.task.commands.cmd_credentials import (
     NOT_YOUR_LEVEL,
     NOT_YOURS,
     NOT_YOURS_TO_CHANGE,
+    READ_WITHOUT_USER,
     SESSION_CHANGED,
     CredentialsCommands,
 )
@@ -1459,6 +1460,104 @@ async def test_a_credential_holds_every_secret_field_its_type_declares_and_no_ot
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
     assert len(keyring.created) == 1
     _no_secret(str(refused.value))
+
+
+def _login_types(monkeypatch) -> None:
+    """Serve a postgres login type with a read tier, as the engine hands one over."""
+    from ....egress.types_fixture import login
+
+    schemas = {'postgres': {**login('postgres'), 'type': 'postgres'}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+
+
+#: A postgres connection's fields: its own user, and the scopes it allows
+_DB_FIELDS = {'host': 'db.example.com', 'port': 5432, 'user': 'app'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'scopes, read_user, warned',
+    [
+        (['read', 'sales'], None, True),
+        (['read', 'write', 'sales'], '', True),
+        (['read', 'sales'], 'reader', False),
+        (['write', 'sales'], None, False),
+    ],
+    ids=['read, no read user', 'read and write, an empty read user', 'read with a read user', 'no read'],
+)
+async def test_a_login_connection_that_allows_read_with_no_read_only_user_is_saved_with_a_warning(
+    keyring, monkeypatch, scopes, read_user, warned
+):
+    """
+    P1 (Status's ruling): warned at save, as develop's database nodes warned, and never refused.
+
+    Every run asking for the read tier of such a connection is refused (the lane's
+    no_read_user); the save stands, and its receipt says so in fixed words. The pair:
+    a read-only user, or no read allowed, says nothing.
+    """
+    _login_types(monkeypatch)
+    fields = {**_DB_FIELDS, 'scopes': scopes, **({} if read_user is None else {'readUser': read_user})}
+    secrets = {'password': PASSWORD, **({'readPassword': APIKEY} if read_user else {})}
+
+    body = await _call(_conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields=secrets))
+
+    if warned:
+        assert body['warnings'] == [READ_WITHOUT_USER]
+        assert READ_WITHOUT_USER == (
+            'The connection allows read, but has no read-only user: '
+            'every read-tier login on it is refused until one is entered'
+        )
+    else:
+        assert 'warnings' not in body
+    # Stored either way, exactly as given
+    (created,) = keyring.created
+    assert created['scopes'] == tuple(scopes) and body['id'] in keyring.rows
+    _no_secret(json.dumps(body))
+
+
+@pytest.mark.asyncio
+async def test_an_update_says_the_same_of_the_connection_as_it_now_is(keyring, monkeypatch):
+    """The warning follows the row as stored after each update: fields, scopes or a status alone."""
+    _login_types(monkeypatch)
+    conn = _conn()
+    served = {**_DB_FIELDS, 'readUser': 'reader', 'scopes': ['read', 'sales']}
+    created = await _call(
+        conn,
+        'create',
+        **_create_args(type='postgres', fields=served, secretFields={'password': PASSWORD, 'readPassword': APIKEY}),
+    )
+    assert 'warnings' not in created
+    row_id = created['id']
+
+    # The read-only user taken away: stored, and said
+    unserved = {**_DB_FIELDS, 'scopes': ['read', 'sales']}
+    taken = await _call(conn, 'update', credentialId=row_id, fields=unserved)
+    assert taken['warnings'] == [READ_WITHOUT_USER]
+    assert 'readUser' not in keyring.rows[row_id].fields and keyring.rows[row_id].scopes == ('read', 'sales')
+
+    # A save that changes neither still answers of the row as it is
+    renamed = await _call(conn, 'update', credentialId=row_id, name='renamed-db')
+    assert renamed['warnings'] == [READ_WITHOUT_USER] and renamed['name'] == 'renamed-db'
+
+    # Read no longer allowed: nothing to say
+    written = await _call(conn, 'update', credentialId=row_id, fields={**_DB_FIELDS, 'scopes': ['write', 'sales']})
+    assert 'warnings' not in written
+
+    # Read allowed again, with a read-only user: nothing to say
+    again = await _call(conn, 'update', credentialId=row_id, fields=served)
+    assert 'warnings' not in again
+    _no_secret(json.dumps([taken, renamed, written, again]))
+
+
+@pytest.mark.asyncio
+async def test_a_connection_of_a_type_that_logs_in_to_nothing_never_warns(keyring):
+    """Not a login type: a scope named read is a collection, and there is no read-only user to have."""
+    body = await _call(_conn(), 'create', **_create_args(fields={'url': 'https://q.example.com', 'scopes': ['read']}))
+    assert 'warnings' not in body and keyring.created[0]['scopes'] == ('read',)
+    updated = await _call(_conn(), 'update', credentialId=body['id'], name='renamed-vectors')
+    assert 'warnings' not in updated
 
 
 @pytest.mark.asyncio

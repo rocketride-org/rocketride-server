@@ -304,13 +304,15 @@ def test_a_not_required_member_is_optional_on_every_supported_python():
 
     Guards Python 3.10, the client's declared minimum: there, typing's TypedDict takes typing_extensions'
     NotRequired as a required key, so ``__optional_keys__`` came back empty. It passes on 3.11 and later
-    either way. CredentialTargetResult is checked, and CredentialRecord, which inherits CredentialSummary.
+    either way. CredentialTargetResult is checked, CredentialSummary (its ``warnings``, which a create or an
+    update answers), and CredentialRecord, which inherits CredentialSummary.
     """
-    from rocketride.types.credentials import CredentialRecord, CredentialTargetResult
+    from rocketride.types.credentials import CredentialRecord, CredentialSummary, CredentialTargetResult
 
     assert CredentialTargetResult.__optional_keys__ == {'scope', 'status', 'code', 'refusal', 'tier', 'pgvector'}
     assert CredentialTargetResult.__required_keys__ == {'ok', 'message'}
-    assert CredentialRecord.__optional_keys__ == {'usedBy', 'problem'}
+    assert CredentialSummary.__optional_keys__ == {'warnings'}
+    assert CredentialRecord.__optional_keys__ == {'usedBy', 'problem', 'warnings'}
     assert CredentialRecord.__required_keys__ == {
         'id',
         'scope',

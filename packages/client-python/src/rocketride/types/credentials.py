@@ -73,6 +73,11 @@ class CredentialSummary(TypedDict):
         name: The name its owner gave it.
         origin: The upstream origin it names, or '' when the provider's fixed origin applies.
         status: Whether it can be used now.
+        warnings: What a create or an update says of the connection as
+            stored, beside a save that stands: sentences, never a value;
+            absent when there is nothing to say. A database connection that
+            allows read with no read-only user has one (every read-tier
+            login on it is refused until one is entered).
     """
 
     id: str
@@ -83,6 +88,7 @@ class CredentialSummary(TypedDict):
     name: str
     origin: str
     status: CredentialStatus
+    warnings: NotRequired[list[str]]
 
 
 class CredentialRecord(CredentialSummary):
