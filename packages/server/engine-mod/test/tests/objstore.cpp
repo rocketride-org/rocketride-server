@@ -45,9 +45,11 @@
 // trusts gets a handshake and never a request, where a client that skips
 // verification gets its request through.
 //
-// A stat calls an object deleted only on the store's own 404 in a bucket
-// that exists, asked after every such 404 (HeadBucket): a missing bucket,
-// a refusal, an authorization failure, a 5xx or no response is an error.
+// A stat calls an object deleted only when the store names the key missing:
+// a HeadObject's bare 404 is asked again of the same key with a GET of its
+// first byte (R335), whose NoSuchKey is a deletion; its 206 or 416 (an
+// empty object) is an object that is there; a missing bucket, a refusal,
+// an authorization failure, a 5xx or no response is an error.
 // And a refused call never leaves the pipe without a client for the next one.
 //-----------------------------------------------------------------------------
 
@@ -398,35 +400,66 @@ bool isHeadBucket(const test::StandInRequest &request) {
 
 //-------------------------------------------------------------------------
 /// @details
-///		A store whose objects all answer a HeadObject with objectStatus
-///		(404 with no body, as S3 answers a missing object), and whose
-///		buckets answer a HeadBucket 200 when listed in existing, else 404
+///		Whether a request is a GetObject: GET on /h/s3/<bucket>/<key>,
+///		a key after the bucket
 //-------------------------------------------------------------------------
-test::StandInProxy::Handler storeReply(int objectStatus,
-                                       std::vector<Text> existing) {
-    return [objectStatus, existing](const test::StandInRequest &request) {
-        if (isHeadBucket(request)) {
-            Text bucket = request.path.substr(6);
-            if (bucket.ends_with("/")) bucket.pop_back();
-            bool found = std::find(existing.begin(), existing.end(), bucket) !=
-                         existing.end();
-            return statusReply(found ? 200 : 404);
-        }
-        return statusReply(objectStatus);
+bool isGetObject(const test::StandInRequest &request) {
+    if (request.method != "GET" || !request.path.starts_with("/h/s3/"))
+        return false;
+    const Text rest = request.path.substr(6);
+    const auto slash = rest.find('/');
+    return slash != Text::npos && slash > 0 && slash + 1 < rest.size();
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		S3's error as a GET's answer carries it: its code in the XML body's
+///		<Code>, which the SDK reads into the error's type
+//-------------------------------------------------------------------------
+test::StandInReply s3Error(int status, TextView code) {
+    return test::StandInReply{
+        status,
+        {{"Content-Type", "application/xml"}},
+        _ts(R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>)", code,
+            R"(</Code><Message>)", code, R"(</Message></Error>)")};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A store whose objects answer a HeadObject with a bare 404 (a HEAD's
+///		answer has no body, so a missing object and a missing bucket answer
+///		alike), a GetObject with getReply, and a HeadBucket 200. The
+///		HeadBucket the node asked before R335 would call every such object
+///		deleted, whatever the GET says
+//-------------------------------------------------------------------------
+test::StandInProxy::Handler storeReply(test::StandInReply getReply) {
+    return [getReply](const test::StandInRequest &request) {
+        if (isGetObject(request)) return getReply;
+        if (isHeadBucket(request)) return statusReply(200);
+        return statusReply(404);
     };
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		How many HeadBuckets the stand-in received for a bucket
+///		The GetObjects the stand-in received for an object (bucket/key)
 //-------------------------------------------------------------------------
-size_t headBuckets(const test::StandInProxy &proxy, TextView bucket) {
+std::vector<test::StandInRequest> getObjects(const test::StandInProxy &proxy,
+                                             TextView object) {
+    const Text path = _ts("/h/s3/", object);
+    return requestsWhere(proxy, [&](const test::StandInRequest &request) {
+        return isGetObject(request) && request.path == path;
+    });
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		How many HeadBuckets the stand-in received, for any bucket
+//-------------------------------------------------------------------------
+size_t headBuckets(const test::StandInProxy &proxy) {
     size_t count = 0;
     for (const auto &request : proxy.requests())
-        if (isHeadBucket(request) &&
-            (request.path == _ts("/h/s3/", bucket) ||
-             request.path == _ts("/h/s3/", bucket, "/")))
-            ++count;
+        if (isHeadBucket(request)) ++count;
     return count;
 }
 
@@ -867,29 +900,29 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
     REQUIRE_NO_ERROR(result);
     REQUIRE(result.value() == false);
 
-    // The store's own 404 in a bucket that exists: deleted. A HeadObject's
-    // 404 has no body, so the node asks whether the bucket exists after
-    // each one, never trusting an earlier answer
-    proxy.reply(storeReply(404, {"docs"}));
+    // The store names each key missing: deleted. A HeadObject's 404 has no
+    // body, so the node asks the same key again after each one (a GET of
+    // its first byte), never trusting an earlier answer
+    proxy.reply(storeReply(s3Error(404, "NoSuchKey")));
     for (const auto &name : {"docs/a.txt", "docs/b.txt", "docs/c/d.txt"}) {
         auto gone = objectEntry(name);
         result = (*pipe)->stat(gone);
         REQUIRE_NO_ERROR(result);
         REQUIRE(result.value() == true);
+        REQUIRE(getObjects(proxy, name).size() == 1);
     }
-    REQUIRE(headBuckets(proxy, "docs") == 3);
 
     // The bucket is deleted mid-run: the next bare 404 in it is an error,
-    // although the bucket answered 200 a moment ago
-    proxy.reply(storeReply(404, {}));
+    // although the store named a key in it missing a moment ago
+    proxy.reply(storeReply(s3Error(404, "NoSuchBucket")));
     auto afterDelete = objectEntry("docs/e.txt");
     result = (*pipe)->stat(afterDelete);
     REQUIRE(result.hasCcode());
     REQUIRE(result.ccode().message().find("'docs' was not found") !=
             Text::npos);
 
-    // The same bare 404 in a bucket that is gone (HeadBucket 404): an
-    // error, never every object in it deleted, asked for each object
+    // The same bare 404 in a bucket that is gone: an error, never every
+    // object in it deleted, asked for each object
     proxy.clear();
     for (const auto &name : {"photos/a.txt", "photos/b.txt"}) {
         auto inMissing = objectEntry(name);
@@ -897,8 +930,12 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
         REQUIRE(result.hasCcode());
         REQUIRE(result.ccode().message().find("'photos' was not found") !=
                 Text::npos);
+        REQUIRE(getObjects(proxy, name).size() == 1);
     }
-    REQUIRE(headBuckets(proxy, "photos") == 2);
+
+    // No HeadBucket is asked: a bucket that answers says nothing about the
+    // key (R335)
+    REQUIRE(headBuckets(proxy) == 0);
 
     // Anything else is an error, never a deletion: the proxy's refusals
     // (its 404 and 400 too), an authorization failure, the store's 5xx
@@ -915,10 +952,9 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
         REQUIRE(result.hasCcode());
     }
 
-    // The bucket's own HeadBucket fails (a 5xx): an error, not a deletion
-    proxy.reply([](const test::StandInRequest &request) {
-        return statusReply(isHeadBucket(request) ? 503 : 404);
-    });
+    // The GET that follows a bare 404 fails (a 5xx): an error, not a
+    // deletion
+    proxy.reply(storeReply(s3Error(503, "ServiceUnavailable")));
     result = (*pipe)->stat(entry);
     REQUIRE(result.hasCcode());
     (*endpoint)->putPipe(*pipe);
@@ -933,6 +969,91 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
     result = (*deadPipe)->stat(entry);
     REQUIRE(result.hasCcode());
     (*deadEndpoint)->putPipe(*deadPipe);
+}
+
+TEST_CASE(
+    "objstore: a stat's bare 404 is asked again of the same key, its first "
+    "byte only (R335)") {
+    // A HeadObject's 404 has no body, so it cannot say whether the key or
+    // its bucket is missing. The GET that follows it decides, and each of
+    // its answers is a case. Every HeadBucket here answers 200, as the
+    // bucket check asked before R335 did: on it every one of these stats
+    // was "deleted"
+    using namespace objstoreTest;
+    test::StandInProxy proxy{s3Reply};
+    REQUIRE(proxy);
+    auto installed = installProxy(proxy.port());
+
+    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
+    auto endpoint = sourceEndpoint(job);
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+    auto entry = objectEntry("docs/a.txt");
+
+    // One GET of the same key, through the proxy, asking for its first
+    // byte only, and no HeadBucket
+    auto requireOneRangedGet = [&] {
+        auto gets = getObjects(proxy, "docs/a.txt");
+        REQUIRE(gets.size() == 1);
+        requireProxied(gets[0]);
+        REQUIRE(gets[0].header("range") == "bytes=0-0");
+        REQUIRE(headBuckets(proxy) == 0);
+    };
+
+    SECTION("206, its first byte: there, not deleted") {
+        proxy.reply(storeReply(test::StandInReply{
+            206,
+            {{"Content-Type", "text/plain"},
+             {"ETag", "\"e1\""},
+             {"Content-Range", _ts("bytes 0-0/", ObjectBody.size())}},
+            ObjectBody.substr(0, 1)}));
+        auto result = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(result);
+        REQUIRE(result.value() == false);
+        requireOneRangedGet();
+    }
+
+    SECTION("416, an empty object: there, not deleted") {
+        proxy.reply(storeReply(s3Error(416, "InvalidRange")));
+        auto result = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(result);
+        REQUIRE(result.value() == false);
+        requireOneRangedGet();
+    }
+
+    SECTION("NoSuchKey: deleted") {
+        proxy.reply(storeReply(s3Error(404, "NoSuchKey")));
+        auto result = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(result);
+        REQUIRE(result.value() == true);
+        requireOneRangedGet();
+    }
+
+    SECTION("NoSuchBucket: an error, never a deletion") {
+        proxy.reply(storeReply(s3Error(404, "NoSuchBucket")));
+        auto result = (*pipe)->stat(entry);
+        REQUIRE(result.hasCcode());
+        REQUIRE(result.ccode().message().find("'docs' was not found") !=
+                Text::npos);
+        requireOneRangedGet();
+    }
+
+    SECTION("another answer: an error, never a deletion") {
+        // The store's refusal, a 404 that names nothing (no body), and the
+        // proxy's own refusal of the GET
+        for (const auto &reply : {s3Error(403, "AccessDenied"),
+                                  statusReply(404), statusReply(403, true)}) {
+            INFO(_ts("HTTP ", reply.status, " ", reply.body).c_str());
+            proxy.clear();
+            proxy.reply(storeReply(reply));
+            auto result = (*pipe)->stat(entry);
+            REQUIRE(result.hasCcode());
+            requireOneRangedGet();
+        }
+    }
+
+    (*endpoint)->putPipe(*pipe);
 }
 
 TEST_CASE("objstore: a refused call, then the next call on the same pipe") {

@@ -304,6 +304,26 @@ TEST_CASE("PipelineConfig") {
         REQUIRE(pipeline["version"] == IServices::VERSION);
     }
 
+    SECTION("provider:removed:outlook") {
+        // The two test-only Outlook services were removed: a pipeline
+        // naming one, or "outlook" (which a version 0 pipeline upgraded
+        // to one), is refused in words that say so
+        auto &component = pipeline["components"][4];
+        const Text id = component["id"].asString();
+        for (const auto *provider :
+             {"outlook-enterprise", "outlook-personal", "outlook",
+              "Outlook-Enterprise", "OUTLOOK"}) {
+            INFO(provider);
+            component["provider"] = provider;
+            REQUIRE_ERROR(
+                config.validate(), Ec::InvalidParam,
+                _ts("Component ", id, " names provider ", provider,
+                    ": the Outlook Enterprise and Outlook Personal sources "
+                    "were removed; remove the component from the pipeline")
+                    .c_str());
+        }
+    }
+
     SECTION("source:missing:optional") {
         pipeline.removeMember("source");
 

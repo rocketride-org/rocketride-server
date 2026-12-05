@@ -24,11 +24,16 @@
 
 A seeded version records the digest of the bundle it was copied from;
 ``bundle_changed`` compares the pod's bundle with the newest seed row's, so an
-orchestrator can re-seed only the apps whose build moved. The local static
-tree is a temp directory and the registry is a fake.
+orchestrator can re-seed only the apps whose build moved. A seeded version
+also records its pipes from the source folder beside the bundle (R303), so
+the app runs them by reference. The local static tree is a temp directory,
+the registry and the file store are fakes.
 """
 
+import hashlib
+import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -386,3 +391,160 @@ async def test_a_forced_reseed_with_a_repoint_hook_leaves_the_state_to_the_hook(
     assert registry.bindings == []
     assert registry.state_flips == []
     assert registry.state == 'disabled'
+
+
+# =============================================================================
+# R303 — a seeded version records its pipes and stores their bytes
+# =============================================================================
+
+#: The app's pipe at its app-relative path, in the .pipe file's wrapper form
+PIPE_PATH = 'pipelines/query.pipe'
+PIPE_BYTES = json.dumps({'pipeline': {'project_id': 'home-query', 'source': 'chat_1', 'components': []}}).encode()
+
+#: Where a seeded version lives in the platform org's store tree (the resolver reads the org from it)
+CONTENT = 'orgs/platform-org/files/.deployments/rocketride.home/v000001-abcdef12'
+
+
+class _OrgRegistry(_Registry):
+    """The registry fake with a real org-tree artifact path, as the deployment backend mints it."""
+
+    async def deployments_publish(self, org_id, app_id, artifact, actor, *, comment, metadata, state):
+        self.published.append(metadata)
+        return {'version': len(self.rows) + 1, 'artifactPath': f'{CONTENT}.json', 'metadata': metadata}
+
+
+@pytest.fixture
+def store(monkeypatch):
+    """The file store the seeder writes through, in memory: {store path: bytes}."""
+    from ai.account.store import Store
+
+    written = {}
+
+    async def write_bytes(path, data):
+        written[path] = bytes(data)
+
+    fake = SimpleNamespace(_store=SimpleNamespace(write_bytes=write_bytes))
+    monkeypatch.setattr(Store, 'instance', staticmethod(lambda: fake))
+    return written
+
+
+def _app_with_pipes(static_apps, pipe_bytes=PIPE_BYTES):
+    """A built bundle plus the source folder registerApp.js writes beside it (one runnable pipe, one broken)."""
+    _write(static_apps / APP_ID, {'remoteEntry.js': b'a'})
+    _write(static_apps / f'{APP_ID}{seed_apps.SOURCE_SUFFIX}', {PIPE_PATH: pipe_bytes, 'notes/broken.pipe': b'{nope'})
+
+
+@pytest.mark.asyncio
+async def test_a_seeded_version_records_its_pipes_and_stores_their_bytes(static_apps, store):
+    """metadata.pipes is listed from the source folder, and source/<path> holds the bytes each record names."""
+    _app_with_pipes(static_apps)
+    registry = _OrgRegistry()
+
+    registered = await seed_app(registry, 'platform-org', ENTRY, seed_apps.SYSTEM_ACTOR)
+
+    pipes = registry.published[0]['pipes']
+    assert pipes == [{'path': PIPE_PATH, 'projectId': 'home-query', 'sha256': hashlib.sha256(PIPE_BYTES).hexdigest()}]
+    for record in pipes:
+        stored = store[f'{CONTENT}/source/{record["path"]}']
+        assert hashlib.sha256(stored).hexdigest() == record['sha256']
+    # The bundle still lands in dist/, and no pipe does
+    assert store[f'{CONTENT}/dist/remoteEntry.js'] == b'a'
+    assert not any(path.startswith(f'{CONTENT}/dist/') and path.endswith('.pipe') for path in store)
+    assert registered['metadata']['build']['status'] == 'ok'
+
+
+@pytest.mark.asyncio
+async def test_an_app_without_pipes_records_an_empty_list_and_writes_no_source(static_apps, store):
+    """No source folder: the version shipped no pipes (an empty list, not the None of a version seeded before R303)."""
+    _write(static_apps / APP_ID, {'remoteEntry.js': b'a'})
+    registry = _OrgRegistry()
+
+    await seed_app(registry, 'platform-org', ENTRY, seed_apps.SYSTEM_ACTOR)
+
+    assert registry.published[0]['pipes'] == []
+    assert not any('/source/' in path for path in store)
+
+
+@pytest.mark.asyncio
+async def test_a_change_to_a_pipe_alone_reseeds_the_app(static_apps):
+    """The digest covers the source folder, so a pipe-only change reads as a changed build."""
+    _app_with_pipes(static_apps)
+    registry = _Registry([_seed_row(bundle_digest(APP_ID))])
+    assert await bundle_changed(registry, 'org', ENTRY) is False
+
+    _write(static_apps / f'{APP_ID}{seed_apps.SOURCE_SUFFIX}', {PIPE_PATH: PIPE_BYTES.replace(b'chat_1', b'chat_2')})
+
+    assert await bundle_changed(registry, 'org', ENTRY) is True
+
+
+def test_a_pipe_never_digests_as_a_bundle_file_of_the_same_name(static_apps, tmp_path_factory, monkeypatch):
+    """The same bytes at the same relative path, once in the bundle and once in the source folder, digest apart."""
+    _write(static_apps / APP_ID, {'remoteEntry.js': b'a', PIPE_PATH: PIPE_BYTES})
+    in_bundle = bundle_digest(APP_ID)
+
+    other = tmp_path_factory.mktemp('other')
+    _write(other / APP_ID, {'remoteEntry.js': b'a'})
+    _write(other / f'{APP_ID}{seed_apps.SOURCE_SUFFIX}', {PIPE_PATH: PIPE_BYTES})
+    monkeypatch.setattr(seed_apps, '_local_bundle_root', lambda app_id: str(other / app_id))
+
+    assert bundle_digest(APP_ID) != in_bundle
+
+
+@pytest.mark.asyncio
+async def test_a_self_healed_seed_row_copies_its_source_folder_too(static_apps, store):
+    """The copy retry writes source/ beside dist/, and stamps the digest when the row's pipes are the folder's."""
+    _app_with_pipes(static_apps)
+    row = _seed_row(status='failed')
+    row['artifactPath'] = f'{CONTENT}.json'
+    row['metadata']['pipes'] = seed_apps.seed_pipes(seed_apps.local_source_files(APP_ID))
+    registry = _Registry([row])
+
+    assert await seed_manifest_app(registry, 'platform-org', ENTRY, seed_apps.SYSTEM_ACTOR) is True
+    assert store[f'{CONTENT}/source/{PIPE_PATH}'] == PIPE_BYTES
+    assert registry.build_stamps[-1]['bundleSha256'] == bundle_digest(APP_ID)
+
+
+@pytest.mark.asyncio
+async def test_a_self_healed_row_whose_pipes_are_not_the_folders_is_left_to_reseed(static_apps, store):
+    """A row listed from another tree (or before seeds listed pipes) gets no digest, so a changed-only reseed follows."""
+    _app_with_pipes(static_apps)
+    row = _seed_row(status='failed')
+    row['artifactPath'] = f'{CONTENT}.json'
+    registry = _Registry([row])
+
+    assert await seed_manifest_app(registry, 'platform-org', ENTRY, seed_apps.SYSTEM_ACTOR) is True
+    assert registry.build_stamps[-1]['status'] == 'ok'
+    assert 'bundleSha256' not in registry.build_stamps[-1]
+    assert await bundle_changed(registry, 'platform-org', ENTRY) is True
+
+
+@pytest.mark.asyncio
+async def test_a_seeded_apps_pipe_resolves_by_reference(static_apps, store, monkeypatch):
+    """End to end: what the seed records and writes is what resolve_app_pipe loads and checks."""
+    import ai.account.app_deploy as app_deploy_mod
+    from ai.modules.task import app_pipe
+
+    _app_with_pipes(static_apps)
+    registry = _OrgRegistry()
+    registered = await seed_app(registry, 'platform-org', ENTRY, seed_apps.SYSTEM_ACTOR)
+    version = int(registered['version'])
+
+    async def served_dirs(conn, app_id, want):
+        return {version: app_deploy_mod.serving_dir_of('app', registered['artifactPath'])}
+
+    async def registry_entry_of(org_id, app_id, want):
+        assert (org_id, app_id, want) == ('platform-org', APP_ID, version)
+        return registered
+
+    async def read_store_bytes(path):
+        return store[path]
+
+    monkeypatch.setattr(app_pipe, 'served_dirs', served_dirs)
+    monkeypatch.setattr(app_pipe, 'read_store_bytes', read_store_bytes)
+    monkeypatch.setattr(app_deploy_mod, 'registry_entry_of', registry_entry_of)
+
+    args = {'app': {'appId': APP_ID, 'pipe': PIPE_PATH, 'version': version}}
+    pipeline, ref = await app_pipe.resolve_app_pipe(None, args)
+
+    assert pipeline['project_id'] == 'home-query'
+    assert (ref.app_id, ref.version, ref.path, ref.project_id) == (APP_ID, version, PIPE_PATH, 'home-query')
