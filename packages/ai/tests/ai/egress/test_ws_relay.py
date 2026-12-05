@@ -395,15 +395,15 @@ def _upstream_openers():
     until it is entered; it is what the relay's ``async with`` holds for the
     socket's life, so what it still holds then outlives the handshake.
     """
+    import contextlib
     import gc
-    import types
 
+    # The type first (what @asynccontextmanager returns): reading `.gen` off
+    # every live object would ask pytest's MarkGenerator for a `gen` marker,
+    # which --strict-markers refuses
+    opener = contextlib._AsyncGeneratorContextManager
     code = ws_relay._connect_upstream.__wrapped__.__code__
-    return [
-        obj
-        for obj in gc.get_objects()
-        if isinstance(getattr(obj, 'gen', None), types.AsyncGeneratorType) and obj.gen.ag_code is code
-    ]
+    return [obj for obj in gc.get_objects() if type(obj) is opener and obj.gen.ag_code is code]
 
 
 def test_an_open_socket_holds_no_handshake_key(stack):
