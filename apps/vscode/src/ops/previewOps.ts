@@ -33,7 +33,7 @@ import { getDevSessionManager } from '../appdev/devSessionManager';
 import { deployApp } from '../appdev/publish';
 import { getLogger } from '../shared/util/output';
 import { signInPreview } from '../auth/previewAuth';
-import { PREVIEW_TOKENS, followHost, previewSessionOf, sessionIdentityOf } from '../appdev/previewSessions';
+import { PREVIEW_TOKENS, followHost, keepsPreviewLogin, mayBeginPreviewLogin, previewSessionOf, sessionIdentityOf } from '../appdev/previewSessions';
 import { ConfigManager } from '../config';
 import { registerOpHandlers } from 'shell/src/ops/busOps';
 import type { IOpBus, OpImplTable } from 'shell/src/ops/busOps';
@@ -70,6 +70,9 @@ export function registerVscodePreviewOps(bus: IOpBus, deps: IAppBuilderOpsDeps):
 
 	// The preview tokens follow the host: another known identity drops every
 	// token minted under the last one, and the sign-out edge drops them all
+	// Counts the host's sign-outs: a preview login that started before one
+	// keeps no token, whatever identity reads afterwards
+	let signOutGeneration = 0;
 	const unfollow = followHost(PREVIEW_TOKENS, {
 		identity: identityNow,
 		onIdentityEvent: (listener) => {
@@ -78,7 +81,11 @@ export function registerVscodePreviewOps(bus: IOpBus, deps: IAppBuilderOpsDeps):
 				for (const event of IDENTITY_EVENTS) connectionManager.off(event, listener);
 			};
 		},
-		onSignOut,
+		onSignOut: (listener) =>
+			onSignOut(() => {
+				signOutGeneration += 1;
+				listener();
+			}),
 	});
 
 	/** The app's workspace binding, or throws the standard unbound error. */
@@ -197,11 +204,16 @@ export function registerVscodePreviewOps(bus: IOpBus, deps: IAppBuilderOpsDeps):
 			// the page asks host.preview.session for it once this resolves.
 			// The preview shell keeps it frame-local, so preview sign-in/out
 			// and window sign-in/out stay fully independent.
-			const identity = identityNow();
+			// The token is kept under the host's identity: with none (not
+			// connected) it could be kept for no one, so the flow is refused
+			// before the browser opens, with words the page can show
+			const started = { identity: identityNow(), signOuts: signOutGeneration };
+			if (!mayBeginPreviewLogin(started)) throw new Error('Connect RocketRide before signing in to the preview: the preview session is kept for the signed-in account.');
 			try {
 				const token = await signInPreview(ConfigManager.getInstance().getEffectiveCloudUrl());
-				// The host's identity moved during the browser flow: kept for no one
-				if (token && identityNow() === identity) PREVIEW_TOKENS.set(p.app, identity, token);
+				// The host's identity moved, or the host signed out, during the
+				// browser flow: kept for no one
+				if (keepsPreviewLogin(started, { identity: identityNow(), signOuts: signOutGeneration }, token)) PREVIEW_TOKENS.set(p.app, started.identity, token);
 			} catch (err) {
 				// Abandoned or rejected — the preview keeps its prompt.
 				getLogger().output(`[appdev] preview sign-in did not complete: ${err}`);

@@ -19,7 +19,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { PreviewTokens, followHost, previewSessionOf, sessionIdentityOf } from '../appdev/previewSessions';
+import { PreviewTokens, followHost, keepsPreviewLogin, mayBeginPreviewLogin, previewSessionOf, sessionIdentityOf } from '../appdev/previewSessions';
 import type { IPreviewSessionSource } from '../appdev/previewSessions';
 
 const ALICE_ACME = sessionIdentityOf({ userId: 'alice', organization: { id: 'acme' } });
@@ -168,4 +168,21 @@ test('the identity moving while the credential is read answers nothing (the acco
 		},
 	};
 	assert.deepEqual(await previewSessionOf(source, new PreviewTokens(), 'acme.shop'), { identity: '', authToken: '', previewToken: '' });
+});
+
+test('a preview login is refused while the host has no identity: the browser never opens for a token kept for no one', () => {
+	assert.equal(mayBeginPreviewLogin({ identity: '', signOuts: 0 }), false);
+	assert.equal(mayBeginPreviewLogin({ identity: 'alice/acme', signOuts: 0 }), true);
+});
+
+test("a preview login's token is kept only when the identity is unchanged and no sign-out happened during the browser flow", () => {
+	const started = { identity: 'alice/acme', signOuts: 3 };
+	assert.equal(keepsPreviewLogin(started, { identity: 'alice/acme', signOuts: 3 }, 'preview-token'), true);
+	// A sign-out (and a sign-in back as the same account) during the flow: kept for no one
+	assert.equal(keepsPreviewLogin(started, { identity: 'alice/acme', signOuts: 4 }, 'preview-token'), false);
+	// Another identity, or none, when it lands
+	assert.equal(keepsPreviewLogin(started, { identity: 'bob/acme', signOuts: 3 }, 'preview-token'), false);
+	assert.equal(keepsPreviewLogin(started, { identity: '', signOuts: 3 }, 'preview-token'), false);
+	// Nothing minted
+	assert.equal(keepsPreviewLogin(started, { identity: 'alice/acme', signOuts: 3 }, ''), false);
 });

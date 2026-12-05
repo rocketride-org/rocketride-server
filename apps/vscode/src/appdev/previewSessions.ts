@@ -112,6 +112,41 @@ export class PreviewTokens {
 /** The host's one store, shared by the preview ops and the App Builder panels' dispose. */
 export const PREVIEW_TOKENS = new PreviewTokens();
 
+/** Where the host stood when a preview login began, and where it stands when the browser flow lands. */
+export interface IPreviewLoginMoment {
+	/** The host's identity ('' when not connected). */
+	identity: string;
+	/** How many host sign-outs there have been. */
+	signOuts: number;
+}
+
+/**
+ * Whether a preview login may begin: only for a known identity, since the
+ * token it mints is kept for that identity alone (one minted with none would
+ * be kept for no one, after a browser sign-in that looked successful).
+ *
+ * @param started - The host when the login is asked for.
+ * @returns True when the browser flow may open.
+ */
+export function mayBeginPreviewLogin(started: IPreviewLoginMoment): boolean {
+	return started.identity !== '';
+}
+
+/**
+ * Whether the token a preview login minted is kept: the host's identity is
+ * the same as when it began, and the host has not signed out meanwhile (a
+ * sign-out clears every token, and a login from before it must not bring
+ * one back, whatever identity reads afterwards).
+ *
+ * @param started - The host when the login began.
+ * @param landed - The host when the browser flow landed.
+ * @param token - What the flow minted ('' for nothing).
+ * @returns True when the token is kept for the identity.
+ */
+export function keepsPreviewLogin(started: IPreviewLoginMoment, landed: IPreviewLoginMoment, token: string): boolean {
+	return !!token && started.identity !== '' && landed.identity === started.identity && landed.signOuts === started.signOuts;
+}
+
 /** What {@link followHost} listens to, injected by the host. */
 export interface IPreviewTokenHost {
 	/** The host's identity now ('' when not connected, or signed out). */

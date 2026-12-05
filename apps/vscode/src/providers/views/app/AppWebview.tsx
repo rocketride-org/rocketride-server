@@ -855,18 +855,28 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 				pendingExplicitLoginRef.current = true;
 				void cm.request('host.preview.login', { app: stampedAppId } as never, { timeoutMs: LOGIN_TIMEOUT_MS }).then(
 					() => askSession(true),
-					() => {
-						/* sign-in abandoned — the preview keeps its prompt */
+					(err: unknown) => {
+						// Refused (the host is not connected: no account to keep the
+						// session for) or abandoned: the prompt stays, a refusal says why
+						pendingExplicitLoginRef.current = false;
+						const message = err instanceof Error ? err.message : '';
+						if (message) emitError({ time: stamp(), message: `Preview sign-in: ${message}`, source: 'preview' });
 					}
 				);
 			} else if (data?.type === 'rrdev:signedOut') {
 				// The preview user signed out: drop the panel's preview session
 				// here and in the host (host.preview.signOut), or the next
 				// devReady handshake (or the next ask) would resurrect it and
-				// make sign-out impossible to test.
+				// make sign-out impossible to test. An ask still in flight is
+				// made stale FIRST (its answer may
+				// carry the token), then the host is told and asked again after
+				// it: the window credential and the backlog come back, the
+				// preview's own token does not.
+				sessionAskRef.current += 1;
 				setPreviewToken('');
-				cm.emitOp('host.preview.signOut', { app: stampedAppId } as never);
 				pendingExplicitLoginRef.current = false;
+				cm.emitOp('host.preview.signOut', { app: stampedAppId } as never);
+				void askSession();
 			} else if (data?.type === 'shell:devConsole' && data.text !== undefined) {
 				const row: ConsoleRow = { time: stamp(), level: data.level ?? 'log', text: `[preview] ${data.text}` };
 				emitConsole(row);
