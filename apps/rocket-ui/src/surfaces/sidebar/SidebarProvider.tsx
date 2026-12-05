@@ -488,15 +488,20 @@ const SidebarProvider: React.FC = () => {
 	 * Fetches the real pipeline config from the running task so the designer
 	 * renders the full component graph (same approach as VS Code's StatusProvider).
 	 * The task is the one the row names: its control id selects the pipeline,
-	 * and its address the document, so two runs of one project and source
-	 * (two developers' pipelines) are two documents.
+	 * and its address and control id the document. Two runs of one project
+	 * and source (two developers' pipelines) are two documents, and so are
+	 * two controls at one address (a pinned and an unpinned run can hold
+	 * different pipelines): opened under one URI, the second would only
+	 * focus the first one's graph.
 	 */
 	const handleOpenUnknownTask = useCallback(
 		async (projectId: string, sourceId: string, displayName: string, run?: TaskRunRef) => {
 			const docs = getDocs();
 			if (!docs || !client) return;
 
-			const uri = `pipeline:${run?.address ?? `${projectId}.${sourceId}`}`;
+			// The same key the VS Code viewer uses (`task:<address>#<controlId>`);
+			// a row that names no control keeps the key of its task
+			const uri = `pipeline:${run?.address ?? `${projectId}.${sourceId}`}${run?.controlId ? `#${run.controlId}` : ''}`;
 
 			// Fetch the real pipeline from the running task
 			let pipeline: any;
