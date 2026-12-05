@@ -697,6 +697,23 @@ void raiseIn(const std::vector<std::string> &hooks) {
 
 using Log = std::vector<std::string>;
 using Flags = std::vector<bool>;
+
+// The binding current on the thread each time fp_neither's binding ended
+// (its endInstance), in order
+std::vector<Text> endedIn;
+
+// fp_neither's instance: the Python filter's own, recording the binding
+// current on the thread as its binding ends (R396)
+class RecordingInstance : public engine::store::filter::python::IFilterInstance {
+public:
+    using Parent = engine::store::filter::python::IFilterInstance;
+    using Parent::Parent;
+
+    Error endBinding() noexcept override {
+        endedIn.push_back(egress::currentBinding());
+        return Parent::endBinding();
+    }
+};
 }  // namespace flushpass
 
 TEST_CASE("store::flushPass") {
@@ -733,7 +750,7 @@ TEST_CASE("store::flushPass") {
     auto neitherGlobal = Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>(
         "fp_neither"_itv);
     auto neitherInstance =
-        Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>(
+        Factory::makeFactory<RecordingInstance, IPythonInstanceBase>(
             "fp_neither"_itv);
     REQUIRE_NO_ERROR(Factory::registerFactory(
         flushGlobal, flushInstance, closingGlobal, closingInstance, bothGlobal,
@@ -759,9 +776,18 @@ TEST_CASE("store::flushPass") {
     IFilterTest test({"pipe", "bottom"}, taskConfig);
     REQUIRE_NO_ERROR(test.connect());
 
-    // One request: a pipe with its object open
+    // One request: a pipe with its object open, inside the request's binding
+    // as its opener sets it (R396; checked once the binding ends, below)
     auto pipe = test.getPipe();
     REQUIRE_NO_ERROR(pipe);
+    const std::string binding = "0123456789abcdef0123456789abcdef";
+    {
+        engine::python::LockPython lock;
+        pybind11::dict caller;
+        caller["correlationId"] = binding;
+        (*pipe)->setCaller(caller);
+    }
+    endedIn.clear();
     auto entry = test.getDummyEntry("flush.txt");
     REQUIRE_NO_ERROR((*pipe)->open(entry));
 
@@ -869,5 +895,10 @@ TEST_CASE("store::flushPass") {
 
     // The binding ends; the endpoint goes
     REQUIRE_NO_ERROR(test.putPipe(*pipe));
+
+    // putPipe's endInstance pass ran inside the request's binding (R396), as
+    // its calls did, never as the explicit none; and only for the pass
+    REQUIRE(endedIn == std::vector<Text>{Text{binding}});
+    REQUIRE(egress::currentBinding().empty());
     REQUIRE_NO_ERROR(test.disconnect());
 }

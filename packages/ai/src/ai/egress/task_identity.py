@@ -96,9 +96,10 @@ carrier, engine)`` (:func:`binding_refusals`) with a debug line naming no
 account, control or binding, so the gate and production can assert zero.
 
 The trade-off. With the exemptions (the explicit none, the unhooked lane,
-``signing``) R396 stops accidental and cooperative misuse; node code that
-omits the binding part reaches the hold-only path, so hostile code in the
-engine process is R304's to stop (process isolation), not R396's.
+the signing lane ``identity.SIGNING_CARRIER``) R396 stops accidental and
+cooperative misuse; node code that omits the binding part reaches the
+hold-only path, so hostile code in the engine process is R304's to stop
+(process isolation), not R396's.
 
 What the binding does not close:
 
@@ -1149,7 +1150,8 @@ class TaskIdentity(Identity):
                 that switch's state whose carrier is not exempt, on an engine
                 whose work outside a request speaks for no one control.
         """
-        self._admit(engine, label, count=True)
+        # Counted unless the request is counted elsewhere (EngineRef.counted)
+        self._admit(engine, label, count=engine.counted)
 
     def _admit(self, engine: EngineRef, label: Label, *, count: bool) -> None:
         """

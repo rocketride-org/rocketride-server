@@ -40,8 +40,17 @@ so a copy that lands in a log, a trace or an error message is worthless
 anywhere else. Beside it every hooked request names its binding part
 (``x-rr-binding``, or the login user's last part): the ``correlationId`` of
 the request the engine is serving, or :data:`NO_BINDING` when none is. One
-engine may hold several controls, so the proxy uses a label only inside a
-binding of the label's own control (R396).
+engine may hold several controls, so a request that names a binding is
+served only when that binding is a live request of the label's own control
+on the calling engine, and refused (403 ``not_bound``) otherwise (R396). A
+request that names no binding (the explicit none, or no binding part at all)
+is not checked against a request: on a private engine exactly one control
+holds, it is that control's work; anywhere else it is served on the engine's
+hold of the label's control alone and counted apart by state
+(``task_identity.unbound_accepted``). Each state has a switch that refuses it
+there (``task_identity.NONE_REFUSED``, ``UNHOOKED_REFUSED``), both off; a
+carrier in ``task_identity.UNBOUND_CARRIERS`` (a signing SDK's session-token
+lane) is served even with a switch on.
 
 Every character in a label is URL-unreserved (``A-Z a-z 0-9 - . _ ~``),
 because a label is carried in header values, URL path segments, the AWS
@@ -78,9 +87,11 @@ ENGINE_HEADER = 'x-rr-engine'
 
 #: The header the hooks carry the binding in: the server-minted
 #: ``correlationId`` of the request the egress request is made for (R396).
-#: The proxy uses a label only inside a binding of the label's own control on
-#: the calling engine, so node code serving one holder of a shared engine
-#: cannot spend another holder's credential. Never sent upstream.
+#: A named binding must be a live request of the label's own control on the
+#: calling engine, so node code serving one holder of a shared engine cannot
+#: spend another holder's credential under its own request's binding. A
+#: request naming no binding is served on the hold alone and counted, as the
+#: module says. Never sent upstream.
 BINDING_HEADER = 'x-rr-binding'
 
 #: Between a login lane user's label and its binding: ``<type>/<label>/<binding>``.

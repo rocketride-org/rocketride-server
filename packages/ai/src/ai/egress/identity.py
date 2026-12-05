@@ -124,12 +124,21 @@ class EngineRef:
             ``task_identity.UNHOOKED_REFUSED``). The two no-binding states
             are counted apart and switched apart. True by default, so a lane
             that never sets it reads as the explicit none.
+        counted: Whether the identity counts this request as it admits it
+            (R396: ``task_identity.unbound_accepted``, ``binding_refusals``).
+            False on a check whose request is counted elsewhere: a waiter
+            asking afresh after its shared lookup was cancelled
+            (:meth:`CachedIdentity.grant`, counted when it first asked), and
+            each type the unprefixed route tries before it knows the one
+            that serves the request (counted once, under that type).
+            Admission is checked either way.
     """
 
     engine_id: str
     binding: str = ''
     carrier: str = ''
     hooked: bool = True
+    counted: bool = True
 
     def with_binding(self, binding: Optional[str], carrier: str = '') -> 'EngineRef':
         """
@@ -147,9 +156,23 @@ class EngineRef:
         """
         return replace(self, binding=binding or '', carrier=carrier, hooked=binding is not None)
 
+    def uncounted(self) -> 'EngineRef':
+        """
+        The same engine and request, checked without being counted (:attr:`counted`).
+
+        Returns:
+            The engine with ``counted`` false.
+        """
+        return replace(self, counted=False)
+
+
+# A lane's carrier holds a ":", which no credential type's name can
+# (credential_types.TYPE_NAME): a type a node registers is never read as a
+# lane, so it never shares the lane's counts or its exemption
+# (task_identity.UNBOUND_CARRIERS)
 
 #: The carrier of a labelled request on the CONNECT lane, which names no credential type (R396).
-CONNECT_CARRIER = 'connect'
+CONNECT_CARRIER = 'lane:connect'
 
 #: The carrier of a request whose engine token rides where a signing SDK puts
 #: its session token (boto3/botocore through the proxy, R396). botocore names
@@ -157,7 +180,7 @@ CONNECT_CARRIER = 'connect'
 #: (``aws_sdk.install_botocore_binding_hook``, R401); a client built before
 #: that, or another signing SDK, names none and is unhooked. The C++ S3
 #: signer sends ``x-rr-engine`` and is carried by its type.
-SIGNING_CARRIER = 'signing'
+SIGNING_CARRIER = 'lane:signing'
 
 
 @dataclass(frozen=True)
@@ -462,7 +485,9 @@ class CachedIdentity:
                 task = asyncio.current_task()
                 if not pending.cancelled() or (task is not None and task.cancelling()):
                     raise
-                return await self.grant(engine, label, provider)
+                # Its admission is checked again, but it was counted as it
+                # first asked: the fresh ask counts nothing (R396)
+                return await self.grant(engine.uncounted(), label, provider)
 
         # Step 3: ask once; share the answer (or the refusal) with the waiters,
         # and keep only a grant. The grant carries the ticket taken before it

@@ -1987,16 +1987,37 @@ def create_http_app(
             engine = (await identity.engine_for(token, peer_of(request))).with_binding(binding)
         except IdentityError as error:
             return _error(error.status, error.code, str(error))
+        # Each candidate type is the request's carrier while it is asked, and
+        # is asked uncounted: counting there would count the request once per
+        # type tried, under types that do not serve it (R396)
+        carrier: CredentialType = candidates[0]
+        served: Optional[Grant] = None
+        refused: Optional[IdentityError] = None
         for provider in candidates:
             try:
-                # each candidate type is the request's carrier while it is asked
-                grant = await identity.grant(engine.with_binding(binding, provider.name), label, provider.name)
+                grant = await identity.grant(
+                    engine.with_binding(binding, provider.name).uncounted(), label, provider.name
+                )
             except IdentityError as error:
                 if error.code in ('no_account', 'wrong_provider'):
                     continue
-                return _error(error.status, error.code, str(error))
+                carrier, refused = provider, error
+                break
             if grant.provider == provider.name:
-                return await send(provider, request, raw_path, engine, grant, started, clock, route_prefix='')
+                carrier, served = provider, grant
+                break
+
+        # Step 5: the request counted once, as the prefixed route counts it:
+        # one more admission check, counted, under the type that serves it,
+        # the one whose ask refused it, or the first when none serves it
+        try:
+            await identity.admits(engine.with_binding(binding, carrier.name), label)
+        except IdentityError as error:
+            return _error(error.status, error.code, str(error))
+        if refused is not None:
+            return _error(refused.status, refused.code, str(refused))
+        if served is not None:
+            return await send(carrier, request, raw_path, engine, served, started, clock, route_prefix='')
         return _error(403, 'no_account', f'Node {label.account!r} has no credential served without a type prefix')
 
     return app

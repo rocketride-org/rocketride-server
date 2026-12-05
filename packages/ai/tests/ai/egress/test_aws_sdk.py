@@ -142,6 +142,14 @@ def test_loopback_is_matched_on_its_port_and_scheme_too_and_another_host_is_not(
     assert 'x-rr-binding' not in _sent(_client(botocore.session.Session(), endpoint))
 
 
+@pytest.mark.parametrize('host', ['127.collector.example', '127.0.0.1.example', 'loopback'])
+def test_a_dns_name_that_only_looks_loopback_is_not_the_proxys(current, host):
+    # Failing first (CodeRabbit on #3746): a "127." prefix matched a DNS name, and the name "loopback" matched the
+    # sentinel every loopback host was read as, so the binding went to that endpoint. An address is parsed now
+    install_botocore_binding_hook(ORIGINS)
+    assert 'x-rr-binding' not in _sent(_client(botocore.session.Session(), f'http://{host}:7480/h/s3'))
+
+
 def test_a_binding_set_by_the_caller_is_replaced_not_doubled(current):
     install_botocore_binding_hook(ORIGINS)
     client = _client(botocore.session.Session())
@@ -155,7 +163,7 @@ def test_a_binding_set_by_the_caller_is_replaced_not_doubled(current):
 
 def test_a_session_built_before_installation_is_not_affected(current):
     # its handlers were copied before the wrapper existed: its requests stay unhooked (no binding part), which
-    # the proxy serves on the hold and counts; that is why `signing` stays in UNBOUND_CARRIERS
+    # the proxy serves on the hold and counts; that is why the signing lane stays in UNBOUND_CARRIERS
     before = botocore.session.Session()
     install_botocore_binding_hook(ORIGINS)
     assert 'x-rr-binding' not in _sent(_client(before))

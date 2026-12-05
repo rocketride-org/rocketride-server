@@ -301,19 +301,23 @@ public:
     ///		it dispatches each of this binding's calls on
     ///		(egress::BindingScope), so the C++ egress clients name it on
     ///		every request. Null for C++-driven work. Held as one immutable
-    ///		shared string behind an atomic pointer, since a node's handle
-    ///		may call from another thread (R325): every call reads it with
-    ///		no lock and no copy of the text, and a new binding replaces the
-    ///		pointer whole
+    ///		shared string, since a node's handle may call from another
+    ///		thread (R325): every call takes a snapshot of the pointer with
+    ///		no copy of the text, and a new binding replaces the pointer
+    ///		whole. The pointer is read and replaced only through the
+    ///		shared_ptr atomic functions: libc++ (the Linux and macOS
+    ///		engines) has no std::atomic<std::shared_ptr>
     //-----------------------------------------------------------------
     std::shared_ptr<const Text> binding() const noexcept {
-        return m_binding.load(std::memory_order_acquire);
+        return std::atomic_load_explicit(&m_binding,
+                                         std::memory_order_acquire);
     }
     void setBinding(Text binding) noexcept {
-        m_binding.store(binding.empty()
-                            ? std::shared_ptr<const Text>{}
+        std::atomic_store_explicit(
+            &m_binding,
+            binding.empty() ? std::shared_ptr<const Text>{}
                             : std::make_shared<const Text>(_mv(binding)),
-                        std::memory_order_release);
+            std::memory_order_release);
     }
 
     //-----------------------------------------------------------------
@@ -343,7 +347,8 @@ public:
     }
 
 private:
-    std::atomic<std::shared_ptr<const Text>> m_binding;
+    // Only through std::atomic_load_explicit / std::atomic_store_explicit
+    std::shared_ptr<const Text> m_binding;
 
 public:
 

@@ -55,13 +55,15 @@ goes upstream, so it is never forwarded.
 What it does not reach. A botocore session built before the gateway is
 installed keeps its handlers as they were: its requests name no binding part
 (unhooked), as every boto3 request did before R401. That, and other signing
-SDKs, is why ``signing`` stays in ``task_identity.UNBOUND_CARRIERS``. botocore
-missing is harmless: nothing is installed.
+SDKs, is why the signing lane (``identity.SIGNING_CARRIER``) stays in
+``task_identity.UNBOUND_CARRIERS``. botocore missing is harmless: nothing is
+installed.
 """
 
 from __future__ import annotations
 
 import functools
+import ipaddress
 import threading
 from typing import Any, FrozenSet, Iterable, Tuple
 
@@ -82,7 +84,29 @@ _proxy_origins: FrozenSet[Tuple[str, str, int]] = frozenset()
 _lock = threading.Lock()
 
 #: What every loopback host reads as here: ``localhost``, ``127.x.x.x`` and ``::1`` name this machine alike.
-_LOOPBACK = 'loopback'
+#: An address, so no DNS name can read as it.
+_LOOPBACK = '127.0.0.1'
+
+
+def _is_loopback(host: str) -> bool:
+    """
+    Whether a host is this machine: ``localhost``, or an IP address in a loopback range (``127.0.0.0/8``, ``::1``).
+
+    The address is parsed, never matched by its text: a DNS name such as
+    ``127.collector.example`` is no address and is never loopback here.
+
+    Args:
+        host: The URL's host, lower-cased, without IPv6 brackets.
+
+    Returns:
+        True for a loopback host.
+    """
+    if host == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _matched(origin: Any) -> Any:
@@ -104,7 +128,7 @@ def _matched(origin: Any) -> Any:
         return None
     scheme, host, port = origin
     host = (host or '').lower().strip('[]')
-    if host in ('localhost', '::1') or host.startswith('127.'):
+    if _is_loopback(host):
         host = _LOOPBACK
     return scheme, host, port
 

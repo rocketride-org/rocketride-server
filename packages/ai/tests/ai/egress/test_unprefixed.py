@@ -58,7 +58,7 @@ def _label(node: str) -> str:
 def stack():
     core = ProxyCore(workers=2, name='egress-unprefixed-test')
     core.start()
-    state = {'hits': [], 'engines': []}
+    state = {'hits': [], 'engines': [], 'admitted': []}
     upstream = FastAPI()
 
     @upstream.api_route('/{rest:path}', methods=['GET', 'POST', 'DELETE'])
@@ -88,6 +88,12 @@ def stack():
             if providers.get(label.account) != provider:
                 raise IdentityError(403, 'no_account', 'no')
             return Grant(label.control_id, label.account, provider, origin, {'apikey': APIKEY})
+
+        async def admits(self, engine, label):
+            # the route's one counted admission of the request (R396), with the carrier it is counted under
+            state['admitted'].append(engine)
+            if label.control != HEX:
+                raise IdentityError(403, 'not_held', 'no')
 
     types = types_of(
         weave=bearer(unprefixed=True, deny=[{'url': '^/v1/nodes'}]),
@@ -174,6 +180,95 @@ def test_the_unprefixed_route_maps_each_binding_part_to_its_state(stack, sent, b
     assert response.status_code == 200
     ((engine,),) = (stack['state']['engines'],)
     assert (engine.binding, engine.hooked, engine.carrier) == (binding, hooked, 'weave')
+
+
+def test_each_type_tried_is_asked_uncounted_and_the_request_is_counted_once_under_the_type_that_serves_it(stack):
+    # Failing first (CodeRabbit on #3746): each candidate's grant counted the request, so 'other', whose connection
+    # is the second opted-in type's, was counted once under 'weave', which never served it, and once under 'weave2'
+    stack['state']['engines'].clear()
+    stack['state']['admitted'].clear()
+    response = httpx.get(f'{stack["proxy"]}/v1/schema', headers={**_hooks('other'), 'x-rr-binding': '-'})
+    assert response.status_code == 200
+    assert [(engine.carrier, engine.counted) for engine in stack['state']['engines']] == [
+        ('weave', False),
+        ('weave2', False),
+    ]
+    assert [(engine.carrier, engine.counted, engine.hooked) for engine in stack['state']['admitted']] == [
+        ('weave2', True, True)
+    ]
+
+
+def test_a_request_no_type_serves_is_still_counted_once(stack):
+    # the pair: the prefixed route counts a request its admission passed whatever the store answers; so does this one
+    stack['state']['admitted'].clear()
+    response = httpx.get(f'{stack["proxy"]}/v1/schema', headers=_hooks('chat'))
+    assert response.status_code == 403 and response.json()['error'] == 'no_account'
+    assert [(engine.carrier, engine.counted) for engine in stack['state']['admitted']] == [('weave', True)]
+
+
+def test_a_refusal_of_the_request_itself_is_answered_once_and_counted_once(stack):
+    # a label the engine does not hold: the first type's ask refuses it, no other type is asked, and the counted
+    # admission refuses it again, so the refusal is counted once
+    stack['state']['engines'].clear()
+    stack['state']['admitted'].clear()
+    foreign = {'x-rr-credential': str(Label('f' * 32, 'weave')), 'x-rr-engine': TOKEN}
+    response = httpx.get(f'{stack["proxy"]}/v1/schema', headers=foreign)
+    assert (response.status_code, response.json()['error']) == (403, 'not_held')
+    assert [engine.carrier for engine in stack['state']['engines']] == ['weave']
+    assert [(engine.carrier, engine.counted) for engine in stack['state']['admitted']] == [('weave', True)]
+
+
+def test_with_the_real_identity_an_unprefixed_request_is_counted_once_under_its_own_type():
+    # The real TaskIdentity behind the real cache, on a shared engine where the explicit none is served on its hold
+    # and counted: two opted-in types, the label's connection of the second
+    import asyncio
+
+    from ai.egress.identity import CachedIdentity
+    from ai.egress.task_identity import STATE_NONE, TaskIdentity, unbound_accepted
+
+    engine_id = 'e-unprefixed-count'
+    control_id = f'=control/{HEX}'
+
+    class Store:
+        async def lookup(self, control, account, provider, scopes=()):
+            if (control, account, provider) != (control_id, 'other', 'weave2'):
+                return None
+            return Grant(control, account, provider, 'http://upstream.test', {'apikey': APIKEY})
+
+    identity = TaskIdentity(
+        holds=lambda engine, control: (engine, control) == (engine_id, control_id),
+        binding=lambda engine, binding: None,
+        accounts=Store(),
+    )
+    identity.register(engine_id, TOKEN)
+    # weave2's rules refuse the path, so the request ends at the type that serves it, before any upstream
+    types = types_of(weave=bearer(unprefixed=True), weave2=bearer(unprefixed=True, deny=[{'url': '^/v1/nodes'}]))
+
+    def upstream(request):
+        raise AssertionError('nothing goes upstream here')
+
+    async def call():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        app = create_http_app(identity=CachedIdentity(identity), types=types, client=client)
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, client=('127.0.0.1', 50000)), base_url='http://relay'
+            ) as engine:
+                return await engine.get('/v1/nodes', headers={**_hooks('other'), 'x-rr-binding': '-'})
+        finally:
+            await client.aclose()
+
+    before = unbound_accepted()
+    response = asyncio.run(call())
+    after = unbound_accepted()
+    # weave2's own rule answered: the request was served as weave2's
+    assert (response.status_code, response.json()['error']) == (403, 'request_not_allowed')
+
+    def grew(carrier):
+        key = (STATE_NONE, carrier, engine_id)
+        return after.get(key, 0) - before.get(key, 0)
+
+    assert (grew('weave'), grew('weave2')) == (0, 1)
 
 
 def test_the_types_rules_judge_the_unprefixed_path(stack):

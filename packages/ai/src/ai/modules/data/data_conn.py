@@ -22,6 +22,7 @@ import asyncio
 import codecs
 import json
 import re
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -110,8 +111,57 @@ def _bind_trace(trace_id: Optional[int], caller: Any) -> None:
 # beginGlobal may call its provider (a database node's schema reflection, a
 # store's version check): that call is made for the request that triggered
 # it, whose control the node global belongs to. A thread the global starts
-# runs in a copy of this context and names it too
-_STEP_BINDING: ContextVar[str] = ContextVar('rr_step_binding', default='')
+# runs in a copy of this context and names it too, while the request lives:
+# the context holds a reference the request's end revokes (_StepBinding)
+
+
+class _StepBinding:
+    """
+    A request's binding as the steps' context holds it: one per live binding, revoked when the request ends (R396).
+
+    A copied context (a thread a node global's ``beginGlobal`` starts) keeps
+    this reference, not the text, so work that outlives the request reads
+    the revoked value, ``''`` (no binding), never the ended ``correlationId``,
+    which a shared engine's proxy refuses ``not_bound``. The binding lives
+    while a step of it runs or its request tree is open
+    (:data:`_TRACE_BINDINGS`); the last of them to end revokes it
+    (:func:`_release_step_binding`).
+
+    Attributes:
+        binding: The ``correlationId``, or ``''`` once revoked.
+        steps: How many steps of the binding are running now.
+    """
+
+    __slots__ = ('binding', 'steps')
+
+    def __init__(self, binding: str) -> None:
+        self.binding = binding
+        self.steps = 0
+
+
+_STEP_BINDING: ContextVar[Optional[_StepBinding]] = ContextVar('rr_step_binding', default=None)
+
+# The live step bindings, by correlationId, under their lock
+_STEP_BINDINGS: Dict[str, _StepBinding] = {}
+_step_bindings_lock = threading.Lock()
+
+
+def _release_step_binding(binding: str) -> None:
+    """
+    Revoke a binding's step reference once nothing keeps it live: no step of it runs, and no open tree has it.
+
+    Called when a step ends and when a request tree's hold is booked
+    (:meth:`DataConn._record_hold`).
+
+    Args:
+        binding: The ``correlationId``.
+    """
+    with _step_bindings_lock:
+        held = _STEP_BINDINGS.get(binding)
+        if held is None or held.steps or binding in _TRACE_BINDINGS.values():
+            return
+        held.binding = ''
+        del _STEP_BINDINGS[binding]
 
 
 @contextmanager
@@ -122,11 +172,29 @@ def _step_binding(binding: Optional[str]) -> Iterator[None]:
     Args:
         binding: The step's binding (its caller's ``correlationId``), or None/'' for none.
     """
-    token = _STEP_BINDING.set(binding if isinstance(binding, str) else '')
+    # Step 1: no binding: the step names none
+    if not isinstance(binding, str) or not binding:
+        token = _STEP_BINDING.set(None)
+        try:
+            yield
+        finally:
+            _STEP_BINDING.reset(token)
+        return
+
+    # Step 2: the binding's one live reference, held by this step while it runs
+    with _step_bindings_lock:
+        held = _STEP_BINDINGS.get(binding)
+        if held is None:
+            held = _STEP_BINDINGS[binding] = _StepBinding(binding)
+        held.steps += 1
+    token = _STEP_BINDING.set(held)
     try:
         yield
     finally:
         _STEP_BINDING.reset(token)
+        with _step_bindings_lock:
+            held.steps -= 1
+        _release_step_binding(binding)
 
 
 def trace_binding() -> str:
@@ -141,7 +209,8 @@ def trace_binding() -> str:
     request step that triggered the engine work running (a node global's
     ``beginGlobal``, and what it starts): the node global belongs to that
     request's control. Engine work no request triggered (a listener's own
-    loop, a scan, the idle sweep's ``endGlobal``) has none.
+    loop, a scan, the idle sweep's ``endGlobal``) has none, and neither has
+    such work once the request that triggered it has ended.
 
     Returns:
         The binding's ``correlationId``, or ``''`` for none.
@@ -149,7 +218,8 @@ def trace_binding() -> str:
     trace_id = metrics.current_trace()
     if trace_id is not None:
         return _TRACE_BINDINGS.get(trace_id, '')
-    return _STEP_BINDING.get()
+    held = _STEP_BINDING.get()
+    return held.binding if held is not None else ''
 
 
 def _traceComponent(label: str) -> str:
@@ -867,8 +937,11 @@ class DataConn(DAPConn):
             metrics.set_current_trace(previous)
         if trace_id is not None:
             # The tree's binding ends with it: work that outlives the request
-            # names none to the egress proxy (R396)
-            _TRACE_BINDINGS.pop(trace_id, None)
+            # names none to the egress proxy (R396), a thread its steps
+            # started included
+            ended = _TRACE_BINDINGS.pop(trace_id, None)
+            if ended:
+                _release_step_binding(ended)
             # A pool item the request never put back goes back now: its
             # processes would otherwise hold the tree open for good. The tree
             # closes whatever the put-back does

@@ -43,7 +43,7 @@ from ai.egress.client import ProxyEndpoints, open_egress_client, set_binding_sou
 from ai.egress.connect import DefaultPolicy, _forward_head, connect_handler, default_checker, host_matches
 from ai.egress.core import ProxyCore
 from ai.egress.destination import DestinationRefused
-from ai.egress.identity import EngineRef, IdentityError
+from ai.egress.identity import CONNECT_CARRIER, EngineRef, IdentityError
 from ai.egress.label import Label, parse_label
 
 LABEL = str(Label('0123456789abcdef0123456789abcdef', 'web'))
@@ -210,7 +210,7 @@ def test_the_connects_binding_reaches_the_identity(stack):
     conn.close()
     assert reply.startswith('HTTP/1.1 200')
     assert ADMITTED == [BINDING, '']
-    assert CARRIERS[-1] == 'connect'
+    assert CARRIERS[-1] == CONNECT_CARRIER
 
 
 @pytest.mark.parametrize(

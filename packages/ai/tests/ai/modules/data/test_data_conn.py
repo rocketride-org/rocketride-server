@@ -1115,6 +1115,70 @@ def test_engine_work_a_step_triggers_names_the_steps_binding_and_what_it_starts_
         metrics.set_current_trace(previous)
 
 
+def test_a_thread_a_steps_engine_work_started_names_no_binding_once_the_request_ends(monkeypatch):
+    """
+    R396 (CodeRabbit on #3746): a thread a node global's beginGlobal starts outlives the request that triggered it.
+
+    Failing first: its copied context kept the step's correlationId, so once
+    the request ended it named the ended binding, which a shared engine's
+    proxy refuses ``not_bound`` (store_qdrant's version check would warn
+    NO_SERVER_VERSION). The context holds a reference the request's end
+    revokes: before the end the thread names the binding (the pair), after
+    it none. An open that fails before its tree is bound revokes it as its
+    step ends.
+    """
+    import contextvars
+    import threading
+
+    from rocketlib.process import engine_work
+
+    from ai.modules.data import data_conn as data_conn_mod
+
+    fake_metrics = MagicMock()
+    fake_metrics.trace_timer = lambda trace_id, name: 0.0
+    fake_metrics.set_current_trace = lambda trace_id: None
+    fake_metrics.current_trace = lambda: None
+    fake_metrics.report = lambda: {}
+    monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
+    binding = '7' * 32
+    contexts = []
+
+    def open_sync():
+        # getPipe builds a node global: engine work that starts a thread in a copy of its context
+        with engine_work():
+            contexts.append(contextvars.copy_context())
+        # the tree is known: its binding is recorded before the step ends
+        data_conn_mod._bind_trace(7707, {'correlationId': binding})
+
+    def read(context):
+        seen = []
+        worker = threading.Thread(target=lambda: seen.append(context.run(data_conn_mod.trace_binding)))
+        worker.start()
+        worker.join(5)
+        return seen
+
+    try:
+        data_conn_mod.DataConn._in_binding(binding, open_sync)
+        # the request lives on after its open step: the thread still names it
+        assert read(contexts[0]) == [binding]
+        data_conn_mod.DataConn._record_hold(0.0, 0, 7707)
+        # the request ended: the same context names none
+        assert read(contexts[0]) == ['']
+        assert binding not in data_conn_mod._STEP_BINDINGS
+
+        # an open that fails before its tree is bound: the binding ends with its step
+        def failed_open():
+            with engine_work():
+                contexts.append(contextvars.copy_context())
+            assert data_conn_mod.trace_binding() == binding
+
+        data_conn_mod.DataConn._in_binding(binding, failed_open)
+        assert read(contexts[1]) == ['']
+        assert binding not in data_conn_mod._STEP_BINDINGS
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(7707, None)
+
+
 def test_record_hold_books_the_tree_less_its_queue_wait_and_closes_it(monkeypatch):
     """Occupancy, never contention (P29): the model server's queue wait inside the request comes off the hold;
     the hold and bytes land in the tree's bucket, which is then final.
