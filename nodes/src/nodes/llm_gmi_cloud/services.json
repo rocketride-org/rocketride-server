@@ -418,11 +418,14 @@
 			}
 		],
 		// The endpoint a pipe used is named, so a connection for that host is picked for it: the
-		// serverless API (api) or the dedicated deployment the model ran on
+		// serverless API (api) or the dedicated deployment the model ran on. The refusal above
+		// judges the host only, and the connection builds https://<host>.gmi-serving.com/v1 from
+		// up to three labels, so the warning says plainly that a path, a port or a longer host
+		// the pipe stored is not carried over
 		"warn": [
 			{
 				"key": "serverbase",
-				"message": "this pipe used the GMI Cloud endpoint {value}: choose a GMI Cloud connection whose endpoint host is the part of that host before .gmi-serving.com (api for the serverless API) in Settings > Agent Connections. A node now reaches one GMI host: if this pipe also calls models served on another one (the serverless API and a dedicated deployment), add a second GMI Cloud connection with the same key for that host, and a second GMI Cloud node that uses it for those models"
+				"message": "this pipe used the GMI Cloud endpoint {value}: choose a GMI Cloud connection whose endpoint host is the part of that host before .gmi-serving.com (api for the serverless API) in Settings > Agent Connections. Only the endpoint host is kept: the connection reaches https://<endpoint host>.gmi-serving.com/v1, so a stored path other than /v1, a port, or a host of more than three labels before gmi-serving.com is not kept. A node now reaches one GMI host: if this pipe also calls models served on another one (the serverless API and a dedicated deployment), add a second GMI Cloud connection with the same key for that host, and a second GMI Cloud node that uses it for those models"
 			}
 		]
 	}

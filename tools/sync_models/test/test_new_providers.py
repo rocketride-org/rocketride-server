@@ -150,6 +150,12 @@ class TestProviderWiring:
             ('llm_nebius', {}),
             # GMI Cloud's key and endpoint host are its gmi connection's (E3a): likewise none
             ('llm_gmi_cloud', {}),
+            # The other four nodes converted with it reach their providers on a connection
+            # (zai, moonshot, minimax, qianfan) that holds the key and the region: likewise none
+            ('llm_glm', {}),
+            ('llm_kimi', {}),
+            ('llm_minimax', {}),
+            ('llm_baidu_qianfan', {}),
         ],
     )
     def test_provider_extra_profile_fields_reach_new_profiles(self, monkeypatch, config, provider, expected):
@@ -172,13 +178,15 @@ class TestProviderWiring:
 
     def test_a_new_profile_can_start_on_every_host(self):
         """
-        A host whose driver demands a per-model endpoint never gets a branch without one.
+        A host whose branches all supply a leaf the sync does not write holds every new model.
 
-        `minimax.py` and `gmi_cloud.py` read `serverbase` from the
-        model's branch and raise when it is missing, so every branch of theirs
-        supplies one (a constant, an inline property or a reference). The sync
-        writes only token limits and reasoning into a branch, so on such a node it
-        must hold every new model rather than write a branch that cannot start.
+        A driver that read a per-model endpoint (``serverbase``) from the model's
+        branch needed every branch to supply one (a constant, an inline property
+        or a reference). The sync writes only token limits and reasoning into a
+        branch, so on such a node it must hold every new model rather than write
+        a branch that cannot start. No synced host demands one now: the nodes
+        that did (minimax, gmi_cloud) reach their providers on a connection that
+        holds the endpoint. The rule stays checked for any host that comes to.
         Only providers this tool syncs are checked.
         """
         unguarded = []

@@ -383,10 +383,15 @@
 				"key": "serverbase",
 				// Moonshot AI's API in each region however it was written: /v1, the bare origin, :443 or http.
 				// Kimi Code's OpenAI-compatible API (api.kimi.com/coding/v1) is Moonshot's own too: its
-				// "kimi_code" region reaches it, so it converts with the warning, never refused
+				// "kimi_code" region reaches it, so it converts with the warning, never refused. Its host
+				// is Moonshot's at any path, so the bare origin converts too, as each other host's does
 				"notIn": [
+					"https://api.kimi.com",
+					"https://api.kimi.com:443",
+					"http://api.kimi.com",
 					"https://api.kimi.com/coding",
 					"https://api.kimi.com:443/coding",
+					"http://api.kimi.com/coding",
 					"https://api.kimi.com/coding/v1",
 					"https://api.kimi.com:443/coding/v1",
 					"http://api.kimi.com/coding/v1",

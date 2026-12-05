@@ -20,7 +20,9 @@ this tree's services.json).
 
 The refusal matches a host and its subdomains (``hostNotUnder``), since every
 dedicated deployment has a host of its own under gmi-serving.com, which no
-list of whole values (``notIn``) can name.
+list of whole values (``notIn``) can name. It judges the host only, so the
+warning also says plainly that only the endpoint host is kept: a stored path
+other than /v1, a port, or a host of more than three labels is not.
 """
 
 import pytest
@@ -67,6 +69,13 @@ def _messages(entries):
 def _named(url):
     """The fragment of the warning that names an endpoint the pipe used."""
     return f'this pipe used the GMI Cloud endpoint {url}: choose a GMI Cloud connection whose endpoint host'
+
+
+#: The warning's sentence that says what of a stored endpoint is not carried into the connection.
+_ONLY_HOST_KEPT = (
+    'Only the endpoint host is kept: the connection reaches https://<endpoint host>.gmi-serving.com/v1, so a '
+    'stored path other than /v1, a port, or a host of more than three labels before gmi-serving.com is not kept.'
+)
 
 
 # =============================================================================
@@ -134,6 +143,29 @@ def test_the_warning_says_how_a_pipe_on_two_gmi_hosts_keeps_both():
     (warning,) = [message for message in _messages(result.warnings) if _named(url) in message]
     assert 'add a second GMI Cloud connection with the same key for that host' in warning
     assert 'a second GMI Cloud node that uses it' in warning
+    # The host-only sentence rides in the same warning, before the two-host guidance
+    assert _ONLY_HOST_KEPT in warning
+    assert warning.index(_ONLY_HOST_KEPT) < warning.index('A node now reaches one GMI host')
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        # The refusal judges the host only, and the connection builds https://<host>.gmi-serving.com/v1,
+        # so a path other than /v1, a port or a host of more than three labels is not carried over:
+        # converted (the host is GMI's), and the warning says plainly what is not kept
+        'https://x.gmi-serving.com/serve/v1',
+        'https://x.gmi-serving.com:8443/v1',
+        'https://a.b.c.d.gmi-serving.com/v1',
+    ],
+)
+def test_an_endpoint_whose_path_port_or_host_is_not_kept_converts_and_says_so(url):
+    result, kept = _convert({'model': _ON_DEMAND, _ON_DEMAND: {'serverbase': url}, 'apikey': 'gmi-k'})
+
+    assert not result.errors, url
+    assert kept['model'] == _ON_DEMAND and 'serverbase' not in str(kept)
+    (warning,) = [message for message in _messages(result.warnings) if _named(url) in message]
+    assert _ONLY_HOST_KEPT in warning
 
 
 def test_a_custom_model_on_the_serverless_api_converts_and_names_it():

@@ -104,6 +104,15 @@ def test_an_old_profile_with_no_endpoint_converts():
         ' HTTPS://QIANFAN.BAIDUBCE.COM/v2 ',
         # The explicit HTTPS port is the same endpoint
         'https://qianfan.baidubce.com:443/v2',
+        # Each regional API however it was written: http, the bare origin, :443
+        'http://qianfan.baidubce.com/v2',
+        'http://api.baiduqianfan.ai/v1',
+        'https://qianfan.baidubce.com',
+        'https://qianfan.baidubce.com:443',
+        'http://qianfan.baidubce.com',
+        'https://api.baiduqianfan.ai',
+        'https://api.baiduqianfan.ai:443',
+        'http://api.baiduqianfan.ai',
     ],
 )
 def test_a_regional_endpoint_converts_and_is_named(url):

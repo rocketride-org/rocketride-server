@@ -236,11 +236,20 @@
 		"refuse": [
 			{
 				"key": "serverbase",
+				// Each regional API however it was written: its version path or the bare origin, :443 or http
 				"notIn": [
 					"https://qianfan.baidubce.com/v2",
-					"https://api.baiduqianfan.ai/v1",
+					"https://qianfan.baidubce.com",
 					"https://qianfan.baidubce.com:443/v2",
-					"https://api.baiduqianfan.ai:443/v1"
+					"https://qianfan.baidubce.com:443",
+					"http://qianfan.baidubce.com/v2",
+					"http://qianfan.baidubce.com",
+					"https://api.baiduqianfan.ai/v1",
+					"https://api.baiduqianfan.ai",
+					"https://api.baiduqianfan.ai:443/v1",
+					"https://api.baiduqianfan.ai:443",
+					"http://api.baiduqianfan.ai/v1",
+					"http://api.baiduqianfan.ai"
 				],
 				"message": "this node now reaches only Baidu Qianfan's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
 			}

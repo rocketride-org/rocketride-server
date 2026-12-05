@@ -178,9 +178,13 @@ def test_a_custom_model_with_a_blank_server_url_converts_with_one_warning():
         'https://api.minimaxi.com',
         'https://api.minimaxi.com:443/v1',
         'http://api.minimaxi.com/v1',
-        # MiniMax's earlier hosts are its own: named, never refused
+        # MiniMax's earlier hosts are its own: named, never refused, in every spelling the current ones have
         'https://api.minimax.chat/v1',
         'https://api.minimaxi.chat/v1',
+        'https://api.minimax.chat:443',
+        'http://api.minimax.chat',
+        'https://api.minimaxi.chat:443',
+        'http://api.minimaxi.chat',
     ],
 )
 def test_a_custom_model_on_the_minimax_api_converts_and_names_the_endpoint(url):

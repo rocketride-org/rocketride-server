@@ -108,7 +108,10 @@ connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the n
 connection chosen"). A pipe saved before connections existed still opens: the `apikey` and
 `serverbase` it stored are dropped when it is converted, with a warning naming them and
 another naming the endpoint the pipe used, so choose a connection whose endpoint host is
-that endpoint's. A `serverbase` off gmi-serving.com was a server of the pipe's own (the
+that endpoint's. Only the endpoint host is kept: the connection reaches
+`https://<endpoint host>.gmi-serving.com/v1`, so a stored path other than `/v1` (such as
+`/serve/v1`), a port (such as `:8443`), or a host of more than three labels before
+gmi-serving.com is not kept, and the warning says so. A `serverbase` off gmi-serving.com was a server of the pipe's own (the
 node never ran on one): that pipe is refused with "this node now reaches only GMI Cloud's
 API (a host under gmi-serving.com); for your own server use the OpenAI-compatible node
 with an OpenAI-compatible connection", and moves to `llm_openai_api` with an

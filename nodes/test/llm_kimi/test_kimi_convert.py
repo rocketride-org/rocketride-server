@@ -107,6 +107,11 @@ def test_an_old_profile_on_a_server_of_its_own_is_refused():
         # Kimi Code's API is Moonshot's own (the type's kimi_code region): named, never refused
         'https://api.kimi.com/coding/v1',
         'https://api.kimi.com/coding',
+        'http://api.kimi.com/coding',
+        # Its host is Moonshot's at any path, so the bare origin is named too, however it was written
+        'https://api.kimi.com',
+        'https://api.kimi.com:443',
+        'http://api.kimi.com',
     ],
 )
 def test_a_moonshot_endpoint_converts_and_is_named(url):
