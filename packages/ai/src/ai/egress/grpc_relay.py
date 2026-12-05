@@ -1143,7 +1143,10 @@ class _Stream:
             provider: The credential type serving the call's service.
             label_text: The label the call carries.
             token: The engine's token beside it.
-            binding_text: The call's ``x-rr-binding`` metadata, or None.
+            binding_text: The call's ``x-rr-binding`` metadata: a binding, the
+                explicit none (``-``, a hook outside a request), or None for a
+                call made without the hooks (static metadata), which is
+                unhooked (R396).
 
         Raises:
             _Refusal: The label or the binding is malformed, the engine or the

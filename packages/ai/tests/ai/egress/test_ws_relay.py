@@ -148,7 +148,7 @@ def _vanish(ws):
 def stack():
     core = ProxyCore(workers=2, name='egress-ws-test')
     core.start()
-    state = {'frames': [], 'closes': {}, 'granted': {HEX, REVOCABLE}, 'reached': [], 'bindings': []}
+    state = {'frames': [], 'closes': {}, 'granted': {HEX, REVOCABLE}, 'reached': [], 'bindings': [], 'hooked': []}
     upstream = core.add_http_app('upstream', _upstream(state), '127.0.0.1')
     origin = f'http://127.0.0.1:{upstream.port}'
     vanishing = ws_serve(_vanish, '127.0.0.1', 0)
@@ -174,6 +174,7 @@ def stack():
             # The cache asks it before every grant (R396): it records the
             # binding each handshake or frame named, and refuses another holder's
             state['bindings'].append(engine.binding)
+            state['hooked'].append(engine.hooked)
             if engine.binding == FOREIGN_BINDING:
                 raise IdentityError(403, 'not_bound', 'not this control')
 
@@ -491,6 +492,44 @@ def test_the_handshakes_binding_reaches_the_identity_and_never_the_provider(stac
             seen = json.loads(ws.receive_text())
     assert 'x-rr-binding' not in seen['headers']
     assert stack['state']['bindings'] == [BINDING]
+
+
+@pytest.mark.parametrize(
+    ('sent', 'binding', 'hooked'),
+    [
+        pytest.param({'x-rr-binding': BINDING}, BINDING, True, id='bound'),
+        pytest.param({'x-rr-binding': '-'}, '', True, id='explicit-none'),
+        pytest.param({}, '', False, id='no-part'),
+    ],
+)
+def test_the_handshake_maps_each_binding_part_to_its_state(stack, sent, binding, hooked):
+    # R396: a binding, the explicit none and no part (a socket opened with static headers) reach the identity apart
+    stack['state']['bindings'].clear()
+    stack['state']['hooked'].clear()
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/realtime/v1/realtime', client, headers={**_hooks(), **sent}) as ws:
+            seen = json.loads(ws.receive_text())
+    assert 'x-rr-binding' not in seen['headers']
+    assert (stack['state']['bindings'], stack['state']['hooked']) == ([binding], [hooked])
+
+
+def test_every_frame_label_is_checked_again_with_the_handshakes_state(stack):
+    # a frame type is stricter than a handshake type: each frame asks for its grant, so each is checked
+    frames = stack['state']['frames']
+    frames.clear()
+    stack['state']['bindings'].clear()
+    stack['state']['hooked'].clear()
+    identify = json.dumps({'op': 2, 'd': {'token': LABEL}})
+    with httpx.Client() as client:
+        with connect_ws(
+            f'{stack["proxy"]}/ws/gw/gateway', client, headers={**_hooks(label=None), 'x-rr-binding': '-'}
+        ) as ws:
+            ws.send_text(identify)
+            assert ws.receive_text() == 'ack'
+            ws.send_text(identify)
+            assert ws.receive_text() == 'ack'
+    # one check per frame (none at the handshake: a frame type opens with no grant), each in the handshake's state
+    assert stack['state']['bindings'] == ['', ''] and stack['state']['hooked'] == [True, True]
 
 
 def test_a_handshake_inside_another_holders_binding_is_refused_before_the_provider(stack):

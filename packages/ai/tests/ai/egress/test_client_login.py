@@ -49,6 +49,7 @@ from ai.egress.client import (
     db_params,
     db_url,
 )
+from ai.egress.label import NO_BINDING
 
 HEX = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{HEX}'
@@ -252,7 +253,8 @@ def test_the_login_survives_the_url_whole_its_slash_escaped():
 
     # "/" in the user part would end the authority: it is escaped there, and the driver gets it back as it was
     assert rendered.startswith(f'postgresql+psycopg2://postgres%2F{HEX}~db_1~write@127.0.0.1:7481/')
-    assert _handed_to_the_driver(engine)['user'] == f'postgres/{HEX}~db_1~write'
+    # outside any request the user names the explicit none (R396): the engine's hook always names a binding part
+    assert _handed_to_the_driver(engine)['user'] == f'postgres/{HEX}~db_1~write/{NO_BINDING}'
 
 
 def test_an_explicit_driver_wins():
@@ -289,7 +291,7 @@ def test_under_spawn_the_token_is_the_password_of_each_connection_as_it_opens(pr
     handed = _handed_to_the_driver(db_engine(_endpoints(), _login(protocol), 'sales'))
 
     assert handed['password'] == TOKEN
-    assert handed['user'] == f'{protocol}/{HEX}~db_1~write'
+    assert handed['user'] == f'{protocol}/{HEX}~db_1~write/{NO_BINDING}'
     assert handed['host'] == '127.0.0.1' and handed['port'] == PORTS[protocol]
 
 
@@ -327,7 +329,7 @@ def test_a_raw_connection_gets_the_params_and_under_spawn_the_token_as_password(
         {
             'host': '127.0.0.1',
             'port': 7481,
-            'user': f'postgres/{HEX}~db_1~write',
+            'user': f'postgres/{HEX}~db_1~write/{NO_BINDING}',
             'dbname': 'sales',
             'hostaddr': '127.0.0.1',
             'sslmode': 'disable',
@@ -344,7 +346,9 @@ def test_under_docker_a_raw_connection_sends_no_password():
     calls = []
     db_connect(_endpoints('docker'), _login('mysql'), _recording_connect(calls), 'crm')
 
-    assert calls == [{'host': '127.0.0.1', 'port': 7482, 'user': f'mysql/{HEX}~db_1~write', 'database': 'crm'}]
+    assert calls == [
+        {'host': '127.0.0.1', 'port': 7482, 'user': f'mysql/{HEX}~db_1~write/{NO_BINDING}', 'database': 'crm'}
+    ]
 
 
 @pytest.mark.parametrize(

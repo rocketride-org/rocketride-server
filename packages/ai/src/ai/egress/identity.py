@@ -110,36 +110,53 @@ class EngineRef:
             names (its path's, its gRPC service's, its login user's), or
             :data:`CONNECT_CARRIER` for the CONNECT lane, which names none,
             or :data:`SIGNING_CARRIER` for a signing SDK's session-token lane.
-            It decides whether a request that names no binding is one of the
-            carriers that cannot name one yet (``task_identity.UNBOUND_CARRIERS``).
+            The counters key a request that names no binding by it, and it
+            decides whether such a request is exempt while a switch is on
+            (``task_identity.UNBOUND_CARRIERS``).
+        hooked: Whether the request names a binding part at all (R396). The
+            three states a request's binding part reads as: a binding
+            (``binding`` set, ``hooked``); the explicit none,
+            :data:`~ai.egress.label.NO_BINDING` (``binding`` empty,
+            ``hooked``: a gateway hook outside any request,
+            ``task_identity.NONE_REFUSED``); no part at all (``binding``
+            empty, not ``hooked``: node code that built its client without
+            the hooks, from ``db_url()`` or ``Credential.headers()``,
+            ``task_identity.UNHOOKED_REFUSED``). The two no-binding states
+            are counted apart and switched apart. True by default, so a lane
+            that never sets it reads as the explicit none.
     """
 
     engine_id: str
     binding: str = ''
     carrier: str = ''
+    hooked: bool = True
 
-    def with_binding(self, binding: str, carrier: str = '') -> 'EngineRef':
+    def with_binding(self, binding: Optional[str], carrier: str = '') -> 'EngineRef':
         """
-        The same engine, naming the binding one request carries and what carries it.
+        The same engine, naming the binding part one request carries and what carries it.
 
         Args:
-            binding: The binding as :func:`~ai.egress.label.parse_binding` read it.
+            binding: The binding part as :func:`~ai.egress.label.parse_binding`
+                read it: the binding, ``''`` for the explicit none, or None
+                for no part (an unhooked request).
             carrier: The credential type the request names, or the lane (:data:`CONNECT_CARRIER`,
                 :data:`SIGNING_CARRIER`).
 
         Returns:
-            The engine with that binding and carrier.
+            The engine with that binding, carrier and hooked state.
         """
-        return replace(self, binding=binding, carrier=carrier)
+        return replace(self, binding=binding or '', carrier=carrier, hooked=binding is not None)
 
 
 #: The carrier of a labelled request on the CONNECT lane, which names no credential type (R396).
 CONNECT_CARRIER = 'connect'
 
 #: The carrier of a request whose engine token rides where a signing SDK puts
-#: its session token (boto3/botocore through the proxy, R396): the SDK has no
-#: hook the engine sets that adds a header per request, so it names no
-#: binding. The C++ S3 signer sends ``x-rr-engine`` and is carried by its type.
+#: its session token (boto3/botocore through the proxy, R396). botocore names
+#: its binding part through the engine-wide hook the node gateway installs
+#: (``aws_sdk.install_botocore_binding_hook``, R401); a client built before
+#: that, or another signing SDK, names none and is unhooked. The C++ S3
+#: signer sends ``x-rr-engine`` and is carried by its type.
 SIGNING_CARRIER = 'signing'
 
 
@@ -262,8 +279,10 @@ class Identity(Protocol):
 
         Raises:
             IdentityError: 403 ``not_held`` when the engine does not hold the
-                label's control; 403 ``no_binding`` or ``not_bound`` when the
-                request's binding is not one of the label's control on that engine.
+                label's control; 403 ``not_bound`` when the request names a
+                binding that is not a live request of the label's control on
+                that engine; 403 ``no_binding`` for a request naming none, only
+                while ``task_identity``'s switch for its state is on.
         """
         ...
 

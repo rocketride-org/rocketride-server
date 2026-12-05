@@ -522,26 +522,9 @@ void defineInstanceApi(PyClass &cls) {
                 return self.pipe->caller ? self.pipe->caller : py::none();
             }),
             f(+[](I &self, py::object value) -> void {
-                self.pipe->caller = value.is_none() ? py::object{} : value;
-
-                // The binding's correlationId (R396), read once here, under
-                // the GIL: Binder::callMethods makes it current on the
-                // thread each of the binding's calls runs on, for the C++
-                // egress clients. None, or no text there, is no binding
-                Text binding;
-                py::object id;
-                if (py::isinstance<py::dict>(value)) {
-                    auto caller = value.cast<py::dict>();
-                    if (caller.contains("correlationId"))
-                        id = caller["correlationId"];
-                } else if (!value.is_none() &&
-                           py::hasattr(value, "correlationId")) {
-                    // A frozen Caller (rocketlib.filters.Caller)
-                    id = value.attr("correlationId");
-                }
-                if (id && py::isinstance<py::str>(id))
-                    binding = id.cast<std::string>();
-                self.pipe->setBinding(_mv(binding));
+                // The caller, and its binding's correlationId (R396), under
+                // the GIL (IPipe::setCaller)
+                self.pipe->setCaller(_mv(value));
             }))
 
         // The node's IInstance for the current binding, constructed on

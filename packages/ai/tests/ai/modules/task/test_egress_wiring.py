@@ -50,7 +50,9 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 from unittest.mock import AsyncMock, MagicMock, create_autospec
 
+import httpx
 import pytest
+from fastapi import Request
 from rocketride import TASK_STATE
 
 import ai.egress.service
@@ -421,13 +423,14 @@ async def test_engine_level_work_speaks_for_the_one_holder_of_a_private_engine_a
     assert ts._egress_binding(two, '') is None
 
 
-async def test_node_code_inside_one_holders_request_cannot_use_another_holders_label():
+async def test_node_code_inside_one_holders_request_cannot_use_another_holders_label(monkeypatch):
     """
     R396, failing first: on one engine two controls hold, holder A's request naming holder B's control is refused.
 
     Before, the proxy asked only whether the engine held the label's control,
     which it does for both holders, so A's request spent B's credential.
     """
+    from ai.egress import task_identity
     from ai.egress.identity import EngineRef, IdentityError
     from ai.egress.label import Label
     from ai.egress.task_identity import NO_BINDING_REFUSAL, NOT_BOUND_REFUSAL
@@ -448,7 +451,16 @@ async def test_node_code_inside_one_holders_request_cannot_use_another_holders_l
     assert (refused.value.status, refused.value.code, str(refused.value)) == (403, 'not_bound', NOT_BOUND_REFUSAL)
     assert 'its own control' in str(refused.value)
 
-    # No binding at all on a shared engine: refused as well, naming the rule
+    # An ended binding names nobody's request on a shared engine: refused as another holder's is
+    ts._egress_engines[engine_id].end_binding(BINDING_A)
+    with pytest.raises(IdentityError) as ended:
+        await identity.admits(EngineRef(engine_id, BINDING_A), label_a)
+    assert ended.value.code == 'not_bound'
+
+    # The explicit none on a shared engine: served on the hold by default (the widened ruling), refused
+    # with the switch on, naming the rule
+    await identity.admits(EngineRef(engine_id, ''), label_b)
+    monkeypatch.setattr(task_identity, 'NONE_REFUSED', True)
     with pytest.raises(IdentityError) as unbound:
         await identity.admits(EngineRef(engine_id, ''), label_b)
     assert (unbound.value.status, unbound.value.code, str(unbound.value)) == (403, 'no_binding', NO_BINDING_REFUSAL)
@@ -459,36 +471,174 @@ async def test_node_code_inside_one_holders_request_cannot_use_another_holders_l
     assert granted.value.code == 'not_bound'
 
 
-async def test_a_carrier_that_cannot_name_a_binding_yet_keeps_its_hold_only_check_on_a_shared_engine(monkeypatch):
-    """R396 step 1: an exempt carrier's unbound request is served as before, and counted; an openai one is refused.
+async def test_an_exempt_carrier_keeps_its_hold_only_check_on_a_shared_engine_with_the_switches_on(monkeypatch):
+    """R396: with both switches on, an exempt carrier's request with no binding is served and counted; openai's is refused.
 
-    The table is empty since step 2; the test puts a carrier in it, as a later one would be.
+    The test puts a carrier in the table, as a later one would be.
     """
+    from ai.egress import task_identity
     from ai.egress.identity import EngineRef, IdentityError
     from ai.egress.label import Label
-    from ai.egress.task_identity import UNBOUND_CARRIERS, unbound_accepted
+    from ai.egress.task_identity import STATE_NONE, STATE_UNHOOKED, UNBOUND_CARRIERS, unbound_accepted
 
     monkeypatch.setitem(UNBOUND_CARRIERS, 'test_unbound_carrier', 'a carrier the test names')
+    monkeypatch.setattr(task_identity, 'NONE_REFUSED', True)
+    monkeypatch.setattr(task_identity, 'UNHOOKED_REFUSED', True)
 
     ts = _server(_Service())
     engine_id = _two_holders(ts)
     identity = _task_identity(ts)
     label_b = Label.for_control(OTHER_CONTROL_ID, 'store')
-    before = unbound_accepted().get('test_unbound_carrier', 0)
+    none_key = (STATE_NONE, 'test_unbound_carrier', engine_id)
+    unhooked_key = (STATE_UNHOOKED, 'test_unbound_carrier', engine_id)
+    before = unbound_accepted()
 
-    await identity.admits(EngineRef(engine_id, '', 'test_unbound_carrier'), label_b)
-    assert unbound_accepted()['test_unbound_carrier'] == before + 1
+    await identity.admits(EngineRef(engine_id).with_binding('', 'test_unbound_carrier'), label_b)
+    await identity.admits(EngineRef(engine_id).with_binding(None, 'test_unbound_carrier'), label_b)
+    assert unbound_accepted()[none_key] == before.get(none_key, 0) + 1
+    assert unbound_accepted()[unhooked_key] == before.get(unhooked_key, 0) + 1
 
-    # the pair: a carrier that names its binding is refused unbound
-    with pytest.raises(IdentityError) as refused:
-        await identity.admits(EngineRef(engine_id, '', 'openai'), label_b)
-    assert refused.value.code == 'no_binding'
+    # the pair: a carrier that is not exempt is refused in either state
+    for binding in ('', None):
+        with pytest.raises(IdentityError) as refused:
+            await identity.admits(EngineRef(engine_id).with_binding(binding, 'openai'), label_b)
+        assert refused.value.code == 'no_binding'
 
     # and an exempt carrier that names a binding is held to it: A's request naming B's control is refused
     with pytest.raises(IdentityError) as wrong:
         await identity.admits(EngineRef(engine_id, BINDING_A, 'test_unbound_carrier'), label_b)
     assert wrong.value.code == 'not_bound'
-    assert unbound_accepted()['test_unbound_carrier'] == before + 1
+    assert unbound_accepted()[none_key] == before.get(none_key, 0) + 1
+
+
+async def test_with_the_switches_off_no_binding_is_served_on_a_shared_engine_and_counted_per_engine():
+    """R396, the widened ruling: the explicit none and no part are both served on the hold on a shared engine, counted apart."""
+    from ai.egress.identity import EngineRef
+    from ai.egress.label import Label
+    from ai.egress.task_identity import STATE_NONE, STATE_UNHOOKED, unbound_accepted
+
+    ts = _server(_Service())
+    engine_id = _two_holders(ts)
+    identity = _task_identity(ts)
+    label_b = Label.for_control(OTHER_CONTROL_ID, 'store')
+    before = unbound_accepted()
+
+    await identity.admits(EngineRef(engine_id).with_binding('', 'openai'), label_b)
+    await identity.admits(EngineRef(engine_id).with_binding(None, 'openai'), label_b)
+    after = unbound_accepted()
+    for state in (STATE_NONE, STATE_UNHOOKED):
+        assert after[(state, 'openai', engine_id)] == before.get((state, 'openai', engine_id), 0) + 1
+
+
+class _TwoAccounts:
+    """An account store with one openai account per holder, each with its own key."""
+
+    KEYS = {CONTROL_ID: 'sk-REAL-holder-a', OTHER_CONTROL_ID: 'sk-REAL-holder-b'}
+
+    def __init__(self, origin: str) -> None:
+        self.origin = origin
+
+    async def lookup(self, control_id, account, provider, scopes=()):
+        key = self.KEYS.get(control_id)
+        if key is None or account != 'work':
+            return None
+        return Grant(control_id, account, provider, self.origin, {'apikey': key})
+
+
+def test_two_holders_through_the_real_relay_and_the_real_identity():
+    """
+    R396 end to end: one shared engine two controls hold, the HTTP relay, the real TaskIdentity and the server's record.
+
+    Holder A's request spends A's key; naming B's binding with A's label is
+    refused before the provider; a stream opened inside A's binding runs on
+    after the binding ends (it was checked as it opened); a late request
+    naming the ended binding is refused, and one naming the explicit none is
+    served on the hold and counted.
+    """
+    from fastapi import FastAPI
+    from fastapi.responses import JSONResponse, StreamingResponse
+
+    from ai.egress.core import ProxyCore
+    from ai.egress.http_relay import create_http_app, create_upstream_client
+    from ai.egress.identity import CachedIdentity
+    from ai.egress.label import Label
+    from ai.egress.task_identity import STATE_NONE, TaskIdentity, binding_refusals, unbound_accepted
+
+    from ...egress.types_fixture import bearer, types_of
+
+    ts = _server(_Service())
+    engine_id = _two_holders(ts)
+    core = ProxyCore(workers=2, name='egress-two-holders-test')
+    core.start()
+    try:
+
+        async def make_event():
+            return asyncio.Event()
+
+        release = core.call(make_event(), 5)
+        upstream = FastAPI()
+
+        @upstream.get('/echo')
+        async def echo(request: Request):
+            return JSONResponse({'authorization': request.headers.get('authorization')})
+
+        @upstream.get('/sse')
+        async def sse():
+            async def events():
+                yield b'data: first\n\n'
+                await release.wait()
+                yield b'data: second\n\n'
+
+            return StreamingResponse(events(), media_type='text/event-stream')
+
+        origin = f'http://127.0.0.1:{core.add_http_app("upstream", upstream, "127.0.0.1").port}'
+        identity = TaskIdentity(holds=ts._egress_holds, binding=ts._egress_binding, accounts=_TwoAccounts(origin))
+        identity.register(engine_id, 'engine-token')
+
+        async def make_client():
+            return create_upstream_client(http2=False)
+
+        client = core.call(make_client(), 5)
+        app = create_http_app(identity=CachedIdentity(identity), types=types_of(openai=bearer()), client=client)
+        proxy = f'http://127.0.0.1:{core.add_http_app("http", app, "127.0.0.1").port}'
+
+        def hooks(binding):
+            label = str(Label.for_control(CONTROL_ID, 'work'))
+            return {'x-rr-credential': label, 'x-rr-engine': 'engine-token', 'x-rr-binding': binding}
+
+        # A's request inside A's binding: A's key
+        own = httpx.get(f'{proxy}/h/openai/echo', headers=hooks(BINDING_A), timeout=10)
+        assert own.status_code == 200 and own.json()['authorization'] == 'Bearer sk-REAL-holder-a'
+
+        # A's label inside B's request: refused before the provider, and counted
+        refused_before = binding_refusals().get(('not_bound', 'openai', engine_id), 0)
+        foreign = httpx.get(f'{proxy}/h/openai/echo', headers=hooks(BINDING_B), timeout=10)
+        assert (foreign.status_code, foreign.json()['error']) == (403, 'not_bound')
+        assert binding_refusals()[('not_bound', 'openai', engine_id)] == refused_before + 1
+
+        # A stream opened inside A's binding runs on after the binding ends: it was checked as it opened
+        with httpx.stream('GET', f'{proxy}/h/openai/sse', headers=hooks(BINDING_A), timeout=10) as stream:
+            chunks = stream.iter_bytes()
+            assert b'first' in next(chunks)
+            ts._egress_engines[engine_id].end_binding(BINDING_A)
+            core.call(_set(release), 5)
+            assert b'second' in b''.join(chunks)
+
+        # A late request naming the ended binding: refused; one naming the explicit none: served on the hold, counted
+        late = httpx.get(f'{proxy}/h/openai/echo', headers=hooks(BINDING_A), timeout=10)
+        assert (late.status_code, late.json()['error']) == (403, 'not_bound')
+        served_before = unbound_accepted().get((STATE_NONE, 'openai', engine_id), 0)
+        none = httpx.get(f'{proxy}/h/openai/echo', headers=hooks('-'), timeout=10)
+        assert none.status_code == 200 and none.json()['authorization'] == 'Bearer sk-REAL-holder-a'
+        assert unbound_accepted()[(STATE_NONE, 'openai', engine_id)] == served_before + 1
+        core.call(client.aclose(), 5)
+    finally:
+        core.stop()
+
+
+async def _set(event: asyncio.Event) -> None:
+    """Set an event on the loop that owns it."""
+    event.set()
 
 
 async def test_no_binding_is_served_on_a_self_driven_engine_one_control_holds():

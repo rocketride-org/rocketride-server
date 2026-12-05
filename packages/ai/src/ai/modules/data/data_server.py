@@ -432,6 +432,13 @@ def node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway'
 
     # Step 3: every request to the proxy names the binding of the request
     # current where it is made (R396), from the request trees this
-    # connection opens; engine work names none
+    # connection opens; engine work names the explicit none
     set_binding_source(trace_binding)
+
+    # Step 4: a node's own boto3/botocore client names it too (R401): every
+    # botocore session built from now on adds it to its requests to the
+    # proxy, and to nothing else; without botocore nothing is installed
+    from ai.egress.aws_sdk import install_botocore_binding_hook
+
+    install_botocore_binding_hook(gateway.proxy_origins())
     return gateway

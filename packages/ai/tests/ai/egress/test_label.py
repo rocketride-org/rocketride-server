@@ -32,6 +32,7 @@ the same string so the proxy's cache treats them as one.
 
 from __future__ import annotations
 
+import re
 import string
 from urllib.parse import quote
 
@@ -41,6 +42,7 @@ from ai.egress.label import (
     BINDING_HEADER,
     BINDING_SEPARATOR,
     CONTROL_ID_PREFIX,
+    NO_BINDING,
     Label,
     LabelError,
     parse_binding,
@@ -205,8 +207,23 @@ def test_the_engines_client_loads_without_the_servers_relay():
 
 
 @pytest.mark.parametrize('text', [None, ''])
-def test_no_binding_is_engine_level_work(text):
-    assert parse_binding(text) == ''
+def test_no_binding_part_is_an_unhooked_request(text):
+    # R396: no part at all is the unhooked lane's, never the explicit none
+    assert parse_binding(text) is None
+
+
+def test_the_explicit_none_is_hooked_engine_level_work():
+    # Failing first: '-' alone matches the binding grammar, so read as a binding it would be one
+    assert NO_BINDING == '-'
+    assert parse_binding(NO_BINDING) == ''
+    # the pair: a binding is never mistaken for it, nor is it mistaken for no part
+    assert parse_binding('--') == '--'
+    assert parse_binding(NO_BINDING) is not None
+
+
+def test_the_explicit_none_can_never_be_a_correlation_id():
+    # the server mints a correlationId as uuid4().hex: 32 hex digits
+    assert not re.fullmatch(r'[0-9a-f]{32}', NO_BINDING)
 
 
 @pytest.mark.parametrize('text', ['0123456789abcdef0123456789abcdef', 'req-1', 'A_b-9', 'x' * 64])

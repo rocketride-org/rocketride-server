@@ -51,11 +51,9 @@ bool ProxySigner::SignRequest(Aws::Http::HttpRequest &request) const {
 
     // The binding the request is made for, read as it is sent (R396): the
     // one current on this thread, or the one a task carried from where it
-    // was submitted (BindingExecutor); none for engine-level work
-    if (auto binding = egress::currentBinding())
-        request.SetHeaderValue(egress::BindingHeader, binding);
-    else
-        request.DeleteHeader(egress::BindingHeader);
+    // was submitted (BindingExecutor); NoBinding for engine-level work, so
+    // the request always names a binding part (it is hooked)
+    request.SetHeaderValue(egress::BindingHeader, egress::sentBinding());
 
     // An aws-chunked body with a trailing checksum names its trailer; any
     // other body is sent unhashed

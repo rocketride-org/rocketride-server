@@ -157,6 +157,7 @@ class _Identity:
         self.peers = []
         self.bindings = []
         self.carriers = []
+        self.hooked = []
 
     async def engine_for(self, token, peer):
         self.peers.append(peer)
@@ -205,6 +206,7 @@ class _Identity:
         # each request named, and refuses the one the binding tests name
         self.bindings.append(engine.binding)
         self.carriers.append(engine.carrier)
+        self.hooked.append(engine.hooked)
         if engine.binding == FOREIGN_BINDING:
             raise IdentityError(403, 'not_bound', NOT_BOUND_REFUSAL)
 
@@ -398,10 +400,31 @@ def test_the_binding_reaches_the_identity_and_never_the_upstream(stack):
     # the request's carrier is the type its path names (R396)
     assert stack['identity'].carriers[-1] == 'openai'
 
-    # with none, the identity is asked about engine-level work ('')
+    # with no binding part, the identity is asked about an unhooked request ('', not hooked)
     stack['identity'].bindings.clear()
+    stack['identity'].hooked.clear()
     httpx.get(f'{stack["proxy"]}/h/openai/echo/models', headers=_hooks(), timeout=10)
-    assert stack['identity'].bindings == ['']
+    assert (stack['identity'].bindings, stack['identity'].hooked) == ([''], [False])
+
+
+@pytest.mark.parametrize(
+    ('sent', 'binding', 'hooked'),
+    [
+        pytest.param({'x-rr-binding': 'a' * 32}, 'a' * 32, True, id='bound'),
+        pytest.param({'x-rr-binding': '-'}, '', True, id='explicit-none'),
+        pytest.param({}, '', False, id='no-part'),
+    ],
+)
+def test_the_prefixed_route_maps_each_binding_part_to_its_state(stack, sent, binding, hooked):
+    # R396: a binding, the explicit none (a hook outside any request) and no part (unhooked) reach the identity apart
+    identity = stack['identity']
+    identity.bindings.clear()
+    identity.hooked.clear()
+    response = httpx.get(f'{stack["proxy"]}/h/openai/echo/models', headers={**_hooks(), **sent}, timeout=10)
+    assert response.status_code == 200
+    assert (identity.bindings, identity.hooked) == ([binding], [hooked])
+    # the marker is the proxy's, never the provider's
+    assert 'x-rr-binding' not in response.json()['headers']
 
 
 def test_a_label_inside_another_holders_binding_is_refused_even_from_the_cache(stack):

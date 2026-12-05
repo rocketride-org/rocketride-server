@@ -411,9 +411,9 @@ Error tunnelPerform(const NodeCredential &credential, TextView url,
         return APERR(Ec::OutOfMemory, "Cannot build the CONNECT's headers");
 
     // The binding the tunnel is opened for, current on this thread (R396):
-    // the proxy holds the label to it; none for engine-level work
-    if (auto binding = currentBinding(); binding &&
-        !tunnelAppend(proxyHeaders, _ts(BindingHeader, ": ", binding)))
+    // the proxy holds the label to it; NoBinding for engine-level work, so
+    // the CONNECT always names a binding part (it is hooked)
+    if (!tunnelAppend(proxyHeaders, _ts(BindingHeader, ": ", sentBinding())))
         return APERR(Ec::OutOfMemory, "Cannot build the CONNECT's headers");
 
     TunnelList requestHeaders;

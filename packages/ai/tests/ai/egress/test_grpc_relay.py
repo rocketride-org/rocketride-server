@@ -146,6 +146,8 @@ class _Identity:
         self.asked = 0
         # The binding each grant was asked inside (R396)
         self.bindings = []
+        # Whether each grant's call named a binding part at all (R396)
+        self.hooked = []
 
     async def engine_for(self, token, peer):
         self.asked += 1
@@ -156,6 +158,7 @@ class _Identity:
     async def grant(self, engine, label, provider):
         self.asked += 1
         self.bindings.append(engine.binding)
+        self.hooked.append(engine.hooked)
         if label.control != HEX:
             raise IdentityError(403, 'not_held', 'no')
         if engine.binding == FOREIGN_BINDING:
@@ -375,6 +378,20 @@ def test_the_calls_binding_metadata_reaches_the_identity_and_never_the_provider(
         _unary(channel, '/pkg.Echo/Unary')
     assert 'x-rr-binding' not in stack['provider'].seen[-2]
     assert stack['identity'].bindings == [BINDING, '']
+
+
+def test_each_binding_part_of_a_call_reaches_the_identity_in_its_state(stack):
+    # R396: a binding, the explicit none (a hooked channel outside any request) and no part (static metadata)
+    identity = stack['identity']
+    identity.bindings.clear()
+    identity.hooked.clear()
+    with _channel(stack['port']) as channel:
+        _unary(channel, '/pkg.Echo/Unary', metadata=(*_hooks(), ('x-rr-binding', BINDING)))
+        _unary(channel, '/pkg.Echo/Unary', metadata=(*_hooks(), ('x-rr-binding', '-')))
+        _unary(channel, '/pkg.Echo/Unary', metadata=_hooks())
+    assert identity.bindings == [BINDING, '', '']
+    assert identity.hooked == [True, True, False]
+    assert all('x-rr-binding' not in seen for seen in stack['provider'].seen[-3:])
 
 
 def test_a_call_inside_another_holders_binding_is_refused_before_the_provider(stack):

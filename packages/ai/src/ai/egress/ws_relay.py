@@ -397,8 +397,9 @@ def install_websocket_relay(
             await websocket.close(code=POLICY_VIOLATION, reason='bad_path')
             return
 
-        # Step 3: the calling engine, with the binding its handshake names
-        # (R396), which every frame's label is checked against too: the socket
+        # Step 3: the calling engine, with the binding part its handshake names
+        # (R396: a binding, the explicit none, or absent for a socket opened
+        # without the hooks), which every frame's label is checked against too: the socket
         # is opened for one request. A handshake placement also needs its label
         # and grant now, before anything reaches the provider; a frame type's
         # socket opens to its fixed origin, and each frame is checked as it comes.

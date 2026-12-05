@@ -563,6 +563,7 @@ async def _relay(
     targets=('my-bucket',),
     whole_list=False,
     carriers=None,
+    engines=None,
 ):
     """
     One request from the engine through the relay, to a stand-in S3 that checks its signature.
@@ -614,6 +615,8 @@ async def _relay(
         async def grant(self, engine, label, name):
             if carriers is not None:
                 carriers.append(engine.carrier)
+            if engines is not None:
+                engines.append(engine)
             secrets = {'secretAccessKey': SECRET, **({'sessionToken': session} if session else {})}
             fields = {'endpoint': origin, 'region': region, 'accessKeyId': ACCESS}
             return Grant(
@@ -738,6 +741,31 @@ def test_the_session_token_lane_is_its_own_carrier_and_the_engine_header_lane_is
     response, _ = asyncio.run(_relay('GET', '/h/s3/my-bucket/k', headers=headers, carriers=carriers))
     assert response.status_code == 200
     assert carriers == [SIGNING_CARRIER, 's3']
+
+
+@pytest.mark.parametrize(
+    ('sent', 'binding', 'hooked'),
+    [
+        pytest.param({'x-rr-binding': 'a' * 32}, 'a' * 32, True, id='bound'),
+        pytest.param({'x-rr-binding': '-'}, '', True, id='explicit-none'),
+        pytest.param({}, '', False, id='no-part'),
+    ],
+)
+def test_the_session_token_lane_reads_the_binding_part_botocore_names_and_never_signs_or_forwards_it(
+    signer, sent, binding, hooked
+):
+    # R401: botocore's before-send hook names the binding part after signing; the proxy reads it as any lane does,
+    # drops it with the engine's signature (CREDENTIAL_SHAPED), and signs only host, x-amz-*, content-md5/-type
+    engines = []
+    response, seen = asyncio.run(
+        _relay('GET', '/h/s3/my-bucket/k', headers={**_engine_headers(), **sent}, engines=engines)
+    )
+    assert response.status_code == 200
+    ((engine,), (upstream,)) = (engines, seen)
+    assert (engine.carrier, engine.binding, engine.hooked) == (SIGNING_CARRIER, binding, hooked)
+    assert upstream['matched'] and _named(upstream['headers'], 'x-rr-binding') == []
+    signed = _named(upstream['headers'], 'authorization')[0].split('SignedHeaders=')[1].split(',')[0]
+    assert 'x-rr-binding' not in signed.split(';')
 
 
 def test_a_put_streams_its_unhashed_body_with_its_length(signer):

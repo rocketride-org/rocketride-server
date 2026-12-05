@@ -60,6 +60,9 @@ ADMITTED = []
 # And what carried each (R396): the CONNECT lane names no credential type
 CARRIERS = []
 
+# And whether each named a binding part at all (R396)
+HOOKED = []
+
 
 class _Identity:
     async def engine_for(self, token, peer):
@@ -73,6 +76,7 @@ class _Identity:
     async def admits(self, engine, label):
         ADMITTED.append(engine.binding)
         CARRIERS.append(engine.carrier)
+        HOOKED.append(engine.hooked)
         if label.control == NOT_HELD:
             raise IdentityError(403, 'not_held', 'no')
         if engine.binding == FOREIGN_BINDING:
@@ -209,6 +213,24 @@ def test_the_connects_binding_reaches_the_identity(stack):
     assert CARRIERS[-1] == 'connect'
 
 
+@pytest.mark.parametrize(
+    ('binding', 'admitted', 'hooked'),
+    [
+        pytest.param(BINDING, BINDING, True, id='bound'),
+        pytest.param('-', '', True, id='explicit-none'),
+        pytest.param(None, '', False, id='no-part'),
+    ],
+)
+def test_the_connect_maps_each_binding_part_to_its_state(stack, binding, admitted, hooked):
+    # R396: a binding, the explicit none (the C++ tunnel or a hooked client outside any request) and no part
+    ADMITTED.clear()
+    HOOKED.clear()
+    conn, reply, _ = _send(stack['port'], _connect(f'echo.test:{stack["echo"]}', binding=binding))
+    conn.close()
+    assert reply.startswith('HTTP/1.1 200')
+    assert (ADMITTED, HOOKED) == ([admitted], [hooked])
+
+
 def test_a_label_inside_another_holders_binding_opens_no_tunnel(stack):
     status, body = _refusal(stack['port'], _connect(f'echo.test:{stack["echo"]}', binding=FOREIGN_BINDING))
     assert (status, body['error'], body['message']) == (403, 'not_bound', 'not this control')
@@ -231,6 +253,20 @@ def test_a_labelled_open_egress_client_names_the_binding_it_was_built_in_and_the
     assert response.status_code == 200
     assert 'x-rr-binding' not in response.text.lower() and BINDING not in response.text
     assert ADMITTED == [BINDING]
+
+
+def test_a_labelled_open_egress_client_built_outside_any_request_names_the_explicit_none(stack):
+    # R396, failing first: it used to send no binding part, which the proxy now reads as unhooked
+    endpoints = ProxyEndpoints.from_task_file(
+        {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'connect': stack['port']}, 'token': TOKEN}
+    )
+    ADMITTED.clear()
+    HOOKED.clear()
+    set_binding_source(None)
+    with open_egress_client(endpoints, parse_label(LABEL)) as client:
+        response = client.get(f'http://echo.test:{stack["http"]}/hello')
+    assert response.status_code == 200
+    assert (ADMITTED, HOOKED) == ([''], [True])
 
 
 def test_a_tunnel_carries_bytes_both_ways_and_half_closes(stack):

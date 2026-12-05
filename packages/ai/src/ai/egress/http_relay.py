@@ -1501,9 +1501,11 @@ def create_http_app(
             return _error(401, 'bad_credential', 'The request carries a malformed credential label or binding')
 
         # Step 3: the calling engine, then what its label may reach inside the
-        # request's binding (R396). An SDK that signs carries the engine's
-        # token where it puts a session token; that lane has no hook to name a
-        # binding, so it is its own carrier (SIGNING_CARRIER), never the type's
+        # request's binding (R396): its x-rr-binding is a binding, the explicit
+        # none ("-", a hook doing engine-level work) or absent (unhooked), and
+        # with_binding carries the three states to the identity. An SDK that
+        # signs carries the engine's token where it puts a session token; that
+        # lane is its own carrier (SIGNING_CARRIER), never the type's
         signing = provider.signing
         token = request.headers.get(ENGINE_HEADER)
         carrier = provider.name
@@ -1978,7 +1980,8 @@ def create_http_app(
         except LabelError:
             return _error(401, 'bad_credential', 'The request carries a malformed credential label or binding')
 
-        # Step 4: the engine with the request's binding (R396), then the one
+        # Step 4: the engine with the request's binding part (R396: a binding,
+        # the explicit none, or absent for an unhooked request), then the one
         # opted-in type the label's connection is of
         try:
             engine = (await identity.engine_for(token, peer_of(request))).with_binding(binding)

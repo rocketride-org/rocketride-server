@@ -302,6 +302,22 @@ TEST_CASE("egress: the proxy's header names") {
     REQUIRE(TextView{egress::EngineHeader} == "x-rr-engine");
     REQUIRE(TextView{egress::BindingHeader} == "x-rr-binding");
     REQUIRE(TextView{egress::CredentialKey} == "credential");
+    // The explicit none, as ai.egress.label.NO_BINDING spells it (R396)
+    REQUIRE(TextView{egress::NoBinding} == "-");
+}
+
+TEST_CASE("egress: the binding a hooked request sends (R396)") {
+    // Engine-level work sends the explicit none, never nothing: no binding
+    // part at all is an unhooked request's, which the proxy tells apart
+    REQUIRE(egress::currentBinding().empty());
+    REQUIRE(egress::sentBinding() == egress::NoBinding);
+
+    // The pair: inside a binding's scope, the binding itself
+    {
+        egress::BindingScope scope{"eeee"};
+        REQUIRE(egress::sentBinding() == "eeee");
+    }
+    REQUIRE(egress::sentBinding() == egress::NoBinding);
 }
 
 TEST_CASE("egress: the binding current on a thread (R396)") {

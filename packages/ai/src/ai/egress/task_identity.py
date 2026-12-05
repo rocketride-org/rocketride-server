@@ -47,18 +47,58 @@ server's egress service runs, behind a ``CachedIdentity``:
 
 The binding (R396). A request names the binding it is made for; the server
 names the control that binding works for on the calling engine, and it must
-be the label's. A request that names no binding is engine-level work, which
-speaks for the one control holding a private engine and for nobody on a shared
-engine or one more than one control holds. A node global's beginGlobal, and
-what it starts, names the request that triggered it (the engine's data
-connection, ``trace_binding``); the C++ engine makes a binding current on
-the thread where it dispatches the binding's call (``Binder::callMethods``),
-and its S3 and Azure blob signers and CONNECT tunnel name it. A carrier that
-cannot name a binding yet goes in :data:`UNBOUND_CARRIERS` (today a signing SDK, such as a node's own boto3 client):
-its requests that name none are served on the hold alone there, and each one
-is counted (:func:`unbound_accepted`) with a debug line, so the residual can
-be watched. A request of such a carrier that does name a binding is checked
-like any other.
+be the label's. A node global's beginGlobal, and what it starts, names the
+request that triggered it (the engine's data connection, ``trace_binding``);
+the C++ engine makes a binding current on the thread where it dispatches the
+binding's call (``Binder::callMethods``), and its S3 and Azure blob signers
+and CONNECT tunnel name it.
+
+A request's binding part is in one of three states
+(``EngineRef.binding`` and ``EngineRef.hooked``, read by
+``label.parse_binding`` on every lane):
+
+- **A binding.** Checked, always: it must be a live request of the label's
+  control on the calling engine. One that is not (another holder's, or one
+  that ended on a shared engine) is refused 403 ``not_bound``. This is the
+  one refusal the binding makes by default.
+- **The explicit none** (``label.NO_BINDING``, ``-``, state
+  :data:`STATE_NONE`). Every hook of the gateway (``self.server.http`` /
+  ``async_http``, ``db_engine``, ``db_connect``, the gRPC hooks, the C++
+  signers and tunnel, botocore once the gateway is installed) always names a
+  binding part, this one when no request is current: hooked engine-level work,
+  or a library's own thread the request's context does not reach.
+- **No binding part at all** (state :data:`STATE_UNHOOKED`). The request was
+  made without the hooks: node code (a customer's custom node) that built its
+  own client from ``db_url()`` or handed ``Credential.headers()`` to an SDK
+  as static headers.
+
+The default policy (Status's widened ruling, 2026-12-04). The explicit none
+and no part are both served on the hold alone, on any engine, shared
+included: a library's background thread is a legitimate carrier that cannot
+name a binding, and nobody can enumerate them all. On a private engine one
+control holds, either is that control's engine-level work and is served as
+such, uncounted. Anywhere else each is counted by ``(state, carrier,
+engine)`` (:func:`unbound_accepted`) with one debug line naming only those
+three, so the residual can be watched per type and per engine.
+
+Two switches, both off by default (Rod's decisions, item 59: security
+weighed against breaking a customer's custom node), turn the refusals on, on
+an engine where engine-level work speaks for no one control (shared, or held
+by more than one control): :data:`NONE_REFUSED` refuses the explicit none
+(the strict rule R396 first shipped, 403 ``no_binding``) and
+:data:`UNHOOKED_REFUSED` refuses no part (403 ``no_binding``, with words
+naming the fix). A carrier in :data:`UNBOUND_CARRIERS` is served even with
+them on. The marker is what keeps the two states apart, for the counters and
+the switches.
+
+Every ``no_binding`` and ``not_bound`` refusal is counted by ``(code,
+carrier, engine)`` (:func:`binding_refusals`) with a debug line naming no
+account, control or binding, so the gate and production can assert zero.
+
+The trade-off. With the exemptions (the explicit none, the unhooked lane,
+``signing``) R396 stops accidental and cooperative misuse; node code that
+omits the binding part reaches the hold-only path, so hostile code in the
+engine process is R304's to stop (process isolation), not R396's.
 
 What the binding does not close:
 
@@ -68,10 +108,13 @@ What the binding does not close:
   stolen use to "while the other holder's request is open on this engine", the
   bar the R7 doors set; closing it is process isolation per holder, R304
   (Rod's).
-- A long-lived session is checked when it opens, not at every use: a login
-  lane session at its login, a WebSocket at its handshake (a frame type's
-  frames are each checked against the handshake's binding), a gRPC stream at
-  its first headers. What bounds them today: the login lane has no idle
+- Some long-lived sessions are checked when they open, not at every use: a
+  login lane session at its login, a handshake type's WebSocket at its
+  handshake, a gRPC stream at its first headers. A frame type's WebSocket is
+  stricter: every frame that carries a label asks for its grant afresh, so
+  each is checked against the handshake's binding part (a binding that has
+  ended by then is refused ``not_bound`` on a shared engine), and against the
+  hold as it is then. What bounds them today: the login lane has no idle
   timeout for a session once it is proven; it ends when the driver closes it,
   or is cut by the control's release or an account change
   (``LoginLane.close_control``), the engine's exit (``close_engine``, as its
@@ -129,11 +172,12 @@ Holds = Callable[[str, str], bool]
 #: control holds a private engine (``TaskEngine.binding_control_key``).
 BindingOf = Callable[[str, str], Optional[str]]
 
-#: The refusal of a request that names no binding on an engine whose
-#: engine-level work speaks for no one control (R396).
+#: The refusal of a hooked request that names the explicit none (``label.NO_BINDING``)
+#: on an engine whose engine-level work speaks for no one control, while :data:`NONE_REFUSED` is on (R396).
 NO_BINDING_REFUSAL = (
-    'The request names no binding, and on an engine that more than one control holds (or a shared engine) '
-    'work outside a request speaks for none of them: a label is used only inside a request of its own control'
+    'The request names no binding (no request was current where it was made), and on an engine that more than '
+    'one control holds (or a shared engine) work outside a request speaks for none of them: a label is used only '
+    'inside a request of its own control'
 )
 
 #: The refusal of a request whose binding is not one of the label's control on the calling engine (R396).
@@ -142,63 +186,158 @@ NOT_BOUND_REFUSAL = (
     "a label is used only inside a request of its own control, never another holder's"
 )
 
-#: The carriers that cannot name a binding yet (R396), by credential type, or
-#: by lane for one that names none (``identity.CONNECT_CARRIER``), with why. A
-#: request of one of these that names NO binding, on an engine where
-#: engine-level work speaks for no one control (shared, or held by more than
-#: one control), is served on the hold alone, as before R396, and counted
-#: (:func:`unbound_accepted`). Each carrier leaves the table in the change that
-#: teaches it its binding. A request that names a binding is checked whatever
-#: its carrier, and every other carrier's unbound request there is refused.
-#: Since R396 step 2, pymilvus names its binding per call (piece i), a node
-#: global's beginGlobal names the request that triggered it (piece ii), and
-#: the C++ S3 and Azure blob signers and CONNECT tunnel read the binding the
-#: engine makes current where it dispatches a binding's call (piece iii), so
-#: none of them is here. A carrier found later that cannot name one goes
-#: here, with why.
+#: The refusal of an unhooked request while :data:`UNHOOKED_REFUSED` is on (R396).
+UNHOOKED_REFUSAL = (
+    'The request names no binding part (no x-rr-binding header, or no /<binding> in the login user), so it was '
+    "not made through the gateway's hooked clients, and on an engine that more than one control holds (or a shared "
+    'engine) such a request speaks for none of them. Build the client with the hooked clients, which name the '
+    'binding of each request: self.server.http or self.server.async_http for HTTP, self.server.db_engine or '
+    'self.server.db_connect for a database, not db_url() or credential().headers()'
+)
+
+#: The state of a request that names the explicit none (``label.NO_BINDING``): hooked, no request current.
+STATE_NONE = 'none'
+
+#: The state of a request that names no binding part at all: made without the hooks.
+STATE_UNHOOKED = 'unhooked'
+
+#: Whether a hooked request naming the explicit none is refused (403
+#: ``no_binding``) on an engine where engine-level work speaks for no one
+#: control: a shared engine, or one more than one control holds. The strict
+#: rule R396 first shipped. Off: Rod's decisions, item 59, weighs security
+#: against breaking a customer's node, and a library's background thread is a
+#: legitimate carrier that cannot name a binding (nobody can enumerate them
+#: all); such a request is served on its hold alone and counted
+#: (:func:`unbound_accepted`). Hosted may turn it on once the counters show
+#: nobody needs it. A carrier in :data:`UNBOUND_CARRIERS` is served either way.
+NONE_REFUSED = False
+
+#: Whether an unhooked request (one that names no binding part at all) is
+#: refused (403 ``no_binding``, :data:`UNHOOKED_REFUSAL`) on an engine where
+#: engine-level work speaks for no one control: a shared engine, or one more
+#: than one control holds. Off: Rod's decisions, item 59, weighs security
+#: against breaking a customer's custom node, which may build its own client
+#: from ``db_url()`` or ``Credential.headers()`` and worked before R396; such
+#: a request is served on its hold alone and counted. Hosted may turn it on
+#: once the counters (:func:`unbound_accepted`) show nobody uses the unhooked
+#: lanes. A carrier in :data:`UNBOUND_CARRIERS` is served either way, and on a
+#: private engine one control holds an unhooked request is served as
+#: engine-level work is.
+UNHOOKED_REFUSED = False
+
+#: The carriers that cannot name a binding (R396), by credential type, or by
+#: lane for one that names none (``identity.CONNECT_CARRIER``), with why. With
+#: both switches off (:data:`NONE_REFUSED`, :data:`UNHOOKED_REFUSED`) this
+#: table changes nothing: every request that names no binding is served on
+#: its hold alone. It is the list of carriers that stay served, and counted,
+#: even when a switch is on. A request that names a binding is checked
+#: whatever its carrier. Since R396 step 2, pymilvus names its binding per
+#: call (piece i), a node global's beginGlobal names the request that
+#: triggered it (piece ii), and the C++ S3 and Azure blob signers and CONNECT
+#: tunnel read the binding the engine makes current where it dispatches a
+#: binding's call (piece iii), so none of them is here.
 UNBOUND_CARRIERS: Dict[str, str] = {
     SIGNING_CARRIER: (
-        "A signing SDK (boto3/botocore) carries the engine's token as its session token and has no hook the engine "
-        "sets to add a header per request, so a node's own AWS client names no binding (R401 gives it one)"
+        "A signing SDK carries the engine's token as its session token. botocore names its binding part through "
+        'the engine-wide hook the node gateway installs (R401, aws_sdk.install_botocore_binding_hook), so its '
+        'requests are hooked; the entry stays for a botocore session built before the gateway is installed and '
+        "for other signing SDKs, which name none, and for botocore's work on a thread no request reaches "
+        "(s3transfer's pool names the explicit none), and leaves when its counts show nobody uses it"
     ),
 }
 
-# How many unbound requests of each carrier were served on their hold alone
-# (R396), since the process started; read with unbound_accepted()
-_unbound_lock = threading.Lock()
-_unbound_accepted: Dict[str, int] = {}
+# How many requests that named no binding were served on their hold alone,
+# and how many binding refusals were made (R396), since the process started;
+# read with unbound_accepted() and binding_refusals()
+_counts_lock = threading.Lock()
+_unbound_accepted: Dict[Tuple[str, str, str], int] = {}
+_binding_refusals: Dict[Tuple[str, str, str], int] = {}
 
 
-def unbound_accepted() -> Dict[str, int]:
+def unbound_accepted() -> Dict[Tuple[str, str, str], int]:
     """
-    How many requests that named no binding were served on their hold alone, by carrier (R396).
+    How many requests that named no binding were served on their hold alone, by state, carrier and engine (R396).
 
-    Each is a request of a carrier in :data:`UNBOUND_CARRIERS` on an engine
-    where engine-level work speaks for no one control: the residual that
-    shrinks as each carrier learns to name its binding.
+    Each is a request on an engine where engine-level work speaks for no one
+    control (shared, or held by more than one control) that names the
+    explicit none (:data:`STATE_NONE`) or no binding part
+    (:data:`STATE_UNHOOKED`). The residual, per type and per engine, that
+    tells whether a switch (:data:`NONE_REFUSED`, :data:`UNHOOKED_REFUSED`)
+    can be turned on.
 
     Returns:
-        A copy of the counts, by carrier.
+        A copy of the counts, keyed ``(state, carrier, engine_id)``.
     """
-    with _unbound_lock:
+    with _counts_lock:
         return dict(_unbound_accepted)
 
 
-def _count_unbound(carrier: str, engine_id: str) -> None:
+def binding_refusals() -> Dict[Tuple[str, str, str], int]:
     """
-    Count one unbound request served on its hold alone, with one debug line naming its carrier and engine.
+    How many requests the binding refused, by code, carrier and engine (R396).
+
+    Each is a 403 ``not_bound`` (a binding that is not a live request of the
+    label's control) or ``no_binding`` (a switch on). The gate and production
+    can assert it stays empty.
+
+    Returns:
+        A copy of the counts, keyed ``(code, carrier, engine_id)``.
+    """
+    with _counts_lock:
+        return dict(_binding_refusals)
+
+
+def _count_unbound(state: str, carrier: str, engine_id: str) -> None:
+    """
+    Count one request served on its hold alone, with one debug line naming its state, carrier and engine.
 
     Args:
+        state: :data:`STATE_NONE` or :data:`STATE_UNHOOKED`.
         carrier: The request's credential type, or its lane.
         engine_id: The calling engine launch.
     """
-    with _unbound_lock:
-        count = _unbound_accepted.get(carrier, 0) + 1
-        _unbound_accepted[carrier] = count
-    # The carrier and the engine only: never the label's account, a binding or a key
+    key = (state, carrier, engine_id)
+    with _counts_lock:
+        count = _unbound_accepted.get(key, 0) + 1
+        _unbound_accepted[key] = count
+    # The state, the carrier and the engine only: never the label's account or control, a binding or a key
     _log.debug(
-        'R396: an unbound %s request from engine %s served on its hold alone (%d so far)', carrier, engine_id, count
+        'R396: a request (%s) of %s from engine %s served on its hold alone (%d so far)',
+        state,
+        carrier,
+        engine_id,
+        count,
     )
+
+
+def _refuse(code: str, message: str, engine: EngineRef, count: bool) -> IdentityError:
+    """
+    The binding's refusal of one request, counted (when ``count``) with one debug line naming its code, carrier and engine.
+
+    Args:
+        code: ``not_bound`` or ``no_binding``.
+        message: The refusal's sentence.
+        engine: The calling engine, with its request's carrier.
+        count: Count it: false on the grant's second check, after admits counted it.
+
+    Returns:
+        The error to raise.
+    """
+    if count:
+        key = (code, engine.carrier, engine.engine_id)
+        with _counts_lock:
+            total = _binding_refusals.get(key, 0) + 1
+            _binding_refusals[key] = total
+        # The code, the carrier and the engine only: never the label's account or control, a binding or a key
+        _log.debug(
+            'R396: a request (%s) of %s from engine %s refused %s (%d so far)',
+            'bound' if engine.binding else (STATE_NONE if engine.hooked else STATE_UNHOOKED),
+            engine.carrier,
+            engine.engine_id,
+            code,
+            total,
+        )
+    return IdentityError(403, code, message)
 
 
 #: ``(control_id, node_id) -> (the row, the node's scope names, the node's
@@ -962,9 +1101,13 @@ class TaskIdentity(Identity):
         work: a listener's own loop, a scan, a node global being built), and
         a binding not open there (ended, or never minted there), name the
         engine's one holder where one control holds a private engine, and no
-        control anywhere else. There, a request that names no binding is
-        served on the hold alone only when its carrier (``engine.carrier``)
-        cannot name one yet (:data:`UNBOUND_CARRIERS`), and is counted.
+        control anywhere else. A named binding that names no control there, or
+        another's, is refused ``not_bound``. A request that names no binding
+        there (the explicit none, or no binding part: ``engine.hooked``) is
+        served on the hold alone and counted (:func:`unbound_accepted`),
+        unless its state's switch (:data:`NONE_REFUSED`,
+        :data:`UNHOOKED_REFUSED`) is on and its carrier is not in
+        :data:`UNBOUND_CARRIERS`.
 
         Args:
             engine: The calling engine, with the binding its request names.
@@ -972,26 +1115,26 @@ class TaskIdentity(Identity):
 
         Raises:
             IdentityError: 403 ``not_held`` when the engine does not hold the
-                label's control; 403 ``no_binding`` when the request names no
-                binding, the engine's work outside a request speaks for no
-                one control, and its carrier is not one of
-                :data:`UNBOUND_CARRIERS`; 403 ``not_bound`` when the binding is not an open
-                request of the label's control on that engine.
+                label's control; 403 ``not_bound`` when the binding is not an
+                open request of the label's control on that engine; 403
+                ``no_binding`` only while a switch is on, for a request of
+                that switch's state whose carrier is not exempt, on an engine
+                whose work outside a request speaks for no one control.
         """
         self._admit(engine, label, count=True)
 
     def _admit(self, engine: EngineRef, label: Label, *, count: bool) -> None:
         """
-        :meth:`admits`' checks; ``count`` says whether an unbound carrier served here is counted.
+        :meth:`admits`' checks; ``count`` says whether what it serves on the hold alone, or refuses, is counted.
 
         ``CachedIdentity`` asks :meth:`admits` before every grant, so a
-        request is counted there once; :meth:`grant` checks again on a cache
-        miss without counting it twice.
+        request is counted there once (served or refused); :meth:`grant`
+        checks again on a cache miss without counting it twice.
 
         Args:
             engine: The calling engine, with the binding its request names and its carrier.
             label: The label the request carries.
-            count: Count an unbound carrier's request served on its hold alone.
+            count: Count a request served on its hold alone, or a binding refusal.
 
         Raises:
             IdentityError: As :meth:`admits` raises it.
@@ -1007,16 +1150,23 @@ class TaskIdentity(Identity):
         if self._binding(engine.engine_id, engine.binding) == label.control_id:
             return
         if engine.binding:
-            raise IdentityError(403, 'not_bound', NOT_BOUND_REFUSAL)
+            raise _refuse('not_bound', NOT_BOUND_REFUSAL, engine, count)
 
-        # Step 3: no binding, where engine-level work speaks for no one control:
-        # a carrier that cannot name one yet is served on the hold alone (step
-        # 1), as before R396, and counted; every other is refused
-        if engine.carrier in UNBOUND_CARRIERS:
-            if count:
-                _count_unbound(engine.carrier, engine.engine_id)
-            return
-        raise IdentityError(403, 'no_binding', NO_BINDING_REFUSAL)
+        # Step 3: no binding, where engine-level work speaks for no one
+        # control: the explicit none (a hook outside any request, a library's
+        # own thread) or no binding part (node code that built its client
+        # without the hooks). Served on the hold alone (step 1) and counted by
+        # state, carrier and engine, unless the state's switch refuses it and
+        # the carrier is not exempt. The switches are read here, as each
+        # request is checked, so each is the module's value now
+        if engine.hooked:
+            state, refused, refusal = STATE_NONE, NONE_REFUSED, NO_BINDING_REFUSAL
+        else:
+            state, refused, refusal = STATE_UNHOOKED, UNHOOKED_REFUSED, UNHOOKED_REFUSAL
+        if refused and engine.carrier not in UNBOUND_CARRIERS:
+            raise _refuse('no_binding', refusal, engine, count)
+        if count:
+            _count_unbound(state, engine.carrier, engine.engine_id)
 
     async def grant(self, engine: EngineRef, label: Label, provider: str) -> Grant:
         """

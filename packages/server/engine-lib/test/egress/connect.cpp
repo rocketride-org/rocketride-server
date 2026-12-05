@@ -189,8 +189,10 @@ TEST_CASE("egress::connectGet") {
         REQUIRE(tunnel.header(egress::EngineHeader) == TunnelToken);
         REQUIRE(!tunnel.has(egress::CredentialHeader));
         REQUIRE(!tunnel.has("authorization"));
-        // No binding is current on this thread: engine-level work names none
-        REQUIRE(!tunnel.has(egress::BindingHeader));
+        // No binding is current on this thread: engine-level work names the
+        // explicit none, never no binding part (the CONNECT is hooked, R396)
+        REQUIRE(tunnel.has(egress::BindingHeader));
+        REQUIRE(tunnel.header(egress::BindingHeader) == egress::NoBinding);
         // The CONNECT never carries the URL's path or query
         REQUIRE(tunnel.target.find(TunnelSecret) == Text::npos);
 
@@ -222,6 +224,26 @@ TEST_CASE("egress::connectGet") {
         REQUIRE(!requests[1].has(egress::BindingHeader));
         // The scope ended: the thread names no binding again
         REQUIRE(egress::currentBinding().empty());
+    }
+
+    SECTION("after a binding's scope ends, the next CONNECT names the explicit none") {
+        // R396: the pair of the section above, on the same thread: the
+        // binding does not outlive its scope, and the none is not omitted
+        auto discard = [](InputData) -> Error { return {}; };
+        {
+            egress::BindingScope scope{"0123456789abcdef0123456789abcdef"};
+            REQUIRE_NO_ERROR(egress::connectGet(
+                tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"),
+                discard, {{"Range", "bytes=0-4"}}));
+        }
+        REQUIRE_NO_ERROR(egress::connectGet(
+            tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"),
+            discard, {{"Range", "bytes=0-4"}}));
+        auto requests = proxy.requests();
+        REQUIRE(requests.size() == 4);
+        REQUIRE(requests[2].method == "CONNECT");
+        REQUIRE(requests[2].header(egress::BindingHeader) == egress::NoBinding);
+        REQUIRE(!requests[3].has(egress::BindingHeader));
     }
 
     SECTION("the engine's HTTPS_PROXY, HTTP_PROXY and NO_PROXY are ignored") {

@@ -343,6 +343,27 @@ def test_the_hook_metadata_and_the_slot_value_carry_the_label_and_the_token():
     assert grpc_hook_metadata(tokenless) == (('x-rr-credential', f'{CONTROL}~store~'),)
     with pytest.raises(EgressConfigError):
         grpc_slot_value(tokenless)
+    # metadata an SDK takes once names no binding part: its calls are unhooked (R396)
+    assert 'x-rr-binding' not in dict(grpc_hook_metadata(cred))
+
+
+def test_a_hooked_call_always_names_a_binding_part_and_replaces_the_callers():
+    # R396, failing first: with no request current a hooked call used to send no binding part (read as unhooked)
+    from ai.egress.grpc_sdk import _merged
+
+    hooks = (('x-rr-credential', f'{CONTROL}~store~'),)
+    set_binding_source(None)
+    try:
+        assert _merged((('x-rr-binding', 'forged'), ('other', 'kept')), hooks) == [
+            ('other', 'kept'),
+            *hooks,
+            ('x-rr-binding', '-'),
+        ]
+        # the pair: inside a request, its binding
+        set_binding_source(lambda: 'a' * 32)
+        assert ('x-rr-binding', 'a' * 32) in _merged((), hooks)
+    finally:
+        set_binding_source(None)
 
 
 @pytest.mark.parametrize(

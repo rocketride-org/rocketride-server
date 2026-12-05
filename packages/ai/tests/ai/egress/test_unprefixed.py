@@ -58,7 +58,7 @@ def _label(node: str) -> str:
 def stack():
     core = ProxyCore(workers=2, name='egress-unprefixed-test')
     core.start()
-    state = {'hits': []}
+    state = {'hits': [], 'engines': []}
     upstream = FastAPI()
 
     @upstream.api_route('/{rest:path}', methods=['GET', 'POST', 'DELETE'])
@@ -81,6 +81,8 @@ def stack():
             return EngineRef('e1')
 
         async def grant(self, engine, label, provider):
+            # each grant's engine, with the binding part its request named (R396)
+            state['engines'].append(engine)
             if label.control != HEX:
                 raise IdentityError(403, 'not_held', 'no')
             if providers.get(label.account) != provider:
@@ -155,6 +157,23 @@ def test_a_request_without_the_hooks_label_and_token_is_refused_before_the_provi
     response = httpx.get(f'{stack["proxy"]}/v1/schema', headers=headers)
     assert (response.status_code, response.json()['error']) == (status, code)
     assert len(stack['state']['hits']) == hits
+
+
+@pytest.mark.parametrize(
+    ('sent', 'binding', 'hooked'),
+    [
+        pytest.param({'x-rr-binding': 'a' * 32}, 'a' * 32, True, id='bound'),
+        pytest.param({'x-rr-binding': '-'}, '', True, id='explicit-none'),
+        pytest.param({}, '', False, id='no-part'),
+    ],
+)
+def test_the_unprefixed_route_maps_each_binding_part_to_its_state(stack, sent, binding, hooked):
+    # R396: the raw route reads x-rr-binding as the prefixed route does; the type asked is the request's carrier
+    stack['state']['engines'].clear()
+    response = httpx.get(f'{stack["proxy"]}/v1/schema', headers={**_hooks(), **sent})
+    assert response.status_code == 200
+    ((engine,),) = (stack['state']['engines'],)
+    assert (engine.binding, engine.hooked, engine.carrier) == (binding, hooked, 'weave')
 
 
 def test_the_types_rules_judge_the_unprefixed_path(stack):

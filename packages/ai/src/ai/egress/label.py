@@ -37,10 +37,11 @@ the server refuses a credential to such a node when the control starts.
 It is not a secret. The proxy honours a label only together with the calling
 engine's proof (its per-launch token, and under docker and k8s its address),
 so a copy that lands in a log, a trace or an error message is worthless
-anywhere else. Beside it every request names its binding (``x-rr-binding``,
-or the login user's last part): the ``correlationId`` of the request the
-engine is serving. One engine may hold several controls, so the proxy uses a
-label only inside a binding of the label's own control (R396).
+anywhere else. Beside it every hooked request names its binding part
+(``x-rr-binding``, or the login user's last part): the ``correlationId`` of
+the request the engine is serving, or :data:`NO_BINDING` when none is. One
+engine may hold several controls, so the proxy uses a label only inside a
+binding of the label's own control (R396).
 
 Every character in a label is URL-unreserved (``A-Z a-z 0-9 - . _ ~``),
 because a label is carried in header values, URL path segments, the AWS
@@ -85,6 +86,17 @@ BINDING_HEADER = 'x-rr-binding'
 #: Between a login lane user's label and its binding: ``<type>/<label>/<binding>``.
 #: A driver's login carries nothing but the user, so the binding rides there.
 BINDING_SEPARATOR = '/'
+
+#: The binding part a hooked request names when no request is current where
+#: it is made (engine-level work: a listener's own loop, a scan, a node global
+#: being built). Every hook always names a binding part, this value when it
+#: has no binding, so the proxy tells a hooked request doing engine-level work
+#: (this value) from an unhooked one (no binding part at all): node code that
+#: built its client without the gateway's hooks. Never a binding: a
+#: ``correlationId`` is 32 hex digits (``uuid4().hex``), and
+#: :func:`parse_binding` reads this value before the binding grammar. The C++
+#: twin is ``egress::NoBinding`` (R396).
+NO_BINDING = '-'
 
 _CONTROL = re.compile(r'[0-9a-f]{32}')
 _BINDING = re.compile(r'[A-Za-z0-9_-]{1,64}')
@@ -203,27 +215,38 @@ def parse_label(text: str) -> Label:
     return Label(control, account, tuple(scopes.split(SCOPE_SEPARATOR)) if scopes else ())
 
 
-def parse_binding(text: Optional[str]) -> str:
+def parse_binding(text: Optional[str]) -> Optional[str]:
     """
-    Read the binding a request names beside its label (R396).
+    Read the binding part a request names beside its label (R396), in one of three states.
 
     The binding is the server-minted ``correlationId`` of the request the
-    engine was serving when it made the egress request. Absent or empty is
+    engine was serving when it made the egress request. A hooked request
+    always names a binding part: the binding, or :data:`NO_BINDING` for
     engine-level work (a listener's own loop, a scan, a node global being
-    built), which names no binding.
+    built). A request with no binding part was made without the hooks (a
+    node's own client built from ``db_url()`` or ``Credential.headers()``):
+    it is unhooked, its own lane (``task_identity.UNHOOKED_REFUSED``).
+
+    The grammar: absent or empty is no part; exactly :data:`NO_BINDING`
+    (``-``) is the explicit none, read before the binding grammar, which
+    ``-`` alone would otherwise match; anything else must be 1 to 64
+    letters, digits, ``-`` or ``_`` (``[A-Za-z0-9_-]{1,64}``).
 
     Args:
-        text: The binding's text, or None when the request carries none.
+        text: The binding part's text, or None when the request carries none.
 
     Returns:
-        The binding, or ``''`` for none.
+        None for no binding part (unhooked), ``''`` for the explicit none
+        (hooked engine-level work), else the binding.
 
     Raises:
-        LabelError: The text is not 1 to 64 letters, digits, ``-`` or ``_``.
-            The message never quotes it.
+        LabelError: The text is neither :data:`NO_BINDING` nor 1 to 64
+            letters, digits, ``-`` or ``_``. The message never quotes it.
     """
     if text is None or text == '':
+        return None
+    if text == NO_BINDING:
         return ''
     if not isinstance(text, str) or not _BINDING.fullmatch(text):
-        raise LabelError('A binding is 1 to 64 letters, digits, "-" or "_"')
+        raise LabelError('A binding is "-" for none, or 1 to 64 letters, digits, "-" or "_"')
     return text

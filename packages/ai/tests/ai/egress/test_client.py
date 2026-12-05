@@ -52,7 +52,9 @@ from ai.egress.client import (
     db_connect,
     db_url,
     http_client,
+    login_with_binding,
     proxy_refusal,
+    sent_binding,
     set_binding_source,
     shared_ssl_context,
     sqlalchemy_binding_hook,
@@ -61,6 +63,7 @@ from ai.egress.client import (
 from ai.egress.core import ProxyCore
 from ai.egress.http_relay import create_http_app, create_upstream_client
 from ai.egress.identity import EngineRef, Grant, IdentityError
+from ai.egress.label import NO_BINDING
 
 from .types_fixture import bearer, types_of
 
@@ -423,11 +426,13 @@ def test_the_httpx_hook_names_the_binding_current_as_each_request_is_sent(bound)
         bound['binding'] = 'b' * 32
         client.get('http://127.0.0.1:7480/h/openai/v1/models')
         bound['binding'] = ''
-        # a binding the node set itself is taken off where no request is current
+        # a binding the node set itself is replaced by the explicit none where no request is current (R396):
+        # a hooked request always names a binding part, so it is never taken for an unhooked one
         client.get('http://127.0.0.1:7480/h/openai/v1/models', headers={'x-rr-binding': 'forged'})
+        client.get('http://127.0.0.1:7480/h/openai/v1/models')
         bound['binding'] = BINDING
         client.get('http://127.0.0.1:7481/elsewhere')  # another origin never gets it
-    assert [h.get('x-rr-binding') for h in seen] == [BINDING, 'b' * 32, None, None]
+    assert [h.get('x-rr-binding') for h in seen] == [BINDING, 'b' * 32, NO_BINDING, NO_BINDING, None]
 
 
 def test_the_requests_hook_names_the_binding_for_the_proxy_only(bound):
@@ -438,12 +443,26 @@ def test_the_requests_hook_names_the_binding_for_the_proxy_only(bound):
     assert 'x-rr-binding' not in elsewhere.headers
 
 
-def test_no_binding_source_names_no_binding():
+def test_no_binding_source_names_the_explicit_none():
+    # Failing first: the hook used to send no binding part at all, which the proxy now reads as unhooked
     set_binding_source(None)
     assert current_binding() == ''
+    assert sent_binding() == NO_BINDING
     auth = EgressRequestsAuth(credential(ProxyEndpoints.from_task_file(_section()), _account()))
     prepared = requests.Request('GET', 'http://127.0.0.1:7480/h/openai/v1/models', auth=auth).prepare()
-    assert 'x-rr-binding' not in prepared.headers
+    assert prepared.headers['x-rr-binding'] == NO_BINDING
+
+
+def test_the_sent_binding_is_the_current_one_when_there_is_one(bound):
+    # the pair of the test above
+    assert sent_binding() == BINDING
+    bound['binding'] = ''
+    assert sent_binding() == NO_BINDING
+
+
+def test_credential_headers_carry_no_binding_part():
+    # Static headers (an SDK's default headers) cannot name each request's binding: unhooked by design
+    assert 'x-rr-binding' not in credential(ProxyEndpoints.from_task_file(_section()), _account()).headers()
 
 
 def test_a_binding_source_that_fails_names_no_binding():
@@ -453,6 +472,7 @@ def test_a_binding_source_that_fails_names_no_binding():
     set_binding_source(broken)
     try:
         assert current_binding() == ''
+        assert sent_binding() == NO_BINDING
     finally:
         set_binding_source(None)
 
@@ -465,7 +485,11 @@ def test_the_login_lane_user_names_the_binding_as_each_connection_opens(bound):
     db_connect(endpoints, login, lambda **kwargs: opened.append(kwargs), 'sales')
     bound['binding'] = ''
     db_connect(endpoints, login, lambda **kwargs: opened.append(kwargs), 'sales')
-    assert [kwargs['user'] for kwargs in opened] == [f'postgres/{HEX}~db~write/{BINDING}', f'postgres/{HEX}~db~write']
+    # outside a request the user names the explicit none, never no part (R396): <type>/<label> is an unhooked login
+    assert [kwargs['user'] for kwargs in opened] == [
+        f'postgres/{HEX}~db~write/{BINDING}',
+        f'postgres/{HEX}~db~write/{NO_BINDING}',
+    ]
 
     # db_engine's do_connect listener does the same for each connection the engine opens
     hook = sqlalchemy_binding_hook()
@@ -473,6 +497,23 @@ def test_the_login_lane_user_names_the_binding_as_each_connection_opens(bound):
     params = {'user': f'postgres/{HEX}~db~write'}
     hook(None, None, (), params)
     assert params['user'] == f'postgres/{HEX}~db~write/{BINDING}'
+    bound['binding'] = ''
+    params = {'user': f'postgres/{HEX}~db~write'}
+    hook(None, None, (), params)
+    assert params['user'] == f'postgres/{HEX}~db~write/{NO_BINDING}'
+
+
+def test_login_with_binding_always_names_a_binding_part(bound):
+    assert login_with_binding('postgres/x') == f'postgres/x/{BINDING}'
+    bound['binding'] = ''
+    assert login_with_binding('postgres/x') == f'postgres/x/{NO_BINDING}'
+
+
+def test_a_bare_db_url_names_no_binding_part():
+    # docs only, no behaviour change: an engine built from db_url() is unhooked, its login <type>/<label>
+    login = _account(user=f'postgres/{HEX}~db~write', protocol='postgres', type='postgres', port=7483)
+    url = db_url(ProxyEndpoints.from_task_file(_section()), login, 'sales')
+    assert url.startswith(f'postgresql+psycopg2://postgres%2F{HEX}~db~write@')
 
 
 @pytest.fixture(scope='module')

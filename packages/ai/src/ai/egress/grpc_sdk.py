@@ -42,10 +42,12 @@ token depends on the SDK:
 The binding a call is made for (``x-rr-binding``, R396) is read as each call
 is made: the channel this module builds adds it, and an SDK with a slot adds
 it through :func:`binding_interceptor` on its own channel (store_milvus
-installs it on pymilvus's). Metadata an SDK takes once
-(:func:`grpc_hook_metadata`, no user today) carries none: the proxy reads such
-a call as engine-level work, which it serves only where one control holds a
-private engine.
+installs it on pymilvus's). Both always send it: the binding, or ``-`` when
+no request is current (the explicit none, :func:`~ai.egress.client.sent_binding`).
+Metadata an SDK takes once (:func:`grpc_hook_metadata`, no user today)
+carries no binding part: the proxy reads such a call as unhooked
+(``task_identity.UNHOOKED_REFUSED``); give the SDK a hooked channel instead
+where it takes one.
 
 Every channel takes :func:`grpc_channel_options`: grpcio follows
 ``grpc_proxy``, ``https_proxy`` and ``http_proxy`` from the environment by
@@ -63,7 +65,7 @@ from __future__ import annotations
 from typing import Any, Iterable, List, Sequence, Tuple
 from urllib.parse import urlsplit
 
-from .client import Credential, EgressConfigError, current_binding
+from .client import Credential, EgressConfigError, sent_binding
 from .http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
 from .label import BINDING_HEADER
 
@@ -132,6 +134,10 @@ def grpc_hook_metadata(credential: Credential) -> Tuple[Tuple[str, str], ...]:
     """
     The proxy's hook headers as gRPC metadata: the connection's label and the engine's token.
 
+    Taken once by an SDK, they carry no binding part, so its calls are
+    unhooked (``task_identity.UNHOOKED_REFUSED``): prefer :func:`grpc_channel`
+    or :func:`binding_interceptor`, which name each call's binding.
+
     Args:
         credential: The node's connection at the proxy.
 
@@ -191,13 +197,13 @@ def grpc_channel(credential: Credential, *, options: Sequence[Tuple[str, Any]] =
 
 def _merged(metadata: Any, hooks: Tuple[Tuple[str, str], ...]) -> List[Tuple[str, str]]:
     """
-    A call's metadata with the hook headers, and the binding current as the call is made (R396), in place of any the caller set.
+    A call's metadata with the hook headers, and the binding part current as the call is made (R396), in place of any the caller set.
 
     Read per call, never when the channel is built: a channel built in
-    ``beginGlobal`` serves every later request of its control.
+    ``beginGlobal`` serves every later request of its control. Always sent:
+    the binding, or ``-`` (the explicit none) when no request is current.
     """
-    binding = current_binding()
-    sent = (*hooks, (BINDING_HEADER, binding)) if binding else hooks
+    sent = (*hooks, (BINDING_HEADER, sent_binding()))
     names = {name for name, _ in hooks} | {BINDING_HEADER}
     kept = [(k, v) for k, v in (metadata or ()) if k.lower() not in names]
     return [*kept, *sent]
@@ -266,7 +272,7 @@ def binding_interceptor() -> Any:
     engine's token in its own slot (pymilvus, :func:`grpc_slot_value`): the
     slot is fixed when its client is built, so the binding rides beside it,
     as ``x-rr-binding`` metadata read as each call is made. A call with no
-    request current carries none.
+    request current carries the explicit none (``-``).
 
     Returns:
         The interceptor, for ``grpc.intercept_channel``.

@@ -300,21 +300,50 @@ public:
     ///		with it: what Binder::callMethods makes current on the thread
     ///		it dispatches each of this binding's calls on
     ///		(egress::BindingScope), so the C++ egress clients name it on
-    ///		every request. Empty for C++-driven work. Guarded, since a
-    ///		node's handle may call from another thread (R325)
+    ///		every request. Null for C++-driven work. Held as one immutable
+    ///		shared string behind an atomic pointer, since a node's handle
+    ///		may call from another thread (R325): every call reads it with
+    ///		no lock and no copy of the text, and a new binding replaces the
+    ///		pointer whole
     //-----------------------------------------------------------------
-    Text binding() const noexcept {
-        std::lock_guard guard{m_bindingLock};
-        return m_binding;
+    std::shared_ptr<const Text> binding() const noexcept {
+        return m_binding.load(std::memory_order_acquire);
     }
     void setBinding(Text binding) noexcept {
-        std::lock_guard guard{m_bindingLock};
-        m_binding = _mv(binding);
+        m_binding.store(binding.empty()
+                            ? std::shared_ptr<const Text>{}
+                            : std::make_shared<const Text>(_mv(binding)),
+                        std::memory_order_release);
+    }
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Set the binding's caller context (the instance API's `caller`
+    ///		setter), and its binding from the context's correlationId:
+    ///		a dict's key, or a frozen Caller's attribute
+    ///		(rocketlib.filters.Caller). None, or no text there, is no
+    ///		binding. Call it holding the GIL
+    ///	@param[in]	value
+    ///		The caller context, or None
+    //-----------------------------------------------------------------
+    void setCaller(py::object value) {
+        Text binding;
+        py::object id;
+        if (py::isinstance<py::dict>(value)) {
+            auto context = value.cast<py::dict>();
+            if (context.contains("correlationId"))
+                id = context["correlationId"];
+        } else if (!value.is_none() && py::hasattr(value, "correlationId")) {
+            id = value.attr("correlationId");
+        }
+        if (id && py::isinstance<py::str>(id))
+            binding = id.cast<std::string>();
+        caller = value.is_none() ? py::object{} : _mv(value);
+        setBinding(_mv(binding));
     }
 
 private:
-    mutable std::mutex m_bindingLock;
-    Text m_binding;
+    std::atomic<std::shared_ptr<const Text>> m_binding;
 
 public:
 

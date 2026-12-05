@@ -23,6 +23,8 @@
 
 #include <pybind11/embed.h>
 
+#include <pybind11/embed.h>
+
 #include <set>
 
 #include "../store.h"
@@ -74,6 +76,64 @@ TEST_CASE("store::bindings") {
     REQUIRE_NO_ERROR(first);
     auto endpoint = (*first)->endpoint;
     REQUIRE_NO_ERROR(test.putPipe(*first));
+
+    SECTION("the caller's correlationId is the pipe's binding, current in its scope, cleared by putPipe (R396)") {
+        // The chain Binder::callMethods runs: the opener sets the caller (the
+        // instance API's setter, IPipe::setCaller), the pipe holds its
+        // binding, the dispatch makes it current (BindingScope from
+        // pipe->binding()), and putPipe clears it
+        const std::string id = "0123456789abcdef0123456789abcdef";
+        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(pipe);
+        REQUIRE(!(*pipe)->binding());
+        {
+            engine::python::LockPython lock;
+            pybind11::dict caller;
+            caller["correlationId"] = id;
+            caller["controlId"] = "control-a";
+            (*pipe)->setCaller(caller);
+        }
+        REQUIRE((*pipe)->binding());
+        REQUIRE(*(*pipe)->binding() == Text{id});
+        {
+            egress::BindingScope scope{(*pipe)->binding()};
+            REQUIRE(egress::currentBinding() == Text{id});
+            REQUIRE(egress::sentBinding() == Text{id});
+        }
+        // The scope ended: engine-level work again, which names NoBinding
+        REQUIRE(egress::currentBinding().empty());
+        REQUIRE(egress::sentBinding() == Text{egress::NoBinding});
+
+        // A frozen Caller's attribute reads the same; no text there is none
+        {
+            engine::python::LockPython lock;
+            auto frozen = pybind11::module_::import("types").attr("SimpleNamespace")(
+                pybind11::arg("correlationId") = "fedcba9876543210fedcba9876543210");
+            (*pipe)->setCaller(frozen);
+        }
+        REQUIRE(*(*pipe)->binding() == Text{"fedcba9876543210fedcba9876543210"});
+        {
+            engine::python::LockPython lock;
+            pybind11::dict caller;
+            caller["correlationId"] = 7;
+            (*pipe)->setCaller(caller);
+        }
+        REQUIRE(!(*pipe)->binding());
+
+        // putPipe clears it with the caller: the slot's next holder names none
+        {
+            engine::python::LockPython lock;
+            pybind11::dict caller;
+            caller["correlationId"] = id;
+            (*pipe)->setCaller(caller);
+        }
+        REQUIRE((*pipe)->binding());
+        REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
+        auto next = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(next);
+        REQUIRE(!(*next)->binding());
+        REQUIRE_NO_ERROR(endpoint->putPipe(*next));
+    }
 
     SECTION("traceId is monotonic and never reused across 10,000 cycles") {
         std::set<uint64_t> seen{(*first)->traceId};

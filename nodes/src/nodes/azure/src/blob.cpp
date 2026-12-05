@@ -139,11 +139,9 @@ public:
         request.SetHeader(egress::EngineHeader, m_token);
 
         // The binding the request is made for, read as it is sent (R396):
-        // the one current on this thread; none for engine-level work
-        if (auto binding = egress::currentBinding())
-            request.SetHeader(egress::BindingHeader, binding);
-        else
-            request.RemoveHeader(egress::BindingHeader);
+        // the one current on this thread; NoBinding for engine-level work,
+        // so the request always names a binding part (it is hooked)
+        request.SetHeader(egress::BindingHeader, egress::sentBinding());
         auto response = next.Send(request, context);
 
         // A failure the SDK cannot read as a storage error must not become

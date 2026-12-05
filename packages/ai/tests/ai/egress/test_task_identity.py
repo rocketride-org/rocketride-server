@@ -29,10 +29,22 @@ import logging
 
 import pytest
 
+from ai.egress import task_identity
 from ai.egress.credential_types import parse_type
 from ai.egress.identity import SIGNING_CARRIER, CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
-from ai.egress.task_identity import UNBOUND_CARRIERS, TaskIdentity, _origin, granted_scopes, unbound_accepted
+from ai.egress.task_identity import (
+    NO_BINDING_REFUSAL,
+    STATE_NONE,
+    STATE_UNHOOKED,
+    UNBOUND_CARRIERS,
+    UNHOOKED_REFUSAL,
+    TaskIdentity,
+    _origin,
+    binding_refusals,
+    granted_scopes,
+    unbound_accepted,
+)
 
 from .types_fixture import bearer, login, types_of
 
@@ -387,23 +399,13 @@ async def test_a_label_inside_another_holders_binding_is_refused_before_the_stor
     assert store.asked == []
 
 
-@pytest.mark.parametrize('binding', ['', 'c' * 32])
-async def test_no_binding_or_one_not_open_is_refused_on_a_shared_engine(binding):
+async def test_a_binding_not_open_is_refused_on_a_shared_engine():
+    # a named binding that is no live request of the label's control: the one refusal made by default
     store = _Store()
     with pytest.raises(IdentityError) as info:
-        await _shared(store).grant(EngineRef('e1', binding), LABEL, 'openai')
-    assert _refusal(info.value) == (403, 'no_binding' if not binding else 'not_bound')
+        await _shared(store).grant(EngineRef('e1', 'c' * 32), LABEL, 'openai')
+    assert _refusal(info.value) == (403, 'not_bound')
     assert store.asked == []
-
-
-async def test_no_binding_is_served_where_engine_level_work_speaks_for_the_labels_control():
-    # a private engine one control holds (a listener's, a scan's): its work outside a request is that control's
-    store = _Store()
-    identity = _shared(store, _Bindings(engine_level=CONTROL_ID))
-    assert (await identity.grant(EngineRef('e1', ''), LABEL, 'openai')).control_id == CONTROL_ID
-    with pytest.raises(IdentityError) as info:
-        await identity.admits(EngineRef('e1', ''), Label(OTHER, 'work'))
-    assert _refusal(info.value) == (403, 'no_binding')
 
 
 async def test_admits_checks_the_binding_after_the_hold():
@@ -428,8 +430,8 @@ async def test_a_cached_grant_is_refused_to_another_holders_binding():
     with pytest.raises(IdentityError) as info:
         await cached.grant(EngineRef('e1', BINDING_B), LABEL, 'openai')
     assert _refusal(info.value) == (403, 'not_bound')
-    with pytest.raises(IdentityError):
-        await cached.grant(EngineRef('e1', ''), LABEL, 'openai')
+    # the explicit none is served on the hold from the cache, with the switches off
+    assert (await cached.grant(EngineRef('e1', ''), LABEL, 'openai')).control_id == CONTROL_ID
     assert len(store.asked) == 1
 
 
@@ -439,99 +441,256 @@ EXEMPT = 'test_unbound_carrier'
 
 @pytest.fixture(autouse=True)
 def _exempt_carrier(monkeypatch):
-    """Every test here sees EXEMPT among the carriers that cannot name a binding yet."""
+    """Every test here sees EXEMPT among the exempt carriers; the switches are as they ship unless a test sets them."""
     monkeypatch.setitem(UNBOUND_CARRIERS, EXEMPT, 'a carrier the tests name')
 
 
-def test_the_carriers_that_cannot_name_a_binding_yet():
-    # What is left of the residual; each carrier leaves in the change that teaches it its binding.
+def _switches(monkeypatch, *, none=False, unhooked=False):
+    """Set the two switches for one test; monkeypatch puts them back."""
+    monkeypatch.setattr(task_identity, 'NONE_REFUSED', none)
+    monkeypatch.setattr(task_identity, 'UNHOOKED_REFUSED', unhooked)
+
+
+def _unhooked(carrier='openai', engine='e1'):
+    """A request that names no binding part at all, as every lane maps one (parse_binding gives None)."""
+    return EngineRef(engine).with_binding(None, carrier)
+
+
+def _none(carrier='openai', engine='e1'):
+    """A hooked request that names the explicit none (parse_binding gives '')."""
+    return EngineRef(engine).with_binding('', carrier)
+
+
+def _served(state, carrier, engine='e1'):
+    """How many requests of one state, carrier and engine were served on their hold alone so far."""
+    return unbound_accepted().get((state, carrier, engine), 0)
+
+
+def _refused(code, carrier, engine='e1'):
+    """How many binding refusals of one code, carrier and engine were made so far."""
+    return binding_refusals().get((code, carrier, engine), 0)
+
+
+#: The two no-binding states, each with the request that has it
+NO_BINDING_STATES = [pytest.param(_none, STATE_NONE, id='none'), pytest.param(_unhooked, STATE_UNHOOKED, id='unhooked')]
+
+
+def test_a_binding_part_maps_to_three_states():
+    # no part is unhooked; the explicit none and a binding are hooked, the none with no binding
+    assert (_unhooked().binding, _unhooked().hooked) == ('', False)
+    assert (_none().binding, _none().hooked) == ('', True)
+    bound = EngineRef('e1').with_binding(BINDING_A, 'openai')
+    assert (bound.binding, bound.hooked, bound.carrier) == (BINDING_A, True, 'openai')
+    # a lane that never names the state reads as the explicit none
+    assert EngineRef('e1').hooked is True
+
+
+def test_both_switches_ship_off():
+    # Rod's decisions item 59: a customer's node and a library's own thread are not broken by default
+    assert task_identity.NONE_REFUSED is False and task_identity.UNHOOKED_REFUSED is False
+
+
+def test_the_exempt_carriers():
+    # With the switches off the table changes nothing; it lists the carriers served even with a switch on.
     # pymilvus names its binding per call (R396 step 2 piece i); a node global's beginGlobal names the request
-    # that triggered it (piece ii), so the database nodes' schema reflection and Qdrant's version check do too
-    # and the C++ S3 and Azure blob signers and the CONNECT tunnel read the binding the engine makes current (piece iii).
-    # A signing SDK's session-token lane (a node's own boto3 client) has no hook yet: it stays, served on its hold (R401)
+    # that triggered it (piece ii); the C++ S3 and Azure blob signers and the CONNECT tunnel read the binding the
+    # engine makes current (piece iii). A signing SDK stays: a botocore session built before the hook (R401)
     assert set(UNBOUND_CARRIERS) - {EXEMPT} == {SIGNING_CARRIER}
     for carrier in ('milvus', 'postgres', 'mysql', 'mariadb', 'qdrant', 's3', 'azure_blob', 'connect'):
         assert carrier not in UNBOUND_CARRIERS
 
 
-@pytest.mark.parametrize('carrier', ['milvus', 'postgres', 'mysql', 'mariadb', 'qdrant', 's3', 'azure_blob', 'connect'])
-async def test_a_carrier_that_names_its_binding_now_is_refused_with_none_on_a_shared_engine(carrier):
-    # pymilvus's calls (piece i) and a node global's beginGlobal work (piece ii) carry their binding now,
-    # so a request of theirs with none is no longer served on its hold alone
+@pytest.mark.parametrize(('make', 'state'), NO_BINDING_STATES)
+async def test_with_the_switches_off_no_binding_is_served_on_a_shared_engine_and_counted(make, state):
+    # Failing first: R396 as first shipped refused the explicit none here, and no part with it
+    store = _Store()
+    before, other = _served(state, 'openai'), _served(STATE_UNHOOKED if state == STATE_NONE else STATE_NONE, 'openai')
+    granted = await CachedIdentity(_shared(store)).grant(make('openai'), LABEL, 'openai')
+    assert granted.control_id == CONTROL_ID
+    assert _served(state, 'openai') == before + 1
+    # counted under its own state only
+    assert _served(STATE_UNHOOKED if state == STATE_NONE else STATE_NONE, 'openai') == other
+
+
+async def test_the_two_states_are_counted_apart_by_type_and_engine():
+    # a second engine e2 holds the label's control too, and its engine-level work speaks for no one control
+    pairs = {('e1', CONTROL_ID), ('e1', OTHER_ID), ('e2', CONTROL_ID)}
+    identity = TaskIdentity(holds=lambda engine, control: (engine, control) in pairs, binding=_Bindings())
+    before = unbound_accepted()
+    await identity.admits(_none('openai'), LABEL)
+    await identity.admits(_none('openai'), LABEL)
+    await identity.admits(_unhooked('openai'), LABEL)
+    await identity.admits(_unhooked('postgres'), LABEL)
+    await identity.admits(_none('openai', engine='e2'), LABEL)
+    after = unbound_accepted()
+
+    def grew(key):
+        return after.get(key, 0) - before.get(key, 0)
+
+    assert grew((STATE_NONE, 'openai', 'e1')) == 2
+    assert grew((STATE_UNHOOKED, 'openai', 'e1')) == 1
+    assert grew((STATE_UNHOOKED, 'postgres', 'e1')) == 1
+    assert grew((STATE_NONE, 'openai', 'e2')) == 1
+
+
+async def test_with_the_none_switch_on_the_explicit_none_is_refused_on_a_shared_engine_and_counted(monkeypatch):
+    _switches(monkeypatch, none=True)
+    store = _Store()
+    before = _refused('no_binding', 'openai')
     with pytest.raises(IdentityError) as info:
-        await _shared().admits(EngineRef('e1', '', carrier), LABEL)
+        await CachedIdentity(_shared(store)).grant(_none('openai'), LABEL, 'openai')
+    assert _refusal(info.value) == (403, 'no_binding')
+    assert str(info.value) == NO_BINDING_REFUSAL
+    assert store.asked == []
+    assert _refused('no_binding', 'openai') == before + 1
+    # the pair: the other state is its own switch's, still off
+    await _shared().admits(_unhooked('openai'), LABEL)
+
+
+async def test_with_the_unhooked_switch_on_no_part_is_refused_naming_the_fix(monkeypatch):
+    _switches(monkeypatch, unhooked=True)
+    store = _Store()
+    before = _refused('no_binding', 'openai')
+    with pytest.raises(IdentityError) as info:
+        await CachedIdentity(_shared(store)).grant(_unhooked('openai'), LABEL, 'openai')
+    assert _refusal(info.value) == (403, 'no_binding')
+    assert str(info.value) == UNHOOKED_REFUSAL
+    assert 'no binding part' in str(info.value)
+    for hook in ('self.server.http', 'self.server.db_engine', 'self.server.db_connect'):
+        assert hook in str(info.value)
+    assert store.asked == []
+    assert _refused('no_binding', 'openai') == before + 1
+    # the pair: the explicit none is its own switch's, still off
+    await _shared().admits(_none('openai'), LABEL)
+
+
+@pytest.mark.parametrize('carrier', ['milvus', 'postgres', 'mysql', 'mariadb', 'qdrant', 's3', 'azure_blob', 'connect'])
+async def test_with_the_none_switch_on_a_carrier_that_names_its_binding_is_refused_with_none(monkeypatch, carrier):
+    # the strict rule as first shipped, now behind the switch: these carriers name their binding
+    _switches(monkeypatch, none=True)
+    with pytest.raises(IdentityError) as info:
+        await _shared().admits(_none(carrier), LABEL)
     assert _refusal(info.value) == (403, 'no_binding')
     await _shared().admits(EngineRef('e1', BINDING_A, carrier), LABEL)
 
 
-async def test_an_exempt_carriers_unbound_request_on_a_shared_engine_is_served_on_its_hold_and_counted():
-    # Step 1 of R396: a carrier that cannot name a binding yet keeps working, holds-only, counted
-    before = unbound_accepted().get(EXEMPT, 0)
-    await _shared().admits(EngineRef('e1', '', EXEMPT), LABEL)
-    assert unbound_accepted()[EXEMPT] == before + 1
+@pytest.mark.parametrize('carrier', [EXEMPT, SIGNING_CARRIER])
+@pytest.mark.parametrize(('make', 'state'), NO_BINDING_STATES)
+async def test_an_exempt_carrier_is_served_and_counted_with_both_switches_on(monkeypatch, carrier, make, state):
+    _switches(monkeypatch, none=True, unhooked=True)
+    before = _served(state, carrier)
+    await _shared().admits(make(carrier), LABEL)
+    assert _served(state, carrier) == before + 1
 
 
-async def test_a_signing_sdks_unbound_request_on_a_shared_engine_is_served_on_its_hold_and_counted():
-    # A node's own boto3 client through the proxy worked before R396 and has no hook yet (R401): never refused.
-    # The pair is the C++ S3 signer, carried by its type, which names its binding and is refused with none
-    before = unbound_accepted().get(SIGNING_CARRIER, 0)
-    await _shared().admits(EngineRef('e1', '', SIGNING_CARRIER), LABEL)
-    assert unbound_accepted()[SIGNING_CARRIER] == before + 1
-    with pytest.raises(IdentityError) as info:
-        await _shared().admits(EngineRef('e1', '', 's3'), LABEL)
-    assert _refusal(info.value) == (403, 'no_binding')
-    # and a bound one is held to its binding like any other
-    with pytest.raises(IdentityError) as wrong:
-        await _shared().admits(EngineRef('e1', BINDING_B, SIGNING_CARRIER), LABEL)
-    assert _refusal(wrong.value) == (403, 'not_bound')
-
-
-async def test_each_unbound_request_through_the_cache_is_counted_once_hit_or_miss():
-    cached = CachedIdentity(_shared(_Store(provider=EXEMPT)))
-    before = unbound_accepted().get(EXEMPT, 0)
-    await cached.grant(EngineRef('e1', '', EXEMPT), LABEL, EXEMPT)  # a miss: admits, then the grant's own check
-    await cached.grant(EngineRef('e1', '', EXEMPT), LABEL, EXEMPT)  # a hit: admits alone
-    assert unbound_accepted()[EXEMPT] == before + 2
-
-
-async def test_a_carrier_not_in_the_table_is_refused_unbound_on_a_shared_engine():
-    # the pair: the same unbound request, carried by a type that names its binding, is refused and not counted
+@pytest.mark.parametrize(('none', 'unhooked'), [(False, False), (True, True)])
+@pytest.mark.parametrize(('make', 'state'), NO_BINDING_STATES)
+async def test_on_a_private_engine_no_binding_is_its_holders_work_whatever_the_switches(
+    monkeypatch, none, unhooked, make, state
+):
+    # a private engine one control holds (a listener's, a scan's): its work outside a request is that control's
+    _switches(monkeypatch, none=none, unhooked=unhooked)
     before = unbound_accepted()
-    with pytest.raises(IdentityError) as info:
-        await _shared().admits(EngineRef('e1', '', 'openai'), LABEL)
-    assert _refusal(info.value) == (403, 'no_binding')
+    identity = _shared(_Store(), _Bindings(engine_level=CONTROL_ID))
+    assert (await identity.grant(make('openai'), LABEL, 'openai')).control_id == CONTROL_ID
+    # not a residual there: nothing is counted
     assert unbound_accepted() == before
 
 
-async def test_an_exempt_carriers_bound_request_is_still_checked():
+async def test_with_the_none_switch_on_engine_level_work_speaks_for_its_one_holder_only(monkeypatch):
+    _switches(monkeypatch, none=True)
+    identity = _shared(_Store(), _Bindings(engine_level=CONTROL_ID))
+    await identity.admits(_none('openai'), LABEL)
+    with pytest.raises(IdentityError) as info:
+        await identity.admits(_none('openai'), Label(OTHER, 'work'))
+    assert _refusal(info.value) == (403, 'no_binding')
+
+
+@pytest.mark.parametrize(('make', 'state'), NO_BINDING_STATES)
+async def test_no_binding_never_reaches_a_control_the_engine_does_not_hold(make, state):
+    before = binding_refusals()
+    with pytest.raises(IdentityError) as info:
+        await _shared().admits(make('openai'), Label('9' * 32, 'work'))
+    assert _refusal(info.value) == (403, 'not_held')
+    # not the binding's refusal: not counted among them
+    assert binding_refusals() == before
+
+
+@pytest.mark.parametrize(('make', 'state'), NO_BINDING_STATES)
+async def test_each_request_through_the_cache_is_counted_once_hit_or_miss(make, state):
+    cached = CachedIdentity(_shared(_Store()))
+    before = _served(state, 'openai')
+    await cached.grant(make('openai'), LABEL, 'openai')  # a miss: admits, then the grant's own check
+    await cached.grant(make('openai'), LABEL, 'openai')  # a hit: admits alone
+    assert _served(state, 'openai') == before + 2
+
+
+async def test_a_cached_grant_is_refused_to_a_state_switched_on(monkeypatch):
+    # the grant is cached by engine and label only: the state is checked again before a hit is served
+    cached = CachedIdentity(_shared(_Store()))
+    await cached.grant(_unhooked('openai'), LABEL, 'openai')
+    _switches(monkeypatch, none=True)
+    with pytest.raises(IdentityError) as info:
+        await cached.grant(_none('openai'), LABEL, 'openai')
+    assert _refusal(info.value) == (403, 'no_binding')
+
+
+async def test_an_exempt_carriers_bound_request_is_still_checked_and_its_refusal_counted():
     # naming a binding, an exempt carrier is held to it: another holder's is refused, its own passes
-    before = unbound_accepted()
+    served = unbound_accepted()
+    refused = _refused('not_bound', EXEMPT)
     with pytest.raises(IdentityError) as info:
         await _shared().admits(EngineRef('e1', BINDING_B, EXEMPT), LABEL)
     assert _refusal(info.value) == (403, 'not_bound')
     await _shared().admits(EngineRef('e1', BINDING_A, EXEMPT), LABEL)
-    assert unbound_accepted() == before
+    assert unbound_accepted() == served
+    assert _refused('not_bound', EXEMPT) == refused + 1
 
 
-async def test_an_exempt_carrier_never_reaches_a_control_the_engine_does_not_hold():
-    with pytest.raises(IdentityError) as info:
-        await _shared().admits(EngineRef('e1', '', EXEMPT), Label('9' * 32, 'work'))
-    assert _refusal(info.value) == (403, 'not_held')
+async def test_a_not_bound_refusal_through_the_cache_is_counted_once():
+    store = _Store()
+    before = _refused('not_bound', 'openai')
+    with pytest.raises(IdentityError):
+        await CachedIdentity(_shared(store)).grant(EngineRef('e1', BINDING_B, 'openai'), LABEL, 'openai')
+    assert _refused('not_bound', 'openai') == before + 1
+    # the pair: a request inside its own binding is neither refused nor counted
+    await CachedIdentity(_shared(store)).grant(EngineRef('e1', BINDING_A, 'openai'), LABEL, 'openai')
+    assert _refused('not_bound', 'openai') == before + 1
 
 
-async def test_an_unbound_request_where_one_control_holds_a_private_engine_is_not_counted():
-    # not a residual: there engine-level work is that one control's
-    before = unbound_accepted()
-    await _shared(bindings=_Bindings(engine_level=CONTROL_ID)).admits(EngineRef('e1', '', EXEMPT), LABEL)
-    assert unbound_accepted() == before
+def _r396_lines(caplog):
+    """The R396 debug lines logged so far."""
+    return [r.getMessage() for r in caplog.records if 'R396' in r.getMessage()]
 
 
-async def test_the_unbound_debug_line_names_the_carrier_and_the_engine_and_nothing_of_the_label(caplog):
+def _names_nothing_of_the_label(line):
+    """No account, control or binding in a line."""
+    for secretish in (LABEL.account, CONTROL, OTHER, BINDING_A, BINDING_B):
+        assert secretish not in line
+
+
+@pytest.mark.parametrize(('make', 'state'), NO_BINDING_STATES)
+async def test_the_served_debug_line_names_the_state_the_carrier_and_the_engine_only(caplog, make, state):
     with caplog.at_level(logging.DEBUG, logger='ai.egress.task_identity'):
-        await _shared().admits(EngineRef('e1', '', EXEMPT), LABEL)
-    lines = [r.getMessage() for r in caplog.records if 'R396' in r.getMessage()]
-    assert len(lines) == 1 and EXEMPT in lines[0] and 'e1' in lines[0]
-    assert LABEL.account not in lines[0] and CONTROL not in lines[0]
+        await _shared().admits(make('openai'), LABEL)
+    lines = _r396_lines(caplog)
+    assert len(lines) == 1 and state in lines[0] and 'openai' in lines[0] and 'e1' in lines[0]
+    _names_nothing_of_the_label(lines[0])
+
+
+async def test_the_refusal_debug_line_names_the_code_the_carrier_and_the_engine_only(caplog, monkeypatch):
+    with caplog.at_level(logging.DEBUG, logger='ai.egress.task_identity'):
+        with pytest.raises(IdentityError):
+            await _shared().admits(EngineRef('e1', BINDING_B, 'openai'), LABEL)
+        _switches(monkeypatch, unhooked=True)
+        with pytest.raises(IdentityError):
+            await _shared().admits(_unhooked('openai'), LABEL)
+    lines = _r396_lines(caplog)
+    assert len(lines) == 2
+    assert 'not_bound' in lines[0] and 'no_binding' in lines[1]
+    for line in lines:
+        assert 'openai' in line and 'e1' in line
+        _names_nothing_of_the_label(line)
 
 
 async def test_with_no_binding_question_the_hold_alone_decides():

@@ -410,7 +410,8 @@ def connect_handler(
 
                 # A label speaks for one control: only an engine holding it may
                 # use it, even here, where no account (and so no grant) is named,
-                # and only inside a request of that control (its x-rr-binding, R396)
+                # and only inside a request of that control (its x-rr-binding, R396:
+                # a binding, the explicit none, or absent for an unhooked CONNECT)
                 try:
                     await identity.admits(engine, label)
                 except IdentityError as error:

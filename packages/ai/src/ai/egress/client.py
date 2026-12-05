@@ -39,8 +39,10 @@ Everything here runs inside an engine and works without a round trip:
   they add the label and the engine's token to each request, so neither ever
   sits in a node variable, a log line or a trace. Both headers go to the
   proxy's own origin only: a redirect elsewhere is followed without them.
-  Each request also names its binding (``x-rr-binding``; on the login lane
-  the user's last part), read as it is sent (:func:`current_binding`, R396).
+  Each request also names its binding part (``x-rr-binding``; on the login
+  lane the user's last part), read as it is sent: the current binding, or
+  ``-`` when none is (:func:`sent_binding`, R396). A client built without
+  the hooks names no binding part and is unhooked.
 - :func:`shared_ssl_context`: one TLS context per process. A client that builds
   its own loads the CA bundle every time (measured: 808 KB and 5.4 ms per httpx
   client, against 21 KB and 0.16 ms with a shared context).
@@ -66,7 +68,16 @@ from urllib.parse import quote, urljoin
 
 import httpx
 
-from .label import BINDING_HEADER, BINDING_SEPARATOR, CREDENTIAL_HEADER, ENGINE_HEADER, Label, LabelError, parse_label
+from .label import (
+    BINDING_HEADER,
+    BINDING_SEPARATOR,
+    CREDENTIAL_HEADER,
+    ENGINE_HEADER,
+    NO_BINDING,
+    Label,
+    LabelError,
+    parse_label,
+)
 
 #: The engine runtimes (plan §1.5); the token is the password only under spawn.
 RUNTIMES = ('spawn', 'docker', 'k8s')
@@ -113,8 +124,12 @@ class EgressConfigError(ValueError):
 # it is made, as the engine's billing sees it (the request tree the work is
 # charged to, which self.process carries into threads, pools and loops). Work
 # that belongs to no request (a node global being built, a listener's own loop,
-# a scan) names none. The hooks read it at each request, never when a client is
-# built: a client built in beginGlobal serves every later request of its control.
+# a scan) names the explicit none, NO_BINDING: every hook always names a
+# binding part (sent_binding), so the proxy tells a hooked request doing
+# engine-level work from an unhooked one, which names no part at all (node
+# code that built its client from db_url() or Credential.headers()). The hooks
+# read it at each request, never when a client is built: a client built in
+# beginGlobal serves every later request of its control.
 
 
 def _no_binding() -> str:
@@ -130,8 +145,9 @@ def set_binding_source(source: Optional[Callable[[], str]]) -> None:
     Install what names the binding of the work current on the calling thread or task (R396).
 
     The engine's data server installs it (the binding of the request tree
-    current there); with none every request names no binding, which the proxy
-    accepts only where one control holds a private engine.
+    current there); with none every hooked request names the explicit none,
+    which the proxy serves on the hold alone and counts
+    (``task_identity.NONE_REFUSED`` turns it into a refusal on a shared engine).
 
     Args:
         source: Returns the current binding's ``correlationId``, or ``''``; None removes it.
@@ -156,23 +172,35 @@ def current_binding() -> str:
     return binding if isinstance(binding, str) else ''
 
 
+def sent_binding() -> str:
+    """
+    The binding part a hooked request names now: the current binding, or :data:`~ai.egress.label.NO_BINDING` (R396).
+
+    Every hook names one, so a hooked request outside any request (the
+    explicit none) is never mistaken for an unhooked one (no part at all).
+
+    Returns:
+        The current binding's ``correlationId``, else ``-``.
+    """
+    return current_binding() or NO_BINDING
+
+
 def _put_binding(headers: Any) -> None:
     """
-    Set a proxy request's ``x-rr-binding`` to the current binding, or take it off when there is none.
+    Set a proxy request's ``x-rr-binding`` to the binding part current now: the binding, or the explicit none.
+
+    Always set, replacing any value the caller put there, so a hooked
+    request never reaches the proxy with no binding part.
 
     Args:
         headers: The request's headers (httpx's, httpx2's or requests').
     """
-    binding = current_binding()
-    if binding:
-        headers[BINDING_HEADER] = binding
-    else:
-        headers.pop(BINDING_HEADER, None)
+    headers[BINDING_HEADER] = sent_binding()
 
 
 def login_with_binding(login: str) -> str:
     """
-    A login lane user with the current binding as its last part: ``<type>/<label>/<binding>`` (R396).
+    A login lane user with the current binding part as its last part: ``<type>/<label>/<binding>`` (R396).
 
     A driver's login carries nothing but its user and password (the
     password is the engine's proof), so the binding rides in the user, read
@@ -182,10 +210,11 @@ def login_with_binding(login: str) -> str:
         login: The resolved login user, ``<type>/<label>``.
 
     Returns:
-        The user to log in as: unchanged when no request is current.
+        The user to log in as: ``<type>/<label>/<binding>`` inside a request,
+        ``<type>/<label>/-`` outside one (the explicit none). A login with no
+        binding part is an unhooked one (an engine built from ``db_url()``).
     """
-    binding = current_binding()
-    return f'{login}{BINDING_SEPARATOR}{binding}' if binding else login
+    return f'{login}{BINDING_SEPARATOR}{sent_binding()}'
 
 
 @dataclass(frozen=True)
@@ -285,7 +314,20 @@ class Credential:
     token: str = field(repr=False)
 
     def headers(self) -> Dict[str, str]:
-        """The headers the hooks add to each request."""
+        """
+        The headers the hooks add to each request: the label and the engine's token.
+
+        Hand an SDK a hooked client rather than these as static headers
+        (default headers, WebSocket extra headers, gRPC static metadata):
+        ``self.server.http`` / ``self.server.async_http``, or the gRPC hooks
+        (``grpc_sdk.grpc_channel``, ``grpc_sdk.binding_interceptor``), which
+        also name the binding of each request as it is made. A request sent
+        with these headers alone is unhooked (it names no binding part; see
+        ``task_identity.UNHOOKED_REFUSED``).
+
+        Returns:
+            ``{x-rr-credential: label, x-rr-engine: token}``.
+        """
         return {CREDENTIAL_HEADER: self.key, ENGINE_HEADER: self.token}
 
 
@@ -493,6 +535,10 @@ def db_url(
     database base adds the engine's token as the password when each connection
     opens (:func:`sqlalchemy_token_hook`), so no URL a node holds carries one.
 
+    Prefer :func:`db_engine` or :func:`db_connect`, which install the hooks.
+    An engine built from the bare URL is unhooked (it names no binding part;
+    see ``task_identity.UNHOOKED_REFUSED``).
+
     Args:
         endpoints: This engine's proxy.
         account_value: The credential's resolved value; its ``host`` and
@@ -558,8 +604,9 @@ def sqlalchemy_binding_hook() -> Callable[..., None]:
 
     The engine's URL names the login ``<type>/<label>``; the connection logs
     in as ``<type>/<label>/<binding>`` when a request is current where it
-    opens (:func:`login_with_binding`), so the proxy uses the label only
-    inside a request of its own control. A pooled connection keeps the
+    opens, and as ``<type>/<label>/-`` when none is
+    (:func:`login_with_binding`), so the proxy uses the label only inside a
+    request of its own control and knows the login hooked. A pooled connection keeps the
     binding it logged in under; the login lane's engines pool nothing
     (``NullPool``), so each request opens its own.
 
@@ -1126,11 +1173,15 @@ def _open_egress_proxy(endpoints: ProxyEndpoints, label: Optional[Label]) -> htt
     One place builds them for the sync and the asyncio client, so the two
     cannot drift on what the engine presents to its proxy.
 
-    A labelled client names the binding current when it is built (R396):
-    httpx sends a proxy's headers as they were given, so a client made for
-    one call (``with self.server.http() as client``) names that call's
-    request. One kept past its request names an ended binding, which the
-    proxy reads as engine-level work, as it reads no binding at all.
+    A labelled client names the binding part current when it is built
+    (R396): httpx sends a proxy's headers as they were given, so a client
+    made for one call (``with self.server.http() as client``) names that
+    call's request, and one built outside any request names the explicit
+    none. One kept past its request names an ended binding: on a shared
+    engine, or one more than one control holds, the proxy refuses it 403
+    ``not_bound`` (an ended binding is no live request of the label's
+    control); only on a private engine one control holds is it read as that
+    control's engine-level work. Build such a client per call.
 
     Args:
         endpoints: This engine's proxy.
@@ -1144,9 +1195,7 @@ def _open_egress_proxy(endpoints: ProxyEndpoints, label: Optional[Label]) -> htt
     headers = {ENGINE_HEADER: endpoints.token}
     if label is not None:
         headers['proxy-authorization'] = f'Bearer {label}'
-        binding = current_binding()
-        if binding:
-            headers[BINDING_HEADER] = binding
+        headers[BINDING_HEADER] = sent_binding()
     return httpx.Proxy(f'http://{endpoints.address("connect")}', headers=headers)
 
 
@@ -1225,6 +1274,21 @@ class NodeGateway:
         """The runtime only: the endpoints carry the token."""
         return f'NodeGateway(runtime={self._endpoints.runtime!r})'
 
+    def proxy_origins(self) -> frozenset:
+        """
+        Every origin of this engine's proxy: ``(scheme, host, port)`` for each listener, as :func:`_origin` reads a URL.
+
+        What an engine-wide hook (``aws_sdk.install_botocore_binding_hook``)
+        compares a request's URL with, so it names the binding to the proxy
+        and to nothing else. Holds no token.
+
+        Returns:
+            The origins.
+        """
+        endpoints = self._endpoints
+        found = (_origin(f'{endpoints.scheme}://{endpoints.address(name)}/') for name in endpoints.ports)
+        return frozenset(origin for origin in found if origin is not None)
+
     def credential(self, account: Mapping[str, Any], scopes: Iterable[str] = ()) -> Credential:
         """
         An account's proxy URL and label, for a client the node builds itself.
@@ -1263,9 +1327,13 @@ class NodeGateway:
         """
         A SQLAlchemy URL to the proxy's database listener, with the label as its user and no password.
 
-        Example::
+        Prefer the hooked forms, which name the binding of each connection as it opens::
 
-            engine = sqlalchemy.create_engine(self.server.db_url(self.config.account, 'sales', ['read']))
+            engine = self.server.db_engine('sales', poolclass=NullPool)
+            conn = self.server.db_connect(psycopg2.connect, 'sales')
+
+        An engine built from the bare URL is unhooked (it names no binding
+        part; see ``task_identity.UNHOOKED_REFUSED``).
 
         Args:
             account: The credential's resolved value.

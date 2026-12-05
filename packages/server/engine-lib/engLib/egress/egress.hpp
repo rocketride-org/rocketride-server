@@ -141,6 +141,13 @@ inline constexpr char EngineHeader[] = "x-rr-engine";
 /// ai.egress.label.BINDING_HEADER). A header placement never names it
 inline constexpr char BindingHeader[] = "x-rr-binding";
 
+/// The binding a hooked request names when none is current (engine-level
+/// work): the explicit none (R396; ai.egress.label.NO_BINDING). Never a
+/// correlationId (32 hex digits). Every C++ egress client always sends
+/// BindingHeader, this value when it has no binding, so the proxy tells
+/// it from an unhooked request, which names no binding part at all
+inline constexpr char NoBinding[] = "-";
+
 /// Install this process's proxy from the task file, once per process: the
 /// first task decides, so a later task (an Exec job) neither clears nor
 /// replaces it, nor installs one the first task did not have. Exported, as
@@ -184,27 +191,41 @@ json::Value redacted(const json::Value &task) noexcept;
 // each request is sent. A task handed to another thread carries it only
 // when it is captured at submit (BindingScope on the worker, with the
 // binding read where the task was submitted). Engine-level work (a scan, a
-// node global being built) has none.
+// node global being built) has none, and names NoBinding (sentBinding).
 //-------------------------------------------------------------------------
 
 /// The binding current on this thread: the correlationId of the request
 /// the work on it is for, or empty for engine-level work
 ROCKETRIDE_CORE_API Text currentBinding() noexcept;
 
+/// What a C++ egress client sends in BindingHeader: the binding current on
+/// this thread, or NoBinding for engine-level work (R396)
+ROCKETRIDE_CORE_API Text sentBinding() noexcept;
+
+/// A binding as the engine holds it: immutable and shared, so making one
+/// current on a thread is a pointer swap, with no copy and no lock (every
+/// Binder::callMethods does it); null for none
+using SharedBinding = std::shared_ptr<const Text>;
+
 /// Make a binding current on this thread; returns the one it replaces
-ROCKETRIDE_CORE_API Text exchangeBinding(Text binding) noexcept;
+ROCKETRIDE_CORE_API SharedBinding exchangeBinding(SharedBinding binding) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
 ///		Makes a binding current on this thread for its lifetime, and puts
 ///		back the one it replaced when it ends: where the engine dispatches
-///		a binding's call, and on a worker running a task submitted under
-///		one (the binding read at submit)
+///		a binding's call (the pipe's shared binding: a pointer swap), and
+///		on a worker running a task submitted under one (the binding read at
+///		submit)
 //-------------------------------------------------------------------------
 class BindingScope {
 public:
-    explicit BindingScope(Text binding) noexcept
+    explicit BindingScope(SharedBinding binding) noexcept
         : m_previous(exchangeBinding(_mv(binding))) {}
+    explicit BindingScope(Text binding)
+        : BindingScope(binding.empty()
+                           ? SharedBinding{}
+                           : std::make_shared<const Text>(_mv(binding))) {}
     ~BindingScope() noexcept { exchangeBinding(_mv(m_previous)); }
 
     BindingScope(const BindingScope &) = delete;
@@ -212,7 +233,7 @@ public:
 
 private:
     /// The binding current before this scope, put back when it ends
-    Text m_previous;
+    SharedBinding m_previous;
 };
 
 }  // namespace engine::egress

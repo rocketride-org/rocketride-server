@@ -451,10 +451,12 @@ class LoginLane:
 
         Args:
             protocol: The listener's protocol.
-            user: The login user the driver sent: ``<type>/<label>``, or
-                ``<type>/<label>/<binding>`` inside a request (R396). A
-                driver's login carries nothing but its user and password (the
-                password is the engine's proof), so the binding rides in the user.
+            user: The login user the driver sent: ``<type>/<label>/<binding>``
+                inside a request, ``<type>/<label>/-`` for a hooked
+                connection opened outside one, or ``<type>/<label>`` for an
+                unhooked one (R396). A driver's login carries nothing but its
+                user and password (the password is the engine's proof), so
+                the binding rides in the user.
             database: The database the driver named.
             engine: The engine the login was proven to come from.
 
@@ -469,8 +471,11 @@ class LoginLane:
                 ``no_scope``, ``no_read_user``, ``no_login``, ``no_origin``,
                 ``bad_origin``, ``bad_destination``, ``bad_sslmode``.
         """
-        # Step 1: the login user names a type, a label and, inside a request,
-        # its binding: '/' is in no label part and in no binding
+        # Step 1: the login user names a type, a label and its binding part:
+        # '/' is in no label part and in no binding. Three states (R396):
+        # <type>/<label>/<binding> is hooked inside a request,
+        # <type>/<label>/- hooked engine-level work (label.NO_BINDING), and
+        # <type>/<label> unhooked (a node's own engine built from db_url())
         name, slash, text = (user or '').partition('/')
         if not slash or not name or not text:
             raise LoginRefused('bad_user', 'The login user is not <type>/<label>')
@@ -480,7 +485,7 @@ class LoginLane:
         ctype = self.login_type(protocol, name)
         try:
             label = parse_label(text)
-            binding = parse_binding(binding_text)
+            binding = parse_binding(binding_text) if separator else None
         except LabelError:
             raise LoginRefused('bad_label', 'The login user does not carry a well-formed label, or binding') from None
 
