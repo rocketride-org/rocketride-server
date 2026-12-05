@@ -44,6 +44,7 @@ from rocketlib.config import ConfigError, resolveConfig  # noqa: E402
 
 from pymilvus import settings as milvus_settings  # noqa: E402
 from pymilvus.client.connection_manager import ConnectionManager  # noqa: E402
+from pymilvus.client.grpc_handler import GrpcHandler as _RealGrpcHandler  # noqa: E402
 from pymilvus.grpc_gen import common_pb2, milvus_pb2, milvus_pb2_grpc  # noqa: E402
 
 from ai.egress.core import ProxyCore  # noqa: E402
@@ -522,8 +523,25 @@ class _Pymilvus3Handler:
         self._channel.close()
 
 
-class _UnknownHandler:
-    """A pymilvus whose GrpcHandler builds its channel some other way: no ``_setup_grpc_channel``."""
+class _UnknownHandler(_RealGrpcHandler):
+    """
+    A pymilvus whose GrpcHandler builds its channel some other way: the hook finds no ``_setup_grpc_channel`` to wrap.
+
+    The hook reads the method from the CLASS and finds a property, not a
+    callable, so it logs and installs nothing; pymilvus itself, which builds
+    this class with its own arguments when the stand-in module stands in for
+    the real one, still sets up its channel as the real handler does (the
+    property hands an instance the real method), so the node starts and its
+    calls go out unhooked.
+    """
+
+    # Never the real class's mark, should an earlier test have hooked it: this one is not hooked
+    _rr_binding_hook = False
+
+    @property
+    def _setup_grpc_channel(self):
+        """The real handler's channel setup, as an instance reaches it; on the class a property, never callable."""
+        return super()._setup_grpc_channel
 
 
 @pytest.fixture
