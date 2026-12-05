@@ -111,7 +111,10 @@ another naming the endpoint the pipe used, so choose a connection whose endpoint
 that endpoint's. Only the endpoint host is kept: the connection reaches
 `https://<endpoint host>.gmi-serving.com/v1`, so a stored path other than `/v1` (such as
 `/serve/v1`), a port (such as `:8443`), or a host of more than three labels before
-gmi-serving.com is not kept, and the warning says so. A `serverbase` off gmi-serving.com was a server of the pipe's own (the
+gmi-serving.com is not kept, and the warning says so. GMI's documentation does not show a
+dedicated endpoint's URL (the console does); if yours has a path other than /v1, a port,
+or more than three labels before gmi-serving.com, the connection cannot reach it yet
+(R465). A `serverbase` off gmi-serving.com was a server of the pipe's own (the
 node never ran on one): that pipe is refused with "this node now reaches only GMI Cloud's
 API (a host under gmi-serving.com); for your own server use the OpenAI-compatible node
 with an OpenAI-compatible connection", and moves to `llm_openai_api` with an
@@ -122,14 +125,16 @@ OpenAI-compatible connection to that server.
 ### Error handling
 
 A call that fails for a known reason is shown as one sentence that names the cause and
-where to fix it, never a host or a key. Every answer but a refused key carries GMI Cloud's
-own message on one line of at most 300 characters, with any URL or host replaced by
-`<url>` / `<host>` and anything shaped like a key by `<redacted>`; the whole error stays in
-the log:
+where to fix it, never a host or a key. Every answer but a 401 carries GMI Cloud's own
+message on one line of at most 300 characters, with any URL or host replaced by `<url>` /
+`<host>` and anything shaped like a key, whole or masked (such as `sk-...abcd`), by
+`<redacted>`; the whole error stays in the log:
 
-- A refused key (HTTP 401 or 403): "GMI Cloud: GMI Cloud refused the key: check the
-  connection chosen for this node in Agent Connections". GMI Cloud's message is never
-  shown here: it can echo the key.
+- A refused key (HTTP 401): "GMI Cloud: GMI Cloud refused the key: check the connection
+  chosen for this node in Agent Connections". GMI Cloud's message is never shown here: a
+  401 only says the key is wrong, and its body can echo the key.
+- A refusal of the key's access (HTTP 403): the same sentence, then GMI Cloud's message in
+  parentheses, which says whether the key, its plan, its region or the account was refused.
 - A model the endpoint does not serve (HTTP 404): "GMI Cloud: the model does not exist at
   GMI Cloud: check the node's Model, and that the endpoint host of the connection chosen
   for this node in Agent Connections serves it (<GMI Cloud's message>)".

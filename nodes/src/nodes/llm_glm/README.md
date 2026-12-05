@@ -81,11 +81,12 @@ A pipeline started with no connection chosen for the node is refused with
 `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 
 A call that fails says so in one sentence naming the cause and where to fix it, never
-a key or a host. Every answer but a refused key carries Z.ai's own message on one line
-of at most 300 characters, with any URL or host replaced by `<url>` / `<host>` and
-anything shaped like a key by `<redacted>`; the whole error stays in the log:
+a key or a host. Every answer but a 401 carries Z.ai's own message on one line of at
+most 300 characters, with any URL or host replaced by `<url>` / `<host>` and anything
+shaped like a key, whole or masked (such as `sk-...abcd`), by `<redacted>`; the whole
+error stays in the log:
 
-- `GLM (Z.ai): Z.ai refused the key: check the connection chosen for this node in Agent Connections`
+- `GLM (Z.ai): Z.ai refused the key: check the connection chosen for this node in Agent Connections` (a 401), and for a 403 the same followed by ` (<Z.ai's message>)`, which says whether the key, its plan, its region or the account was refused
 - `GLM (Z.ai): the model does not exist at Z.ai: check the node's Model (<Z.ai's message>)`
 - `GLM (Z.ai): could not reach Z.ai (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`
 - `GLM (Z.ai): Z.ai is limiting requests (rate limit): <Z.ai's message>`, or `try again later` when it gave none

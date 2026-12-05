@@ -366,7 +366,7 @@ def test_a_connection_naming_a_deployment_reaches_that_hosts_v1_api():
 
 _REQUEST = httpx.Request('POST', 'https://my-deploy.gmi-serving.com/v1/chat/completions')
 
-#: The provider's own text, which no refused key's or connection failure's sentence carries.
+#: The provider's own text, which no 401's or connection failure's sentence carries.
 _PROVIDER_TEXT = 'provider says: key gmi-REAL-key at my-deploy.gmi-serving.com is bad'
 
 #: An answer's own words, naming a URL, the deployment's host and a key, as a 400 or a 5xx might.
@@ -392,10 +392,6 @@ def _status_error(cls, status, text=_PROVIDER_TEXT):
             'GMI Cloud: GMI Cloud refused the key: check the connection chosen for this node in Agent Connections',
         ),
         (
-            _status_error(openai.PermissionDeniedError, 403),
-            'GMI Cloud: GMI Cloud refused the key: check the connection chosen for this node in Agent Connections',
-        ),
-        (
             openai.APITimeoutError(request=_REQUEST),
             'GMI Cloud: could not reach GMI Cloud (timed out): '
             'check the connection chosen for this node in Agent Connections',
@@ -406,7 +402,7 @@ def _status_error(cls, status, text=_PROVIDER_TEXT):
             'check the connection chosen for this node in Agent Connections',
         ),
     ],
-    ids=['key', 'forbidden', 'timeout', 'unreachable'],
+    ids=['key', 'timeout', 'unreachable'],
 )
 def test_each_provider_error_is_one_fixed_sentence_with_the_error_as_its_cause(error, sentence):
     with StandInProxy(_COMPLETION) as proxy:
@@ -428,6 +424,11 @@ def test_each_provider_error_is_one_fixed_sentence_with_the_error_as_its_cause(e
             f'GMI Cloud: GMI Cloud answered with an error (HTTP 400): {_SAID}',
         ),
         (
+            _status_error(openai.PermissionDeniedError, 403, _ANSWER_TEXT),
+            'GMI Cloud: GMI Cloud refused the key: check the connection chosen for this node in Agent Connections '
+            f'({_SAID})',
+        ),
+        (
             _status_error(openai.NotFoundError, 404, _ANSWER_TEXT),
             "GMI Cloud: the model does not exist at GMI Cloud: check the node's Model, and that the "
             f'endpoint host of the connection chosen for this node in Agent Connections serves it ({_SAID})',
@@ -445,10 +446,10 @@ def test_each_provider_error_is_one_fixed_sentence_with_the_error_as_its_cause(e
             'GMI Cloud: GMI Cloud answered with an error (HTTP 502): the run log holds its message',
         ),
     ],
-    ids=['bad-request', 'model', 'rate-limit', 'other', 'other-no-words'],
+    ids=['bad-request', 'forbidden', 'model', 'rate-limit', 'other', 'other-no-words'],
 )
 def test_an_answer_carries_the_providers_words_without_host_url_or_key(error, sentence):
-    """Any answer but a refused key shows why, as GMI Cloud said it, sanitized (the node showed {error} before E3a)."""
+    """Any answer but a 401 shows why, as GMI Cloud said it, sanitized (the node showed {error} before E3a)."""
     with StandInProxy(_COMPLETION) as proxy:
         chat, _ = _chat(proxy.url(_BASE))
 

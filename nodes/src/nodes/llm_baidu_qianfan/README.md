@@ -87,14 +87,17 @@ use the OpenAI-compatible node with an OpenAI-compatible connection", and moves 
 ### Error handling
 
 A call that fails for a known reason is shown as one sentence that names the cause and
-where to fix it, never a host or a key. Every answer but a refused key carries Baidu
-Qianfan's own message on one line of at most 300 characters, with any URL or host replaced
-by `<url>` / `<host>` and anything shaped like a key by `<redacted>`; the whole error stays
-in the log:
+where to fix it, never a host or a key. Every answer but a 401 carries Baidu Qianfan's own
+message on one line of at most 300 characters, with any URL or host replaced by `<url>` /
+`<host>` and anything shaped like a key, whole or masked (such as `sk-...abcd`), by
+`<redacted>`; the whole error stays in the log:
 
-- A refused key (HTTP 401 or 403): "Baidu Qianfan: Baidu Qianfan refused the key: check the
+- A refused key (HTTP 401): "Baidu Qianfan: Baidu Qianfan refused the key: check the
   connection chosen for this node in Agent Connections". Baidu Qianfan's message is never
-  shown here: it can echo the key.
+  shown here: a 401 only says the key is wrong, and its body can echo the key.
+- A refusal of the key's access (HTTP 403): the same sentence, then Baidu Qianfan's message
+  in parentheses, which says whether the key, its plan, its region or the account was
+  refused.
 - A model the region does not serve (HTTP 404): "Baidu Qianfan: the model does not exist at
   Baidu Qianfan: check the node's Model, and the region of the connection chosen for this
   node in Agent Connections (<Baidu Qianfan's message>)".

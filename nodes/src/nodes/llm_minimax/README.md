@@ -71,8 +71,9 @@ with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` nami
 node ("no connection chosen").
 
 When a call fails, the error names what went wrong and where to fix it: "MiniMax: MiniMax
-refused the key: check the connection chosen for this node in Agent Connections";
-"MiniMax: could not reach MiniMax (unreachable / timed out / TLS refused): check the
+refused the key: check the connection chosen for this node in Agent Connections" (for a
+403, followed by MiniMax's message in parentheses, which says whether the key, its plan,
+its region or the account was refused); "MiniMax: could not reach MiniMax (unreachable / timed out / TLS refused): check the
 connection chosen for this node in Agent Connections"; "MiniMax: the model does not exist
 at MiniMax: check the node's Model (<MiniMax's message>)"; "MiniMax: MiniMax is limiting
 requests (rate limit): <MiniMax's message>", or "try again later" when it gave none; any
@@ -80,7 +81,8 @@ other API error, a 400 or a 5xx, names its HTTP status and MiniMax's message: "M
 MiniMax answered with an error (HTTP 400): <MiniMax's message>", or "the run log holds its
 message" when it gave none. MiniMax's message is shown on one line of at most 300
 characters, with any URL or host replaced by `<url>` / `<host>` and anything shaped like a
-key by `<redacted>`; a refused key's sentence never carries it. The whole error stays in
+key, whole or masked (such as `sk-...abcd`), by `<redacted>`; a 401's sentence never
+carries it. The whole error stays in
 the log. A request the egress proxy itself refused shows the proxy's own sentence after
 "MiniMax: ". Rate-limit and connection errors are retried first; the sentence is shown once
 the retries are spent.

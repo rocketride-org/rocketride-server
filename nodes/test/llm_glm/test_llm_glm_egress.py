@@ -406,7 +406,6 @@ def _assert_names_nothing(message):
     'error, expected',
     [
         (_status_error(openai.AuthenticationError, 401), f'GLM (Z.ai): Z.ai refused the key: {_FIX}'),
-        (_status_error(openai.PermissionDeniedError, 403), f'GLM (Z.ai): Z.ai refused the key: {_FIX}'),
         (openai.APITimeoutError(request=_REQUEST), f'GLM (Z.ai): could not reach Z.ai (timed out): {_FIX}'),
         (openai.APIConnectionError(request=_REQUEST), f'GLM (Z.ai): could not reach Z.ai (unreachable): {_FIX}'),
     ],
@@ -416,7 +415,7 @@ def test_a_failed_call_names_the_cause_and_the_fix_and_keeps_the_driver_text_as_
 
     assert isinstance(mapped, ValueError) and str(mapped) == expected
     _assert_names_nothing(str(mapped))
-    assert 'provider text' not in str(mapped)  # a refused key or a connection failure: none of the provider's words
+    assert 'provider text' not in str(mapped)  # a 401 or a connection failure: none of the provider's words
     assert mapped.__cause__ is error
 
 
@@ -461,6 +460,10 @@ _SAID = 'provider text <redacted>'
             f'GLM (Z.ai): Z.ai answered with an error (HTTP 400): {_SAID}',
         ),
         (
+            _status_error(openai.PermissionDeniedError, 403),
+            f'GLM (Z.ai): Z.ai refused the key: {_FIX} ({_SAID})',
+        ),
+        (
             _status_error(openai.NotFoundError, 404),
             f"GLM (Z.ai): the model does not exist at Z.ai: check the node's Model ({_SAID})",
         ),
@@ -473,10 +476,10 @@ _SAID = 'provider text <redacted>'
             f'GLM (Z.ai): Z.ai answered with an error (HTTP 502): {_SAID}',
         ),
     ],
-    ids=['bad-request', '404', 'rate-limit', 'server-error'],
+    ids=['bad-request', '403', '404', 'rate-limit', 'server-error'],
 )
 def test_map_exception_names_an_answer_with_the_providers_sanitized_words(error, expected):
-    """map_exception's sentence for an answer other than a refused key: its classification, then the provider's words.
+    """map_exception's sentence for an answer other than a 401: its classification, then the provider's words.
 
     (The base retries a rate limit or a server error before it asks map_exception; this calls map_exception directly.)
     """

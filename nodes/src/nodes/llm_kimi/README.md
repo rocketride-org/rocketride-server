@@ -76,7 +76,8 @@ node ("no connection chosen").
 
 When a call fails, the error names what went wrong and where to fix it: "Kimi (Moonshot):
 Moonshot AI refused the key: check the connection chosen for this node in Agent
-Connections"; "Kimi (Moonshot): could not reach Moonshot AI (unreachable / timed out / TLS
+Connections" (for a 403, followed by Moonshot's message in parentheses, which says whether
+the key, its plan, its region or the account was refused); "Kimi (Moonshot): could not reach Moonshot AI (unreachable / timed out / TLS
 refused): check the connection chosen for this node in Agent Connections"; "Kimi
 (Moonshot): the model does not exist at Moonshot AI: check the node's Model (<Moonshot's
 message>)"; "Kimi (Moonshot): Moonshot AI is limiting requests (rate limit): <Moonshot's
@@ -84,8 +85,8 @@ message>", or "try again later" when it gave none; any other API error, a 400 or
 names its HTTP status and Moonshot's message: "Kimi (Moonshot): Moonshot AI answered with
 an error (HTTP 400): <Moonshot's message>", or "the run log holds its message" when it gave
 none. Moonshot's message is shown on one line of at most 300 characters, with any URL or
-host replaced by `<url>` / `<host>` and anything shaped like a key by `<redacted>`; a
-refused key's sentence never carries it. The whole error stays in the log. A request the
+host replaced by `<url>` / `<host>` and anything shaped like a key, whole or masked (such as
+`sk-...abcd`), by `<redacted>`; a 401's sentence never carries it. The whole error stays in the log. A request the
 egress proxy itself refused shows the proxy's own sentence after "Kimi (Moonshot): ".
 Rate-limit and connection errors are retried first; the sentence is shown once the retries
 are spent.

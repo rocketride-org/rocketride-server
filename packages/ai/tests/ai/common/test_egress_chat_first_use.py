@@ -13,10 +13,10 @@ shows these sentences through its ``map_exception``. Each names the node,
 the service and the fix by a fixed classification: the egress proxy's own
 refusal, a refused key, a model that does not exist, a service that could
 not be reached (timed out, TLS refused, unreachable), a rate limit, or any
-other answer named by its HTTP status. Every answer but a refused key (401,
-403) carries the provider's own message, sanitized by
-``sanitize_provider_message`` (no URL, no key, one line of at most 300
-characters), so a caller learns why. None carries a host, a URL or a key; the
+other answer named by its HTTP status. Every answer but a 401 carries the
+provider's own message, sanitized by ``sanitize_provider_message`` (no URL,
+no key, whole or masked, one line of at most 300 characters), so a caller
+learns why. None carries a host, a URL or a key; the
 provider's error rides as the sentence's ``__cause__``, so the log keeps it.
 An error that is not an answer from the API (no status, or not the SDK's) is
 None: the node's base handles it.
@@ -90,7 +90,7 @@ def _assert_names_nothing(sentence):
             f'Test Node: Test Service refused the key: {CONNECTION_FIX}',
         ),
         (
-            _status_error(openai.PermissionDeniedError, 403),
+            _answer(403),
             f'Test Node: Test Service refused the key: {CONNECTION_FIX}',
         ),
         (
@@ -335,12 +335,53 @@ def test_an_answer_with_no_words_points_to_the_run_log(status):
     )
 
 
-@pytest.mark.parametrize('status', [401, 403])
-def test_a_refused_key_never_carries_the_providers_words(status):
-    """A 401/403 body can echo the key it refused (OpenAI's names a masked one): only the fixed sentence is shown."""
-    mapped = _first_use(_answer(status, {'error': {'message': 'Incorrect API key provided: sk-abc***xyz'}}))
+#: An OpenAI-style refusal that echoes the masked key it refused and links to where keys are made.
+_ECHOES_THE_KEY = {
+    'error': {
+        'message': 'Incorrect API key provided: sk-proj-********************abcd. You can find your API key at '
+        'https://platform.openai.com/account/api-keys.',
+        'type': 'invalid_request_error',
+        'code': 'invalid_api_key',
+    }
+}
+
+
+def test_a_401_never_carries_the_providers_words():
+    """A 401 only says the key is wrong, and its body is the likeliest to echo the key: the fixed sentence alone."""
+    mapped = _first_use(_answer(401, _ECHOES_THE_KEY))
 
     assert str(mapped) == f'Test Node: Test Service refused the key: {CONNECTION_FIX}'
+
+
+def test_a_403_that_echoes_a_masked_key_shows_no_fragment_of_it_and_no_url():
+    error = _answer(403, _ECHOES_THE_KEY)
+    assert type(error) is openai.PermissionDeniedError
+
+    mapped = _first_use(error)
+
+    assert str(mapped) == (
+        f'Test Node: Test Service refused the key: {CONNECTION_FIX} '
+        '(Incorrect API key provided: <redacted>. You can find your API key at <url>.)'
+    )
+    for fragment in ('sk-', 'proj', '***', 'abcd', 'platform.openai.com', 'api-keys', 'http'):
+        assert fragment not in str(mapped), fragment
+    assert mapped.__cause__ is error
+
+
+@pytest.mark.parametrize(
+    'said',
+    [
+        'The model `glm-4-plus` is not available on your current plan.',
+        'Access from your region is not permitted for this model.',
+        'Your account has been suspended. Contact support.',
+    ],
+    ids=['plan', 'region', 'account'],
+)
+def test_a_403_says_why_the_key_was_refused_in_the_providers_words(said):
+    """The fix may be the plan, the region or the account, so a 403 shows the provider's reason, readable."""
+    mapped = _first_use(_answer(403, {'error': {'message': said, 'type': 'permission_denied'}}))
+
+    assert str(mapped) == f'Test Node: Test Service refused the key: {CONNECTION_FIX} ({said})'
 
 
 # =============================================================================
@@ -366,6 +407,21 @@ def test_a_refused_key_never_carries_the_providers_words(status):
         ('task-runner, gpt-4.1, glm-4.5-air, e.g. this', 'task-runner, gpt-4.1, glm-4.5-air, e.g. this'),
         ('  many \n\t spaces  ', 'many spaces'),
         ('', ''),
+        (
+            'sk-...abcd, sk-****abcd, sk-proj-***********abcd, xai-...WXYZ, AIza****1234, sk-…abcd.',
+            '<redacted>, <redacted>, <redacted>, <redacted>, <redacted>, <redacted>.',
+        ),
+        ('masked ab12****wxyz and ****abcd', 'masked <redacted> and <redacted>'),
+        (
+            'key: abc123, token=xyz; api_key=s3cr3t x-api-key ab12cd',
+            'key: <redacted>, token=<redacted>; api_key=<redacted> x-api-key <redacted>',
+        ),
+        ('Token: "q1w2e3".', 'Token: "<redacted>".'),
+        ('Authorization: Basic dXNlcjpwYXNz', 'Authorization: Basic <redacted>'),
+        (
+            'the key has expired; the token limit is 4096; a bearer token expired; the Basic plan',
+            'the key has expired; the token limit is 4096; a bearer token expired; the Basic plan',
+        ),
     ],
     ids=[
         'plain',
@@ -383,6 +439,12 @@ def test_a_refused_key_never_carries_the_providers_words(status):
         'look-alikes-kept',
         'whitespace',
         'empty',
+        'masked-prefixed-keys',
+        'masked-unprefixed',
+        'labelled-values',
+        'labelled-quoted',
+        'basic-pair',
+        'label-words-kept',
     ],
 )
 def test_the_sanitizer(text, sanitized):

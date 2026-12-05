@@ -360,7 +360,7 @@ def test_an_international_connection_reaches_the_international_v1_api():
 
 _REQUEST = httpx.Request('POST', 'https://api.baiduqianfan.ai/v1/chat/completions')
 
-#: The provider's own text, which no refused key's or connection failure's sentence carries.
+#: The provider's own text, which no 401's or connection failure's sentence carries.
 _PROVIDER_TEXT = 'provider says: key qianfan-REAL-key at api.baiduqianfan.ai is bad'
 
 #: An answer's own words, naming a URL, the API's host and a key, as a 400 or a 5xx might.
@@ -370,7 +370,7 @@ _ANSWER_TEXT = (
 )
 
 #: _ANSWER_TEXT as an answer's sentence shows it.
-_SAID = 'the prompt is longer than the model accepts at <host> (see <url>; key bce-v3/<redacted>)'
+_SAID = 'the prompt is longer than the model accepts at <host> (see <url>; key <redacted>)'
 
 
 def _status_error(cls, status, text=_PROVIDER_TEXT):
@@ -387,11 +387,6 @@ def _status_error(cls, status, text=_PROVIDER_TEXT):
             'check the connection chosen for this node in Agent Connections',
         ),
         (
-            _status_error(openai.PermissionDeniedError, 403),
-            'Baidu Qianfan: Baidu Qianfan refused the key: '
-            'check the connection chosen for this node in Agent Connections',
-        ),
-        (
             openai.APITimeoutError(request=_REQUEST),
             'Baidu Qianfan: could not reach Baidu Qianfan (timed out): '
             'check the connection chosen for this node in Agent Connections',
@@ -402,7 +397,7 @@ def _status_error(cls, status, text=_PROVIDER_TEXT):
             'check the connection chosen for this node in Agent Connections',
         ),
     ],
-    ids=['key', 'forbidden', 'timeout', 'unreachable'],
+    ids=['key', 'timeout', 'unreachable'],
 )
 def test_each_provider_error_is_one_fixed_sentence_with_the_error_as_its_cause(error, sentence):
     with StandInProxy(_COMPLETION) as proxy:
@@ -424,6 +419,11 @@ def test_each_provider_error_is_one_fixed_sentence_with_the_error_as_its_cause(e
             f'Baidu Qianfan: Baidu Qianfan answered with an error (HTTP 400): {_SAID}',
         ),
         (
+            _status_error(openai.PermissionDeniedError, 403, _ANSWER_TEXT),
+            'Baidu Qianfan: Baidu Qianfan refused the key: '
+            f'check the connection chosen for this node in Agent Connections ({_SAID})',
+        ),
+        (
             _status_error(openai.NotFoundError, 404, _ANSWER_TEXT),
             "Baidu Qianfan: the model does not exist at Baidu Qianfan: check the node's Model, "
             f'and the region of the connection chosen for this node in Agent Connections ({_SAID})',
@@ -441,10 +441,10 @@ def test_each_provider_error_is_one_fixed_sentence_with_the_error_as_its_cause(e
             'Baidu Qianfan: Baidu Qianfan answered with an error (HTTP 502): the run log holds its message',
         ),
     ],
-    ids=['bad-request', 'model', 'rate-limit', 'other', 'other-no-words'],
+    ids=['bad-request', 'forbidden', 'model', 'rate-limit', 'other', 'other-no-words'],
 )
 def test_an_answer_carries_the_providers_words_without_host_url_or_key(error, sentence):
-    """Any answer but a refused key shows why, as Baidu Qianfan said it, sanitized."""
+    """Any answer but a 401 shows why, as Baidu Qianfan said it, sanitized."""
     with StandInProxy(_COMPLETION) as proxy:
         chat, _ = _chat(proxy.url(_BASE))
 

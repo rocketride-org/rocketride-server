@@ -45,7 +45,8 @@ Three things every such chat needs, so no node copies them:
 And :meth:`EgressChat.first_use_error`, the one sentence an OpenAI-SDK call's
 failure is shown as (the save-time probe that used to say it is gone, R418),
 with :func:`sanitize_provider_message` for the provider's own words every
-answer but a refused key shows, and :meth:`EgressChat.close`, which the IGlobal's ``endGlobal`` calls.
+answer but a 401 shows, and :meth:`EgressChat.close`, which the IGlobal's
+``endGlobal`` calls.
 """
 
 from __future__ import annotations
@@ -65,8 +66,9 @@ CONNECTION_FIX = 'check the connection chosen for this node in Agent Connections
 #: What an answer's sentence ends with when the provider gave no words of its own.
 _SEE_THE_LOG = 'the run log holds its message'
 
-#: A refused key's statuses: the provider's words are never shown for them, since its body can echo the key.
-_KEY_REFUSED = frozenset({401, 403})
+#: The statuses whose sentence never carries the provider's words: a 401 only says the key is wrong, and its body
+#: (OpenAI's names a masked key) is the likeliest to echo it.
+_NO_PROVIDER_TEXT = frozenset({401})
 
 #: The most of a provider's raw text the sanitizer is given, so a huge error page costs little to scan.
 _RAW_SCAN_LIMIT = 4000
@@ -95,12 +97,36 @@ _HOST = re.compile(
     re.IGNORECASE,
 )
 
-#: A bearer token, as an Authorization header carries it.
-_BEARER = re.compile(r'\bBearer\s+[^\s\'"<>,;]+', re.IGNORECASE)
+#: A credential after its Authorization scheme word: a bearer token anywhere (one that is not a plain word, so
+#: "bearer token expired" reads on), or a Basic pair (base64 of user:password) after an Authorization label;
+#: "Basic" alone is an ordinary word ("the Basic plan").
+_BEARER = re.compile(
+    r'(\bBearer(?=\s+(?![A-Za-z]+(?:[\s,;\'"]|\.(?:\s|$)|$)))|\bauthorization\s*[:=]?\s*Basic)\s+[^\s\'"<>,;]+',
+    re.IGNORECASE,
+)
 
-#: A key by its vendor prefix (OpenAI and others sk-, xAI xai-, Google AIza, pk-, Luxor lx_, Tenki tk_), a masked
-#: one (sk-abc***xyz) included.
-_PREFIXED_KEY = re.compile(r'(?<![A-Za-z0-9_\-])(?:sk-|xai-|AIza|pk-|lx_|tk_)[A-Za-z0-9_\-*]+')
+#: A value labelled as a key, token or authorization ("key: x", "api_key=x", "token x"): the label, its separator
+#: and the value up to the next whitespace. A value already a placeholder, or the Bearer / Basic scheme word (the
+#: bearer rule took its token), is not one.
+_LABELLED = re.compile(
+    r'(?<![A-Za-z])(key|token|authorization)(?![A-Za-z])(\s*[:=]\s*|\s+)(?!<|(?:Bearer|Basic)\b)(\S+)',
+    re.IGNORECASE,
+)
+
+#: The quotes and brackets before, and the punctuation after, a labelled value that are not part of it.
+_VALUE_HEAD = '\'"([{`'
+_VALUE_TAIL = '.,;:!?)]}\'"`'
+
+#: A key by its vendor prefix (OpenAI and others sk-, xAI xai-, Google AIza, pk-, Luxor lx_, Tenki tk_), whole or
+#: masked: sk-abc***xyz, sk-...abcd, sk-proj-****abcd, xai-...WXYZ, AIza****1234, sk-…abcd. A dot is part of it
+#: only before another key or mask character, so a sentence's full stop after a key stays.
+_PREFIXED_KEY = re.compile(
+    r'(?<![A-Za-z0-9_\-])(?:sk-|xai-|AIza|pk-|lx_|tk_)(?:[A-Za-z0-9_\-*…]|\.(?=[A-Za-z0-9_\-*.…]))+'
+)
+
+#: A masked key with no telling prefix: a run of two or more asterisks with the key characters around it
+#: (ab12****wxyz, ****abcd).
+_MASKED = re.compile(r'[A-Za-z0-9_\-]*\*{2,}[A-Za-z0-9_\-]*')
 
 #: Any run of 24 or more key characters: a key, token or id no prefix gives away.
 _LONG_RUN = re.compile(r'[A-Za-z0-9_\-]{24,}')
@@ -206,15 +232,17 @@ class EgressChat:
         rate limit, and any other answer with an HTTP status (a 400, a 422, a
         5xx), which names its status.
 
-        Every answer but a refused key (401, 403) carries the provider's own
-        message, through :func:`sanitize_provider_message`, so a caller
-        learns why (a context too long, an unknown parameter, an exhausted
-        balance): a missing model's sentence adds it in parentheses, a rate
-        limit's replaces "try again later" with it, and any other answer's
-        follows its status, or points to the run log when the provider gave
-        none. A refused key's sentence never does: its body can echo the key.
-        No sentence names a host, URL or key; the provider's whole error stays
-        in the log through the error's ``__cause__``.
+        Every answer but a 401 carries the provider's own message, through
+        :func:`sanitize_provider_message`, so a caller learns why (a context
+        too long, an unknown parameter, an exhausted balance, a model not on
+        the plan, a region not permitted): a 403's or a missing model's
+        sentence adds it in parentheses, a rate limit's replaces "try again
+        later" with it, and any other answer's follows its status, or points
+        to the run log when the provider gave none. A 401's sentence never
+        does: it only says the key is wrong, and its body is the likeliest to
+        echo the key. No sentence names a host, URL or key, masked or whole;
+        the provider's whole error stays in the log through the error's
+        ``__cause__``.
 
         Retries are not affected: ``ChatBase._with_retries`` asks
         ``is_retryable_error`` of the raw error and calls ``map_exception``
@@ -248,16 +276,18 @@ class EgressChat:
 
         # The proxy's own refusal (no connection grant, a rule) is not the provider's: its sentence is safe to show
         refused = proxy_refusal(getattr(error, 'response', None)) if isinstance(error, APIStatusError) else None
-        # The provider's own words, sanitized (no URL, no key, one bounded line), for every answer but a refused key:
-        # they say why (a context too long, an unknown parameter, an exhausted balance), which the caller needs to
-        # fix it, and the nodes before E3a showed them. A 401/403 body can echo the key it refused (OpenAI's names a
-        # masked one), so a refused key's sentence never carries them.
+        # The provider's own words, sanitized (no URL, no key, masked keys included, one bounded line), for every
+        # answer but a 401: they say why (a context too long, an unknown parameter, an exhausted balance, a model
+        # not on the plan, a region not permitted), which the caller needs to fix it, and the nodes before E3a
+        # showed them. A 401 says only that the key is wrong, and its body is the likeliest to echo it.
         answered = isinstance(error, APIStatusError)
-        said = _provider_message(error) if answered and error.status_code not in _KEY_REFUSED else None
+        said = _provider_message(error) if answered and error.status_code not in _NO_PROVIDER_TEXT else None
         if refused:
             message = f'{node}: {refused}'
+        # A 403 keeps the refused-key lead (the connection is where the key, its plan and its region are chosen),
+        # with the provider's words saying which of them it was
         elif isinstance(error, (AuthenticationError, PermissionDeniedError)):
-            message = f'{node}: {service} refused the key: {CONNECTION_FIX}'
+            message = f'{node}: {service} refused the key: {CONNECTION_FIX}' + (f' ({said})' if said else '')
         elif isinstance(error, NotFoundError):
             message = f'{node}: the model does not exist at {service}: {model_fix}' + (f' ({said})' if said else '')
         # A timeout is a connection error too, so it is told apart first
@@ -299,16 +329,27 @@ def sanitize_provider_message(text: str) -> str:
 
     The rules, in order:
 
-    - a bearer token (``Bearer <token>``) becomes ``Bearer <redacted>``;
+    - a credential after its scheme word becomes ``<redacted>``: a bearer
+      token (``Bearer <redacted>``), and a Basic pair after an Authorization
+      label (``Authorization: Basic <redacted>``);
     - a URL becomes ``<url>``: one with an http, https, ws or wss scheme, or
       a bare host (a dotted name or an IPv4 address, a port allowed) followed
       by a path; sentence punctuation after it is kept;
     - a bare host with no path becomes ``<host>``: an IPv4 address (a port
       allowed), or a dotted name ending in a common top-level domain
       (``.com``, ``.ai``, ``.cn``, ``.cloud`` and the like);
+    - the value after a ``key``, ``token`` or ``authorization`` label (any
+      case, ``api_key`` and ``x-api-key`` included) up to the next
+      whitespace becomes ``<redacted>``: always after ``:`` or ``=``, and
+      after a space alone when it is not a plain word ("key ab12cd" is
+      redacted, "the key has expired" is kept);
     - a key by its prefix (``sk-``, ``xai-``, ``AIza``, ``pk-``, ``lx_``,
-      ``tk_``, then key characters, a masked ``***`` included) becomes
-      ``<redacted>``;
+      ``tk_``) becomes ``<redacted>``, whole or masked: the key characters,
+      asterisks, dots and ellipses after the prefix (``sk-...abcd``,
+      ``sk-proj-****abcd``, ``xai-...WXYZ``, ``AIza****1234``), a full stop
+      ending the sentence kept;
+    - any other run of two or more asterisks, with the key characters
+      around it (``ab12****wxyz``), becomes ``<redacted>``;
     - any other run of 24 or more ``[A-Za-z0-9_-]`` characters (a key, token
       or id with no telling prefix) becomes ``<redacted>``;
     - whitespace runs collapse to one space, the ends stripped;
@@ -325,10 +366,12 @@ def sanitize_provider_message(text: str) -> str:
     Returns:
         The sanitized message; empty when nothing is left.
     """
-    text = _BEARER.sub('Bearer <redacted>', text)
+    text = _BEARER.sub(r'\1 <redacted>', text)
     text = _URL.sub(_url_placeholder, text)
     text = _HOST.sub('<host>', text)
+    text = _LABELLED.sub(_labelled_placeholder, text)
     text = _PREFIXED_KEY.sub('<redacted>', text)
+    text = _MASKED.sub('<redacted>', text)
     text = _LONG_RUN.sub('<redacted>', text)
     text = ' '.join(text.split())
     if len(text) > PROVIDER_MESSAGE_LIMIT:
@@ -352,6 +395,30 @@ def _url_placeholder(match: re.Match) -> str:
     url = match.group(0)
     kept = url.rstrip(_URL_TAIL)
     return '<url>' + url[len(kept) :]
+
+
+def _labelled_placeholder(match: re.Match) -> str:
+    """
+    Replace the value after a key, token or authorization label with ``<redacted>``, keeping the label.
+
+    After ``:`` or ``=`` the value is always replaced. After a space alone it
+    is replaced only when it is not a plain word (letters only), so a
+    sentence such as "the key has expired" or "the token limit" stays
+    readable while "key ab12cd" or "token sk-...abcd" does not.
+
+    Args:
+        match: A match of the labelled-value pattern.
+
+    Returns:
+        The label and separator, then ``<redacted>`` and the value's trailing punctuation, or the match unchanged.
+    """
+    label, separator, value = match.group(1), match.group(2), match.group(3)
+    # Quotes and brackets around the value stay, so the sentence still reads
+    opened = value[: len(value) - len(value.lstrip(_VALUE_HEAD))]
+    bare = value[len(opened) :].rstrip(_VALUE_TAIL)
+    if not bare or (not separator.strip() and bare.isalpha()):
+        return match.group(0)
+    return f'{label}{separator}{opened}<redacted>{value[len(opened) + len(bare) :]}'
 
 
 def _provider_message(error: Any) -> Optional[str]:
