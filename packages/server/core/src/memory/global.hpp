@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 template <typename DataT, typename ChrT, typename AllocT, typename TraitsT,
           typename = std::enable_if<sizeof(DataT) == sizeof(ChrT)>>
@@ -41,4 +41,4 @@ inline bool operator==(DataView<DataT> data,
                                           data.size()} == str;
 }
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // Convert type to same type, stub method for generic coding
 template <typename ChrT, typename TraitsT, typename AllocatorT>
@@ -119,13 +119,13 @@ inline void __transform(Utf16View source,
     for (const auto &cp : source) {
         // If this is a high surrogate, save its value into the chr, waiting for
         // the next chr to come in
-        if (ap::string::unicode::isHighSurrogate(cp)) {
+        if (string::unicode::isHighSurrogate(cp)) {
             utf32chr = static_cast<Utf32Chr>((cp & 0x3FF) << 10);
             continue;
         }
 
         // If this is a low surrogate
-        if (ap::string::unicode::isLowSurrogate(cp)) {
+        if (string::unicode::isLowSurrogate(cp)) {
             // If we didn't get a hi one, ifnore this
             if (!utf32chr) continue;
 
@@ -171,4 +171,4 @@ inline void __transform(TextView source, T &num) noexcept {
     num = _fs<T>(source);
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string

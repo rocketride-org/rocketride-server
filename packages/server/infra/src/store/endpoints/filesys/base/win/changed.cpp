@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #include <infra.h>
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 //-------------------------------------------------------------------------
 /// @details
 ///		Checks if the object has changed. It does this by examining the
@@ -120,4 +120,4 @@ Error IBaseSysInstance<LvlT>::checkChanged(Entry &object) noexcept {
 
     return {};
 }
-}  // namespace engine::store::filter::filesys::base
+}  // namespace rocketride::store::filter::filesys::base

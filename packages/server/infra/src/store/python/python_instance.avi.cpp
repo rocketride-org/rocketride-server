@@ -23,8 +23,8 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
-using engine::python::IJson;
+namespace rocketride::store::python_base {
+using rocketride::python::IJson;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -122,4 +122,4 @@ Error IPythonInstanceBase::writeImage(
     // And return any thrown error
     return ccode;
 }
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

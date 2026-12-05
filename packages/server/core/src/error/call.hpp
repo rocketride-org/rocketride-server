@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::error {
+namespace rocketride::error {
 // Blocks an exception from being raised and returns a
 // Error if one was caught, otherwise it returns the
 // original return value from the callback called
@@ -33,10 +33,10 @@ inline auto call(Location location, Call &&call, Args &&...args) noexcept {
         if constexpr (std::is_void_v<
                           typename std::invoke_result_t<Call, Args...>>)
             return ErrorOr<void>{_mv(ccode)};
-        else if constexpr (::ap::traits::IsErrorV<
+        else if constexpr (traits::IsErrorV<
                                typename std::invoke_result_t<Call, Args...>>)
             return ErrorOr<void>{_mv(ccode)};
-        else if constexpr (::ap::traits::IsErrorOrV<
+        else if constexpr (traits::IsErrorOrV<
                                typename std::invoke_result_t<Call, Args...>>)
             return typename std::invoke_result_t<Call, Args...>(_mv(ccode));
         else
@@ -50,11 +50,11 @@ inline auto call(Location location, Call &&call, Args &&...args) noexcept {
             return std::invoke(std::forward<Call>(call),
                                std::forward<Args>(args)...),
                    ErrorOr<void>{};
-        else if constexpr (::ap::traits::IsErrorV<
+        else if constexpr (traits::IsErrorV<
                                typename std::invoke_result_t<Call, Args...>>)
             return ErrorOr<void>{std::invoke(std::forward<Call>(call),
                                              std::forward<Args>(args)...)};
-        else if constexpr (::ap::traits::IsErrorOrV<
+        else if constexpr (traits::IsErrorOrV<
                                typename std::invoke_result_t<Call, Args...>>)
             return std::invoke(std::forward<Call>(call),
                                std::forward<Args>(args)...);
@@ -78,7 +78,7 @@ inline Error callCheck(Location location, Call &&cb, Args &&...args) noexcept {
     return {};
 }
 
-#define _call(...) ::ap::error::call(_location, __VA_ARGS__)
-#define _callChk(...) ::ap::error::callCheck(_location, __VA_ARGS__)
+#define _call(...) ::rocketride::error::call(_location, __VA_ARGS__)
+#define _callChk(...) ::rocketride::error::callCheck(_location, __VA_ARGS__)
 
-}  // namespace ap::error
+}  // namespace rocketride::error

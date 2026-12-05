@@ -23,11 +23,11 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 template <typename To, typename From>
 To numericCast(From value) noexcept;
 
-}  // namespace ap
+}  // namespace rocketride
 
-#define _nc ::ap::numericCast
+#define _nc ::rocketride::numericCast

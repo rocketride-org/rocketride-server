@@ -29,7 +29,7 @@
 //-----------------------------------------------------------------------------
 #include "base.hpp"
 
-namespace engine::store::filter::baseObjectStore {
+namespace rocketride::store::filter::objstore::base {
 //-------------------------------------------------------------------------
 /// @details
 ///    Checks if the object has changed. It does this by examining the
@@ -82,4 +82,4 @@ Error IBaseInstance::checkChanged(Entry &object) noexcept {
 
     return {};
 }
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

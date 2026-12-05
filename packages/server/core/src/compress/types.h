@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::compress {
+namespace rocketride::compress {
 
 // Note: Changing these values will have implications for stuff written to disk
 // in the infra tag subsystem
@@ -34,4 +34,4 @@ APUTIL_DEFINE_ENUM(Type, 0, 5, NONE = _begin, LZ4, UINT32, FASTPFOR, ZLIB)
 template <Type CompType>
 struct CompApi;
 
-}  // namespace ap::compress
+}  // namespace rocketride::compress

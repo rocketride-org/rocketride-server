@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Defines the object metadata which is a JSON encoded string
@@ -78,4 +78,4 @@ private:
     //-----------------------------------------------------------------
     TAG_OBJECT_METADATA() = delete;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

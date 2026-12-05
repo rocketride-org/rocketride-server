@@ -23,8 +23,8 @@
 
 #pragma once
 
-namespace ap::traits {
+namespace rocketride::traits {
 
 APTRAIT_DEF(FilePath, file::FilePath);
 
-}  // namespace ap::traits
+}  // namespace rocketride::traits

@@ -23,14 +23,18 @@
 
 #include "test.h"
 
+namespace rocketride::util {
+
 TEST_CASE("util::tuple") {
     SECTION("justOdds") {
-        static_assert(util::tuple::justOdds(makeTuple(1, 2, '3', '4', 5)) ==
+        static_assert(tuple::justOdds(makeTuple(1, 2, '3', '4', 5)) ==
                       makeTuple(2, '4'));
     }
 
     SECTION("justEvens") {
-        static_assert(util::tuple::justEvens(makeTuple(1, 2, '3', '4', 5)) ==
+        static_assert(tuple::justEvens(makeTuple(1, 2, '3', '4', 5)) ==
                       makeTuple(1, '3', 5));
     }
 }
+
+}  // namespace rocketride::util

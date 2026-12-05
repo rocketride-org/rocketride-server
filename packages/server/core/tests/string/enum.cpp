@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 APUTIL_DEFINE_ENUM(Stuff, 0, 5, Foo = _begin, Bar,
                    Wut, /* string parse should ignore */
                    Hi,  // comments in enum
@@ -95,3 +97,5 @@ TEST_CASE("string::Enum") {
         }
     }
 }
+
+}  // namespace rocketride::string

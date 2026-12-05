@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // The count object represents a counted number that is rendered
 // as a human delimited string. It will also self initialize to zero.
@@ -259,18 +259,18 @@ protected:
     ValueType m_value;
 };
 
-}  // namespace ap
+}  // namespace rocketride
 
 namespace std {
 // Specialize std::numeric_limits for Count
 template <>
-class numeric_limits<::ap::Count> {
+class numeric_limits<::rocketride::Count> {
 public:
-    static constexpr ::ap::Count min() noexcept {
-        return {::ap::MinValue<::ap::Count::ValueType>};
+    static constexpr ::rocketride::Count min() noexcept {
+        return {::rocketride::MinValue<::rocketride::Count::ValueType>};
     }
-    static constexpr ::ap::Count max() noexcept {
-        return {::ap::MaxValue<::ap::Count::ValueType>};
+    static constexpr ::rocketride::Count max() noexcept {
+        return {::rocketride::MaxValue<::rocketride::Count::ValueType>};
     }
 };
 }  // namespace std

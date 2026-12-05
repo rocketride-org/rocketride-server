@@ -25,13 +25,15 @@
 
 #include "test.h"
 
+namespace rocketride::python {
+
 namespace py = pybind11;
 
 TEST_CASE("python::config") {
-    auto rootDir = application::execDir();
-    auto extensionDir = application::projectDir() ? application::projectDir() / "extension" : "";
-    auto packagesDir = application::projectDir() ? application::projectDir() / "packages" : "";
-    auto nodesDir = application::projectDir() ? application::projectDir() / "nodes" : "";
+    auto rootDir = app::execDir();
+    auto extensionDir = app::projectDir() ? app::projectDir() / "extension" : "";
+    auto packagesDir = app::projectDir() ? app::projectDir() / "packages" : "";
+    auto nodesDir = app::projectDir() ? app::projectDir() / "nodes" : "";
 
     const auto python = localfcn()->Error {
         py::module_ sys = py::module_::import("sys");
@@ -48,7 +50,7 @@ TEST_CASE("python::config") {
 }
 
 TEST_CASE("python::webhook") {
-    REQUIRE_NO_ERROR(engine::python::loadModule("nodes.webhook", true));
+    REQUIRE_NO_ERROR(python::loadModule("nodes.webhook", true));
 }
 
 TEST_CASE("python::isCancelled observes native cancellation") {
@@ -59,14 +61,14 @@ TEST_CASE("python::isCancelled observes native cancellation") {
         // Set just the flag: globalCancel() also arms a process-exit failsafe.
         // Restore it on every exit so other tests are not cancelled.
         util::Guard cancelScope{
-            [&] { ap::async::globalCancelFlag() = true; },
-            [&] { ap::async::globalCancelFlag() = false; }};
+            [&] { async::globalCancelFlag() = true; },
+            [&] { async::globalCancelFlag() = false; }};
         REQUIRE(isCancelled().cast<bool>());
         return {};
     };
 
     REQUIRE_NO_ERROR(callPython(python));
-    REQUIRE_FALSE(ap::async::cancelled());
+    REQUIRE_FALSE(async::cancelled());
 }
 
 TEST_CASE("python::an error keeps its location after the next exception") {
@@ -84,3 +86,5 @@ TEST_CASE("python::an error keeps its location after the next exception") {
     REQUIRE(first.location().function() == "first_fn");
     REQUIRE(second.location().function() == "other_fn");
 }
+
+}  // namespace rocketride::python

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Format options is a general purpose structure used across the string
 // conversion and string format apis. It holds fundamental formatting
@@ -34,7 +34,7 @@ namespace ap {
 struct FormatOptions {
     // Alias pack traits which we use here in certain cases
     template <typename ArgType>
-    using Traits = string::internal::PackTraits<ArgType>;
+    using Traits = string::detail::PackTraits<ArgType>;
 
     // Default assignment and construction
     FormatOptions &operator=(const FormatOptions &) = default;
@@ -350,4 +350,4 @@ private:
     Location m_location;
 };
 
-}  // namespace ap
+}  // namespace rocketride

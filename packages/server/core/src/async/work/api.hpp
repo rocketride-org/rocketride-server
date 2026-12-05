@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async::work {
+namespace rocketride::async::work {
 
 // Submits a callback with args to executed asynchronously in the
 // custom executor instance
@@ -59,4 +59,4 @@ inline ErrorOr<Item> submitRef(Location location, Text name, Cb cb,
         location, _mv(name), Callback{_mv(cb), std::forward<Args>(args)...});
 }
 
-}  // namespace ap::async::work
+}  // namespace rocketride::async::work

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::url {
+namespace rocketride::url {
 //-------------------------------------------------------------------------
 ///	@details
 ///		Encode a url component to comply with www standards
@@ -96,4 +96,4 @@ inline Text decode(TextView src) noexcept {
     return decoded;
 }
 
-}  // namespace ap::url
+}  // namespace rocketride::url

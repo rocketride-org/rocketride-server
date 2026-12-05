@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::stream {
+namespace rocketride::stream {
 Error init() noexcept {
     if (auto ccode = Factory::registerFactory(
             datafile::DataFile::Factory, datanet::DataNet::Factory,
@@ -37,4 +37,4 @@ void deinit() noexcept {
         datafile::DataFile::Factory, datanet::DataNet::Factory,
         zipfile::ZipFile::Factory, zipnet::ZipNet::Factory);
 }
-}  // namespace engine::stream
+}  // namespace rocketride::stream

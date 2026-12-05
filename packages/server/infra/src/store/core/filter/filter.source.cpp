@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 // These methods are used for sending data to the target. They can only
 // be used by an pipe where the endpoint is in source mode
@@ -407,4 +407,4 @@ void IServiceFilterInstance::preprocessPermissions(Entry &object) noexcept {
     auto storedPerms = _fjc<perms::PermissionSet>(object.permissions.get());
     if (storedPerms.hasCcode()) object.changed(true);
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

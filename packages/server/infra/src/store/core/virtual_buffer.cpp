@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		This function will open an overflow file to be used to
@@ -245,4 +245,4 @@ VirtualBuffer::~VirtualBuffer() noexcept {
     // Release the memory buffer
     if (m_pBuffer) Memory::release(&m_pBuffer);
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

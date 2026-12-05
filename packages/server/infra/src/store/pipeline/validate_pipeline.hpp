@@ -23,8 +23,8 @@
 
 #pragma once
 
-namespace engine::store::pipeline {
+namespace rocketride::store::pipeline {
 
 ErrorOr<json::Value> validatePipelineOrComponent(json::Value root) noexcept;
 
-}  // namespace engine::store::pipeline
+}  // namespace rocketride::store::pipeline

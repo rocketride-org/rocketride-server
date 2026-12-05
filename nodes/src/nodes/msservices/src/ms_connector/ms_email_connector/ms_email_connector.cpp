@@ -23,7 +23,7 @@
 
 #include "msservices.hpp"
 
-namespace engine::store::filter::msNode::msEmailNode {
+namespace rocketride::store::filter::msservices::email {
 
 MsEmailNode::MsEmailNode() : MsNode() {}
 
@@ -183,7 +183,7 @@ ErrorOr<MsContainer> MsEmailNode::getPaths(const Text &userId,
 ///		Error or childfolders
 //-----------------------------------------------------------------
 Error MsEmailNode::setConfig(
-    engine::store::IServiceConfig &serviceConfig) noexcept {
+    store::IServiceConfig &serviceConfig) noexcept {
     if (auto ccode = OutlookConfig::__fromJson(
             serviceConfig, m_msConfig,
             serviceConfig.logicalType == outlook::TypeEnterprise))
@@ -204,8 +204,8 @@ Error MsEmailNode::setConfig(
 //-----------------------------------------------------------------
 Error MsEmailNode::getAllUsersEmailsAndFolders(
     const ScanAddObject &callback,
-    const msNode::SetSyncTokenCallBack &setSyncToken,
-    const msNode::GetSyncTokenCallBack &getSyncToken) noexcept {
+    const msservices::SetSyncTokenCallBack &setSyncToken,
+    const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
     auto users = getAllUsers();
     if (users.hasCcode()) return users.ccode();
     for (auto user : users.value()) {
@@ -231,8 +231,8 @@ Error MsEmailNode::getAllUsersEmailsAndFolders(
 //-----------------------------------------------------------------
 Error MsEmailNode::getEmailsAndFolders(
     const Path &path, const ScanAddObject &callback,
-    const msNode::SetSyncTokenCallBack &setSyncToken,
-    const msNode::GetSyncTokenCallBack &getSyncToken) noexcept {
+    const msservices::SetSyncTokenCallBack &setSyncToken,
+    const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
     // Paths are /username/path/
     if (!path.count()) return APERR(Ec::InvalidFormat, "Username missing");
 
@@ -264,7 +264,7 @@ Error MsEmailNode::getEmailsAndFolders(
         pathIdValue = pathId.value();
         entries.splice(
             entries.end(),
-            msEmailContainer::MsEmailContainer::getEntries(parentsContainer));
+            email_container::MsEmailContainer::getEntries(parentsContainer));
     } else {
         pathIdValue = rootEntry.uniqueName();
     }
@@ -277,7 +277,7 @@ Error MsEmailNode::getEmailsAndFolders(
     if (emailPath.hasValue()) {
         // create entries for emails from pathId and append to the list
         auto emailValuesPath =
-            msEmailContainer::MsEmailContainer::getEntries(emailPath.value());
+            email_container::MsEmailContainer::getEntries(emailPath.value());
         auto scanType = emailPath.value().isDelta() ? Entry::SyncScanType::DELTA
                                                     : Entry::SyncScanType::FULL;
         if (entries.empty())
@@ -301,7 +301,7 @@ Error MsEmailNode::getEmailsAndFolders(
             Text folderId(folder[U_STRING_T("id")].as_string());
             Text pathUrl(folder[U_STRING_T("url")].as_string());
             auto folderEntry =
-                msEmailContainer::MsEmailContainer::getFolderEntry(folder);
+                email_container::MsEmailContainer::getFolderEntry(folder);
 
             // folder failed, get next entry
             if (folderEntry.hasCcode()) {
@@ -328,7 +328,7 @@ Error MsEmailNode::getEmailsAndFolders(
                         Entry::SyncScanType::FULL);
                 entries.push_back(folderEntry.value());
                 auto emailEntries =
-                    msEmailContainer::MsEmailContainer::getEntries(
+                    email_container::MsEmailContainer::getEntries(
                         emailValues, rootEntry, pathUrl, folderId);
                 if (emailEntries.size())
                     entries.splice(entries.end(), emailEntries);
@@ -508,7 +508,7 @@ ErrorOr<Text> MsEmailNode::findPathIdAndGetParentsContainer(
 //-----------------------------------------------------------------
 ErrorOr<MsContainer> MsEmailNode::getDeltaFolders(
     const Text &userId, const Text &pathId,
-    const msNode::GetSyncTokenCallBack &getSyncToken) noexcept {
+    const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
     auto token = getSyncToken(_ts(pathId, FOLDER_DELTA_POSTFIX));
     auto tokenValue = token.hasValue() ? token.value() : Text();
     Text encodedUserId = urlEncode(userId, true);
@@ -614,7 +614,7 @@ ErrorOr<Entry> MsEmailNode::getMetaData(const Text &userId,
     if (requests.hasCcode()) return requests.ccode();
 
     auto emailEntry =
-        msEmailContainer::MsEmailContainer::getEntries(requests.value());
+        email_container::MsEmailContainer::getEntries(requests.value());
     if (emailEntry.size() == 1) return emailEntry.back();
     return {};
 }
@@ -839,4 +839,4 @@ ErrorOr<std::vector<Text>> MsEmailNode::getAppRoleAssignments(
 
     return appRoleIds;
 }
-}  // namespace engine::store::filter::msNode::msEmailNode
+}  // namespace rocketride::store::filter::msservices::email

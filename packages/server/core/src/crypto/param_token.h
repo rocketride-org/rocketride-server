@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 // Environment variable holding the deployment secret for parameter tokens
 // (the secureParameters.token of a pipeline component). When it is set, new
@@ -92,4 +92,4 @@ inline ErrorOr<Buffer> paramTokenDecrypt(InputData token) noexcept {
     return paramTokenDecrypt(token, paramTokenSecret());
 }
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

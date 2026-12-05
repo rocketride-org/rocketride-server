@@ -37,7 +37,7 @@
 #include "./unx/base.hpp"
 #endif
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 template <log::Lvl LvlT>
 class IBaseEndpoint;
 template <log::Lvl LvlT>
@@ -109,7 +109,7 @@ protected:
     Error createTargetPath(const Path &path) noexcept;
     virtual Error isObjectUpdateNeeded(const Url &url) noexcept override;
 
-    engine::permission::permissions permissions;
+    perms::permissions permissions;
 };
 
 //-------------------------------------------------------------------------
@@ -128,7 +128,7 @@ public:
     using Parent::Type;
     using typename Parent::FactoryArgs;
 
-    using Path = ap::file::Path;
+    using Path = file::Path;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -160,4 +160,4 @@ public:
     std::unordered_map<Text, perms::PermissionSet> m_folderPermissions;
 #endif
 };
-}  // namespace engine::store::filter::filesys::base
+}  // namespace rocketride::store::filter::filesys::base

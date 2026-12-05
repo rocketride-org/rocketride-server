@@ -32,7 +32,7 @@
 
 #include "./headers.h"
 
-namespace engine::store::filter::baseObjectStore {
+namespace rocketride::store::filter::objstore::base {
 class IBaseEndpoint;
 class IBaseInstance;
 class IBaseGlobal;
@@ -363,7 +363,7 @@ public:
     virtual Error getPermissions(Entry &entry) noexcept override;
     virtual ErrorOr<std::list<Text>> outputPermissions() noexcept override;
 
-    ErrorOr<engine::perms::Rights> getRights(
+    ErrorOr<perms::Rights> getRights(
         const Aws::S3::Model::Permission &permission) noexcept;
     Error mapId(TextView idStr, std::unordered_set<Text> &mappedIds) noexcept;
 
@@ -483,4 +483,4 @@ private:
     mutable async::MutexLock m_lock;
 };
 
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

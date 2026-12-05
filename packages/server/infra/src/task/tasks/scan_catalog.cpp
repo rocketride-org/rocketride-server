@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::task::scan::catalog {
+namespace rocketride::task::scan::catalog {
 //-------------------------------------------------------------------------
 /// @details
 ///     Return url where we are writing the output pipe to
@@ -342,4 +342,4 @@ Error Task::exec() noexcept {
     // Scan it
     return m_scanner.scan(*m_sourceEndpoint);
 }
-}  // namespace engine::task::scan::catalog
+}  // namespace rocketride::task::scan::catalog

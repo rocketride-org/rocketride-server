@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 // Coverage for the Str class in core
 TEST_CASE("string::Str") {
     SECTION("Text") {
@@ -459,3 +461,5 @@ TEST_CASE("string::Str") {
 	}
 #endif
 }
+
+}  // namespace rocketride::string

@@ -25,7 +25,7 @@
 #include <sys/mman.h>
 #include <sys/file.h>
 
-namespace ap::file::stream {
+namespace rocketride::file::stream {
 
 class File {
 public:
@@ -310,4 +310,4 @@ private:
     bool m_locked = {};
 };
 
-}  // namespace ap::file::stream
+}  // namespace rocketride::file::stream

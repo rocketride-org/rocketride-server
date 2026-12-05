@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 class Keyring {
 public:
@@ -133,4 +133,4 @@ protected:
     std::vector<Key> m_keys;
 };
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

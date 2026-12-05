@@ -24,7 +24,7 @@
 #pragma once
 #pragma comment(lib, "Activeds.lib")
 
-namespace engine::perms::adsi {
+namespace rocketride::perms::adsi {
 
 _COM_SMARTPTR_TYPEDEF(IDirectoryObject, __uuidof(IDirectoryObject));
 
@@ -93,4 +93,4 @@ protected:
     mutable Utf16 m_dn;
 };
 
-}  // namespace engine::perms::adsi
+}  // namespace rocketride::perms::adsi

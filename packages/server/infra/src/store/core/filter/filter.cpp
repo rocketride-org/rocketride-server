@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @brief Destructor for IServiceFilterGlobal.
 /// @details
@@ -91,4 +91,4 @@ Error IServiceFilterInstance::endFilterInstance() noexcept {
     if (m_pIOBuffer) Memory::release(&m_pIOBuffer);
     return {};
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

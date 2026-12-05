@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #include "msservices.hpp"
 
-namespace engine::store::filter::outlook {
+namespace rocketride::store::filter::outlook {
 using namespace utility;
 
 //-------------------------------------------------------------------------
@@ -70,7 +70,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
     if (deleted) return {};
 
     // Do not call beginEndpoint/endEndpoint for commitScan
-    if (config.jobConfig["type"].asString() != task::commitScan::Task::Type) {
+    if (config.jobConfig["type"].asString() != task::commit_scan::Task::Type) {
         auto ccode = createClient(this);
         if (ccode.hasCcode()) return ccode.ccode();
 
@@ -137,10 +137,10 @@ Error IFilterEndpoint::setConfig(const json::Value &jobConfig,
 Error IFilterEndpoint::scanObjects(Path &path,
                                    const ScanAddObject &callback) noexcept {
     // Create getSyncToken callback
-    const msNode::GetSyncTokenCallBack getSyncTokenFn =
+    const msservices::GetSyncTokenCallBack getSyncTokenFn =
         [this](TextView key) -> ErrorOr<Text> { return getSyncToken(key); };
     // Create setSyncToken callback
-    const msNode::SetSyncTokenCallBack setSyncTokenFn =
+    const msservices::SetSyncTokenCallBack setSyncTokenFn =
         [this](TextView key, TextView value) -> Error {
         return setSyncToken(key, value);
     };
@@ -223,4 +223,4 @@ Error IFilterInstance::getClient() noexcept {
     return {};
 }
 
-}  // namespace engine::store::filter::outlook
+}  // namespace rocketride::store::filter::outlook

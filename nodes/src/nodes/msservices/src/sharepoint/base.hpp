@@ -28,12 +28,12 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store::filter::sharepoint {
+namespace rocketride::store::filter::sharepoint {
 using namespace utility;
 using namespace web::http;
 using namespace web::http::client;
-using namespace engine::store::filter::msNode;
-using namespace engine::store::filter::msNode::msSharepointNode;
+using namespace rocketride::store::filter::msservices;
+using namespace rocketride::store::filter::msservices::sharepoint;
 //-------------------------------------------------------------------------
 /// @details
 ///		Declare our factory info
@@ -284,4 +284,4 @@ private:
     //-----------------------------------------------------------------
     bool m_updateObject = false;
 };
-}  // namespace engine::store::filter::sharepoint
+}  // namespace rocketride::store::filter::sharepoint

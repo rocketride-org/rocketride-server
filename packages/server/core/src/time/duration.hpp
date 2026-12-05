@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::time {
+namespace rocketride::time {
 
 // Import std::chrono components
 using std::chrono::duration;
@@ -200,4 +200,4 @@ inline bool operator!=(const duration<Rep, Period> &lhs,
     return duration_cast<nanoseconds>(lhs) != rhs.asNanoseconds();
 }
 
-}  // namespace ap::time
+}  // namespace rocketride::time

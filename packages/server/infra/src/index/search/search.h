@@ -23,13 +23,13 @@
 
 #pragma once
 
-namespace engine::index::search {
+namespace rocketride::index::search {
 bool anyExist(QueryCtx& ctx, const WordIdSet& wordIds) noexcept;
 bool allExist(QueryCtx& ctx, const WordVariationList& variations) noexcept;
 bool phraseExists(QueryCtx& ctx, const WordVariationList& phrase) noexcept;
 bool sequenceExists(QueryCtx& ctx, const WordIdList& sequence) noexcept;
 bool existsNear(QueryCtx& ctx, const WordVariationList& variations) noexcept;
-bool matchesGlob(QueryCtx& ctx, const globber::Glob& glob) noexcept;
+bool matchesGlob(QueryCtx& ctx, const glob::Glob& glob) noexcept;
 bool matchesRegularExpression(QueryCtx& ctx, const std::regex& regex) noexcept;
 
 template <typename ContainerT = std::vector<Text>>
@@ -40,4 +40,4 @@ WordIdSet lookupWordIds(const WordDbRead& db,
 Opt<WordIdList> lookupSequence(const WordDbRead& db,
                                const std::vector<Text>& words) noexcept;
 
-}  // namespace engine::index::search
+}  // namespace rocketride::index::search

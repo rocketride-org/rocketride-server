@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 _const auto UnxSep = '/';
 _const auto WinSep = '\\';
@@ -35,4 +35,4 @@ _const auto isSep(const T &sep) noexcept {
     return sep == WinSep || sep == UnxSep;
 }
 
-}  // namespace ap::file
+}  // namespace rocketride::file

@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 TEST_CASE("string::chrapi") {
     SECTION("Utf8") {
         SECTION("Utf8eql") {
@@ -240,3 +242,5 @@ TEST_CASE("string::chrapi") {
         }
     }
 }
+
+}  // namespace rocketride::string

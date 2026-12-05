@@ -23,8 +23,10 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 TEST_CASE("string::unicode::utfSubstr") {
-    using namespace string::unicode;
+    using namespace unicode;
 
     // A surrogate pair, "tetragram for centre", U+1D306 (𝌆)
     const auto tetragram = u"\xd834\xdf06"_tv;
@@ -221,3 +223,5 @@ TEST_CASE("string::unicode::utfSubstr") {
         *utfSubstr<SubstrMode::Utf16>(text, expectedRightOffsets.utf16Chars, 1,
                                       substrOffsets, substrLengths));
 }
+
+}  // namespace rocketride::string

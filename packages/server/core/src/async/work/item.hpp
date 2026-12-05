@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async::work {
+namespace rocketride::async::work {
 
 // A work item holds a callback, and represents a pending piece of work
 // which is outstanding in a work executor
@@ -82,4 +82,4 @@ private:
     ItemCtxPtr m_ctx;
 };
 
-}  // namespace ap::async::work
+}  // namespace rocketride::async::work

@@ -23,38 +23,42 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 // Coverage for the tostring suite of apis
 TEST_CASE("string::urlEncode") {
     SECTION("Simple strings") {
-        REQUIRE(ap::string::urlEncode("test") == "test");
-        REQUIRE(ap::string::urlEncode("ThisIsATest") == "ThisIsATest");
+        REQUIRE(string::urlEncode("test") == "test");
+        REQUIRE(string::urlEncode("ThisIsATest") == "ThisIsATest");
     }
 
     SECTION("String with space") {
-        REQUIRE(ap::string::urlEncode("test string") == "test%20string");
-        REQUIRE(ap::string::urlEncode("This Is A Test") ==
+        REQUIRE(string::urlEncode("test string") == "test%20string");
+        REQUIRE(string::urlEncode("This Is A Test") ==
                 "This%20Is%20A%20Test");
     }
 
     SECTION("String with slash to bypass") {
-        REQUIRE(ap::string::urlEncode("test/string") == "test/string");
-        REQUIRE(ap::string::urlEncode("This/Is/A/Test") == "This/Is/A/Test");
+        REQUIRE(string::urlEncode("test/string") == "test/string");
+        REQUIRE(string::urlEncode("This/Is/A/Test") == "This/Is/A/Test");
     }
 
     SECTION("String with slash to encode") {
-        REQUIRE(ap::string::urlEncode("test/string", true) == "test%2Fstring");
-        REQUIRE(ap::string::urlEncode("This/Is/A/Test", true) ==
+        REQUIRE(string::urlEncode("test/string", true) == "test%2Fstring");
+        REQUIRE(string::urlEncode("This/Is/A/Test", true) ==
                 "This%2FIs%2FA%2FTest");
     }
 
     SECTION("Filename") {
-        REQUIRE(ap::string::urlEncode(
+        REQUIRE(string::urlEncode(
                     "1096-9888(200006)35:6<659::aid-jms5>3.0.co;2-v.pdf") ==
                 "1096-9888%28200006%2935%3A6%3C659%3A%3Aaid-jms5%3E3.0.co%3B2-"
                 "v.pdf");
-        REQUIRE(ap::string::urlEncode("1096-9888%28200006%2935%3A6%3C659%3A%"
+        REQUIRE(string::urlEncode("1096-9888%28200006%2935%3A6%3C659%3A%"
                                       "3Aaid-jms5%3E3.0.co%3B2-v.pdf") ==
                 "1096-9888%2528200006%252935%253A6%253C659%253A%253Aaid-jms5%"
                 "253E3.0.co%253B2-v.pdf");
     }
 }
+
+}  // namespace rocketride::string

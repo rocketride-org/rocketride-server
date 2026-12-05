@@ -23,8 +23,12 @@
 
 #include "test.h"
 
+namespace rocketride::log {
+
 TEST_CASE("log::Colors") {
     SECTION("LOG") {
         for (auto c : Color{}) LOG(Test, c, colorName(c));
     }
 }
+
+}  // namespace rocketride::log

@@ -30,7 +30,7 @@
 //-----------------------------------------------------------------------------
 #include "base.hpp"
 
-namespace engine::store::filter::baseObjectStore {
+namespace rocketride::store::filter::objstore::base {
 //---------------------------------------------------------------------
 /// @details
 ///        Get the cached scan client, creating it on first use. The
@@ -246,4 +246,4 @@ Error IBaseEndpoint::processBuckets(const SharedPtr<Aws::S3::S3Client> &client,
 
     return {};
 }
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

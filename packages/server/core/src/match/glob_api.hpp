@@ -40,7 +40,7 @@
 //		$Id: fnmatch.c,v 1.3 1997/08/19 02:34:30 jdp Exp $
 //
 
-namespace ap::globber {
+namespace rocketride::glob {
 
 // Flags to specify to glob match
 class GlobFlags {
@@ -222,4 +222,4 @@ inline bool glob(TextView pattern, TextView subject) noexcept {
                                        subject.begin(), subEnd);
 }
 
-}  // namespace ap::globber
+}  // namespace rocketride::glob

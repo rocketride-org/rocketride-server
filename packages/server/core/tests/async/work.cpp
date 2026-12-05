@@ -23,11 +23,11 @@
 
 #include "test.h"
 
-using namespace async;
+namespace rocketride::async {
 
 TEST_CASE("async::work") {
     SECTION("Basic") {
-        auto logScope = enableTestLogging(Lvl::Work, Lvl::WorkExec);
+        auto logScope = test::enableTestLogging(Lvl::Work, Lvl::WorkExec);
         std::vector<int> stuff;
         auto item = work::submit(_location, "Do stuff", [&]() noexcept {
             for (auto i : util::makeRange<0, 10>()) stuff.push_back(i);
@@ -42,7 +42,7 @@ TEST_CASE("async::work") {
             bool completed = false;
         };
 
-        auto logScope = enableTestLogging(Lvl::Work, Lvl::WorkExec);
+        auto logScope = test::enableTestLogging(Lvl::Work, Lvl::WorkExec);
 #if ROCKETRIDE_BUILD_DEBUG
         std::vector<AddWork> items(100);
 #else
@@ -74,7 +74,7 @@ TEST_CASE("async::work") {
     }
 
     SECTION("DestructJoin") {
-        auto logScope = enableTestLogging(Lvl::Work, Lvl::WorkExec);
+        auto logScope = test::enableTestLogging(Lvl::Work, Lvl::WorkExec);
         auto ptr = makeShared<int>(5);
         auto scopedCall = [&] {
             async::sleep(1s);
@@ -85,9 +85,9 @@ TEST_CASE("async::work") {
     }
 
     SECTION("Results") {
-        std::vector<async::work::Item> tasks;
+        std::vector<work::Item> tasks;
         for (auto i = 0; i < 500; i++) {
-            tasks.emplace_back(*async::work::submit(
+            tasks.emplace_back(*work::submit(
                 _location, "Hi", [&, i] { return _fmt("Yo{}!", i); }));
         }
 
@@ -101,13 +101,13 @@ TEST_CASE("async::work") {
     SECTION("Error propagation") {
         SUBSECTION("Callback returns void") {
             // Base case
-            _using(auto item = async::work::submit(_location, "Test",
+            _using(auto item = work::submit(_location, "Test",
                                                    []() noexcept { ; })) {
                 REQUIRE_NOTHROW(*item->join());
             }
 
             // Callback throws
-            _using(auto item = async::work::submit(_location, "Test", []() {
+            _using(auto item = work::submit(_location, "Test", []() {
                        APERR_THROW(Ec::Unexpected);
                    })) {
                 REQUIRE(item->join() == Ec::Unexpected);
@@ -117,13 +117,13 @@ TEST_CASE("async::work") {
         SUBSECTION("Callback returns Error") {
             // Base case
             _using(
-                auto item = async::work::submit(
+                auto item = work::submit(
                     _location, "Test", []() noexcept -> Error { return {}; })) {
                 REQUIRE_NOTHROW(*item->join());
             }
 
             // Callback returns Error
-            _using(auto item = async::work::submit(
+            _using(auto item = work::submit(
                        _location, "Test", []() noexcept -> Error {
                            return APERR(Ec::Unexpected);
                        })) {
@@ -131,7 +131,7 @@ TEST_CASE("async::work") {
             }
 
             // Callback throws
-            _using(auto item = async::work::submit(
+            _using(auto item = work::submit(
                        _location, "Test",
                        []() -> Error { APERR_THROW(Ec::Unexpected); })) {
                 REQUIRE(item->join() == Ec::Unexpected);
@@ -141,20 +141,22 @@ TEST_CASE("async::work") {
 #if 0
 		SUBSECTION("Callback returns ErrorOr") {
 			// Base case
-			_using (auto item = async::work::submit(_location, "Test", []() noexcept -> ErrorOr<int> { return 0; })) {
+			_using (auto item = work::submit(_location, "Test", []() noexcept -> ErrorOr<int> { return 0; })) {
 				REQUIRE_NOTHROW(*item->join());
 			}
 
 			// Callback returns Error
-			_using (auto item = async::work::submit(_location, "Test", []() noexcept -> ErrorOr<int> { return APERR(Ec::Unexpected); })) {
+			_using (auto item = work::submit(_location, "Test", []() noexcept -> ErrorOr<int> { return APERR(Ec::Unexpected); })) {
 				REQUIRE(item->join() == Ec::Unexpected);
 			}
 
 			// Callback throws
-			_using (auto item = async::work::submit(_location, "Test", []() -> ErrorOr<int> { APERR_THROW(Ec::Unexpected); })) {
+			_using (auto item = work::submit(_location, "Test", []() -> ErrorOr<int> { APERR_THROW(Ec::Unexpected); })) {
 				REQUIRE(item->join() == Ec::Unexpected);
 			}		
 		}
 #endif
     }
 }
+
+}  // namespace rocketride::async

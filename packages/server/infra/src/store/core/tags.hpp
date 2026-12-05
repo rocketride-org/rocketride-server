@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 // Tag definitions - pack all tag structures as they are stored
 // and need to be cross platform
 #pragma pack(push, 1)
@@ -83,7 +83,7 @@ enum TAG_ATTRIBUTES : Dword {
     NO_COPY = BIT(2),         // On a copy TAG <=> TAG, do not copy this tag
     INSTANCE_DATA = BIT(3)    // Tag represents instance specific data
 };
-}  // namespace engine::store
+}  // namespace rocketride::store
 
 #include "./tags/tag.hpp"
 #include "./tags/tag_data.hpp"
@@ -101,7 +101,7 @@ enum TAG_ATTRIBUTES : Dword {
 #include "./tags/tag_compressed.hpp"
 #include "./tags/tag_hash.hpp"
 
-namespace engine::store {
+namespace rocketride::store {
 static_assert(sizeof(TAG_ID) == sizeof(Dword),
               "TAG_ID must be same size as Dword");
 static_assert(sizeof(TAG) == 16, "TAG header is not 16 bytes");
@@ -201,4 +201,4 @@ getTagStreamDataType(TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE type) noexcept {
             return "Invalid type";
     }
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

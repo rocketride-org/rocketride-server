@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-namespace engine::python {
+namespace rocketride::python {
 namespace py = pybind11;
 
 //-------------------------------------------------------------
@@ -131,4 +131,4 @@ void setJsonValue(json::Value &target,
     } else
         throw std::invalid_argument("Unsupported value type");
 }
-}  // namespace engine::python
+}  // namespace rocketride::python

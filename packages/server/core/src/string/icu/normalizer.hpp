@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string::icu {
+namespace rocketride::string::icu {
 // Unicode normalization forms
 enum class NormalizationForm {
     NFD,
@@ -172,4 +172,4 @@ auto isNormalized(const Str<ChrT, TraitsT> &text,
     return isNormalized(_cast<StrView<ChrT, TraitsT>>(text), form);
 }
 
-}  // namespace ap::string::icu
+}  // namespace rocketride::string::icu

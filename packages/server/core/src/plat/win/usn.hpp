@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 // Types for UsnWalker class which is required to make sure the
 // static constexpr function is available to the UsnWalker class
@@ -102,7 +102,7 @@ public:
     // Open a volume assuming the volume supports journalling and the
     // caller has administrative privileges to access the journalling
     Error open(const file::Path &path) noexcept {
-        if (!application::elevated())
+        if (!app::elevated())
             return APERRT(Ec::ElevationRequired, "Must run as administrator",
                           path);
 
@@ -611,4 +611,4 @@ private:
     Opt<ParseBuffer> m_buffer;
 };
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

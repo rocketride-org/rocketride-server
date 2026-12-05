@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::updateObjects {
+namespace rocketride::task::update_objects {
 //-------------------------------------------------------------------------
 /// @details
 ///		The instance task runs the the pipeline to sign and index
@@ -80,4 +80,4 @@ public:
     //-----------------------------------------------------------------
     Error processItem(Entry &entry) noexcept override;
 };
-}  // namespace engine::task::updateObjects
+}  // namespace rocketride::task::update_objects

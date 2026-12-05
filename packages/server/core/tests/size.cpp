@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride {
+
 TEST_CASE("size::size") {
     SECTION("ToString") {
         REQUIRE(_ts(1_mb) == "1MB");
@@ -62,3 +64,5 @@ TEST_CASE("size::size") {
         REQUIRE(_fsh<Size>("48bf") == 0x48bf);
     }
 }
+
+}  // namespace rocketride

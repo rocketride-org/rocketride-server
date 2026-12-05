@@ -103,7 +103,7 @@ license you like.
  * It is an internal header that must not be exposed.
  */
 
-namespace ap::json {
+namespace rocketride::json {
 static char getDecimalPoint() {
 #ifdef NO_LOCALE_SUPPORT
     return '\0';
@@ -194,7 +194,7 @@ static inline void fixNumericLocaleInput(char *begin, char *end) {
     }
 }
 
-}  // namespace ap::json
+}  // namespace rocketride::json
 
 #endif  // LIB_JSONCPP_JSON_TOOL_H_INCLUDED
 
@@ -256,7 +256,7 @@ static inline void fixNumericLocaleInput(char *begin, char *end) {
 static int const stackLimit_g = 1000;
 static int stackDepth_g = 0;  // see readValue()
 
-namespace ap::json {
+namespace rocketride::json {
 
 #if __cplusplus >= 201103L || (defined(_CPPLIB_VER) && _CPPLIB_VER >= 520)
 typedef std::unique_ptr<CharReader> CharReaderPtr;
@@ -2183,7 +2183,7 @@ JSONCPP_ISTREAM &operator>>(JSONCPP_ISTREAM &sin, Value &root) {
     return sin;
 }
 
-}  // namespace ap::json
+}  // namespace rocketride::json
 
 // ///////////////////////////////////////////////
 // End of content of file: src/lib_json/json_reader.cpp
@@ -2200,7 +2200,7 @@ JSONCPP_ISTREAM &operator>>(JSONCPP_ISTREAM &sin, Value &root) {
 
 // included by json_value.cpp
 
-namespace ap::json {
+namespace rocketride::json {
 
 // ////////////////////////////////////////////
 // ////////////////////////////////////////////
@@ -2349,7 +2349,7 @@ ValueIterator &ValueIterator::operator=(const SelfType &other) {
     return *this;
 }
 
-}  // namespace ap::json
+}  // namespace rocketride::json
 
 // ///////////////////////////////////////////////
 // End of content of file: src/lib_json/json_valueiterator.inl
@@ -2382,7 +2382,7 @@ ValueIterator &ValueIterator::operator=(const SelfType &other) {
 
 #define JSON_ASSERT_UNREACHABLE assert(false)
 
-namespace ap::json {
+namespace rocketride::json {
 
 // This is a walkaround to avoid the static initialization of Value::null.
 // kNull must be word-aligned to avoid crashing on ARM.  We use an alignment of
@@ -2530,7 +2530,7 @@ static inline void releasePrefixedStringValue(char *value) { free(value); }
 static inline void releaseStringValue(char *value, unsigned) { free(value); }
 #endif  // JSONCPP_USING_SECURE_MEMORY
 
-}  // namespace ap::json
+}  // namespace rocketride::json
 
 // ////////////////////////////////////////////
 // ////////////////////////////////////////////
@@ -2544,7 +2544,7 @@ static inline void releaseStringValue(char *value, unsigned) { free(value); }
 #include "json_valueiterator.inl"
 #endif  // if !defined(JSON_IS_AMALGAMATION)
 
-namespace ap::json {
+namespace rocketride::json {
 
 // Never thrown - throwRuntimeError/throwLogicError below route through
 // APERR_THROW instead - but the class is part of the exported ABI, which
@@ -3946,7 +3946,7 @@ Value &Path::make(Value &root) const {
     return *node;
 }
 
-}  // namespace ap::json
+}  // namespace rocketride::json
 
 // ///////////////////////////////////////////////
 // End of content of file: src/lib_json/json_value.cpp
@@ -4033,7 +4033,7 @@ Value &Path::make(Value &root) const {
 #pragma warning(disable : 4996)
 #endif
 
-namespace ap::json {
+namespace rocketride::json {
 
 #if __cplusplus >= 201103L || (defined(_CPPLIB_VER) && _CPPLIB_VER >= 520)
 typedef std::unique_ptr<StreamWriter> StreamWriterPtr;
@@ -5166,7 +5166,7 @@ JSONCPP_OSTREAM &operator<<(JSONCPP_OSTREAM &sout, Value const &root) {
     return sout;
 }
 
-}  // namespace ap::json
+}  // namespace rocketride::json
 
 // ///////////////////////////////////////////////
 // End of content of file: src/lib_json/json_writer.cpp

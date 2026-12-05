@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::log {
+namespace rocketride::log {
 
 // Here we define the log options structure, basically a collection
 // of flags which can be loaded from json some way
@@ -100,4 +100,4 @@ struct Options {
 
 ROCKETRIDE_CORE_SHARED Options &options() noexcept;
 
-}  // namespace ap::log
+}  // namespace rocketride::log

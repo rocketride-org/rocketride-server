@@ -25,7 +25,7 @@
 
 namespace {
 
-using namespace ap;
+using namespace rocketride;
 
 file::Path &actualCrashDumpLocation() noexcept {
     static file::Path dir = std::filesystem::temp_directory_path();
@@ -34,10 +34,10 @@ file::Path &actualCrashDumpLocation() noexcept {
 
 }  // namespace
 
-namespace ap::dev {
+namespace rocketride::dev {
 
 // Crash dumps hold process memory, so the engine writes them only when asked
-application::Opt Dumps{"--dumps"};
+app::Opt Dumps{"--dumps"};
 
 bool dumpsEnabled() noexcept {
     // Read like the --log.* switches, except that a value which is not a
@@ -93,14 +93,14 @@ Text createCrashDumpName(TextView extension) noexcept {
     StackTextVector components;
 
     // Name dumps with the EXE name
-    components.emplace_back(application::execPath().fileName(true));
+    components.emplace_back(app::execPath().fileName(true));
 
     // Include the version and build hash (if known), which helps with
     // identifying the corresponding symbols
-    if (auto version = application::projectVersion())
+    if (auto version = app::projectVersion())
         components.emplace_back(_mv(version));
 
-    if (auto buildHash = application::buildHash())
+    if (auto buildHash = app::buildHash())
         components.emplace_back(_mv(buildHash));
 
     // Hostname
@@ -126,4 +126,4 @@ Text createCrashDumpName(TextView extension) noexcept {
     return string::concat(components, "."_tv);
 }
 
-}  // namespace ap::dev
+}  // namespace rocketride::dev

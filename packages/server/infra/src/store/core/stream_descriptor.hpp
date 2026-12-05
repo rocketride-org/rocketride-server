@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 
 //-------------------------------------------------------------------------
 /// @details
@@ -89,4 +89,4 @@ inline json::Value buildStreamDescriptor(const Entry &entry,
     return desc;
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

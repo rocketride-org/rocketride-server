@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-using namespace ap::file;
+namespace rocketride::file {
 
 namespace {
 
@@ -98,8 +98,6 @@ ErrorOr<bool> getMountInfo(const Path &path, wchar_t *const buffer,
 }
 }  // namespace
 
-namespace ap::file {
-
 // Returns drive information given a path.
 ErrorOr<MntEntInfo> getMntEntInfo(const Path &path) noexcept {
     StackUtf16 buffer;
@@ -126,4 +124,4 @@ bool isOnRemovableDrive(const Path &path) noexcept {
     return info.value();
 }
 
-}  // namespace ap::file
+}  // namespace rocketride::file

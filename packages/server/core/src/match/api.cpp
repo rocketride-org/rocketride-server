@@ -26,7 +26,7 @@
 //
 #include <core.h>
 
-namespace ap::globber {
+namespace rocketride::glob {
 // All matchers in rocketride are allowed to start with an os
 // qualifier, this qualifier is the os name within <>'s, the
 // name itself can be a glob, this function will attempt to
@@ -77,7 +77,7 @@ Error createPathMatcher(Text path, uint32_t flags, Glob &matcher,
     path.replace(file::WinSep, file::GenSep);
 
     // Extract the os qualifier if one is set
-    if (auto osType = globber::parseAndRemoveOsQualifier(path); osType) {
+    if (auto osType = glob::parseAndRemoveOsQualifier(path); osType) {
         // So it does specify an os, if it doesn't match ours silently
         // return 0 but don't populate the match
         if (osType.value() != plat::CurrentType) return {};
@@ -96,4 +96,4 @@ Error createPathMatcher(Text path, uint32_t flags, Glob &matcher,
 bool containsWildcard(const Text &pattern) noexcept {
     return pattern.find_first_of("*?["_t) != Text::npos;
 }
-}  // namespace ap::globber
+}  // namespace rocketride::glob

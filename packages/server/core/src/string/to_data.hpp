@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 template <typename ChrT, typename TraitsT, typename AllocT, typename In>
 inline void __fromData(Str<ChrT, TraitsT, AllocT> &str,
@@ -65,4 +65,4 @@ inline void __toData(const Str<ChrT, TraitsT, AllocT> &str,
     }
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string

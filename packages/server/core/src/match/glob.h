@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::globber {
+namespace rocketride::glob {
 
 // A glob is a precompiled pattern definition of
 // type a-typical glob syntax, we used the BSD version
@@ -319,4 +319,4 @@ private:
     bool m_caseAware;
 };
 
-}  // namespace ap::globber
+}  // namespace rocketride::glob

@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 //-----------------------------------------------------------------
 /// @details
 ///		Scan objects
@@ -44,12 +44,12 @@ Error IPythonEndpointBase::scanObjects(Path &path,
 
         // Generate a python callback
         const py::cpp_function pythonCallback = localfcn(py::dict & obj)->int {
-            if (ap::async::cancelled()) {
+            if (async::cancelled()) {
                 pendingError = APERR(Ec::Cancelled, "Scan cancelled");
                 return -1;
             }
 
-            engine::python::pyjson dict{obj};
+            python::pyjson dict{obj};
 
             // Create an entry to pass to the scan callback
             Entry entry;
@@ -93,7 +93,7 @@ Error IPythonEndpointBase::scanObjects(Path &path,
             }
 
             // unlock the GIL
-            engine::python::UnlockPython unlock;
+            python::UnlockPython unlock;
             // Call our scan object callback
             if (pendingError = callback(entry))
                 return -1;
@@ -110,11 +110,11 @@ Error IPythonEndpointBase::scanObjects(Path &path,
         m_pyEndpoint.attr("scanObjects")(strPath, pythonCallback);
         // A long-running source can observe cancellation without ever
         // emitting an object (and therefore without calling pythonCallback).
-        return pendingError || ap::async::cancelled(_location);
+        return pendingError || async::cancelled(_location);
     };
 
     // Call the python code
     return callPython(python);
 }
 
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

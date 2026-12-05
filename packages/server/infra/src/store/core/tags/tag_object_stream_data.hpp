@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Stream data block, actual data from the object
@@ -69,4 +69,4 @@ private:
     //-----------------------------------------------------------------
     TAG_OBJECT_STREAM_DATA() = delete;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

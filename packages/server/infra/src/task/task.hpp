@@ -23,15 +23,15 @@
 
 #pragma once
 
-namespace engine::task {
+namespace rocketride::task {
 //-------------------------------------------------------------------------
 // We use the store ** A LOT **, so include it
 //-------------------------------------------------------------------------
-using namespace engine::store;
-}  // namespace engine::task
+using namespace rocketride::store;
+}  // namespace rocketride::task
 
 //-----------------------------------------------------------------------------
-// Includes all the header files to support the engine::task namespace
+// Includes all the header files to support the rocketride::task namespace
 //-----------------------------------------------------------------------------
 #include "./core/task.hpp"
 #include "./core/pipetask.hpp"
@@ -64,11 +64,11 @@ using namespace engine::store;
 #include "./tasks/transform.hpp"
 #include "./tasks/validate_regex.hpp"
 
-namespace engine::task {
+namespace rocketride::task {
 //-------------------------------------------------------------------------
 // We use the store ** A LOT **, so include it
 //-------------------------------------------------------------------------
-using namespace engine::store;
+using namespace rocketride::store;
 
 //-------------------------------------------------------------------------
 // The main core task runner
@@ -94,4 +94,4 @@ static inline FormatOptions defFormatOptions(
     uint32_t additionalFlags = {}) noexcept {
     return {DefFormatFlags | additionalFlags, 0, '*'};
 }
-}  // namespace engine::task
+}  // namespace rocketride::task

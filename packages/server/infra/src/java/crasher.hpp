@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::java {
+namespace rocketride::java {
 
 // Utility class for forcing crashes within the JVM
 class Crasher final {
@@ -54,4 +54,4 @@ public:
     }
 };
 
-}  // namespace engine::java
+}  // namespace rocketride::java

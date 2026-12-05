@@ -23,11 +23,11 @@
 
 #pragma once
 
-namespace engine::store::scan {
+namespace rocketride::store::scan {
 //-------------------------------------------------------------------------
 // Use the standard file path
 //-------------------------------------------------------------------------
-using Path = ap::file::Path;
+using Path = file::Path;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -225,4 +225,4 @@ protected:
     //-----------------------------------------------------------------
     bool m_directMode = false;
 };
-}  // namespace engine::store::scan
+}  // namespace rocketride::store::scan

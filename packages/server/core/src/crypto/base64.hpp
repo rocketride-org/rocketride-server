@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 // Base64 encoded table, the way this works is, during decode operations
 // the offset of each found character is itself a character
@@ -130,4 +130,4 @@ inline ErrorOr<Buffer> base64Decode(TextView input) noexcept {
     return Buffer(_reCast<const uint8_t *>(result.data()), result.length());
 }
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task {
+namespace rocketride::task {
 //-------------------------------------------------------------------------
 // Define our schema description
 //-------------------------------------------------------------------------
@@ -58,7 +58,7 @@ struct PipeTaskHeader {
     ///	@details
     ///		The version of the engine
     //-----------------------------------------------------------------
-    Text engineVersion = application::projectVersion();
+    Text engineVersion = app::projectVersion();
 
     //-----------------------------------------------------------------
     ///	@details
@@ -325,4 +325,4 @@ private:
     async::ThreadedQueue<Entry> m_queue;
 };
 
-}  // namespace engine::task
+}  // namespace rocketride::task

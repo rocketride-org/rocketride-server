@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::dev {
+namespace rocketride::dev {
 
 inline Error dumpProcess() noexcept {
     // Without --dumps there is nothing to write, as on Unix
@@ -32,4 +32,4 @@ inline Error dumpProcess() noexcept {
     return plat::createMinidump();
 }
 
-}  // namespace ap::dev
+}  // namespace rocketride::dev

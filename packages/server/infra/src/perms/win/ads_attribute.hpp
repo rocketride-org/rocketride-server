@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::perms::adsi {
+namespace rocketride::perms::adsi {
 
 template <ADSTYPE AdsiValueType>
 class Attribute abstract {
@@ -256,4 +256,4 @@ public:
     }
 };
 
-}  // namespace engine::perms::adsi
+}  // namespace rocketride::perms::adsi

@@ -25,6 +25,8 @@
 
 #include "test.h"
 
+namespace rocketride::store {
+
 namespace py = pybind11;
 
 namespace {
@@ -401,7 +403,7 @@ TEST_CASE("store::Services") {
     SECTION("custom services: rocketlib") {
         const auto python = localfcn()->Error {
             py::module_::import("__main__").attr("custom") =
-                engine::python::pyjson::jsonToDict(customNode("custom_py"));
+                python::pyjson::jsonToDict(customNode("custom_py"));
             py::exec(R"(
 import engLib, rocketlib, json
 assert 'custom_py' in rocketlib.getServiceDefinitions(custom=[custom])['services']
@@ -485,3 +487,5 @@ Text registeredType() {
 }
 
 }  // namespace
+
+}  // namespace rocketride::store

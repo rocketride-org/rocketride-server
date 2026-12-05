@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 // A mount info is what we create when mount information is requested.
 // It holds the metadata for the mount such as volume type and options.
@@ -42,4 +42,4 @@ ErrorOr<MntEntInfo> getMntEntInfo(const Path &path) noexcept;
 // Given a file path, obtain if the underlying mounting path is removable.
 bool isOnRemovableDrive(const Path &path) noexcept;
 
-}  // namespace ap::file
+}  // namespace rocketride::file

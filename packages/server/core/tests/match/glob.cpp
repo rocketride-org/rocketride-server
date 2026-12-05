@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::glob {
+
 TEST_CASE("Glob match tests") {
     SECTION("Regex reference test") {
         Text expr = "john";
@@ -32,7 +34,7 @@ TEST_CASE("Glob match tests") {
     }
 
     SECTION("Path delimiter threshold check") {
-        auto glob = globber::Glob("C:/ProgramData/rocketride/agent/control", 0);
+        auto glob = Glob("C:/ProgramData/rocketride/agent/control", 0);
         REQUIRE(glob.valid());
         REQUIRE(
             glob.matches("C:/ProgramData/rocketride/agent/control/Appl "
@@ -45,14 +47,14 @@ TEST_CASE("Glob match tests") {
     }
 
     SECTION("Wild single trailing range") {
-        auto glob = globber::Glob("*[s]", 0);
+        auto glob = Glob("*[s]", 0);
         REQUIRE(glob.valid());
         REQUIRE(glob.matches("js"));
         REQUIRE(!glob.matches("ja"));
     }
 
     SECTION("Range wild any interleaved") {
-        auto glob = globber::Glob("[w]*[w]*[w]*[s]", 0);
+        auto glob = Glob("[w]*[w]*[w]*[s]", 0);
         REQUIRE(glob.valid());
         REQUIRE(!glob.matches("wjwaw"));
         REQUIRE(glob.matches("wjwaws"));
@@ -60,13 +62,13 @@ TEST_CASE("Glob match tests") {
     }
 
     SECTION("Exact match") {
-        auto glob = globber::Glob("john", 0);
+        auto glob = Glob("john", 0);
         REQUIRE(glob.valid());
         REQUIRE(glob.matches("john"));
     }
 
     SECTION("Negated set match") {
-        auto glob = globber::Glob("[^john]", 0);
+        auto glob = Glob("[^john]", 0);
         REQUIRE(glob.valid());
         REQUIRE(!glob.matches("j"));
         REQUIRE(!glob.matches("o"));
@@ -80,7 +82,7 @@ TEST_CASE("Glob match tests") {
     }
 
     SECTION("Negated range match") {
-        auto glob = globber::Glob("[^a-d]", 0);
+        auto glob = Glob("[^a-d]", 0);
         REQUIRE(glob.valid());
         REQUIRE(!glob.matches("a"));
         REQUIRE(!glob.matches("b"));
@@ -93,7 +95,7 @@ TEST_CASE("Glob match tests") {
     }
 
     SECTION("Set match") {
-        auto glob = globber::Glob("[john]", 0);
+        auto glob = Glob("[john]", 0);
         REQUIRE(glob.valid());
         REQUIRE(glob.matches("j"));
         REQUIRE(glob.matches("o"));
@@ -103,7 +105,7 @@ TEST_CASE("Glob match tests") {
     }
 
     SECTION("Range match") {
-        auto glob = globber::Glob("[a-d]", 0);
+        auto glob = Glob("[a-d]", 0);
         REQUIRE(glob.valid());
         REQUIRE(glob.matches("a"));
         REQUIRE(glob.matches("b"));
@@ -113,7 +115,7 @@ TEST_CASE("Glob match tests") {
     }
 
     SECTION("Wildcard of one") {
-        auto glob = globber::Glob("?", 0);
+        auto glob = Glob("?", 0);
         REQUIRE(glob.valid());
         REQUIRE(glob.matches("a"));
         REQUIRE(glob.matches("b"));
@@ -123,14 +125,14 @@ TEST_CASE("Glob match tests") {
     }
 
     SECTION("Wildcard of one path ") {
-        auto glob = globber::Glob("C:/Users?", 0);
+        auto glob = Glob("C:/Users?", 0);
         REQUIRE(glob.valid());
         REQUIRE(!glob.matches("C:/Users"));
         REQUIRE(glob.matches("C:/Usersa"));
     }
 
     SECTION("Wildcard of many") {
-        auto glob = globber::Glob("*", 0);
+        auto glob = Glob("*", 0);
         REQUIRE(glob.valid());
         REQUIRE(glob);
         REQUIRE(glob.matches("a"));
@@ -145,14 +147,14 @@ TEST_CASE("Glob match tests") {
     SECTION("Windows") {
         SECTION("Os prefix parsing") {
             Text matchStr = "<Windows*>?:/*/*/ntuser.dat*";
-            auto res = globber::parseAndRemoveOsQualifier(matchStr);
+            auto res = glob::parseAndRemoveOsQualifier(matchStr);
             REQUIRE(res);
             REQUIRE(res.value() == plat::Type::Windows);
             REQUIRE(matchStr == "?:/*/*/ntuser.dat*");
         }
 
         SECTION("Registry glob any drive") {
-            auto glob = globber::Glob("?:/*/*/ntuser.dat*", 0);
+            auto glob = Glob("?:/*/*/ntuser.dat*", 0);
             REQUIRE(glob.valid());
             REQUIRE(glob);
             REQUIRE(glob.matches("c:/windows/system32/config/ntuser.dat"));
@@ -160,14 +162,14 @@ TEST_CASE("Glob match tests") {
         }
 
         SECTION("Registry glob any drive trailing range") {
-            auto glob = globber::Glob("?:/*/*/ntuser.dat*[t]", 0);
+            auto glob = Glob("?:/*/*/ntuser.dat*[t]", 0);
             REQUIRE(glob.valid());
             REQUIRE(glob);
             REQUIRE(!glob.matches("c:/windows/system32/config/ntuser.dat"));
         }
 
         SECTION("Registry glob c explicit") {
-            auto glob = globber::Glob("c:/*/*/ntuser.dat*", 0);
+            auto glob = Glob("c:/*/*/ntuser.dat*", 0);
             REQUIRE(glob.valid());
             REQUIRE(glob);
             REQUIRE(glob.matches("c:/windows/system32/config/ntuser.dat"));
@@ -183,20 +185,20 @@ TEST_CASE("Glob match tests") {
         }
 
         SECTION("Recycle bin") {
-            auto glob = globber::Glob("?:/*/*/ntuser.dat*", 0);
+            auto glob = Glob("?:/*/*/ntuser.dat*", 0);
             REQUIRE(!glob.matches("C:/$Recycle.Bin"));
         }
 
         SECTION("Excludes no trailing wildcard") {
             auto glob =
-                globber::Glob("c:/rocketride/build/rocketride/debug/agent", 0);
+                Glob("c:/rocketride/build/rocketride/debug/agent", 0);
             REQUIRE(glob.matches(
                 "c:/rocketride/build/rocketride/debug/agent/bobo"));
             REQUIRE(glob.matches("c:/rocketride/build/rocketride/debug/agent"));
         }
 
         SECTION("Excludes trailing wildcard") {
-            auto glob = globber::Glob(
+            auto glob = Glob(
                 "c:/rocketride/build/rocketride/debug/agent/*", 0);
             REQUIRE(glob.matches(
                 "c:/rocketride/build/rocketride/debug/agent/bobo"));
@@ -206,3 +208,5 @@ TEST_CASE("Glob match tests") {
     }
 #endif
 }
+
+}  // namespace rocketride::glob

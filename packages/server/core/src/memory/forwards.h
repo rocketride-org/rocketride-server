@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 template <typename DataT, typename AllocatorT = std::allocator<DataT>>
 class Data;
@@ -31,4 +31,4 @@ class Data;
 template <typename DataT>
 class DataView;
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

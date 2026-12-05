@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::traits {
+namespace rocketride::traits {
 
 APTRAIT_DEF(DataView, memory::DataView);
 APTRAIT_DEF(Data, memory::Data);
@@ -67,4 +67,4 @@ using IfContiguousPodContainer =
 template <typename T, typename Y>
 using IfSameType = std::enable_if_t<IsSameTypeV<T, Y>>;
 
-}  // namespace ap::traits
+}  // namespace rocketride::traits

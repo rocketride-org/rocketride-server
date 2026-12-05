@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::config {
+namespace rocketride::config {
 // The paths structure loads our 5 main paths from
 // a json payload and provides some basic apis to
 // map a log path name (used in our Uri) to
@@ -79,4 +79,4 @@ struct Paths {
     file::Path data, control, cache, log;
 };
 
-}  // namespace engine::config
+}  // namespace rocketride::config

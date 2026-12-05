@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::url {
+namespace rocketride::url {
 
 // Helper class to manufacture a Url
 // example: Url path = Builder{} << Protocol("dataFile:") <<
@@ -125,4 +125,4 @@ private:
     std::map<Text, Text> m_parameters;
 };
 
-}  // namespace ap::url
+}  // namespace rocketride::url

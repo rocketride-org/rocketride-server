@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::filesys::smb {
+namespace rocketride::store::filter::filesys::smb {
 
 //-----------------------------------------------------------------
 /// @details
@@ -151,7 +151,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
                 return ccode;
 
             Text shareName = Path{path}.at(1);
-            if (ap::globber::containsWildcard(shareName)) {
+            if (glob::containsWildcard(shareName)) {
                 // get list of all possible shares
                 ErrorOr<std::vector<Text>> shares =
                     file::smb::enumShares(config.shareConfig, shareName);
@@ -257,4 +257,4 @@ Error IFilterEndpoint::validatePaths(json::Value &service, TextView sectionName,
     }
     return {};
 }
-}  // namespace engine::store::filter::filesys::smb
+}  // namespace rocketride::store::filter::filesys::smb

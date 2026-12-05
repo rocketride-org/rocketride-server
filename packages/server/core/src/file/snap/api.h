@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::snap {
+namespace rocketride::file::snap {
 
 ErrorOr<Context> create(const std::vector<Path>& path, bool persist) noexcept;
 ErrorOr<Context> create(bool persist) noexcept;
@@ -33,4 +33,4 @@ Path map(const Context& ctx, const file::Path& path) noexcept;
 void detach(Context& ctx) noexcept;
 Error destroy(Context& ctx) noexcept;
 
-}  // namespace ap::file::snap
+}  // namespace rocketride::file::snap

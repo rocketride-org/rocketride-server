@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::permissions {
+namespace rocketride::task::permissions {
 //-------------------------------------------------------------------------
 /// @details
 ///		The permissions task runs the the pipeline to get permissions of
@@ -99,4 +99,4 @@ public:
     //-----------------------------------------------------------------
     Error endTask() noexcept override;
 };
-}  // namespace engine::task::permissions
+}  // namespace rocketride::task::permissions

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 template <size_t DigestLen>
 template <typename Buffer>
@@ -284,4 +284,4 @@ using Sha512 = Api<Sha512Hash::DigestLen>;
 using Sha224 = Api<Sha224Hash::DigestLen>;
 using Sha384 = Api<Sha384Hash::DigestLen>;
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

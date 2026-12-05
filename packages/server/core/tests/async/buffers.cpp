@@ -23,7 +23,7 @@
 
 #include "test.h"
 
-using namespace async;
+namespace rocketride::async {
 
 TEST_CASE("async::Buffers") {
     SECTION("Standard") {
@@ -64,7 +64,7 @@ TEST_CASE("async::Buffers") {
 
         // Reader side, read all buffers and verify the context value was
         // retained
-        auto reader = async::work::submit(_location, "Reader", [&] {
+        auto reader = work::submit(_location, "Reader", [&] {
             auto next = 0;
             while (auto buff = buffers.readerPop()) {
                 Text output;
@@ -91,3 +91,5 @@ TEST_CASE("async::Buffers") {
         buffers.flush();
     }
 }
+
+}  // namespace rocketride::async

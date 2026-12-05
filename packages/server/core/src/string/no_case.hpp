@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // Character trait that makes a string case un-aware allowing for use in
 // sets and maps and other containers without requiring the set to use
@@ -92,4 +92,4 @@ struct NoCase : public ::std::char_traits<ChrT> {
     }
 };
 
-}  // namespace ap::string
+}  // namespace rocketride::string

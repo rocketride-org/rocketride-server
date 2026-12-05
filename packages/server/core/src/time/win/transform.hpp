@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Converts a file time to a SystemStamp
 inline void __transform(const FILETIME &fileTime, time::SystemStamp &stamp) {
@@ -44,4 +44,4 @@ inline void __transform(const time::SystemStamp &stamp, FILETIME &fileTime) {
     fileTime.dwHighDateTime = ll >> 32;
 }
 
-}  // namespace ap
+}  // namespace rocketride

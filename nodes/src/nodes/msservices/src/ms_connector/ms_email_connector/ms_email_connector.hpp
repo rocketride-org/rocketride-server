@@ -23,13 +23,13 @@
 
 #pragma once
 
-namespace engine::store::filter::msNode::msEmailNode {
+namespace rocketride::store::filter::msservices::email {
 using namespace utility;
 using namespace web::http;
 using namespace web::http::client;
-using Path = ap::file::Path;
+using Path = file::Path;
 using ScanAddObject = std::function<Error(Entry &)>;
-using namespace engine::store::filter::msNode;
+using namespace rocketride::store::filter::msservices;
 
 // active mailbox
 static const std::vector<web::http::status_code> CODES_FOR_MAILBOX_SETTING = {
@@ -68,10 +68,10 @@ struct OutlookConfig : public MsConfig {
     ///		configuration object to set
     ///	@returns
     //---------------------------------------------------------------------
-    static Error __fromJson(engine::store::IServiceConfig &serviceConfig,
+    static Error __fromJson(store::IServiceConfig &serviceConfig,
                             std::shared_ptr<MsConfig> &msConfig,
                             bool isEnterprise) noexcept {
-        if (serviceConfig.serviceMode != engine::store::SERVICE_MODE::SOURCE) {
+        if (serviceConfig.serviceMode != store::SERVICE_MODE::SOURCE) {
             return APERR(Ec::InvalidParam,
                          "Outlook is only supported as a Source");
         }
@@ -121,14 +121,14 @@ public:
                 IServiceEndpoint *parentEndpoint);
     ~MsEmailNode();
 
-    Error setConfig(engine::store::IServiceConfig &serviceConfig) noexcept;
+    Error setConfig(store::IServiceConfig &serviceConfig) noexcept;
     Error createConnection() noexcept;
     Error getEmailsAndFolders(const Path &path, const ScanAddObject &callback,
-                              const msNode::SetSyncTokenCallBack &,
-                              const msNode::GetSyncTokenCallBack &) noexcept;
+                              const msservices::SetSyncTokenCallBack &,
+                              const msservices::GetSyncTokenCallBack &) noexcept;
     Error getAllUsersEmailsAndFolders(
-        const ScanAddObject &callback, const msNode::SetSyncTokenCallBack &,
-        const msNode::GetSyncTokenCallBack &) noexcept;
+        const ScanAddObject &callback, const msservices::SetSyncTokenCallBack &,
+        const msservices::GetSyncTokenCallBack &) noexcept;
     ErrorOr<Entry> getMetaData(const Text &userId,
                                const Text &messageId) noexcept;
     ErrorOr<std::vector<unsigned char>> getMessageInMime(
@@ -153,6 +153,6 @@ private:
     ErrorOr<Entry> getRootInfo(const Text &userId, const Text &path) noexcept;
     ErrorOr<MsContainer> getDeltaFolders(
         const Text &userId, const Text &pathId,
-        const msNode::GetSyncTokenCallBack &) noexcept;
+        const msservices::GetSyncTokenCallBack &) noexcept;
 };
-}  // namespace engine::store::filter::msNode::msEmailNode
+}  // namespace rocketride::store::filter::msservices::email

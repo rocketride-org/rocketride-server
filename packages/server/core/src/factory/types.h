@@ -23,11 +23,11 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Alias a very useful ptr type that lets us centralize how things are torn
 // down before they get deleted
 template <typename T>
 using Ptr = std::unique_ptr<T, void (*)(T *)>;
 
-}  // namespace ap
+}  // namespace rocketride
