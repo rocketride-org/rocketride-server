@@ -994,6 +994,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     def _executeSQLQuery(self, query: str) -> list[dict] | None:
         """Execute a generated SELECT on a read-only, time-limited connection and return rows as a list of dicts.
 
+        A query that the database's own parse refuses (``_generated_sql_refusal``) does not run.
+
         Args:
             query: The generated SQL.
 
@@ -1006,10 +1008,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         """
         try:
             with self.IGlobal.read_only_connection() as conn:
-                result = conn.execute(text(query))
-                rows = result.fetchall()
-                column_names = result.keys()
-                return [dict(zip(column_names, row)) for row in rows]
+                return self._runGeneratedQuery(conn, query)
 
         except Exception as e:
             # Not only SQLAlchemyError: the clickhouse+native:// connector raises its own DatabaseException,
@@ -1018,6 +1017,25 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                 raise
             error(f'Error executing SQL query: {e}')
             return None
+
+    def _runGeneratedQuery(self, conn, query: str) -> list[dict] | None:
+        """Run a generated query on the read-only connection unless the database's own parse refuses it.
+
+        Args:
+            conn: The read-only connection.
+            query: The generated SQL.
+
+        Returns:
+            One dict per row, or None when the query was refused.
+        """
+        refusal = self.IGlobal._generated_sql_refusal(conn, query)
+        if refusal:
+            error(f'Generated query refused: {refusal}')
+            return None
+        result = conn.execute(text(query))
+        rows = result.fetchall()
+        column_names = result.keys()
+        return [dict(zip(column_names, row)) for row in rows]
 
     def _executeRawQuery(self, query: str, params: list | None = None, row_mode: str = 'object') -> dict:
         """Execute a raw SQL statement (read or write) without LLM or safety gating.

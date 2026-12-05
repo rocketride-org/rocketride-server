@@ -701,6 +701,18 @@ class _FakeGlobal:
     def _validateQuery(self, sql):
         return False, self._explain_error
 
+    def _generated_sql_refusal(self, _conn, _query):
+        """Stand in for ``DatabaseGlobalBase._generated_sql_refusal``: refuse nothing.
+
+        Args:
+            _conn: The connection, unused.
+            _query: The generated SQL, unused.
+
+        Returns:
+            None.
+        """
+        return None
+
 
 def _sql_instance(fake_global):
     inst = _TestableInstance.__new__(_TestableInstance)
@@ -1121,6 +1133,18 @@ class _RaisingDatabase:
         """Raise the configured exception."""
         raise self.exc
 
+    def _generated_sql_refusal(self, _conn, _query):
+        """Stand in for ``DatabaseGlobalBase._generated_sql_refusal``: refuse nothing, so the statement runs and fails.
+
+        Args:
+            _conn: The connection, unused.
+            _query: The generated SQL, unused.
+
+        Returns:
+            None.
+        """
+        return None
+
 
 def test_execute_sql_query_reports_a_clickhouse_failure_as_none():
     """clickhouse+native:// raises a DatabaseException that is not a SQLAlchemyError; it is still a failed query."""
@@ -1182,6 +1206,7 @@ def _empty_widgets_global(base):
     fake_global = _FakeGlobal()
     fake_global._validateQuery = lambda sql: (True, None)
     fake_global.read_only_connection = base.read_only_connection
+    fake_global._generated_sql_refusal = base._generated_sql_refusal
     return fake_global
 
 
