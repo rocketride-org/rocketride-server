@@ -166,7 +166,7 @@ async def test_on_rrext_services_returns_specific_service(monkeypatch):
     """When `arguments.service` is set, return that single full entry."""
     schema = {'name': 'ocr', 'fields': []}
 
-    async def fake_get_service(name):
+    async def fake_get_service(name, nodes=None):
         return schema if name == 'ocr' else None
 
     monkeypatch.setattr(cmd_misc.services_catalog, 'get_service', fake_get_service)
@@ -181,7 +181,7 @@ async def test_on_rrext_services_returns_specific_service(monkeypatch):
 async def test_on_rrext_services_unknown_service_raises(monkeypatch):
     """An unknown service id raises ValueError (re-raised after debug log)."""
 
-    async def fake_get_service(name):
+    async def fake_get_service(name, nodes=None):
         return None
 
     monkeypatch.setattr(cmd_misc.services_catalog, 'get_service', fake_get_service)
@@ -197,7 +197,7 @@ async def test_on_rrext_services_no_service_returns_summary(monkeypatch):
     """Without a `service` arg, the cached summary body is returned."""
     summary = {'services': {'a': {'title': 'A'}}, 'version': 7}
 
-    async def fake_get_summary():
+    async def fake_get_summary(nodes=None):
         return summary
 
     monkeypatch.setattr(cmd_misc.services_catalog, 'get_summary', fake_get_summary)

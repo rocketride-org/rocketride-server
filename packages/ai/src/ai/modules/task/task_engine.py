@@ -63,6 +63,7 @@ import secrets
 import shlex
 import signal
 from collections import deque
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Awaitable, Callable, Deque, Dict, Any, List, Mapping, NamedTuple, Optional, Tuple
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
 
@@ -392,15 +393,17 @@ CONST_SUBPROCESS_ENV_NEVER = frozenset(
 )
 
 
-def filter_subprocess_env(environ: Mapping[str, str]) -> Dict[str, str]:
+def filter_subprocess_env(environ: Mapping[str, str], exact: bool = False) -> Dict[str, str]:
     """Return the subset of ``environ`` a task subprocess may inherit.
 
     Names are matched case-insensitively: Windows treats them that way, and the
     POSIX proxy variables are conventionally lowercase. Original spelling is
     kept in the result. Names in CONST_SUBPROCESS_ENV_NEVER are never passed.
+    With ``exact`` (an engine running a published node) only exact names pass:
+    a prefix also passes credentials (``HF_TOKEN``, ``UV_INDEX_<NAME>_PASSWORD``).
     """
     opt_names, opt_prefixes = _subprocess_env_opt_in(environ)
-    prefixes = CONST_SUBPROCESS_ENV_PREFIXES + opt_prefixes
+    prefixes = () if exact else CONST_SUBPROCESS_ENV_PREFIXES + opt_prefixes
     allowed: Dict[str, str] = {}
     for name, value in environ.items():
         key = name.upper()
@@ -1010,6 +1013,9 @@ class TaskEngine(DAPBase):
         _termination_lock (asyncio.Lock): Atomic termination operations
     """
 
+    # The published nodes it runs (``__init__`` sets them); read-only here, so an engine built without any shares none
+    nodes: Mapping[str, Dict[str, Any]] = MappingProxyType({})
+
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
 
@@ -1174,6 +1180,7 @@ class TaskEngine(DAPBase):
         env_source: Optional[Callable[[], Awaitable[Dict[str, str]]]] = None,
         self_driven: bool = False,
         app_id: str = '',
+        nodes: Optional[Dict[str, Dict[str, Any]]] = None,
         **kwargs,
     ) -> None:
         """
@@ -1225,6 +1232,7 @@ class TaskEngine(DAPBase):
                 ('' for none, and on a shared engine). A private engine is
                 keyed by it (``TaskServer._engine_shape``), so every control
                 it serves runs for that app and its owner's debit rows carry it
+            nodes: The published nodes it runs (``EngineShape.nodes``)
             **kwargs: Additional DAP configuration (forwarded to DAPBase)
         """
         # A shared engine is nobody's (plan 7.2 "Shared-engine identity"): it
@@ -1261,6 +1269,9 @@ class TaskEngine(DAPBase):
         # Whether its entry source drives itself: work no caller sent runs
         # here, so a change of its owner's values is a change of the engine
         self.self_driven = self_driven
+
+        # The published nodes it unpacks and runs; their definitions serve its start's lookups
+        self.nodes = dict(nodes or {})
 
         # The values a self-driven engine's own work runs on: the ones its
         # start loaded (the server sets the building control's values when it
@@ -1672,7 +1683,7 @@ class TaskEngine(DAPBase):
         carries no environment, and it never has DB nodes to authorize: a
         shape with one is owner-qualified (``TaskServer._engine_shape``).
         """
-        subprocess_env = filter_subprocess_env(os.environ)
+        subprocess_env = filter_subprocess_env(os.environ, exact=bool(self.nodes))
 
         # No library in the child reads a .env into it (CONST_DOTENV_DISABLED_ENV):
         # its environment is the allowlist and what is added below, whatever
@@ -4559,6 +4570,18 @@ class TaskEngine(DAPBase):
             'debit_remainder': not self.shared,
         }
 
+    async def _place_nodes(self, resolved: Dict[str, Any]) -> None:
+        """Put the run's nodes in nodes/: the published versions it resolved, then the index nodes ``resolved`` names."""
+        ended = (EngineState.STOPPED, EngineState.FAILED)
+        if self.nodes:
+            in_use = [
+                engine.nodes
+                for engine in self._server.engines.values()
+                if engine is not self and engine.state not in ended
+            ]
+            await node_store.place_published(self.nodes, in_use)
+        await asyncio.to_thread(node_store.place, resolved)
+
     async def start_task(self, *, credential: Optional[str] = None) -> None:
         """
         Launch subprocess and initialize communication interfaces.
@@ -4594,6 +4617,7 @@ class TaskEngine(DAPBase):
         # startup failure before the new one exists is not recorded with the
         # old exit code.
         self._launch = None
+        node_store.use(self.nodes)
 
         try:
             # Make sure some of our start is initialized in case we are restarting
@@ -4688,7 +4712,7 @@ class TaskEngine(DAPBase):
             # The nodes it names that the server does not carry go on disk first: the run's start-up scan
             # loads them. Every control that attaches later runs this engine's spec, so its nodes are these
             try:
-                await asyncio.to_thread(node_store.place, resolved)
+                await self._place_nodes(resolved)
             except Exception as e:
                 raise RuntimeError(f"Refusing to run: could not get the pipeline's nodes ({e})") from e
             # Let the copies go out of scope (the token's only other copy is

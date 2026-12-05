@@ -297,11 +297,13 @@ def _slot_of(row: Dict[str, Any]) -> str:
     return audience_of_fields(row.get('audience') or {})
 
 
-async def publish_rows(account: Any, org_id: str, project_id: str, slots: Sequence[str]) -> List[PublishRow]:
+async def publish_rows(
+    account: Any, org_id: str, project_id: str, slots: Sequence[str], kind: str = 'pipe'
+) -> List[PublishRow]:
     """
     THE row source: every live publish row of ``project_id`` for ``slots``.
 
-    ONE read of the one publish table (``publish_of_app`` for kind 'pipe'),
+    ONE read of the one publish table (``publish_of_app`` for ``kind``),
     then the slots asked for, in order. A row's kind and review state are
     the registry entry's (``artifactState`` rides the row). A failing store
     raises: a name is never reported 'not found' because the database was
@@ -312,13 +314,14 @@ async def publish_rows(account: Any, org_id: str, project_id: str, slots: Sequen
         org_id: The publisher's org.
         project_id: The registry name ``developerId.pipeId`` (the deploy door stores it).
         slots: The audience slots to read, in order.
+        kind: The artifact kind of the name (``'pipe'`` or ``'node'``).
 
     Returns:
         The rows found, in ``slots`` order.
     """
     # Step 1: every live publish row of the project, read once
     by_slot: Dict[str, Dict[str, Any]] = {}
-    for pub in await account.publish_of_app(org_id, 'pipe', project_id):
+    for pub in await account.publish_of_app(org_id, kind, project_id):
         by_slot[_slot_of(pub)] = pub
 
     # Step 2: the slots asked for, in the caller's order
@@ -387,7 +390,7 @@ async def resolve_pins(
     only its one team (``teams``). A pure read.
 
     Args:
-        kind: The artifact kind to resolve (``'pipe'``).
+        kind: The artifact kind to resolve (``'pipe'`` or ``'node'``).
         account_info: The request's account (required).
         address: ``developerId.pipelineId[.source]``.
         rungs: The published rungs to read (``me``, ``team``, ``org``,
@@ -430,7 +433,7 @@ async def resolve_pins(
         me_slot = user_audience(user_id) if user_id and 'me' in rungs else ''
         slots = ([me_slot] if me_slot else []) + [team_audience(team_id) for team_id in probe]
         slots += [org_slot] if org_slot else []
-        rows = await publish_rows(account, org_id, pipe_name, slots)
+        rows = await publish_rows(account, org_id, pipe_name, slots, kind)
         if me_slot:
             pin = _serving_pin(rows, kind, 'me', me_slot)
             if pin is not None:
@@ -450,7 +453,7 @@ async def resolve_pins(
         return Pins(address=parsed, pins=tuple(pins))
     publisher_org = org_id if own_namespace else await account.get_org_of_developer_id(parsed.developer_id)
     if publisher_org:
-        rows = await publish_rows(account, publisher_org, pipe_name, [PUBLIC_AUDIENCE])
+        rows = await publish_rows(account, publisher_org, pipe_name, [PUBLIC_AUDIENCE], kind)
         pin = _serving_pin(rows, kind, 'public', PUBLIC_AUDIENCE)
         if pin is not None:
             pins.append(pin)

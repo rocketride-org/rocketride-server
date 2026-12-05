@@ -849,6 +849,8 @@ class EngineShape:
             webhook, a chat, the Pipeline Tool) is False. The engine key
             implies it (the source's provider is part of the shape), so it
             never decides equality.
+        nodes: The published nodes the spec resolved, unpacked before the
+            engine starts; their digests are in ``key``.
     """
 
     key: str
@@ -857,6 +859,8 @@ class EngineShape:
     launch_args: Dict[str, Any] = field(default_factory=dict, compare=False)
     env_source: Optional[Callable[[], Awaitable[Dict[str, str]]]] = field(default=None, compare=False)
     self_driven: bool = field(default=False, compare=False)
+    # The published nodes it unpacks before it starts (``TaskControl.nodes``); the key holds their digests
+    nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict, compare=False)
 
 
 @dataclass(frozen=True)
@@ -1161,6 +1165,9 @@ class TaskControl:
     deployment: Optional[DeploymentRef] = None
     version: Optional[int] = None
     pinned: bool = False
+
+    # The published nodes the spec names, as the caller's rungs served them at its start (node_store.resolve)
+    nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     # The declared roots, resolved through the owner when the control started
     # (plan 2.5): ``self.files`` reaches them and nothing else beyond its anchor
@@ -1576,6 +1583,7 @@ class TaskControl:
         # row, scopes and value move as one record, in one assignment: the
         # egress proxy reads them from its own thread
         self.roots = spec.roots
+        self.nodes = dict(spec.nodes)
         self.db_approved = dict(spec.db_approved)
         self.credentials = {
             node: replace(credential, value={**copy.deepcopy(credential.value), 'control': self.control_id})

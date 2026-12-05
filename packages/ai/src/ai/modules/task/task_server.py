@@ -124,7 +124,7 @@ from ai.account.file_store import declared_roots
 from ai.account.store import Store
 from .task_conn import TaskConn
 from .trace_owner import TraceOwners
-from . import store_gate
+from . import node_store, store_gate
 from .task_control import (
     OWNER_KINDS,
     RESOLVE_ATTACH,
@@ -3614,6 +3614,11 @@ class TaskServer(DAPBase):
         await self._stop_engine_now(engine, reason)
         self.debug_message(f'Engine "{key}" stopped by an operator ({len(engine.holds)} holders told)')
 
+    @property
+    def engines(self) -> EngineRegistry:
+        """The engine pool: engine key -> its engine, started or not."""
+        return self._engines
+
     def next_engine_id(self) -> int:
         """
         The next engine launch's id: monotonic per server process, from 1.
@@ -4888,6 +4893,11 @@ class TaskServer(DAPBase):
             PermissionError: A database the spec uses is denied, or a spec on
                 ``@public`` declares roots.
         """
+        # Step 0: the published nodes the pipeline names, as the owner's rungs serve them; every lookup
+        # of this request sees their definitions, and no other request does
+        control.nodes = await node_store.resolve(owner_account, control.pipeline)
+        node_store.use(control.nodes)
+
         # Step 1: the parameters map the pipeline declares (and the caches
         # built for another pipeline go)
         control.setup_declared_parameters()
@@ -4989,6 +4999,7 @@ class TaskServer(DAPBase):
             launch_args=launch_args,
             env_source=None if shared else self._owner_chain(control, overrides),
             self_driven=content.self_driven,
+            nodes=control.nodes,
         )
 
     @staticmethod
@@ -5529,12 +5540,14 @@ class TaskServer(DAPBase):
         # Step 3: the key, its owner kept where the shape serves one owner only,
         # and its control where the source drives itself (one control's engine)
         private = any(provider in DB_PROVIDERS for provider in content.types.values())
+        nodes = {provider: node['sha256'] for provider, node in control.nodes.items()}
         key = content.key(
             rung=control.rung,
             owner_id=control.owner_id,
             private=private,
             properties=properties,
             control_id=control.control_id,
+            nodes=nodes,
         )
         return key, threads, content
 
@@ -5727,6 +5740,7 @@ class TaskServer(DAPBase):
             trigger=control.trigger,
             self_driven=shape.self_driven,
             app_id=control.app_id,
+            nodes=shape.nodes,
         )
 
         # Step 2: a source that drives itself runs on the values of the control
@@ -5758,6 +5772,7 @@ class TaskServer(DAPBase):
             launch_args=engine._launch_args or {},
             env_source=None if engine.shared else engine._env_source,
             self_driven=engine.self_driven,
+            nodes=engine.nodes,
         )
 
     @staticmethod
