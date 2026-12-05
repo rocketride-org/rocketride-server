@@ -148,6 +148,14 @@ ErrorOr<MsContainer> MsEmailNode::getPaths(const Text &userId,
 
     for (auto folders : foldersLists) {
         for (auto &folder : folders) {
+            // A folder is named by its Graph id, which its mail and its
+            // child folders are asked for by: one whose id is missing, not
+            // a string or empty fails the listing, never asked for at
+            // mailFolders//messages nor kept under an empty id
+            const Text folderId{graphText(folder, "id")};
+            if (folderId.empty())
+                return APERR(Ec::InvalidJson,
+                             "Microsoft Graph listed a mail folder with no id");
             ErrorOr<MsContainer> childValuesCcode;
             url = parentUrl + "/" + Text(graphText(folder, "displayName"));
             web::json::value value = web::json::value::array(1);
@@ -156,8 +164,7 @@ ErrorOr<MsContainer> MsEmailNode::getPaths(const Text &userId,
             value[0] = folder;
             msContainerV.pushValues(value.as_array());
             if (graphInteger(folder, "childFolderCount") > 0) {
-                childValuesCcode =
-                    getPaths(userId, Text(graphText(folder, "id")), url);
+                childValuesCcode = getPaths(userId, folderId, url);
             }
             if (childValuesCcode.hasCcode()) return childValuesCcode.ccode();
             if (childValuesCcode.hasValue()) {
@@ -207,13 +214,20 @@ Error MsEmailNode::getAllUsersEmailsAndFolders(
     const msNode::GetSyncTokenCallBack &getSyncToken) noexcept {
     auto users = getAllUsers();
     if (users.hasCcode()) return users.ccode();
+    // A mailbox whose folder listing stopped part way (Ec::ShortRead, its
+    // folders before it handed out): the other mailboxes are scanned, then
+    // the scan reports it rather than succeed. Any other error is a mailbox
+    // passed over as before: a user with no mailbox is one ("No mailbox")
+    Error cutShort;
     for (auto user : users.value()) {
         Path path(user);
-        if (auto ccode =
-                getEmailsAndFolders(path, callback, setSyncToken, getSyncToken))
+        if (auto ccode = getEmailsAndFolders(path, callback, setSyncToken,
+                                             getSyncToken)) {
+            if (ccode == Ec::ShortRead && !cutShort) cutShort = ccode;
             continue;
+        }
     }
-    return {};
+    return cutShort;
 }
 
 //-----------------------------------------------------------------
@@ -478,6 +492,13 @@ ErrorOr<Text> MsEmailNode::findPathIdAndGetParentsContainer(
             for (auto &folder : folders) {
                 if (Text(graphText(folder, "displayName")) == path.at(i)) {
                     pathId = graphText(folder, "id");
+                    // A folder named but without a usable id: a malformed
+                    // answer, never an empty id (which reads as the
+                    // mailbox's root, and lists the root's mail instead)
+                    if (pathId.empty())
+                        return APERR(Ec::InvalidJson,
+                                     "Microsoft Graph listed the mail folder",
+                                     path.at(i), "with no id");
                     // create array of 1, since the container works with arrays
                     web::json::value value = web::json::value::array(1);
                     folderName.append(path.at(i));

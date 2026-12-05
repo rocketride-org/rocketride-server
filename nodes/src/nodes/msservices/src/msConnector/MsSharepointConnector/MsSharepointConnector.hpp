@@ -177,9 +177,9 @@ public:
     ///    @param[in]    parentId
     ///        The id of the parent
     ///    @returns
-    ///        list of entry
+    ///        list of entry, or Ec::InvalidJson when an item has no usable id
     //---------------------------------------------------------------------
-    static std::list<Entry> getEntries(
+    static ErrorOr<std::list<Entry>> getEntries(
         MsContainer &msContainer, const Text &rootId = Text(),
         Text url = Text(), Text parentId = Text(), Text itemId = Text(),
         Entry::SyncScanType scanType = Entry::SyncScanType::FULL) noexcept {
@@ -190,6 +190,13 @@ public:
                 // its own type (graphText): an odd member reads as empty,
                 // never a json exception, which would end the engine here
                 if (!value.is_object()) continue;
+                // An item is named by its Graph id, which every later lookup
+                // of it (its download, its stat) asks for: a file, folder or
+                // deletion whose id is missing, not a string or empty fails
+                // the listing, never handed out under an empty id
+                if (graphText(value, "id").empty())
+                    return APERR(Ec::InvalidJson,
+                                 "Microsoft Graph listed an item with no id");
                 Entry entry;
                 entry.reset();
                 entry.operation.set(Entry::OPERATION::ADD);

@@ -463,6 +463,12 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
             if (!siteId.empty()) return siteId;
         }
     }
+    // A next link of another type: the list goes on past it, so the site
+    // was not looked for in all of it, never "not found"
+    if (graphNextLinkMalformed(responseValues))
+        return APERR(Ec::InvalidJson,
+                     "Microsoft Graph's answer to the list of sites names a "
+                     "next link that is not a string");
     return MONERR(warning, Ec::NotFound, "Site with name:", siteName,
                   " not found");
 }
@@ -619,6 +625,12 @@ ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(
             ids.push_back(graphText(value, "id"));
         }
     }
+    // A next link of another type: the list goes on past it, never a short
+    // list taken as all of it
+    if (graphNextLinkMalformed(responseValues))
+        return APERR(Ec::InvalidJson,
+                     "Microsoft Graph's answer to a list of items names a "
+                     "next link that is not a string");
     return ids;
 }
 
@@ -744,9 +756,10 @@ Error MsSharepointNode::getItemsAndFolders(
         if (auto ccode =
                 getParents(siteId, driveInfo, itemId, path, parentsContainer))
             return ccode;
-        entries.splice(entries.end(),
-                       getEntries(parentsContainer, rootUniqueId, path.str(),
-                                  driveEntry.uniqueName()));
+        auto parents = getEntries(parentsContainer, rootUniqueId, path.str(),
+                                  driveEntry.uniqueName());
+        if (!parents) return parents.ccode();
+        entries.splice(entries.end(), *parents);
     }
 
     auto syncTokenPath = getSyncToken(itemId);
@@ -754,8 +767,11 @@ Error MsSharepointNode::getItemsAndFolders(
 
     // call back to add entries
     const ScanCallBack &callbackfn = [&](MsContainer &msContainer) -> Error {
+        // A page with an item it cannot name fails the listing, none of the
+        // page handed out
         auto valuesPath = getEntries(msContainer, rootUniqueId, path.str(),
                                      driveEntry.uniqueName(), itemId);
+        if (!valuesPath) return valuesPath.ccode();
 
         // Set the delta type for root
         if (entries.size())
@@ -763,7 +779,7 @@ Error MsSharepointNode::getItemsAndFolders(
                                                 ? Entry::SyncScanType::DELTA
                                                 : Entry::SyncScanType::FULL);
 
-        entries.splice(entries.end(), valuesPath);
+        entries.splice(entries.end(), *valuesPath);
         // for all entries call the callback
         while (!entries.empty()) {
             if (auto ccode = callback(entries.front())) {
@@ -871,9 +887,11 @@ Error MsSharepointNode::getAllSitesAndItems(
     auto sites = getAllSites();
     if (sites.hasCcode()) return sites.ccode();
 
-    // A listing that stopped part way: the other sites and drives are
-    // scanned, then the scan reports it rather than succeed
-    Error cutShort;
+    // A drive whose listing failed (its first page, a later one, or the
+    // list of a site's drives): the other sites and drives are scanned,
+    // then the scan reports the first failure rather than succeed without
+    // it. Graph's 404 (Ec::NotFound) is an empty drive, not a failure
+    Error failed;
     for (auto site : sites.value()) {
         // skip the onedrive, if siteId contains my.sharepoint.com then it is
         // onedrive
@@ -884,8 +902,8 @@ Error MsSharepointNode::getAllSitesAndItems(
         entries.push_back(siteEntry);
         auto allDrives = getAllDrives(site.siteId);
         if (allDrives.hasCcode()) {
-            if (isCutShort(allDrives.ccode()) && !cutShort)
-                cutShort = allDrives.ccode();
+            if (!(allDrives.ccode() == Ec::NotFound) && !failed)
+                failed = allDrives.ccode();
             MONERR(warning, Ec::Warning,
                    "No drives found in site:", site.siteName);
             continue;
@@ -894,12 +912,12 @@ Error MsSharepointNode::getAllSitesAndItems(
             if (auto ccode =
                     getItemsAndFolders(entries, drive, path, site.siteId,
                                        callback, setSyncToken, getSyncToken)) {
-                if (isCutShort(ccode) && !cutShort) cutShort = ccode;
+                if (!(ccode == Ec::NotFound) && !failed) failed = ccode;
                 continue;
             }
         }
     }
-    return cutShort;
+    return failed;
 }
 
 //-----------------------------------------------------------------
@@ -988,7 +1006,8 @@ ErrorOr<Entry> MsSharepointNode::getMetaData(const Text &siteId,
     auto requests = requestValue(methods::GET, urlMeta);
     if (requests.hasCcode()) return requests.ccode();
     auto itemEntry = MsSharepointNode::getEntries(requests.value());
-    if (itemEntry.size() == 1) return itemEntry.back();
+    if (!itemEntry) return itemEntry.ccode();
+    if (itemEntry->size() == 1) return itemEntry->back();
     return APERR(Ec::RequestFailed, "Item not found", itemId);
 }
 
@@ -1039,20 +1058,25 @@ ErrorOr<Text> MsSharepointNode::getItemPath(const Text &siteId,
     const auto noPath = [] {
         return APERR(Ec::InvalidJson,
                      "Microsoft Graph's answer to an item's lookup holds no "
-                     "parentReference.path");
+                     "parentReference.path under its drive's root");
     };
     if (!value.has_object_field(U_STRING_T("parentReference"))) return noPath();
     const auto &parentIdObject = value.at(U_STRING_T("parentReference"));
     if (!parentIdObject.has_string_field(U_STRING_T("path"))) return noPath();
 
+    // The path names the drive's root, "/drive/root:" or "/drives/<id>/
+    // root:" (a segment "root:", whatever is before it), then the folders:
+    // none for an item at the drive's root, which is found, not "not found"
+    // (that read every root-level file as deleted), or "/" and the folders.
+    // Any other path (a colon after another name, "invalid:", or folders not
+    // after a "/") cannot place the item: a failed lookup, never the root
     Text tempUrl = graphText(parentIdObject, "path");
-    auto pos = tempUrl.find(":");
-    if (pos == Text::npos) return noPath();
-    // The folder's path in the drive, after "root:": empty for an item at
-    // the drive's root ("/drives/<id>/root:"), which is found, not "not
-    // found" (that read every root-level file as deleted)
-    if (pos == tempUrl.length() - 1) return Text{};
-    return tempUrl.substr(pos + 1);
+    const TextView rootMark = "root:";
+    auto pos = tempUrl.find(rootMark);
+    if (pos == Text::npos || (pos && tempUrl[pos - 1] != '/')) return noPath();
+    Text folders{tempUrl.substr(pos + rootMark.size())};
+    if (!folders.empty() && folders[0] != '/') return noPath();
+    return folders;
 }
 
 //------------------------------------------------------------------
@@ -1220,9 +1244,16 @@ ErrorOr<Text> MsSharepointNode::getItemId(const Text &siteId,
 
     if (auto ccode = graphObject(jsonData, "an item's lookup by path"))
         return ccode;
-    if (jsonData.has_string_field(U_STRING_T("id")))
-        return Text{graphText(jsonData, "id")};
-    return {};
+    // Graph answering 200 names the item: an id missing, not a string or
+    // empty is a malformed answer, never an empty id (whose listing was
+    // then asked for at items//delta)
+    Text id{graphText(jsonData, "id")};
+    if (id.empty())
+        return APERR(Ec::InvalidJson,
+                     "Microsoft Graph's answer to an item's lookup by path "
+                     "holds no id:",
+                     path);
+    return id;
 }
 
 //-----------------------------------------------------------------
@@ -1326,7 +1357,8 @@ ErrorOr<Entry> MsSharepointNode::getMetaDataUsingPath(
     if (ccode.hasCcode()) return ccode.ccode();
     auto request = ccode.value();
     auto itemEntry = MsSharepointNode::getEntries(request);
-    if (itemEntry.size() == 1) return itemEntry.back();
+    if (!itemEntry) return itemEntry.ccode();
+    if (itemEntry->size() == 1) return itemEntry->back();
     return {};
 }
 }  // namespace engine::store::filter::msNode::msSharepointNode

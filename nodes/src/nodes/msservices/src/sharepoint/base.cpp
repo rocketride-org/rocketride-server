@@ -458,6 +458,19 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     Text siteId = fullPath.at(0);
     Text driveId = fullPath.at(DRIVE_POS);
 
+    // The object's path is site/drive/folders/name as the scan named it. One
+    // whose path names no drive cannot be placed: it fails before any lookup,
+    // so it fails whatever Graph answers (it was "deleted" on a 404 and
+    // failed on a 200 before), never "deleted"
+    const auto &urlPath = object.url().path();
+    if (urlPath.count() <= DRIVE_POS) {
+        object.completionCode(APERR(Ec::InvalidFormat,
+                                    "The SharePoint object's path names no "
+                                    "drive:",
+                                    object.path()));
+        return false;
+    }
+
     // No client, or a lookup that failed (a request refused, or its retries
     // spent), says nothing of the item: this object fails and the task goes
     // on with the next. Never "deleted", which would mark every object so
@@ -478,19 +491,8 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
 
     // Where Graph has the item: the object's site and drive (its unique URL
     // named the drive the lookup went to), the folder path in the drive
-    // ("" at the drive's root), its name. The object's path is site/drive/
-    // folders/name as the scan named it; the drive was missing here before,
+    // ("" at the drive's root), its name. The drive was missing here before,
     // so no item ever matched and every one read as moved, i.e. deleted
-    const auto &urlPath = object.url().path();
-    // An object whose path names no drive cannot be placed: it fails, as a
-    // failed lookup does, never "deleted"
-    if (urlPath.count() <= DRIVE_POS) {
-        object.completionCode(APERR(Ec::InvalidFormat,
-                                    "The SharePoint object's path names no "
-                                    "drive:",
-                                    object.path()));
-        return false;
-    }
     Text objectPath;
     for (size_t at = 0; at < urlPath.count(); ++at)
         objectPath += at ? _ts("/", urlPath.at(at)) : Text{urlPath.at(at)};

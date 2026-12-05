@@ -93,6 +93,17 @@ public:
                 // its own type (graphText): an odd member reads as empty,
                 // never a json exception, which would end the engine here
                 if (!value.is_object()) continue;
+                // A message, folder or removal is named by its Graph id: one
+                // whose id is missing, not a string or empty is reported and
+                // passed over (as getFolderEntry's caller passes over a
+                // folder it cannot read), never handed out under an empty id
+                // or a name two such messages would share
+                if (graphText(value, "id").empty()) {
+                    MONERR(warning, Ec::InvalidJson,
+                           "Microsoft Graph listed an Outlook item with no "
+                           "id; it is passed over");
+                    continue;
+                }
                 Entry entry;
                 entry.reset();
                 entry.operation("A");

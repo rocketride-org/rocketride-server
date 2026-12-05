@@ -181,17 +181,30 @@ inline static utility::string_t graphText(const web::json::value &object,
     return object.at(U_STRING_T(key)).as_string();
 }
 
-/// An integer member, or 0 when it is missing or not a number: one written
-/// with a fraction (3599.0) is taken whole, never read as 0
+/// An integer member, or 0 when it is missing, not a number, or past an
+/// int's range (never truncated): one written with a fraction (3599.0) is
+/// taken whole, never read as 0; one with a fraction below 0 reads as 0
 inline static int graphInteger(const web::json::value &object,
                                const Text &key) noexcept {
     if (!object.has_number_field(U_STRING_T(key))) return 0;
     const auto &number = object.at(U_STRING_T(key));
-    if (number.is_integer()) return number.as_integer();
+    if (number.is_integer()) {
+        const auto &whole = number.as_number();
+        return whole.is_int32() ? whole.to_int32() : 0;
+    }
     const double value = number.as_double();
     if (!(value >= 0 && value <= (double)std::numeric_limits<int>::max()))
         return 0;
     return (int)value;
+}
+
+/// Whether a Graph listing's page names a next link that is not a string: the
+/// listing goes on past that page, so it must not end there as if complete
+/// (only a page naming no next link is the last)
+inline static bool graphNextLinkMalformed(
+    const web::json::value &page) noexcept {
+    return page.has_field(U_STRING_T("@odata.nextLink")) &&
+           !page.has_string_field(U_STRING_T("@odata.nextLink"));
 }
 
 /// A client on a URL Graph handed back (a next page's link, a download or an
@@ -404,18 +417,6 @@ public:
         RequestCallBack callback,
         const std::vector<web::http::status_code> &codes,
         const unsigned short int max_retries) noexcept;
-
-    //-------------------------------------------------------------------------
-    /// @details
-    ///		Whether an error is a listing that stopped part way (a page
-    ///		after its first failed): the scan reports it, and never succeeds
-    ///		with the pages before it
-    ///	@param[in]	ccode
-    ///		The error
-    //-------------------------------------------------------------------------
-    static bool isCutShort(const Error &ccode) noexcept {
-        return ccode == Ec::ShortRead;
-    }
 
 protected:
     http_client_config getHttpConfig() { return m_msConfig->m_http_config; }

@@ -48,16 +48,26 @@ all three. Outlook is a source only; configuring it as a target is refused.
 
 ### What a lasting failure costs
 
-A Graph request that keeps failing (the network, or an answer the call does
-not expect) is retried, 15 s apart, 10 times; the call that made it then asks
-again, up to 10 times. A failure that lasts therefore costs up to 10 x 10
-tries, about 25 minutes per request, before the object (or the scan) fails.
+The call that makes a Graph request asks up to 10 times, and each ask is up
+to 10 tries of its own. What a failure that lasts costs, before the object
+(or the scan) fails, depends on how it fails:
 
-### Stat
+- **No answer** (the network): each try waits 15 s, so 10 x 10 tries cost
+  about 25 minutes per request.
+- **Throttled** (HTTP 429): each try waits what Graph's `Retry-After` says,
+  or 60 s when it says nothing, so 10 x 9 waits cost about 90 minutes per
+  request without a `Retry-After`.
+- **Any other answer the call does not expect** (a 5xx, say): it is not
+  tried again within the ask; the call asks again 15 s later, so 10 asks
+  cost about 150 s.
 
-A stat whose lookup fails (no client, or a request that failed or ran out of
-retries) fails that one object, and the task goes on with the next; only
-Graph's own answer that the item is not there reports it deleted.
+### SharePoint stat
+
+A SharePoint stat whose lookup fails (no client, or a request that failed or
+ran out of retries) fails that one object, and the task goes on with the
+next; only Graph's own answer that the item is not there reports it deleted.
+Outlook's stat is unchanged: a failed client or lookup still reports the
+message deleted.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->

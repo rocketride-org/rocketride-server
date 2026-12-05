@@ -190,6 +190,17 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
                 return APERR(Ec::NotFound, "Credential failed, please check");
             }
 
+            // The token's lifetime, a whole number of seconds above 0 (3599.0
+            // is 3599): one already over, or one an int cannot hold, is a
+            // failed sign-in, before any refresh token is stored or the
+            // token kept
+            const int lifetime = graphInteger(value, "expires_in");
+            if (lifetime <= 0)
+                return APERR(Ec::NotFound,
+                             "Credential failed, please check: the sign-in's "
+                             "token lifetime is not a number of seconds "
+                             "above 0");
+
             // store refresh token in keystore if needed
             if (keyStore &&
                 value.has_string_field(U_STRING_T("refresh_token"))) {
@@ -201,7 +212,7 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
 
             oauth2_token token;
             token.set_access_token(graphText(value, "access_token"));
-            token.set_expires_in(graphInteger(value, "expires_in"));
+            token.set_expires_in(lifetime);
             token.set_token_type(graphText(value, "token_type"));
 
             int64_t expiry = token.expires_in();
@@ -721,8 +732,8 @@ Error MsNode::checkAndWait(http_response &response, int &retries) noexcept {
 //-----------------------------------------------------------------
 /// @details
 ///		A listing's error when a page after its first failed:
-///		Ec::ShortRead with its cause, so the scan reports it
-///		(MsNode::isCutShort) rather than succeed with the pages before it
+///		Ec::ShortRead with its cause, so the scan reports it rather than
+///		succeed with the pages before it
 ///	@param[in]	ccode
 ///		The page's error
 //------------------------------------------------------------------
@@ -762,14 +773,27 @@ static Text redactedUrl(TextView url) noexcept {
 
 //-----------------------------------------------------------------
 /// @details
-///		A listing's error when its next link names the page just read,
-///		or it runs past MS_MAX_PAGES pages: it would never end
+///		A listing's error when its next link names a page it already
+///		read, or it runs past MS_MAX_PAGES pages: it would never end, or
+///		hand a page's entries out again
 //------------------------------------------------------------------
 static Error listingNeverEnds() noexcept {
     return APERR(Ec::ShortRead,
                  "A Microsoft Graph listing stopped part way: its next link "
-                 "named the page just read, or it ran past",
+                 "named a page already read, or it ran past",
                  MS_MAX_PAGES, "pages");
+}
+
+//------------------------------------------------------------------
+/// @details
+///		A listing's error when a page names a next link that is not a
+///		string: the listing goes on past it, so it cannot end there
+///	@param[in]	url
+///		The listing's URL, its tokens redacted
+//------------------------------------------------------------------
+static Error nextLinkMalformed(TextView url) noexcept {
+    return APERR(Ec::InvalidJson, "Microsoft Graph's answer to", url,
+                 "names a next link that is not a string");
 }
 
 //------------------------------------------------------------------
@@ -828,20 +852,21 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
     if (!values) return values.ccode();
     msContainer.pushValues(*values);
     // callback, then the page is done: left in the container, its entries
-    // were handed out again with the next page's
-    if (auto callbackCcode = callback(msContainer))
-        MONERR(warning, Ec::Warning, "Call back failed");
+    // were handed out again with the next page's. A page the callback
+    // refuses (an entry it cannot name, say) is the listing's error, never
+    // logged and passed over, and no delta token is kept for it
+    if (auto callbackCcode = callback(msContainer)) return callbackCcode;
     msContainer.cleanValues();
-    // get next link values
-    utility::string_t fetchedLink;
+    // get next link values: every link followed is kept, so one naming any
+    // page already read (not only the page just read) stops the listing
+    std::set<utility::string_t> fetchedLinks;
     size_t pages = 1;
     while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
-        // A next link naming the page just read, or a listing past
-        // MS_MAX_PAGES pages, would never end
+        // A next link naming a page already read, or a listing past
+        // MS_MAX_PAGES pages, would never end or hand a page out again
         const auto nextLink = graphText(responseValue, "@odata.nextLink");
-        if (nextLink == fetchedLink || ++pages > MS_MAX_PAGES)
+        if (!fetchedLinks.insert(nextLink).second || ++pages > MS_MAX_PAGES)
             return listingNeverEnds();
-        fetchedLink = nextLink;
 
         // check if config has expired: a sign-in that fails here stops the
         // listing part way, an error, never the pages before it as success
@@ -889,15 +914,14 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
         if (!nextLinkValues) return listingCutShort(nextLinkValues.ccode());
         msContainer.pushValues(*nextLinkValues);
 
-        // callback
-        if (auto callbackCcode = callback(msContainer)) {
-            MONERR(warning, Ec::Warning, "Call back failed");
-            msContainer.cleanValues();
-            // break the loop, entries failed to be added.
-            break;
-        }
+        // callback: a page it refuses stops the listing part way, and no
+        // delta token is kept (it was, on the last page, before)
+        if (auto callbackCcode = callback(msContainer))
+            return listingCutShort(callbackCcode);
         msContainer.cleanValues();
     }
+    if (graphNextLinkMalformed(responseValue))
+        return listingCutShort(nextLinkMalformed(redactedUrl(url)));
     if (responseValue.has_string_field(U_STRING_T("@odata.deltaLink"))) {
         Text deltaLink(graphText(responseValue, "@odata.deltaLink"));
         auto test = deltaLink.slice(deltaKey);
@@ -941,15 +965,16 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
     auto values = graphValues(responseValue, redactedUrl(url));
     if (!values) return values.ccode();
     msContainer.pushValues(*values);
-    utility::string_t fetchedLink;
+    // Every link followed is kept: one naming any page already read stops
+    // the listing
+    std::set<utility::string_t> fetchedLinks;
     size_t pages = 1;
     while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
-        // A next link naming the page just read, or a listing past
-        // MS_MAX_PAGES pages, would never end
+        // A next link naming a page already read, or a listing past
+        // MS_MAX_PAGES pages, would never end or list a page again
         const auto nextLink = graphText(responseValue, "@odata.nextLink");
-        if (nextLink == fetchedLink || ++pages > MS_MAX_PAGES)
+        if (!fetchedLinks.insert(nextLink).second || ++pages > MS_MAX_PAGES)
             return listingNeverEnds();
-        fetchedLink = nextLink;
 
         // check if config has expired: a sign-in that fails here stops the
         // listing part way, an error, never the pages before it as success
@@ -980,6 +1005,9 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
         if (!nextLinkValues) return listingCutShort(nextLinkValues.ccode());
         msContainer.pushValues(*nextLinkValues);
     }
+    // A next link of another type: never a short list taken as complete
+    if (graphNextLinkMalformed(responseValue))
+        return listingCutShort(nextLinkMalformed(redactedUrl(url)));
     if (responseValue.has_string_field(U_STRING_T("@odata.deltaLink"))) {
         Text deltaLink(graphText(responseValue, "@odata.deltaLink"));
         auto test = deltaLink.slice(deltaKey);
