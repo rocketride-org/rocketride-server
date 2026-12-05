@@ -511,6 +511,26 @@ TEST_CASE(
         REQUIRE(entry.objectFailed());
     }
 
+    SECTION("in a folder whose name Graph escapes: present") {
+        // Graph writes parentReference.path percent-encoded: a space, a "#"
+        // and a non-ASCII name each come escaped, and read as moved before
+        for (const auto &[encoded, folder] :
+             std::vector<std::pair<Text, Text>>{{"Q1%20Reports", "Q1 Reports"},
+                                                {"Plan%20%23%202", "Plan # 2"},
+                                                {"Fran%C3%A7ais",
+                                                 "Fran\xC3\xA7"
+                                                 "ais"}}) {
+            INFO(folder.c_str());
+            *parent = _ts("/drives/drive-1/root:/", encoded);
+            auto entry =
+                sharepointFile(_ts("Archive/Documents/", folder, "/a.txt"));
+            auto deleted = (*pipe)->stat(entry);
+            REQUIRE_NO_ERROR(deleted);
+            REQUIRE(!deleted.value());
+            REQUIRE(!entry.objectFailed());
+        }
+    }
+
     (*endpoint)->putPipe(*pipe);
 }
 

@@ -33,6 +33,34 @@ using namespace utility;
 
 //-------------------------------------------------------------------------
 /// @details
+///		A percent-encoded path, decoded: each %XX (two hex digits) its byte,
+///		so a UTF-8 name comes back whole; a "%" not followed by two hex
+///		digits is kept as it is
+///	@param[in]	encoded
+///		The path as Graph wrote it
+//-------------------------------------------------------------------------
+static Text percentDecoded(TextView encoded) noexcept {
+    const auto hex = [](char chr) -> int {
+        if (chr >= '0' && chr <= '9') return chr - '0';
+        if (chr >= 'a' && chr <= 'f') return chr - 'a' + 10;
+        if (chr >= 'A' && chr <= 'F') return chr - 'A' + 10;
+        return -1;
+    };
+    Text decoded;
+    for (size_t at = 0; at < encoded.size(); ++at) {
+        if (encoded[at] == '%' && at + 2 < encoded.size() &&
+            hex(encoded[at + 1]) >= 0 && hex(encoded[at + 2]) >= 0) {
+            decoded += (char)(hex(encoded[at + 1]) * 16 + hex(encoded[at + 2]));
+            at += 2;
+            continue;
+        }
+        decoded += encoded[at];
+    }
+    return decoded;
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Begins operations on this filter. Sets up commonly used members
 ///	@returns
 ///		Error
@@ -452,8 +480,12 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     Text objectPath;
     for (size_t at = 0; at < urlPath.count(); ++at)
         objectPath += at ? _ts("/", urlPath.at(at)) : Text{urlPath.at(at)};
-    Text actualPath = _ts(urlPath.at(0), "/", urlPath.at(DRIVE_POS),
-                          pathDetails.value(), "/", object.name());
+    // Graph's parentReference.path is percent-encoded ("/drive/root:/
+    // Documents/my%20file.docx"); the scan named the folders by their own
+    // names, so the path is decoded before the two are compared
+    Text actualPath =
+        _ts(urlPath.at(0), "/", urlPath.at(DRIVE_POS),
+            percentDecoded(pathDetails.value()), "/", object.name());
 
     // return false in case of match
     return !(0 == Utf8icmp(objectPath, actualPath));
