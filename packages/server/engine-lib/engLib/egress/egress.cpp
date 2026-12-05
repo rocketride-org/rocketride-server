@@ -456,4 +456,33 @@ json::Value redacted(const json::Value &task) noexcept {
     return copy;
 }
 
+//-------------------------------------------------------------------------
+/// @details
+///		The binding current on this thread (R396), one per thread: set by
+///		BindingScope where the engine dispatches a binding's call
+//-------------------------------------------------------------------------
+namespace {
+thread_local Text t_binding;
+}  // namespace
+
+//-------------------------------------------------------------------------
+/// @details
+///		The binding current on this thread: the correlationId of the
+///		request its work is for, or empty for engine-level work
+//-------------------------------------------------------------------------
+Text currentBinding() noexcept { return t_binding; }
+
+//-------------------------------------------------------------------------
+/// @details
+///		Make a binding current on this thread
+///	@param[in]	binding
+///		The binding, or empty for none
+///	@returns
+///		The binding it replaces
+//-------------------------------------------------------------------------
+Text exchangeBinding(Text binding) noexcept {
+    std::swap(t_binding, binding);
+    return binding;
+}
+
 }  // namespace engine::egress

@@ -295,6 +295,31 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
+    ///		The binding's correlationId (R396), read from the caller
+    ///		context when the opener sets it, under the GIL, and cleared
+    ///		with it: what Binder::callMethods makes current on the thread
+    ///		it dispatches each of this binding's calls on
+    ///		(egress::BindingScope), so the C++ egress clients name it on
+    ///		every request. Empty for C++-driven work. Guarded, since a
+    ///		node's handle may call from another thread (R325)
+    //-----------------------------------------------------------------
+    Text binding() const noexcept {
+        std::lock_guard guard{m_bindingLock};
+        return m_binding;
+    }
+    void setBinding(Text binding) noexcept {
+        std::lock_guard guard{m_bindingLock};
+        m_binding = _mv(binding);
+    }
+
+private:
+    mutable std::mutex m_bindingLock;
+    Text m_binding;
+
+public:
+
+    //-----------------------------------------------------------------
+    /// @details
     ///		Emit one `>DBG` trace line for this binding, gated on
     ///		traceLevel >= METADATA. Fields, '*'-separated:
     ///		kind, pipeId, componentId, traceId, trace json. No engine-wide

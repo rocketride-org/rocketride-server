@@ -447,12 +447,13 @@ def test_the_carriers_that_cannot_name_a_binding_yet():
     # What is left of the residual; each carrier leaves in the change that teaches it its binding.
     # pymilvus names its binding per call (R396 step 2 piece i); a node global's beginGlobal names the request
     # that triggered it (piece ii), so the database nodes' schema reflection and Qdrant's version check do too
-    assert set(UNBOUND_CARRIERS) - {EXEMPT} == {'s3', 'azure_blob', 'connect'}
-    for carrier in ('milvus', 'postgres', 'mysql', 'mariadb', 'qdrant'):
+    # and the C++ S3 and Azure blob signers and the CONNECT tunnel read the binding the engine makes current (piece iii)
+    assert set(UNBOUND_CARRIERS) - {EXEMPT} == set()
+    for carrier in ('milvus', 'postgres', 'mysql', 'mariadb', 'qdrant', 's3', 'azure_blob', 'connect'):
         assert carrier not in UNBOUND_CARRIERS
 
 
-@pytest.mark.parametrize('carrier', ['milvus', 'postgres', 'mysql', 'mariadb', 'qdrant'])
+@pytest.mark.parametrize('carrier', ['milvus', 'postgres', 'mysql', 'mariadb', 'qdrant', 's3', 'azure_blob', 'connect'])
 async def test_a_carrier_that_names_its_binding_now_is_refused_with_none_on_a_shared_engine(carrier):
     # pymilvus's calls (piece i) and a node global's beginGlobal work (piece ii) carry their binding now,
     # so a request of theirs with none is no longer served on its hold alone

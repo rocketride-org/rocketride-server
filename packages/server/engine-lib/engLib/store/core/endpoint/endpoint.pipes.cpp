@@ -655,6 +655,11 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
         pipe->caller = {};
     }
 
+    // And its binding (R396): a call a node's handle still makes from
+    // another thread names no binding, so the proxy reads it as
+    // engine-level work, never as this request's
+    pipe->setBinding({});
+
     // A call a node's handle started on another thread during this binding
     // finishes before the pipe can serve another binding (R325): new calls
     // are refused from here, and those in flight are waited for

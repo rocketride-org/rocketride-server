@@ -172,4 +172,47 @@ ROCKETRIDE_CORE_API ErrorOr<NodeCredential> nodeCredential(
 /// config, replaced (env names and config keys stay)
 json::Value redacted(const json::Value &task) noexcept;
 
+//-------------------------------------------------------------------------
+// THE BINDING (R396)
+//
+// The proxy uses a label only inside a request of the label's own control,
+// so every request a node sends it names the binding it is made for: the
+// server-minted correlationId of the request, in BindingHeader. The engine
+// makes a binding current on a thread where it dispatches that binding's
+// call (Binder::callMethods, from the pipe's binding), and the C++ egress
+// clients (the S3 and Azure blob signers, the CONNECT tunnel) read it as
+// each request is sent. A task handed to another thread carries it only
+// when it is captured at submit (BindingScope on the worker, with the
+// binding read where the task was submitted). Engine-level work (a scan, a
+// node global being built) has none.
+//-------------------------------------------------------------------------
+
+/// The binding current on this thread: the correlationId of the request
+/// the work on it is for, or empty for engine-level work
+ROCKETRIDE_CORE_API Text currentBinding() noexcept;
+
+/// Make a binding current on this thread; returns the one it replaces
+ROCKETRIDE_CORE_API Text exchangeBinding(Text binding) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Makes a binding current on this thread for its lifetime, and puts
+///		back the one it replaced when it ends: where the engine dispatches
+///		a binding's call, and on a worker running a task submitted under
+///		one (the binding read at submit)
+//-------------------------------------------------------------------------
+class BindingScope {
+public:
+    explicit BindingScope(Text binding) noexcept
+        : m_previous(exchangeBinding(_mv(binding))) {}
+    ~BindingScope() noexcept { exchangeBinding(_mv(m_previous)); }
+
+    BindingScope(const BindingScope &) = delete;
+    BindingScope &operator=(const BindingScope &) = delete;
+
+private:
+    /// The binding current before this scope, put back when it ends
+    Text m_previous;
+};
+
 }  // namespace engine::egress

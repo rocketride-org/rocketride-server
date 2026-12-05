@@ -51,12 +51,14 @@ be the label's. A request that names no binding is engine-level work, which
 speaks for the one control holding a private engine and for nobody on a shared
 engine or one more than one control holds. A node global's beginGlobal, and
 what it starts, names the request that triggered it (the engine's data
-connection, ``trace_binding``). Some carriers cannot name a binding yet
-(:data:`UNBOUND_CARRIERS`: the C++ store nodes, the AWS SDK's signing lane,
-the CONNECT tunnel): their requests that name none are served on the hold
-alone there, as before R396, and each one is counted (:func:`unbound_accepted`) with a debug line, so
-the residual can be watched shrinking as each carrier learns its binding. A
-request of such a carrier that does name a binding is checked like any other.
+connection, ``trace_binding``); the C++ engine makes a binding current on
+the thread where it dispatches the binding's call (``Binder::callMethods``),
+and its S3 and Azure blob signers and CONNECT tunnel name it. A carrier that
+cannot name a binding yet goes in :data:`UNBOUND_CARRIERS` (empty today):
+its requests that name none are served on the hold alone there, and each one
+is counted (:func:`unbound_accepted`) with a debug line, so the residual can
+be watched. A request of such a carrier that does name a binding is checked
+like any other.
 
 What the binding does not close:
 
@@ -148,18 +150,12 @@ NOT_BOUND_REFUSAL = (
 #: (:func:`unbound_accepted`). Each carrier leaves the table in the change that
 #: teaches it its binding. A request that names a binding is checked whatever
 #: its carrier, and every other carrier's unbound request there is refused.
-UNBOUND_CARRIERS: Mapping[str, str] = {
-    's3': (
-        'The C++ object store nodes (objstore) sign through the proxy from a signer built once per client, '
-        'and the AWS SDK may send from its own executor threads; a Python AWS SDK signing with the engine '
-        'token as its session token (the sign lane, no hook) carries none either'
-    ),
-    'azure_blob': 'The C++ Azure blob node adds the proxy headers from a policy built once per client',
-    'connect': (
-        "The engine's CONNECT tunnel (egress::connectGet / connectPut, for SharePoint's pre-authenticated URLs) "
-        'sends its label from C++ with no binding'
-    ),
-}
+#: Empty since R396 step 2: pymilvus names its binding per call (piece i), a
+#: node global's beginGlobal names the request that triggered it (piece ii),
+#: and the C++ S3 and Azure blob signers and CONNECT tunnel read the binding
+#: the engine makes current where it dispatches a binding's call (piece iii).
+#: A carrier found later that cannot name one goes here, with why.
+UNBOUND_CARRIERS: Dict[str, str] = {}
 
 # How many unbound requests of each carrier were served on their hold alone
 # (R396), since the process started; read with unbound_accepted()

@@ -459,20 +459,25 @@ async def test_node_code_inside_one_holders_request_cannot_use_another_holders_l
     assert granted.value.code == 'not_bound'
 
 
-async def test_a_carrier_that_cannot_name_a_binding_yet_keeps_its_hold_only_check_on_a_shared_engine():
-    """R396 step 1: the C++ S3 node's unbound request is served as before, and counted; an openai one is refused."""
+async def test_a_carrier_that_cannot_name_a_binding_yet_keeps_its_hold_only_check_on_a_shared_engine(monkeypatch):
+    """R396 step 1: an exempt carrier's unbound request is served as before, and counted; an openai one is refused.
+
+    The table is empty since step 2; the test puts a carrier in it, as a later one would be.
+    """
     from ai.egress.identity import EngineRef, IdentityError
     from ai.egress.label import Label
-    from ai.egress.task_identity import unbound_accepted
+    from ai.egress.task_identity import UNBOUND_CARRIERS, unbound_accepted
+
+    monkeypatch.setitem(UNBOUND_CARRIERS, 'test_unbound_carrier', 'a carrier the test names')
 
     ts = _server(_Service())
     engine_id = _two_holders(ts)
     identity = _task_identity(ts)
     label_b = Label.for_control(OTHER_CONTROL_ID, 'store')
-    before = unbound_accepted().get('s3', 0)
+    before = unbound_accepted().get('test_unbound_carrier', 0)
 
-    await identity.admits(EngineRef(engine_id, '', 's3'), label_b)
-    assert unbound_accepted()['s3'] == before + 1
+    await identity.admits(EngineRef(engine_id, '', 'test_unbound_carrier'), label_b)
+    assert unbound_accepted()['test_unbound_carrier'] == before + 1
 
     # the pair: a carrier that names its binding is refused unbound
     with pytest.raises(IdentityError) as refused:
@@ -481,9 +486,9 @@ async def test_a_carrier_that_cannot_name_a_binding_yet_keeps_its_hold_only_chec
 
     # and an exempt carrier that names a binding is held to it: A's request naming B's control is refused
     with pytest.raises(IdentityError) as wrong:
-        await identity.admits(EngineRef(engine_id, BINDING_A, 's3'), label_b)
+        await identity.admits(EngineRef(engine_id, BINDING_A, 'test_unbound_carrier'), label_b)
     assert wrong.value.code == 'not_bound'
-    assert unbound_accepted()['s3'] == before + 1
+    assert unbound_accepted()['test_unbound_carrier'] == before + 1
 
 
 async def test_no_binding_is_served_on_a_self_driven_engine_one_control_holds():
