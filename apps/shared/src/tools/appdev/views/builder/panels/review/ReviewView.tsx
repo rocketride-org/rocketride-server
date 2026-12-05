@@ -45,6 +45,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Banner, Button, Card, EmptyState, InputField, Modal, ToggleGroup } from 'shell';
+import { buildStateOf } from '../../../../servingStatus';
 import type { AppHistoryEntry, AppSummary, AppVersionInfo, BuildStatusTick, IAppBuilderHost } from '../../../../types';
 
 // =============================================================================
@@ -317,20 +318,6 @@ export function streamLabel(entry: AppHistoryEntry): string {
 		if (entry.action === 'enabled' || entry.action === 'enable') return `re-enabled on ${handle}`;
 	}
 	return ACTION_LABEL[entry.action] ?? entry.action;
-}
-
-/**
- * The rail's build verdict for one version.
- *
- * @param version - The rail entry (undefined-safe).
- * @returns 'ok' (servable — '' and 'ok' both count, legacy rows carry no
- *          word), 'failed', or 'running' (any in-flight ticker word).
- */
-export function buildStateOf(version: AppVersionInfo | undefined): 'ok' | 'failed' | 'running' {
-	const word = version?.buildStatus ?? '';
-	if (word === '' || word === 'ok') return 'ok';
-	if (word === 'failed') return 'failed';
-	return 'running';
 }
 
 /**

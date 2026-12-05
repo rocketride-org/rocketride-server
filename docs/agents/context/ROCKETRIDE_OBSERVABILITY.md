@@ -787,8 +787,9 @@ your backfill and crash-recovery source.
   is your live crash-recovery handle; the recorded run streams (§8) can
   backfill the missed window, except the server-sent `end`, `begin` and
   `restart` of §5.1 (§9 step 6).
-- There is no `event_id` / global ordering key. Use the DAP envelope `seq`
-  (per-connection monotonic) plus your own ingest timestamp.
+- Live events carry no `event_id` or global ordering key. Use the DAP envelope
+  `seq` (per-connection monotonic) plus your own ingest timestamp. Recorded
+  streams carry `logSeq` (§8.2).
 - `apaevt_flow` `trace` is a free-form dict; schema varies by node and trace
   level. Store as JSONB, do not flatten.
 - `errors` and `warnings` arrays in `TASK_STATUS` are capped at 1000 entries

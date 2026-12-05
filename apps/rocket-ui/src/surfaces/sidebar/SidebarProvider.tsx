@@ -63,9 +63,10 @@ import { useDevToolPins } from '../devtools/devToolPins';
 import { getSidebarPeer, getToolChannel } from '../devtools/peer';
 import DevToolMount from '../devtools/DevToolMount';
 import { isPipelineFile, pipelineExtension } from '../workspace/projectStore';
-import { createProjectVfs } from '../workspace/projectVfs';
+import { createProjectVfs, pipelineViewPath } from '../workspace/projectVfs';
 import { ensurePipeReadme } from '../pipelines/scaffoldPipe';
 import { getWorkspaceVfs, storePathToVirtual } from '../workspace/vfs/workspace';
+import { renameWithTabs } from '../workspace/vfs/openWorkspaceFile';
 import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
 import { downloadJson } from '../../utils/downloadFile';
 import { scanApps } from '../preview/session/appStore';
@@ -302,21 +303,7 @@ const SidebarProvider: React.FC = () => {
 						const dir = path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '';
 						const ext = pipelineExtension(path);
 						const newPath = dir ? `${dir}/${newName}${ext}` : `${newName}${ext}`;
-						if (newPath !== path) {
-							await projectVfs.rename(path, newPath);
-							// Update open editor tabs: close old, reopen at new path
-							const docs = getDocs();
-							if (docs) {
-								const st = docs.getState();
-								// A folder rename moves every open descendant too —
-								// match at path-segment boundaries only.
-								const affected = Object.entries(st.editors)
-									.filter(([, ed]) => ed.documentUri === path || ed.documentUri.startsWith(`${path}/`));
-								const reopen = new Set(affected.map(([, ed]) => newPath + ed.documentUri.slice(path.length)));
-								for (const [eid] of affected) docs.closeEditor(eid);
-								for (const uri of reopen) await docs.openDocument(uri);
-							}
-						}
+						if (newPath !== path) await renameWithTabs(getWorkspaceVfs(), getDocs(), pipelineViewPath(path), pipelineViewPath(newPath));
 						break;
 					}
 					case 'delete': {

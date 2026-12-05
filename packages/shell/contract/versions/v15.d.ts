@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-04T23:01:17.890Z
-// Source commit: da94165db6a55a6f2179200b9ffa2286f112d555
+// Generated:     2026-12-05T02:51:34.512Z
+// Source commit: 8f9c76ef199c5d7ee1fa68ae52bc5967fb568529
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -2286,8 +2286,6 @@ export interface PipeInterfaces {
     rung: "spec" | "me" | "team" | "org" | "public";
     /** The registry version that publication points at; null when your own `spec` control answered (it has none). */
     version: number | null;
-    /** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
-    name?: string;
     /** The answering team on the `team` rung. */
     teamId?: string;
     /** The map. */
@@ -13960,13 +13958,6 @@ export interface ExplorerEntry {
     /** Optional unique identifier for the document. */
     documentId?: string;
     /**
-     * The row's display name, when the document names itself (a pipeline's
-     * `name`, as an app's manifest names the app). Absent: the file name,
-     * through {@link ExplorerConfig.displayName}. The path stays in the
-     * row's tooltip.
-     */
-    label?: string;
-    /**
      * Optional child items displayed under this entry when expanded.
      * For pipeline apps: source components.  For other apps: layers, tracks, etc.
      */
@@ -14221,7 +14212,7 @@ export type LayoutNode = LayoutLeaf | LayoutSplit;
 type Public<T> = {
     [K in keyof T]: T[K];
 };
-type LateDocumentsVerbs = "requestCloseEditor" | "requestCloseGroup" | "saveActiveDocument" | "flushPersistence" | "setLabel";
+type LateDocumentsVerbs = "requestCloseEditor" | "requestCloseGroup" | "saveActiveDocument" | "flushPersistence" | "destroyed";
 type DocumentsLike = Omit<Public<Documents>, LateDocumentsVerbs> & Partial<Pick<Public<Documents>, LateDocumentsVerbs>>;
 /** Complete documents model state. */
 export interface DocumentsState {
@@ -14358,6 +14349,12 @@ export declare class Documents {
      */
     getState(): DocumentsState;
     /**
+     * True once destroy() ran: the app tore this instance down (a team
+     * switch, signing out). Its documents leave the state then, but none was
+     * closed, so an editor's save still on its way is kept.
+     */
+    get destroyed(): boolean;
+    /**
      * Returns a single document by URI, or undefined.
      *
      * @param uri - The document URI.
@@ -14448,16 +14445,6 @@ export declare class Documents {
      * @returns Resolves when the save completed (or there was nothing to do).
      */
     saveActiveDocument(): Promise<void>;
-    /**
-     * Set the tab label of every editor showing `uri`, for a document that
-     * names itself (a pipeline's `name`, as an app's manifest names the
-     * app). The URI's file name is the label until this is called; an empty
-     * label goes back to it. A URI with no open editor changes nothing.
-     *
-     * @param uri   - The document URI.
-     * @param label - The display name, or '' for the file name.
-     */
-    setLabel(uri: string, label: string): void;
     /**
      * Force-remove a document and all its editors from state, regardless of
      * dirty status. Used when the backing file has been deleted from disk —
@@ -17021,6 +17008,58 @@ export interface IGridConfigClearDetail {
  * @returns A persistence adapter for one or more DataGrids.
  */
 export declare function createMessageGridPersistence(): IDataGridPersistence;
+type ChatRequest = (text: string, onStatus: ChatStatusSink, turn: ChatTurn) => Promise<TextResult[]>;
+interface TurnControllerOptions {
+    /** The saved conversation to start from. */
+    initialMessages?: ChatMessage[];
+    /** The request for a turn, read when the turn begins, so the host's latest one runs. */
+    request: () => ChatRequest;
+    /** Overrides STOP_GRACE_MS; tests pass 0. */
+    stopGraceMs?: number;
+}
+interface ChatSnapshot {
+    readonly messages: ChatMessage[];
+    readonly phase: ChatTurnPhase;
+    readonly returned: ChatTurnView["returned"];
+    /** The running turn's waiting cards, oldest first; [] when none. */
+    readonly asks: readonly ChatAskView[];
+}
+declare class TurnController {
+    constructor(o: TurnControllerOptions);
+    /** Adds a change listener; returns its unsubscribe. */
+    readonly subscribe: (listener: () => void) => (() => void);
+    /** The current rows, phase and hand-back. */
+    readonly snapshot: () => ChatSnapshot;
+    /** The composer's unsent text (`ChatTurnView.draft`), which outlives a composer drawn again. */
+    readonly draft: {
+        get: () => string;
+        set: (text: string) => void;
+    };
+    /** Sends a user message: it opens a turn when the chat is idle, and queues otherwise. */
+    send(text: string): void;
+    /**
+     * Hands every queued message back to the composer and stops the running turn by aborting its
+     * signal. While stopping it still hands back, so teardown's stop leaves nothing to run next.
+     */
+    stop(): void;
+    /**
+     * Answers a waiting card: it leaves the bottom of the thread, its row goes
+     * into the thread (before any queued row), and the request hears the
+     * answer. An id that no longer waits does nothing.
+     *
+     * @param id - The card's id, from the snapshot.
+     * @param answer - The button the user pressed, or the request's own approve().
+     */
+    answerAsk(id: number, answer: Exclude<ChatAskAnswer, "stopped">): void;
+    /** Takes a queued message out and hands its text back to the composer. */
+    editQueued(id: number): void;
+    /** Takes a queued message out. */
+    removeQueued(id: number): void;
+    /** Adds a system row. */
+    addSystemMessage(text: string): void;
+    /** Drops any turn without a closing row and leaves only the welcome row. */
+    clear(welcome: string): void;
+}
 /** A single message in the conversation. */
 export interface ChatMessage {
     /** Unique monotonic ID — never collides even within the same millisecond. */
@@ -17040,6 +17079,13 @@ export interface ChatMessage {
     /** When true, the message renders as an in-thread error Banner instead of a bubble. */
     isError?: boolean;
     /**
+     * On a user row: sent while a turn was running, and not yet taken by it.
+     * Queued rows are always the last rows of the list. A load clears the flag.
+     */
+    queued?: true;
+    /** On a bot row: a card under the bubble, saved with the row. The view shows it; the host's onCardAction handles its links and buttons. */
+    card?: ChatCard;
+    /**
      * Host-drawn content inside the bubble (an upload list, a progress line,
      * a result layout). Plain JSON data, so a conversation saves verbatim;
      * the host draws it through `MessageList`'s `renderBody`. A message whose
@@ -17047,6 +17093,29 @@ export interface ChatMessage {
      */
     body?: ChatMessageBody;
 }
+interface ChatCard {
+    /** The colour of its heading. */
+    tone: "success" | "danger" | "info" | "neutral";
+    /** The heading ("Done", "Needs you"). */
+    title: string;
+    /** Short lines under the heading. */
+    lines?: string[];
+    /** Workspace paths, shown as links. */
+    files?: string[];
+    /** Buttons; a disabled one shows but does nothing. */
+    actions?: Array<{
+        id: string;
+        label: string;
+        disabled?: boolean;
+    }>;
+}
+type ChatCardAction = {
+    kind: "file";
+    path: string;
+} | {
+    kind: "action";
+    id: string;
+};
 /** The data behind a host-drawn bubble body (see {@link ChatMessage.body}). */
 export interface ChatMessageBody {
     /** What the body is, as the host names it (e.g. 'upload', 'answer'). */
@@ -17078,6 +17147,10 @@ export interface IChatViewProps {
     emptySlot?: React$1.ReactNode;
     /** Optional node rendered before the input field (reserved for future attachments). */
     leadingInputSlot?: React$1.ReactNode;
+    /** Turn controls from `useChatMessages().turn`: Stop (and Esc) while a turn runs, and Edit and Remove on queued messages. Without it the view is v0's. */
+    turn?: ChatTurnView;
+    /** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
+    onCardAction?: (messageId: number, action: ChatCardAction) => void;
 }
 /** Options for useChatMessages. */
 export interface UseChatMessagesOptions {
@@ -17088,9 +17161,84 @@ export interface UseChatMessagesOptions {
     /**
      * Injected transport: when provided, sendMessage awaits this instead of the
      * built-in chat API (the `client`/`authToken` arguments are then unused).
-     * Each returned TextResult renders as one bot message.
+     * Each returned TextResult renders as one bot message. The hook always passes a status sink
+     * ({@link ChatStatusSink}) and the running turn; both are typed optional only because v0 is frozen.
      */
-    request?: (text: string) => Promise<TextResult[]>;
+    request?: (text: string, onStatus?: ChatStatusSink, turn?: ChatTurn) => Promise<TextResult[]>;
+    /**
+     * A chat that outlives the component showing it: one conversation drawn again by a layout change,
+     * or shown in two tabs. The hook shows and drives it, makes no controller of its own, and never stops
+     * it; its owner does. Leave it out and the hook makes one (returned as `controller`), which it stops on
+     * unmount unless the caller has passed it back by then. When given, `initialMessages` and `request` are
+     * the controller's own business. Pass the same controller on every render.
+     */
+    controller?: TurnController;
+}
+type ChatStatusSink = (type: string, text: string) => void;
+interface ChatAskCard {
+    /** The action and its target, in the user's words ("Publish Daybook v3 to everyone"). The answered line repeats it. */
+    readonly title: string;
+    /** What happens, in a sentence or two, shown under the title while the card waits. */
+    readonly detail?: string;
+    /** The label of an "Always allow" button, when the request offers one ("Always allow schedule changes"). */
+    readonly alwaysLabel?: string;
+}
+type ChatAskAnswer = "approve" | "always" | "deny" | "stopped";
+interface ChatAsking {
+    /** Settles once, with how the card ended. Never rejects. */
+    readonly answer: Promise<ChatAskAnswer>;
+    /**
+     * Answers approve for the user, when something the request reads changed so
+     * the card no longer needs asking (the user switched the agent to Auto). The
+     * card closes as approved. Does nothing once the card has ended.
+     */
+    approve(): void;
+}
+interface ChatAskView {
+    /** The card's id, for `answerAsk`. */
+    readonly id: number;
+    readonly card: ChatAskCard;
+}
+interface ChatTurn {
+    /** The rows before this turn's opening user row: the conversation the turn answers in. */
+    readonly history: readonly ChatMessage[];
+    /** Aborted when the user stops the turn, or the chat stops it: a chat the hook made stops when its component unmounts, and a passed-in controller when its owner stops it. */
+    readonly signal: AbortSignal;
+    /**
+     * Takes the messages the user sent since the turn began (or since the last
+     * take), oldest first. They then belong to this turn and never open one of
+     * their own. Returns [] once the turn is stopping.
+     */
+    takeQueued(): string[];
+    /**
+     * Shows a "Needs your OK" card at the bottom of the thread and waits for
+     * the user. The card is not a row: it lives on the turn, is never saved,
+     * and ends with the turn. Once answered, one status row records it
+     * ("Approved: …", "Denied: …", "Not answered: …"). Asked on a turn that is
+     * stopping or settled, it shows nothing and answers 'stopped' at once.
+     */
+    ask(card: ChatAskCard): ChatAsking;
+}
+type ChatTurnPhase = "idle" | "running" | "stopping";
+interface ChatTurnView {
+    readonly phase: ChatTurnPhase;
+    /** Text handed back to the composer by Stop (every queued message) or Edit (one); a new `id` each time. */
+    readonly returned: {
+        readonly id: number;
+        readonly text: string;
+    } | null;
+    stop(): void;
+    editQueued(id: number): void;
+    removeQueued(id: number): void;
+    /** The cards waiting in the running turn, oldest first. While any waits the typing indicator reads "Waiting for your OK". */
+    readonly asks: readonly ChatAskView[];
+    /** Answers a waiting card (its buttons). An id that no longer waits does nothing, so a click after Stop is ignored. */
+    answerAsk(id: number, answer: Exclude<ChatAskAnswer, "stopped">): void;
+    /** The composer's unsent text, held by the chat, so a composer drawn again by a layout change starts from it. Without it the composer keeps its own. */
+    readonly draft?: {
+        get(): string;
+        set(text: string): void;
+    };
 }
 export interface TextResult {
     text: string;
@@ -17102,7 +17250,9 @@ export interface TextResult {
  * @param props - {@link IChatViewProps}. The composer is disabled whenever
  *   `isConnected` is false; `emptyTitle` / `emptyDescription` configure the
  *   EmptyState for new conversations; `leadingInputSlot` is rendered before the
- *   input (reserved for future attachments).
+ *   input (reserved for future attachments); `turn` adds Stop (and Esc) while
+ *   a turn runs and Edit and Remove on queued messages; `onCardAction` handles
+ *   the links and buttons of a row's card.
  * @returns The chat view element.
  */
 export declare const ChatView: React$1.FC<IChatViewProps>;
@@ -17115,6 +17265,9 @@ interface MessageListProps {
     emptyDescription?: string;
     /** Rich replacement for the stock EmptyState (e.g. example-prompt cards). */
     emptySlot?: React$1.ReactNode;
+    /** Turn controls, for the queued messages' Edit and Remove and the typing label. */
+    turn?: ChatTurnView;
+    onCardAction?: (messageId: number, action: ChatCardAction) => void;
     /** Draws a message's host `body` inside its bubble (see ChatMessage.body). */
     renderBody?: ChatMessageBodyRenderer;
 }
@@ -17131,6 +17284,8 @@ export interface ChatInputFieldProps {
     placeholder?: string;
     /** Optional node rendered before the input field (reserved for attachments). */
     leadingInputSlot?: React$1.ReactNode;
+    /** Turn controls: a Stop button and Esc while a turn runs, text handed back by Stop or Edit lands in the box, and the box keeps its text in `turn.draft` when it has one. */
+    turn?: ChatTurnView;
     /** When true, Send is enabled with no text (e.g. files are attached) and sends ''. */
     allowEmpty?: boolean;
     /** Optional one-line hint under the row (e.g. what the agent takes). */
@@ -17197,15 +17352,23 @@ interface UseChatMessagesReturn {
     sendMessage: (text: string, client: any, authToken: string) => Promise<void>;
     clearMessages: () => void;
     addSystemMessage: (text: string) => void;
+    /** Turn controls for ChatView's `turn` prop: Stop, Edit and Remove on queued messages, and the running turn's waiting cards. */
+    turn: ChatTurnView;
+    /**
+     * The chat this hook drives: the `controller` passed in, or the one the hook made. A caller that
+     * keeps it and passes it back as `controller` keeps the chat, and its running turn, past this
+     * component's unmount.
+     */
+    controller: TurnController;
 }
 /**
- * Manages chat message state and RocketRide API communication.
- *
- * IMPORTANT: always use the internal updateMessages helper — never call
- * setMessages directly. Direct setMessages calls bypass the messagesRef
- * sync and will cause sendMessage to build history from a stale snapshot.
+ * Manages one chat's transcript and its single turn, over a TurnController.
+ * One turn runs at a time: a send during a turn adds a queued message, which
+ * the running request may take and which otherwise runs next. Unmounting
+ * stops a running turn of a controller the hook made; a controller the
+ * caller passes in (`controller`) is the caller's, and only the caller stops it.
  */
-export declare function useChatMessages({ welcomeMessage, initialMessages, request }?: UseChatMessagesOptions): UseChatMessagesReturn;
+export declare function useChatMessages(options?: UseChatMessagesOptions): UseChatMessagesReturn;
 /** Props for the {@link ConnectionCard} component. */
 export interface IConnectionCardProps {
     /** Optional source icon (rendered at 30px, inherits the card's icon colour). */

@@ -146,3 +146,17 @@ export function versionBadgeOf(state: AppVersionInfo['state'] | undefined, build
 	// later would be absent at runtime — show its raw name, muted.
 	return badge ? { ...badge, opensBuildLog: false } : { variant: 'muted', label: state, opensBuildLog: false };
 }
+
+/**
+ * The rail's build verdict for one version.
+ *
+ * @param version - The rail entry (undefined-safe).
+ * @returns 'ok' (servable — '' and 'ok' both count, legacy rows carry no
+ *          word), 'failed', or 'running' (any in-flight ticker word).
+ */
+export function buildStateOf(version: { buildStatus?: string } | undefined): 'ok' | 'failed' | 'running' {
+	const word = version?.buildStatus ?? '';
+	if (word === '' || word === 'ok') return 'ok';
+	if (word === 'failed') return 'failed';
+	return 'running';
+}
