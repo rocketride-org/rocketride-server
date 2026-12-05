@@ -97,6 +97,46 @@ TOOL_GROUPS = frozenset({'execution', 'filesystem', 'git'})
 _STATE_MAX_TTL_SECS = 7 * 24 * 3600
 
 
+def _gateway_url(base_url: str) -> str:
+    """
+    The sandbox gateway luxor-ai derives from the API URL when none is given, derived here so it never reads one.
+
+    luxor-ai 1.5.2's resolve_gateway_url (tenki_sandbox/_transport.py:61-82) takes an explicit gateway, else
+    LUXORAI_SANDBOX_GATEWAY_URL / TENKI_SANDBOX_GATEWAY_URL from the environment, else this: the API host with
+    its "api." or "app." label replaced by "sandbox-gateway." (or that label prefixed), the port kept, over wss
+    (ws for an http API). Passing it makes the environment step unreachable; the address is the same one the SDK
+    reaches when no variable is set.
+
+    Args:
+        base_url: The node's effective API URL (scheme optional, as the SDK reads it).
+
+    Returns:
+        The gateway URL, such as ``wss://sandbox-gateway.luxor.ai`` for ``https://api.luxor.ai``.
+
+    Raises:
+        Exception: base_url is not a URL (the SDK would refuse it too, in its own words).
+    """
+    text = base_url.strip()
+    try:
+        parsed = urllib.parse.urlparse(text if '://' in text else f'https://{text}')
+        host = parsed.hostname or parsed.netloc or parsed.path
+        port = parsed.port
+    except ValueError:
+        raise Exception("tool_tenki: base_url is not a valid URL: check the node's Base URL") from None
+    if parsed.hostname is None:
+        host = host.split('/', 1)[0]
+        if ':' in host:
+            maybe_host, maybe_port = host.rsplit(':', 1)
+            if maybe_port.isdigit():
+                host, port = maybe_host, int(maybe_port)
+    for label in ('api.', 'app.'):
+        if host.startswith(label):
+            host = host.removeprefix(label)
+            break
+    host = f'sandbox-gateway.{host}' + (f':{port}' if port is not None else '')
+    return f'{"ws" if parsed.scheme == "http" else "wss"}://{host}'
+
+
 class SessionUnavailableError(SandboxError):
     """No usable session could be had; a SandboxError, so every tool returns it to the agent as an error result."""
 
@@ -480,7 +520,14 @@ class IGlobal(IGlobalBase):
 
         # Step 4: the client, and the name a caller's session of this configuration is kept under, hashed so
         # no key appears in the caller's state
-        self.client = Client(auth_token=apikey, base_url=base_url, timeout=self.rpc_timeout_secs)
+        # The sandbox gateway is passed too: given none, luxor-ai reads LUXORAI_SANDBOX_GATEWAY_URL /
+        # TENKI_SANDBOX_GATEWAY_URL from the engine host's environment before deriving it from base_url
+        self.client = Client(
+            auth_token=apikey,
+            base_url=base_url,
+            gateway_url=_gateway_url(base_url),
+            timeout=self.rpc_timeout_secs,
+        )
         shape = [apikey, base_url, self.create_kwargs()]
         self.area = hashlib.sha256(json.dumps(shape, sort_keys=True).encode('utf-8')).hexdigest()[:16]
 
