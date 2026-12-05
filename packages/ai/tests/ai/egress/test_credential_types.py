@@ -63,7 +63,7 @@ from ai.egress.credential_types import (
     trimmed_placed_fields,
     trimmed_secrets,
 )
-from ai.egress.http_relay import Refused, label_and_path, render_auth, secret_texts
+from ai.egress.http_relay import Refused, check_request, header_values_in, label_and_path, render_auth, secret_texts
 from ai.egress.identity import Grant
 from ai.egress.label import Label
 
@@ -2867,10 +2867,26 @@ def _head_scope(allow):
 
 
 def test_the_shipped_scoped_tests_reach_only_granted_targets():
-    # s3 and azure_blob: each test names $scope and their rules refuse it for a target not granted
+    # s3 and azure_blob: each test names $scope, and as the Test sends it for "alpha" (its
+    # method, path, query and headers) their rules let it through with alpha granted and
+    # refuse it with no target granted and with only another one
     shipped = fixture_types()
     for name in ('s3', 'azure_blob'):
-        assert shipped.get(name).test.scoped, name
+        ctype = shipped.get(name)
+        test = ctype.test
+        assert test.scoped, name
+        path, _, query = test.target('alpha').partition('?')
+        headers = header_values_in(
+            [*test.headers, *([('content-type', test.content_type)] if test.content_type else [])]
+        )
+
+        def sent(granted, ctype=ctype, test=test, path=path, query=query, headers=headers):
+            return check_request(ctype, granted, test.method, path, headers, query)
+
+        assert sent(('alpha',)) is None, name
+        for granted in ((), ('beta',)):
+            with pytest.raises(Refused):
+                sent(granted)
 
 
 def test_a_grpc_type_names_a_ca_and_never_turns_the_check_off():
@@ -3002,6 +3018,8 @@ CONNECT_TAKEN = [
     ['$url.sharepoint.com', '$url-my.sharepoint.com'],
     ['api.example.com', '.example.net', '$url.example.org'],
     ['$url-0--a.x-1.example'],
+    # The literal text after the field is 62 characters at most, as the engine caps it
+    ['$url-' + 'a' * 61 + '.example.com'],
 ]
 
 #: The words both refuse a ``connect`` that is not a list of 1 to 16 with.
@@ -3042,6 +3060,7 @@ CONNECT_REFUSED = [
     (['$url-.example.com'], _connect_entry(1)),
     (['$url-My.example.com'], _connect_entry(1)),
     (['$url*.example.com'], _connect_entry(1)),
+    (['$url-' + 'a' * 62 + '.example.com'], _connect_entry(1)),
     (['files.1drv.com', '.com'], _connect_entry(2)),
     (['$nope.example.com'], 'reads $nope, which is none of its fields'),
     (

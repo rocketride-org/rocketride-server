@@ -1918,6 +1918,43 @@ async def test_a_connection_holding_one_way_in_is_kept_and_an_update_keeps_it_to
 
 
 @pytest.mark.asyncio
+async def test_a_oneof_group_is_held_as_the_grant_reads_it_a_blank_user_or_kept_token_holding_none(
+    keyring, monkeypatch
+):
+    """A placed user of spaces alone, or a kept token of spaces alone, is held by no group: the grant trims each to empty."""
+    _serve_arangoish(monkeypatch)
+    conn = _conn()
+
+    # Create: a user of spaces and no token holds neither group
+    with pytest.raises(TaskError) as refused:
+        await _call(
+            conn, 'create', **_create_args(type='arangoish', fields={'url': ARANGO_URL, 'user': '  '}, secretFields={})
+        )
+    assert (refused.value.field, 'holds none of user or token' in str(refused.value)) == ('fields', True)
+    assert keyring.created == []
+
+    # A token connection is kept; one whose kept token is spaces alone (a row saved before R376)
+    # holds no group, so an update of its fields alone is refused; a nonblank user is kept
+    await _call(
+        conn, 'create', **_create_args(type='arangoish', fields={'url': ARANGO_URL}, secretFields={'token': APIKEY})
+    )
+    await _call(
+        conn, 'create', **_create_args(type='arangoish', fields={'url': ARANGO_URL, 'user': 'root'}, secretFields={})
+    )
+    keyring.secrets['new-1'] = json.dumps({'token': '   '})
+    for row_id, fields in (('new-1', {'url': ARANGO_URL}), ('new-2', {'url': ARANGO_URL, 'user': ' \t'})):
+        with pytest.raises(TaskError) as refused:
+            await _call(conn, 'update', credentialId=row_id, fields=fields)
+        assert (refused.value.field, 'holds none of user or token' in str(refused.value)) == ('fields', True)
+    assert keyring.updated == []
+
+    # A kept nonblank token still holds its group
+    keyring.secrets['new-1'] = json.dumps({'token': APIKEY})
+    await _call(conn, 'update', credentialId='new-1', fields={'url': ARANGO_URL})
+    assert [call['row_id'] for call in keyring.updated] == ['new-1']
+
+
+@pytest.mark.asyncio
 async def test_update_takes_only_declared_fields_and_keeps_what_it_does_not_send(keyring):
     conn = _conn()
     for arguments, field in (
@@ -3944,6 +3981,28 @@ async def test_a_login_type_is_tested_though_it_declares_no_test(keyring, monkey
 
 
 @pytest.mark.asyncio
+async def test_a_login_types_database_named_with_pattern_characters_is_tested_as_a_database(keyring, monkeypatch):
+    # A login type runs no listing test: report[2026] is a database to log in to, and app beside it is tested too
+    async def no_services():
+        return {'services': {}}
+
+    monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', no_services)
+    login = SimpleNamespace(test=None, test_list=None, protocol='postgres')
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: SimpleNamespace(get=lambda name: login))
+    keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], scopes=('write', 'app', 'report[2026]'))
+    server = _Tester()
+    conn, _said = _tester_conn(server)
+
+    await _call(conn, 'test', credentialId='own')
+    await _call(conn, 'test', credentialId='own', scopes=['logs_*'])
+
+    assert server.calls == [
+        ('qdrant', 'own', ['write', 'app', 'report[2026]'], False),
+        ('qdrant', 'own', ['logs_*'], False),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_test_run_for_a_node_carries_what_it_needs_and_a_node_of_another_type_is_refused(keyring, monkeypatch):
     # store_postgres needs pgvector: a Test run for it fails a database without it
     async def services():
@@ -3956,11 +4015,8 @@ async def test_a_test_run_for_a_node_carries_what_it_needs_and_a_node_of_another
 
     monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', services)
     probe = SimpleNamespace(method='HEAD')
-    monkeypatch.setattr(
-        cmd_credentials,
-        'credential_types',
-        lambda: SimpleNamespace(get=lambda name: SimpleNamespace(test=probe, test_list=probe)),
-    )
+    served = SimpleNamespace(test=probe, test_list=probe, protocol='postgres')
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: SimpleNamespace(get=lambda name: served))
     server = _Tester()
     conn, _said = _tester_conn(server)
 
@@ -3973,6 +4029,15 @@ async def test_a_test_run_for_a_node_carries_what_it_needs_and_a_node_of_another
         with pytest.raises(TaskError) as refused:
             await _call(conn, 'test', credentialId='own', node=node)
         assert refused.value.field == 'node'
+
+    # pgvector on a connection whose protocol cannot have it (MySQL): refused as a run's loader refuses it, never passed
+    server.calls.clear()
+    served.protocol = 'mysql'
+    with pytest.raises(TaskError) as refused:
+        await _call(conn, 'test', credentialId='own', scopes=['alpha'], node='store_like')
+    assert refused.value.field == 'node'
+    assert 'node needs pgvector, which only a postgres connection has, not a qdrant one' in str(refused.value)
+    assert server.calls == []
 
 
 # =============================================================================

@@ -2155,11 +2155,6 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
                 ).entry
             )
             continue
-        # The connection it runs on, by an id that is the row's alone and no secret (R377):
-        # a node keys its own state by it (db_hotdata's scratch database per connection)
-        connection = await connection_id_of(account.row_id)
-        if connection is not None:
-            value = {**value, 'connection': connection}
         credentials[node_id] = NodeCredential(account, scopes, value)
 
     # Step 7: one refusal naming every node that cannot run, so a client asks
@@ -2172,6 +2167,16 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
             missing=missing,
             pipelineKey=key,
         )
+
+    # The connection each node runs on, by an id that is the row's alone and no secret (R377):
+    # a node keys its own state by it (db_hotdata's scratch database per connection). Asked
+    # once no node is missing, so a keyring that cannot say (a file keyring whose key cannot
+    # be read) never hides the refusal above; it fails the run on its own
+    for node_id, resolved in list(credentials.items()):
+        connection = await connection_id_of(resolved.account.row_id)
+        if connection is not None:
+            value = {**resolved.value, 'connection': connection}
+            credentials[node_id] = NodeCredential(resolved.account, resolved.scopes, value)
 
     # Step 8: every node's record at once, as a new dict. Each node's scopes
     # lie within what its connection allows (Step 6, ``needs_beyond``), the

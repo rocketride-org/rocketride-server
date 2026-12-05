@@ -296,7 +296,8 @@ def test_a_host_list_that_is_not_one_is_refused_naming_the_field(protocol, host,
     with pytest.raises(IdentityError) as info:
         _origin(_login_type(protocol=protocol), {'host': host, 'port': '5432'})
     assert (info.value.code, sentence in str(info.value)) == ('bad_origin', True)
-    assert 'example' not in str(info.value)
+    # The refusal names the field, never an entry of the list it holds
+    assert not [entry for entry in host.split(',') if entry.strip() and entry.strip() in str(info.value)]
 
 
 def test_a_literal_host_and_port_need_no_fields():

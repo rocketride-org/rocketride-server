@@ -473,9 +473,10 @@ _PASTED_SCHEME = re.compile(r'^https?://', re.IGNORECASE)
 _ONE_LABEL = re.compile(_DNS_LABEL)
 
 #: A ``connect`` pattern (R295): a leading dot, or one ``$field`` leading the first label and literal
-#: text after it in that label (``-`` first, a letter or digit last); then two or more DNS labels.
+#: text after it in that label (``-`` first, a letter or digit last, 62 characters at most: a DNS label's
+#: 63 less the field's one); then two or more DNS labels.
 _CONNECT_PATTERN = re.compile(
-    r'(?:(\.)|\$(' + FIELD_NAME + r')((?:-[a-z0-9-]*[a-z0-9])?)\.)?(' + _DNS_LABEL + r'(?:\.' + _DNS_LABEL + r')+)'
+    r'(?:(\.)|\$(' + FIELD_NAME + r')((?:-[a-z0-9-]{0,60}[a-z0-9])?)\.)?(' + _DNS_LABEL + r'(?:\.' + _DNS_LABEL + r')+)'
 )
 
 #: The most host patterns a type's ``connect`` lists.
