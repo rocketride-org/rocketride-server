@@ -778,6 +778,159 @@ def test_a_url_off_the_providers_domain_is_refused_and_left_as_saved():
         assert kept == config and not result.touched
 
 
+#: Hosts that only look under the provider's domain: the domain in the userinfo, an IP literal,
+#: a backslash (urlsplit keeps it in the host, where a browser-style parser ends the host at it),
+#: a percent-encoded slash.
+LOOK_ALIKE_HOSTS = [
+    'https://example-serving.com@evil.io/v1',
+    'https://x.example-serving.com:pw@evil.io',
+    'https://10.0.0.1/v1',
+    'https://[::1]/v1',
+    'https://evil.io\\x.example-serving.com/v1',
+    'https://x.example-serving.com\\@evil.io/v1',
+    'https://evil.io%2f.example-serving.com/v1',
+]
+
+
+@pytest.mark.parametrize('serverbase', LOOK_ALIKE_HOSTS)
+def test_a_host_that_only_looks_under_the_providers_domain_is_refused_and_left_as_saved(serverbase):
+    assert not task_convert._host_under(task_convert._endpoint_text(serverbase), ['example-serving.com'])
+    config = {'model': 'm', 'apikey': 'k', 'serverbase': serverbase}
+    result, kept = _provider(config, refuse=HOSTED_REFUSE)
+    assert [e['message'] for e in result.errors] == [REFUSED]
+    assert kept == config and not result.touched
+
+
+@pytest.mark.parametrize(
+    'serverbase', ['https://user:pw@x.example-serving.com/v1', 'https://my_deploy.example-serving.com/v1']
+)
+def test_userinfo_or_an_underscore_on_the_providers_own_host_is_not_refused(serverbase):
+    assert task_convert._host_under(task_convert._endpoint_text(serverbase), ['example-serving.com'])
+    result, kept = _provider({'model': 'm', 'apikey': 'k', 'serverbase': serverbase}, refuse=HOSTED_REFUSE)
+    assert not result.errors and kept == {'model': 'm'}
+
+
+# =============================================================================
+# An inactive old block that names a new branch: what the node no longer takes goes (M3)
+# =============================================================================
+
+#: A provider LLM after E3a whose model selector has a ``custom`` branch, as the
+#: old ``custom`` profile is named: an old block of that name left by an earlier
+#: selection lands under the branch.
+BRANCHED_SCHEMA = {
+    'capabilities': 0,
+    'params': [],
+    'properties': [
+        {
+            'name': 'model',
+            'path': 'model',
+            'type': 'string',
+            'default': 'm-1',
+            'enum': {
+                'm-1': {'properties': []},
+                'custom': {
+                    'properties': [
+                        {'name': 'customModel', 'path': 'custom.customModel', 'type': 'string', 'required': True},
+                        {
+                            'name': 'modelTotalTokens',
+                            'path': 'custom.modelTotalTokens',
+                            'type': 'number',
+                            'default': 4096,
+                        },
+                    ]
+                },
+            },
+        }
+    ],
+}
+BRANCHED_LEGACY = {
+    'selector': 'profile',
+    'default': 'api-1',
+    'profiles': {'api-1': {'title': 'M1', 'model': 'm-1'}, 'custom': {'title': 'Custom', 'model': ''}},
+    'dropped': ['apikey', 'serverbase'],
+    'renamed': {'custom.model': 'customModel'},
+    'refuse': [{'key': 'serverbase', 'notIn': ['https://api.example.com/v1'], 'message': REFUSED}],
+}
+
+#: A key stored in an old block, which must never reach the converted pipe.
+SECRET = 'sk-REAL-inactive-block'
+
+
+def _branched(config):
+    """Convert one branched provider-LLM component: (result, its config as it stands)."""
+
+    def lookup_branched(provider):
+        return (
+            (BRANCHED_SCHEMA, {'title': 'Example', 'legacy': BRANCHED_LEGACY})
+            if provider == 'llm_example'
+            else (None, None)
+        )
+
+    result = convert_pipeline(pipe(config, provider='llm_example'), lookup_branched)
+    return result, result.pipeline['components'][0]['config']
+
+
+def test_an_inactive_old_block_loses_its_key_and_url_and_is_never_refused():
+    # The pipe once ran the Custom profile on a local server with a pasted key, then
+    # switched to M1: the block stays, its model renamed, its key and URL gone, one warning
+    config = {
+        'profile': 'api-1',
+        'custom': {
+            'model': 'my-model',
+            'apikey': SECRET,
+            'serverbase': 'http://localhost:8000/v1',
+            'modelTotalTokens': 8192,
+        },
+    }
+    result, kept = _branched(config)
+    assert not result.errors
+    assert kept == {'custom': {'customModel': 'my-model', 'modelTotalTokens': 8192}}
+    assert [w['message'] for w in result.warnings] == [
+        'removed custom.apikey, custom.serverbase, which llm_example no longer takes, '
+        'from settings of a profile the pipe does not select'
+    ]
+    assert SECRET not in json.dumps(result.as_body())
+
+
+def test_a_key_an_inactive_block_has_no_place_for_goes_with_the_warning_and_never_fails_the_pipe():
+    # The resolver rejects an unknown key under any branch: kept, it would fail the pipe over a block it never reads
+    result, kept = _branched({'profile': 'api-1', 'custom': {'model': 'my-model', 'stray': 1, 'apikey': SECRET}})
+    assert not result.errors
+    assert kept == {'custom': {'customModel': 'my-model'}}
+    assert [w['message'] for w in result.warnings] == [
+        'removed custom.stray, custom.apikey, which llm_example no longer takes, '
+        'from settings of a profile the pipe does not select'
+    ]
+
+
+def test_an_inactive_block_of_known_keys_is_kept_as_it_is_without_a_warning():
+    result, kept = _branched({'profile': 'api-1', 'custom': {'customModel': 'mine', 'title': 'Custom'}})
+    assert not result.errors and not result.warnings
+    assert kept == {'custom': {'customModel': 'mine'}}
+
+
+def test_the_active_blocks_foreign_url_is_still_refused_whatever_an_inactive_block_holds():
+    active = {'profile': 'custom', 'custom': {'model': 'my-model', 'serverbase': 'http://localhost:8000/v1'}}
+    result, kept = _branched(active)
+    assert [e['message'] for e in result.errors] == [REFUSED]
+    assert kept == active and not result.touched
+
+    # A foreign URL at the root takes effect under any profile, beside an inactive block
+    root = {'profile': 'api-1', 'serverbase': 'http://localhost:8000/v1', 'custom': {'apikey': SECRET}}
+    result, kept = _branched(root)
+    assert [e['message'] for e in result.errors] == [REFUSED]
+    assert kept == root
+
+
+def test_a_current_config_loses_a_key_left_in_an_unselected_branch_with_the_usual_warning():
+    result, kept = _branched({'model': 'm-1', 'custom': {'customModel': 'mine', 'apikey': SECRET}})
+    assert not result.errors
+    assert kept == {'model': 'm-1', 'custom': {'customModel': 'mine'}}
+    assert [w['message'] for w in result.warnings] == [
+        'removed custom.apikey, which llm_example no longer takes; the rest of its config is kept as written'
+    ]
+
+
 def test_a_self_hosted_profile_is_refused_in_an_old_config_too():
     result, _ = _provider({'profile': 'local', 'local': {'model': 'm'}})
     assert [e['message'] for e in result.errors] == [REFUSED]

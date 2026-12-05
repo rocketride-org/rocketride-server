@@ -159,6 +159,30 @@ async def test_a_row_saved_before_regions_reaches_the_region_its_origin_matches(
     assert (refused.status, refused.code) == (403, 'saved_origin')
 
 
+@pytest.mark.parametrize(
+    'saved, origin',
+    [
+        # Its host's bare origin, as zai's own was before the API path moved into its regions
+        ('https://api.z.ai', 'https://api.z.ai/api/paas/v4'),
+        ('https://api.z.ai/', 'https://api.z.ai/api/paas/v4'),
+        ('HTTPS://API.Z.AI:443', 'https://api.z.ai/api/paas/v4'),
+        ('https://open.bigmodel.cn', 'https://open.bigmodel.cn/api/paas/v4'),
+        # A path of a region still takes that region
+        ('https://api.z.ai/api/coding/paas/v4', 'https://api.z.ai/api/coding/paas/v4'),
+        ('https://open.bigmodel.cn/api/coding/paas/v4/', 'https://open.bigmodel.cn/api/coding/paas/v4'),
+    ],
+)
+async def test_a_zai_row_saved_before_its_api_path_moved_into_its_regions_keeps_its_endpoint(keyring, saved, origin):
+    # L6: no region field, an origin of its own saved while zai's origin was the bare host
+    assert await _origin(keyring, _row('zai', saved)) == origin
+
+
+@pytest.mark.parametrize('saved', ['https://api.z.ai/v1', 'http://api.z.ai', 'https://api.z.ai:8443'])
+async def test_a_zai_row_saved_at_no_regions_path_or_on_another_site_is_still_refused(keyring, saved):
+    refused = await _refused(keyring, _row('zai', saved))
+    assert (refused.status, refused.code) == (403, 'saved_origin')
+
+
 # ==== Host templates ======================================================================
 
 
