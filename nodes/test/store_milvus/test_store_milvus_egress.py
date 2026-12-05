@@ -155,12 +155,18 @@ class _Identity:
         return EngineRef('e1')
 
     async def grant(self, engine, label, provider):
+        # The binding each call named (R396), in order
+        BINDINGS.append(engine.binding)
         if label.control != CONTROL:
             raise IdentityError(403, 'not_held', 'no')
         return Grant(label.control_id, label.account, provider, self.origin, dict(self.fields), targets=())
 
     async def admits(self, engine, label):
         return None
+
+
+#: The binding every call through the relay named, as the stand-in identity was asked (R396)
+BINDINGS = []
 
 
 def _milvus_type() -> CredentialTypes:
@@ -400,6 +406,54 @@ def test_the_store_reaches_milvus_through_the_relay_with_the_key_in_its_metadata
     assert store.client is not None
     for secret in _slot_parts():
         assert secret not in kept
+
+
+def test_every_call_names_the_binding_current_as_it_is_made_and_the_provider_never_sees_it(milvus, through_relay):
+    """
+    R396 step 2 (i): pymilvus's token slot is fixed when its client is built, so the binding rides beside it per call.
+
+    The client is built inside one request (its Connect names that one), and
+    a later call made inside another request names that other one; a call
+    made with no request current names none. The stand-in Milvus never sees
+    any x-rr- metadata.
+    """
+    from ai.egress.client import set_binding_source
+
+    current = {'binding': 'a' * 32}
+    set_binding_source(lambda: current['binding'])
+    try:
+        BINDINGS.clear()
+        store = through_relay({'url': 'http://unused', 'apikey': APIKEY})
+        current['binding'] = 'b' * 32
+        assert store._doesCollectionExist() is False
+        current['binding'] = ''
+        assert store._doesCollectionExist() is False
+    finally:
+        set_binding_source(None)
+
+    assert milvus.methods() == ['Connect', 'DescribeCollection', 'DescribeCollection']
+    assert BINDINGS == ['a' * 32, 'b' * 32, '']
+    for call in milvus.calls:
+        _assert_only_the_key(call, APIKEY)
+
+
+def test_only_a_channel_aimed_at_the_proxy_gets_the_binding_interceptor(monkeypatch):
+    """A Milvus the node would dial directly never receives a correlationId."""
+    from pymilvus.client.grpc_handler import GrpcHandler
+
+    import nodes.store_milvus.milvus as milvus_module
+
+    made = []
+    real = milvus_module.binding_interceptor
+    monkeypatch.setattr(milvus_module, 'binding_interceptor', lambda: made.append(1) or real())
+    milvus_module.bind_pymilvus_calls('127.0.0.1:65001')
+
+    elsewhere = GrpcHandler(uri='http://127.0.0.1:65002')
+    assert made == []
+    proxied = GrpcHandler(uri='http://127.0.0.1:65001')
+    assert made == [1]
+    for handler in (elsewhere, proxied):
+        handler.close()
 
 
 def test_a_keyless_connection_sends_no_authorization(milvus, through_relay):

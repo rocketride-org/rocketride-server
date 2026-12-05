@@ -433,20 +433,44 @@ async def test_a_cached_grant_is_refused_to_another_holders_binding():
     assert len(store.asked) == 1
 
 
+#: A carrier the tests put in the table, so the rule is tested whatever carriers the table holds today
+EXEMPT = 'test_unbound_carrier'
+
+
+@pytest.fixture(autouse=True)
+def _exempt_carrier(monkeypatch):
+    """Every test here sees EXEMPT among the carriers that cannot name a binding yet."""
+    monkeypatch.setitem(UNBOUND_CARRIERS, EXEMPT, 'a carrier the tests name')
+
+
+def test_the_carriers_that_cannot_name_a_binding_yet():
+    # What is left of the residual; each carrier leaves in the change that teaches it its binding.
+    # pymilvus names its binding per call (R396 step 2 piece i)
+    assert set(UNBOUND_CARRIERS) - {EXEMPT} == {'s3', 'azure_blob', 'postgres', 'mysql', 'mariadb', 'qdrant', 'connect'}
+    assert 'milvus' not in UNBOUND_CARRIERS
+
+
+async def test_a_milvus_call_that_names_no_binding_is_refused_on_a_shared_engine():
+    # pymilvus's calls carry their binding now, so one with none is no longer served on its hold alone
+    with pytest.raises(IdentityError) as info:
+        await _shared().admits(EngineRef('e1', '', 'milvus'), LABEL)
+    assert _refusal(info.value) == (403, 'no_binding')
+    await _shared().admits(EngineRef('e1', BINDING_A, 'milvus'), LABEL)
+
+
 async def test_an_exempt_carriers_unbound_request_on_a_shared_engine_is_served_on_its_hold_and_counted():
-    # Step 1 of R396: a carrier that cannot name a binding yet (the C++ S3 node) keeps working, holds-only, counted
-    before = unbound_accepted().get('s3', 0)
-    await _shared().admits(EngineRef('e1', '', 's3'), LABEL)
-    assert unbound_accepted()['s3'] == before + 1
-    assert set(UNBOUND_CARRIERS) >= {'s3', 'azure_blob', 'milvus', 'postgres', 'mysql', 'mariadb', 'qdrant', 'connect'}
+    # Step 1 of R396: a carrier that cannot name a binding yet keeps working, holds-only, counted
+    before = unbound_accepted().get(EXEMPT, 0)
+    await _shared().admits(EngineRef('e1', '', EXEMPT), LABEL)
+    assert unbound_accepted()[EXEMPT] == before + 1
 
 
 async def test_each_unbound_request_through_the_cache_is_counted_once_hit_or_miss():
-    cached = CachedIdentity(_shared(_Store(provider='s3')))
-    before = unbound_accepted().get('s3', 0)
-    await cached.grant(EngineRef('e1', '', 's3'), LABEL, 's3')  # a miss: admits, then the grant's own check
-    await cached.grant(EngineRef('e1', '', 's3'), LABEL, 's3')  # a hit: admits alone
-    assert unbound_accepted()['s3'] == before + 2
+    cached = CachedIdentity(_shared(_Store(provider=EXEMPT)))
+    before = unbound_accepted().get(EXEMPT, 0)
+    await cached.grant(EngineRef('e1', '', EXEMPT), LABEL, EXEMPT)  # a miss: admits, then the grant's own check
+    await cached.grant(EngineRef('e1', '', EXEMPT), LABEL, EXEMPT)  # a hit: admits alone
+    assert unbound_accepted()[EXEMPT] == before + 2
 
 
 async def test_a_carrier_not_in_the_table_is_refused_unbound_on_a_shared_engine():
@@ -462,30 +486,30 @@ async def test_an_exempt_carriers_bound_request_is_still_checked():
     # naming a binding, an exempt carrier is held to it: another holder's is refused, its own passes
     before = unbound_accepted()
     with pytest.raises(IdentityError) as info:
-        await _shared().admits(EngineRef('e1', BINDING_B, 's3'), LABEL)
+        await _shared().admits(EngineRef('e1', BINDING_B, EXEMPT), LABEL)
     assert _refusal(info.value) == (403, 'not_bound')
-    await _shared().admits(EngineRef('e1', BINDING_A, 's3'), LABEL)
+    await _shared().admits(EngineRef('e1', BINDING_A, EXEMPT), LABEL)
     assert unbound_accepted() == before
 
 
 async def test_an_exempt_carrier_never_reaches_a_control_the_engine_does_not_hold():
     with pytest.raises(IdentityError) as info:
-        await _shared().admits(EngineRef('e1', '', 's3'), Label('9' * 32, 'work'))
+        await _shared().admits(EngineRef('e1', '', EXEMPT), Label('9' * 32, 'work'))
     assert _refusal(info.value) == (403, 'not_held')
 
 
 async def test_an_unbound_request_where_one_control_holds_a_private_engine_is_not_counted():
     # not a residual: there engine-level work is that one control's
     before = unbound_accepted()
-    await _shared(bindings=_Bindings(engine_level=CONTROL_ID)).admits(EngineRef('e1', '', 's3'), LABEL)
+    await _shared(bindings=_Bindings(engine_level=CONTROL_ID)).admits(EngineRef('e1', '', EXEMPT), LABEL)
     assert unbound_accepted() == before
 
 
 async def test_the_unbound_debug_line_names_the_carrier_and_the_engine_and_nothing_of_the_label(caplog):
     with caplog.at_level(logging.DEBUG, logger='ai.egress.task_identity'):
-        await _shared().admits(EngineRef('e1', '', 'milvus'), LABEL)
+        await _shared().admits(EngineRef('e1', '', EXEMPT), LABEL)
     lines = [r.getMessage() for r in caplog.records if 'R396' in r.getMessage()]
-    assert len(lines) == 1 and 'milvus' in lines[0] and 'e1' in lines[0]
+    assert len(lines) == 1 and EXEMPT in lines[0] and 'e1' in lines[0]
     assert LABEL.account not in lines[0] and CONTROL not in lines[0]
 
 

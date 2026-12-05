@@ -50,8 +50,7 @@ names the control that binding works for on the calling engine, and it must
 be the label's. A request that names no binding is engine-level work, which
 speaks for the one control holding a private engine and for nobody on a shared
 engine or one more than one control holds. Some carriers cannot name a binding
-yet (:data:`UNBOUND_CARRIERS`: the C++ store nodes, pymilvus's slot, the AWS
-SDK's signing lane, the CONNECT tunnel, and the nodes whose beginGlobal calls
+yet (:data:`UNBOUND_CARRIERS`: the C++ store nodes, the AWS SDK's signing lane, the CONNECT tunnel, and the nodes whose beginGlobal calls
 their provider: the database nodes' schema reflection, Qdrant's version check):
 their requests that name none are served on the hold alone there, as before
 R396, and each one is counted (:func:`unbound_accepted`) with a debug line, so
@@ -155,10 +154,6 @@ UNBOUND_CARRIERS: Mapping[str, str] = {
         'token as its session token (the sign lane, no hook) carries none either'
     ),
     'azure_blob': 'The C++ Azure blob node adds the proxy headers from a policy built once per client',
-    'milvus': (
-        'pymilvus writes "<label>:<token>" into its token slot once, when its client is built, '
-        'and adds nothing per call (grpc_sdk.grpc_slot_value)'
-    ),
     # The nodes whose beginGlobal (or a thread it starts) calls the provider: engine work, no request current.
     # Step 2's piece (ii) binds that work to the request that triggered it, and removes these
     'postgres': (

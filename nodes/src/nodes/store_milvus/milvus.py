@@ -52,7 +52,7 @@ import engLib
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
 from ai.egress.client import Credential
-from ai.egress.grpc_sdk import grpc_address, grpc_channel_options, grpc_slot_value
+from ai.egress.grpc_sdk import binding_interceptor, grpc_address, grpc_channel_options, grpc_slot_value
 
 # Default batch size for bulk upsert operations
 DEFAULT_BULK_INSERT_BATCH_SIZE = 50
@@ -74,6 +74,68 @@ STRONG_CONSISTENCY = 'Strong'
 
 # What stands in a connect error's text where the slot's label or engine token was
 SCRUBBED = '<scrubbed>'
+
+# The proxy gRPC listeners (host:port) pymilvus channels are bound to: only a
+# channel aimed at one of them gets the binding interceptor, so no correlationId
+# ever reaches a Milvus the node would dial directly
+_PROXY_TARGETS: set = set()
+
+# What a pymilvus whose channel setup this hook does not know is told (R396)
+UNHOOKABLE = (
+    "This pymilvus builds its gRPC channel in a way the egress proxy cannot add the request's binding to "
+    '(GrpcHandler._setup_grpc_channel, _final_channel and _stub), so its calls could not be checked against '
+    'the request they are made for'
+)
+
+
+def bind_pymilvus_calls(target: str) -> None:
+    """
+    Have every pymilvus channel aimed at the proxy's gRPC listener ``target`` add the binding to each call (R396).
+
+    pymilvus carries the label and the engine's token in its token slot, fixed
+    when its client is built, and takes no per-call metadata. Every channel it
+    builds (at connect, at a reconnect, at a change of log level, in a handler
+    its connection manager makes anew) comes from
+    ``GrpcHandler._setup_grpc_channel``, so that one method is wrapped, once
+    per process: after it builds the channel, a channel aimed at a proxy
+    target gets :func:`~ai.egress.grpc_sdk.binding_interceptor` around it,
+    before any call is made on it (pymilvus's own Connect included), and the
+    identifier interceptor pymilvus adds later wraps it. Every other channel
+    is left as pymilvus built it.
+
+    Args:
+        target: The proxy's gRPC listener as pymilvus addresses it (``grpc_address``).
+
+    Raises:
+        RuntimeError: This pymilvus has no channel setup of that shape (:data:`UNHOOKABLE`).
+    """
+    # Step 1: the target, then the hook, installed once
+    _PROXY_TARGETS.add(target)
+    try:
+        import grpc
+        from pymilvus.client.grpc_handler import GrpcHandler
+        from pymilvus.grpc_gen import milvus_pb2_grpc
+    except ImportError as e:
+        raise RuntimeError(UNHOOKABLE) from e
+    if getattr(GrpcHandler, '_rr_binding_hook', False):
+        return
+    original = getattr(GrpcHandler, '_setup_grpc_channel', None)
+    if not callable(original):
+        raise RuntimeError(UNHOOKABLE)
+
+    # Step 2: the channel as pymilvus built it, wrapped in the binding interceptor when it is the proxy's
+    def setup_grpc_channel(handler: Any) -> None:
+        original(handler)
+        if getattr(handler, '_address', None) not in _PROXY_TARGETS:
+            return
+        channel = getattr(handler, '_final_channel', None)
+        if channel is None:
+            raise RuntimeError(UNHOOKABLE)
+        handler._final_channel = grpc.intercept_channel(channel, binding_interceptor())
+        handler._stub = milvus_pb2_grpc.MilvusServiceStub(handler._final_channel)
+
+    GrpcHandler._setup_grpc_channel = setup_grpc_channel
+    GrpcHandler._rr_binding_hook = True
 
 
 def connect_failure(error: BaseException, credential: Credential) -> str:
@@ -208,7 +270,10 @@ class Store(DocumentStoreBase):
         # (it sends base64(token) as "authorization", which the proxy decodes,
         # checks and replaces with the connection's key, or drops for a keyless
         # one). The channel never follows the environment's HTTPS_PROXY, which
-        # names the proxy's CONNECT listener.
+        # names the proxy's CONNECT listener. The slot is fixed here, so the
+        # request each call is made for rides beside it, added per call by the
+        # hook on pymilvus's channel setup (bind_pymilvus_calls, R396).
+        bind_pymilvus_calls(grpc_address(credential))
         try:
             self.client = MilvusClient(
                 uri=f'http://{grpc_address(credential)}',

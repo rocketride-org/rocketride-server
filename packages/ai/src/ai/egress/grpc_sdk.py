@@ -40,10 +40,12 @@ token depends on the SDK:
   there, decoded as the type's placement encodes it.
 
 The binding a call is made for (``x-rr-binding``, R396) is read as each call
-is made, so only the channel this module builds carries it. Metadata an SDK
-takes once (:func:`grpc_hook_metadata`) and the slot form carry none: the
-proxy reads such a call as engine-level work, which it serves only where one
-control holds a private engine.
+is made: the channel this module builds adds it, and an SDK with a slot adds
+it through :func:`binding_interceptor` on its own channel (store_milvus
+installs it on pymilvus's). Metadata an SDK takes once
+(:func:`grpc_hook_metadata`, no user today) carries none: the proxy reads such
+a call as engine-level work, which it serves only where one control holds a
+private engine.
 
 Every channel takes :func:`grpc_channel_options`: grpcio follows
 ``grpc_proxy``, ``https_proxy`` and ``http_proxy`` from the environment by
@@ -254,6 +256,22 @@ def _hook_interceptor_class() -> type:
 def _hook_interceptor(hooks: Tuple[Tuple[str, str], ...]) -> Any:
     """The synchronous hook interceptor for one credential's headers."""
     return _hook_interceptor_class()(hooks)
+
+
+def binding_interceptor() -> Any:
+    """
+    A synchronous grpcio interceptor that adds the binding current at each call, and nothing else (R396).
+
+    For an SDK that builds its own channel and carries the label and the
+    engine's token in its own slot (pymilvus, :func:`grpc_slot_value`): the
+    slot is fixed when its client is built, so the binding rides beside it,
+    as ``x-rr-binding`` metadata read as each call is made. A call with no
+    request current carries none.
+
+    Returns:
+        The interceptor, for ``grpc.intercept_channel``.
+    """
+    return _hook_interceptor(())
 
 
 def _aio_interceptors(hooks: Tuple[Tuple[str, str], ...]) -> List[Any]:
