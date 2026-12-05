@@ -459,11 +459,16 @@ def _body_framing(head: bytes) -> Tuple[str, int]:
 
     Raises:
         ValueError: Both headers (RFC 9112 6.3: a request smuggling's
-            shape), a coding other than chunked alone, or a Content-Length
-            that is not one number.
+            shape; a Transfer-Encoding with an empty value counts), a coding
+            other than chunked alone (an empty value is none), or a
+            Content-Length that is not one number.
     """
     lengths: List[str] = []
     codings: List[str] = []
+    # The field's presence, apart from its codings: an empty Transfer-Encoding
+    # beside a Content-Length is still both headers, and a downstream may frame
+    # by either
+    has_coding = False
     lines = head.split(b'\r\n')
     # Every line exactly as a strict downstream reads it: no bare CR or LF inside
     # one, and no obs-fold (a header continued on a line starting with SP or HTAB)
@@ -477,10 +482,11 @@ def _body_framing(head: bytes) -> Tuple[str, int]:
         if name == 'content-length':
             lengths.extend(part.strip() for part in value.split(','))
         elif name == 'transfer-encoding':
+            has_coding = True
             codings.extend(part.strip().lower() for part in value.split(',') if part.strip())
-    if lengths and codings:
+    if lengths and has_coding:
         raise ValueError('A request with both Content-Length and Transfer-Encoding is not forwarded')
-    if codings:
+    if has_coding:
         if codings != ['chunked']:
             raise ValueError('A request body is forwarded chunked or with a Content-Length, nothing else')
         return 'chunked', 0
@@ -529,19 +535,31 @@ async def _forward_body(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 writer.write(line)
                 if size == 0:
                     # the trailer section, up to its blank line, each line strict
+                    # and drained: a destination that stops reading holds back
+                    # the engine's side, never the relay's memory
                     while True:
                         trailer = await reader.readuntil(b'\r\n')
                         _strict_line(trailer[:-2])
                         if trailer[:1] in (b' ', b'\t'):
                             raise ValueError('a trailer continued on another line')
                         writer.write(trailer)
+                        await writer.drain()
                         if trailer == b'\r\n':
                             break
                     break
-                data = await reader.readexactly(size + 2)
-                if data[-2:] != b'\r\n':
+                # the chunk's data in blocks of at most _CHUNK, each drained (a
+                # size line may name up to 16 hex digits), then its own CRLF
+                left = size
+                while left:
+                    block = await reader.read(min(_CHUNK, left))
+                    if not block:
+                        raise asyncio.IncompleteReadError(b'', left)
+                    writer.write(block)
+                    await writer.drain()
+                    left -= len(block)
+                if await reader.readexactly(2) != b'\r\n':
                     raise ValueError('a chunk ends with CRLF')
-                writer.write(data)
+                writer.write(b'\r\n')
                 await writer.drain()
         # No FIN after the body: nginx (proxy_ignore_client_abort off) and Squid
         # (half_closed_clients off) read one as the client gone and drop the

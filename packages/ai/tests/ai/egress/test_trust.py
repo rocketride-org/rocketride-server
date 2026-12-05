@@ -34,6 +34,7 @@ every one of those names, and add them beside their own roots.
 import asyncio
 import datetime
 import logging
+import os
 import re
 import ssl
 from pathlib import Path
@@ -165,6 +166,26 @@ def test_every_name_set_is_read_once_and_a_directory_is_a_directory(pki, tmp_pat
     roots = operator_roots({OPERATOR_BUNDLE: str(ca), 'AWS_CA_BUNDLE': str(ca), 'SSL_CERT_DIR': str(folder)})
     assert roots == OperatorRoots((str(ca),), (str(folder),))
     assert operator_roots({}) == OperatorRoots()
+
+
+def test_ssl_cert_dir_lists_directories_as_openssl_reads_it_and_each_is_trusted(pki, tmp_path, caplog):
+    ca, leaf = pki
+    public, company = tmp_path / 'public-cas', tmp_path / 'company-cas'
+    public.mkdir()
+    company.mkdir()
+    (company / 'corp.pem').write_bytes(ca.read_bytes())
+    (tmp_path / 'other').mkdir()
+    (public / 'other.pem').write_bytes(_pki(tmp_path / 'other', 'other')[0].read_bytes())
+    missing = tmp_path / 'gone'
+    value = os.pathsep.join([str(public), str(company), str(missing)])
+    with caplog.at_level(logging.ERROR, logger='ai.egress.trust'):
+        roots = operator_roots({'SSL_CERT_DIR': value})
+    # each directory on its own: the company's CA trusted, the missing one alone left out, named
+    assert roots.directories == (str(public), str(company))
+    assert _verifies(verified_context(roots), leaf)
+    assert any(str(missing) in record.getMessage() for record in caplog.records)
+    # any other name is one path, never split
+    assert operator_roots({'SSL_CERT_FILE': value}) == OperatorRoots()
 
 
 def test_a_bundle_rotated_or_removed_after_the_start_changes_nothing(pki, tmp_path):

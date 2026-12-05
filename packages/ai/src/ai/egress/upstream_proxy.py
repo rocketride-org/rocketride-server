@@ -66,6 +66,7 @@ import ipaddress
 import logging
 import os
 import ssl
+import time
 from dataclasses import dataclass
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import unquote, urlsplit
@@ -93,9 +94,28 @@ SUPPORTED = ('http', 'https')
 #: The most of a proxy's answer to CONNECT the relays read before the tunnel opens.
 MAX_ANSWER = 16 * 1024
 
+#: A proxy's answers to CONNECT that are about the address it was asked for
+#: (it could not reach it, or not in time), not about the proxy or the caller:
+#: the gRPC relay tries the name's next checked address, through the proxy
+#: still. Any other refusal (407, 403) ends the attempt.
+ADDRESS_REFUSALS = frozenset({502, 503, 504})
+
 
 class UpstreamProxyError(OSError):
     """The operator's proxy did not open a tunnel; its message is the cause, naming the proxy as ``scheme://host:port``."""
+
+
+class TunnelRefused(UpstreamProxyError):
+    """
+    The proxy answered CONNECT with a status that is not ``2xx``.
+
+    Attributes:
+        status: That status (:data:`ADDRESS_REFUSALS` holds those about the address alone).
+    """
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class ProxyTunnelError(httpcore.ConnectError):
@@ -122,7 +142,8 @@ class UpstreamProxy:
         authorization: ``Basic ...`` from the URL's user part, sent on CONNECT only; None without one.
         no_proxy: NO_PROXY's entries, lower case.
         by_name: :data:`PROXY_RESOLVES` is on: CONNECT names the provider's host.
-        problem: Why the proxy cannot be used (an unsupported scheme, a URL with no host); None when it can.
+        problem: Why the proxy cannot be used (an unsupported scheme, a URL with no host or a port
+            out of range); None when it can.
     """
 
     variable: str
@@ -190,16 +211,21 @@ def proxy_settings(environ: Optional[Mapping[str, str]] = None, for_scheme: str 
     # As requests reads one: a value with no scheme is an http proxy
     parts = urlsplit(value if '://' in value else f'http://{value}')
     scheme = parts.scheme.lower()
+    # A port the URL names but no proxy listens on (99999, 0, letters) is
+    # refused, never read as the scheme's default: that is another endpoint
     try:
         port = parts.port
+        bad_port = port == 0
     except ValueError:
-        port = None
+        port, bad_port = None, True
     host = parts.hostname or ''
     problem = None
     if scheme not in SUPPORTED:
         problem = f'the proxy in {variable} is {scheme}, which is not supported'
     elif not host:
         problem = f'the proxy in {variable} names no host'
+    elif bad_port:
+        problem = f'the proxy in {variable} names a port that is not 1 to 65535'
     authorization = None
     if parts.username is not None:
         user = f'{unquote(parts.username)}:{unquote(parts.password or "")}'
@@ -358,7 +384,9 @@ def tunnels_by_name(proxy: UpstreamProxy, host: str, port: int, checked: Optiona
     Whether a name passed by :func:`~ai.egress.destination.check_proxy_name` is tunnelled by name (PROXY_RESOLVES).
 
     A name that resolves here goes direct when NO_PROXY names one of its
-    addresses (a CIDR block or an address), as a resolved destination would;
+    addresses (a CIDR block or an address), as a resolved destination would,
+    and so does one resolving here to a private or loopback address under
+    :data:`PRIVATE_GOES_DIRECT` (each address then meets :func:`through_proxy`);
     a name only the proxy resolves meets NO_PROXY's names alone (already applied).
 
     Args:
@@ -370,7 +398,11 @@ def tunnels_by_name(proxy: UpstreamProxy, host: str, port: int, checked: Optiona
     Returns:
         True to send CONNECT by name; False to resolve and connect as for any destination.
     """
-    return not (checked and any(bypasses(proxy, host, port, address) for address in checked))
+    if not checked:
+        return True
+    if PRIVATE_GOES_DIRECT and any(is_private(ipaddress.ip_address(str(address))) for address in checked):
+        return False
+    return not any(bypasses(proxy, host, port, address) for address in checked)
 
 
 def connect_request(proxy: UpstreamProxy, target: str, port: int) -> bytes:
@@ -407,8 +439,9 @@ def tunnel_answer(proxy: UpstreamProxy, answer: bytes) -> None:
     Judge a proxy's whole answer to CONNECT (its header, up to the blank line).
 
     Raises:
-        UpstreamProxyError: Not a ``2xx``: the proxy refused the tunnel, its
-            status and reason named; or an answer that is not HTTP.
+        TunnelRefused: Not a ``2xx``: the proxy refused the tunnel, its
+            status and reason named.
+        UpstreamProxyError: An answer that is not HTTP.
     """
     line = answer.split(b'\r\n', 1)[0].decode('latin-1', 'replace')
     version, _, rest = line.partition(' ')
@@ -417,7 +450,7 @@ def tunnel_answer(proxy: UpstreamProxy, answer: bytes) -> None:
         raise UpstreamProxyError(f'the proxy at {proxy.display} answered the tunnel with no HTTP status')
     if not code.startswith('2'):
         reason = ''.join(c for c in reason if c.isprintable())[:80]
-        raise UpstreamProxyError(f'the proxy at {proxy.display} refused the tunnel: {code} {reason}'.rstrip())
+        raise TunnelRefused(f'the proxy at {proxy.display} refused the tunnel: {code} {reason}'.rstrip(), int(code))
 
 
 def _proxy_context(roots: OperatorRoots) -> ssl.SSLContext:
@@ -546,29 +579,43 @@ async def tunnel_httpcore(
         backend: The backend that opens the TCP connection to the proxy.
         target: The checked address, or the provider's host under :data:`PROXY_RESOLVES`.
         port: The provider's port.
-        timeout: The connect timeout.
+        timeout: The connect timeout, one deadline for the whole tunnel: the
+            connection to the proxy, its TLS, the CONNECT and each read of its
+            answer get what is left of it, never the whole again.
         roots: The operator's bundles, for an ``https://`` proxy.
         socket_options: Options for the socket.
 
     Raises:
         ProxyTunnelError: Naming why (the relay names it through ``unreachable_cause``).
     """
+    deadline = None if timeout is None else time.monotonic() + timeout
+
+    def left() -> Optional[float]:
+        # What is left of the one timeout; none left is the proxy not answering
+        if deadline is None:
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise UpstreamProxyError(f'the proxy at {proxy.display} did not answer the tunnel')
+        return remaining
+
     try:
-        stream = await backend.connect_tcp(proxy.host, proxy.port, timeout=timeout, socket_options=socket_options)
+        stream = await backend.connect_tcp(proxy.host, proxy.port, timeout=left(), socket_options=socket_options)
     except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError):
         raise ProxyTunnelError(f'the proxy at {proxy.display} did not answer') from None
     try:
         if proxy.scheme == 'https':
+            handshake = left()
             try:
-                stream = await stream.start_tls(_proxy_context(roots), server_hostname=proxy.host, timeout=timeout)
+                stream = await stream.start_tls(_proxy_context(roots), server_hostname=proxy.host, timeout=handshake)
             except Exception as error:  # noqa: BLE001 - its cause named below
                 trusted = 'certificate verify failed' not in str(error).lower()
                 cause = 'refused its TLS handshake' if trusted else 'has a certificate that is not trusted'
                 raise UpstreamProxyError(f'the proxy at {proxy.display} {cause}') from None
-        await stream.write(connect_request(proxy, target, port), timeout=timeout)
+        await stream.write(connect_request(proxy, target, port), timeout=left())
         answer = b''
         while b'\r\n\r\n' not in answer:
-            chunk = await stream.read(4096, timeout=timeout)
+            chunk = await stream.read(4096, timeout=left())
             if not chunk or len(answer) + len(chunk) > MAX_ANSWER:
                 raise UpstreamProxyError(f'the proxy at {proxy.display} did not answer the tunnel')
             answer += chunk

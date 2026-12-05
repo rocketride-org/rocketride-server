@@ -56,6 +56,7 @@ from ai.egress.http_relay import create_upstream_client, unreachable_cause
 from ai.egress.trust import OperatorRoots, http_context
 from ai.egress.upstream_proxy import (
     PRIVATE_GOES_DIRECT,
+    ProxyTunnelError,
     UpstreamProxy,
     UpstreamProxyError,
     bypasses,
@@ -63,6 +64,7 @@ from ai.egress.upstream_proxy import (
     proxy_settings,
     through_proxy,
     tunnel_answer,
+    tunnel_httpcore,
     tunnels_by_name,
 )
 
@@ -118,6 +120,10 @@ def test_no_proxy_and_the_by_name_opt_in_are_read():
     [
         ('socks5://p:1080', 'the proxy in HTTPS_PROXY is socks5, which is not supported'),
         ('http://:3128', 'the proxy in HTTPS_PROXY names no host'),
+        # a port the URL names that is out of range is refused, never read as the default 80
+        ('http://proxy.example:99999', 'the proxy in HTTPS_PROXY names a port that is not 1 to 65535'),
+        ('http://proxy.example:0', 'the proxy in HTTPS_PROXY names a port that is not 1 to 65535'),
+        ('http://proxy.example:abc', 'the proxy in HTTPS_PROXY names a port that is not 1 to 65535'),
     ],
 )
 def test_a_proxy_the_relays_cannot_use_is_an_error_line_and_its_destinations_are_refused(caplog, value, problem):
@@ -187,6 +193,22 @@ def test_a_private_or_loopback_destination_always_goes_direct():
         assert through_proxy(_proxy(), 'lan.example', 443, ipaddress.ip_address(address)) is False
     assert through_proxy(_proxy(), 'api.example.com', 443, ipaddress.ip_address(PUBLIC)) is True
     assert through_proxy(None, 'api.example.com', 443, ipaddress.ip_address(PUBLIC)) is False
+
+
+def test_by_name_a_name_resolving_here_to_a_private_address_is_resolved_and_goes_direct():
+    # Rod's decision (c) holds under PROXY_RESOLVES: a name this server resolves to a private
+    # address is never tunnelled by name (the proxy would carry the LAN host's key); its
+    # addresses then meet through_proxy, which sends a private one direct
+    proxy = _proxy(by_name=True)
+    for address in ('10.0.0.5', '127.0.0.1', 'fd00::7'):
+        assert tunnels_by_name(proxy, 'lan.example', 443, [ipaddress.ip_address(address)]) is False
+        assert (
+            tunnels_by_name(proxy, 'lan.example', 443, [ipaddress.ip_address(PUBLIC), ipaddress.ip_address(address)])
+            is False
+        )
+    # a public name, or one only the proxy resolves, still goes by name
+    assert tunnels_by_name(proxy, 'api.example.com', 443, [ipaddress.ip_address(PUBLIC)]) is True
+    assert tunnels_by_name(proxy, 'api.example.com', 443, None) is True
 
 
 # ==== CONNECT ===========================================================================
@@ -288,12 +310,21 @@ class _Background:
 class _ConnectProxy:
     """A CONNECT proxy that records each request's head and forwards the tunnel to ``forward``, whatever it was asked."""
 
-    def __init__(self, background, forward_port, answer=b'HTTP/1.1 200 Connection established\r\n\r\n', hang_first=0):
+    def __init__(
+        self,
+        background,
+        forward_port,
+        answer=b'HTTP/1.1 200 Connection established\r\n\r\n',
+        hang_first=0,
+        refuse_first=(),
+    ):
         self.background = background
         self.forward_port = forward_port
         self.answer = answer
         # the first this many tunnels are taken and never answered, as a stuck proxy does
         self.hang_first = hang_first
+        # the first tunnels are answered with these, in order (a refusal), then with ``answer``
+        self.refuse_first = list(refuse_first)
         self.heads = []
         self.server = background.run(asyncio.start_server(self._handle, '127.0.0.1', 0))
         self.port = self.server.sockets[0].getsockname()[1]
@@ -307,9 +338,10 @@ class _ConnectProxy:
             await reader.read()
             writer.close()
             return
-        writer.write(self.answer)
+        answer = self.refuse_first.pop(0) if self.refuse_first else self.answer
+        writer.write(answer)
         await writer.drain()
-        if not self.answer.split(b' ', 2)[1].startswith(b'2'):
+        if not answer.split(b' ', 2)[1].startswith(b'2'):
             writer.close()
             return
         up_reader, up_writer = await asyncio.open_connection('127.0.0.1', self.forward_port)
@@ -781,3 +813,123 @@ def test_a_dead_address_is_given_up_on_within_the_attempt_and_the_next_one_reach
     finally:
         core.stop()
         server.stop(0).wait(5)
+
+
+def test_a_proxy_answering_in_slow_fragments_fails_at_the_one_connect_timeout():
+    """Each read of the CONNECT answer gets what is left of the timeout, never the whole of it again."""
+    import time
+
+    import httpcore
+
+    async def scenario():
+        async def serve(reader, writer):
+            await reader.readuntil(b'\r\n\r\n')
+            # each fragment well inside the timeout; all of them well past it
+            for fragment in (b'HTTP/1.1 200 ', b'Connection ', b'established', b'\r\n\r\n'):
+                writer.write(fragment)
+                await writer.drain()
+                await asyncio.sleep(0.4)
+            await reader.read()
+            writer.close()
+
+        server = await asyncio.start_server(serve, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            stream = await tunnel_httpcore(
+                _proxy(port=port), httpcore.AnyIOBackend(), PUBLIC, 443, 0.6, OperatorRoots()
+            )
+            await stream.aclose()
+        finally:
+            server.close()
+
+    started = time.monotonic()
+    with pytest.raises(ProxyTunnelError, match='did not answer the tunnel'):
+        asyncio.run(scenario())
+    assert time.monotonic() - started < 1.0
+
+
+@pytest.mark.parametrize(
+    'refusal, reached',
+    [
+        (b'HTTP/1.1 503 Service Unavailable\r\n\r\n', True),
+        (b'HTTP/1.1 502 Bad Gateway\r\n\r\n', True),
+        (b'HTTP/1.1 407 Proxy Authentication Required\r\n\r\n', False),
+        (b'HTTP/1.1 403 Forbidden\r\n\r\n', False),
+    ],
+    ids=['503', '502', '407', '403'],
+)
+def test_the_grpc_relay_tries_the_next_address_after_a_refusal_of_this_one_and_stops_at_any_other(
+    tmp_path, refusal, reached
+):
+    """The proxy could not reach one address (502, 503, 504): the next is tried, through it. Its credentials or its policy (407, 403): the call ends."""
+    from concurrent import futures
+
+    from ai.egress.core import ProxyCore
+    from ai.egress.grpc_relay import GrpcRelay, upstream_context
+    from ai.egress.identity import EngineRef, Grant
+    from ai.egress.label import Label
+
+    from .types_fixture import kind, types_of
+
+    second = '93.184.216.35'
+    ca, leaf = _pki(tmp_path, 'milvus.example.com')
+    pem = leaf.read_bytes()
+    cert_pem = pem.split(b'-----END CERTIFICATE-----')[0] + b'-----END CERTIFICATE-----\n'
+    key_pem = pem[len(cert_pem) - 1 :].lstrip()
+
+    def unary(request, context):
+        return b'echo:' + request
+
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=2))
+    handler = grpc.method_handlers_generic_handler('pkg.Echo', {'Unary': grpc.unary_unary_rpc_method_handler(unary)})
+    server.add_generic_rpc_handlers((handler,))
+    provider_port = server.add_secure_port('127.0.0.1:0', grpc.ssl_server_credentials([(key_pem, cert_pem)]))
+    server.start()
+    background = _Background()
+    core = ProxyCore(workers=1, name='egress-proxy-refusal-test')
+    core.start()
+    try:
+        stand_in = _ConnectProxy(background, provider_port, refuse_first=(refusal,))
+        origin = f'https://milvus.example.com:{provider_port}'
+
+        class Identity:
+            async def engine_for(self, token, peer):
+                return EngineRef('e1')
+
+            async def grant(self, engine, label, provider):
+                return Grant(label.control_id, label.account, provider, origin, {'apikey': 'k'}, targets=())
+
+            async def admits(self, engine, label):
+                return None
+
+        bearer = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
+        relay = GrpcRelay(
+            identity=Identity(),
+            types=types_of(echo=kind(bearer, transport='grpc', grpcServices=['pkg.Echo'])),
+            context=upstream_context(ca=str(ca)),
+            resolver=lambda host, port, *args, **kwargs: [
+                (2, 1, 6, '', (PUBLIC, port)),
+                (2, 1, 6, '', (second, port)),
+            ],
+            proxy=_proxy(port=stand_in.port),
+        )
+        port = core.add_tcp_listener('grpc-refusal', relay.handle, '127.0.0.1').port
+        label = str(Label('0123456789abcdef0123456789abcdef', 'store'))
+        metadata = (('x-rr-credential', label), ('x-rr-engine', 'token'))
+        with grpc.insecure_channel(f'127.0.0.1:{port}') as channel:
+            call = channel.unary_unary('/pkg.Echo/Unary')
+            if reached:
+                assert call(b'hi', metadata=metadata, timeout=20) == b'echo:hi'
+            else:
+                with pytest.raises(grpc.RpcError) as refused:
+                    call(b'hi', metadata=metadata, timeout=20)
+                assert refused.value.code() == grpc.StatusCode.UNAVAILABLE
+        # through the proxy each time, never direct; the second address only after a refusal of the first
+        targets = [head.split(' ', 2)[1] for head in stand_in.heads]
+        expected = [f'{PUBLIC}:{provider_port}', f'{second}:{provider_port}']
+        assert targets == (expected if reached else expected[:1])
+    finally:
+        server.stop(0).wait(5)
+        core.stop()
+        background.run(asyncio.sleep(0.2))
+        background.stop()

@@ -362,8 +362,11 @@ def test_without_the_services_factory_a_connections_own_tls_is_refused_never_sen
 
     async def go():
         clients = TlsClients(object())
-        with pytest.raises(RuntimeError, match='No client factory for a connection with its own TLS'):
+        # A refusal in words (CodeRabbit #3741, thread 4808263402): a Test during start-up reaches it
+        with pytest.raises(Refused) as refused:
             clients.lease(ctype, _ca_grant(_cas(1)[0]))
+        assert (refused.value.status, refused.value.code) == (503, 'tls_unavailable')
+        assert 'still starting' in str(refused.value)
 
     asyncio.run(go())
 

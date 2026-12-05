@@ -118,7 +118,16 @@ from .http_relay import (
 from .identity import EngineRef, Grant, Identity, IdentityError
 from .label import LabelError, parse_label
 from .trust import OperatorRoots, grpc_context
-from .upstream_proxy import UpstreamProxy, UpstreamProxyError, bypasses, through_proxy, tunnel_streams, tunnels_by_name
+from .upstream_proxy import (
+    ADDRESS_REFUSALS,
+    TunnelRefused,
+    UpstreamProxy,
+    UpstreamProxyError,
+    bypasses,
+    through_proxy,
+    tunnel_streams,
+    tunnels_by_name,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -130,6 +139,11 @@ MAX_PENDING_CONNECTIONS = 512
 
 #: How many connection CAs (a grpc type's tls.ca) the relay keeps a TLS context for; the oldest goes first.
 MAX_CA_CONTEXTS = 64
+
+#: Idle upstream connections (one per origin and CA) one engine connection
+#: keeps pooled; past it the least recently used idle one closes. One carrying
+#: a stream is never closed for this (MAX_STREAMS bounds those).
+MAX_IDLE_UPSTREAMS = 64
 
 #: Seconds a connection has to prove an engine (a stream whose engine token checks out).
 PRE_PROOF_TIMEOUT = 30.0
@@ -620,8 +634,10 @@ class _Downstream:
             h2.config.H2Configuration(client_side=False, header_encoding=None, validate_inbound_headers=True)
         )
         self.streams: Dict[int, _Stream] = {}
-        # By (origin, the CA's key): two connections to one host with unlike CAs never share a TLS session
-        self.upstreams: Dict[Tuple[str, str], _Upstream] = {}
+        # By (origin, the CA's key): two connections to one host with unlike CAs
+        # never share a TLS session. Least recently used first: an origin's CA
+        # that changes leaves its old entry idle, closed past MAX_IDLE_UPSTREAMS
+        self.upstreams: 'collections.OrderedDict[Tuple[str, str], _Upstream]' = collections.OrderedDict()
         # Upstream connections replaced after a GOAWAY or a loss: closed once
         # their last stream ends, and with this connection at the latest
         self.retired: List[_Upstream] = []
@@ -956,6 +972,7 @@ class _Downstream:
                 upstream.retire()
             upstream = _Upstream(self.relay, origin, context)
             self.upstreams[pool_key] = upstream
+            self.upstreams.move_to_end(pool_key)
             # The attempt is the connection's, not this stream's: it runs as a
             # task of its own, so a stream cancelled while it waits (its
             # engine gone, its control cut) leaves it to the others waiting on it
@@ -968,9 +985,18 @@ class _Downstream:
 
             attempt.add_done_callback(failed)
             await asyncio.shield(attempt)
+            # up, and the newest: an older idle one past the bound closes
+            self._trim_upstreams()
         else:
+            self.upstreams.move_to_end(pool_key)
             await upstream.ready()
         return upstream
+
+    def _trim_upstreams(self) -> None:
+        """Close the least recently used idle upstream connections past :data:`MAX_IDLE_UPSTREAMS`."""
+        idle = [key for key, upstream in self.upstreams.items() if upstream.idle]
+        for key in idle[: max(0, len(idle) - MAX_IDLE_UPSTREAMS)]:
+            self.upstreams.pop(key).retire()
 
 
 class _Stream:
@@ -1543,6 +1569,11 @@ class _Upstream:
         """Whether new streams may open on it."""
         return not self.closed and not self.retired and self.goaway_id is None
 
+    @property
+    def idle(self) -> bool:
+        """Whether it is up (its attempt done) and carries no stream: closing it cuts nothing."""
+        return self._connected.is_set() and not self.queues
+
     async def ready(self) -> None:
         """Wait until the connection that another stream opened is up."""
         await self._connected.wait()
@@ -1641,9 +1672,14 @@ class _Upstream:
             try:
                 await asyncio.wait_for(self._dial(address, host, port, secure, tunnelled, wait), wait)
                 break
-            except UpstreamProxyError:
-                raise
             except (OSError, ssl.SSLError, asyncio.TimeoutError) as error:
+                # The proxy refusing this address (it could not reach it) tries the
+                # next, through the proxy still; any other proxy failure (its
+                # credentials, its policy, the proxy not answering) ends the attempt
+                if isinstance(error, UpstreamProxyError) and not (
+                    isinstance(error, TunnelRefused) and error.status in ADDRESS_REFUSALS
+                ):
+                    raise
                 # an address given up on part way (its TLS, say) leaves nothing open
                 if self.writer is not None:
                     self.writer.close()

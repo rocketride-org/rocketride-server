@@ -512,8 +512,8 @@ class KeyringAdmin(Protocol):
             The new row (its ``id`` at least).
 
         Raises:
-            ValueError: An argument is not well formed (a secret with several
-                fields included), or the name is taken.
+            ValueError: An argument is not well formed (a secret that is not
+                one JSON object's text, say), or the name is taken.
         """
         ...
 

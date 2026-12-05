@@ -1739,3 +1739,24 @@ def test_a_public_only_connect_gets_what_the_lookup_left_of_the_timeout():
     asyncio.run(backend.connect_tcp('provider.example', 443, timeout=1.0))
     assert connections.hosts == ['93.184.216.34']
     assert 0 < connections.timeouts[0] <= 0.85
+
+
+def test_a_by_name_check_that_ends_in_resolving_again_spends_the_same_connect_timeout():
+    # The operator's proxy resolves by name, but this name resolves here to an address NO_PROXY
+    # names: the by-name check's lookup and the second one share one clock, never two
+    from ai.egress.upstream_proxy import UpstreamProxy
+
+    lookups = []
+
+    def slow(host, port, type=0):
+        lookups.append(host)
+        time.sleep(0.2)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', port))]
+
+    proxy = UpstreamProxy('HTTPS_PROXY', 'http', '127.0.0.1', 1, no_proxy=('93.184.216.0/24',), by_name=True)
+    connections = _Connections()
+    backend = _PublicBackend(resolver=slow, inner=connections, proxy=proxy)
+    asyncio.run(backend.connect_tcp('provider.example', 443, timeout=1.0))
+    assert lookups == ['provider.example', 'provider.example'] and connections.hosts == ['93.184.216.34']
+    # both lookups spent from the one timeout: the connect gets what is left after them both
+    assert 0 < connections.timeouts[0] <= 0.65

@@ -83,6 +83,10 @@ LEGACY_BUNDLES = (
     'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
 )
 
+#: The names whose value may list several directories, as OpenSSL reads SSL_CERT_DIR:
+#: separated by ``os.pathsep`` (``:``, or ``;`` on Windows). Every other name is one path.
+_PATH_LISTS = frozenset({'SSL_CERT_DIR'})
+
 
 #: One PEM certificate in a bundle's text.
 _PEM_CERTIFICATE = re.compile(r'-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----')
@@ -186,6 +190,9 @@ def operator_roots(environ: Optional[Mapping[str, str]] = None) -> OperatorRoots
     """
     The operator's CA bundles from the environment: :data:`OPERATOR_BUNDLE` and every :data:`LEGACY_BUNDLES` name set.
 
+    ``SSL_CERT_DIR`` may list several directories, as OpenSSL reads it
+    (:data:`_PATH_LISTS`); each is judged on its own.
+
     Args:
         environ: The environment to read; the process's when None.
 
@@ -201,18 +208,20 @@ def operator_roots(environ: Optional[Mapping[str, str]] = None) -> OperatorRoots
     files: list = []
     directories: list = []
     for name in (OPERATOR_BUNDLE, *LEGACY_BUNDLES):
-        path = (environ.get(name) or '').strip()
-        if not path:
-            continue
-        problem = _load_problem(path)
-        if problem is not None:
-            if name == OPERATOR_BUNDLE:
-                raise OperatorBundleError(f'{name} names {path}, which {problem}: the egress proxy does not start')
-            _log.error('%s names %s, which %s: the egress proxy does not trust it', name, path, problem)
-            continue
-        found = directories if os.path.isdir(path) else files
-        if path not in found:
-            found.append(path)
+        value = (environ.get(name) or '').strip()
+        paths = value.split(os.pathsep) if name in _PATH_LISTS else [value]
+        for path in (path.strip() for path in paths):
+            if not path:
+                continue
+            problem = _load_problem(path)
+            if problem is not None:
+                if name == OPERATOR_BUNDLE:
+                    raise OperatorBundleError(f'{name} names {path}, which {problem}: the egress proxy does not start')
+                _log.error('%s names %s, which %s: the egress proxy does not trust it', name, path, problem)
+                continue
+            found = directories if os.path.isdir(path) else files
+            if path not in found:
+                found.append(path)
     return OperatorRoots(tuple(files), tuple(directories))
 
 

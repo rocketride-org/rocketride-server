@@ -41,8 +41,10 @@ import pytest
 
 from ai.egress.client import ProxyEndpoints, open_egress_client
 from ai.egress.connect import (
+    _CHUNK,
     DefaultPolicy,
     TypeConnectPolicy,
+    _forward_body,
     _forward_head,
     connect_handler,
     default_checker,
@@ -685,8 +687,11 @@ def test_a_pipelined_second_request_never_reaches_the_destination(forward_path, 
         (('Content-Length: 5', 'Transfer-Encoding: chunked'), 'both Content-Length and Transfer-Encoding'),
         (('Transfer-Encoding: gzip, chunked',), 'chunked or with a Content-Length'),
         (('Content-Length: 5', 'Content-Length: 6'), 'not one number'),
+        # an empty Transfer-Encoding is still the field: beside a Content-Length it is both headers
+        (('Content-Length: 5', 'Transfer-Encoding: '), 'both Content-Length and Transfer-Encoding'),
+        (('Transfer-Encoding: ',), 'chunked or with a Content-Length'),
     ],
-    ids=['cl and te', 'another coding', 'two lengths'],
+    ids=['cl and te', 'another coding', 'two lengths', 'cl and an empty te', 'an empty te alone'],
 )
 def test_a_request_whose_body_framing_is_ambiguous_is_refused_before_anything_is_sent(
     forward_path, behind_proxy, headers, words
@@ -777,6 +782,62 @@ def test_a_chunked_body_framed_loosely_never_reaches_the_destination_as_a_reques
     # the destination's side is closed mid-body: no answer, or nothing past the head; never the second request
     assert '169.254.169.254' not in seen and 'meta-data' not in seen
     assert 'hello' not in seen or chunks.startswith('5\r\n')
+
+
+class _Recorder:
+    """A destination's writer that records each write and drain, in order."""
+
+    def __init__(self):
+        self.events = []
+        self.closed = False
+
+    def write(self, data):
+        self.events.append(('write', bytes(data)))
+
+    async def drain(self):
+        self.events.append(('drain', b''))
+
+    def close(self):
+        self.closed = True
+
+
+async def _forward_chunked(body):
+    """Forward one chunked body from a stream holding it, and return the writer's record."""
+    import asyncio
+
+    reader = asyncio.StreamReader()
+    reader.feed_data(body)
+    reader.feed_eof()
+    writer = _Recorder()
+    await _forward_body(reader, writer, ('chunked', 0))
+    return writer
+
+
+async def test_a_large_chunk_is_forwarded_in_drained_blocks_never_held_whole():
+    size = 3 * _CHUNK + 1
+    body = b'%x\r\n' % size + b'a' * size + b'\r\n0\r\n\r\n'
+    writer = await _forward_chunked(body)
+    writes = [data for kind, data in writer.events if kind == 'write']
+    assert not writer.closed and b''.join(writes) == body
+    # no write holds more than one block, and each block is drained before the next is read
+    assert max(len(data) for data in writes) <= _CHUNK
+    for i, (kind, data) in enumerate(writer.events):
+        if kind == 'write' and data.startswith(b'a'):
+            assert writer.events[i + 1][0] == 'drain'
+
+
+async def test_a_chunk_that_does_not_end_with_crlf_closes_the_destinations_side():
+    writer = await _forward_chunked(b'5\r\nhelloXX0\r\n\r\n')
+    assert writer.closed
+
+
+async def test_each_trailer_line_is_drained_before_the_next_is_read():
+    writer = await _forward_chunked(b'5\r\nhello\r\n0\r\nX-A: 1\r\nX-B: 2\r\n\r\n')
+    assert not writer.closed
+    trailers = [b'X-A: 1\r\n', b'X-B: 2\r\n', b'\r\n']
+    for i, (kind, data) in enumerate(writer.events):
+        if kind == 'write' and data in trailers:
+            assert writer.events[i + 1][0] == 'drain'
 
 
 # ==== A labelled tunnel bound to its connection type's hosts (R295) =================================

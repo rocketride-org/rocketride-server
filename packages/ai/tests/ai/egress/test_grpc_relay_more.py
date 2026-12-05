@@ -1596,13 +1596,43 @@ def test_one_origin_reached_with_two_cas_never_shares_a_tls_session(core, tls_fi
         tls.server.stop(0)
 
 
+async def test_an_origins_idle_connections_past_the_bound_close_and_one_carrying_a_stream_never(monkeypatch):
+    # An origin whose CA changes gets a new pool entry each time: the old ones, idle, are closed past
+    # the bound, least recently used first; one still carrying a stream is never closed for it
+    monkeypatch.setattr(grpc_relay, 'MAX_IDLE_UPSTREAMS', 2)
+
+    async def connected(self, timeout=None):
+        self._connected.set()
+
+    monkeypatch.setattr(grpc_relay._Upstream, 'connect', connected)
+    origin = 'https://milvus.example.com:443'
+    down = grpc_relay._Downstream(
+        GrpcRelay(identity=_Identity(origin), types=_ca_types()), asyncio.StreamReader(), None, None
+    )
+    busy = await down.upstream_for(origin, 'ca-0')
+    busy.queues[1] = asyncio.Queue()  # a stream on it
+    one = await down.upstream_for(origin, 'ca-1')
+    two = await down.upstream_for(origin, 'ca-2')
+    three = await down.upstream_for(origin, 'ca-3')
+    assert one.closed and not two.closed and not three.closed
+    # ca-2 used again is the most recent: the next new CA puts out ca-3, not it
+    assert await down.upstream_for(origin, 'ca-2') is two
+    four = await down.upstream_for(origin, 'ca-4')
+    assert three.closed and not two.closed and not four.closed
+    assert not busy.closed and list(down.upstreams) == [(origin, 'ca-0'), (origin, 'ca-2'), (origin, 'ca-4')]
+
+
 def test_a_types_own_connect_timeout_bounds_its_upstream_connect(core):
     # A provider that accepts TCP and never answers TLS: refused at the type's 1 s, not the relay's 10 s
     background = asyncio.new_event_loop()
     thread = threading.Thread(target=background.run_forever, daemon=True)
     thread.start()
+    # Each accepted connection's handler and writer, so the test ends them on the loop before stopping it
+    handlers, writers = [], []
 
     async def never_answers(reader, writer):
+        handlers.append(asyncio.current_task())
+        writers.append(writer)
         await asyncio.sleep(60)
 
     server = asyncio.run_coroutine_threadsafe(asyncio.start_server(never_answers, '127.0.0.1', 0), background).result(5)
@@ -1616,6 +1646,19 @@ def test_a_types_own_connect_timeout_bounds_its_upstream_connect(core):
         assert code == grpc.StatusCode.UNAVAILABLE and 'could not be reached in time' in details
         assert time.monotonic() - started < 6
     finally:
-        background.call_soon_threadsafe(server.close)
+
+        async def shut():
+            # on the loop, while it runs: the handlers cancelled and awaited, their
+            # connections closed, the listener closed and waited for
+            for handler in handlers:
+                handler.cancel()
+            await asyncio.gather(*handlers, return_exceptions=True)
+            for writer in writers:
+                writer.close()
+            server.close()
+            await server.wait_closed()
+
+        asyncio.run_coroutine_threadsafe(shut(), background).result(5)
         background.call_soon_threadsafe(background.stop)
         thread.join(5)
+        background.close()

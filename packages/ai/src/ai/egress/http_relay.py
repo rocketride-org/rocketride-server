@@ -1249,10 +1249,18 @@ def _no_tls_factory(_verify: Any) -> httpx.AsyncClient:
     operator's proxy. A client for a connection's own TLS is built only by
     the service's factory (``create_upstream_client``).
 
+    A connection Test that runs while the service is still starting (its
+    clients set before its TLS factory) reaches it, so it refuses in words, a
+    request's answer, never a server error.
+
     Raises:
-        RuntimeError: Always.
+        Refused: Always: 503 tls_unavailable.
     """
-    raise RuntimeError("No client factory for a connection with its own TLS: build TlsClients with the service's")
+    raise Refused(
+        503,
+        'tls_unavailable',
+        'The egress proxy cannot reach a connection with its own TLS settings yet: it is still starting; try again',
+    )
 
 
 class TlsClients:
@@ -2151,8 +2159,9 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
         Args:
             host: The upstream's host, as the URL names it.
             port: The upstream's port.
-            timeout: The connect timeout. It bounds the name's resolution, and
-                each address's connect gets what remains of it.
+            timeout: The connect timeout, one clock from this call: it bounds
+                the name's resolution (its by-name check included), and each
+                address's connect gets what remains of it.
             local_address: The local address to connect from.
             socket_options: Options for the socket.
 
@@ -2173,8 +2182,16 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
         # server can tell it still refuses (check_proxy_name: a metadata name,
         # a name never public, one resolving here to a refused address), and a
         # name resolving here meets NO_PROXY's address entries; cleartext is
-        # still resolved here, private only
+        # still resolved here, private only. One clock for the whole connect,
+        # from here: a by-name check that ends in resolving again leaves the
+        # second lookup and every address only what is left of it
         proxy = self._proxy
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+
+        def left() -> Optional[float]:
+            return None if timeout is None else max(timeout - (loop.time() - started), 0.0)
+
         if (
             proxy is not None
             and proxy.by_name
@@ -2182,8 +2199,6 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
             and not _is_address(host)
             and not bypasses(proxy, host, port)
         ):
-            loop = asyncio.get_running_loop()
-            started = loop.time()
             try:
                 host, checked = await asyncio.wait_for(
                     loop.run_in_executor(
@@ -2205,15 +2220,12 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
                     through_proxy(proxy, host, port, None)
                 except UpstreamProxyError as error:
                     raise ProxyTunnelError(str(error)) from None
-                remaining = None if timeout is None else max(timeout - (loop.time() - started), 0.0)
-                return await tunnel_httpcore(proxy, self._inner, host, port, remaining, self._roots, socket_options)
+                return await tunnel_httpcore(proxy, self._inner, host, port, left(), self._roots, socket_options)
 
         # Step 1: resolve and check, on the proxy's worker pool (resolution
         # blocks). The connect timeout bounds the lookup as well: httpcore sets
         # no deadline of its own around this call, so a stalled resolver would
         # otherwise hold the request past it
-        loop = asyncio.get_running_loop()
-        started = loop.time()
         try:
             addresses = await asyncio.wait_for(
                 loop.run_in_executor(
@@ -2226,11 +2238,11 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
                         allow_private=self._allow_private,
                     ),
                 ),
-                timeout,
+                left(),
             )
         except asyncio.TimeoutError:
             raise httpcore.ConnectTimeout(f'{host} did not resolve within the connect timeout') from None
-        remaining = None if timeout is None else max(timeout - (loop.time() - started), 0.0)
+        remaining = left()
 
         # Step 2: plain http only to a private address, never across a public network
         if _SCHEME.get() in ('http', 'ws') and not all(is_private(address) for address in addresses):
