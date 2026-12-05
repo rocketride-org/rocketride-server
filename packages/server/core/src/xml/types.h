@@ -38,10 +38,9 @@ using Printer = tinyxml2::XMLPrinter;
 template <typename Callback>
 class CallbackVisitor : public tinyxml2::XMLVisitor {
 public:
-    CallbackVisitor(Callback&& cb) noexcept
-        : m_cb(std::forward<Callback>(cb)) {}
+    CallbackVisitor(Callback &&cb) noexcept : m_cb(std::forward<Callback>(cb)) {}
 
-    bool VisitExit(const Element& e) override { return m_cb(&e); }
+    bool VisitExit(const Element &e) override { return m_cb(&e); }
 
 private:
     Callback m_cb;

@@ -59,15 +59,11 @@ constexpr uint64_t makeId(Tag tag) noexcept {
 }
 
 inline Text idNameImpl(uint64_t tagId) noexcept {
-    std::array name{(char)(uint8_t)(tagId & 0xFF),
-                    (char)(uint8_t)((tagId >> 8) & 0xFF),
-                    (char)(uint8_t)((tagId >> 16) & 0xFF),
-                    (char)(uint8_t)((tagId >> 24) & 0xFF),
+    std::array name{(char)(uint8_t)(tagId & 0xFF),         (char)(uint8_t)((tagId >> 8) & 0xFF),
+                    (char)(uint8_t)((tagId >> 16) & 0xFF), (char)(uint8_t)((tagId >> 24) & 0xFF),
 
-                    (char)(uint8_t)((tagId >> 32) & 0xFF),
-                    (char)(uint8_t)((tagId >> 40) & 0xFF),
-                    (char)(uint8_t)((tagId >> 48) & 0xFF),
-                    (char)(uint8_t)((tagId >> 56) & 0xFF)};
+                    (char)(uint8_t)((tagId >> 32) & 0xFF), (char)(uint8_t)((tagId >> 40) & 0xFF),
+                    (char)(uint8_t)((tagId >> 48) & 0xFF), (char)(uint8_t)((tagId >> 56) & 0xFF)};
     return {&name.front(), name.size()};
 }
 

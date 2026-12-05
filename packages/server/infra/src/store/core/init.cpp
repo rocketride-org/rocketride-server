@@ -33,30 +33,22 @@ void deinit() noexcept {
     // Register our command factories
     Factory::deregisterFactory(
         // Instances
-        filter::bottom::IFilterInstance::Factory,
-        filter::pipe::IFilterInstance::Factory,
+        filter::bottom::IFilterInstance::Factory, filter::pipe::IFilterInstance::Factory,
 
-        filter::null::IFilterInstance::Factory,
-        filter::filesys::filesys::IFilterInstance::Factory,
-        filter::filesys::smb::IFilterInstance::Factory,
-        filter::zip::IFilterInstance::Factory,
+        filter::null::IFilterInstance::Factory, filter::filesys::filesys::IFilterInstance::Factory,
+        filter::filesys::smb::IFilterInstance::Factory, filter::zip::IFilterInstance::Factory,
         filter::python::IFilterInstance::Factory,
 
         // Global data
-        filter::bottom::IFilterGlobal::Factory,
-        filter::pipe::IFilterGlobal::Factory,
+        filter::bottom::IFilterGlobal::Factory, filter::pipe::IFilterGlobal::Factory,
 
-        filter::null::IFilterGlobal::Factory,
-        filter::filesys::filesys::IFilterGlobal::Factory,
-        filter::filesys::smb::IFilterGlobal::Factory,
-        filter::zip::IFilterGlobal::Factory,
+        filter::null::IFilterGlobal::Factory, filter::filesys::filesys::IFilterGlobal::Factory,
+        filter::filesys::smb::IFilterGlobal::Factory, filter::zip::IFilterGlobal::Factory,
         filter::python::IFilterGlobal::Factory,
 
         // Endpoints
-        filter::null::IFilterEndpoint::Factory,
-        filter::filesys::filesys::IFilterEndpoint::Factory,
-        filter::filesys::smb::IFilterEndpoint::Factory,
-        filter::zip::IFilterEndpoint::Factory,
+        filter::null::IFilterEndpoint::Factory, filter::filesys::filesys::IFilterEndpoint::Factory,
+        filter::filesys::smb::IFilterEndpoint::Factory, filter::zip::IFilterEndpoint::Factory,
         filter::python::IFilterEndpoint::Factory);
 
     // Deinit the services controllers
@@ -75,30 +67,22 @@ Error init() noexcept {
     // Register our command factories
     if (auto ccode = Factory::registerFactory(
             // Instances
-            filter::bottom::IFilterInstance::Factory,
-            filter::pipe::IFilterInstance::Factory,
+            filter::bottom::IFilterInstance::Factory, filter::pipe::IFilterInstance::Factory,
 
-            filter::null::IFilterInstance::Factory,
-            filter::filesys::filesys::IFilterInstance::Factory,
-            filter::filesys::smb::IFilterInstance::Factory,
-            filter::zip::IFilterInstance::Factory,
+            filter::null::IFilterInstance::Factory, filter::filesys::filesys::IFilterInstance::Factory,
+            filter::filesys::smb::IFilterInstance::Factory, filter::zip::IFilterInstance::Factory,
             filter::python::IFilterInstance::Factory,
 
             // Global data
-            filter::bottom::IFilterGlobal::Factory,
-            filter::pipe::IFilterGlobal::Factory,
+            filter::bottom::IFilterGlobal::Factory, filter::pipe::IFilterGlobal::Factory,
 
-            filter::null::IFilterGlobal::Factory,
-            filter::filesys::filesys::IFilterGlobal::Factory,
-            filter::filesys::smb::IFilterGlobal::Factory,
-            filter::zip::IFilterGlobal::Factory,
+            filter::null::IFilterGlobal::Factory, filter::filesys::filesys::IFilterGlobal::Factory,
+            filter::filesys::smb::IFilterGlobal::Factory, filter::zip::IFilterGlobal::Factory,
             filter::python::IFilterGlobal::Factory,
 
             // Endpoints
-            filter::null::IFilterEndpoint::Factory,
-            filter::filesys::filesys::IFilterEndpoint::Factory,
-            filter::filesys::smb::IFilterEndpoint::Factory,
-            filter::zip::IFilterEndpoint::Factory,
+            filter::null::IFilterEndpoint::Factory, filter::filesys::filesys::IFilterEndpoint::Factory,
+            filter::filesys::smb::IFilterEndpoint::Factory, filter::zip::IFilterEndpoint::Factory,
             filter::python::IFilterEndpoint::Factory)) {
         store::deinit();
         return ccode;

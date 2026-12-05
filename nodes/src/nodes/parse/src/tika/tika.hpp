@@ -45,12 +45,9 @@ inline constexpr uint32_t SKIP_IMAGES = BIT(24);
 inline constexpr uint32_t SKIP_AUDIO = BIT(25);
 inline constexpr uint32_t SKIP_VIDEO = BIT(26);
 inline constexpr uint32_t SKIP_MEDIA = SKIP_IMAGES | SKIP_AUDIO | SKIP_VIDEO;
-static_assert((SKIP_MEDIA &
-               (flags::ENTRY_FLAGS::INDEX | flags::ENTRY_FLAGS::CLASSIFY |
-                flags::ENTRY_FLAGS::OCR | flags::ENTRY_FLAGS::MAGICK |
-                flags::ENTRY_FLAGS::SIGNING | flags::ENTRY_FLAGS::OCR_DONE |
-                flags::ENTRY_FLAGS::PERMISSIONS |
-                flags::ENTRY_FLAGS::VECTORIZE)) == 0,
+static_assert((SKIP_MEDIA & (flags::ENTRY_FLAGS::INDEX | flags::ENTRY_FLAGS::CLASSIFY | flags::ENTRY_FLAGS::OCR |
+                             flags::ENTRY_FLAGS::MAGICK | flags::ENTRY_FLAGS::SIGNING | flags::ENTRY_FLAGS::OCR_DONE |
+                             flags::ENTRY_FLAGS::PERMISSIONS | flags::ENTRY_FLAGS::VECTORIZE)) == 0,
               "the tika skip bits overlap an entry flag");
 
 //-------------------------------------------------------------------------
@@ -99,8 +96,7 @@ public:
     //-----------------------------------------------------------------
     // This can be overridden to recieve the imagedata
     //-----------------------------------------------------------------
-    virtual Error onImage(const AVI_ACTION action, Text &mimeType,
-                          const std::vector<uint8_t> &binaryData) noexcept {
+    virtual Error onImage(const AVI_ACTION action, Text &mimeType, const std::vector<uint8_t> &binaryData) noexcept {
         LOG(Parse, "Signalling Image Data");
         return {};
     };
@@ -108,8 +104,7 @@ public:
     //-----------------------------------------------------------------
     // This can be overridden to recieve the audioData
     //-----------------------------------------------------------------
-    virtual Error onAudio(const AVI_ACTION action, Text &mimeType,
-                          const std::vector<uint8_t> &binaryData) noexcept {
+    virtual Error onAudio(const AVI_ACTION action, Text &mimeType, const std::vector<uint8_t> &binaryData) noexcept {
         LOG(Parse, "Signalling Audio Data");
         return {};
     };
@@ -117,8 +112,7 @@ public:
     //-----------------------------------------------------------------
     // This can be overridden to recieve the videoData
     //-----------------------------------------------------------------
-    virtual Error onVideo(const AVI_ACTION action, Text &mimeType,
-                          const std::vector<uint8_t> &binaryData) noexcept {
+    virtual Error onVideo(const AVI_ACTION action, Text &mimeType, const std::vector<uint8_t> &binaryData) noexcept {
         LOG(Parse, "Signalling Video Data");
         return {};
     };
@@ -156,15 +150,12 @@ public:
         m_class = jni.getClass("com/rocketride/tika_api/TikaApi");
         m_initMethodId = jni.getStaticMethodId(m_class, "init", "()V");
         m_deinitMethodId = jni.getStaticMethodId(m_class, "deinit", "()V");
-        m_extractTextFromPathMethodId = jni.getStaticMethodId(
-            m_class, "extractTextFromPath", "(Ljava/lang/String;JJ)Z");
-        m_extractTextFromStreamMethodId = jni.getStaticMethodId(
-            m_class, "extractTextFromStream",
-            "(Ljava/io/InputStream;Ljava/lang/String;JJJ)Z");
-        m_rootPathFieldId =
-            jni.getStaticFieldId(m_class, "rootPath", "Ljava/lang/String;");
-        m_enableMarkupFieldId =
-            jni.getStaticFieldId(m_class, "enableMarkup", "Z");
+        m_extractTextFromPathMethodId =
+            jni.getStaticMethodId(m_class, "extractTextFromPath", "(Ljava/lang/String;JJ)Z");
+        m_extractTextFromStreamMethodId =
+            jni.getStaticMethodId(m_class, "extractTextFromStream", "(Ljava/io/InputStream;Ljava/lang/String;JJJ)Z");
+        m_rootPathFieldId = jni.getStaticFieldId(m_class, "rootPath", "Ljava/lang/String;");
+        m_enableMarkupFieldId = jni.getStaticFieldId(m_class, "enableMarkup", "Z");
     }
 
     java::Jni m_jni;
@@ -189,13 +180,11 @@ public:
     ///		Call the class init to initialize our tika
     //-----------------------------------------------------------------
     Error begin(IServiceConfig &config) noexcept;
-    Error extractTextFromBuffer(const file::Path &path, IBuffer &buffer,
-                                long flags, TikaContext &ctx) noexcept;
+    Error extractTextFromBuffer(const file::Path &path, IBuffer &buffer, long flags, TikaContext &ctx) noexcept;
     Error end() noexcept;
 
     [[deprecated]]
-    Error extractTextFromPath(const file::Path &path, long flags,
-                              TikaContext &ctx) noexcept;
+    Error extractTextFromPath(const file::Path &path, long flags, TikaContext &ctx) noexcept;
 
 private:
     //-----------------------------------------------------------------
@@ -233,31 +222,20 @@ private:
     //-----------------------------------------------------------------
     // Statics
     //-----------------------------------------------------------------
-    static bool onTextOrTableExtracted(JNIEnv *env, jclass clazz,
-                                       jlong userData, jcharArray text,
-                                       jint offset, jint length,
-                                       jboolean isFinal, jlong memoryUsed,
-                                       jboolean isTable) noexcept;
-    static bool onTextExtracted(JNIEnv *env, jclass clazz, jlong userData,
-                                jcharArray text, jint offset, jint length,
+    static bool onTextOrTableExtracted(JNIEnv *env, jclass clazz, jlong userData, jcharArray text, jint offset,
+                                       jint length, jboolean isFinal, jlong memoryUsed, jboolean isTable) noexcept;
+    static bool onTextExtracted(JNIEnv *env, jclass clazz, jlong userData, jcharArray text, jint offset, jint length,
                                 jboolean isFinal, jlong memoryUsed) noexcept;
-    static bool onTableExtracted(JNIEnv *env, jclass clazz, jlong userData,
-                                 jcharArray text, jint offset, jint length,
+    static bool onTableExtracted(JNIEnv *env, jclass clazz, jlong userData, jcharArray text, jint offset, jint length,
                                  jboolean isFinal, jlong memoryUsed) noexcept;
-    static void onMetadataExtracted(JNIEnv *env, TikaContext *ctx,
-                                    jobjectArray propertyNames,
+    static void onMetadataExtracted(JNIEnv *env, TikaContext *ctx, jobjectArray propertyNames,
                                     jobjectArray propertyValues) noexcept;
-    static void onDocumentParsed(JNIEnv *env, jclass clazz, jlong userData,
-                                 jobjectArray metadataPropertyNames,
-                                 jobjectArray metadataPropertyValues,
-                                 jlong memoryUsed) noexcept;
-    static jint onReadFromInputStream(JNIEnv *env, jclass clazz, jlong userData,
-                                      jlong offset, jbyteArray buffer,
+    static void onDocumentParsed(JNIEnv *env, jclass clazz, jlong userData, jobjectArray metadataPropertyNames,
+                                 jobjectArray metadataPropertyValues, jlong memoryUsed) noexcept;
+    static jint onReadFromInputStream(JNIEnv *env, jclass clazz, jlong userData, jlong offset, jbyteArray buffer,
                                       jint length) noexcept;
     static void registerTikaCallbacks() noexcept(false);
-    static jboolean onWriteMediaBuffer(JNIEnv *env, jclass clazz,
-                                       jlong nativeHandle, jint action,
-                                       jstring jMimeType,
+    static jboolean onWriteMediaBuffer(JNIEnv *env, jclass clazz, jlong nativeHandle, jint action, jstring jMimeType,
                                        jbyteArray jBuffer) noexcept;
 };
 }  // namespace rocketride::store::filter::parse::Tika

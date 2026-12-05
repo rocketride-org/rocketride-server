@@ -36,8 +36,7 @@ namespace rocketride {
 // }
 //
 // In the above example if loc is empty, _location gets used instead.
-inline const Location &Location::operator||(
-    const Location &other) const noexcept {
+inline const Location &Location::operator||(const Location &other) const noexcept {
     if (other) return other;
     return *this;
 }
@@ -51,12 +50,9 @@ inline bool Location::operator<(const Location &other) const noexcept {
 }
 
 // Cleans up the function name for string rendering
-inline std::string Location::sanitizeFunctionName(
-    std::string_view name) noexcept {
-    if (auto lambdaStart = name.find_first_of('<');
-        lambdaStart != string::npos) {
-        if (auto lambdaEnd = name.find_first_of('>', lambdaStart);
-            lambdaEnd != string::npos) {
+inline std::string Location::sanitizeFunctionName(std::string_view name) noexcept {
+    if (auto lambdaStart = name.find_first_of('<'); lambdaStart != string::npos) {
+        if (auto lambdaEnd = name.find_first_of('>', lambdaStart); lambdaEnd != string::npos) {
             return std::string{name.substr(0, lambdaStart)} + "[lambda]";
         }
     }
@@ -66,12 +62,10 @@ inline std::string Location::sanitizeFunctionName(
 // toString will render this location as a string, optionally
 // including the function name in the output
 template <typename Buffer>
-inline void Location::toString(Buffer &buff, bool includeFunction,
-                               bool includeFile) const noexcept {
+inline void Location::toString(Buffer &buff, bool includeFunction, bool includeFile) const noexcept {
     if (includeFile) {
         if (includeFunction)
-            _tsb(buff, fileName(), ":", Count(line()), "-",
-                 sanitizeFunctionName(m_function));
+            _tsb(buff, fileName(), ":", Count(line()), "-", sanitizeFunctionName(m_function));
         else
             _tsb(buff, fileName(), ":", Count(line()));
     } else if (includeFunction)
@@ -82,9 +76,7 @@ inline void Location::toString(Buffer &buff, bool includeFunction,
 inline int Location::line() const noexcept { return m_line; }
 
 // function accessor
-inline std::string Location::function() const noexcept {
-    return std::string(m_function);
-}
+inline std::string Location::function() const noexcept { return std::string(m_function); }
 
 // Filename accessor (strips just the file name off the path)
 //

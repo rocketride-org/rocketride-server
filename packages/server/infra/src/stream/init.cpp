@@ -25,16 +25,14 @@
 
 namespace rocketride::stream {
 Error init() noexcept {
-    if (auto ccode = Factory::registerFactory(
-            datafile::DataFile::Factory, datanet::DataNet::Factory,
-            zipfile::ZipFile::Factory, zipnet::ZipNet::Factory))
+    if (auto ccode = Factory::registerFactory(datafile::DataFile::Factory, datanet::DataNet::Factory,
+                                              zipfile::ZipFile::Factory, zipnet::ZipNet::Factory))
         return ccode;
     return {};
 }
 
 void deinit() noexcept {
-    Factory::deregisterFactory(
-        datafile::DataFile::Factory, datanet::DataNet::Factory,
-        zipfile::ZipFile::Factory, zipnet::ZipNet::Factory);
+    Factory::deregisterFactory(datafile::DataFile::Factory, datanet::DataNet::Factory, zipfile::ZipFile::Factory,
+                               zipnet::ZipNet::Factory);
 }
 }  // namespace rocketride::stream

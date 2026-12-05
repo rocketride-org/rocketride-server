@@ -70,8 +70,7 @@ using TextPos = TextView::const_iterator;
 
 // Internal range matcher, matches the []'s contents
 template <template <typename ChrT> typename TraitT, uint32_t Flags>
-inline bool rangeMatch(TextPos &patPos, const TextPos &patEnd,
-                       const TextChr test) noexcept {
+inline bool rangeMatch(TextPos &patPos, const TextPos &patEnd, const TextChr test) noexcept {
     /*
      * A bracket expression starting with an unquoted circumflex
      * character produces unspecified results (IEEE 1003.2-1992,
@@ -110,10 +109,8 @@ inline bool rangeMatch(TextPos &patPos, const TextPos &patEnd,
 
 // Internal glob recursive function
 template <template <typename ChrT> typename TraitT, uint32_t Flags>
-inline bool globInternal(TextPos patPos, const TextPos &patBeg,
-                         const TextPos &patEnd, TextPos subPos,
-                         const TextPos &subBeg,
-                         const TextPos &subEnd) noexcept {
+inline bool globInternal(TextPos patPos, const TextPos &patBeg, const TextPos &patEnd, TextPos subPos,
+                         const TextPos &subBeg, const TextPos &subEnd) noexcept {
     while (patPos != patEnd && subPos != subEnd) {
         switch (auto c = *patPos++) {
             case '?':
@@ -122,9 +119,7 @@ inline bool globInternal(TextPos patPos, const TextPos &patBeg,
                 }
 
                 if constexpr ((Flags & GlobFlags::PERIOD) != 0) {
-                    if (*subPos == '.' &&
-                        (subPos == subBeg || ((Flags & GlobFlags::PATHNAME) &&
-                                              *(subPos - 1) == '/')))
+                    if (*subPos == '.' && (subPos == subBeg || ((Flags & GlobFlags::PATHNAME) && *(subPos - 1) == '/')))
                         return false;
                 }
                 ++subPos;
@@ -134,29 +129,25 @@ inline bool globInternal(TextPos patPos, const TextPos &patBeg,
                 while (patPos != patEnd && *patPos == '*') c = *++patPos;
 
                 if constexpr ((Flags & GlobFlags::PERIOD) != 0) {
-                    if (*subPos == '.' &&
-                        (subPos == subBeg || ((Flags & GlobFlags::PATHNAME) &&
-                                              *(subPos - 1) == '/')))
+                    if (*subPos == '.' && (subPos == subBeg || ((Flags & GlobFlags::PATHNAME) && *(subPos - 1) == '/')))
                         return false;
                 }
 
                 /* Optimize for pattern with * at end or before /. */
                 if (patPos == patEnd) {
                     if constexpr ((Flags & GlobFlags::PATHNAME) != 0)
-                        return (Flags & GlobFlags::LEADING_DIR) ||
-                               std::find(subPos, subEnd, '/') == subEnd;
+                        return (Flags & GlobFlags::LEADING_DIR) || std::find(subPos, subEnd, '/') == subEnd;
                     return true;
                 } else if constexpr ((Flags & GlobFlags::PATHNAME) != 0) {
                     if (c == '/') {
-                        if ((subPos = std::find(subPos, subEnd, '/')) == subEnd)
-                            return false;
+                        if ((subPos = std::find(subPos, subEnd, '/')) == subEnd) return false;
                     }
                 }
 
                 /* General case, use recursion. */
                 while (subPos != subEnd) {
-                    if (globInternal<TraitT, Flags & ~GlobFlags::PERIOD>(
-                            patPos, patBeg, patEnd, subPos, subBeg, subEnd))
+                    if (globInternal<TraitT, Flags & ~GlobFlags::PERIOD>(patPos, patBeg, patEnd, subPos, subBeg,
+                                                                         subEnd))
                         return true;
                     if constexpr ((Flags & GlobFlags::PATHNAME) != 0) {
                         auto test = *subPos;
@@ -170,8 +161,7 @@ inline bool globInternal(TextPos patPos, const TextPos &patBeg,
                     if (*subPos == '/') return false;
                 }
 
-                if (!rangeMatch<TraitT, Flags>(patPos, patEnd, *subPos))
-                    return false;
+                if (!rangeMatch<TraitT, Flags>(patPos, patEnd, *subPos)) return false;
                 ++subPos;
                 break;
             case '\\':
@@ -190,15 +180,10 @@ inline bool globInternal(TextPos patPos, const TextPos &patBeg,
     }
 
     auto matched = subPos == subEnd &&
-                   (patPos == patEnd ||
-                    std::all_of(patPos, patEnd, [](auto pChr) noexcept {
-                        return pChr == '*';
-                    }));
+                   (patPos == patEnd || std::all_of(patPos, patEnd, [](auto pChr) noexcept { return pChr == '*'; }));
 
     if constexpr ((Flags & GlobFlags::LEADING_DIR) != 0) {
-        if (subPos != subEnd &&
-            (*subPos == '/' || (subPos != subBeg && *(subPos - 1) == '/')))
-            matched = true;
+        if (subPos != subEnd && (*subPos == '/' || (subPos != subBeg && *(subPos - 1) == '/'))) matched = true;
     }
 
     return matched;
@@ -207,8 +192,7 @@ inline bool globInternal(TextPos patPos, const TextPos &patBeg,
 }  // namespace
 
 // Attempts to match the given string
-template <template <typename ChrT> typename TraitT,
-          uint32_t Flags = GlobFlags::LEADING_DIR>
+template <template <typename ChrT> typename TraitT, uint32_t Flags = GlobFlags::LEADING_DIR>
 inline bool glob(TextView pattern, TextView subject) noexcept {
     if (!pattern || !subject) return false;
 
@@ -218,8 +202,7 @@ inline bool glob(TextView pattern, TextView subject) noexcept {
     auto patEnd = pattern.back() == '\0' ? pattern.end() - 1 : pattern.end();
     auto subEnd = subject.back() == '\0' ? subject.end() - 1 : subject.end();
 
-    return globInternal<TraitT, Flags>(patPos, pattern.begin(), patEnd, subPos,
-                                       subject.begin(), subEnd);
+    return globInternal<TraitT, Flags>(patPos, pattern.begin(), patEnd, subPos, subject.begin(), subEnd);
 }
 
 }  // namespace rocketride::glob

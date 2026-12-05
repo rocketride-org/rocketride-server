@@ -86,8 +86,7 @@ TEST_CASE("PipelineConfig") {
 
     SECTION("root:invalid") {
         config.setRoot(json::Value{42});
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "Pipeline config must be an object");
+        REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "Pipeline config must be an object");
     }
 
     SECTION("pipeline") {
@@ -95,12 +94,10 @@ TEST_CASE("PipelineConfig") {
 
         SECTION("invalid") { config.root()["pipeline"] = 42; }
 
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "'pipeline' is missing or invalid");
+        REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "'pipeline' is missing or invalid");
     }
 
-    if (!config.root().isObject() || !config.root().isMember("pipeline"))
-        return;
+    if (!config.root().isObject() || !config.root().isMember("pipeline")) return;
 
     auto &pipeline = config.root()["pipeline"];
 
@@ -115,8 +112,7 @@ TEST_CASE("PipelineConfig") {
     SECTION("version:invalid") {
         pipeline["version"] = "one";
 
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "'pipeline.version' must be a number");
+        REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "'pipeline.version' must be a number");
     }
 
     SECTION("version:unsupported") {
@@ -124,8 +120,7 @@ TEST_CASE("PipelineConfig") {
 
         SECTION("avove") { pipeline["version"] = IServices::VERSION + 1; }
 
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "'pipeline.version' is unsupported");
+        REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "'pipeline.version' is unsupported");
     }
 
     SECTION("version:upgrade:graph") {
@@ -182,8 +177,7 @@ TEST_CASE("PipelineConfig") {
 
         SECTION("empty") { pipeline["source"] = ""; }
 
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "'pipeline.source' must be a non-empty string");
+        REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "'pipeline.source' must be a non-empty string");
     }
 
     SECTION("source:unknown") {
@@ -199,8 +193,7 @@ TEST_CASE("PipelineConfig") {
 
         SECTION("invalid") { pipeline["components"] = 42; }
 
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "'pipeline.components' must be an array");
+        REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "'pipeline.components' must be an array");
     }
 
     SECTION("component") {
@@ -209,8 +202,7 @@ TEST_CASE("PipelineConfig") {
         SECTION("invalid") {
             comp = 42;
 
-            REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                          "Component must be an object");
+            REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "Component must be an object");
         }
 
         SECTION("id") {
@@ -220,8 +212,7 @@ TEST_CASE("PipelineConfig") {
 
             SECTION("empty") { comp["id"] = ""; }
 
-            REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                          "Component 'id' must be a non-empty string");
+            REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "Component 'id' must be a non-empty string");
         }
 
         SECTION("provider") {
@@ -231,9 +222,8 @@ TEST_CASE("PipelineConfig") {
 
             SECTION("empty") { comp["provider"] = ""; }
 
-            REQUIRE_ERROR(
-                config.validate(), Ec::InvalidParam,
-                "Component parse_1 'provider' must be a non-empty string");
+            REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
+                          "Component parse_1 'provider' must be a non-empty string");
         }
 
         SECTION("config") {
@@ -241,8 +231,7 @@ TEST_CASE("PipelineConfig") {
 
             SECTION("invalid") { comp["config"] = 42; }
 
-            REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                          "Component parse_1 missing 'config' object");
+            REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "Component parse_1 missing 'config' object");
         }
 
         SECTION("profile") {
@@ -268,8 +257,7 @@ TEST_CASE("PipelineConfig") {
                 "config": {}
             })"_json);
 
-            REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                          "Duplicate component source_1");
+            REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "Duplicate component source_1");
         }
 
         SECTION("input") {
@@ -282,8 +270,7 @@ TEST_CASE("PipelineConfig") {
             SECTION("invalid") {
                 comp["input"] = 42;
 
-                REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                              "Component parse_1 input must be an array");
+                REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "Component parse_1 input must be an array");
             }
         }
 
@@ -293,9 +280,7 @@ TEST_CASE("PipelineConfig") {
             SECTION("invalid") {
                 input = 42;
 
-                REQUIRE_ERROR(
-                    config.validate(), Ec::InvalidParam,
-                    "Component parse_1 input entries must be objects");
+                REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "Component parse_1 input entries must be objects");
             }
 
             SECTION("lane") {
@@ -313,9 +298,8 @@ TEST_CASE("PipelineConfig") {
             SECTION("lane:unknown") {
                 input["lane"] = "unknown_lane";
 
-                REQUIRE_ERROR(
-                    config.validate(), Ec::InvalidParam,
-                    "Component parse_1 input has unknown lane unknown_lane");
+                REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
+                              "Component parse_1 input has unknown lane unknown_lane");
             }
 
             SECTION("from") {
@@ -351,9 +335,8 @@ TEST_CASE("PipelineConfig") {
             SECTION("invalid") {
                 comp["control"] = 42;
 
-                REQUIRE_ERROR(
-                    config.validate(), Ec::InvalidParam,
-                    "Component llm_perplexity_1 control must be an array");
+                REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
+                              "Component llm_perplexity_1 control must be an array");
             }
         }
 

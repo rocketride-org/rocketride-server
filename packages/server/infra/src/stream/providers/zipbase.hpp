@@ -74,8 +74,7 @@ public:
     ///	@param[out]	ppContext
     ///		Recieves some kind of ptr to a context
     //-----------------------------------------------------------------
-    Error openSubStream(const Entry &entry, const Url &targetUrl,
-                        void *&pContext) noexcept override {
+    Error openSubStream(const Entry &entry, const Url &targetUrl, void *&pContext) noexcept override {
         LOGT("Opening zip substream", (TextView)targetUrl);
 
         // Lock the mutex
@@ -106,24 +105,23 @@ public:
         // const char *password, 			unsigned long crc_for_crypting,
         // unsigned long version_madeby, 			unsigned long flag_base,
         // int zip64)
-        auto res =
-            zipOpenNewFileInZip5(m_zipFile,              // zip control
-                                 targetPath.c_str(),     // filename
-                                 &info,                  // zip file info
-                                 NULL, 0,                // local
-                                 NULL, 0,                // global
-                                 NULL,                   // comment
-                                 Z_DEFLATED,             // compression method
-                                 Z_DEFAULT_COMPRESSION,  // compression level
-                                 0,                      // raw
-                                 0,                      // windows bits
-                                 0,                      // mem level
-                                 0,                      // strategy
-                                 NULL,                   // password
-                                 0,                      // crc
-                                 0,                      // madeby
-                                 MZ_ZIP_FLAG_UTF8,       // utf8 filename
-                                 (entry.size() > 0xffffffff) ? 1 : 0);  // is 64
+        auto res = zipOpenNewFileInZip5(m_zipFile,                             // zip control
+                                        targetPath.c_str(),                    // filename
+                                        &info,                                 // zip file info
+                                        NULL, 0,                               // local
+                                        NULL, 0,                               // global
+                                        NULL,                                  // comment
+                                        Z_DEFLATED,                            // compression method
+                                        Z_DEFAULT_COMPRESSION,                 // compression level
+                                        0,                                     // raw
+                                        0,                                     // windows bits
+                                        0,                                     // mem level
+                                        0,                                     // strategy
+                                        NULL,                                  // password
+                                        0,                                     // crc
+                                        0,                                     // madeby
+                                        MZ_ZIP_FLAG_UTF8,                      // utf8 filename
+                                        (entry.size() > 0xffffffff) ? 1 : 0);  // is 64
 
         // If we failed, unlock the mutex and error out
         if (res != Z_OK) {
@@ -144,8 +142,7 @@ public:
     /// @param[in]	data
     ///		Data to write
     //-----------------------------------------------------------------
-    void writeSubStream(void *&pContext,
-                        InputData data) noexcept(false) override {
+    void writeSubStream(void *&pContext, InputData data) noexcept(false) override {
         LOGT("Writing zip substream", Size(data.size()));
 
         // If we are not open, ignore this
@@ -155,8 +152,7 @@ public:
         if (!data.size()) return;
 
         // Write it
-        auto res =
-            zipWriteInFileInZip(m_zipFile, data.data(), (uint32_t)data.size());
+        auto res = zipWriteInFileInZip(m_zipFile, data.data(), (uint32_t)data.size());
 
         // Check to make sure we wrote it
         if (res != ZIP_OK) {
@@ -177,8 +173,7 @@ public:
     /// @param[in]	graceful
     ///		Is this a graceful exit, or just terminate
     //-----------------------------------------------------------------
-    void closeSubStream(void *&pContext,
-                        bool graceful) noexcept(false) override {
+    void closeSubStream(void *&pContext, bool graceful) noexcept(false) override {
         LOGT("Close zip substream");
 
         // If we are not open, ignore this

@@ -35,18 +35,15 @@ struct NumericCastOverflowHandler {
                 break;
 
             case boost::numeric::cNegOverflow:
-                dev::fatality(_location,
-                              "Boost numeric cast negative overflow");
+                dev::fatality(_location, "Boost numeric cast negative overflow");
                 break;
 
             case boost::numeric::cPosOverflow:
-                dev::fatality(_location,
-                              "Boost numeric cast positive overflow");
+                dev::fatality(_location, "Boost numeric cast positive overflow");
                 break;
 
             default:
-                dev::fatality(_location, "Unexpected Boost numeric cast error",
-                              r);
+                dev::fatality(_location, "Unexpected Boost numeric cast error", r);
                 break;
         }
     }
@@ -73,10 +70,8 @@ inline To numericCast(From value) noexcept {
         // boost::numeric_cast so we can use our overflow handler
         typedef conversion_traits<To, From> conv_traits;
         typedef numeric_cast_traits<To, From> cast_traits;
-        typedef converter<To, From, conv_traits, OverflowHandler,
-                          typename cast_traits::rounding_policy,
-                          raw_converter<conv_traits>,
-                          typename cast_traits::range_checking_policy>
+        typedef converter<To, From, conv_traits, OverflowHandler, typename cast_traits::rounding_policy,
+                          raw_converter<conv_traits>, typename cast_traits::range_checking_policy>
             thisConverter;
         return thisConverter::convert(value);
     }

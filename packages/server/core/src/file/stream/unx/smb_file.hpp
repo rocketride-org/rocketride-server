@@ -37,8 +37,7 @@ public:
     SmbFile() = default;
 
     template <typename ChrT, typename TraitsT, typename AllocT>
-    SmbFile(const string::Str<ChrT, TraitsT, AllocT> &path,
-            Mode mode) noexcept(false) {
+    SmbFile(const string::Str<ChrT, TraitsT, AllocT> &path, Mode mode) noexcept(false) {
         *open(path, mode);
     }
 
@@ -57,8 +56,7 @@ public:
         m_mode = Mode::NONE;
         m_offset = {};
 
-        if (auto h = std::exchange(m_hFile, -1); h != -1)
-            return smb::client().closeFile(h);
+        if (auto h = std::exchange(m_hFile, -1); h != -1) return smb::client().closeFile(h);
 
         return {};
     }
@@ -95,8 +93,7 @@ public:
         }
 
         // Open the file
-        mode_t newFileOpenMode =
-            S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH;
+        mode_t newFileOpenMode = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH;
         auto hFile = smb::client().openFile(path, oflag, newFileOpenMode);
         if (!hFile) return hFile.ccode();
         m_hFile = *hFile;
@@ -107,8 +104,7 @@ public:
     }
 
     ErrorOr<size_t> seek(uint64_t offset, int whence) const noexcept {
-        if (auto pos = smb::client().seekFile(m_hFile, offset, whence);
-            pos.check())
+        if (auto pos = smb::client().seekFile(m_hFile, offset, whence); pos.check())
             return pos;
         else {
             m_offset = std::move(*pos);
@@ -137,8 +133,7 @@ public:
 
         // const cast to close and re-open
         const_cast<SmbFile &>(*this).close();
-        if (auto ccode = const_cast<SmbFile &>(*this).open(path, mode))
-            return ccode;
+        if (auto ccode = const_cast<SmbFile &>(*this).open(path, mode)) return ccode;
 
         // Finally, seek back to where we were and read the requested data
         return readAt(offset, data);
@@ -169,9 +164,7 @@ public:
         return res.ccode();
     }
 
-    ErrorOr<PlatStatInfo> stat() const noexcept {
-        return smb::client().fstat(m_hFile);
-    }
+    ErrorOr<PlatStatInfo> stat() const noexcept { return smb::client().fstat(m_hFile); }
 
     /*ErrorOr<struct sec_desciptor> getAcls(Path path) const noexcept {
         return
@@ -179,22 +172,18 @@ public:
     }*/
 
     Error truncate(uint64_t offset) noexcept {
-        if (auto ccode = smb::client().truncateFile(m_hFile, offset))
-            return ccode;
+        if (auto ccode = smb::client().truncateFile(m_hFile, offset)) return ccode;
         m_offset = {};
         return {};
     }
 
     Error mapInit(Mode mode, uint64_t requestedSize,
                   std::optional<std::reference_wrapper<uint64_t>> adjustedMapSize = {}) noexcept {
-        return APERRT(Ec::NotSupported,
-                      "Mapped IO not supported for SMB files");
+        return APERRT(Ec::NotSupported, "Mapped IO not supported for SMB files");
     }
 
-    ErrorOr<MappedCtx> map(Mode mode, uint64_t requestedOffset,
-                           uint64_t requestedSize) noexcept {
-        return APERRT(Ec::NotSupported,
-                      "Mapped IO not supported for SMB files");
+    ErrorOr<MappedCtx> map(Mode mode, uint64_t requestedOffset, uint64_t requestedSize) noexcept {
+        return APERRT(Ec::NotSupported, "Mapped IO not supported for SMB files");
     }
 
     void unmap(std::optional<std::reference_wrapper<MappedCtx>> ctx = {}) noexcept {

@@ -60,15 +60,13 @@ protected:
     Error exec() noexcept override {
         // Get endpoint config
         json::Value serviceConfig;
-        if (auto ccode = taskConfig().lookupAssign("service", serviceConfig))
-            return ccode;
+        if (auto ccode = taskConfig().lookupAssign("service", serviceConfig)) return ccode;
 
         // Create endpoint instance
-        auto sourceEndpoint =
-            IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
-                                                 .taskConfig = taskConfig(),
-                                                 .serviceConfig = serviceConfig,
-                                                 .openMode = OPEN_MODE::SCAN});
+        auto sourceEndpoint = IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
+                                                                   .taskConfig = taskConfig(),
+                                                                   .serviceConfig = serviceConfig,
+                                                                   .openMode = OPEN_MODE::SCAN});
 
         // Check if endpoint is ok
         if (!sourceEndpoint) return sourceEndpoint.ccode();
@@ -79,8 +77,7 @@ protected:
         // Close out the source endpoint if we have one
         if (sourceEndpoint) {
             if (auto endCode = sourceEndpoint->endEndpoint())
-                ccode = (endCode ||
-                         APERRT(endCode, "Failed to end target endpoint"));
+                ccode = (endCode || APERRT(endCode, "Failed to end target endpoint"));
             sourceEndpoint.reset();
         }
 

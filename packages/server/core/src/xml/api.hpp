@@ -46,16 +46,14 @@ inline auto add(Document &doc, Element *parent, const char *name) noexcept {
     return e;
 }
 
-inline auto add(Document &doc, Element *parent, const char *name,
-                const char *value) noexcept {
+inline auto add(Document &doc, Element *parent, const char *name, const char *value) noexcept {
     auto e = add(doc, parent, name);
     e->SetText(value);
     return e;
 }
 
 template <typename Value>
-inline auto add(Document &doc, Element *parent, const char *name,
-                const Value &value) noexcept {
+inline auto add(Document &doc, Element *parent, const char *name, const Value &value) noexcept {
     if constexpr (traits::IsStrV<Value>)
         return add(doc, parent, name, value.c_str());
     else {
@@ -80,9 +78,7 @@ inline auto add(Document &doc, const char *name, const Value &value) noexcept {
     return add(doc, doc.RootElement(), name, value);
 }
 
-inline auto add(Document &doc, const char *name) noexcept {
-    return add(doc, doc.RootElement(), name);
-}
+inline auto add(Document &doc, const char *name) noexcept { return add(doc, doc.RootElement(), name); }
 
 // Extract/convert a node value
 template <typename T = TextView, typename NodeT>
@@ -97,20 +93,16 @@ inline ErrorOr<T> value(const NodeT *node) noexcept {
     }
 
     if (!val) return APERR(Ec::NotFound, "XML element contains no text value");
-    if constexpr (traits::IsSameTypeV<T, TextView> ||
-                  traits::IsSameTypeV<T, iTextView>)
+    if constexpr (traits::IsSameTypeV<T, TextView> || traits::IsSameTypeV<T, iTextView>)
         return T{val};
     else
         return _fsc<T>(val);
 }
 
-inline auto findAttribute(const Element *elem, const char *name) noexcept {
-    return elem->FindAttribute(name);
-}
+inline auto findAttribute(const Element *elem, const char *name) noexcept { return elem->FindAttribute(name); }
 
 template <typename T = TextView>
-inline ErrorOr<T> getAttributeValue(const Element *elem,
-                                    const char *name) noexcept {
+inline ErrorOr<T> getAttributeValue(const Element *elem, const char *name) noexcept {
     if (auto attribute = findAttribute(elem, name)) return value<T>(attribute);
     return APERR(Ec::NotFound, "XML attribute not found", name);
 }
@@ -124,8 +116,7 @@ inline auto visit(const Element *root, Callback &&cb) {
 }
 
 template <typename Attrib>
-inline auto setAttribute(Element *elem, const char *name,
-                         const Attrib &attrib) noexcept {
+inline auto setAttribute(Element *elem, const char *name, const Attrib &attrib) noexcept {
     if constexpr (traits::IsStrV<Attrib>)
         elem->SetAttribute(name, attrib);
     else {
@@ -138,8 +129,7 @@ inline auto setAttribute(Element *elem, const char *name,
 }
 
 template <typename Attrib>
-inline auto setAttribute(Element *elem, const char *name,
-                         const char *attrib) noexcept {
+inline auto setAttribute(Element *elem, const char *name, const char *attrib) noexcept {
     elem->SetAttribute(name, attrib);
 }
 
@@ -147,8 +137,7 @@ inline auto setAttribute(Element *elem, const char *name,
 // its value
 template <typename... Attribs>
 inline auto setAttributes(Element *elem, Attribs &&...attribs) noexcept {
-    static_assert(sizeof...(attribs) % 2 == 0,
-                  "Invalid number of attribute to values");
+    static_assert(sizeof...(attribs) % 2 == 0, "Invalid number of attribute to values");
 
     // Step 1 make a tuple of all the args
     auto bundle = std::make_tuple(std::forward_as_tuple<Attribs>(attribs)...);
@@ -158,17 +147,14 @@ inline auto setAttributes(Element *elem, Attribs &&...attribs) noexcept {
     auto vals = util::tuple::justOdds(bundle);
 
     // Step 3 iterate the resulting pairs and set each attribute in turn
-    util::tuple::forEach(std::make_pair(std::move(names), std::move(vals)),
-                         [&](const auto &name, const auto &val) noexcept {
-                             setAttribute(elem, std::get<0>(name), std::get<0>(val));
-                         });
+    util::tuple::forEach(
+        std::make_pair(std::move(names), std::move(vals)),
+        [&](const auto &name, const auto &val) noexcept { setAttribute(elem, std::get<0>(name), std::get<0>(val)); });
 
     return elem;
 }
 
-inline auto findChild(const Node *parent, const char *name) noexcept {
-    return parent->FirstChildElement(name);
-}
+inline auto findChild(const Node *parent, const char *name) noexcept { return parent->FirstChildElement(name); }
 
 inline auto findChild(Element *parent, const char *name) noexcept {
     return const_cast<Element *>(parent->FirstChildElement(name));
@@ -176,8 +162,7 @@ inline auto findChild(Element *parent, const char *name) noexcept {
 
 inline auto childCount(Element *parent, const char *name = nullptr) noexcept {
     size_t count = {};
-    for (auto element = parent->FirstChildElement(name); element;
-         element = element->NextSiblingElement(name)) {
+    for (auto element = parent->FirstChildElement(name); element; element = element->NextSiblingElement(name)) {
         ++count;
     }
     return count;
@@ -185,24 +170,20 @@ inline auto childCount(Element *parent, const char *name = nullptr) noexcept {
 
 inline auto attributeCount(Element *element) noexcept {
     size_t count = {};
-    for (auto attribute = element->FirstAttribute(); attribute;
-         attribute = attribute->Next()) {
+    for (auto attribute = element->FirstAttribute(); attribute; attribute = attribute->Next()) {
         ++count;
     }
     return count;
 }
 
 inline Error parse(TextView str, Document &doc) noexcept {
-    if (auto ec = doc.Parse(str.data(), str.size()))
-        return APERR(Ec::InvalidXml, doc.ErrorStr());
-    if (!doc.RootElement())
-        return APERR(Ec::InvalidXml, "XML document has no root element");
+    if (auto ec = doc.Parse(str.data(), str.size())) return APERR(Ec::InvalidXml, doc.ErrorStr());
+    if (!doc.RootElement()) return APERR(Ec::InvalidXml, "XML document has no root element");
     return {};
 }
 
 template <typename Buffer>
-inline void render(const Node &node, Buffer &buff,
-                   bool compact = true) noexcept {
+inline void render(const Node &node, Buffer &buff, bool compact = true) noexcept {
     tinyxml2::XMLPrinter printer(nullptr, compact);
     node.Accept(&printer);
 
@@ -214,8 +195,7 @@ inline void render(const Node &node, Buffer &buff,
 }
 
 template <typename AllocT = std::allocator<char>>
-inline auto toString(const Node &node, bool compact = true,
-                     const AllocT &alloc = {}) noexcept {
+inline auto toString(const Node &node, bool compact = true, const AllocT &alloc = {}) noexcept {
     string::Str<char, string::Case<char>, AllocT> buff;
     render(node, buff, compact);
     return buff;

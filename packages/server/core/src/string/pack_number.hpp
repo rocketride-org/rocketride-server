@@ -26,21 +26,18 @@
 namespace rocketride::string::detail {
 
 template <typename T, typename B>
-inline Error packBool(const T &arg, const FormatOptions &opts,
-                      B &buff) noexcept {
+inline Error packBool(const T &arg, const FormatOptions &opts, B &buff) noexcept {
     if (arg) return packString("true", opts, buff);
     return packString("false", opts, buff);
 }
 
 template <typename T, typename B>
-inline Error packFloat(const T &arg, const FormatOptions &opts,
-                       B &buff) noexcept {
+inline Error packFloat(const T &arg, const FormatOptions &opts, B &buff) noexcept {
     auto stream = opts.allocatePackStream<T>();
 
     stream << arg;
 
-    if (stream.bad())
-        return {Ec::StringParse, _location, "Failed to render float"};
+    if (stream.bad()) return {Ec::StringParse, _location, "Failed to render float"};
 
     auto res = Text{stream.str()};
     if (res.contains(".")) {
@@ -52,8 +49,7 @@ inline Error packFloat(const T &arg, const FormatOptions &opts,
 }
 
 template <typename T, typename B>
-inline Error packNumeric(const T &_arg, const FormatOptions &opts,
-                         B &buff) noexcept {
+inline Error packNumeric(const T &_arg, const FormatOptions &opts, B &buff) noexcept {
     // Handle the size case by rendering it as a size and letting it output a
     // human size
     if (opts.sizeHuman()) {
@@ -91,8 +87,7 @@ inline Error packNumeric(const T &_arg, const FormatOptions &opts,
         if (opts.group()) {
             // If we're due for a grouping
             auto position = std::distance(numberStr.begin(), numIter);
-            auto nextGroupPosition =
-                (groupOffset * groupWidth) + (groupOffset - 1);
+            auto nextGroupPosition = (groupOffset * groupWidth) + (groupOffset - 1);
             if (position == nextGroupPosition) {
                 *numIter++ = groupChr;
                 groupOffset++;
@@ -111,14 +106,12 @@ inline Error packNumeric(const T &_arg, const FormatOptions &opts,
     } while (arg);
 
     // Grab the actual number length pre fill and minux the group chars
-    auto numberSizeWithGroups =
-        static_cast<size_t>(std::distance(numberStr.begin(), numIter));
+    auto numberSizeWithGroups = static_cast<size_t>(std::distance(numberStr.begin(), numIter));
     auto numberSize = numberSizeWithGroups - (groupOffset - 1);
 
     // Save the start of the reverse portion where our number starts
     // as we did populate it in reverse
-    auto numIterStart =
-        numberStr.rbegin() + (numberStr.size() - numberSizeWithGroups);
+    auto numIterStart = numberStr.rbegin() + (numberStr.size() - numberSizeWithGroups);
 
     // Cap the length to the number size as we never cap the number
     // due to a length cap
@@ -156,12 +149,10 @@ inline Error packNumeric(const T &_arg, const FormatOptions &opts,
 
         // Then the fill, if we're adding a prefix we need to continue the
         // grouping
-        if (!prefix.empty() && opts.hex() && opts.zeroFill<T>() &&
-            opts.group()) {
+        if (!prefix.empty() && opts.hex() && opts.zeroFill<T>() && opts.group()) {
             for (auto i = 0; i < fillSize; i++) {
                 auto position = std::distance(numberStr.begin(), numIter);
-                auto nextGroupPosition =
-                    (groupOffset * groupWidth) + (groupOffset - 1);
+                auto nextGroupPosition = (groupOffset * groupWidth) + (groupOffset - 1);
                 if (position == nextGroupPosition) {
                     *numIter++ = groupChr;
                     groupOffset++;
@@ -174,8 +165,7 @@ inline Error packNumeric(const T &_arg, const FormatOptions &opts,
             // Update the iterator position and length
             numberSizeWithGroups = std::distance(numberStr.begin(), numIter);
             numberSize = numberSizeWithGroups - (groupOffset - 1);
-            numIterStart =
-                numberStr.rbegin() + (numberStr.size() - numberSizeWithGroups);
+            numIterStart = numberStr.rbegin() + (numberStr.size() - numberSizeWithGroups);
         } else {
             // Otherwise no grouping in the fill, just write it to the output
             buff.write(fillChr, fillSize);
@@ -189,14 +179,12 @@ inline Error packNumeric(const T &_arg, const FormatOptions &opts,
 }
 
 template <typename T, typename B>
-inline Error packByte(const T &arg, const FormatOptions &opts,
-                      B &buff) noexcept {
+inline Error packByte(const T &arg, const FormatOptions &opts, B &buff) noexcept {
     return packNumeric(arg, opts, buff);
 }
 
 template <typename T, typename B>
-inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
-                  PackTag::Number) noexcept {
+inline Error pack(const T &arg, const FormatOptions &opts, B &buff, PackTag::Number) noexcept {
     if constexpr (PackTraits<T>::IsBool)
         return packBool(arg, opts, buff);
     else if constexpr (PackTraits<T>::IsFloat)

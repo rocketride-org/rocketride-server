@@ -66,12 +66,11 @@ py::dict ILoader::getPipeStack(const py::dict &pipes = py::dict()) {
     taskConfig["taskId"] = _ts(Uuid::create());
 
     // Obtain a service endpoint for the pipeline execution
-    auto endpoint = IServiceEndpoint::getTargetEndpoint(
-        {.jobConfig = taskConfig,
-         .taskConfig = taskConfig["config"],
-         .serviceConfig = taskConfig["config"]["service"],
-         .openMode = OPEN_MODE::PIPELINE,
-         .stackOnly = true});
+    auto endpoint = IServiceEndpoint::getTargetEndpoint({.jobConfig = taskConfig,
+                                                         .taskConfig = taskConfig["config"],
+                                                         .serviceConfig = taskConfig["config"]["service"],
+                                                         .openMode = OPEN_MODE::PIPELINE,
+                                                         .stackOnly = true});
 
     // Ensure the endpoint was successfully created
     if (!endpoint) throw endpoint.ccode();
@@ -91,8 +90,7 @@ py::dict ILoader::getPipeStack(const py::dict &pipes = py::dict()) {
         comp["capabilities"] = component.capabilities;
 
         // We have a GPU driver, so we need to set the flag
-        if (component.capabilities & url::UrlConfig::PROTOCOL_CAPS::GPU)
-            usesGPU = true;
+        if (component.capabilities & url::UrlConfig::PROTOCOL_CAPS::GPU) usesGPU = true;
 
         // Add it
         complist.append(comp);
@@ -138,11 +136,10 @@ void ILoader::beginLoad(const py::dict &pipes = py::dict()) {
     taskConfig["taskId"] = _ts(Uuid::create());
 
     // Obtain a service endpoint for the pipeline execution
-    auto endpoint = IServiceEndpoint::getTargetEndpoint(
-        {.jobConfig = taskConfig,
-         .taskConfig = taskConfig["config"],
-         .serviceConfig = taskConfig["config"]["service"],
-         .openMode = OPEN_MODE::PIPELINE});
+    auto endpoint = IServiceEndpoint::getTargetEndpoint({.jobConfig = taskConfig,
+                                                         .taskConfig = taskConfig["config"],
+                                                         .serviceConfig = taskConfig["config"]["service"],
+                                                         .openMode = OPEN_MODE::PIPELINE});
 
     // Ensure the endpoint was successfully created
     if (!endpoint) throw endpoint.ccode();

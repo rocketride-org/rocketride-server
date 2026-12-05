@@ -116,14 +116,11 @@ Error IFilterGlobal::endObjectMetrics(size_t pipeId, Entry &entry) noexcept {
 ///     Returns an error if the operation is not in PIPELINE mode, if the task
 ///     ID
 //-------------------------------------------------------------------------
-Error IFilterGlobal::callMetrics(const Text &hookName, size_t pipeId,
-                                 Entry *entry) noexcept {
+Error IFilterGlobal::callMetrics(const Text &hookName, size_t pipeId, Entry *entry) noexcept {
     if (m_openMode != OPEN_MODE::PIPELINE)
-        return APERR(Ec::InvalidCommand,
-                     "Metrics can only be used in PIPELINE mode");
+        return APERR(Ec::InvalidCommand, "Metrics can only be used in PIPELINE mode");
 
-    if (!m_taskId)
-        return APERR(Ec::InvalidParam, "Task ID is required for metrics");
+    if (!m_taskId) return APERR(Ec::InvalidParam, "Task ID is required for metrics");
 
     auto python = localfcn {
         // Check if the metrics module is loaded

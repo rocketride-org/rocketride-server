@@ -27,12 +27,10 @@ namespace rocketride::time {
 
 // Convert a duration to a string
 template <typename Buffer>
-inline Error Duration::__toString(Buffer &buf,
-                                  const FormatOptions &opts) const noexcept {
+inline Error Duration::__toString(Buffer &buf, const FormatOptions &opts) const noexcept {
     if (opts.hex()) return _tsbo(buf, opts, m_ns.count());
 
-    auto ns =
-        _nc<long double>(time::duration_cast<time::nanoseconds>(m_ns).count());
+    auto ns = _nc<long double>(time::duration_cast<time::nanoseconds>(m_ns).count());
 
     size_t i = 0;
     for (; i < MaxIntervals; i++) {
@@ -74,8 +72,7 @@ inline Error Duration::__fromString(Duration &dur, const Buffer &buf) noexcept {
 
     // Look for a matching postfix
     for (size_t i = 0; i < MaxIntervals; i++) {
-        if (string::endsWith(str, Intervals[i].second, false))
-            return convertInterval(i);
+        if (string::endsWith(str, Intervals[i].second, false)) return convertInterval(i);
     }
 
     // No prefix, assume seconds

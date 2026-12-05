@@ -37,11 +37,9 @@ Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept {
     // Verify the basic settings account name, account key, container
     const auto verifySettings = localfcn()->Error {
         // Check that the basic fields are here
-        if (!m_blobConfig.accountName)
-            MONERR(error, Ec::InvalidParam, "Account name is missing");
+        if (!m_blobConfig.accountName) MONERR(error, Ec::InvalidParam, "Account name is missing");
 
-        if (!m_blobConfig.accountKey)
-            MONERR(error, Ec::InvalidParam, "Account key is missing");
+        if (!m_blobConfig.accountKey) MONERR(error, Ec::InvalidParam, "Account key is missing");
 
         return {};
     };
@@ -56,23 +54,18 @@ Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept {
             const auto lowerCaseOrNum = localfcn(TextChr chr)->bool {
                 return (chr >= 'a' && chr <= 'z') || (chr >= '0' && chr <= '9');
             };
-            const auto isHyphen = localfcn(TextChr chr)->bool {
-                return (chr == '-');
-            };
+            const auto isHyphen = localfcn(TextChr chr)->bool { return (chr == '-'); };
 
             // Verify the container size
             if (container.size() < 3) {
-                MONERR(error, Ec::InvalidParam,
-                       "Container name must be at least 3 characters");
+                MONERR(error, Ec::InvalidParam, "Container name must be at least 3 characters");
             }
             if (container.size() > 63) {
-                MONERR(error, Ec::InvalidParam,
-                       "Container name must be at most 63 characters");
+                MONERR(error, Ec::InvalidParam, "Container name must be at most 63 characters");
             }
 
             // Name must start or end with a lowercase letter or a number
-            if (!(lowerCaseOrNum(container[0]) &&
-                  lowerCaseOrNum(*container.rbegin()))) {
+            if (!(lowerCaseOrNum(container[0]) && lowerCaseOrNum(*container.rbegin()))) {
                 MONERR(error, Ec::InvalidParam,
                        "Container name must start with a lowercase letter or "
                        "number");
@@ -113,15 +106,13 @@ Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept {
 
         try {
             if (!m_client.m_blobServiceClient) {
-                MONERR(error, Ec::InvalidParam,
-                       "BlobServiceClient is not initialized.");
+                MONERR(error, Ec::InvalidParam, "BlobServiceClient is not initialized.");
                 return {};
             }
             std::vector<Text> allContainers;
             std::string token{};
             auto options = Azure::Storage::Blobs::ListBlobContainersOptions();
-            auto response =
-                m_client.m_blobServiceClient->ListBlobContainers(options);
+            auto response = m_client.m_blobServiceClient->ListBlobContainers(options);
             // Create a list of all containers in azure
             do {
                 for (const auto &container : response.BlobContainers) {
@@ -134,25 +125,18 @@ Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept {
                 if (!token.length()) break;
 
                 options.ContinuationToken = token;
-                response =
-                    m_client.m_blobServiceClient->ListBlobContainers(options);
+                response = m_client.m_blobServiceClient->ListBlobContainers(options);
             } while (true);
 
-            std::set<Text> azureContainers(allContainers.begin(),
-                                           allContainers.end());
-            bool allExist = std::all_of(
-                m_blobConfig.containers.begin(), m_blobConfig.containers.end(),
-                [&](const Text &element) {
-                    return azureContainers.count(element) > 0;
-                });
+            std::set<Text> azureContainers(allContainers.begin(), allContainers.end());
+            bool allExist = std::all_of(m_blobConfig.containers.begin(), m_blobConfig.containers.end(),
+                                        [&](const Text &element) { return azureContainers.count(element) > 0; });
 
             if (!allExist) {
-                MONERR(error, Ec::InvalidParam,
-                       "Missing access to required container");
+                MONERR(error, Ec::InvalidParam, "Missing access to required container");
                 return {};  // Exit early if a required container is missing
             }
-            MONITOR(status,
-                    "Successfully validated connection to Azure Blob Storage.");
+            MONITOR(status, "Successfully validated connection to Azure Blob Storage.");
             return {};  // Success
         } catch (const Azure::Storage::StorageException &ex) {
             MONERR(error, Ec::InvalidParam,

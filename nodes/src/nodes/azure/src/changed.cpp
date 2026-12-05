@@ -38,57 +38,46 @@ namespace rocketride::store::filter::azure {
 //-------------------------------------------------------------------------
 Error IFilterInstance::checkChanged(Entry &object) noexcept {
     LOGT("Checking for changes Azure object '{}'", object.fileName());
-    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-        blobContainerClient;
+    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> blobContainerClient;
     auto errorOr = processPath(object, blobContainerClient);
     if (errorOr.hasCcode()) return errorOr.ccode();
 
     Text pathName = errorOr.value().gen();
 
-    Error ccode =
-        callAndCatch(_location, "Checking for changes", [&]() -> Error {
-            auto blob = blobContainerClient->GetBlobClient(
-                Text(object.url().path().subpth(2)));
-            Azure::Response<Azure::Storage::Blobs::Models::BlobProperties>
-                blobProperties = blob.GetProperties();
-            auto blobValues = blobProperties.Value;
-            // Skip if Blob is not in Hot Storage
-            auto accessTier = blobValues.AccessTier.ValueOr(
-                Azure::Storage::Blobs::Models::AccessTier::Cold);
-            if (accessTier != Azure::Storage::Blobs::Models::AccessTier::Hot) {
-                return MONERR(
-                    warning, Ec::Warning,
-                    "Skipping: Blob has been moved out of the hot storage",
-                    pathName);
-            }
-            object.changed(false);
+    Error ccode = callAndCatch(_location, "Checking for changes", [&]() -> Error {
+        auto blob = blobContainerClient->GetBlobClient(Text(object.url().path().subpth(2)));
+        Azure::Response<Azure::Storage::Blobs::Models::BlobProperties> blobProperties = blob.GetProperties();
+        auto blobValues = blobProperties.Value;
+        // Skip if Blob is not in Hot Storage
+        auto accessTier = blobValues.AccessTier.ValueOr(Azure::Storage::Blobs::Models::AccessTier::Cold);
+        if (accessTier != Azure::Storage::Blobs::Models::AccessTier::Hot) {
+            return MONERR(warning, Ec::Warning, "Skipping: Blob has been moved out of the hot storage", pathName);
+        }
+        object.changed(false);
 
-            auto blobSize = blobValues.BlobSize;
-            if (object.size() != (uint64_t)blobSize) {
-                object.markChanged(LogLevel, "Size is different");
-                object.size(blobSize);
-            }
+        auto blobSize = blobValues.BlobSize;
+        if (object.size() != (uint64_t)blobSize) {
+            object.markChanged(LogLevel, "Size is different");
+            object.size(blobSize);
+        }
 
-            time_t modifyTime =
-                convertFromAzureDateTime(blobValues.LastModified);
-            if (object.modifyTime() != modifyTime) {
-                object.markChanged(LogLevel, "Modification time different");
-                object.modifyTime(modifyTime);
-            }
+        time_t modifyTime = convertFromAzureDateTime(blobValues.LastModified);
+        if (object.modifyTime() != modifyTime) {
+            object.markChanged(LogLevel, "Modification time different");
+            object.modifyTime(modifyTime);
+        }
 
-            time_t createTime = convertFromAzureDateTime(blobValues.CreatedOn);
-            if (object.createTime() != createTime) {
-                object.markChanged(LogLevel, "create time different");
-                object.createTime(createTime);
-            }
+        time_t createTime = convertFromAzureDateTime(blobValues.CreatedOn);
+        if (object.createTime() != createTime) {
+            object.markChanged(LogLevel, "create time different");
+            object.createTime(createTime);
+        }
 
-            return {};
-        });
+        return {};
+    });
 
     if (ccode)
-        return APERR(Ec::Unexpected, _location,
-                     "Azure blob check for existance: blob '", pathName,
-                     "' doesn't exist");
+        return APERR(Ec::Unexpected, _location, "Azure blob check for existance: blob '", pathName, "' doesn't exist");
     return {};
 }
 

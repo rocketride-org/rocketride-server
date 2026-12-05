@@ -28,58 +28,57 @@ namespace rocketride::store::filter::filesys::smb {
 // we only provide the osPath since the service manager will
 // register generic toPath, toUrl and capabilities
 //-----------------------------------------------------------------
-static url::UrlConfig urlConfig{
-    {//------------------------------------------------------------
-     /// @details
-     ///	Define the protocol type
-     //------------------------------------------------------------
-     .protocol = Type,
+static url::UrlConfig urlConfig{{//------------------------------------------------------------
+                                 /// @details
+                                 ///	Define the protocol type
+                                 //------------------------------------------------------------
+                                 .protocol = Type,
 
-     //------------------------------------------------------------
-     /// @details
-     ///	Given a fully qualified url in the form of
-     ///	smb://Share/<host>/<share>/dir/file.txt, returns the
-     ///	unc path ("<host>", "<share>", "dir", "file.txt")
-     /// @param[in]	fromUrl
-     ///	Url to convert
-     /// @param[out] toPath
-     ///	Receives the path
-     //------------------------------------------------------------
-     .toPath = [](const Url &fromUrl, file::Path &toPath) -> Error {
-         // Trim off protocol and File System
-         toPath = "//"_tv + fromUrl.fullpath().subpth(1).str();
-         return {};
-     },
+                                 //------------------------------------------------------------
+                                 /// @details
+                                 ///	Given a fully qualified url in the form of
+                                 ///	smb://Share/<host>/<share>/dir/file.txt, returns the
+                                 ///	unc path ("<host>", "<share>", "dir", "file.txt")
+                                 /// @param[in]	fromUrl
+                                 ///	Url to convert
+                                 /// @param[out] toPath
+                                 ///	Receives the path
+                                 //------------------------------------------------------------
+                                 .toPath = [](const Url &fromUrl, file::Path &toPath) -> Error {
+                                     // Trim off protocol and File System
+                                     toPath = "//"_tv + fromUrl.fullpath().subpth(1).str();
+                                     return {};
+                                 },
 
-     //-------------------------------------------------------------
-     /// @details
-     ///		This function will convert a path, with the prefix
-     ///		removed, to a fully qualified UNC path that can be
-     ///		sent to the core file API.
-     ///
-     ///		For Windows:
-     ///			path: ("<host>", "<share>", "dir", "file.txt")
-     ///			ouputs: \\<host>\<share>\dir\file.txt
-     ///
-     ///		For Linux:
-     ///			path: ("<host>", "<share>", "dir", "file.txt")
-     ///			ouputs: //<host>/<share>/dir/file.txt
-     ///
-     ///	@param[in] fromUrl
-     ///		The url
-     ///	@param[out]	osPath
-     ///		Receives the text representation of the path
-     ///	@returns
-     ///		Error
-     //------------------------------------------------------------
-     .osPath = [](const Url &fromUrl, Text &toPath) -> Error {
-         // Get the path
-         Path fromPath;
-         if (auto ccode = urlConfig.toPath(fromUrl, fromPath)) return ccode;
+                                 //-------------------------------------------------------------
+                                 /// @details
+                                 ///		This function will convert a path, with the prefix
+                                 ///		removed, to a fully qualified UNC path that can be
+                                 ///		sent to the core file API.
+                                 ///
+                                 ///		For Windows:
+                                 ///			path: ("<host>", "<share>", "dir", "file.txt")
+                                 ///			ouputs: \\<host>\<share>\dir\file.txt
+                                 ///
+                                 ///		For Linux:
+                                 ///			path: ("<host>", "<share>", "dir", "file.txt")
+                                 ///			ouputs: //<host>/<share>/dir/file.txt
+                                 ///
+                                 ///	@param[in] fromUrl
+                                 ///		The url
+                                 ///	@param[out]	osPath
+                                 ///		Receives the text representation of the path
+                                 ///	@returns
+                                 ///		Error
+                                 //------------------------------------------------------------
+                                 .osPath = [](const Url &fromUrl, Text &toPath) -> Error {
+                                     // Get the path
+                                     Path fromPath;
+                                     if (auto ccode = urlConfig.toPath(fromUrl, fromPath)) return ccode;
 
-         // For Windows and Linux just use the plat function
-         toPath = fromPath.plat();
-         return {};
-     }}};
+                                     // For Windows and Linux just use the plat function
+                                     toPath = fromPath.plat();
+                                     return {};
+                                 }}};
 
 }  // namespace rocketride::store::filter::filesys::smb

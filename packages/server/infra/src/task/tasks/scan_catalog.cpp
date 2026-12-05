@@ -30,8 +30,7 @@ namespace rocketride::task::scan::catalog {
 //-------------------------------------------------------------------------
 Url Task::ScanCatalog::segmentPath() noexcept {
     // Get the output path to write to
-    return m_outputUrl.expandRequired(
-        "BatchId", _tso(Format::HEX | Format::FILL, m_nextSegmentId));
+    return m_outputUrl.expandRequired("BatchId", _tso(Format::HEX | Format::FILL, m_nextSegmentId));
 }
 
 //-------------------------------------------------------------------------
@@ -54,9 +53,7 @@ Error Task::ScanCatalog::packObject(const Entry &object, Text &line) noexcept {
 
     // Operation character mark to be provided by the endpoint in the sync mode
     if (scanProtocolCaps & Url::PROTOCOL_CAPS::SYNC) {
-        if (!object.operation)
-            return APERRT(Ec::InvalidState,
-                          "Entry operation not set for Sync mode");
+        if (!object.operation) return APERRT(Ec::InvalidState, "Entry operation not set for Sync mode");
 
         operation = object.operation.get();
     }
@@ -86,8 +83,7 @@ Error Task::ScanCatalog::flushTask() noexcept {
         return {};
     }
 
-    LOGT("Finalizing segment {} batch size {}, count {}", m_batchStream,
-         m_batchCount.size, m_batchCount.count);
+    LOGT("Finalizing segment {} batch size {}, count {}", m_batchStream, m_batchCount.size, m_batchCount.count);
 
     // Finalize the segment
     if (auto ccode = m_batchStream->tryClose()) {
@@ -96,11 +92,9 @@ Error Task::ScanCatalog::flushTask() noexcept {
     }
 
     // Notify the monitor
-    MONITOR(
-        infoFmt,
-        R"({"count": {}, "size": {}, "segmentName": "{}", "serviceKey": "{}"})",
-        m_batchCount.count.asNumber(), m_batchCount.size.asBytes(),
-        m_batchStream->path().fileName(), scanServiceKey);
+    MONITOR(infoFmt, R"({"count": {}, "size": {}, "segmentName": "{}", "serviceKey": "{}"})",
+            m_batchCount.count.asNumber(), m_batchCount.size.asBytes(), m_batchStream->path().fileName(),
+            scanServiceKey);
 
     // Reset this batches count and size
     m_batchCount.count = 0;
@@ -129,8 +123,7 @@ Error Task::ScanCatalog::flushContext(ScanContext &context) noexcept {
 
         // Open the stream, format the stream name to be the next segment id non
         // prefixed hex mode for easy sorting
-        if (!(m_batchStream =
-                  stream::openStream(segmentPath(), file::Mode::WRITE))) {
+        if (!(m_batchStream = stream::openStream(segmentPath(), file::Mode::WRITE))) {
             m_fatalError = m_batchStream.ccode();
             return m_batchStream.ccode();
         }
@@ -138,8 +131,7 @@ Error Task::ScanCatalog::flushContext(ScanContext &context) noexcept {
         LOGT("Started new segment", m_batchStream);
 
         // Set the default
-        PipeTaskHeader hdr = {.schema = PipeTaskSchema::JSONPIPE,
-                              .type = m_outputType};
+        PipeTaskHeader hdr = {.schema = PipeTaskSchema::JSONPIPE, .type = m_outputType};
 
         // Write the header describing the schema
         if ((ccode = m_batchStream->tryWrite(_ts(hdr, '\n')))) {
@@ -155,8 +147,7 @@ Error Task::ScanCatalog::flushContext(ScanContext &context) noexcept {
         LOGT("Writing context objects");
 
         // Create a view of the buffer
-        const auto buffer = InputData{reinterpret_cast<const uint8_t *>(context.buffer),
-                                      context.bufferOffset};
+        const auto buffer = InputData{reinterpret_cast<const uint8_t *>(context.buffer), context.bufferOffset};
 
         // Write to the stream
         if ((ccode = m_batchStream.value()->tryWrite(buffer))) {
@@ -248,11 +239,10 @@ Error Task::ScanCatalog::writeBatchPath(ScanContext &context) noexcept {
     Url url;
 
     static const Path emptyPath;
-    const Path &currentPath =
-        (scanProtocolCaps & Url::PROTOCOL_CAPS::SYNC)
-            ? emptyPath  // write empty url (protocol://Prefix) for sync
-                         // endpoint
-            : context.currentPath;
+    const Path &currentPath = (scanProtocolCaps & Url::PROTOCOL_CAPS::SYNC)
+                                  ? emptyPath  // write empty url (protocol://Prefix) for sync
+                                               // endpoint
+                                  : context.currentPath;
 
     if (auto ccode = Url::toUrl(scanProtocol, currentPath, url)) return ccode;
 
@@ -273,8 +263,7 @@ Error Task::ScanCatalog::writeBatchPath(ScanContext &context) noexcept {
 ///	@param[in]	object
 ///		The object to write or container to process
 //-------------------------------------------------------------------------
-Error Task::ScanCatalog::addScanObject(ScanContext &context, Entry &object,
-                                       const Path &objectPath) noexcept {
+Error Task::ScanCatalog::addScanObject(ScanContext &context, Entry &object, const Path &objectPath) noexcept {
     // If we need to output the +line since we got one done,
     // do so now
     if (context.outputContainer) {
@@ -286,8 +275,7 @@ Error Task::ScanCatalog::addScanObject(ScanContext &context, Entry &object,
         context.outputContainer = false;
     }
 
-    LOGTO(ScanObjects, "Adding", object.isObject() ? "object" : "container",
-          objectPath);
+    LOGTO(ScanObjects, "Adding", object.isObject() ? "object" : "container", objectPath);
 
     // Adjust the size
     context.objectCount += {1, object.isObject() ? object.size() : 0};
@@ -315,11 +303,10 @@ Error Task::exec() noexcept {
     auto serviceConfig = taskConfig().lookup("service");
 
     // Create an endpoint
-    m_sourceEndpoint =
-        IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
-                                             .taskConfig = taskConfig(),
-                                             .serviceConfig = serviceConfig,
-                                             .openMode = OPEN_MODE::SOURCE});
+    m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
+                                                            .taskConfig = taskConfig(),
+                                                            .serviceConfig = serviceConfig,
+                                                            .openMode = OPEN_MODE::SOURCE});
 
     if (!m_sourceEndpoint) return m_sourceEndpoint.ccode();
 
@@ -328,10 +315,8 @@ Error Task::exec() noexcept {
     m_scanner.m_outputType = Type;
 
     // Lookup our batch values
-    if (auto ccode = taskConfig().lookupAssign("maxObjectCount",
-                                               m_scanner.m_maxCounts.count) ||
-                     taskConfig().lookupAssign("maxObjectSize",
-                                               m_scanner.m_maxCounts.size))
+    if (auto ccode = taskConfig().lookupAssign("maxObjectCount", m_scanner.m_maxCounts.count) ||
+                     taskConfig().lookupAssign("maxObjectSize", m_scanner.m_maxCounts.size))
         return ccode;
 
     LOGTT(Perf, "Thread count", Count(m_threadCount));

@@ -266,14 +266,10 @@ TEST_CASE("string::StrView") {
             REQUIRE(result[2] == "");
         }
 
-        SECTION(
-            "Constexpr tokenize comma delimited more fields then specifiers") {
-            REQUIRE(tokenizeArray<1>("1,2,3,4,5,6"_tv, ',') ==
-                    std::array{"1,2,3,4,5,6"_tv});
-            REQUIRE(tokenizeArray<2>("1,2,3,4,5,6"_tv, ',') ==
-                    std::array{"1"_tv, "2,3,4,5,6"_tv});
-            REQUIRE(tokenizeArray<3>("1,2,3,4,5,6"_tv, ',') ==
-                    std::array{"1"_tv, "2"_tv, "3,4,5,6"_tv});
+        SECTION("Constexpr tokenize comma delimited more fields then specifiers") {
+            REQUIRE(tokenizeArray<1>("1,2,3,4,5,6"_tv, ',') == std::array{"1,2,3,4,5,6"_tv});
+            REQUIRE(tokenizeArray<2>("1,2,3,4,5,6"_tv, ',') == std::array{"1"_tv, "2,3,4,5,6"_tv});
+            REQUIRE(tokenizeArray<3>("1,2,3,4,5,6"_tv, ',') == std::array{"1"_tv, "2"_tv, "3,4,5,6"_tv});
         }
 
         SECTION("Split at position") {
@@ -304,21 +300,19 @@ TEST_CASE("string::StrView") {
         }
 
         SECTION("Log macro parsing") {
-            auto rawEnumtr = APUTIL_MAKE_STR(
-                ERROR = 1, VERBOSE, TRACE, STATS, DEBUG, TEST,
+            auto rawEnumtr = APUTIL_MAKE_STR(ERROR = 1, VERBOSE, TRACE, STATS, DEBUG, TEST,
 
-                IDATA = 8, IPROVIDER, INODE, ICHANNEL, IDICTIONARY, ICOMMAND,
-                ICLASSIFY, DATABAS, DATABUF, DATACMP, DATARND, DATASQU, DATASTD,
-                DATARET, DATADLT, DATAFLT, DATAENC, DATAWRM, DICTIONARY,
-                NODEFILE,
+                                             IDATA = 8, IPROVIDER, INODE, ICHANNEL, IDICTIONARY, ICOMMAND, ICLASSIFY,
+                                             DATABAS, DATABUF, DATACMP, DATARND, DATASQU, DATASTD, DATARET, DATADLT,
+                                             DATAFLT, DATAENC, DATAWRM, DICTIONARY, NODEFILE,
 
-                PROVIDERDATANET = 32, PROVIDERDATAFILE, PROVIDERDATADIR,
-                PROVIDEROBJSTORE, PROVIDERAZURE, PROVIDERBACKBLAZE,
+                                             PROVIDERDATANET = 32, PROVIDERDATAFILE, PROVIDERDATADIR, PROVIDEROBJSTORE,
+                                             PROVIDERAZURE, PROVIDERBACKBLAZE,
 
-                OBJECT = 48, DATAFILE, DATANET, OBJSTORELOG, FILESYS, PATH,
-                SOCKET, TEXT, DIFF, JOB, SNAP, PARSE, WORD, MATCH, AZURELOG,
+                                             OBJECT = 48, DATAFILE, DATANET, OBJSTORELOG, FILESYS, PATH, SOCKET, TEXT,
+                                             DIFF, JOB, SNAP, PARSE, WORD, MATCH, AZURELOG,
 
-                CLASSIFY = 64);
+                                             CLASSIFY = 64);
 
             auto result = tokenizeEnum<1, 256>(StrView{rawEnumtr});
             REQUIRE(result.size() == 256);
@@ -589,15 +583,12 @@ TEST_CASE("string::StrView") {
 
         SECTION("trimTrailing") {
             REQUIRE(TextView{"...txt"}.trimTrailing("txt") == "...");
-            REQUIRE(TextView{"...txt"}.trimTrailing<Text>({'t', 'x', 't'}) ==
-                    "...");
+            REQUIRE(TextView{"...txt"}.trimTrailing<Text>({'t', 'x', 't'}) == "...");
 
             REQUIRE(TextView{"...txt"}.trimTrailing("TXT") == "...txt");
-            REQUIRE(TextView{"...txt"}.trimTrailing<Text>({'T', 'X', 'T'}) ==
-                    "...txt");
+            REQUIRE(TextView{"...txt"}.trimTrailing<Text>({'T', 'X', 'T'}) == "...txt");
             REQUIRE(TextView{"...txt"}.trimTrailing("TXT", false) == "...");
-            REQUIRE(TextView{"...txt"}.trimTrailing<Text>({'T', 'X', 'T'},
-                                                          false) == "...");
+            REQUIRE(TextView{"...txt"}.trimTrailing<Text>({'T', 'X', 'T'}, false) == "...");
         }
     }
 

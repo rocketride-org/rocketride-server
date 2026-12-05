@@ -26,22 +26,18 @@
 namespace rocketride::string::icu {
 
 // Convert from icu::UnicodeString to Text
-template <typename TraitsT = Case<Utf8Chr>,
-          typename AllocT = std::allocator<Utf8Chr>>
-inline Str<Utf8Chr, TraitsT, AllocT> toUtf8(const UnicodeString &source,
-                                            const AllocT &alloc = {}) noexcept {
+template <typename TraitsT = Case<Utf8Chr>, typename AllocT = std::allocator<Utf8Chr>>
+inline Str<Utf8Chr, TraitsT, AllocT> toUtf8(const UnicodeString &source, const AllocT &alloc = {}) noexcept {
     TextSink sink(alloc);
     source.toUTF8(sink);
     return std::move(sink.extract());
 }
 
 // Convert from icu::UnicodeString to Utf16
-template <typename TraitsT = Case<Utf16Chr>,
-          typename AllocT = std::allocator<Utf16Chr>>
-inline Str<Utf16Chr, TraitsT, AllocT> toUtf16(
-    const UnicodeString &source, const AllocT &alloc = {}) noexcept {
-    return Str<Utf16Chr, TraitsT, AllocT>(
-        reinterpret_cast<const Utf16Chr *>(source.getBuffer()), source.length(), alloc);
+template <typename TraitsT = Case<Utf16Chr>, typename AllocT = std::allocator<Utf16Chr>>
+inline Str<Utf16Chr, TraitsT, AllocT> toUtf16(const UnicodeString &source, const AllocT &alloc = {}) noexcept {
+    return Str<Utf16Chr, TraitsT, AllocT>(reinterpret_cast<const Utf16Chr *>(source.getBuffer()), source.length(),
+                                          alloc);
 }
 
 }  // namespace rocketride::string::icu

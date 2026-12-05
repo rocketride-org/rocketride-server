@@ -25,12 +25,12 @@
 
 namespace rocketride::file::snap {
 
-ErrorOr<Context> create(const std::vector<Path>& path, bool persist) noexcept;
+ErrorOr<Context> create(const std::vector<Path> &path, bool persist) noexcept;
 ErrorOr<Context> create(bool persist) noexcept;
 ErrorOr<Context> list(bool persist) noexcept;
-Error buildMaps(const SnapMap& snaps, VolMap& vols, MountMap& mounts) noexcept;
-Path map(const Context& ctx, const file::Path& path) noexcept;
-void detach(Context& ctx) noexcept;
-Error destroy(Context& ctx) noexcept;
+Error buildMaps(const SnapMap &snaps, VolMap &vols, MountMap &mounts) noexcept;
+Path map(const Context &ctx, const file::Path &path) noexcept;
+void detach(Context &ctx) noexcept;
+Error destroy(Context &ctx) noexcept;
 
 }  // namespace rocketride::file::snap

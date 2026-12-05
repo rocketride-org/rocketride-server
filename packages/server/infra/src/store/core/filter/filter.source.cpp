@@ -29,8 +29,7 @@ namespace rocketride::store {
 // be used by an pipe where the endpoint is in source mode
 //-------------------------------------------------------------------------
 
-Error IServiceFilterInstance::sendOpen(ServicePipe &target,
-                                       Entry &object) noexcept {
+Error IServiceFilterInstance::sendOpen(ServicePipe &target, Entry &object) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -38,8 +37,7 @@ Error IServiceFilterInstance::sendOpen(ServicePipe &target,
     return pDown->sendOpen(target, object);
 }
 
-Error IServiceFilterInstance::sendTag(ServicePipe &target,
-                                      const TAG *pTag) noexcept {
+Error IServiceFilterInstance::sendTag(ServicePipe &target, const TAG *pTag) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -60,8 +58,7 @@ Error IServiceFilterInstance::sendTagBeginObject(ServicePipe &target) noexcept {
     return sendTag(target, &objectBegin);
 };
 
-Error IServiceFilterInstance::sendTagMetadata(ServicePipe &target,
-                                              json::Value &metadata) noexcept {
+Error IServiceFilterInstance::sendTagMetadata(ServicePipe &target, json::Value &metadata) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -75,8 +72,7 @@ Error IServiceFilterInstance::sendTagMetadata(ServicePipe &target,
 
     // Build the tag
     const auto pMetadata =
-        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)
-            ->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
+        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
 
     // Write it
     return sendTag(target, pMetadata);
@@ -92,8 +88,8 @@ Error IServiceFilterInstance::sendTagBeginStream(ServicePipe &target) noexcept {
     if (auto ccode = getTagBuffer(&pTagBuffer)) return ccode;
 
     // Setup the default stream begin tag
-    const auto pStreamBeginTag = TAG_OBJECT_STREAM_BEGIN::build(
-        pTagBuffer, TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA);
+    const auto pStreamBeginTag =
+        TAG_OBJECT_STREAM_BEGIN::build(pTagBuffer, TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA);
 
     // Save the size and offset
     pStreamBeginTag->data.streamSize = 0;
@@ -103,8 +99,7 @@ Error IServiceFilterInstance::sendTagBeginStream(ServicePipe &target) noexcept {
     return sendTag(target, pStreamBeginTag);
 }
 
-Error IServiceFilterInstance::sendTagData(ServicePipe &target, size_t size,
-                                          const void *pData) noexcept {
+Error IServiceFilterInstance::sendTagData(ServicePipe &target, size_t size, const void *pData) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -158,8 +153,7 @@ Error IServiceFilterInstance::sendTagEndStream(ServicePipe &target) noexcept {
     return sendTag(target, &streamEndTag);
 };
 
-Error IServiceFilterInstance::sendTagEndObject(ServicePipe &target,
-                                               Error completionCode) noexcept {
+Error IServiceFilterInstance::sendTagEndObject(ServicePipe &target, Error completionCode) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -171,8 +165,7 @@ Error IServiceFilterInstance::sendTagEndObject(ServicePipe &target,
     return sendTag(target, &objectEnd);
 }
 
-Error IServiceFilterInstance::sendText(ServicePipe &target,
-                                       const Utf16View &text) noexcept {
+Error IServiceFilterInstance::sendText(ServicePipe &target, const Utf16View &text) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -181,8 +174,7 @@ Error IServiceFilterInstance::sendText(ServicePipe &target,
     return pDown->sendText(target, text);
 }
 
-Error IServiceFilterInstance::sendTable(ServicePipe &target,
-                                        const Utf16View &text) noexcept {
+Error IServiceFilterInstance::sendTable(ServicePipe &target, const Utf16View &text) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -191,8 +183,7 @@ Error IServiceFilterInstance::sendTable(ServicePipe &target,
     return pDown->sendTable(target, text);
 }
 
-Error IServiceFilterInstance::sendWords(ServicePipe &target,
-                                        const WordVector &textWords) noexcept {
+Error IServiceFilterInstance::sendWords(ServicePipe &target, const WordVector &textWords) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -201,8 +192,7 @@ Error IServiceFilterInstance::sendWords(ServicePipe &target,
     return pDown->sendWords(target, textWords);
 }
 
-Error IServiceFilterInstance::sendJson(ServicePipe &target,
-                                       const json::Value &jsonData) noexcept {
+Error IServiceFilterInstance::sendJson(ServicePipe &target, const json::Value &jsonData) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -211,9 +201,8 @@ Error IServiceFilterInstance::sendJson(ServicePipe &target,
     return pDown->sendJson(target, jsonData);
 }
 
-Error IServiceFilterInstance::sendAudio(
-    ServicePipe &target, const AVI_ACTION action, Text &mimeType,
-    const pybind11::bytes &streamData) noexcept {
+Error IServiceFilterInstance::sendAudio(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
+                                        const pybind11::bytes &streamData) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -222,9 +211,8 @@ Error IServiceFilterInstance::sendAudio(
     return pDown->sendAudio(target, action, mimeType, streamData);
 }
 
-Error IServiceFilterInstance::sendVideo(
-    ServicePipe &target, const AVI_ACTION action, Text &mimeType,
-    const pybind11::bytes &streamData) noexcept {
+Error IServiceFilterInstance::sendVideo(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
+                                        const pybind11::bytes &streamData) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -233,9 +221,8 @@ Error IServiceFilterInstance::sendVideo(
     return pDown->sendVideo(target, action, mimeType, streamData);
 }
 
-Error IServiceFilterInstance::sendImage(
-    ServicePipe &target, const AVI_ACTION action, Text &mimeType,
-    const pybind11::bytes &streamData) noexcept {
+Error IServiceFilterInstance::sendImage(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
+                                        const pybind11::bytes &streamData) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -244,8 +231,7 @@ Error IServiceFilterInstance::sendImage(
     return pDown->sendImage(target, action, mimeType, streamData);
 }
 
-Error IServiceFilterInstance::sendQuestions(
-    ServicePipe &target, const pybind11::object &question) noexcept {
+Error IServiceFilterInstance::sendQuestions(ServicePipe &target, const pybind11::object &question) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -254,8 +240,7 @@ Error IServiceFilterInstance::sendQuestions(
     return pDown->sendQuestions(target, question);
 }
 
-Error IServiceFilterInstance::sendAnswers(
-    ServicePipe &target, const pybind11::object &answers) noexcept {
+Error IServiceFilterInstance::sendAnswers(ServicePipe &target, const pybind11::object &answers) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -264,21 +249,19 @@ Error IServiceFilterInstance::sendAnswers(
     return pDown->sendAnswers(target, answers);
 }
 
-Error IServiceFilterInstance::sendClassifications(
-    ServicePipe &target, const json::Value &classifications,
-    const json::Value &classificationsPolicies,
-    const json::Value &classificationsRules) noexcept {
+Error IServiceFilterInstance::sendClassifications(ServicePipe &target, const json::Value &classifications,
+                                                  const json::Value &classificationsPolicies,
+                                                  const json::Value &classificationsRules) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
 
     // Send it along
-    return pDown->sendClassifications(
-        target, classifications, classificationsPolicies, classificationsRules);
+    return pDown->sendClassifications(target, classifications, classificationsPolicies, classificationsRules);
 }
 
-Error IServiceFilterInstance::sendClassificationContext(
-    ServicePipe &target, const json::Value &classifications) noexcept {
+Error IServiceFilterInstance::sendClassificationContext(ServicePipe &target,
+                                                        const json::Value &classifications) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -287,8 +270,7 @@ Error IServiceFilterInstance::sendClassificationContext(
     return pDown->sendClassificationContext(target, classifications);
 }
 
-Error IServiceFilterInstance::sendDocuments(
-    ServicePipe &target, const pybind11::object &documents) noexcept {
+Error IServiceFilterInstance::sendDocuments(ServicePipe &target, const pybind11::object &documents) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -297,14 +279,12 @@ Error IServiceFilterInstance::sendDocuments(
     return pDown->sendDocuments(target, documents);
 }
 
-uint32_t IServiceFilterInstance::getThreadCount(
-    uint32_t currentThreadCount) const noexcept {
+uint32_t IServiceFilterInstance::getThreadCount(uint32_t currentThreadCount) const noexcept {
     // By default, just return the current thread count
     return pDown->getThreadCount(currentThreadCount);
 }
 
-Error IServiceFilterInstance::renderObject(ServicePipe &target,
-                                           Entry &object) noexcept {
+Error IServiceFilterInstance::renderObject(ServicePipe &target, Entry &object) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -329,8 +309,7 @@ Error IServiceFilterInstance::getPermissions(Entry &entry) noexcept {
     return pDown->getPermissions(entry);
 }
 
-ErrorOr<size_t> IServiceFilterInstance::getPermissions(
-    std::vector<Entry> &entries) noexcept {
+ErrorOr<size_t> IServiceFilterInstance::getPermissions(std::vector<Entry> &entries) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -359,8 +338,7 @@ Error IServiceFilterInstance::checkPermissions(Entry &object) noexcept {
     return {};
 }
 
-ErrorOr<size_t> IServiceFilterInstance::checkPermissions(
-    std::vector<Entry> &entries) noexcept {
+ErrorOr<size_t> IServiceFilterInstance::checkPermissions(std::vector<Entry> &entries) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");

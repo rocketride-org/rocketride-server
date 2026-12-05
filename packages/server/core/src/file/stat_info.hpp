@@ -130,17 +130,13 @@ struct StatInfo final {
         return true;
     }
 
-    bool operator!=(const StatInfo &info) const noexcept {
-        return operator==(info) == false;
-    }
+    bool operator!=(const StatInfo &info) const noexcept { return operator==(info) == false; }
 
     auto __jsonSchema() const noexcept {
-        return json::makeSchema(
-            modifyTime, "modifyTime", createTime, "createTime", changeTime,
-            "changeTime", accessTime, "accessTime", size, "size", sizeOnDisk,
-            "sizeOnDisk", inode, "inode", volumeId, "volumeId", isRegular,
-            "isRegular", isDir, "isDir", isLink, "isLink", isOffline,
-            "isOffline");
+        return json::makeSchema(modifyTime, "modifyTime", createTime, "createTime", changeTime, "changeTime",
+                                accessTime, "accessTime", size, "size", sizeOnDisk, "sizeOnDisk", inode, "inode",
+                                volumeId, "volumeId", isRegular, "isRegular", isDir, "isDir", isLink, "isLink",
+                                isOffline, "isOffline");
     }
 };
 

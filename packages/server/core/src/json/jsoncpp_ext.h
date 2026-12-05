@@ -40,8 +40,7 @@ Value &merge(const Value &src) noexcept { return merge({}, src); }
 bool isMember(TextView key) const noexcept;
 
 Text stringify(bool bPrettyPrint = false) const noexcept;
-TextVector textVector(TextView path, TextVector defaultValue = {}) const
-    noexcept(false);
+TextVector textVector(TextView path, TextVector defaultValue = {}) const noexcept(false);
 std::vector<Value> vector(TextView path) const noexcept(false);
 void output(TextView message = {}) const noexcept;
 
@@ -49,8 +48,7 @@ void output(TextView message = {}) const noexcept;
 template <typename ContainerT = TextVector>
 ContainerT keys(TextView path = {}) const noexcept {
     if (auto val = getKey(path)) {
-        return util::transform<ContainerT>(
-            val->getMemberNames(), [](auto &key) noexcept { return std::move(key); });
+        return util::transform<ContainerT>(val->getMemberNames(), [](auto &key) noexcept { return std::move(key); });
     }
 
     return {};
@@ -60,15 +58,13 @@ ContainerT keys(TextView path = {}) const noexcept {
 // of these apis, internally they all use the non const ones
 // but at least we don't have to force everyone to pass
 // around non const json
-bool getKey(TextView path, Value **ppValue,
-            ValueType defaultValueType) noexcept;
+bool getKey(TextView path, Value **ppValue, ValueType defaultValueType) noexcept;
 bool getStr(TextView path, Text &str) noexcept(false);
 
 // The const version of get key
 const Value *getKey(TextView path) const noexcept {
     Value *val;
-    if (!const_cast<Value *>(this)->getKey(path, &val, ValueType::nullValue))
-        return nullptr;
+    if (!const_cast<Value *>(this)->getKey(path, &val, ValueType::nullValue)) return nullptr;
     return val;
 }
 
@@ -98,9 +94,8 @@ public:
 void clearComments() noexcept {
     // Remove comments from the current node
     if (comments_) {
-        delete[] comments_;  // Free the allocated memory for the array
-        comments_ =
-            nullptr;  // Set the pointer to nullptr to avoid dangling references
+        delete[] comments_;   // Free the allocated memory for the array
+        comments_ = nullptr;  // Set the pointer to nullptr to avoid dangling references
     }
     // If the current node is an object, iterate through its members
     if (this->isObject()) {
@@ -124,11 +119,9 @@ void clearComments() noexcept {
 //
 // Versions with variable arguments
 template <typename T = Value, typename... Args>
-inline Error lookupAssign(TextView path, T &defaultTarget,
-                          Args &&...args) const noexcept {
+inline Error lookupAssign(TextView path, T &defaultTarget, Args &&...args) const noexcept {
     if constexpr (traits::IsOptionalV<T>) {
-        auto res = lookupInternal<traits::ValueT<T>>(
-            path, std::forward<Args>(args)...);
+        auto res = lookupInternal<traits::ValueT<T>>(path, std::forward<Args>(args)...);
         if (res.check()) {
             if (res.ccode() == Ec::NotFound) return {};
             return res.ccode();
@@ -153,8 +146,7 @@ inline T lookup(TextView path, T defaultValue, Args &&...args) const noexcept {
 }
 
 template <typename T = Value, typename... Args>
-inline ErrorOr<T> lookupCheck(TextView path, T defaultValue,
-                              Args &&...args) const noexcept {
+inline ErrorOr<T> lookupCheck(TextView path, T defaultValue, Args &&...args) const noexcept {
     auto res = lookupInternal<T>(path, std::forward<Args>(args)...);
     if (!res) {
         if (res.ccode() == Ec::NotFound) return defaultValue;
@@ -172,8 +164,7 @@ inline T lookup(TextView path, T defaultValue = {}) const noexcept {
 }
 
 template <typename T = Value>
-inline ErrorOr<T> lookupCheck(TextView path,
-                              T defaultValue = {}) const noexcept {
+inline ErrorOr<T> lookupCheck(TextView path, T defaultValue = {}) const noexcept {
     auto res = lookupInternal<T>(path);
     if (res.check()) {
         if (res.ccode() == Ec::NotFound) return defaultValue;
@@ -183,11 +174,7 @@ inline ErrorOr<T> lookupCheck(TextView path,
 }
 
 // Implicit boolean cast
-explicit operator bool() const noexcept {
-    return type() != ValueType::nullValue;
-}
+explicit operator bool() const noexcept { return type() != ValueType::nullValue; }
 
 // Legacy forwards
-auto text(TextView path, TextView defaultValue = {}) const noexcept {
-    return lookup<Text>(path, defaultValue);
-}
+auto text(TextView path, TextView defaultValue = {}) const noexcept { return lookup<Text>(path, defaultValue); }

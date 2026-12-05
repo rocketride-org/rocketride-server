@@ -28,35 +28,26 @@ namespace rocketride::async::work {
 // Submits a callback with args to executed asynchronously in the
 // custom executor instance
 template <typename Cb, typename... Args>
-inline ErrorOr<Item> submit(Executor &executor, Location location, Text name,
-                            Cb cb, Args &&...args) noexcept {
-    return executor.submit(
-        location, std::move(name),
-        Callback::makeCopy(std::move(cb), std::forward<Args>(args)...));
+inline ErrorOr<Item> submit(Executor &executor, Location location, Text name, Cb cb, Args &&...args) noexcept {
+    return executor.submit(location, std::move(name), Callback::makeCopy(std::move(cb), std::forward<Args>(args)...));
 }
 
 template <typename Cb, typename... Args>
-inline ErrorOr<Item> submitRef(Executor &executor, Location location, Text name,
-                               Cb cb, Args &&...args) noexcept {
-    return executor.submit(location, std::move(name),
-                           Callback{std::move(cb), std::forward<Args>(args)...});
+inline ErrorOr<Item> submitRef(Executor &executor, Location location, Text name, Cb cb, Args &&...args) noexcept {
+    return executor.submit(location, std::move(name), Callback{std::move(cb), std::forward<Args>(args)...});
 }
 
 // Submits a callback with args to executed asynchronously in the
 // global executor instance
 template <typename Cb, typename... Args>
-inline ErrorOr<Item> submit(Location location, Text name, Cb cb,
-                            Args &&...args) noexcept {
-    return globalExecutor().submit(
-        location, std::move(name),
-        Callback::makeCopy(std::move(cb), std::forward<Args>(args)...));
+inline ErrorOr<Item> submit(Location location, Text name, Cb cb, Args &&...args) noexcept {
+    return globalExecutor().submit(location, std::move(name),
+                                   Callback::makeCopy(std::move(cb), std::forward<Args>(args)...));
 }
 
 template <typename Cb, typename... Args>
-inline ErrorOr<Item> submitRef(Location location, Text name, Cb cb,
-                               Args &&...args) noexcept {
-    return globalExecutor().submit(
-        location, std::move(name), Callback{std::move(cb), std::forward<Args>(args)...});
+inline ErrorOr<Item> submitRef(Location location, Text name, Cb cb, Args &&...args) noexcept {
+    return globalExecutor().submit(location, std::move(name), Callback{std::move(cb), std::forward<Args>(args)...});
 }
 
 }  // namespace rocketride::async::work

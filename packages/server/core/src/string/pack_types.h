@@ -50,47 +50,41 @@ using DetectToStringMethod = decltype(std::declval<ArgType &>().to_string());
 
 // __toString user api hooks
 template <typename ArgType, typename BufferType>
-using DetectPackMethod = decltype(std::declval<ArgType &>().__toString(
-    std::declval<BufferType &>()));
+using DetectPackMethod = decltype(std::declval<ArgType &>().__toString(std::declval<BufferType &>()));
 
 template <typename ArgType, typename BufferType>
-using DetectPackMethodOpts = decltype(std::declval<ArgType &>().__toString(
-    std::declval<BufferType &>(), std::declval<const FormatOptions &>()));
+using DetectPackMethodOpts =
+    decltype(std::declval<ArgType &>().__toString(std::declval<BufferType &>(), std::declval<const FormatOptions &>()));
 
 // __fromString user api hooks
 template <typename ArgType, typename BufferType>
-using DetectUnpackMethod = decltype(std::declval<ArgType &>().__fromString(
-    std::declval<ArgType &>(), std::declval<const BufferType &>()));
+using DetectUnpackMethod =
+    decltype(std::declval<ArgType &>().__fromString(std::declval<ArgType &>(), std::declval<const BufferType &>()));
 
 template <typename ArgType, typename BufferType>
 using DetectUnpackMethodOpts = decltype(std::declval<ArgType &>().__fromString(
-    std::declval<ArgType &>(), std::declval<const BufferType &>(),
-    std::declval<const FormatOptions &>()));
+    std::declval<ArgType &>(), std::declval<const BufferType &>(), std::declval<const FormatOptions &>()));
 
 // Constexpr functions that detect __toString pack hooks
 template <typename Result, typename ArgType, typename BufferType>
 constexpr bool detectPackMethod() noexcept {
-    return traits::IsDetectedExact<Result, DetectPackMethod, ArgType,
-                                   BufferType>{};
+    return traits::IsDetectedExact<Result, DetectPackMethod, ArgType, BufferType>{};
 }
 
 template <typename Result, typename ArgType, typename BufferType>
 constexpr bool detectPackMethodOpts() noexcept {
-    return traits::IsDetectedExact<Result, DetectPackMethodOpts, ArgType,
-                                   BufferType>{};
+    return traits::IsDetectedExact<Result, DetectPackMethodOpts, ArgType, BufferType>{};
 }
 
 // Constexpr functions that detect __fromString pack hooks
 template <typename Result, typename ArgType, typename BufferType>
 constexpr bool detectUnpackMethod() noexcept {
-    return traits::IsDetectedExact<Result, DetectUnpackMethod, ArgType,
-                                   BufferType>{};
+    return traits::IsDetectedExact<Result, DetectUnpackMethod, ArgType, BufferType>{};
 }
 
 template <typename Result, typename ArgType, typename BufferType>
 constexpr bool detectUnpackMethodOpts() noexcept {
-    return traits::IsDetectedExact<Result, DetectUnpackMethodOpts, ArgType,
-                                   BufferType>{};
+    return traits::IsDetectedExact<Result, DetectUnpackMethodOpts, ArgType, BufferType>{};
 }
 
 //
@@ -98,46 +92,38 @@ constexpr bool detectUnpackMethodOpts() noexcept {
 //
 
 template <typename ArgType, typename BufferType>
-using DetectPackFunction = decltype(__toString(std::declval<const ArgType &>(),
-                                               std::declval<BufferType &>()));
+using DetectPackFunction = decltype(__toString(std::declval<const ArgType &>(), std::declval<BufferType &>()));
 
 template <typename ArgType, typename BufferType>
-using DetectPackFunctionOpts = decltype(__toString(
-    std::declval<const ArgType &>(), std::declval<BufferType &>(),
-    std::declval<const FormatOptions &>()));
+using DetectPackFunctionOpts = decltype(__toString(std::declval<const ArgType &>(), std::declval<BufferType &>(),
+                                                   std::declval<const FormatOptions &>()));
 
 template <typename ArgType, typename BufferType>
-using DetectUnpackFunction = decltype(__fromString(
-    std::declval<ArgType &>(), std::declval<const BufferType &>()));
+using DetectUnpackFunction = decltype(__fromString(std::declval<ArgType &>(), std::declval<const BufferType &>()));
 
 template <typename ArgType, typename BufferType>
-using DetectUnpackFunctionOpts = decltype(__fromString(
-    std::declval<ArgType &>(), std::declval<const BufferType &>(),
-    std::declval<const FormatOptions &>()));
+using DetectUnpackFunctionOpts = decltype(__fromString(std::declval<ArgType &>(), std::declval<const BufferType &>(),
+                                                       std::declval<const FormatOptions &>()));
 
 template <typename Result, typename ArgType, typename BufferType>
 constexpr bool detectPackFunction() noexcept {
-    return traits::IsDetectedExact<Result, DetectPackFunction, ArgType,
-                                   BufferType>{};
+    return traits::IsDetectedExact<Result, DetectPackFunction, ArgType, BufferType>{};
 }
 
 template <typename Result, typename ArgType, typename BufferType>
 constexpr bool detectPackFunctionOpts() noexcept {
-    return traits::IsDetectedExact<Result, DetectPackFunctionOpts, ArgType,
-                                   BufferType>{};
+    return traits::IsDetectedExact<Result, DetectPackFunctionOpts, ArgType, BufferType>{};
 }
 
 // Constexpr functions that detect __fromString pack hooks
 template <typename Result, typename ArgType, typename BufferType>
 constexpr bool detectUnpackFunction() noexcept {
-    return traits::IsDetectedExact<Result, DetectUnpackFunction, ArgType,
-                                   BufferType>{};
+    return traits::IsDetectedExact<Result, DetectUnpackFunction, ArgType, BufferType>{};
 }
 
 template <typename Result, typename ArgType, typename BufferType>
 constexpr bool detectUnpackFunctionOpts() noexcept {
-    return traits::IsDetectedExact<Result, DetectUnpackFunctionOpts, ArgType,
-                                   BufferType>{};
+    return traits::IsDetectedExact<Result, DetectUnpackFunctionOpts, ArgType, BufferType>{};
 }
 
 // Front end apis that return the tag from the detection for string based

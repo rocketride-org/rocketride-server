@@ -38,13 +38,11 @@ Error IPythonInstanceBase::writeText(const Utf16View &text) noexcept {
     LOGPIPE();
 
     // If TEXT API is not implemented, push it down
-    if (!(m_pyMethods & PythonMethod::WriteText))
-        return Parent::writeText(text);
+    if (!(m_pyMethods & PythonMethod::WriteText)) return Parent::writeText(text);
 
     // Convert utf16 to utf8
     Utf8 textU8;
-    utf8::unchecked::utf16to8(text.begin(), text.end(),
-                              std::back_inserter(textU8));
+    utf8::unchecked::utf16to8(text.begin(), text.end(), std::back_inserter(textU8));
 
     // Define the Python lambda that needs to be called
     auto python = localfcn()->Error {
@@ -78,13 +76,11 @@ Error IPythonInstanceBase::writeTable(const Utf16View &text) noexcept {
     LOGPIPE();
 
     // If TEXT API is not implemented, push it down
-    if (!(m_pyMethods & PythonMethod::WriteTable))
-        return Parent::writeTable(text);
+    if (!(m_pyMethods & PythonMethod::WriteTable)) return Parent::writeTable(text);
 
     // Convert utf16 to utf8
     Utf8 textU8;
-    utf8::unchecked::utf16to8(text.begin(), text.end(),
-                              std::back_inserter(textU8));
+    utf8::unchecked::utf16to8(text.begin(), text.end(), std::back_inserter(textU8));
 
     // Define the Python lambda that needs to be called
     auto python = localfcn()->Error {

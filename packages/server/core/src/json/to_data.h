@@ -26,9 +26,9 @@
 namespace rocketride::json {
 
 template <typename Out>
-void __toData(const json::Value& val, Out& out) noexcept(false);
+void __toData(const json::Value &val, Out &out) noexcept(false);
 
 template <typename In>
-void __fromData(json::Value& val, const In& in) noexcept(false);
+void __fromData(json::Value &val, const In &in) noexcept(false);
 
 }  // namespace rocketride::json

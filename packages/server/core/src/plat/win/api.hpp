@@ -35,9 +35,7 @@ inline Text hostName() noexcept {
     return Text{&name.front()};
 }
 
-inline uint32_t cpuCount() noexcept {
-    return systemInfo().dwNumberOfProcessors;
-}
+inline uint32_t cpuCount() noexcept { return systemInfo().dwNumberOfProcessors; }
 
 inline uint32_t gpuSize() noexcept {
     uint32_t gpuMemoryMB = 0;
@@ -48,36 +46,29 @@ inline uint32_t gpuSize() noexcept {
     }
 
     CComPtr<IWbemLocator> wbemLocator;
-    if (FAILED(::CoCreateInstance(CLSID_WbemLocator, nullptr,
-                                  CLSCTX_INPROC_SERVER, IID_IWbemLocator,
+    if (FAILED(::CoCreateInstance(CLSID_WbemLocator, nullptr, CLSCTX_INPROC_SERVER, IID_IWbemLocator,
                                   reinterpret_cast<void **>(&wbemLocator)))) {
         ::CoUninitialize();
         return 0;  // Unable to create WbemLocator
     }
 
     CComPtr<IWbemServices> wbemServices;
-    if (FAILED(wbemLocator->ConnectServer(_bstr_t(L"ROOT\\CIMV2"), nullptr,
-                                          nullptr, nullptr, 0, nullptr, nullptr,
+    if (FAILED(wbemLocator->ConnectServer(_bstr_t(L"ROOT\\CIMV2"), nullptr, nullptr, nullptr, 0, nullptr, nullptr,
                                           &wbemServices))) {
         ::CoUninitialize();
         return 0;  // Unable to connect to WMI server
     }
 
-    if (FAILED(::CoSetProxyBlanket(
-            wbemServices, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
-            RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr,
-            EOAC_NONE))) {
+    if (FAILED(::CoSetProxyBlanket(wbemServices, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr, RPC_C_AUTHN_LEVEL_CALL,
+                                   RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE))) {
         ::CoUninitialize();
         return 0;  // Unable to set security levels
     }
 
     // Query WMI for GPU information
     CComPtr<IEnumWbemClassObject> enumerator;
-    if (FAILED(wbemServices->ExecQuery(
-            bstr_t("WQL"),
-            bstr_t(L"SELECT Name, AdapterRAM FROM Win32_VideoController"),
-            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr,
-            &enumerator))) {
+    if (FAILED(wbemServices->ExecQuery(bstr_t("WQL"), bstr_t(L"SELECT Name, AdapterRAM FROM Win32_VideoController"),
+                                       WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr, &enumerator))) {
         ::CoUninitialize();
         return 0;  // Query failed
     }
@@ -85,24 +76,19 @@ inline uint32_t gpuSize() noexcept {
     ULONG returned = 0;
     CComPtr<IWbemClassObject> obj;
 
-    while (SUCCEEDED(enumerator->Next(WBEM_INFINITE, 1, &obj, &returned)) &&
-           returned > 0) {
+    while (SUCCEEDED(enumerator->Next(WBEM_INFINITE, 1, &obj, &returned)) && returned > 0) {
         variant_t name, adapterRAM;
 
         // Get GPU name
-        if (SUCCEEDED(obj->Get(L"Name", 0, &name, nullptr, nullptr)) &&
-            name.vt == VT_BSTR) {
+        if (SUCCEEDED(obj->Get(L"Name", 0, &name, nullptr, nullptr)) && name.vt == VT_BSTR) {
             std::wstring gpuName = name.bstrVal;
 
             // Skip Intel GPUs
             if (gpuName.find(L"Intel") == std::wstring::npos) {
                 // Get GPU memory
-                if (SUCCEEDED(obj->Get(L"AdapterRAM", 0, &adapterRAM, nullptr,
-                                       nullptr)) &&
+                if (SUCCEEDED(obj->Get(L"AdapterRAM", 0, &adapterRAM, nullptr, nullptr)) &&
                     (adapterRAM.vt == VT_I4 || adapterRAM.vt == VT_UI4)) {
-                    gpuMemoryMB = static_cast<uint32_t>(
-                        adapterRAM.uintVal /
-                        (1024 * 1024));  // Convert bytes to MB
+                    gpuMemoryMB = static_cast<uint32_t>(adapterRAM.uintVal / (1024 * 1024));  // Convert bytes to MB
                     break;  // Stop after finding the first non-Intel GPU
                 }
             }
@@ -122,9 +108,7 @@ inline const SYSTEM_INFO &systemInfo() noexcept {
 
 inline ErrorOr<uint32_t> fileVersion(const file::Path &path) noexcept {
     DWORD versionInfoSize = ::GetFileVersionInfoSizeW(path.plat(), nullptr);
-    if (versionInfoSize == 0)
-        return APERR(::GetLastError(), "Unable to get file version info size",
-                     path);
+    if (versionInfoSize == 0) return APERR(::GetLastError(), "Unable to get file version info size", path);
 
     // Allocate memory on the stack for it
     auto versionInfo = alloca(versionInfoSize);
@@ -163,8 +147,7 @@ inline ErrorOr<Text> osVersion() noexcept {
     auto version = fileVersion("kernel32.dll");
     if (version.check()) return version.ccode();
 
-    return string::format("Windows {} {}.{}", architecture(), HIWORD(*version),
-                          LOWORD(*version));
+    return string::format("Windows {} {}.{}", architecture(), HIWORD(*version), LOWORD(*version));
 }
 
 struct DiskUtilization {
@@ -172,8 +155,7 @@ struct DiskUtilization {
     std::map<file::Path, int> diskUtilization;
 };
 
-inline ErrorOr<DiskUtilization> diskUtilization(
-    bool forceRefresh = false) noexcept {
+inline ErrorOr<DiskUtilization> diskUtilization(bool forceRefresh = false) noexcept {
     // Disk utilization is queried per path, but it's easier to query the OS for
     // everything in one pass, so cache the values
     static async::MutexLock mutex;
@@ -186,30 +168,24 @@ inline ErrorOr<DiskUtilization> diskUtilization(
 
     // Update the cached values when requested or every 5 seconds (WMI queries
     // are expensive)
-    if (!forceRefresh && cached &&
-        time::now() - cacheLastUpdated.load() < cacheUpdateInterval)
-        return *cached;
+    if (!forceRefresh && cached && time::now() - cacheLastUpdated.load() < cacheUpdateInterval) return *cached;
 
     if (auto ccode = plat::ComInit::init()) return ccode;
 
     CComPtr<IWbemLocator> wbemLocator;
-    if (auto hr = ::CoCreateInstance(CLSID_WbemLocator, 0, CLSCTX_INPROC_SERVER,
-                                     IID_IWbemLocator,
+    if (auto hr = ::CoCreateInstance(CLSID_WbemLocator, 0, CLSCTX_INPROC_SERVER, IID_IWbemLocator,
                                      reinterpret_cast<LPVOID *>(&wbemLocator));
         FAILED(hr))
         return APERR(hr, "CoCreateInstance(CLSID_WbemLocator)");
 
     CComPtr<IWbemServices> wbemServices;
-    if (auto hr = wbemLocator->ConnectServer(_bstr_t(L"ROOT\\CIMV2"), nullptr,
-                                             nullptr, nullptr, 0, nullptr,
-                                             nullptr, &wbemServices);
+    if (auto hr = wbemLocator->ConnectServer(_bstr_t(L"ROOT\\CIMV2"), nullptr, nullptr, nullptr, 0, nullptr, nullptr,
+                                             &wbemServices);
         FAILED(hr))
         return APERR(hr, "IWbemServices::ConnectServer");
 
-    if (auto hr = ::CoSetProxyBlanket(
-            wbemServices, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
-            RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr,
-            EOAC_NONE);
+    if (auto hr = ::CoSetProxyBlanket(wbemServices, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
+                                      RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
         FAILED(hr))
         return APERR(hr, "CoSetProxyBlanket");
 
@@ -217,10 +193,8 @@ inline ErrorOr<DiskUtilization> diskUtilization(
     static constexpr auto wqlQuery =
         L"SELECT Name, PercentIdleTime FROM "
         L"Win32_PerfFormattedData_PerfDisk_LogicalDisk";
-    if (auto hr = wbemServices->ExecQuery(
-            bstr_t("WQL"), bstr_t(wqlQuery),
-            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr,
-            &enumerator);
+    if (auto hr = wbemServices->ExecQuery(bstr_t("WQL"), bstr_t(wqlQuery),
+                                          WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr, &enumerator);
         FAILED(hr))
         return APERR(hr, "IWbemServices::ExecQuery(\"", wqlQuery, "\")");
 
@@ -238,15 +212,13 @@ inline ErrorOr<DiskUtilization> diskUtilization(
     while (true) {
         CComPtr<IWbemClassObject> obj;
         ULONG returned = {};
-        if (auto hr = enumerator->Next(WBEM_INFINITE, 1, &obj, &returned);
-            FAILED(hr))
+        if (auto hr = enumerator->Next(WBEM_INFINITE, 1, &obj, &returned); FAILED(hr))
             return APERR(hr, "IEnumWbemClassObject::Next");
         if (!returned) break;
 
         auto getProperty = [&](LPCWSTR name) noexcept -> ErrorOr<variant_t> {
             variant_t prop;
-            if (auto hr = obj->Get(name, 0, &prop, nullptr, nullptr);
-                FAILED(hr))
+            if (auto hr = obj->Get(name, 0, &prop, nullptr, nullptr); FAILED(hr))
                 return APERR(hr, "IWbemClassObject::Get(\"", name, "\")");
             return prop;
         };
@@ -298,13 +270,10 @@ inline ErrorOr<DiskUsage> diskUsage(const file::Path &path) noexcept {
     int utilization = {};
     if (auto res = diskUtilization(path); !res.check()) utilization = *res;
 
-    return DiskUsage{.spaceTotal = sizeTotal.QuadPart,
-                     .spaceFree = sizeFree.QuadPart,
-                     .utilization = utilization};
+    return DiskUsage{.spaceTotal = sizeTotal.QuadPart, .spaceFree = sizeFree.QuadPart, .utilization = utilization};
 }
 
-inline ErrorOr<int> diskUtilization(const file::Path &path,
-                                    bool forceRefresh) noexcept {
+inline ErrorOr<int> diskUtilization(const file::Path &path, bool forceRefresh) noexcept {
     auto du = diskUtilization(forceRefresh);
     if (!du) return du.ccode();
 
@@ -316,22 +285,18 @@ inline ErrorOr<int> diskUtilization(const file::Path &path,
 }
 
 template <typename MethodT>
-inline ErrorOr<MethodT *> dynamicBind(const file::Path &libPath,
-                                      const char *methodName,
+inline ErrorOr<MethodT *> dynamicBind(const file::Path &libPath, const char *methodName,
                                       bool changeDir = false) noexcept {
     if (changeDir) {
         if (!SetCurrentDirectory(libPath.parent().plat()))
-            return APERR(::GetLastError(), "Failed to change working dir",
-                         libPath);
+            return APERR(::GetLastError(), "Failed to change working dir", libPath);
     }
 
     auto hLib = ::LoadLibraryW(libPath.plat());
     if (!hLib) return APERR(::GetLastError(), "Failed to load", libPath);
 
     auto method = reinterpret_cast<MethodT *>(::GetProcAddress(hLib, methodName));
-    if (!method)
-        return APERR(::GetLastError(), "Failed to bind method", libPath,
-                     methodName);
+    if (!method) return APERR(::GetLastError(), "Failed to bind method", libPath, methodName);
 
     return method;
 }
@@ -400,8 +365,7 @@ inline TextView renderConsoleEvent(DWORD eventType) noexcept {
 }
 
 inline BOOL WINAPI consoleEventHandler(DWORD eventType) noexcept {
-    LOG(Always, "Received console event: {} ({})",
-        renderConsoleEvent(eventType), eventType);
+    LOG(Always, "Received console event: {} ({})", renderConsoleEvent(eventType), eventType);
     switch (eventType) {
         case CTRL_C_EVENT:
         case CTRL_BREAK_EVENT:
@@ -409,9 +373,7 @@ inline BOOL WINAPI consoleEventHandler(DWORD eventType) noexcept {
             if (async::globalCancelFlag()) {
                 // The cancel flat was already set; exit
                 LOG(Always, "Process was already cancelled; exiting");
-                dev::fatality(
-                    _location,
-                    "Received Ctrl+C while waiting for process to cancel");
+                dev::fatality(_location, "Received Ctrl+C while waiting for process to cancel");
             } else {
                 // Set the cancel flag and hope for graceful exit
                 LOG(Always, "Cancelling");
@@ -425,32 +387,25 @@ inline BOOL WINAPI consoleEventHandler(DWORD eventType) noexcept {
 }
 
 template <typename HandleType>
-inline ErrorOr<HandleType> duplicateHandle(HANDLE handle,
-                                           HANDLE hTargetProcess) noexcept {
+inline ErrorOr<HandleType> duplicateHandle(HANDLE handle, HANDLE hTargetProcess) noexcept {
     HandleType duplicated;
-    if (::DuplicateHandle(::GetCurrentProcess(), handle, hTargetProcess,
-                          &duplicated, 0, FALSE, DUPLICATE_SAME_ACCESS))
+    if (::DuplicateHandle(::GetCurrentProcess(), handle, hTargetProcess, &duplicated, 0, FALSE, DUPLICATE_SAME_ACCESS))
         return duplicated;
     else
         return APERR(::GetLastError(), "DuplicateHandle failed");
 }
 
-inline ErrorOr<wil::unique_hfile> duplicateStreamHandle(
-    const file::FileStream &stream) noexcept {
+inline ErrorOr<wil::unique_hfile> duplicateStreamHandle(const file::FileStream &stream) noexcept {
     if (!stream) return APERR(Ec::InvalidParam);
 
     return duplicateHandle<wil::unique_hfile>(stream.platHandle());
 }
 
-inline Error setFileAccessTime(const file::Path &path,
-                               const FILETIME &atime) noexcept {
+inline Error setFileAccessTime(const file::Path &path, const FILETIME &atime) noexcept {
     // Open the file with FILE_WRITE_ATTRIBUTES so we can set its atime
-    wil::unique_hfile hFile(::CreateFileW(path.plat(), FILE_WRITE_ATTRIBUTES,
-                                          FILE_SHARE_READ, nullptr,
-                                          OPEN_EXISTING, 0, nullptr));
-    if (!hFile)
-        return APERR(::GetLastError(),
-                     "Unable to open file to set access time");
+    wil::unique_hfile hFile(
+        ::CreateFileW(path.plat(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+    if (!hFile) return APERR(::GetLastError(), "Unable to open file to set access time");
 
     if (!::SetFileTime(hFile.get(), nullptr, &atime, nullptr))
         return APERR(::GetLastError(), "Unable to set file access time");
@@ -462,14 +417,12 @@ inline ErrorOr<IShellLinkPtr> loadShortcut(const file::Path &path) noexcept {
     if (auto ccode = plat::ComInit::init()) return ccode;
 
     IShellLinkPtr link;
-    if (auto hr = link.CreateInstance(CLSID_ShellLink); FAILED(hr))
-        return APERR(hr);
+    if (auto hr = link.CreateInstance(CLSID_ShellLink); FAILED(hr)) return APERR(hr);
 
     IPersistFilePtr pf = link;
     if (!pf) return APERR(E_NOINTERFACE);
 
-    if (auto hr = pf->Load(path.plat(), STGM_READ); FAILED(hr))
-        return APERR(hr);
+    if (auto hr = pf->Load(path.plat(), STGM_READ); FAILED(hr)) return APERR(hr);
 
     return link;
 }
@@ -485,38 +438,31 @@ inline ErrorOr<file::Path> getShortcutTarget(const file::Path &path) noexcept {
     if (!shortcut) return shortcut.ccode();
 
     // Resolve link
-    if (auto hr = shortcut->Resolve(nullptr, SLR_NO_UI); FAILED(hr))
-        return APERR(hr);
+    if (auto hr = shortcut->Resolve(nullptr, SLR_NO_UI); FAILED(hr)) return APERR(hr);
 
     // Get target path
     std::array<Utf16Chr, MAX_PATH + 1> target = {};
-    if (auto hr = shortcut->GetPath(&target[0], static_cast<int>(target.size()),
-                                    nullptr, 0);
-        FAILED(hr))
+    if (auto hr = shortcut->GetPath(&target[0], static_cast<int>(target.size()), nullptr, 0); FAILED(hr))
         return APERR(hr);
 
     return Text{&target[0]};
 }
 
-inline Error createShortcut(const file::Path &path,
-                            const file::Path &target) noexcept {
+inline Error createShortcut(const file::Path &path, const file::Path &target) noexcept {
     if (auto ccode = plat::ComInit::init()) return ccode;
 
     // Create link object
     IShellLinkPtr link;
-    if (auto hr = link.CreateInstance(CLSID_ShellLink); FAILED(hr))
-        return APERR(hr);
+    if (auto hr = link.CreateInstance(CLSID_ShellLink); FAILED(hr)) return APERR(hr);
 
     // Set target path
-    if (auto hr = link->SetPath(static_cast<const Utf16Chr *>(target)); FAILED(hr))
-        return APERR(hr);
+    if (auto hr = link->SetPath(static_cast<const Utf16Chr *>(target)); FAILED(hr)) return APERR(hr);
 
     // Save shortcut file
     IPersistFilePtr pf = link;
     if (!pf) return APERR(E_NOINTERFACE);
 
-    if (auto hr = pf->Save(static_cast<const Utf16Chr *>(path), TRUE); FAILED(hr))
-        return APERR(hr);
+    if (auto hr = pf->Save(static_cast<const Utf16Chr *>(path), TRUE); FAILED(hr)) return APERR(hr);
 
     return {};
 }
@@ -524,13 +470,11 @@ inline Error createShortcut(const file::Path &path,
 inline ErrorOr<file::Path> getModulePath(const Text &moduleName) noexcept {
     // Don't free the module handle
     auto hModule = ::GetModuleHandleW(moduleName);
-    if (!hModule)
-        return APERR(::GetLastError(), "Module not loaded", moduleName);
+    if (!hModule) return APERR(::GetLastError(), "Module not loaded", moduleName);
 
     std::array<Utf16Chr, MAX_PATH + 1> path = {};
     if (!::GetModuleFileNameW(hModule, &path[0], static_cast<DWORD>(path.size())))
-        return APERR(::GetLastError(), "Unable to determine module path",
-                     moduleName);
+        return APERR(::GetLastError(), "Unable to determine module path", moduleName);
 
     return &path[0];
 }
@@ -551,16 +495,12 @@ inline ErrorOr<ProcessorIdentifier> processorIdentifier() noexcept {
     // ease of use
     std::pair<TextView, TextView> piComps = pi.slice(',');
     if (!piComps.first || !piComps.second)
-        return APERR(
-            Ec::InvalidSyntax,
-            "Unable to parse PROCESSOR_IDENTIFIER environment variable", pi);
+        return APERR(Ec::InvalidSyntax, "Unable to parse PROCESSOR_IDENTIFIER environment variable", pi);
 
     auto cpuComps = piComps.first.split<std::vector<Text>>(' ');
     // Hopefully, these tags aren't localized!
-    if (cpuComps.size() != 7 || cpuComps[1] != "Family" ||
-        cpuComps[3] != "Model" || cpuComps[5] != "Stepping" ||
-        !string::isNumeric(cpuComps[2]) || !string::isNumeric(cpuComps[4]) ||
-        !string::isNumeric(cpuComps[6]))
+    if (cpuComps.size() != 7 || cpuComps[1] != "Family" || cpuComps[3] != "Model" || cpuComps[5] != "Stepping" ||
+        !string::isNumeric(cpuComps[2]) || !string::isNumeric(cpuComps[4]) || !string::isNumeric(cpuComps[6]))
         return APERR(Ec::InvalidSyntax,
                      "Unable to parse CPU information from "
                      "PROCESSOR_IDENTIFIER environment variable",

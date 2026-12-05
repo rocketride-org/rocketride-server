@@ -69,9 +69,7 @@ public:
  */
 class ParseFilterTest : public GenericParseFilterTest {
 public:
-    ParseFilterTest()
-        : GenericParseFilterTest(
-              {"parse"_itv, "response"}) {}
+    ParseFilterTest() : GenericParseFilterTest({"parse"_itv, "response"}) {}
 };
 
 /**
@@ -79,9 +77,7 @@ public:
  */
 class ParseFilterTestWithOCR : public GenericParseFilterTest {
 public:
-    ParseFilterTestWithOCR()
-        : GenericParseFilterTest(
-              {"parse"_itv, "ocr", "response"}) {}
+    ParseFilterTestWithOCR() : GenericParseFilterTest({"parse"_itv, "ocr", "response"}) {}
 };
 
 TEST_CASE("store::parse") {
@@ -105,8 +101,7 @@ TEST_CASE("store::parse") {
 
         // Pass the text through the tag system to the parser
         REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
-        REQUIRE_NO_ERROR(
-            filter.writeTagData(*pipe, strlen(pText), (void *)pText));
+        REQUIRE_NO_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText));
         REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
 
         // Close it
@@ -177,8 +172,7 @@ TEST_CASE("store::parse") {
 
         // Tougher case - it must recognize the TM symbol
         REQUIRE_NO_ERROR(filter.sendFile("rocketride.txt"));
-        REQUIRE(filter.getText() ==
-                Utf8{u"RocketRide \u2122 RocketRide \n\n\n"});
+        REQUIRE(filter.getText() == Utf8{u"RocketRide \u2122 RocketRide \n\n\n"});
 
         // Shouldn't get anything since it's an image only file with no ocr
         REQUIRE_NO_ERROR(filter.sendFile("ocr.bmp", Entry::FLAGS::INDEX));
@@ -245,8 +239,7 @@ TEST_CASE("store::parse") {
         // more data
         const char *pText = "This object is never closed";
         REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
-        REQUIRE_NO_ERROR(
-            filter.writeTagData(*pipe, strlen(pText), (void *)pText));
+        REQUIRE_NO_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText));
 
         // The end returns although the object was never closed
         REQUIRE_NO_ERROR(filter.disconnect());
@@ -266,12 +259,10 @@ TEST_CASE("store::parse") {
         // Write part of the data, then end the filters
         const char *pText = "Part of the data";
         REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
-        REQUIRE_NO_ERROR(
-            filter.writeTagData(*pipe, strlen(pText), (void *)pText));
+        REQUIRE_NO_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText));
         REQUIRE_NO_ERROR(filter.endFilters(*pipe));
 
-        REQUIRE_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText),
-                      Ec::Cancelled);
+        REQUIRE_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText), Ec::Cancelled);
 
         REQUIRE_NO_ERROR(filter.disconnect());
     }
@@ -309,13 +300,11 @@ TEST_CASE("store::parse") {
         // Parse the object to its close, then end the filters
         const char *pText = "This object is closed";
         REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
-        REQUIRE_NO_ERROR(
-            filter.writeTagData(*pipe, strlen(pText), (void *)pText));
+        REQUIRE_NO_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText));
         REQUIRE_NO_ERROR(filter.closeObject(*pipe));
         REQUIRE_NO_ERROR(filter.endFilters(*pipe));
 
-        REQUIRE_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText),
-                      Ec::Cancelled);
+        REQUIRE_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText), Ec::Cancelled);
 
         REQUIRE_NO_ERROR(filter.disconnect());
     }
@@ -342,13 +331,11 @@ TEST_CASE("store::ocr_parse", "[.]") {
         // REQUIRE(filter.getText() == Utf8{u"titf"});
 
         // Should parse the image and get something back
-        REQUIRE_NO_ERROR(filter.sendFile(
-            "ocr.bmp", Entry::FLAGS::INDEX | Entry::FLAGS::OCR));
+        REQUIRE_NO_ERROR(filter.sendFile("ocr.bmp", Entry::FLAGS::INDEX | Entry::FLAGS::OCR));
         REQUIRE(filter.getText() == Utf8{u"TEST"});
 
         // Really tough case - mahjong tiles couldn't be OCRed now - so skip it
-        REQUIRE_NO_ERROR(filter.sendFile(
-            "mahjong.png", Entry::FLAGS::INDEX | Entry::FLAGS::OCR));
+        REQUIRE_NO_ERROR(filter.sendFile("mahjong.png", Entry::FLAGS::INDEX | Entry::FLAGS::OCR));
         // REQUIRE(filter.getText() == Utf8{u"titf"});
     }
 }

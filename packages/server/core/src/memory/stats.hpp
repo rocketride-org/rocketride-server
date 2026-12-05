@@ -34,17 +34,14 @@ struct Stats {
     Size physicalMemoryUsed;
     Size physicalMemoryUsedByProcess;
 
-    friend std::ostream &operator<<(std::ostream &stream,
-                                    const Stats &stats) noexcept {
+    friend std::ostream &operator<<(std::ostream &stream, const Stats &stats) noexcept {
         stream << "Memory Stats:\n";
         stream << " VirtTotalSystem: " << stats.virtualMemoryTotal << "\n";
         stream << " VirtUsedSystem: " << stats.virtualMemoryUsed << "\n";
         stream << " PhyTotalSystem: " << stats.physicalMemoryTotal << "\n";
         stream << " PhyUsedSystem: " << stats.physicalMemoryUsed << "\n";
-        stream << " PhyUsedProcess: " << stats.physicalMemoryUsedByProcess
-               << "\n";
-        stream << " VirtUsedProcess: " << stats.virtualMemoryUsedByProcess
-               << "\n";
+        stream << " PhyUsedProcess: " << stats.physicalMemoryUsedByProcess << "\n";
+        stream << " VirtUsedProcess: " << stats.virtualMemoryUsedByProcess << "\n";
         return stream;
     }
 

@@ -46,9 +46,8 @@ namespace rocketride::store::filter::filesys::base {
 ///		Error
 //---------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysEndpoint<LvlT>::processEntry(
-    const Path &objectPath, const file::StatInfo &stat, Entry &object,
-    const ScanAddObject &addObject) noexcept {
+Error IBaseSysEndpoint<LvlT>::processEntry(const Path &objectPath, const file::StatInfo &stat, Entry &object,
+                                           const ScanAddObject &addObject) noexcept {
     if (!stat.changeTime) {
         auto ccode = APERR(errno, "changeTime wasn't filled");
         return object.completionCode(ccode);
@@ -62,14 +61,10 @@ Error IBaseSysEndpoint<LvlT>::processEntry(
     object.modifyTime(time::toTimeT(_tr<time::SystemStamp>(stat.modifyTime)));
     object.accessTime(time::toTimeT(_tr<time::SystemStamp>(stat.accessTime)));
 #else
-    object.createTime(static_cast<unsigned long>(
-        time::toTimeT(_tr<time::SystemStamp>(stat.createTime))));
-    object.changeTime(static_cast<unsigned long>(
-        time::toTimeT(_tr<time::SystemStamp>(*stat.changeTime))));
-    object.modifyTime(static_cast<unsigned long>(
-        time::toTimeT(_tr<time::SystemStamp>(stat.modifyTime))));
-    object.accessTime(static_cast<unsigned long>(
-        time::toTimeT(_tr<time::SystemStamp>(stat.accessTime))));
+    object.createTime(static_cast<unsigned long>(time::toTimeT(_tr<time::SystemStamp>(stat.createTime))));
+    object.changeTime(static_cast<unsigned long>(time::toTimeT(_tr<time::SystemStamp>(*stat.changeTime))));
+    object.modifyTime(static_cast<unsigned long>(time::toTimeT(_tr<time::SystemStamp>(stat.modifyTime))));
+    object.accessTime(static_cast<unsigned long>(time::toTimeT(_tr<time::SystemStamp>(stat.accessTime))));
 #endif
     object.name(objectPath.fileName());
     object.storeSize(0);
@@ -116,8 +111,7 @@ Error IBaseSysEndpoint<LvlT>::processEntry(
 ///		Error
 //---------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysEndpoint<LvlT>::scanObjects(
-    Path &path, const ScanAddObject &addObject) noexcept {
+Error IBaseSysEndpoint<LvlT>::scanObjects(Path &path, const ScanAddObject &addObject) noexcept {
     Entry object;
     uint64_t count = 0;
     Error ccode;
@@ -145,16 +139,14 @@ Error IBaseSysEndpoint<LvlT>::scanObjects(
             // One more entry processed
             count++;
             const auto entryPath = dirScanner.pathOf(entry->first);
-            if ((ccode = processEntry(entryPath, entry->second, object,
-                                      addObject))) {
+            if ((ccode = processEntry(entryPath, entry->second, object, addObject))) {
                 MONERR(error, ccode, "Scanning on", entryPath, "failed");
                 object.completionCode(ccode);
             }
         }
     }
 
-    LOGT("Scan elapsed {}, completed {} objects", time::now() - start, path,
-         count);
+    LOGT("Scan elapsed {}, completed {} objects", time::now() - start, path, count);
 
     // And return any error
     return ccode;

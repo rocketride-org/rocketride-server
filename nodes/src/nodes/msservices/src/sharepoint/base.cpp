@@ -37,9 +37,7 @@ using namespace utility;
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::beginFilterInstance() noexcept {
-    return Parent::beginFilterInstance();
-}
+Error IFilterInstance::beginFilterInstance() noexcept { return Parent::beginFilterInstance(); }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -93,16 +91,13 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------
-Error IFilterEndpoint::setConfig(const json::Value &jobConfig,
-                                 const json::Value &taskConfig,
+Error IFilterEndpoint::setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                                  const json::Value &serviceConfig) noexcept {
     // Let the parent decode everything first
-    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig))
-        return ccode;
+    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig)) return ccode;
 
     // Then parse the bucket out
-    if (auto ccode = SharePointCppConfig::__fromJson(config, m_msConfig))
-        return ccode;
+    if (auto ccode = SharePointCppConfig::__fromJson(config, m_msConfig)) return ccode;
 
     return {};
 }
@@ -121,11 +116,9 @@ Error IFilterEndpoint::endEndpoint() noexcept {
 /// @details
 ///		end the endpoint operation
 //-------------------------------------------------------------------------
-ErrorOr<std::shared_ptr<MsSharepointNode>>
-IFilterEndpoint::createClient() noexcept {
+ErrorOr<std::shared_ptr<MsSharepointNode>> IFilterEndpoint::createClient() noexcept {
     // Start the endpoint
-    std::shared_ptr<MsSharepointNode> msSharepointNode(
-        new MsSharepointNode(m_msConfig));
+    std::shared_ptr<MsSharepointNode> msSharepointNode(new MsSharepointNode(m_msConfig));
 
     // Parse it and get the keys, bucket, etc
     auto ccode = msSharepointNode->createConnection();
@@ -183,8 +176,7 @@ Error IFilterInstance::getClient() noexcept {
 /// @returns
 ///     Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::renderObject(ServicePipe &target,
-                                    Entry &object) noexcept {
+Error IFilterInstance::renderObject(ServicePipe &target, Entry &object) noexcept {
     Error ccode;
 
     LOGT("Rendering Sharepoint object {}", object);
@@ -222,8 +214,7 @@ Error IFilterInstance::renderObject(ServicePipe &target,
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::renderStandardFile(ServicePipe &target,
-                                          Entry &object) noexcept {
+Error IFilterInstance::renderStandardFile(ServicePipe &target, Entry &object) noexcept {
     LOGT("Rendering Sharepoint object {}", object.fileName());
     Error ccode;
     auto start = time::now();
@@ -279,8 +270,7 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
             const auto pDataTag = TAG_OBJECT_STREAM_DATA::build(m_pTagBuffer);
             auto dataBuffer = OutputData(pDataTag->data.data, sizeToRead);
             unsigned char *ptr = dataBuffer.template cast<unsigned char>();
-            std::copy(dataVec.begin() + offset,
-                      dataVec.begin() + offset + sizeToRead, ptr);
+            std::copy(dataVec.begin() + offset, dataVec.begin() + offset + sizeToRead, ptr);
 
             // Indicate end of TAG buffer
             pDataTag->setDataSize(static_cast<Dword>(sizeToRead));
@@ -294,8 +284,7 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
         size -= dataVa;
     }
 
-    LOGT("Rendering elapsed {}, completed {} object", time::now() - start,
-         object.name.get());
+    LOGT("Rendering elapsed {}, completed {} object", time::now() - start, object.name.get());
 
     ccode = sendTagEndStream(target);
 
@@ -317,8 +306,7 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::sendTagMetadata(ServicePipe &target,
-                                       Entry &object) noexcept {
+Error IFilterInstance::sendTagMetadata(ServicePipe &target, Entry &object) noexcept {
     Error ccode;
 
     // Get the internal tag buffer
@@ -351,8 +339,7 @@ Error IFilterInstance::sendTagMetadata(ServicePipe &target,
 
     // Build the tag
     const auto pMetadata =
-        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)
-            ->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
+        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
 
     // Write it out
     return pDown->sendTag(target, pMetadata);
@@ -370,8 +357,7 @@ Error IFilterInstance::sendTagMetadata(ServicePipe &target,
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer,
-                                          Entry &object) noexcept {
+Error IFilterInstance::sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer, Entry &object) noexcept {
     // Setup
     auto type = TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA;
     size_t streamOffset = 0;
@@ -419,8 +405,7 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
         return true;
     }
 
-    auto pathDetails =
-        m_msSharepointNode->getItemPath(siteId, driveId, object.uniqueName());
+    auto pathDetails = m_msSharepointNode->getItemPath(siteId, driveId, object.uniqueName());
     if (pathDetails.hasCcode() || !pathDetails.hasValue()) return true;
 
     Text pathValue = pathDetails.value();

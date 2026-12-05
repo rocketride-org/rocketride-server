@@ -27,51 +27,43 @@ namespace rocketride::string::detail {
 
 // Method
 template <typename T, typename B>
-inline Error unpack(T &arg, const FormatOptions &opts, const B &buff,
-                    PackTag::UserNoFailMethod) noexcept {
+inline Error unpack(T &arg, const FormatOptions &opts, const B &buff, PackTag::UserNoFailMethod) noexcept {
     return _callChk([&] { arg.__fromString(arg, buff); });
 }
 
 template <typename T, typename B>
-inline Error unpack(T &arg, const FormatOptions &opts, const B &buff,
-                    PackTag::UserMayFailMethod) noexcept {
+inline Error unpack(T &arg, const FormatOptions &opts, const B &buff, PackTag::UserMayFailMethod) noexcept {
     return _callChk([&] { return arg.__fromString(arg, buff); });
 }
 
 template <typename T, typename B>
-inline Error unpack(T &arg, const FormatOptions &opts, const B &buff,
-                    PackTag::UserNoFailMethodOpts) noexcept {
+inline Error unpack(T &arg, const FormatOptions &opts, const B &buff, PackTag::UserNoFailMethodOpts) noexcept {
     return _callChk([&] { arg.__fromString(arg, buff, opts); });
 }
 
 template <typename T, typename B>
-inline Error unpack(T &arg, const FormatOptions &opts, const B &buff,
-                    PackTag::UserMayFailMethodOpts) noexcept {
+inline Error unpack(T &arg, const FormatOptions &opts, const B &buff, PackTag::UserMayFailMethodOpts) noexcept {
     return _callChk([&] { arg.__fromString(arg, buff, opts); });
 }
 
 // Function (ADL)
 template <typename T, typename B>
-inline Error unpack(T &arg, const FormatOptions &opts, const B &buff,
-                    PackTag::UserNoFailFunction) noexcept {
+inline Error unpack(T &arg, const FormatOptions &opts, const B &buff, PackTag::UserNoFailFunction) noexcept {
     return _callChk([&] { __fromString(arg, buff); });
 }
 
 template <typename T, typename B>
-inline Error unpack(T &arg, const FormatOptions &opts, const B &buff,
-                    PackTag::UserMayFailFunction) noexcept {
+inline Error unpack(T &arg, const FormatOptions &opts, const B &buff, PackTag::UserMayFailFunction) noexcept {
     return _callChk([&] { return __fromString(arg, buff); });
 }
 
 template <typename T, typename B>
-inline Error unpack(T &arg, const FormatOptions &opts, const B &buff,
-                    PackTag::UserNoFailFunctionOpts) noexcept {
+inline Error unpack(T &arg, const FormatOptions &opts, const B &buff, PackTag::UserNoFailFunctionOpts) noexcept {
     return _callChk([&] { __fromString(arg, buff, opts); });
 }
 
 template <typename T, typename B>
-inline Error unpack(T &arg, const FormatOptions &opts, const B &buff,
-                    PackTag::UserMayFailFunctionOpts) noexcept {
+inline Error unpack(T &arg, const FormatOptions &opts, const B &buff, PackTag::UserMayFailFunctionOpts) noexcept {
     return _callChk([&] { return __fromString(arg, buff, opts); });
 }
 

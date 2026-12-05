@@ -37,8 +37,7 @@ TEST_CASE("crypto::hex") {
         REQUIRE(crypto::hexEncode(InputData{zero, 1}) == "00"_tv);
 
         uint8_t bytes[] = {0x00, 0x01, 0x0f, 0x10, 0xab, 0xcd, 0xef};
-        REQUIRE(crypto::hexEncode(InputData{bytes, sizeof(bytes)}) ==
-                "00010f10abcdef"_tv);
+        REQUIRE(crypto::hexEncode(InputData{bytes, sizeof(bytes)}) == "00010f10abcdef"_tv);
     }
 
     SUBSECTION("Decode yields the expected bytes, case-insensitive") {

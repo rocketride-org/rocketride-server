@@ -69,16 +69,14 @@ ErrorOr<Stats> stats() noexcept {
 
     stats.virtualMemoryTotal = memInfo.totalram;
     stats.virtualMemoryUsed = memInfo.totalram - memInfo.freeram;
-    stats.virtualMemoryUsedByProcess =
-        loadMemoryKey<Size::kKilobyte>(status, "VmSize:");
+    stats.virtualMemoryUsedByProcess = loadMemoryKey<Size::kKilobyte>(status, "VmSize:");
     stats.physicalMemoryTotal = memInfo.totalram;
 
     long long physMemUsed = memInfo.totalram - memInfo.freeram;
     physMemUsed *= memInfo.mem_unit;
     stats.physicalMemoryUsed = physMemUsed;
 
-    stats.physicalMemoryUsedByProcess =
-        loadMemoryKey<Size::kKilobyte>(status, "VmRSS:");
+    stats.physicalMemoryUsedByProcess = loadMemoryKey<Size::kKilobyte>(status, "VmRSS:");
 
     return stats;
 }

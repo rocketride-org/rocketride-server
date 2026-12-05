@@ -34,13 +34,13 @@ struct Listener : Catch::EventListenerBase {
     //-------------------------------------------------------------------------
     void startHeader() {
         // Custom prefix hook, shows current test name
-        auto& opts = log::options();
+        auto &opts = log::options();
 
         // Save the current prefix
         m_currentPrefix = opts.customPrefixCb;
 
         // Setup to print just the test name in blue
-        opts.customPrefixCb = [](StackText& hdr) { hdr = ""; };
+        opts.customPrefixCb = [](StackText &hdr) { hdr = ""; };
     }
 
     //-------------------------------------------------------------------------
@@ -50,7 +50,7 @@ struct Listener : Catch::EventListenerBase {
     //-------------------------------------------------------------------------
     void endHeader() {
         // Custom prefix hook, shows current test name
-        auto& opts = log::options();
+        auto &opts = log::options();
 
         opts.customPrefixCb = m_currentPrefix;
         return;
@@ -62,7 +62,7 @@ struct Listener : Catch::EventListenerBase {
     ///	@param[in] info
     ///		Info about the test case
     //-------------------------------------------------------------------------
-    void testCaseStarting(Catch::TestCaseInfo const& info) override {
+    void testCaseStarting(Catch::TestCaseInfo const &info) override {
         auto guard = lock();
 
         m_section.clear();
@@ -78,7 +78,7 @@ struct Listener : Catch::EventListenerBase {
     ///	@param[in] info
     ///		Info about the test case
     //-------------------------------------------------------------------------
-    void testCaseEnded(Catch::TestCaseStats const& stats) override {}
+    void testCaseEnded(Catch::TestCaseStats const &stats) override {}
 
     //-------------------------------------------------------------------------
     /// @details
@@ -86,7 +86,7 @@ struct Listener : Catch::EventListenerBase {
     ///	@param[in] info
     ///		Info about the test
     //-------------------------------------------------------------------------
-    void testRunStarting(Catch::TestRunInfo const& info) override {}
+    void testRunStarting(Catch::TestRunInfo const &info) override {}
 
     //-------------------------------------------------------------------------
     /// @details
@@ -94,7 +94,7 @@ struct Listener : Catch::EventListenerBase {
     ///	@param[in] info
     ///		Info about the test
     //-------------------------------------------------------------------------
-    void testRunEnded(Catch::TestRunStats const& stats) override {}
+    void testRunEnded(Catch::TestRunStats const &stats) override {}
 
     //-------------------------------------------------------------------------
     /// @details
@@ -102,7 +102,7 @@ struct Listener : Catch::EventListenerBase {
     ///	@param[in] info
     ///		Info about the test case
     //-------------------------------------------------------------------------
-    void sectionStarting(Catch::SectionInfo const& info) override {
+    void sectionStarting(Catch::SectionInfo const &info) override {
         auto guard = lock();
         m_section.push_back(info.name);
 
@@ -119,14 +119,13 @@ struct Listener : Catch::EventListenerBase {
     ///	@param[in] info
     ///		Info about the test case
     //-------------------------------------------------------------------------
-    void sectionEnded(Catch::SectionStats const& stats) override {
+    void sectionEnded(Catch::SectionStats const &stats) override {
         auto guard = lock();
 
         // Stop the counter accumulation
         MONITOR(stopCounters);
 
-        const TextView spacer =
-            "                                                           "_tv;
+        const TextView spacer = "                                                           "_tv;
         const size_t columns = 48;
 
         auto sectionName = m_section.join(':');
@@ -138,15 +137,12 @@ struct Listener : Catch::EventListenerBase {
             space = spacer.substr(0, columns - sectionName.size());
 
         if (!stats.assertions.failed && !stats.assertions.failedButOk) {
-            LOG(Always, _ts(Color::Cyan, sectionName.substr(0, columns), space,
-                            Color::Green, "Passed", Color::Reset));
+            LOG(Always, _ts(Color::Cyan, sectionName.substr(0, columns), space, Color::Green, "Passed", Color::Reset));
         } else {
             LOG(Always,
-                _ts(Color::Cyan, sectionName.substr(0, columns), space, " ",
-                    Color::Green, stats.assertions.passed, " Passed, ",
-                    Color::Reset, Color::Red, " ", stats.assertions.failed,
-                    " Failed, ", Color::Reset, Color::Yellow, " ",
-                    stats.assertions.failedButOk, " Warnings", Color::Reset));
+                _ts(Color::Cyan, sectionName.substr(0, columns), space, " ", Color::Green, stats.assertions.passed,
+                    " Passed, ", Color::Reset, Color::Red, " ", stats.assertions.failed, " Failed, ", Color::Reset,
+                    Color::Yellow, " ", stats.assertions.failedButOk, " Warnings", Color::Reset));
         }
 
         m_section.pop_back();
@@ -163,7 +159,7 @@ private:
     /// @details
     ///		Stored callback when outputting a test case header
     //-------------------------------------------------------------------------
-    std::function<void(StackText&)> m_currentPrefix;
+    std::function<void(StackText &)> m_currentPrefix;
 
     //-------------------------------------------------------------------------
     /// @details
@@ -183,13 +179,12 @@ CATCH_REGISTER_LISTENER(Listener)
 }  // namespace rocketride::test
 
 namespace rocketride::app {
-const TextView spacer =
-    "                                                           "_tv;
+const TextView spacer = "                                                           "_tv;
 
-Error TestMain(std::vector<const Utf8Chr*> arguments) noexcept {
+Error TestMain(std::vector<const Utf8Chr *> arguments) noexcept {
     // Custom prefix hook, shows current test name
-    auto& opts = log::options();
-    opts.customPrefixCb = [](StackText& hdr) { hdr = _ts("    ", hdr); };
+    auto &opts = log::options();
+    opts.customPrefixCb = [](StackText &hdr) { hdr = _ts("    ", hdr); };
     opts.noFlush = true;
 
     // Fast exit on interrupt
@@ -221,8 +216,8 @@ Error TestMain(std::vector<const Utf8Chr*> arguments) noexcept {
         // }
 
         // Get execPath
-        std::vector<const Utf8Chr*> cmdArguments;
-        CmdLine& cmdline = app::cmdline();
+        std::vector<const Utf8Chr *> cmdArguments;
+        CmdLine &cmdline = app::cmdline();
         if (cmdline.argc() <= 0) return APERR(Ec::Failed, "Exec path missing");
 
         // cmdArguments holds only pointers and Catch2 reads them inside
@@ -230,17 +225,13 @@ Error TestMain(std::vector<const Utf8Chr*> arguments) noexcept {
         const Text execPath(cmdline[0]);
         cmdArguments.push_back(execPath);
 
-        if (!arguments.empty())
-            cmdArguments.insert(cmdArguments.end(), arguments.begin(),
-                                arguments.end());
+        if (!arguments.empty()) cmdArguments.insert(cmdArguments.end(), arguments.begin(), arguments.end());
 
-        if (auto retCode = session.run(static_cast<int>(cmdArguments.size()),
-                                       cmdArguments.data()))
-            return APERR(Ec::Failed,
-                         "Unit test run failed with code:", retCode);
-    } catch (const Error& e) {
+        if (auto retCode = session.run(static_cast<int>(cmdArguments.size()), cmdArguments.data()))
+            return APERR(Ec::Failed, "Unit test run failed with code:", retCode);
+    } catch (const Error &e) {
         return APERRL(Always, Ec::Bug, e);
-    } catch (const std::exception& e) {
+    } catch (const std::exception &e) {
         return APERRL(Always, Ec::Bug, e);
     }
 

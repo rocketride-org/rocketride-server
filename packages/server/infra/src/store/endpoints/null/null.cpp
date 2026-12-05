@@ -34,7 +34,5 @@ namespace rocketride::store::filter::null {
 ///	@param[in]	syntaxOnly
 ///		Perform a syntax check only
 //-----------------------------------------------------------------
-Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept {
-    return Parent::validateConfig(syntaxOnly);
-}
+Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept { return Parent::validateConfig(syntaxOnly); }
 }  // namespace rocketride::store::filter::null

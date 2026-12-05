@@ -41,20 +41,16 @@ public:
     using element_type = void;
 
     decltype(auto) ccode() const & noexcept(false) {
-        if (!std::holds_alternative<Error>(*this))
-            throw APERR(Ec::Bug, "Access of ccode when no ccode present");
+        if (!std::holds_alternative<Error>(*this)) throw APERR(Ec::Bug, "Access of ccode when no ccode present");
         return std::get<Error>(*this);
     }
 
     decltype(auto) ccode() && noexcept(false) {
-        if (!std::holds_alternative<Error>(*this))
-            throw APERR(Ec::Bug, "Access of ccode when no ccode present");
+        if (!std::holds_alternative<Error>(*this)) throw APERR(Ec::Bug, "Access of ccode when no ccode present");
         return std::move(std::get<Error>(*this));
     }
 
-    bool hasCcode() const noexcept {
-        return std::holds_alternative<Error>(*this) && ccode().isSet();
-    }
+    bool hasCcode() const noexcept { return std::holds_alternative<Error>(*this) && ccode().isSet(); }
 
     // Returns the ccode if set or the global singleton
     const Error &check() const noexcept {

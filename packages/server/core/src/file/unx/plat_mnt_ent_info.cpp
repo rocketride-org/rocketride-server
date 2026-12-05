@@ -105,34 +105,25 @@ ErrorOr<MntEntInfoHolder> getGlobalCacheMntEnt(uint64_t deviceId) noexcept {
 
     std::shared_ptr<MntEntInfoCache> current;
 
-    _using(auto guard = singleton.m_lock.lock()) {
-        current = singleton.m_cache;
-    }
+    _using(auto guard = singleton.m_lock.lock()) { current = singleton.m_cache; }
 
-    if (auto found = current->mapping.find(deviceId);
-        found != current->mapping.end()) {
+    if (auto found = current->mapping.find(deviceId); found != current->mapping.end()) {
         auto &info = (*found).second;
-        LOG(File, "found mount mapping", info.deviceId, info.name,
-            info.mountPath, info.removable);
+        LOG(File, "found mount mapping", info.deviceId, info.name, info.mountPath, info.removable);
         return MntEntInfoHolder{current, found};
     }
 
     current = refreshMounting();
 
-    _using(auto guard = singleton.m_lock.lock()) {
-        singleton.m_cache = current;
-    }
+    _using(auto guard = singleton.m_lock.lock()) { singleton.m_cache = current; }
 
-    if (auto found = current->mapping.find(deviceId);
-        found != current->mapping.end()) {
+    if (auto found = current->mapping.find(deviceId); found != current->mapping.end()) {
         auto &info = (*found).second;
-        LOG(File, "found mount mapping after refresh", info.deviceId, info.name,
-            info.mountPath, info.removable);
+        LOG(File, "found mount mapping after refresh", info.deviceId, info.name, info.mountPath, info.removable);
         return MntEntInfoHolder{current, found};
     }
 
-    return APERR(Ec::NotFound, "Mount for the device id specified is not found",
-                 deviceId);
+    return APERR(Ec::NotFound, "Mount for the device id specified is not found", deviceId);
 }
 
 }  // namespace
@@ -231,8 +222,7 @@ std::vector<FsType> toFsTypeArray(TextView str) noexcept {
 // Given a path, return the mount information for its related file system
 ErrorOr<MntEntInfo> getMntEntInfo(const Path &path) noexcept {
     struct stat pathStat{};
-    if (::stat(path.str(), &pathStat) != 0)
-        return APERR(errno, "Failed to stat path", path);
+    if (::stat(path.str(), &pathStat) != 0) return APERR(errno, "Failed to stat path", path);
     auto result = getGlobalCacheMntEnt(static_cast<uint64_t>(pathStat.st_dev));
     if (result.hasCcode()) return result.check();
     return (*(result->infoIter)).second;

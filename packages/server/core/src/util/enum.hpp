@@ -46,23 +46,19 @@ namespace rocketride {
 // 	auto indexValue = EnumIndex(enumValue);
 // }
 template <typename Type, typename = std::enable_if_t<std::is_enum_v<Type>>>
-static constexpr auto EnumBegin =
-    static_cast<std::underlying_type_t<Type>>(Type::_begin);
+static constexpr auto EnumBegin = static_cast<std::underlying_type_t<Type>>(Type::_begin);
 
 template <typename Type, typename = std::enable_if_t<std::is_enum_v<Type>>>
 static constexpr auto EnumEnd = static_cast<std::underlying_type_t<Type>>(Type::_end);
 
-template <typename Type, typename Index,
-          typename = std::enable_if_t<std::is_enum_v<Type>>>
+template <typename Type, typename Index, typename = std::enable_if_t<std::is_enum_v<Type>>>
 static constexpr Type EnumFrom(Index index) noexcept {
     return static_cast<Type>(index);
 }
 
-template <typename To, typename Type,
-          typename = std::enable_if_t<std::is_enum_v<Type>>>
+template <typename To, typename Type, typename = std::enable_if_t<std::is_enum_v<Type>>>
 static constexpr To EnumTo(Type op) noexcept {
-    static_assert(sizeof(To) >= sizeof(std::underlying_type_t<Type>),
-                  "Narrow cast not allowed for enum");
+    static_assert(sizeof(To) >= sizeof(std::underlying_type_t<Type>), "Narrow cast not allowed for enum");
     return static_cast<To>(op);
 }
 

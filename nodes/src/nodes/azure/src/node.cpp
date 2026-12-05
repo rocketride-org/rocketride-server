@@ -28,9 +28,8 @@
 extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
     using namespace rocketride::store::filter::azure;
 
-    if (auto ccode = rocketride::Factory::registerFactory(
-            IFilterInstance::Factory, IFilterGlobal::Factory,
-            IFilterEndpoint::Factory)) {
+    if (auto ccode = rocketride::Factory::registerFactory(IFilterInstance::Factory, IFilterGlobal::Factory,
+                                                          IFilterEndpoint::Factory)) {
         LOG(Services, "Failed to register the azure factories:", ccode);
         return false;
     }
@@ -41,7 +40,5 @@ extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
 extern "C" ROCKETRIDE_NODE_API void deinitializeNode() noexcept {
     using namespace rocketride::store::filter::azure;
 
-    rocketride::Factory::deregisterFactory(IFilterInstance::Factory,
-                                   IFilterGlobal::Factory,
-                                   IFilterEndpoint::Factory);
+    rocketride::Factory::deregisterFactory(IFilterInstance::Factory, IFilterGlobal::Factory, IFilterEndpoint::Factory);
 }

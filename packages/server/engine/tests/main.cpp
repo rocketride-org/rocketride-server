@@ -57,7 +57,7 @@ int runTests() noexcept {
     // remain throughout. TextView is not terminated, hence the Text copies
     std::list<Text> argumentList;
     auto &cmdline = app::cmdline();
-    for (size_t i = 1; i < (size_t) cmdline.argc(); ++i) {
+    for (size_t i = 1; i < (size_t)cmdline.argc(); ++i) {
         argumentList.push_front(Text{cmdline[i]});
         arguments.push_back(argumentList.front());
     }
@@ -68,11 +68,7 @@ int runTests() noexcept {
 
 #if ROCKETRIDE_PLAT_WIN
 // Switched on _WIN32 to match the argv character type engine.h declares
-int wmain(int argc, const wchar_t **argv) noexcept {
-    return engine_test_run(argc, argv, &runTests);
-}
+int wmain(int argc, const wchar_t **argv) noexcept { return engine_test_run(argc, argv, &runTests); }
 #else
-int main(int argc, const char **argv) noexcept {
-    return engine_test_run(argc, argv, &runTests);
-}
+int main(int argc, const char **argv) noexcept { return engine_test_run(argc, argv, &runTests); }
 #endif

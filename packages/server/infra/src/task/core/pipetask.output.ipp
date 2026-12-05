@@ -41,10 +41,8 @@ Error IPipeTask<LvlT>::openOutput() noexcept {
 
     // If we have an output pipe, open it now. It is actually optional
     // depending on the task type
-    if (!(m_output =
-              stream::openBufferedStream(m_outputUrl, file::Mode::WRITE)))
-        return APERRT(m_output.ccode(), "Failed to open output service",
-                      m_outputUrl);
+    if (!(m_output = stream::openBufferedStream(m_outputUrl, file::Mode::WRITE)))
+        return APERRT(m_output.ccode(), "Failed to open output service", m_outputUrl);
 
     LOGTT(Perf, "Opened output", m_output);
 
@@ -71,8 +69,7 @@ Error IPipeTask<LvlT>::openOutput() noexcept {
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IPipeTask<LvlT>::wrapError(const Entry &entry,
-                                 const Error &error) noexcept {
+Error IPipeTask<LvlT>::wrapError(const Entry &entry, const Error &error) noexcept {
     // Wrap the error so we can guarantee the path is included. If we have it,
     // keep the original error location
     Text wrappedErrorMessage = error.message();
@@ -81,8 +78,7 @@ Error IPipeTask<LvlT>::wrapError(const Entry &entry,
     wrappedErrorMessage += _ts(" [", entry.url(), "]");
 
     // Wrap it
-    auto wrappedError =
-        Error(error.code(), error.location(), std::move(wrappedErrorMessage));
+    auto wrappedError = Error(error.code(), error.location(), std::move(wrappedErrorMessage));
 
     // And return it
     return wrappedError;
@@ -154,8 +150,7 @@ Error IPipeTask<LvlT>::writeText(const Text &text) noexcept {
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IPipeTask<LvlT>::writeWarning(const Entry &entry,
-                                    const Error &ccode) noexcept {
+Error IPipeTask<LvlT>::writeWarning(const Entry &entry, const Error &ccode) noexcept {
     // Get the wrapped error
     auto wrapped = wrapError(entry, ccode);
 
@@ -180,8 +175,7 @@ Error IPipeTask<LvlT>::writeWarning(const Entry &entry,
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IPipeTask<LvlT>::writeError(const Entry &entry,
-                                  const Error &error) noexcept {
+Error IPipeTask<LvlT>::writeError(const Entry &entry, const Error &error) noexcept {
     // Create a line on the stack
     StackTextArena arena;
     StackText line{arena};
@@ -229,8 +223,7 @@ Error IPipeTask<LvlT>::writeResult(const Text &text) noexcept {
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IPipeTask<LvlT>::writeResult(const TextChr resultType,
-                                   const json::Value &value) noexcept {
+Error IPipeTask<LvlT>::writeResult(const TextChr resultType, const json::Value &value) noexcept {
     // Create a line on the stack
     StackTextArena arena;
     StackText line{arena};
@@ -252,8 +245,7 @@ Error IPipeTask<LvlT>::writeResult(const TextChr resultType,
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IPipeTask<LvlT>::writeResult(const TextChr resultType,
-                                   const Entry &entry) noexcept {
+Error IPipeTask<LvlT>::writeResult(const TextChr resultType, const Entry &entry) noexcept {
     // Build the result
     json::Value result = std::move(_tj(entry));
 

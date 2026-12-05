@@ -28,8 +28,7 @@ namespace rocketride {
 // Constructs a managed factory ptr
 template <typename T, typename... Args>
 inline ErrorOr<Ptr<T>> makePtr(Location location, Args &&...args) noexcept {
-    return Factory::objectConstructor<T, T>(location,
-                                            std::forward<Args>(args)...);
+    return Factory::objectConstructor<T, T>(location, std::forward<Args>(args)...);
 }
 
 // Ptr casting for our managed Ptr type
@@ -56,8 +55,7 @@ inline const CastTo *castPtr(const Ptr<CastFrom> &ptr) noexcept {
 
 // Calls you back to let you set it up yourself
 template <typename T, typename C>
-ErrorOr<Ptr<C>> makePtrSetup(Location location,
-                             const std::function<Error(T &)> &setup) noexcept {
+ErrorOr<Ptr<C>> makePtrSetup(Location location, const std::function<Error(T &)> &setup) noexcept {
     auto ptr = makePtr<T>(location);
     if (ptr) {
         if (auto ccode = setup(*ptr.get())) return ccode;
@@ -71,8 +69,7 @@ ErrorOr<Ptr<C>> makePtrSetup(Location location,
 template <typename T, typename C, typename... Args>
 inline ErrorOr<Ptr<C>> makePtrCast(Location location, Args &&...args) noexcept {
     auto res = makePtr<T>(location, std::forward<Args>(args)...);
-    if (res)
-        return Factory::objectWrapper<C, T, false>(location, res.release());
+    if (res) return Factory::objectWrapper<C, T, false>(location, res.release());
     return std::move(res.ccode());
 }
 

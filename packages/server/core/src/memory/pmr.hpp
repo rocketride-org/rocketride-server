@@ -134,9 +134,7 @@ protected:
     /// @details
     ///		Check if two constant_mbr are the same
     //---------------------------------------------------------
-    bool do_is_equal(const memory_resource &other) const noexcept override {
-        return this == &other;
-    }
+    bool do_is_equal(const memory_resource &other) const noexcept override { return this == &other; }
 
 private:
     //---------------------------------------------------------
@@ -147,8 +145,7 @@ private:
     //---------------------------------------------------------
     void _M_new_buffer(size_t bytes) {
         // Get a new buffer
-        auto p =
-            (MemoryChunk *)new uint8_t[offsetof(MemoryChunk, buffer) + bytes];
+        auto p = (MemoryChunk *)new uint8_t[offsetof(MemoryChunk, buffer) + bytes];
 
         // Link the buffer
         p->pNext = _M_head;

@@ -34,15 +34,13 @@ void init() noexcept {
     DWORD value;
     ::GetConsoleMode(hConsole, &value);
     // If the function fails, disable colors
-    if (!::SetConsoleMode(hConsole, value | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
-        log::options().disableAllColors = true;
+    if (!::SetConsoleMode(hConsole, value | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) log::options().disableAllColors = true;
 
     // Set the code page to UTF-8
     ::SetConsoleOutputCP(65001);
 
     // Add backup rights to process
-    ASSERTD_MSG(!addRights(),
-                "Could not adjust process privilege for backup rights");
+    ASSERTD_MSG(!addRights(), "Could not adjust process privilege for backup rights");
 
     // Install console control handler
     ::SetConsoleCtrlHandler(plat::consoleEventHandler, TRUE);
@@ -51,8 +49,7 @@ void init() noexcept {
     ::_set_com_error_handler([](HRESULT hr, IErrorInfo *) noexcept {
         // If error logging is enabled, construct and log an Error from the
         // HRESULT
-        if (log::isLevelEnabled<false>(Lvl::Error))
-            APERR(hr, "Global COM error");
+        if (log::isLevelEnabled<false>(Lvl::Error)) APERR(hr, "Global COM error");
     });
 
     // Init the socket manager

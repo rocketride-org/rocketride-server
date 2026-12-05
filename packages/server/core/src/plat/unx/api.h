@@ -29,22 +29,19 @@ Text hostName() noexcept;
 uint32_t cpuCount() noexcept;
 uint32_t gpuSize() noexcept;
 ErrorOr<int> systemDiskUtilization() noexcept;
-ErrorOr<DiskUsage> diskUsage(const file::Path& path) noexcept;
+ErrorOr<DiskUsage> diskUsage(const file::Path &path) noexcept;
 bool isWsl1() noexcept(false);
 ErrorOr<timespec> getFileAccessTime(int fd) noexcept;
-Error setFileAccessTime(int fd, const timespec& atime) noexcept;
-Error setFileAccessAndModificationTimes(const file::Path& path,
-                                        const timeval& atime,
-                                        const timeval& mtime) noexcept;
-ErrorOr<timespec> getFileAccessTime(const file::Path& path) noexcept;
-Error setFileAccessTime(const file::Path& path, const timespec& atime) noexcept;
+Error setFileAccessTime(int fd, const timespec &atime) noexcept;
+Error setFileAccessAndModificationTimes(const file::Path &path, const timeval &atime, const timeval &mtime) noexcept;
+ErrorOr<timespec> getFileAccessTime(const file::Path &path) noexcept;
+Error setFileAccessTime(const file::Path &path, const timespec &atime) noexcept;
 TextView renderSignal(int signal) noexcept;
 TextView renderSignalDescription(int signal) noexcept;
 Text renderSoname(TextView libName) noexcept;
 
 template <typename MethodT>
-ErrorOr<MethodT*> dynamicBind(const file::Path& libPath, const char* methodName,
-                              bool changeDir = false) noexcept;
+ErrorOr<MethodT *> dynamicBind(const file::Path &libPath, const char *methodName, bool changeDir = false) noexcept;
 
 struct Processor {
     uint32_t id = {};

@@ -74,26 +74,21 @@ public:
     // Detector for checking if the type declares a FactoryType, if
     // is does the factory will use that type for the result ptr
     template <typename TestType>
-    using DetectFactoryInterface =
-        std::is_class<typename TestType::FactoryInterface>;
+    using DetectFactoryInterface = std::is_class<typename TestType::FactoryInterface>;
 
     // Detector checks if the class type declares its own object factory
     template <typename ArgType, typename... Args>
-    using DetectObjectFactory =
-        decltype(std::declval<ArgType &>().objectFactory(
-            std::declval<Args>()...));
+    using DetectObjectFactory = decltype(std::declval<ArgType &>().objectFactory(std::declval<Args>()...));
 
     // Detect if the type declares a LogLevel
     template <typename T>
     using DetectLogLevel = std::is_enum<decltype(T::LogLevel)>;
 
-    static ROCKETRIDE_CORE_API ErrorOr<FACTORY> findFactory(
-        iTextView type, iTextView name) noexcept;
+    static ROCKETRIDE_CORE_API ErrorOr<FACTORY> findFactory(iTextView type, iTextView name) noexcept;
     static ROCKETRIDE_CORE_API Names getFactories(iTextView type) noexcept;
 
     // Declare a node module, mapped when its name is first looked up
-    static ROCKETRIDE_CORE_API Error registerNode(
-        iTextView name, const file::Path &libPath) noexcept;
+    static ROCKETRIDE_CORE_API Error registerNode(iTextView name, const file::Path &libPath) noexcept;
 
     // Run every loaded node's deinitializeNode, while they are still mapped
     static ROCKETRIDE_CORE_API void unloadNodes() noexcept;
@@ -122,13 +117,11 @@ public:
 
         // Alternate compare between a FACTORY and a pair, supports prefix
         // checks against wildcard factory names e.g. access.*
-        bool operator()(const std::pair<iTextView, iTextView> &lhs,
-                        const FACTORY &rhs) const noexcept {
+        bool operator()(const std::pair<iTextView, iTextView> &lhs, const FACTORY &rhs) const noexcept {
             return operator()(FACTORY{lhs.first, lhs.second}, rhs);
         }
 
-        bool operator()(const FACTORY &lhs,
-                        const std::pair<iTextView, iTextView> &rhs) const noexcept {
+        bool operator()(const FACTORY &lhs, const std::pair<iTextView, iTextView> &rhs) const noexcept {
             return operator()(FACTORY{rhs.first, rhs.second}, lhs);
         }
     };
@@ -144,8 +137,7 @@ public:
     static Ptr<T> objectWrapper(Location location, F *instance) noexcept;
 
     template <typename T, typename C, typename... Args>
-    static ErrorOr<Ptr<C>> objectConstructor(Location location,
-                                             Args &&...args) noexcept;
+    static ErrorOr<Ptr<C>> objectConstructor(Location location, Args &&...args) noexcept;
 
     // The type of every method stored in FACTORY::method. Interfaces that
     // share a FactoryType share one root type (InterfaceType::FactoryRoot):
@@ -162,12 +154,10 @@ public:
     // differ from the FactoryArgs of its root
     template <typename ObjectType, typename InterfaceType>
     static constexpr auto makeFactory(iTextView name, uint32_t flags = {}) {
-        return FACTORY{
-            InterfaceType::FactoryType, name, flags,
-            (void *)static_cast<Method<InterfaceType>>(
-                objectConstructor<ObjectType,
-                                  typename InterfaceType::FactoryRoot,
-                                  typename InterfaceType::FactoryArgs>)};
+        return FACTORY{InterfaceType::FactoryType, name, flags,
+                       (void *)static_cast<Method<InterfaceType>>(
+                           objectConstructor<ObjectType, typename InterfaceType::FactoryRoot,
+                                             typename InterfaceType::FactoryArgs>)};
     }
 
     // Factory client usage, make, open (make + open), find (find + make)
@@ -175,12 +165,10 @@ public:
     static ErrorOr<Ptr<T>> make(Location location, Args &&...args) noexcept;
 
     template <typename T, typename... Args>
-    static ErrorOr<Ptr<T>> makeFlag(Location location, uint32_t requiredFlags,
-                                    Args &&...args) noexcept;
+    static ErrorOr<Ptr<T>> makeFlag(Location location, uint32_t requiredFlags, Args &&...args) noexcept;
 
     template <typename T, typename... Args>
-    static ErrorOr<Ptr<T>> find(Location location, uint32_t requiredFlags,
-                                TextView name, Args &&...args) noexcept;
+    static ErrorOr<Ptr<T>> find(Location location, uint32_t requiredFlags, TextView name, Args &&...args) noexcept;
 
     // Register a factory in the factory set
     template <typename... Args>
@@ -220,10 +208,8 @@ private:
     static void loadNode(iTextView name) noexcept;
 
     // Register/de-register a single factory
-    static ROCKETRIDE_CORE_API Error
-    registerFactoryEntry(const FACTORY &factory) noexcept;
-    static ROCKETRIDE_CORE_API void deregisterFactoryEntry(
-        const FACTORY &factory) noexcept;
+    static ROCKETRIDE_CORE_API Error registerFactoryEntry(const FACTORY &factory) noexcept;
+    static ROCKETRIDE_CORE_API void deregisterFactoryEntry(const FACTORY &factory) noexcept;
 
     static std::vector<FACTORY> expand(const FACTORY &factory) noexcept;
 #if defined(ROCKETRIDE_FACTORY_DEBUG)
@@ -267,9 +253,7 @@ private:
 
         std::function<Text()> render;
         if constexpr (traits::IsDetected<DetectFactory, T>())
-            render = []() noexcept {
-                return _ts(util::typeName<T>(), " ", T::Factory);
-            };
+            render = []() noexcept { return _ts(util::typeName<T>(), " ", T::Factory); };
         else
             render = []() noexcept { return util::typeName<T>(); };
 
@@ -277,8 +261,7 @@ private:
         if (iter != instances.end())
             iter->second.render = std::move(render);
         else
-            iter =
-                instances.emplace(key, Instance{location, std::move(render)}).first;
+            iter = instances.emplace(key, Instance{location, std::move(render)}).first;
 
         ASSERT(instances.find(key) != instances.end());
         return std::make_pair(key, std::ref(iter->second));
@@ -301,8 +284,7 @@ public:
     static void renderInstances() noexcept {
         // Make a copy
         auto instances = lockInstanceMap().second;
-        for (const auto &[ptr, info] : instances)
-            log::write(info.location, "{,X} => {}", ptr, info);
+        for (const auto &[ptr, info] : instances) log::write(info.location, "{,X} => {}", ptr, info);
     }
 
     // Gets the total number of instances

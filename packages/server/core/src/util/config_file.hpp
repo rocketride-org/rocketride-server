@@ -71,8 +71,7 @@ private:
         Line &operator=(const Line &) = default;
 
         // Construct from a value
-        Line(TextView value) noexcept
-            : m_value(value), m_type(classify(value)) {}
+        Line(TextView value) noexcept : m_value(value), m_type(classify(value)) {}
 
         // Line type, comments start with ; or #, sections [, and
         // options have = in their line
@@ -90,17 +89,13 @@ private:
 
         // This is the sanitized version of value, trims leading
         // trailing spaces and removes spaces following periods
-        static TextView sanitize(TextView value) noexcept {
-            return value.trim(WhiteSpace);
-        }
+        static TextView sanitize(TextView value) noexcept { return value.trim(WhiteSpace); }
 
         // Determine the type of this line
         static TYPE classify(TextView value) noexcept {
             value.trim(WhiteSpace);
-            if (value.startsWith("[") && value.endsWith("]"))
-                return TYPE::Section;
-            if (value.startsWith(";") || value.startsWith("#"))
-                return TYPE::Comment;
+            if (value.startsWith("[") && value.endsWith("]")) return TYPE::Section;
+            if (value.startsWith(";") || value.startsWith("#")) return TYPE::Comment;
             if (value.contains("=")) return TYPE::Option;
             return TYPE::Comment;
         }
@@ -113,9 +108,7 @@ private:
         }
 
         // Compares this line to another
-        decltype(auto) operator==(const Line &lhs) noexcept {
-            return value(true) == lhs.value(true);
-        }
+        decltype(auto) operator==(const Line &lhs) noexcept { return value(true) == lhs.value(true); }
 
         // Type accessor
         auto type() const noexcept { return m_type; }
@@ -141,8 +134,7 @@ private:
         static auto parse(const Line &line) noexcept {
             ASSERT(line.type() == Line::TYPE::Option);
             auto [name, value] = line.value().slice('=');
-            return std::make_pair(iText{Line::sanitize(name)},
-                            value.trimLeft(WhiteSpace));
+            return std::make_pair(iText{Line::sanitize(name)}, value.trimLeft(WhiteSpace));
         }
     };
 
@@ -159,8 +151,7 @@ private:
     auto lookupSection(TextView key) const noexcept {
         auto [sectionName, optionName] = Key::parse(key);
         auto iter = m_sections.find(sectionName);
-        if (iter == m_sections.end())
-            return std::make_tuple(sectionName, optionName, m_sections.end());
+        if (iter == m_sections.end()) return std::make_tuple(sectionName, optionName, m_sections.end());
         return std::make_tuple(sectionName, optionName, std::move(iter));
     }
 
@@ -178,8 +169,7 @@ private:
     }
 
     // Adds an option to a section
-    decltype(auto) addOption(const Section &section, iTextView optionName,
-                             Text value) noexcept {
+    decltype(auto) addOption(const Section &section, iTextView optionName, Text value) noexcept {
         m_lines.emplace_back(Line{_fmt(" {} = {}", optionName, value)});
         return section.options[optionName] = --m_lines.end();
     }
@@ -188,9 +178,7 @@ public:
     // Looks up a value from the global section
     template <typename T = Text>
     auto lookup(TextView key, T defaultValue = {}) const noexcept {
-        static_assert(
-            !(traits::IsStdStringViewV<T> && traits::IsStdStringViewV<T>),
-            "Cannot read config with views");
+        static_assert(!(traits::IsStdStringViewV<T> && traits::IsStdStringViewV<T>), "Cannot read config with views");
         auto [sectionName, optionName, section] = lookupSection(key);
         if (section == m_sections.end()) return defaultValue;
 
@@ -216,8 +204,7 @@ public:
             addOption(*section, optionName, _ts(value));
             return;
         }
-        const_cast<Line &>((*(option->second))) =
-            _fmt("{} = {}", optionName, _ts(value));
+        const_cast<Line &>((*(option->second))) = _fmt("{} = {}", optionName, _ts(value));
     }
 
     // Remove a section or option
@@ -276,10 +263,9 @@ private:
         if (!data) return std::move(data.ccode());
 
         // Transform the text lines into line objects
-        m_lines = util::transform<Lines>(
-            string::split(*data, "\n", true), [&](auto lineString) noexcept {
-                return Line{lineString.trimTrailing({'\r'})};
-            });
+        m_lines = util::transform<Lines>(string::split(*data, "\n", true), [&](auto lineString) noexcept {
+            return Line{lineString.trimTrailing({'\r'})};
+        });
 
         // Now build the section index, always a global section on first
         // use
@@ -288,12 +274,9 @@ private:
         for (auto iter = m_lines.begin(); iter != m_lines.end(); iter++) {
             if (iter->type() == Line::TYPE::Section) {
                 auto key = iter->value();
-                section =
-                    *m_sections.emplace(Section{key.trim("[]"), iter}).first;
+                section = *m_sections.emplace(Section{key.trim("[]"), iter}).first;
             } else if (iter->type() == Line::TYPE::Option) {
-                if (!section)
-                    section =
-                        *m_sections.emplace(Section{"", m_lines.begin()}).first;
+                if (!section) section = *m_sections.emplace(Section{"", m_lines.begin()}).first;
                 auto [optionName, value] = Option::parse(iter->value());
                 section->get().options[std::move(optionName)] = iter;
             }
@@ -310,19 +293,11 @@ private:
         // Set the is_transparent flag, this allows this to work
         using is_transparent = std::true_type;
 
-        bool operator()(const Section &lhs, const Section &rhs) const noexcept {
-            return lhs.name < rhs.name;
-        }
+        bool operator()(const Section &lhs, const Section &rhs) const noexcept { return lhs.name < rhs.name; }
 
-        bool operator()(const iTextView &lhs,
-                        const Section &rhs) const noexcept {
-            return lhs < rhs.name;
-        }
+        bool operator()(const iTextView &lhs, const Section &rhs) const noexcept { return lhs < rhs.name; }
 
-        bool operator()(const Section &lhs,
-                        const iTextView &rhs) const noexcept {
-            return lhs.name < rhs;
-        }
+        bool operator()(const Section &lhs, const iTextView &rhs) const noexcept { return lhs.name < rhs; }
     };
 
     // Section index, indexes a section to its position in the

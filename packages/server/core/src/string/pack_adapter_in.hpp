@@ -31,39 +31,28 @@ namespace rocketride::string {
 // a dPackAdapter adapter
 template <typename BackingT>
 template <typename Input, typename D, typename>
-inline PackAdapter<BackingT> &PackAdapter<BackingT>::operator<<(
-    Input &&input) noexcept {
+inline PackAdapter<BackingT> &PackAdapter<BackingT>::operator<<(Input &&input) noexcept {
     using InputTraits = detail::PackTraits<Input>;
 
     if constexpr (detail::detectPackMethod<Error, Input, decltype(*this)>())
         *input.__toString(*this);
-    else if constexpr (detail::detectPackMethod<void, Input,
-                                                  decltype(*this)>())
+    else if constexpr (detail::detectPackMethod<void, Input, decltype(*this)>())
         input.__toString(*this);
-    else if constexpr (detail::detectPackFunction<void, Input,
-                                                    decltype(*this)>())
+    else if constexpr (detail::detectPackFunction<void, Input, decltype(*this)>())
         __toString(std::forward<Input>(input), *this);
-    else if constexpr (std::is_convertible_v<Input, char_type> &&
-                       sizeof(char_type) == sizeof(Input))
+    else if constexpr (std::is_convertible_v<Input, char_type> && sizeof(char_type) == sizeof(Input))
         write(static_cast<char_type>(input));
     else if constexpr (InputTraits::IsClassString) {
-        if constexpr (sizeof(char_type) == sizeof(char) &&
-                          InputTraits::IsUtf8String ||
-                      InputTraits::IsUtf8Chr) {
+        if constexpr (sizeof(char_type) == sizeof(char) && InputTraits::IsUtf8String || InputTraits::IsUtf8Chr) {
             if constexpr (InputTraits::IsChar)
                 write(static_cast<char_type>(input));
-            else if constexpr (traits::IsStrV<Input> ||
-                               traits::IsStrViewV<Input> ||
-                               InputTraits::IsStdString ||
+            else if constexpr (traits::IsStrV<Input> || traits::IsStrViewV<Input> || InputTraits::IsStdString ||
                                InputTraits::IsStdStringView)
                 write({static_cast<const char_type *>(input.data()), input.size()});
-            else if constexpr (InputTraits::IsUtf8StringPtr ||
-                               std::is_convertible_v<Input, const char *>)
+            else if constexpr (InputTraits::IsUtf8StringPtr || std::is_convertible_v<Input, const char *>)
                 write(static_cast<const char *>(input));
             else
-                static_assert(
-                    sizeof(Input) == 0,
-                    "Unsupported string type for PackAdapter << overload");
+                static_assert(sizeof(Input) == 0, "Unsupported string type for PackAdapter << overload");
         } else if constexpr (InputTraits::IsUtf8String)
             write(input);
         else if constexpr (InputTraits::IsUtf16String)
@@ -71,9 +60,7 @@ inline PackAdapter<BackingT> &PackAdapter<BackingT>::operator<<(
         else if constexpr (std::is_convertible_v<Input, const char *>)
             write(static_cast<const char *>(input));
         else
-            static_assert(
-                sizeof(Input) == 0,
-                "Unsupported string encoding for PackAdapter << overload");
+            static_assert(sizeof(Input) == 0, "Unsupported string encoding for PackAdapter << overload");
     } else if constexpr (InputTraits::IsClassNumber)
         *_tsb(*this, input);
     else if constexpr (InputTraits::HasStreamOut)

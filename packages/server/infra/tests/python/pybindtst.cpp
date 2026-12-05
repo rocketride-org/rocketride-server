@@ -73,11 +73,9 @@ TEST_CASE("python::pybind") {
 
         // print current dir using Py
         REQUIRE_NOTHROW(py::module_::import("os.path"));
-        py::module_ path =
-            py::module_::import("os.path");  // like 'import os.path as path'
+        py::module_ path = py::module_::import("os.path");  // like 'import os.path as path'
         py::str curdir_abs = path.attr("abspath")(path.attr("curdir"));
-        py::print("                   ",
-                  py::str("Current directory: ") + curdir_abs);
+        py::print("                   ", py::str("Current directory: ") + curdir_abs);
 
         // execute Python code
         py::exec(R"(
@@ -88,11 +86,9 @@ TEST_CASE("python::pybind") {
 
         // Import and call function from Python molude
         std::string traveler("                    I`m going to Python...");
-        py::module_ gvFunc = py::module_::import(
-            "gvFunc");  // import previously defined module gvFunc
-        py::object result = gvFunc.attr("get_value")(
-            traveler);  // call function get_value from gvFunc module
-        std::string n = result.cast<std::string>();  // cast result to string
+        py::module_ gvFunc = py::module_::import("gvFunc");      // import previously defined module gvFunc
+        py::object result = gvFunc.attr("get_value")(traveler);  // call function get_value from gvFunc module
+        std::string n = result.cast<std::string>();              // cast result to string
         REQUIRE(n == traveler);
         return {};
     };

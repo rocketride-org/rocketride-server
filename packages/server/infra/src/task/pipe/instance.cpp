@@ -31,18 +31,15 @@ namespace rocketride::task::instance {
 //-----------------------------------------------------------------
 Error Task::beginTask() noexcept {
     // Get an endpoint
-    if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = taskConfig(),
-               .serviceConfig = taskConfig()["service"],
-               .openMode = OPEN_MODE::SOURCE})))
+    if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
+                                                                  .taskConfig = taskConfig(),
+                                                                  .serviceConfig = taskConfig()["service"],
+                                                                  .openMode = OPEN_MODE::SOURCE})))
         return m_sourceEndpoint.ccode();
 
     // Get an endpoint
     if (!(m_targetEndpoint = IServiceEndpoint::getTargetEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = taskConfig(),
-               .openMode = OPEN_MODE::INSTANCE})))
+              {.jobConfig = jobConfig(), .taskConfig = taskConfig(), .openMode = OPEN_MODE::INSTANCE})))
         return m_targetEndpoint.ccode();
 
     // And do the parent setup
@@ -74,8 +71,7 @@ Error Task::processItem(Entry &entry) noexcept {
     ErrorOr<ServicePipe> sourcePipe;
     util::Guard pipes{[&] { sourcePipe = m_sourceEndpoint->getPipe(); },
                       [&] {
-                          if (sourcePipe)
-                              m_sourceEndpoint->putPipe(*sourcePipe);
+                          if (sourcePipe) m_sourceEndpoint->putPipe(*sourcePipe);
                       }};
 
     // Clears all the instance fields in an entry that are set by hash
@@ -110,8 +106,7 @@ Error Task::processItem(Entry &entry) noexcept {
     // Check the object for a change
     Error objcode;
 
-    if (!m_sourceEndpoint->isSyncEndpoint())
-        objcode = sourcePipe->checkChanged(entry);
+    if (!m_sourceEndpoint->isSyncEndpoint()) objcode = sourcePipe->checkChanged(entry);
 
     if (objcode) {
         // This is a failure for the object
@@ -187,8 +182,7 @@ Error Task::processItem(Entry &entry) noexcept {
         // If we need to process it, do so
         if (processIt) {
             // Process this item
-            if (auto ccode = Parent::processItem(entry, *sourcePipe))
-                return ccode;
+            if (auto ccode = Parent::processItem(entry, *sourcePipe)) return ccode;
 
             // Say the entry was changed
             entry.changed(true);
@@ -217,15 +211,13 @@ Error Task::processItem(Entry &entry) noexcept {
         MONITOR(addFailed, 1, entry.size());
 
         // Write the error
-        if (auto ccode = Parent::writeError(entry, entry.completionCode()))
-            return ccode;
+        if (auto ccode = Parent::writeError(entry, entry.completionCode())) return ccode;
     } else {
         // Add it to the completed
         MONITOR(addCompleted, 1, entry.size());
 
         // Set changed to true if accessTime was updated
-        if (!entry.changed() && (prevAccessTime() != entry.accessTime()))
-            entry.changed(true);
+        if (!entry.changed() && (prevAccessTime() != entry.accessTime())) entry.changed(true);
 
         // If the entry is changed, write it to the output pipe
         if (entry.changed()) {

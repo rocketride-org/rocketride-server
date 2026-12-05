@@ -64,14 +64,11 @@ struct Names {
 };
 
 /// The calling thread's name in the engine
-std::string engineName() {
-    return std::string{async::getCurrentThreadName()};
-}
+std::string engineName() { return std::string{async::getCurrentThreadName()}; }
 
 /// The calling thread's name in Python; GIL must be held
 std::string pythonName() {
-    return py::cast<std::string>(
-        py::module_::import("threading").attr("current_thread")().attr("name"));
+    return py::cast<std::string>(py::module_::import("threading").attr("current_thread")().attr("name"));
 }
 
 //---------------------------------------------------------------------
@@ -156,9 +153,8 @@ def rr_thread_names_run(name, engine_first):
     thread.join(60)
     return seen[0] if seen else ('<no result>', '<no result>')
 )PY");
-            auto seen = py::module_::import("__main__")
-                            .attr("rr_thread_names_run")(name, engineFirst)
-                            .cast<py::tuple>();
+            auto seen =
+                py::module_::import("__main__").attr("rr_thread_names_run")(name, engineFirst).cast<py::tuple>();
             names.engine = seen[0].cast<std::string>();
             names.python = seen[1].cast<std::string>();
             return {};
@@ -172,8 +168,7 @@ def rr_thread_names_run(name, engine_first):
 // Called from a thread Python started: the engine side of that thread
 PYBIND11_EMBEDDED_MODULE(engtest_thread_names, m) {
     m.def("enter_engine", [](bool engineFirst) {
-        if (engineFirst)
-            (void)engineName();
+        if (engineFirst) (void)engineName();
 
         Names names;
         {
@@ -218,11 +213,10 @@ TEST_CASE("python::thread_names::python_thread_engine_first") {
 //-----------------------------------------------------------------------------
 TEST_CASE("python::thread_names::engine_thread") {
     auto state = std::make_shared<State>();
-    auto thread =
-        std::make_unique<async::Thread>(_location, "rr-engine", [state] {
-            state->names = bothNames();
-            state->done.signal();
-        });
+    auto thread = std::make_unique<async::Thread>(_location, "rr-engine", [state] {
+        state->names = bothNames();
+        state->done.signal();
+    });
     REQUIRE_NO_ERROR(thread->start());
 
     if (!state->done.wait()) {

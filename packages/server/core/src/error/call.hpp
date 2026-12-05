@@ -30,38 +30,26 @@ namespace rocketride::error {
 template <typename Call, typename... Args>
 inline auto call(Location location, Call &&call, Args &&...args) noexcept {
     auto processResult = [&](auto ccode) noexcept {
-        if constexpr (std::is_void_v<
-                          typename std::invoke_result_t<Call, Args...>>)
+        if constexpr (std::is_void_v<typename std::invoke_result_t<Call, Args...>>)
             return ErrorOr<void>{std::move(ccode)};
-        else if constexpr (traits::IsErrorV<
-                               typename std::invoke_result_t<Call, Args...>>)
+        else if constexpr (traits::IsErrorV<typename std::invoke_result_t<Call, Args...>>)
             return ErrorOr<void>{std::move(ccode)};
-        else if constexpr (traits::IsErrorOrV<
-                               typename std::invoke_result_t<Call, Args...>>)
+        else if constexpr (traits::IsErrorOrV<typename std::invoke_result_t<Call, Args...>>)
             return typename std::invoke_result_t<Call, Args...>(std::move(ccode));
         else
-            return ErrorOr<typename std::invoke_result_t<Call, Args...>>{
-                std::move(ccode)};
+            return ErrorOr<typename std::invoke_result_t<Call, Args...>>{std::move(ccode)};
     };
 
     try {
-        if constexpr (std::is_void_v<
-                          typename std::invoke_result_t<Call, Args...>>)
-            return std::invoke(std::forward<Call>(call),
-                               std::forward<Args>(args)...),
-                   ErrorOr<void>{};
-        else if constexpr (traits::IsErrorV<
-                               typename std::invoke_result_t<Call, Args...>>)
-            return ErrorOr<void>{std::invoke(std::forward<Call>(call),
-                                             std::forward<Args>(args)...)};
-        else if constexpr (traits::IsErrorOrV<
-                               typename std::invoke_result_t<Call, Args...>>)
-            return std::invoke(std::forward<Call>(call),
-                               std::forward<Args>(args)...);
+        if constexpr (std::is_void_v<typename std::invoke_result_t<Call, Args...>>)
+            return std::invoke(std::forward<Call>(call), std::forward<Args>(args)...), ErrorOr<void>{};
+        else if constexpr (traits::IsErrorV<typename std::invoke_result_t<Call, Args...>>)
+            return ErrorOr<void>{std::invoke(std::forward<Call>(call), std::forward<Args>(args)...)};
+        else if constexpr (traits::IsErrorOrV<typename std::invoke_result_t<Call, Args...>>)
+            return std::invoke(std::forward<Call>(call), std::forward<Args>(args)...);
         else
             return ErrorOr<typename std::invoke_result_t<Call, Args...>>{
-                std::invoke(std::forward<Call>(call),
-                            std::forward<Args>(args)...)};
+                std::invoke(std::forward<Call>(call), std::forward<Args>(args)...)};
     } catch (const Error &e) {
         return processResult(e);
     } catch (const std::exception &e) {
@@ -71,9 +59,7 @@ inline auto call(Location location, Call &&call, Args &&...args) noexcept {
 
 template <typename Call, typename... Args>
 inline Error callCheck(Location location, Call &&cb, Args &&...args) noexcept {
-    if (auto res =
-            call(location, std::forward<Call>(cb), std::forward<Args>(args)...);
-        res.hasCcode())
+    if (auto res = call(location, std::forward<Call>(cb), std::forward<Args>(args)...); res.hasCcode())
         return std::move(res).ccode();
     return {};
 }

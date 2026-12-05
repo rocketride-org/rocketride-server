@@ -41,8 +41,7 @@ inline void Options::__fromJson(Options &opts, const JsonT &val) noexcept {
     opts.includeFunction = val.lookup("includeFunction", opts.includeFunction);
     opts.includeMemory = val.lookup("includeMemory", opts.includeMemory);
     opts.includeThreadId = val.lookup("includeThreadId", opts.includeThreadId);
-    opts.includeThreadName =
-        val.lookup("includeThreadName", opts.includeThreadName);
+    opts.includeThreadName = val.lookup("includeThreadName", opts.includeThreadName);
 }
 
 // Renders the memory portion
@@ -78,8 +77,7 @@ inline void Options::renderMemory(Buffer &buff) const noexcept {
 
 // Renders a header used in log prefixes
 template <typename Buffer>
-inline void Options::__toString(Buffer &_buff,
-                                const FormatOptions &opts) const noexcept {
+inline void Options::__toString(Buffer &_buff, const FormatOptions &opts) const noexcept {
     if (!opts.noColors()) _buff << decorationColor;
     _buff << '[';
 
@@ -99,16 +97,13 @@ inline void Options::__toString(Buffer &_buff,
     if (includeMemory) renderMemory(buff());
 #ifndef ROCKETRIDE_PLAT_MAC
     if (includeDiskLoad) {
-        if (auto diskLoad = plat::systemDiskUtilization(); !diskLoad.check())
-            _tsb(buff(), diskLoad, "%");
+        if (auto diskLoad = plat::systemDiskUtilization(); !diskLoad.check()) _tsb(buff(), diskLoad, "%");
     }
 #endif
-    if (includeDateTime)
-        buff() << time::formatDateTime(time::nowLocal(), dateTimeFormat);
+    if (includeDateTime) buff() << time::formatDateTime(time::nowLocal(), dateTimeFormat);
 
     if (includeFunction || includeFile) {
-        if (auto location = opts.location())
-            location.toString(buff(), includeFunction, includeFile);
+        if (auto location = opts.location()) location.toString(buff(), includeFunction, includeFile);
     }
 
     _buff << ']';

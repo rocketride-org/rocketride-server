@@ -29,19 +29,16 @@
 
 // Takes a filter reference and a function
 #if ROCKETRIDE_PLAT_WIN
-#define LOGPIPE_EX(pipeType, func, ...) \
-    LOG(ServicePipe, this, func, ":", pipeType.id, __VA_ARGS__)
+#define LOGPIPE_EX(pipeType, func, ...) LOG(ServicePipe, this, func, ":", pipeType.id, __VA_ARGS__)
 #else
-#define LOGPIPE_EX(pipeType, func, ...) \
-    LOG(ServicePipe, this, func, ":", pipeType.id __VA_OPT__(, ) __VA_ARGS__)
+#define LOGPIPE_EX(pipeType, func, ...) LOG(ServicePipe, this, func, ":", pipeType.id __VA_OPT__(, ) __VA_ARGS__)
 #endif
 
 // Uses the current filter and function reference to where this is included
 #if ROCKETRIDE_PLAT_WIN
 #define LOGPIPE(...) LOGPIPE_EX(this->pipeType, __func__, __VA_ARGS__)
 #else
-#define LOGPIPE(...) \
-    LOGPIPE_EX(this->pipeType, __func__ __VA_OPT__(, ) __VA_ARGS__)
+#define LOGPIPE(...) LOGPIPE_EX(this->pipeType, __func__ __VA_OPT__(, ) __VA_ARGS__)
 #endif
 
 //-----------------------------------------------------------------------------
@@ -75,7 +72,6 @@
 #include "./endpoints/python/python.hpp"
 
 #include "./filters/bottom/bottom.hpp"
-
 
 #include "./pipeline/validate_pipeline.hpp"
 

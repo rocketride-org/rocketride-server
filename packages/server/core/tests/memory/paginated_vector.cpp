@@ -26,24 +26,18 @@
 namespace rocketride::memory {
 
 template <typename Type>
-class PaginatedVectorDataSupplierFromVector
-    : public IPaginatedVectorDataSupplier<Type> {
+class PaginatedVectorDataSupplierFromVector : public IPaginatedVectorDataSupplier<Type> {
 public:
     using parent = IPaginatedVectorDataSupplier<Type>;
 
 public:
     // rule of file + destructor
     virtual ~PaginatedVectorDataSupplierFromVector() override {}
-    PaginatedVectorDataSupplierFromVector(const std::vector<Type> &data)
-        : m_data{data} {}
-    PaginatedVectorDataSupplierFromVector(
-        const PaginatedVectorDataSupplierFromVector<Type> &) = default;
-    PaginatedVectorDataSupplierFromVector(
-        PaginatedVectorDataSupplierFromVector<Type> &&) = default;
-    PaginatedVectorDataSupplierFromVector &operator=(
-        const PaginatedVectorDataSupplierFromVector &) = default;
-    PaginatedVectorDataSupplierFromVector &operator=(
-        PaginatedVectorDataSupplierFromVector &&) = default;
+    PaginatedVectorDataSupplierFromVector(const std::vector<Type> &data) : m_data{data} {}
+    PaginatedVectorDataSupplierFromVector(const PaginatedVectorDataSupplierFromVector<Type> &) = default;
+    PaginatedVectorDataSupplierFromVector(PaginatedVectorDataSupplierFromVector<Type> &&) = default;
+    PaginatedVectorDataSupplierFromVector &operator=(const PaginatedVectorDataSupplierFromVector &) = default;
+    PaginatedVectorDataSupplierFromVector &operator=(PaginatedVectorDataSupplierFromVector &&) = default;
 
 public:
     // interface implementation
@@ -65,15 +59,11 @@ public:
      * @param data memory to load page into
      * @return true if load was successful, false otherwise
      */
-    virtual bool loadPage(size_t pageSize, size_t pageNumber,
-                          typename parent::value_type *data) override {
+    virtual bool loadPage(size_t pageSize, size_t pageNumber, typename parent::value_type *data) override {
         if (pageSize == 0) return false;
 
-        size_t maxIndex = (pageSize * (pageNumber + 1) > m_data.size()
-                               ? m_data.size()
-                               : pageSize * (pageNumber + 1));
-        for (size_t index = pageSize * pageNumber; index != maxIndex; ++index)
-            *data++ = m_data[index];
+        size_t maxIndex = (pageSize * (pageNumber + 1) > m_data.size() ? m_data.size() : pageSize * (pageNumber + 1));
+        for (size_t index = pageSize * pageNumber; index != maxIndex; ++index) *data++ = m_data[index];
 
         return true;
     }
@@ -84,12 +74,9 @@ private:
 
 TEST_CASE("PaginatedVector") {
     auto testData =
-        GENERATE(std::make_tuple(10240, 1024, 10, 19, 10),
-                 std::make_tuple(102400, 10240, 10, 19, 10),
-                 std::make_tuple(102400, 1024, 100, 199, 10),
-                 std::make_tuple(102400, 10000, 11, 21, 10),
-                 std::make_tuple(102400, 1024, 100, 199, 10),
-                 std::make_tuple(1024000, 1000, 1024, 2047, 100)
+        GENERATE(std::make_tuple(10240, 1024, 10, 19, 10), std::make_tuple(102400, 10240, 10, 19, 10),
+                 std::make_tuple(102400, 1024, 100, 199, 10), std::make_tuple(102400, 10000, 11, 21, 10),
+                 std::make_tuple(102400, 1024, 100, 199, 10), std::make_tuple(1024000, 1000, 1024, 2047, 100)
                  // , std::make_tuple(10240000, 10000, 1024, 2047, 1000)
         );
 
@@ -109,8 +96,7 @@ TEST_CASE("PaginatedVector") {
 
         std::vector<int> d(KVectorSize);
         std::iota(d.begin(), d.end(), 0);
-        auto pvds =
-            std::make_shared<PaginatedVectorDataSupplierFromVector<int>>(d);
+        auto pvds = std::make_shared<PaginatedVectorDataSupplierFromVector<int>>(d);
 
         Vector v{KPageSize, pvds};
 
@@ -120,8 +106,7 @@ TEST_CASE("PaginatedVector") {
         REQUIRE(v.pageSize() == KPageSize);
 
         // forward check using operator[]
-        for (size_t index = 0; index != v.size(); ++index)
-            REQUIRE(v[index] == index);
+        for (size_t index = 0; index != v.size(); ++index) REQUIRE(v[index] == index);
         // it should be KPageLoad1
         REQUIRE(v.getPageLoadCount() == KPageLoad1);
 
@@ -136,23 +121,19 @@ TEST_CASE("PaginatedVector") {
         // forward iterator check
         {
             size_t index = 0;
-            for (Vector::iterator it = v.begin(); it != v.end(); ++it, ++index)
-                REQUIRE(*it == index);
+            for (Vector::iterator it = v.begin(); it != v.end(); ++it, ++index) REQUIRE(*it == index);
             --index;
             for (Vector::iterator it = v.end() - 1;; --it, --index) {
                 REQUIRE(*it == index);
                 if (it == v.begin()) break;
             }
             index = 0;
-            for (Vector::iterator it = v.begin(); it < v.end();
-                 it += KStep, index += KStep)
-                REQUIRE(*it == index);
+            for (Vector::iterator it = v.begin(); it < v.end(); it += KStep, index += KStep) REQUIRE(*it == index);
         }
         // reverse iterator check
         {
             size_t index = KVectorSize - 1;
-            for (Vector::reverse_iterator it = v.rbegin(); it != v.rend();
-                 ++it, --index) {
+            for (Vector::reverse_iterator it = v.rbegin(); it != v.rend(); ++it, --index) {
                 REQUIRE(*it == index);
                 REQUIRE(*(it.base() - 1) == index);
             }
@@ -186,8 +167,7 @@ TEST_CASE("PaginatedVector") {
         REQUIRE(v.size() == KVectorSize);
 
         // forward check using operator[]
-        for (size_t index = 0; index != v.size(); ++index)
-            REQUIRE(v[index] == index);
+        for (size_t index = 0; index != v.size(); ++index) REQUIRE(v[index] == index);
 
         // reverse check using operator[]
         for (size_t index = v.size() - 1; true; --index) {
@@ -198,23 +178,19 @@ TEST_CASE("PaginatedVector") {
         // forward iterator check
         {
             size_t index = 0;
-            for (Vector::iterator it = v.begin(); it != v.end(); ++it, ++index)
-                REQUIRE(*it == index);
+            for (Vector::iterator it = v.begin(); it != v.end(); ++it, ++index) REQUIRE(*it == index);
             --index;
             for (Vector::iterator it = v.end() - 1;; --it, --index) {
                 REQUIRE(*it == index);
                 if (it == v.begin()) break;
             }
             index = 0;
-            for (Vector::iterator it = v.begin(); it < v.end();
-                 it += 10, index += 10)
-                REQUIRE(*it == index);
+            for (Vector::iterator it = v.begin(); it < v.end(); it += 10, index += 10) REQUIRE(*it == index);
         }
         // reverse iterator check
         {
             size_t index = KVectorSize - 1;
-            for (Vector::reverse_iterator it = v.rbegin(); it != v.rend();
-                 ++it, --index) {
+            for (Vector::reverse_iterator it = v.rbegin(); it != v.rend(); ++it, --index) {
                 REQUIRE(*it == index);
                 REQUIRE(*(it.base() - 1) == index);
             }
@@ -244,10 +220,8 @@ TEST_CASE("PaginatedVector") {
         using Vector = PaginatedVector<std::string>;
 
         std::vector<std::string> d(KVectorSize);
-        for (size_t index = 0; index != KVectorSize; ++index)
-            d[index] = std::to_string(index);
-        auto pvds = std::make_shared<
-            PaginatedVectorDataSupplierFromVector<std::string>>(d);
+        for (size_t index = 0; index != KVectorSize; ++index) d[index] = std::to_string(index);
+        auto pvds = std::make_shared<PaginatedVectorDataSupplierFromVector<std::string>>(d);
 
         Vector v{KPageSize, pvds};
 
@@ -257,8 +231,7 @@ TEST_CASE("PaginatedVector") {
         REQUIRE(v.pageSize() == KPageSize);
 
         // forward check using operator[]
-        for (size_t index = 0; index != v.size(); ++index)
-            REQUIRE(v[index] == std::to_string(index));
+        for (size_t index = 0; index != v.size(); ++index) REQUIRE(v[index] == std::to_string(index));
         // it should be KPageLoad1
         REQUIRE(v.getPageLoadCount() == KPageLoad1);
 
@@ -273,23 +246,20 @@ TEST_CASE("PaginatedVector") {
         // forward iterator check
         {
             size_t index = 0;
-            for (Vector::iterator it = v.begin(); it != v.end(); ++it, ++index)
-                REQUIRE(*it == std::to_string(index));
+            for (Vector::iterator it = v.begin(); it != v.end(); ++it, ++index) REQUIRE(*it == std::to_string(index));
             --index;
             for (Vector::iterator it = v.end() - 1;; --it, --index) {
                 REQUIRE(*it == std::to_string(index));
                 if (it == v.begin()) break;
             }
             index = 0;
-            for (Vector::iterator it = v.begin(); it < v.end();
-                 it += KStep, index += KStep)
+            for (Vector::iterator it = v.begin(); it < v.end(); it += KStep, index += KStep)
                 REQUIRE(*it == std::to_string(index));
         }
         // reverse iterator check
         {
             size_t index = KVectorSize - 1;
-            for (Vector::reverse_iterator it = v.rbegin(); it != v.rend();
-                 ++it, --index) {
+            for (Vector::reverse_iterator it = v.rbegin(); it != v.rend(); ++it, --index) {
                 REQUIRE(*it == std::to_string(index));
                 REQUIRE(*(it.base() - 1) == std::to_string(index));
             }
@@ -317,16 +287,14 @@ TEST_CASE("PaginatedVector") {
 
         Vector v;
         v.resize(KVectorSize);
-        for (size_t index = 0; index != KVectorSize; ++index)
-            v[index] = std::to_string(index);
+        for (size_t index = 0; index != KVectorSize; ++index) v[index] = std::to_string(index);
 
         // general checks
         REQUIRE(v.empty() == false);
         REQUIRE(v.size() == KVectorSize);
 
         // forward check using operator[]
-        for (size_t index = 0; index != v.size(); ++index)
-            REQUIRE(v[index] == std::to_string(index));
+        for (size_t index = 0; index != v.size(); ++index) REQUIRE(v[index] == std::to_string(index));
 
         // reverse check using operator[]
         for (size_t index = v.size() - 1; true; --index) {
@@ -337,23 +305,20 @@ TEST_CASE("PaginatedVector") {
         // forward iterator check
         {
             size_t index = 0;
-            for (Vector::iterator it = v.begin(); it != v.end(); ++it, ++index)
-                REQUIRE(*it == std::to_string(index));
+            for (Vector::iterator it = v.begin(); it != v.end(); ++it, ++index) REQUIRE(*it == std::to_string(index));
             --index;
             for (Vector::iterator it = v.end() - 1;; --it, --index) {
                 REQUIRE(*it == std::to_string(index));
                 if (it == v.begin()) break;
             }
             index = 0;
-            for (Vector::iterator it = v.begin(); it < v.end();
-                 it += KStep, index += KStep)
+            for (Vector::iterator it = v.begin(); it < v.end(); it += KStep, index += KStep)
                 REQUIRE(*it == std::to_string(index));
         }
         // reverse iterator check
         {
             size_t index = KVectorSize - 1;
-            for (Vector::reverse_iterator it = v.rbegin(); it != v.rend();
-                 ++it, --index) {
+            for (Vector::reverse_iterator it = v.rbegin(); it != v.rend(); ++it, --index) {
                 REQUIRE(*it == std::to_string(index));
                 REQUIRE(*(it.base() - 1) == std::to_string(index));
             }

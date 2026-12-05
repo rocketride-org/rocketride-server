@@ -112,15 +112,12 @@ public:
             uint32_t flags = 0;
 
             // Get the parameters
-            if (auto ccode =
-                    include.lookupAssign("path", path) ||
-                    include.lookupAssign("classify", flagClassify) ||
-                    include.lookupAssign("index", flagIndex) ||
-                    include.lookupAssign("ocr", flagOcr) ||
-                    include.lookupAssign("imageEnhancement", flagMagick) ||
-                    include.lookupAssign("signing", flagSign) ||
-                    include.lookupAssign("permissions", flagPermissions) ||
-                    include.lookupAssign("vectorize", flagVectorize))
+            if (auto ccode = include.lookupAssign("path", path) || include.lookupAssign("classify", flagClassify) ||
+                             include.lookupAssign("index", flagIndex) || include.lookupAssign("ocr", flagOcr) ||
+                             include.lookupAssign("imageEnhancement", flagMagick) ||
+                             include.lookupAssign("signing", flagSign) ||
+                             include.lookupAssign("permissions", flagPermissions) ||
+                             include.lookupAssign("vectorize", flagVectorize))
                 return ccode;
 
             // Setup the flags
@@ -193,15 +190,13 @@ public:
         // If there are explicit inclusions but they don't match this path,
         // exclude If there are no explicit inclusions, everything is included
         // by default
-        if (m_includes && !m_includes.matches(path, flags))
-            return excluded("Not explicitly included");
+        if (m_includes && !m_includes.matches(path, flags)) return excluded("Not explicitly included");
 
         // If there are explicit exclusions and they match this path, exclude
         if (m_excludes.matches(path)) return excluded("Explicitly excluded");
 
         // Determine if this is a removable drive
-        if (m_excludeExternalDrives && file::isOnRemovableDrive(path))
-            return excluded("On external drive");
+        if (m_excludeExternalDrives && file::isOnRemovableDrive(path)) return excluded("On external drive");
 
         // Otherwise, included
         LOGT("Included: {} [{}]", path, flags);
@@ -219,11 +214,9 @@ public:
             uint32_t flags = 0;
             // If the last rule (file name rule) is exact and the exclude
             // matches to the path
-            if (exclude.rule(exclude.ruleCount() - 1).type ==
-                    glob::Glob::Rule::Type::EXACT &&
+            if (exclude.rule(exclude.ruleCount() - 1).type == glob::Glob::Rule::Type::EXACT &&
                 exclude.matches(path, flags)) {
-                LOGT("Excluded: {} (Explicitly excluded by absolute rule {})",
-                     path, exclude.pattern());
+                LOGT("Excluded: {} (Explicitly excluded by absolute rule {})", path, exclude.pattern());
                 return true;
             }
         }
@@ -250,8 +243,7 @@ public:
     ///		Default to normalizing the case which will essentially
     ///		make sure the drive letter is uppercased
     //-------------------------------------------------------------
-    ErrorOr<std::vector<Path>> resolve(
-        bool normalizeCase = true) const noexcept {
+    ErrorOr<std::vector<Path>> resolve(bool normalizeCase = true) const noexcept {
         // Walk the includes, extract out the raw paths with wildcards stripped
         std::vector<Path> targetPaths;
 
@@ -259,10 +251,8 @@ public:
 #if ROCKETRIDE_PLAT_WIN
         // If this is on a file system and on windows normalize the case
         // to what exists on disk
-        if ((m_caps & url::UrlConfig::PROTOCOL_CAPS::FILESYSTEM) &&
-            withinPath && normalizeCase) {
-            if (auto normalized = normalizePathCase(withinPath))
-                withinPath = std::move(*normalized);
+        if ((m_caps & url::UrlConfig::PROTOCOL_CAPS::FILESYSTEM) && withinPath && normalizeCase) {
+            if (auto normalized = normalizePathCase(withinPath)) withinPath = std::move(*normalized);
         }
 #endif
 
@@ -272,10 +262,8 @@ public:
 #if ROCKETRIDE_PLAT_WIN
             // If this is on a file system and on windows normalize the case
             // to what exists on disk
-            if ((m_caps & url::UrlConfig::PROTOCOL_CAPS::FILESYSTEM) && path &&
-                normalizeCase) {
-                if (auto normalized = normalizePathCase(path))
-                    path = std::move(*normalized);
+            if ((m_caps & url::UrlConfig::PROTOCOL_CAPS::FILESYSTEM) && path && normalizeCase) {
+                if (auto normalized = normalizePathCase(path)) path = std::move(*normalized);
             }
 #endif
 
@@ -334,8 +322,7 @@ public:
                 targetPath /= component;
 
                 // If this has a wildcard, stop here
-                if (component.find('*') != string::npos ||
-                    component.find('?') != string::npos ||
+                if (component.find('*') != string::npos || component.find('?') != string::npos ||
                     component.find('[') != string::npos)
                     break;
             }
@@ -360,8 +347,7 @@ public:
 
         // Walk through all the paths
         std::vector<Path> paths;
-        for (auto targetIndex = 0; targetIndex < targetPaths.size();
-             targetIndex++) {
+        for (auto targetIndex = 0; targetIndex < targetPaths.size(); targetIndex++) {
             // Say we did not find it
             int32_t parentIndex = targetIndex;
 
@@ -369,8 +355,7 @@ public:
             for (auto index = 0; index < targetPaths.size(); index++) {
                 // If this is a child of some other parent path, set it
                 if (index != targetIndex) {
-                    if (targetPaths[targetIndex].isChildOf(
-                            targetPaths[index])) {
+                    if (targetPaths[targetIndex].isChildOf(targetPaths[index])) {
                         parentIndex = index;
                     }
                 }
@@ -401,41 +386,30 @@ public:
     ///	@param[in]	service
     ///		The services key to load
     //-------------------------------------------------------------
-    static Error loadSelections(Selections &selections,
-                                json::Value &service) noexcept {
+    static Error loadSelections(Selections &selections, json::Value &service) noexcept {
         Text type;
         if (auto ccode = service.lookupAssign("type", type)) return ccode;
 
-        if (type == "smb" || type == "filesys")
-            selections.m_caseAware = plat::PathCaseMode;
+        if (type == "smb" || type == "filesys") selections.m_caseAware = plat::PathCaseMode;
 
         // check for available shares on a server if needed
         if (type == "smb") {
             if (selections.m_shareConfig.names.empty())
-                return APERRL(
-                    ServiceSmb, Ec::InvalidParam,
-                    "Invalid param: can not find a share on this server");
+                return APERRL(ServiceSmb, Ec::InvalidParam, "Invalid param: can not find a share on this server");
 
-            if (auto ccode =
-                    modifyIncludeAndExclude(selections.m_shareConfig, service))
-                return ccode;
+            if (auto ccode = modifyIncludeAndExclude(selections.m_shareConfig, service)) return ccode;
         }
 
         // Get the capability flags
-        if (auto ccode = url::UrlConfig::getCaps(type, selections.m_caps))
-            return ccode;
+        if (auto ccode = url::UrlConfig::getCaps(type, selections.m_caps)) return ccode;
 
         // Add the includes/excludes
-        if (auto ccode = selections.addIncludes(service) ||
-                         selections.addExcludes(service))
-            return ccode;
+        if (auto ccode = selections.addIncludes(service) || selections.addExcludes(service)) return ccode;
 
         // Check if we are rescanning a specific folder
         if (service["parameters"].isMember("withinPath"))
             // Make the full UNC path for Samba source
-            selections.m_withinPath =
-                (type == "smb" ? "//" : "") +
-                service["parameters"]["withinPath"].asString();
+            selections.m_withinPath = (type == "smb" ? "//" : "") + service["parameters"]["withinPath"].asString();
 
         return {};
     }
@@ -450,8 +424,7 @@ public:
     /// @param[in/out] service
     ///    The services key to modify
     //-------------------------------------------------------------
-    static Error modifyIncludeAndExclude(const file::smb::Share &m_shareConfig,
-                                         json::Value &service) noexcept {
+    static Error modifyIncludeAndExclude(const file::smb::Share &m_shareConfig, json::Value &service) noexcept {
         // Get the include section
         auto includes = service["include"];
         // Get the exclude section
@@ -472,27 +445,21 @@ public:
             bool flagVectorize = false;
 
             // Get the parameters
-            if (auto ccode =
-                    include.lookupAssign("path", path) ||
-                    include.lookupAssign("classify", flagClassify) ||
-                    include.lookupAssign("index", flagIndex) ||
-                    include.lookupAssign("ocr", flagOcr) ||
-                    include.lookupAssign("imageEnhancement", flagMagick) ||
-                    include.lookupAssign("signing", flagSign) ||
-                    include.lookupAssign("permissions", flagPermissions) ||
-                    include.lookupAssign("vectorize", flagVectorize))
+            if (auto ccode = include.lookupAssign("path", path) || include.lookupAssign("classify", flagClassify) ||
+                             include.lookupAssign("index", flagIndex) || include.lookupAssign("ocr", flagOcr) ||
+                             include.lookupAssign("imageEnhancement", flagMagick) ||
+                             include.lookupAssign("signing", flagSign) ||
+                             include.lookupAssign("permissions", flagPermissions) ||
+                             include.lookupAssign("vectorize", flagVectorize))
                 return ccode;
 
             Path uncPath = {path};
             if (!uncPath.isUnc())
-                return APERRL(ServiceSmb, Ec::InvalidParam,
-                              "Include path in not UNC-formatted", path);
+                return APERRL(ServiceSmb, Ec::InvalidParam, "Include path in not UNC-formatted", path);
 
             if (uncPath.count() >= 2 && uncPath.at(0) == m_shareConfig.server) {
                 glob::Glob matcher;
-                if (auto ccode = glob::createPathMatcher(
-                        uncPath.at(1), 0, matcher, plat::PathCaseMode))
-                    return ccode;
+                if (auto ccode = glob::createPathMatcher(uncPath.at(1), 0, matcher, plat::PathCaseMode)) return ccode;
 
                 glob::Globs includes;
                 includes.add(std::move(matcher));
@@ -503,12 +470,8 @@ public:
 
                         obj["path"] =
                             uncPath.count() > 2
-                                ? string::format("\\\\{}\\{}\\{}",
-                                                 m_shareConfig.server,
-                                                 shareName, uncPath.subpth(2))
-                                : string::format("\\\\{}\\{}",
-                                                 m_shareConfig.server,
-                                                 shareName);
+                                ? string::format("\\\\{}\\{}\\{}", m_shareConfig.server, shareName, uncPath.subpth(2))
+                                : string::format("\\\\{}\\{}", m_shareConfig.server, shareName);
                         obj["classify"] = flagClassify;
                         obj["index"] = flagIndex;
                         obj["ocr"] = flagOcr;
@@ -537,14 +500,11 @@ public:
 
             Path uncPath = {path};
             if (!uncPath.isUnc())
-                return APERRL(ServiceSmb, Ec::InvalidParam,
-                              "Exclude path in not UNC-formatted", path);
+                return APERRL(ServiceSmb, Ec::InvalidParam, "Exclude path in not UNC-formatted", path);
 
             if (uncPath.count() >= 2 && uncPath.at(0) == m_shareConfig.server) {
                 glob::Glob matcher;
-                if (auto ccode = glob::createPathMatcher(
-                        uncPath.at(1), 0, matcher, plat::PathCaseMode))
-                    return ccode;
+                if (auto ccode = glob::createPathMatcher(uncPath.at(1), 0, matcher, plat::PathCaseMode)) return ccode;
 
                 glob::Globs excludes;
                 excludes.add(std::move(matcher));
@@ -555,12 +515,8 @@ public:
 
                         obj["path"] =
                             uncPath.count() > 2
-                                ? string::format("\\\\{}\\{}\\{}",
-                                                 m_shareConfig.server,
-                                                 shareName, uncPath.subpth(2))
-                                : string::format("\\\\{}\\{}",
-                                                 m_shareConfig.server,
-                                                 shareName);
+                                ? string::format("\\\\{}\\{}\\{}", m_shareConfig.server, shareName, uncPath.subpth(2))
+                                : string::format("\\\\{}\\{}", m_shareConfig.server, shareName);
                         // Append this exclude to the new array
                         newExcludes.append(obj);
                     }
@@ -592,9 +548,7 @@ public:
         boost::crc_32_type crc;
         auto process_glob = [&crc](const glob::Glob &glob) {
             auto pattern = glob.pattern();
-            crc.process_bytes(
-                pattern.data(),
-                pattern.size() * sizeof(decltype(pattern)::value_type));
+            crc.process_bytes(pattern.data(), pattern.size() * sizeof(decltype(pattern)::value_type));
 
             auto flags = glob.flags();
             crc.process_bytes(&flags, sizeof(flags));
@@ -607,13 +561,9 @@ public:
         return crc.checksum();
     }
 
-    void setExcludeExternalDrives(bool flag) noexcept {
-        m_excludeExternalDrives = flag;
-    }
+    void setExcludeExternalDrives(bool flag) noexcept { m_excludeExternalDrives = flag; }
 
-    void setshareConfig(const file::smb::Share &share) noexcept {
-        m_shareConfig = share;
-    }
+    void setshareConfig(const file::smb::Share &share) noexcept { m_shareConfig = share; }
 
 private:
     //-------------------------------------------------------------
@@ -626,15 +576,13 @@ private:
     /// @param[in]	flags
     ///		The glob flags
     //-------------------------------------------------------------
-    Error addPattern(glob::Globs &patterns, Text pattern,
-                     uint32_t flags) noexcept {
+    Error addPattern(glob::Globs &patterns, Text pattern, uint32_t flags) noexcept {
         // While we have a leading /, \ or space
         Text::size_type i = 0;
         for (; i < pattern.size(); ++i) {
             if (pattern[i] == '/' || pattern[i] == '\\') {
                 // stop if we have leading UNC \\ or //
-                if (i + 1 < pattern.size() && pattern[i] == pattern[i + 1])
-                    break;
+                if (i + 1 < pattern.size() && pattern[i] == pattern[i + 1]) break;
             }
             // stop if not space
             else if (pattern[i] != ' ') {
@@ -667,9 +615,7 @@ private:
 
         // Create a glob matcher
         glob::Glob matcher;
-        if (auto ccode = glob::createPathMatcher(pattern, flags, matcher,
-                                                    m_caseAware))
-            return ccode;
+        if (auto ccode = glob::createPathMatcher(pattern, flags, matcher, m_caseAware)) return ccode;
 
         // This happens if the platform invalidated this include, ignore
         // it with no error code otherwise we'll fail to add an include path

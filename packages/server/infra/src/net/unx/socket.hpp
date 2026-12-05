@@ -45,8 +45,7 @@ public:
 
             // Send it (check for EINTR)
             while (true) {
-                auto sentSize =
-                    ::send(m_hSocket, data.cast<char>(), data.sizeAs<int>(), 0);
+                auto sentSize = ::send(m_hSocket, data.cast<char>(), data.sizeAs<int>(), 0);
                 // If it had a non-EINTR error, stop
                 if (sentSize < 0) {
                     if (errno == EINTR && !async::cancelled()) {
@@ -69,8 +68,7 @@ public:
         while (data) {
             // Receive as much as we can (check for EINTR)
             while (true) {
-                auto recvSize =
-                    ::recv(m_hSocket, data.cast<char>(), data.sizeAs<int>(), 0);
+                auto recvSize = ::recv(m_hSocket, data.cast<char>(), data.sizeAs<int>(), 0);
                 if (recvSize < 0) {
                     if (errno == EINTR && !async::cancelled()) {
                         LOGT("Receive returned EINTR; retrying");
@@ -105,12 +103,10 @@ public:
 
         // Resolve the server address and port
         struct addrinfo *result = nullptr;
-        if (auto socketStatus =
-                ::getaddrinfo(address, _ts(port), &hints, &result))
+        if (auto socketStatus = ::getaddrinfo(address, _ts(port), &hints, &result))
             return APERRT(errno, "getaddrinfo", address, port);
 
-        auto releaseGuard =
-            util::Guard{[&]() noexcept { ::freeaddrinfo(result); }};
+        auto releaseGuard = util::Guard{[&]() noexcept { ::freeaddrinfo(result); }};
 
         // getaddrinfo returns a list of address structures.
         // Try each address until we successfully connect.
@@ -118,8 +114,7 @@ public:
         // next address.
         Error ccode;
         for (rp = result; rp != NULL; rp = rp->ai_next) {
-            auto sfd =
-                ::socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+            auto sfd = ::socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
             if (sfd == -1) continue;
 
             auto closeGuard = util::Guard{[&]() noexcept { ::close(sfd); }};
@@ -133,13 +128,11 @@ public:
             int iResult;
 
             // Set send
-            iResult = ::setsockopt(sfd, SOL_SOCKET, SO_RCVTIMEO,
-                                   (char *)&timeout, sizeof(timeout));
+            iResult = ::setsockopt(sfd, SOL_SOCKET, SO_RCVTIMEO, (char *)&timeout, sizeof(timeout));
             if (iResult) APERRL(Error, errno, "setsockopt SO_RCVTIMEO");
 
             // Set recv
-            iResult = ::setsockopt(sfd, SOL_SOCKET, SO_SNDTIMEO,
-                                   (char *)&timeout, sizeof(timeout));
+            iResult = ::setsockopt(sfd, SOL_SOCKET, SO_SNDTIMEO, (char *)&timeout, sizeof(timeout));
             if (iResult) APERRL(Error, errno, "setsockopt SO_SNDTIMEO");
 
             // check the options were set correctly - recieve
@@ -147,27 +140,21 @@ public:
             struct timeval timeoutGetSend;
             {
                 socklen_t optLen = sizeof(timeoutGetRec);
-                iResult = ::getsockopt(sfd, SOL_SOCKET, SO_RCVTIMEO,
-                                       (char *)&timeoutGetRec, &optLen);
+                iResult = ::getsockopt(sfd, SOL_SOCKET, SO_RCVTIMEO, (char *)&timeoutGetRec, &optLen);
 
-                if (iResult)
-                    APERRL(Error, errno, "getsockopt SO_RCVTIMEO failed");
+                if (iResult) APERRL(Error, errno, "getsockopt SO_RCVTIMEO failed");
             }
 
             // check the options were set correctly - send
             {
                 socklen_t optLen = sizeof(timeoutGetSend);
-                iResult = ::getsockopt(sfd, SOL_SOCKET, SO_SNDTIMEO,
-                                       (char *)&timeoutGetSend, &optLen);
+                iResult = ::getsockopt(sfd, SOL_SOCKET, SO_SNDTIMEO, (char *)&timeoutGetSend, &optLen);
 
-                if (iResult)
-                    APERRL(Error, errno, "getsockopt SO_SNDTIMEO failed");
+                if (iResult) APERRL(Error, errno, "getsockopt SO_SNDTIMEO failed");
             }
             // Verify timeouts are what we want them to be
-            if (timeoutGetRec.tv_sec != timeout.tv_sec ||
-                timeoutGetSend.tv_sec != timeout.tv_sec)
-                APERRL(Error, errno,
-                       "Timeouts on socket were not set properly");
+            if (timeoutGetRec.tv_sec != timeout.tv_sec || timeoutGetSend.tv_sec != timeout.tv_sec)
+                APERRL(Error, errno, "Timeouts on socket were not set properly");
 
             // After sockets option are defined establish connection (check for
             // EINTR)

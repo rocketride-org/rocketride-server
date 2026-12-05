@@ -59,8 +59,7 @@ inline ErrorOr<Text> readLine() noexcept {
 
     while (true) {
         // Blocking read from stdin
-        BOOL success =
-            ::ReadFile(hStdin, buffer, CHUNK_SIZE, &bytesRead, nullptr);
+        BOOL success = ::ReadFile(hStdin, buffer, CHUNK_SIZE, &bytesRead, nullptr);
 
         if (!success) {
             DWORD error = ::GetLastError();
@@ -127,13 +126,11 @@ inline void readMonitor() noexcept {
         DWORD available = 0;
 
         // PeekNamedPipe doesn't consume data, just checks status
-        if (!::PeekNamedPipe(hStdin, nullptr, 0, nullptr, &available,
-                             nullptr)) {
+        if (!::PeekNamedPipe(hStdin, nullptr, 0, nullptr, &available, nullptr)) {
             DWORD error = ::GetLastError();
 
             // Check for closure conditions
-            if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF ||
-                error == ERROR_INVALID_HANDLE) {
+            if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF || error == ERROR_INVALID_HANDLE) {
                 // stdin closed - return to caller
                 return;
             }

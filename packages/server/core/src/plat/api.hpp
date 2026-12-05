@@ -31,8 +31,7 @@ inline Text env(const Text &key) noexcept {
     // If we use getenv instead here, we may not see environment variables set
     // via SetEnvironmentVariableA
     char buffer[1024];
-    if (auto res = ::GetEnvironmentVariableA(key, buffer, sizeof(buffer));
-        res && res < sizeof(buffer))
+    if (auto res = ::GetEnvironmentVariableA(key, buffer, sizeof(buffer)); res && res < sizeof(buffer))
         return Text{buffer, res};
 #else
 #if ROCKETRIDE_PLAT_LIN
@@ -62,15 +61,13 @@ inline void setEnv(const Text &key, const Text &value) noexcept {
 
 // Parse account name from NetBIOS username (e.g. "domain\user")
 inline Text accountFromUsername(TextView username) noexcept {
-    if (auto comps = string::view::splitAtToken(username, '\\'); comps.right)
-        return comps.right;
+    if (auto comps = string::view::splitAtToken(username, '\\'); comps.right) return comps.right;
     return username;
 }
 
 // Parse domain name from NetBIOS username (e.g. "domain\user")
 inline Text domainFromUsername(TextView username) noexcept {
-    if (auto comps = string::view::splitAtToken(username, '\\'); comps.right)
-        return comps.left;
+    if (auto comps = string::view::splitAtToken(username, '\\'); comps.right) return comps.left;
     return {};
 }
 

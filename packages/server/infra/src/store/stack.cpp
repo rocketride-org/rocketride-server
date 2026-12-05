@@ -40,17 +40,12 @@ Error IServiceEndpoint::buildBreakpoints() noexcept {
 
     for (const auto &bp : breakpoints) {
         // Make sure it is valid
-        if (!bp.isMember("from") || !bp["from"].isString())
-            continue;  // skip invalid entries
+        if (!bp.isMember("from") || !bp["from"].isString()) continue;  // skip invalid entries
 
         // Get the breakpoint
         std::string from = bp["from"].asString();
-        std::string to = bp.isMember("to") && bp["to"].isString()
-                             ? bp["to"].asString()
-                             : any;
-        std::string lane = bp.isMember("lane") && bp["lane"].isString()
-                               ? bp["lane"].asString()
-                               : any;
+        std::string to = bp.isMember("to") && bp["to"].isString() ? bp["to"].asString() : any;
+        std::string lane = bp.isMember("lane") && bp["lane"].isString() ? bp["lane"].asString() : any;
 
         // Put it into the breakpoint list
         debugger.taskBreakpointAdd(from, to, lane);
@@ -128,10 +123,9 @@ Error IServiceEndpoint::getPipeFilters(IPipeFilters &filters) noexcept {
 ///		The region's pipeStack indices in topological order, or
 ///		Ec::InvalidParam if the region contains a cycle.
 //-------------------------------------------------------------------------
-ErrorOr<std::vector<int>> computeLifecycleOrder(
-    const std::vector<std::tuple<int, int, std::string>> &connections, int root,
-    const std::unordered_set<int> &barriers,
-    const std::unordered_set<int> &claimed) noexcept {
+ErrorOr<std::vector<int>> computeLifecycleOrder(const std::vector<std::tuple<int, int, std::string>> &connections,
+                                                int root, const std::unordered_set<int> &barriers,
+                                                const std::unordered_set<int> &claimed) noexcept {
     const int SOURCE = -1;
 
     // Collect the graph once. nodeOrder keeps real node indices in first-seen
@@ -203,8 +197,7 @@ ErrorOr<std::vector<int>> computeLifecycleOrder(
         // restart the scan. Scanning nodeOrder (not a hash set) is what makes
         // the output deterministic for a given input.
         for (int node : nodeOrder) {
-            if (!reachable.count(node) || emitted.count(node) || inDegree[node])
-                continue;
+            if (!reachable.count(node) || emitted.count(node) || inDegree[node]) continue;
 
             emitted.insert(node);
             order.push_back(node);
@@ -240,19 +233,16 @@ ErrorOr<std::vector<int>> computeLifecycleOrder(
 ///		sub-pipeline must be exclusively its own - it may not data-reach a
 ///		node owned by the main flow (rejected).
 //-------------------------------------------------------------------------
-ErrorOr<LifecycleRegions> computeLifecycleRegions(
-    const std::vector<std::tuple<int, int, std::string>> &connections,
-    const std::vector<int> &invokedNodes,
-    const std::vector<std::string> &nodeLabels) noexcept {
+ErrorOr<LifecycleRegions> computeLifecycleRegions(const std::vector<std::tuple<int, int, std::string>> &connections,
+                                                  const std::vector<int> &invokedNodes,
+                                                  const std::vector<std::string> &nodeLabels) noexcept {
     const int SOURCE = -1;
 
     // Name a node for a rejection message: its display label when we have one,
     // otherwise its index (unit tests call this without labels).
     auto nameOf = localfcn(int index)->std::string {
         if (index == SOURCE) return "the pipeline source";
-        if (index >= 0 && index < (int)nodeLabels.size() &&
-            !nodeLabels[index].empty())
-            return nodeLabels[index];
+        if (index >= 0 && index < (int)nodeLabels.size() && !nodeLabels[index].empty()) return nodeLabels[index];
         return std::to_string(index);
     };
 
@@ -286,20 +276,17 @@ ErrorOr<LifecycleRegions> computeLifecycleRegions(
     // edges from each root, stopping at other control roots (their sub-pipelines
     // belong to them), and reject if a head-owned node is reached.
     std::unordered_map<int, std::vector<int>> dataAdj;
-    for (const auto &conn : connections)
-        dataAdj[std::get<0>(conn)].push_back(std::get<1>(conn));
+    for (const auto &conn : connections) dataAdj[std::get<0>(conn)].push_back(std::get<1>(conn));
     for (int rootIndex : rootOrder) {
         std::unordered_set<int> seen;
-        std::vector<int> stack(dataAdj[rootIndex].begin(),
-                               dataAdj[rootIndex].end());
+        std::vector<int> stack(dataAdj[rootIndex].begin(), dataAdj[rootIndex].end());
         while (!stack.empty()) {
             int node = stack.back();
             stack.pop_back();
             if (node == rootIndex || node == SOURCE) continue;
             if (!seen.insert(node).second) continue;
             if (headClaimed.count(node))
-                return APERR(Ec::InvalidParam, "Control node", nameOf(rootIndex),
-                             "reaches node", nameOf(node),
+                return APERR(Ec::InvalidParam, "Control node", nameOf(rootIndex), "reaches node", nameOf(node),
                              "that the main flow owns; a control node's "
                              "sub-pipeline must not be shared with the main "
                              "pipeline or another start");
@@ -311,22 +298,19 @@ ErrorOr<LifecycleRegions> computeLifecycleRegions(
     for (int rootIndex : rootOrder) {
         // Computed against the head's claim only, so a control-vs-control
         // overlap stays visible (both regions contain the shared node).
-        auto region =
-            computeLifecycleOrder(connections, rootIndex, controlRoots, headClaimed);
+        auto region = computeLifecycleOrder(connections, rootIndex, controlRoots, headClaimed);
         if (!region) return region.ccode();
 
         for (int node : *region) {
             auto it = ownerOf.find(node);
             if (it != ownerOf.end())
-                return APERR(Ec::InvalidParam, "Pipeline node", nameOf(node),
-                             "is reachable from two control roots (",
+                return APERR(Ec::InvalidParam, "Pipeline node", nameOf(node), "is reachable from two control roots (",
                              nameOf(it->second), "and", nameOf(rootIndex),
                              ") - a node has exactly one lifecycle owner");
             ownerOf.emplace(node, rootIndex);
         }
 
-        if (!region->empty())
-            regions.control.emplace_back(rootIndex, std::move(*region));
+        if (!region->empty()) regions.control.emplace_back(rootIndex, std::move(*region));
     }
 
     // A control root that owns a sub-pipeline must not itself be data-fed: its
@@ -338,8 +322,7 @@ ErrorOr<LifecycleRegions> computeLifecycleRegions(
         auto it = ownerOf.find(region.first);
         if (it != ownerOf.end())
             return APERR(Ec::InvalidParam, "Control node", nameOf(region.first),
-                         "drives a sub-pipeline and is also data-fed (owned by",
-                         nameOf(it->second),
+                         "drives a sub-pipeline and is also data-fed (owned by", nameOf(it->second),
                          "); an invoked node with a sub-pipeline must not take a "
                          "data input");
     }
@@ -385,8 +368,7 @@ Error IServiceEndpoint::buildConnections() noexcept {
 
     // If no connections are provided, return early
     auto &components = config.pipeline.components();
-    auto sourceId =
-        config.pipeline.source().lookup<std::string>("id", "source");
+    auto sourceId = config.pipeline.source().lookup<std::string>("id", "source");
 
     // Get the ids of the pipestack components regardless of whether
     // or not they are used
@@ -396,8 +378,7 @@ Error IServiceEndpoint::buildConnections() noexcept {
         std::string id = pipeStack[index].id;
 
         // Check for uniqueness
-        if (pipeId.find(id) != pipeId.end())
-            return APERR(Ec::InvalidParam, "Duplicate id found: ", id);
+        if (pipeId.find(id) != pipeId.end()) return APERR(Ec::InvalidParam, "Duplicate id found: ", id);
 
         // Add the ID mapping
         pipeId.insert({id, index});
@@ -452,9 +433,7 @@ Error IServiceEndpoint::buildConnections() noexcept {
 
                 // See if it is already there
                 auto connTuple = std::make_tuple(fromId, toId, lane);
-                if (std::find(connections.begin(), connections.end(),
-                              connTuple) != connections.end())
-                    continue;
+                if (std::find(connections.begin(), connections.end(), connTuple) != connections.end()) continue;
 
                 // Nope, add it
                 connections.emplace_back(connTuple);
@@ -478,9 +457,7 @@ Error IServiceEndpoint::buildConnections() noexcept {
 
                 // See if it is already there
                 auto ctrlTuple = std::make_tuple(fromId, toId, classType);
-                if (std::find(controls.begin(), controls.end(), ctrlTuple) !=
-                    controls.end())
-                    continue;
+                if (std::find(controls.begin(), controls.end(), ctrlTuple) != controls.end()) continue;
 
                 // Nope, add it
                 controls.emplace_back(ctrlTuple);
@@ -573,9 +550,7 @@ Error IServiceEndpoint::generatePipelineStack() noexcept {
         auto filterName = dependent["provider"].asString();
 
         // If not specified, error out
-        if (filterName.empty())
-            return APERR(Ec::InvalidParam, "The component", id,
-                         "does not have a provider");
+        if (filterName.empty()) return APERR(Ec::InvalidParam, "The component", id, "does not have a provider");
 
         // Get a default value in case a config section is not present
         json::Value def = json::objectValue;
@@ -604,8 +579,7 @@ Error IServiceEndpoint::generatePipelineStack() noexcept {
         auto capabilities = (*serviceInfo)->capabilities;
 
         // Add it
-        pipeStack.push_back(
-            {id, capabilities, filterName, filterName, connConfig});
+        pipeStack.push_back({id, capabilities, filterName, filterName, connConfig});
         return {};
     };
 
@@ -659,9 +633,7 @@ Error IServiceEndpoint::generatePipelineStack() noexcept {
     // buildConnections (COMPONENT_SOURCE) and the fromIndex==-1 control
     // binding: a tool wired to an invoke-capable source (the 'tools'
     // endpoint) instantiates just like a tool wired to an agent.
-    const auto walkControl = localfcn(const std::string &sourceId,
-                                      const json::Value &components)
-                                 ->Error {
+    const auto walkControl = localfcn(const std::string &sourceId, const json::Value &components)->Error {
         bool bAdded = true;
 
         // While we have added components...
@@ -712,8 +684,7 @@ Error IServiceEndpoint::generatePipelineStack() noexcept {
     };
 
     // Get the source pipeline we need to execute
-    auto sourceId =
-        config.pipeline.source().lookup<std::string>("id", "source");
+    auto sourceId = config.pipeline.source().lookup<std::string>("id", "source");
 
     // Walk them
     if (ccode = walkComponents(sourceId)) return ccode;
@@ -791,8 +762,7 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
     // A filter that ships as a node may not be available - a host that cannot
     // load nodes (infra_tests) runs without it, and it resolves to nothing there
     const auto declaredFilter = [](auto type) noexcept {
-        return IServices::getServiceDefinition((Text) type) ? type
-                                                            : decltype(type){};
+        return IServices::getServiceDefinition((Text)type) ? type : decltype(type){};
     };
 
     // The C++ nodes may not be available
@@ -801,22 +771,19 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
     const auto filterClassify = declaredFilter("classify"_itv);
 
     // Add the filter
-    const auto pushAbsolute =
-        localfcn(Text id, uint32_t capabilities, Text logicalType,
-                 Text physicalType, json::Value connConfig = json::Value{})
-            ->Error {
+    const auto pushAbsolute = localfcn(Text id, uint32_t capabilities, Text logicalType, Text physicalType,
+                                       json::Value connConfig = json::Value{})
+                                  ->Error {
         // Save it
-        pipeStack.push_back(
-            {id, capabilities, logicalType, physicalType, connConfig});
+        pipeStack.push_back({id, capabilities, logicalType, physicalType, connConfig});
         return {};
     };
 
     // Add the filter supressing the pipe and bottom filters if they
     // were specified
-    const auto pushFull =
-        localfcn(Text id, int32_t capabilities, Text logicalType,
-                 Text physicalType, json::Value connConfig = json::Value{})
-            ->Error {
+    const auto pushFull = localfcn(Text id, int32_t capabilities, Text logicalType, Text physicalType,
+                                   json::Value connConfig = json::Value{})
+                              ->Error {
         // Specifically ignore these, they absolutely have to be at the top
         // and bottom regardless of what is requested
         if (logicalType == filterPipe || logicalType == filterBottom) return {};
@@ -825,14 +792,12 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
         if (!physicalType) physicalType = logicalType;
 
         // Save it
-        return pushAbsolute(id, capabilities, logicalType, physicalType,
-                            connConfig);
+        return pushAbsolute(id, capabilities, logicalType, physicalType, connConfig);
     };
 
     // Add the filter supressing the pipe and bottom filters if they
     // were specified
-    const auto pushString =
-        localfcn(Text logicalType, Text physicalType = {})->Error {
+    const auto pushString = localfcn(Text logicalType, Text physicalType = {})->Error {
         // Specifically ignore these, they absolutely have to be at the top
         // and bottom regardless of what is requested
         if (logicalType == filterPipe || logicalType == filterBottom) return {};
@@ -864,8 +829,7 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
         case OPEN_MODE::SCAN: {
             // These require a source endpoint
             if (config.serviceMode != SERVICE_MODE::SOURCE)
-                return APERR(Ec::InvalidParam,
-                             "The service is not a source service");
+                return APERR(Ec::InvalidParam, "The service is not a source service");
 
             // All these just require the endpoint
             break;
@@ -875,8 +839,7 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
         case OPEN_MODE::SOURCE_INDEX: {
             // These require a source endpoint
             if (config.serviceMode != SERVICE_MODE::SOURCE)
-                return APERR(Ec::InvalidParam,
-                             "The service is not a source service");
+                return APERR(Ec::InvalidParam, "The service is not a source service");
 
             // Autopipe will figure out what to do here.. Essnetially, it
             // will add the index and vecorizer to enumerate the documents
@@ -889,13 +852,10 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
         case OPEN_MODE::CLASSIFY: {
             // These require a target endpoint
             if (config.serviceMode != SERVICE_MODE::TARGET)
-                return APERR(Ec::InvalidParam,
-                             "The service is not a target service");
+                return APERR(Ec::InvalidParam, "The service is not a target service");
 
             // These require a classify filter
-            if (!filterClassify)
-                return APERR(Ec::InvalidCommand,
-                             "The classify node is not available");
+            if (!filterClassify) return APERR(Ec::InvalidCommand, "The classify node is not available");
 
             // This is primarily used as a target to receives text
             // on the writeText interface and classify the incoming
@@ -907,13 +867,10 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
         case OPEN_MODE::INSTANCE: {
             // These require a target endpoint
             if (config.serviceMode != SERVICE_MODE::TARGET)
-                return APERR(Ec::InvalidParam,
-                             "The service is not a target service");
+                return APERR(Ec::InvalidParam, "The service is not a target service");
 
             // These require a hash filter
-            if (!filterHash)
-                return APERR(Ec::InvalidCommand,
-                             "The hash node is not available");
+            if (!filterHash) return APERR(Ec::InvalidCommand, "The hash node is not available");
 
             // Add the hash driver in case one of the paths asked for signing
             pushString(filterHash);
@@ -928,9 +885,7 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
             // We can classify at the same time if desired
             if (config.taskConfig.lookup<bool>("enableClassification")) {
                 // These require a classify filter
-                if (!filterClassify)
-                    return APERR(Ec::InvalidCommand,
-                                 "The classify node is not available");
+                if (!filterClassify) return APERR(Ec::InvalidCommand, "The classify node is not available");
 
                 pushString(filterClassify);
             }
@@ -940,18 +895,13 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
         case OPEN_MODE::CLASSIFY_FILE: {
             // These require a target endpoint
             if (config.serviceMode != SERVICE_MODE::TARGET)
-                return APERR(Ec::InvalidParam,
-                             "The service is not a target service");
+                return APERR(Ec::InvalidParam, "The service is not a target service");
 
             // These require a parse filter
-            if (!filterParse)
-                return APERR(Ec::InvalidCommand,
-                             "The parse node is not available");
+            if (!filterParse) return APERR(Ec::InvalidCommand, "The parse node is not available");
 
             // These require a classify filter
-            if (!filterClassify)
-                return APERR(Ec::InvalidCommand,
-                             "The classify node is not available");
+            if (!filterClassify) return APERR(Ec::InvalidCommand, "The classify node is not available");
 
             pushString(filterParse);
             // pushString(filter::tokenize::Type);
@@ -963,13 +913,10 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
         case OPEN_MODE::HASH: {
             // These require a target endpoint
             if (config.serviceMode != SERVICE_MODE::TARGET)
-                return APERR(Ec::InvalidParam,
-                             "The service is not a target service");
+                return APERR(Ec::InvalidParam, "The service is not a target service");
 
             // These require a hash filter
-            if (!filterHash)
-                return APERR(Ec::InvalidCommand,
-                             "The hash node is not available");
+            if (!filterHash) return APERR(Ec::InvalidCommand, "The hash node is not available");
 
             // Don't need much, just the hasher
             pushString(filterHash);
@@ -979,8 +926,7 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
         case OPEN_MODE::TRANSFORM: {
             // These require a target endpoint
             if (config.serviceMode != SERVICE_MODE::TARGET)
-                return APERR(Ec::InvalidParam,
-                             "The service is not a target service");
+                return APERR(Ec::InvalidParam, "The service is not a target service");
 
             // The endpoint was asked (via getPipeFilters) the additional
             // filters to add. Relativity added some, and transform targets like
@@ -1001,8 +947,7 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
 
         default:
             // Error out
-            return APERR(Ec::InvalidCommand,
-                         "Invalid open mode getting pipe stack");
+            return APERR(Ec::InvalidCommand, "Invalid open mode getting pipe stack");
     }
 
     // Then add the default filters - these are returned from overriding the
@@ -1037,9 +982,7 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
             filterName = value.lookup<Text>("provider", "");
 
             // If not specified, error out
-            if (!filterName)
-                return APERR(Ec::InvalidParam,
-                             "The pipeline entry did not have a provider");
+            if (!filterName) return APERR(Ec::InvalidParam, "The pipeline entry did not have a provider");
 
             // Get the configuration section
             json::Value connConfig = json::Value(json::objectValue);
@@ -1065,9 +1008,7 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
             auto filterCapabilities = (*serviceInfo)->capabilities;
 
             // Pass over the string and config
-            if (ccode = pushFull(id, filterCapabilities, filterName, filterName,
-                                 connConfig))
-                return ccode;
+            if (ccode = pushFull(id, filterCapabilities, filterName, filterName, connConfig)) return ccode;
         } else {
             // Not the required type type
             return APERR(Ec::InvalidParam,

@@ -26,28 +26,16 @@
 namespace rocketride::string {
 
 // Alias some concrete types in the main string namespace
-template <typename RuleSet, size_t MaxWordSize = 256,
-          typename Allocator = std::allocator<Utf8Chr>>
-using TextBoundaryIter =
-    icu::BoundaryIterator<RuleSet, Utf8Chr, string::Case<Utf8Chr>, MaxWordSize,
-                          Allocator>;
+template <typename RuleSet, size_t MaxWordSize = 256, typename Allocator = std::allocator<Utf8Chr>>
+using TextBoundaryIter = icu::BoundaryIterator<RuleSet, Utf8Chr, string::Case<Utf8Chr>, MaxWordSize, Allocator>;
 
-template <typename RuleSet, size_t MaxWordSize = 256,
-          typename Allocator = std::allocator<Utf8Chr>>
-using iTextBoundaryIter =
-    icu::BoundaryIterator<RuleSet, Utf8Chr, string::NoCase<Utf8Chr>,
-                          MaxWordSize, Allocator>;
+template <typename RuleSet, size_t MaxWordSize = 256, typename Allocator = std::allocator<Utf8Chr>>
+using iTextBoundaryIter = icu::BoundaryIterator<RuleSet, Utf8Chr, string::NoCase<Utf8Chr>, MaxWordSize, Allocator>;
 
-template <typename RuleSet, size_t MaxWordSize = 256,
-          typename Allocator = std::allocator<Utf16Chr>>
-using Utf16BoundaryIter =
-    icu::BoundaryIterator<RuleSet, Utf16Chr, string::Case<Utf16Chr>,
-                          MaxWordSize, Allocator>;
+template <typename RuleSet, size_t MaxWordSize = 256, typename Allocator = std::allocator<Utf16Chr>>
+using Utf16BoundaryIter = icu::BoundaryIterator<RuleSet, Utf16Chr, string::Case<Utf16Chr>, MaxWordSize, Allocator>;
 
-template <typename RuleSet, size_t MaxWordSize = 256,
-          typename Allocator = std::allocator<Utf16Chr>>
-using iUtf16BoundaryIter =
-    icu::BoundaryIterator<RuleSet, Utf16Chr, string::NoCase<Utf16Chr>,
-                          MaxWordSize, Allocator>;
+template <typename RuleSet, size_t MaxWordSize = 256, typename Allocator = std::allocator<Utf16Chr>>
+using iUtf16BoundaryIter = icu::BoundaryIterator<RuleSet, Utf16Chr, string::NoCase<Utf16Chr>, MaxWordSize, Allocator>;
 
 }  // namespace rocketride::string

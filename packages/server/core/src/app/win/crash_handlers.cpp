@@ -30,18 +30,14 @@ namespace rocketride::app {
 
 namespace {
 
-LONG WINAPI
-unhandledExceptionFilter(::PEXCEPTION_POINTERS pExceptionInfo) noexcept {
-
+LONG WINAPI unhandledExceptionFilter(::PEXCEPTION_POINTERS pExceptionInfo) noexcept {
     // If we're being cancelled, just exit
     if (async::cancelled(_location, true))
-        dev::fatality(_location, APERR(Ec::Cancelled,
-                                       "Application execution was cancelled"));
+        dev::fatality(_location, APERR(Ec::Cancelled, "Application execution was cancelled"));
 
     // Print and log the error
     const Text errorStr =
-        _fmt("Application caught unhandled SEH exception: {,x,8}",
-             pExceptionInfo->ExceptionRecord->ExceptionCode);
+        _fmt("Application caught unhandled SEH exception: {,x,8}", pExceptionInfo->ExceptionRecord->ExceptionCode);
     std::cerr << "FATAL ERROR: " << errorStr << std::endl;
     LOG(Always, errorStr);
 
@@ -54,17 +50,13 @@ unhandledExceptionFilter(::PEXCEPTION_POINTERS pExceptionInfo) noexcept {
 }
 
 void abortHandler(int signal) noexcept {
-
     // If we're being cancelled, just exit
     if (async::cancelled(_location, true))
-        dev::fatality(_location, APERR(Ec::Cancelled,
-                                       "Application execution was cancelled"));
+        dev::fatality(_location, APERR(Ec::Cancelled, "Application execution was cancelled"));
 
     // Print and log the error
-    const Text errorStr =
-        _fmt("Application received system signal: {}: {} ({})",
-             plat::renderSignal(signal), plat::renderSignalDescription(signal),
-             signal);
+    const Text errorStr = _fmt("Application received system signal: {}: {} ({})", plat::renderSignal(signal),
+                               plat::renderSignalDescription(signal), signal);
     std::cerr << "FATAL ERROR: " << errorStr << std::endl;
     LOG(Always, errorStr);
 

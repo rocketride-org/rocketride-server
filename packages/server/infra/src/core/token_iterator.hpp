@@ -47,15 +47,11 @@ enum class CollapsingWhitespaceMode {
 ///		outside those words as tokens (including whitespace, which is
 ///		collapsed to a single token)
 //-------------------------------------------------------------------------
-template <
-    typename RuleSet, typename ChrT, typename TraitsT = string::Case<ChrT>,
-    size_t maxWordSize = MaxWordSize, typename AllocT = std::allocator<ChrT>>
-class TokenIterator
-    : public string::icu::BoundaryIterator<RuleSet, ChrT, TraitsT, maxWordSize,
-                                           AllocT> {
+template <typename RuleSet, typename ChrT, typename TraitsT = string::Case<ChrT>, size_t maxWordSize = MaxWordSize,
+          typename AllocT = std::allocator<ChrT>>
+class TokenIterator : public string::icu::BoundaryIterator<RuleSet, ChrT, TraitsT, maxWordSize, AllocT> {
 public:
-    using Parent = string::icu::BoundaryIterator<RuleSet, ChrT, TraitsT,
-                                                 maxWordSize, AllocT>;
+    using Parent = string::icu::BoundaryIterator<RuleSet, ChrT, TraitsT, maxWordSize, AllocT>;
     using StrType = string::Str<ChrT, TraitsT, AllocT>;
     using ViewType = string::StrView<ChrT, TraitsT>;
     using ThisType = TokenIterator<RuleSet, ChrT, TraitsT, maxWordSize, AllocT>;
@@ -76,8 +72,7 @@ public:
     ///		Allocator used to allocate memory
     //-----------------------------------------------------------------
     template <typename ChrTT = ChrT, typename TraitsTT = string::Case<ChrTT>>
-    void setText(string::StrView<ChrTT, TraitsTT> input,
-                 SymbolAndWhitespaceMode mode = SymbolAndWhitespaceMode::KEEP,
+    void setText(string::StrView<ChrTT, TraitsTT> input, SymbolAndWhitespaceMode mode = SymbolAndWhitespaceMode::KEEP,
                  const AllocT &alloc = {}) noexcept {
         // Setup
         m_stripSymbolsMode = mode;
@@ -109,16 +104,15 @@ public:
 
         // Find the next token, we may loop since we skip tokens
         // during collapsing
-        for (auto &end = Parent::m_end, &start = m_start;
-             end != string::icu::BreakIterator::DONE; end = m_iter->next()) {
+        for (auto &end = Parent::m_end, &start = m_start; end != string::icu::BreakIterator::DONE;
+             end = m_iter->next()) {
             if (end == string::icu::BreakIterator::DONE) return {};
 
             // Assign start to end after we leave scope
             auto nextScope = util::Guard{[&] { start = end; }};
 
             // The tokenized word or break
-            const Utf16View sequence{&m_buff[start],
-                                     static_cast<size_t>(end - start)};
+            const Utf16View sequence{&m_buff[start], static_cast<size_t>(end - start)};
 
             // If we found a break, test whether it's whitespace or a symbol
             if (m_iter->getRuleStatus() == RuleSet::STATUS_NONE) {
@@ -128,9 +122,7 @@ public:
                 // If the break contained multiple characters, it should either
                 // be a UTF-16 surrogate pair or a sequence of whitespace, e.g.
                 // "\r\n"
-                if (sequence.length() > 1 &&
-                    !string::unicode::isHighSurrogate(utf16Ch) &&
-                    !string::isSpace(sequence)) {
+                if (sequence.length() > 1 && !string::unicode::isHighSurrogate(utf16Ch) && !string::isSpace(sequence)) {
                     // This means the break is invalid, which shouldn't be
                     // possible; log the problem and discard the break
                     LOGT(
@@ -144,22 +136,17 @@ public:
                 if (string::isHorizontalSpace(utf16Ch)) {
                     // Was this whitespace preceded by any whitespace?  If so,
                     // collapse it, i.e. ignore it
-                    if (m_collapsingWhitespaceMode !=
-                        CollapsingWhitespaceMode::NONE)
-                        continue;
+                    if (m_collapsingWhitespaceMode != CollapsingWhitespaceMode::NONE) continue;
 
                     // Otherwise, normalize the horizontal whitespace by
                     // appending a space and note that any further whitespace
                     // should be collapsed
-                    m_collapsingWhitespaceMode =
-                        CollapsingWhitespaceMode::HORIZONTAL;
+                    m_collapsingWhitespaceMode = CollapsingWhitespaceMode::HORIZONTAL;
                     if (keepSymbolsAndWhitespace()) {
                         static constexpr ChrT spaceChar = ' ';
                         m_word = ViewType{&spaceChar, 1};
-                        LOGT(
-                            "Parsed horizontal whitespace: ' ' status: {} ({})",
-                            RuleSet::renderStatus(m_iter->getRuleStatus()),
-                            m_iter->getRuleStatus());
+                        LOGT("Parsed horizontal whitespace: ' ' status: {} ({})",
+                             RuleSet::renderStatus(m_iter->getRuleStatus()), m_iter->getRuleStatus());
                     } else
                         continue;
                 }
@@ -167,30 +154,24 @@ public:
                 else if (string::isVerticalSpace(utf16Ch)) {
                     // Was this whitespace preceded by only vertical whitespace?
                     // If so, collapse it, i.e. ignore it
-                    if (m_collapsingWhitespaceMode ==
-                        CollapsingWhitespaceMode::VERTICAL)
-                        continue;
+                    if (m_collapsingWhitespaceMode == CollapsingWhitespaceMode::VERTICAL) continue;
 
                     // Otherwise, normalize the vertical whitespace by appending
                     // a linefeed and note that any further whitespace should be
                     // collapsed
-                    m_collapsingWhitespaceMode =
-                        CollapsingWhitespaceMode::VERTICAL;
+                    m_collapsingWhitespaceMode = CollapsingWhitespaceMode::VERTICAL;
                     if (keepSymbolsAndWhitespace()) {
                         static constexpr ChrT linefeedChar = '\n';
                         m_word = ViewType{&linefeedChar, 1};
                         LOGT("Parsed vertical whitespace: ' ' status: {} ({})",
-                             RuleSet::renderStatus(m_iter->getRuleStatus()),
-                             m_iter->getRuleStatus());
+                             RuleSet::renderStatus(m_iter->getRuleStatus()), m_iter->getRuleStatus());
                     } else
                         continue;
                 }
                 // Is this a symbol? It may be either a UTF-16 surrogate pair
                 // symbol, an ASCII symbol, or a UTF-16 symbol
-                else if ((sequence.length() == 2 &&
-                          string::unicode::isHighSurrogate(utf16Ch)) ||
-                         string::isSymbol(utf16Ch) ||
-                         !string::isAscii(utf16Ch)) {
+                else if ((sequence.length() == 2 && string::unicode::isHighSurrogate(utf16Ch)) ||
+                         string::isSymbol(utf16Ch) || !string::isAscii(utf16Ch)) {
                     // Convert the UTF16 symbol to UTF8 (if needed)
                     if constexpr (traits::IsSameTypeV<ChrT, Utf16Chr>)
                         m_word = sequence;
@@ -202,13 +183,11 @@ public:
 
                     if (stripSymbolsAndWhitespace()) {
                         LOGT("Skipped symbol: '{}' status: {} ({})", m_word,
-                             RuleSet::renderStatus(m_iter->getRuleStatus()),
-                             m_iter->getRuleStatus());
+                             RuleSet::renderStatus(m_iter->getRuleStatus()), m_iter->getRuleStatus());
                         continue;
                     } else
                         LOGT("Parsed symbol: '{}' status: {} ({})", m_word,
-                             RuleSet::renderStatus(m_iter->getRuleStatus()),
-                             m_iter->getRuleStatus());
+                             RuleSet::renderStatus(m_iter->getRuleStatus()), m_iter->getRuleStatus());
                 }
                 // This should be a non-printable ASCII control character-- log
                 // the problem and discard the break
@@ -271,11 +250,8 @@ public:
                     // Tokenize the remaining UTF-16 characters
                     // Use a new tokenizer for this so that the sequence won't
                     // be treated as numeric
-                    auto remaining = wordWide.substr(wwIt - wordWide.begin(),
-                                                     wordWide.end() - wwIt);
-                    auto subtokens =
-                        parseWords(remaining, keepSymbolsAndWhitespace(),
-                                   m_word.get_allocator());
+                    auto remaining = wordWide.substr(wwIt - wordWide.begin(), wordWide.end() - wwIt);
+                    auto subtokens = parseWords(remaining, keepSymbolsAndWhitespace(), m_word.get_allocator());
                     if (subtokens) {
                         m_subtokens = std::move(subtokens);
                         m_subtokenIndex = 0;
@@ -290,8 +266,7 @@ public:
                 __transform(wordWide, m_word);
             }
 
-            LOGT("Parsed word: \"{}\" status: {}", m_word,
-                 RuleSet::renderStatus(m_iter->getRuleStatus()));
+            LOGT("Parsed word: \"{}\" status: {}", m_word, RuleSet::renderStatus(m_iter->getRuleStatus()));
 
             // Increment the cursor for next time
             nextScope.exec();
@@ -307,34 +282,26 @@ public:
     ///		Returns whether we are done or not with the current
     ///		input buffer
     //-----------------------------------------------------------------
-    bool done() const noexcept {
-        return m_subtokens.empty() && m_end == string::icu::BreakIterator::DONE;
-    }
+    bool done() const noexcept { return m_subtokens.empty() && m_end == string::icu::BreakIterator::DONE; }
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Are we stripping symbols and whitespace?
     //-----------------------------------------------------------------
-    bool stripSymbolsAndWhitespace() const noexcept {
-        return m_stripSymbolsMode == SymbolAndWhitespaceMode::STRIP;
-    }
+    bool stripSymbolsAndWhitespace() const noexcept { return m_stripSymbolsMode == SymbolAndWhitespaceMode::STRIP; }
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Are we keeping symbols and whitespace?
     //-----------------------------------------------------------------
-    bool keepSymbolsAndWhitespace() const noexcept {
-        return m_stripSymbolsMode == SymbolAndWhitespaceMode::KEEP;
-    }
+    bool keepSymbolsAndWhitespace() const noexcept { return m_stripSymbolsMode == SymbolAndWhitespaceMode::KEEP; }
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Return the count of words that we too long that we
     ///		have discarded
     //-----------------------------------------------------------------
-    Utf16View lastLongWordDiscarded() const noexcept {
-        return m_lastLongWordDiscarded;
-    }
+    Utf16View lastLongWordDiscarded() const noexcept { return m_lastLongWordDiscarded; }
 
     //-----------------------------------------------------------------
     ///	@details
@@ -349,16 +316,13 @@ public:
     ///		Allocator used to allocate memory
     //-----------------------------------------------------------------
     template <typename ChrTT = ChrT, typename TraitsTT = TraitsT>
-    static ErrorOr<std::vector<StrType>> parseWords(
-        string::StrView<ChrTT, TraitsTT> input,
-        bool keepSymbolsAndWhitespace = true,
-        const AllocT &alloc = {}) noexcept {
+    static ErrorOr<std::vector<StrType>> parseWords(string::StrView<ChrTT, TraitsTT> input,
+                                                    bool keepSymbolsAndWhitespace = true,
+                                                    const AllocT &alloc = {}) noexcept {
         return _call([&] {
             static thread_local async::Tls<ThisType> iter(_location);
             iter->setText(input,
-                          keepSymbolsAndWhitespace
-                              ? SymbolAndWhitespaceMode::KEEP
-                              : SymbolAndWhitespaceMode::STRIP,
+                          keepSymbolsAndWhitespace ? SymbolAndWhitespaceMode::KEEP : SymbolAndWhitespaceMode::STRIP,
                           alloc);
             std::vector<StrType> results;
             while (auto word = iter->next()) results.emplace_back(word, alloc);
@@ -387,8 +351,7 @@ protected:
     ///	@details
     ///		Start on collapsing
     //-----------------------------------------------------------------
-    CollapsingWhitespaceMode m_collapsingWhitespaceMode =
-        CollapsingWhitespaceMode::NONE;
+    CollapsingWhitespaceMode m_collapsingWhitespaceMode = CollapsingWhitespaceMode::NONE;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -414,40 +377,22 @@ protected:
 /// @details
 ///		Define common tokenizers
 //-------------------------------------------------------------------------
-template <typename RuleSet = string::icu::BaseRules,
-          typename Allocator = std::allocator<Utf8Chr>>
-using TextTokenIter =
-    TokenIterator<RuleSet, Utf8Chr, string::Case<Utf8Chr>, MaxWordSize,
-                          Allocator>;
+template <typename RuleSet = string::icu::BaseRules, typename Allocator = std::allocator<Utf8Chr>>
+using TextTokenIter = TokenIterator<RuleSet, Utf8Chr, string::Case<Utf8Chr>, MaxWordSize, Allocator>;
 
-template <typename RuleSet = string::icu::BaseRules,
-          typename Allocator = std::allocator<Utf8Chr>>
-using iTextTokenIter =
-    TokenIterator<RuleSet, Utf8Chr, string::NoCase<Utf8Chr>,
-                          MaxWordSize, Allocator>;
+template <typename RuleSet = string::icu::BaseRules, typename Allocator = std::allocator<Utf8Chr>>
+using iTextTokenIter = TokenIterator<RuleSet, Utf8Chr, string::NoCase<Utf8Chr>, MaxWordSize, Allocator>;
 
-template <typename RuleSet = string::icu::BaseRules,
-          typename Allocator = std::allocator<Utf16Chr>>
-using Utf16TokenIter =
-    TokenIterator<RuleSet, Utf16Chr, string::Case<Utf16Chr>,
-                          MaxWordSize, Allocator>;
+template <typename RuleSet = string::icu::BaseRules, typename Allocator = std::allocator<Utf16Chr>>
+using Utf16TokenIter = TokenIterator<RuleSet, Utf16Chr, string::Case<Utf16Chr>, MaxWordSize, Allocator>;
 
-template <typename RuleSet = string::icu::BaseRules,
-          typename Allocator = std::allocator<Utf16Chr>>
-using iUtf16TokenIter =
-    TokenIterator<RuleSet, Utf16Chr, string::NoCase<Utf16Chr>,
-                          MaxWordSize, Allocator>;
+template <typename RuleSet = string::icu::BaseRules, typename Allocator = std::allocator<Utf16Chr>>
+using iUtf16TokenIter = TokenIterator<RuleSet, Utf16Chr, string::NoCase<Utf16Chr>, MaxWordSize, Allocator>;
 
-template <typename RuleSet = string::icu::BaseRules,
-          typename Allocator = std::allocator<Utf32Chr>>
-using Utf32TokenIter =
-    TokenIterator<RuleSet, Utf32Chr, string::Case<Utf32Chr>,
-                          MaxWordSize, Allocator>;
+template <typename RuleSet = string::icu::BaseRules, typename Allocator = std::allocator<Utf32Chr>>
+using Utf32TokenIter = TokenIterator<RuleSet, Utf32Chr, string::Case<Utf32Chr>, MaxWordSize, Allocator>;
 
-template <typename RuleSet = string::icu::BaseRules,
-          typename Allocator = std::allocator<Utf32Chr>>
-using iUtf32TokenIter =
-    TokenIterator<RuleSet, Utf32Chr, string::NoCase<Utf32Chr>,
-                          MaxWordSize, Allocator>;
+template <typename RuleSet = string::icu::BaseRules, typename Allocator = std::allocator<Utf32Chr>>
+using iUtf32TokenIter = TokenIterator<RuleSet, Utf32Chr, string::NoCase<Utf32Chr>, MaxWordSize, Allocator>;
 
 }  // namespace rocketride

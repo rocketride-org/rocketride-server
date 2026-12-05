@@ -33,18 +33,12 @@ struct LockTraits {
     using Type = T;
     using UniqueGuard = std::unique_lock<Type>;
 
-    static constexpr auto Owner =
-        traits::IsDetectedExact<bool, traits::DetectOwnerIdMethod, Type>{};
-    static constexpr auto Count =
-        traits::IsDetectedExact<bool, traits::DetectCountMethod, Type>{};
-    static constexpr auto Shared =
-        traits::IsDetectedExact<bool, traits::DetectLockShared, Type>{};
-    static constexpr auto Timeout =
-        traits::IsDetectedExact<bool, traits::DetectTryLockFor, Type>{};
-    static constexpr auto TryShared =
-        traits::IsDetectedExact<bool, traits::DetectTryLockShared, Type>{};
-    static constexpr auto Try =
-        traits::IsDetectedExact<bool, traits::DetectTryLock, Type>{};
+    static constexpr auto Owner = traits::IsDetectedExact<bool, traits::DetectOwnerIdMethod, Type>{};
+    static constexpr auto Count = traits::IsDetectedExact<bool, traits::DetectCountMethod, Type>{};
+    static constexpr auto Shared = traits::IsDetectedExact<bool, traits::DetectLockShared, Type>{};
+    static constexpr auto Timeout = traits::IsDetectedExact<bool, traits::DetectTryLockFor, Type>{};
+    static constexpr auto TryShared = traits::IsDetectedExact<bool, traits::DetectTryLockShared, Type>{};
+    static constexpr auto Try = traits::IsDetectedExact<bool, traits::DetectTryLock, Type>{};
 };
 
 }  // namespace rocketride::async

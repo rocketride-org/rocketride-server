@@ -53,8 +53,7 @@ public:
         /// @details
         ///		Declare our object handler
         //-------------------------------------------------------------
-        virtual Error addScanObject(ScanContext &context, Entry &object,
-                                    const Path &objectPath) noexcept override;
+        virtual Error addScanObject(ScanContext &context, Entry &object, const Path &objectPath) noexcept override;
 
         //-------------------------------------------------------------
         /// @details
@@ -84,15 +83,13 @@ public:
     /// @details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    static constexpr auto Factory =
-        Factory::makeFactory<Task, IPipeTask<Lvl::JobPipeline>>("pipeline");
+    static constexpr auto Factory = Factory::makeFactory<Task, IPipeTask<Lvl::JobPipeline>>("pipeline");
 
     //-----------------------------------------------------------------
     /// @details
     ///		Our overrides
     //-----------------------------------------------------------------
-    ErrorOr<Entry> processLine(TextView line,
-                               const Url &parent) noexcept override;
+    ErrorOr<Entry> processLine(TextView line, const Url &parent) noexcept override;
     Error processItem(Entry &entry) noexcept override;
 
     Error beginTask() noexcept override;

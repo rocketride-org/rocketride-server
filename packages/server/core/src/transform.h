@@ -29,8 +29,7 @@
 namespace rocketride {
 
 template <typename TargetType, typename SourceType, typename... Args>
-[[nodiscard]] TargetType transform(SourceType&& source,
-                                   Args&&... args) noexcept;
+[[nodiscard]] TargetType transform(SourceType &&source, Args &&...args) noexcept;
 
 }  // namespace rocketride
 

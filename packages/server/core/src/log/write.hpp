@@ -49,8 +49,7 @@ inline void removeColors(Str &str) noexcept {
 // modes which by default will include decoration as a template argument.
 template <typename Prefix, size_t MaxFields, typename... Args>
 inline void writeEx(const FormatOptions &fmtOptions, Location location,
-                    std::optional<std::reference_wrapper<const Prefix>> prefix,
-                    const string::FormatStr<MaxFields> &fmt,
+                    std::optional<std::reference_wrapper<const Prefix>> prefix, const string::FormatStr<MaxFields> &fmt,
                     Args &&...args) noexcept {
     if (!initialized()) return;
 
@@ -64,8 +63,7 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
     auto flush = !opts.noFlush;
 
     // Render the message
-    string::formatEx(message, fmtOptions + Format::NOFAIL, fmt,
-                     std::forward<Args>(args)...);
+    string::formatEx(message, fmtOptions + Format::NOFAIL, fmt, std::forward<Args>(args)...);
 
     // Walk the formatted message once and figure out a few things
     std::optional<size_t> hasInPlace, hasNewLines, hasColors;
@@ -86,14 +84,10 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
     // enabled. It can also be enforced with a developer override in
     // log options (forceDecoration).
     if (fmtOptions.checkFlag(Format::DECORATE) || opts.forceDecoration) {
-        _tsbo(header,
-              fmtOptions +
-                  FormatOptions{location, Format::APPEND | Format::NOFAIL, '|'},
-              opts);
+        _tsbo(header, fmtOptions + FormatOptions{location, Format::APPEND | Format::NOFAIL, '|'}, opts);
         if (prefix) {
             if (header) header += " ";
-            _tsbo(header, Format::RTTIOK | Format::APPEND,
-                  prefix.value().get());
+            _tsbo(header, Format::RTTIOK | Format::APPEND, prefix.value().get());
         }
     }
 
@@ -116,10 +110,8 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
     // Normal print, writes header then space and message (if header not
     // blank), will ensure a new line is added if the previous log was an
     // in-place one
-    auto normalPrint = [&write, &writeHeader, &arena](
-                           StackText &header, StackText &message,
-                           bool messageHasNewLines,
-                           bool messageHasColors) noexcept {
+    auto normalPrint = [&write, &writeHeader, &arena](StackText &header, StackText &message, bool messageHasNewLines,
+                                                      bool messageHasColors) noexcept {
         // If we had previously performed an in-place write,
         // write a new line since we're not an in-place write, and we
         // want to start at the right position
@@ -143,9 +135,7 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
 
             for (auto &&line : lines) {
                 if (header && !std::exchange(first, false)) {
-                    if (!headerPrefix)
-                        headerPrefix.emplace(
-                            string::repeat(" ", header.size() + 1));
+                    if (!headerPrefix) headerPrefix.emplace(string::repeat(" ", header.size() + 1));
                     write(*headerPrefix);
                 }
                 write(line);
@@ -162,8 +152,7 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
     // line it replaces. For this reason we track the line lengths so
     // that we can precisely pad shorter in place lines with just enough
     // spaces based on what the last in place log lines length was.
-    auto inplacePrint = [&write, hasInPlace](StackText &header,
-                                             StackText &message) noexcept {
+    auto inplacePrint = [&write, hasInPlace](StackText &header, StackText &message) noexcept {
         // Call this the offset
         auto offset = hasInPlace.value() + 1;
 
@@ -219,15 +208,13 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
         // free up our stack strings so the generated padding avoids heap
         // allocations here as well
         auto last = lastInPlaceLineLength();
-        if (newInplaceLength < last)
-            write(StackText{last - newInplaceLength, ' ', arena});
+        if (newInplaceLength < last) write(StackText{last - newInplaceLength, ' ', arena});
         lastInPlaceLineLength() = newInplaceLength;
     } else {
         // Normal print, use our previously scanned checks to prevent it from
         // having to redundantly check again
         if (hasInPlace) message.remove('\r');
-        normalPrint(header, message, hasNewLines.has_value(),
-                    hasColors.has_value());
+        normalPrint(header, message, hasNewLines.has_value(), hasColors.has_value());
     }
 
     // Flush is the default as stdout is pretty critical for our installed

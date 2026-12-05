@@ -85,11 +85,10 @@ inline base::FilePath toFilePath(const file::Path &path) noexcept {
 inline bool ensurePrivateDir(const std::filesystem::path &dir) noexcept {
     if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return false;
 
-    struct ::stat st {};
+    struct ::stat st{};
     if (::lstat(dir.c_str(), &st) != 0) return false;
 
-    return S_ISDIR(st.st_mode) && st.st_uid == ::geteuid()
-           && (st.st_mode & (S_IRWXG | S_IRWXO)) == 0;
+    return S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() && (st.st_mode & (S_IRWXG | S_IRWXO)) == 0;
 }
 
 inline std::filesystem::path computeCrashDbDir() noexcept {
@@ -101,8 +100,7 @@ inline std::filesystem::path computeCrashDbDir() noexcept {
         std::error_code ec;
         auto base = std::filesystem::temp_directory_path(ec);
         if (ec) {
-            LOG(Error, "No usable temp dir; crash reporting disabled",
-                ec.message());
+            LOG(Error, "No usable temp dir; crash reporting disabled", ec.message());
             return {};
         }
 
@@ -116,14 +114,11 @@ inline std::filesystem::path computeCrashDbDir() noexcept {
         // the engine was launched and would send each run to a different
         // database. Empty on macOS (no /proc), whose temp is per-user anyway.
         std::error_code exeEc;
-        auto exe =
-            std::filesystem::read_symlink("/proc/self/exe", exeEc).string();
-        auto tag = crypto::crc32({reinterpret_cast<const uint8_t *>(exe.data()),
-                                  exe.size() * sizeof(exe.data()[0])});
+        auto exe = std::filesystem::read_symlink("/proc/self/exe", exeEc).string();
+        auto tag = crypto::crc32({reinterpret_cast<const uint8_t *>(exe.data()), exe.size() * sizeof(exe.data()[0])});
 
         char suffix[48];
-        std::snprintf(suffix, sizeof suffix, "rocketride-crashdb-%u-%08x",
-                      static_cast<unsigned>(::geteuid()),
+        std::snprintf(suffix, sizeof suffix, "rocketride-crashdb-%u-%08x", static_cast<unsigned>(::geteuid()),
                       static_cast<unsigned>(tag));
         dir = base / suffix;
     }
@@ -154,40 +149,35 @@ inline const std::filesystem::path &crashDbDir() noexcept {
 // engines share the DB, so this is how a dump is attributed; the start time
 // tells a recycled pid apart from the process that crashed.
 struct DumpOwner {
-    pid_t pid{};             // 0 if unknown
-    int64_t startTime{-1};   // epoch seconds, -1 if unknown
+    pid_t pid{};            // 0 if unknown
+    int64_t startTime{-1};  // epoch seconds, -1 if unknown
 };
 
 inline DumpOwner dumpOwner(const std::filesystem::path &dmp) noexcept {
     std::ifstream in{dmp, std::ios::binary};
     auto read = [&](auto &out, uint64_t rva) {
-        return static_cast<bool>(
-            in.seekg(rva).read(reinterpret_cast<char *>(&out), sizeof(out)));
+        return static_cast<bool>(in.seekg(rva).read(reinterpret_cast<char *>(&out), sizeof(out)));
     };
 
     struct {
         uint32_t signature, version, streamCount, streamDirRva;
     } header{};
-    if (!read(header, 0) || header.signature != 0x504d444d /* "MDMP" */)
-        return {};
+    if (!read(header, 0) || header.signature != 0x504d444d /* "MDMP" */) return {};
 
     for (uint32_t i = 0; i < header.streamCount; ++i) {
         struct {
             uint32_t type, dataSize, rva;
         } entry{};
-        if (!read(entry, header.streamDirRva + uint64_t{i} * sizeof(entry)))
-            return {};
+        if (!read(entry, header.streamDirRva + uint64_t{i} * sizeof(entry))) return {};
         if (entry.type != 15 /* MiscInfoStream */) continue;
 
         struct {
             uint32_t size, flags, processId, processCreateTime;
         } misc{};
-        if (!read(misc, entry.rva) || !(misc.flags & 1 /* MISC1_PROCESS_ID */))
-            return {};
+        if (!read(misc, entry.rva) || !(misc.flags & 1 /* MISC1_PROCESS_ID */)) return {};
 
         DumpOwner owner{static_cast<pid_t>(misc.processId)};
-        if (misc.flags & 2 /* MISC1_PROCESS_TIMES */)
-            owner.startTime = misc.processCreateTime;
+        if (misc.flags & 2 /* MISC1_PROCESS_TIMES */) owner.startTime = misc.processCreateTime;
         return owner;
     }
     return {};
@@ -221,17 +211,14 @@ inline int64_t processStartTime(pid_t pid) noexcept {
     ::clock_gettime(CLOCK_REALTIME, &now);
     ::clock_gettime(CLOCK_BOOTTIME, &uptime);
     const int64_t hz = ::sysconf(_SC_CLK_TCK);
-    const int64_t bootNs = (now.tv_sec - uptime.tv_sec) * 1'000'000'000LL
-                           + (now.tv_nsec - uptime.tv_nsec);
-    const int64_t startNs = bootNs + int64_t(ticks / hz) * 1'000'000'000LL
-                            + int64_t(ticks % hz) * 1'000'000'000LL / hz;
+    const int64_t bootNs = (now.tv_sec - uptime.tv_sec) * 1'000'000'000LL + (now.tv_nsec - uptime.tv_nsec);
+    const int64_t startNs = bootNs + int64_t(ticks / hz) * 1'000'000'000LL + int64_t(ticks % hz) * 1'000'000'000LL / hz;
     return startNs / 1'000'000'000LL;
 #elif ROCKETRIDE_PLAT_MAC
     int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
     kinfo_proc info{};
     size_t size = sizeof info;
-    if (::sysctl(mib, 4, &info, &size, nullptr, 0) != 0 || size == 0)
-        return -1;
+    if (::sysctl(mib, 4, &info, &size, nullptr, 0) != 0 || size == 0) return -1;
     if (info.kp_proc.p_stat == SZOMB) return -1;
     return info.kp_proc.p_starttime.tv_sec;
 #else
@@ -265,12 +252,9 @@ inline void relocateAndNotify(const std::filesystem::path &src) noexcept {
         if (!std::filesystem::exists(src, ec)) return;
 
         ec.clear();
-        std::filesystem::copy_file(
-            src, targetFs, std::filesystem::copy_options::overwrite_existing,
-            ec);
+        std::filesystem::copy_file(src, targetFs, std::filesystem::copy_options::overwrite_existing, ec);
         if (ec) {
-            LOG(Error, "Failed to relocate minidump", src.string(),
-                ec.message());
+            LOG(Error, "Failed to relocate minidump", src.string(), ec.message());
             return;
         }
         std::filesystem::remove(src, ec);
@@ -358,8 +342,7 @@ inline bool reportOwnDump() noexcept {
     if (::getpid() != g_reporterPid) return false;  // forked child, or no reporter
 
     char c{};
-    if (g_reportDone[0] < 0 || ::write(g_reportRequest[1], &c, 1) != 1)
-        return false;
+    if (g_reportDone[0] < 0 || ::write(g_reportRequest[1], &c, 1) != 1) return false;
 
     pollfd done{g_reportDone[0], POLLIN, 0};
     int ready;
@@ -387,8 +370,7 @@ inline bool onCrashDumped(int, siginfo_t *, ucontext_t *) noexcept {
 // Crashpad's simulated exception, but the faulting thread's real registers.
 // Crashes that raise no signal (EXC_GUARD, a resource kill) still dump on
 // EXC_CRASH; that dump stays in the database, unreported.
-inline constexpr int FatalSignals[] = {SIGABRT, SIGBUS, SIGFPE, SIGILL,
-                                       SIGSEGV, SIGSYS, SIGTRAP};
+inline constexpr int FatalSignals[] = {SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEGV, SIGSYS, SIGTRAP};
 inline struct sigaction g_prevActions[NSIG]{};
 inline std::atomic_flag g_crashHandled = ATOMIC_FLAG_INIT;
 
@@ -416,8 +398,7 @@ inline void onFatalSignal(int sig, siginfo_t *, void *context) noexcept {
         // Reported: stop Crashpad writing a second dump on EXC_CRASH. If not,
         // keep that one as the fallback, left in the database.
         if (reportOwnDump())
-            ::task_set_exception_ports(::mach_task_self(), EXC_MASK_CRASH,
-                                       MACH_PORT_NULL, EXCEPTION_DEFAULT,
+            ::task_set_exception_ports(::mach_task_self(), EXC_MASK_CRASH, MACH_PORT_NULL, EXCEPTION_DEFAULT,
                                        THREAD_STATE_NONE);
     }
 
@@ -431,7 +412,7 @@ inline void onFatalSignal(int sig, siginfo_t *, void *context) noexcept {
 }
 
 inline void installFatalSignalHandlers() noexcept {
-    struct sigaction action {};
+    struct sigaction action{};
     action.sa_sigaction = onFatalSignal;
     action.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&action.sa_mask);
@@ -455,21 +436,18 @@ public:
             handlerPath = app::execDir() / "crashpad_handler";
 
         if (!file::exists(handlerPath)) {
-            LOG(Error, "crashpad_handler not found; crash reporting disabled",
-                handlerPath);
+            LOG(Error, "crashpad_handler not found; crash reporting disabled", handlerPath);
             return;
         }
 
         const auto &dbDir = detail::crashDbDir();
         if (dbDir.empty()) return;  // computeCrashDbDir() logged the reason
 
-        auto database = crashpad::CrashReportDatabase::Initialize(
-            base::FilePath{std::string{dbDir.string()}});
+        auto database = crashpad::CrashReportDatabase::Initialize(base::FilePath{std::string{dbDir.string()}});
         if (!database)
             // StartHandler below still reports success, so without this the
             // failure is indistinguishable from a healthy start.
-            LOG(Error, "Crashpad database unusable; dumps will not be recorded",
-                dbDir.string());
+            LOG(Error, "Crashpad database unusable; dumps will not be recorded", dbDir.string());
         else if (database->GetSettings())
             database->GetSettings()->SetUploadsEnabled(false);
 
@@ -478,8 +456,7 @@ public:
         auto str = [](auto &&v) { return std::string{_ts(v).c_str()}; };
         std::map<std::string, std::string> annotations;
         annotations["exe"] = str(app::execPath().fileName(true));
-        if (auto version = app::projectVersion())
-            annotations["version"] = str(version);
+        if (auto version = app::projectVersion()) annotations["version"] = str(version);
         if (auto hash = app::buildHash()) annotations["build"] = str(hash);
         annotations["host"] = str(plat::hostName());
 
@@ -494,14 +471,12 @@ public:
         if (::prctl(PR_GET_DUMPABLE) == 2) ::prctl(PR_SET_DUMPABLE, 0);
 #endif
 
-        bool ok = m_client.StartHandler(
-            detail::toFilePath(handlerPath),
-            base::FilePath{std::string{dbDir.string()}},
-            /*metrics_dir=*/base::FilePath{},
-            /*url=*/std::string{}, annotations,
-            /*arguments=*/std::vector<std::string>{},
-            /*restartable=*/true,
-            /*asynchronous_start=*/false);
+        bool ok = m_client.StartHandler(detail::toFilePath(handlerPath), base::FilePath{std::string{dbDir.string()}},
+                                        /*metrics_dir=*/base::FilePath{},
+                                        /*url=*/std::string{}, annotations,
+                                        /*arguments=*/std::vector<std::string>{},
+                                        /*restartable=*/true,
+                                        /*asynchronous_start=*/false);
 
         if (!ok) {
             LOG(Error, "Failed to start Crashpad handler", handlerPath);
@@ -510,8 +485,7 @@ public:
 
         detail::startCrashReporter();
 #if ROCKETRIDE_PLAT_LIN
-        crashpad::CrashpadClient::SetLastChanceExceptionHandler(
-            detail::onCrashDumped);
+        crashpad::CrashpadClient::SetLastChanceExceptionHandler(detail::onCrashDumped);
 #elif ROCKETRIDE_PLAT_MAC
         detail::installFatalSignalHandlers();
 #endif

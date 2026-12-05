@@ -195,15 +195,13 @@ public:
 
     static Error init() noexcept;
     static Error deinit() noexcept;
-    static ErrorOr<IServices::ServiceDefinitionPtr> getServiceDefinition(
-        const Text &type) noexcept;
-    static ErrorOr<IServices::ServiceDefinitionPtr>
-    getServiceDefinitionFromService(const json::Value &service) noexcept;
+    static ErrorOr<IServices::ServiceDefinitionPtr> getServiceDefinition(const Text &type) noexcept;
+    static ErrorOr<IServices::ServiceDefinitionPtr> getServiceDefinitionFromService(
+        const json::Value &service) noexcept;
     static ErrorOr<json::Value> getServiceSchemas() noexcept;
     static bool isCustomService(const Text &logicalType) noexcept;
 
-    static ErrorOr<CustomServicesScope> withCustomServices(
-        const json::Value &custom) noexcept;
+    static ErrorOr<CustomServicesScope> withCustomServices(const json::Value &custom) noexcept;
 
 private:
     //-----------------------------------------------------------------
@@ -277,21 +275,17 @@ private:
     static Error declareDefaultUrlMappers() noexcept;
     static Error loadGlobalFields(json::Value &definition) noexcept;
     static Text getFieldName(TextView fieldName) noexcept;
-    static ErrorOr<json::Value> lookupField(ServiceContext &context,
-                                            TextView fieldId);
-    static ErrorOr<IServices::ServiceSchema> getField(
-        ServiceContext &context, TextView fieldName, json::Value &field);
-    static ErrorOr<IServices::ServiceSchema> getFields(
-        ServiceContext &context, json::Value &section) noexcept;
+    static ErrorOr<json::Value> lookupField(ServiceContext &context, TextView fieldId);
+    static ErrorOr<IServices::ServiceSchema> getField(ServiceContext &context, TextView fieldName, json::Value &field);
+    static ErrorOr<IServices::ServiceSchema> getFields(ServiceContext &context, json::Value &section) noexcept;
     static Error updateDefinitions(ServiceDefinitions &services);
-    static ErrorOr<std::optional<ServiceDefinition>> parseDefinition(
-        json::Value serviceInfo, const Path &definitionPath);
+    static ErrorOr<std::optional<ServiceDefinition>> parseDefinition(json::Value serviceInfo,
+                                                                     const Path &definitionPath);
     static Error registerFactories(const ServiceDefinition &def) noexcept;
     static void resolveString(json::Value &value) noexcept;
     static void resolveDescriptions(json::Value &value) noexcept;
     static std::list<Text> getFieldNames(const ServiceSchema &schema) noexcept;
-    static json::Value getChildConditionalUIElements(
-        const ServiceSchema &schema) noexcept;
+    static json::Value getChildConditionalUIElements(const ServiceSchema &schema) noexcept;
 
     //-----------------------------------------------------------------
     /// @details

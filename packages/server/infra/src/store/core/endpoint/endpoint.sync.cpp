@@ -75,12 +75,9 @@ Error IServiceEndpoint::beginSyncScan(TextView configurationToken) noexcept {
         LOG(Always, "WARNING: Invalid token storage state:", state);
 
         // Delete pending tokens
-        if (auto ccode = m_keyStore->deleteAll(PendingTokenFamily))
-            return ccode;
+        if (auto ccode = m_keyStore->deleteAll(PendingTokenFamily)) return ccode;
 
-        if (auto ccode = m_keyStore->moveAll(BackupTokenFamily,
-                                             StateTokenFamily, true, true))
-            return ccode;
+        if (auto ccode = m_keyStore->moveAll(BackupTokenFamily, StateTokenFamily, true, true)) return ccode;
     }
 
     LOGT("State", *state, "->", SYNC_SCAN_STATE::SCANNING);
@@ -97,14 +94,11 @@ Error IServiceEndpoint::beginSyncScan(TextView configurationToken) noexcept {
     // Check whether the configuration changed
     if (currentConfigurationToken != configurationToken) {
         // Backup state tokens
-        if (auto ccode = m_keyStore->moveAll(StateTokenFamily,
-                                             BackupTokenFamily, true, false))
-            return ccode;
+        if (auto ccode = m_keyStore->moveAll(StateTokenFamily, BackupTokenFamily, true, false)) return ccode;
     }
 
     // Set configuration token as pending
-    if (auto ccode = setSyncToken(ConfigurationKey, configurationToken))
-        return ccode;
+    if (auto ccode = setSyncToken(ConfigurationKey, configurationToken)) return ccode;
 
     return {};
 }
@@ -113,8 +107,7 @@ Error IServiceEndpoint::endSyncScan() noexcept {
     auto state = getSyncState();
     if (state.hasCcode()) return state.ccode();
 
-    if (*state != SYNC_SCAN_STATE::SCANNING)
-        return APERRT(Ec::InvalidState, "Invalid state:", *state);
+    if (*state != SYNC_SCAN_STATE::SCANNING) return APERRT(Ec::InvalidState, "Invalid state:", *state);
 
     LOGT("State", *state, "->", SYNC_SCAN_STATE::SCANNED);
     if (auto ccode = setSyncState(SYNC_SCAN_STATE::SCANNED)) return ccode;
@@ -152,15 +145,12 @@ Error IServiceEndpoint::commitScan() noexcept {
     if (!isSyncEndpoint()) {
         // SDK (test tasks) run commitScan in all cases,
         // so just skip if sync tokens not supported
-        LOGT("commitScan skipped: The", config.logicalType,
-             "service does not support sync tokens");
+        LOGT("commitScan skipped: The", config.logicalType, "service does not support sync tokens");
         return {};
     }
 
     if (config.openMode != OPEN_MODE::SCAN)
-        return APERR(Ec::NotSupported,
-                     "Committing sync tokens is not supported in",
-                     _ts(config.openMode), "mode");
+        return APERR(Ec::NotSupported, "Committing sync tokens is not supported in", _ts(config.openMode), "mode");
 
     // also checks for valid keystore
     auto state = getSyncState();
@@ -173,30 +163,25 @@ Error IServiceEndpoint::commitScan() noexcept {
     }
 
     // Fail if the state is invalid
-    if (*state != SYNC_SCAN_STATE::SCANNED)
-        return APERRT(Ec::InvalidState, "Invalid state:", *state);
+    if (*state != SYNC_SCAN_STATE::SCANNED) return APERRT(Ec::InvalidState, "Invalid state:", *state);
 
     // Update state tokens with corresponding pending tokens
-    if (auto ccode = m_keyStore->copyAll(PendingTokenFamily, StateTokenFamily))
-        return ccode;
+    if (auto ccode = m_keyStore->copyAll(PendingTokenFamily, StateTokenFamily)) return ccode;
 
     // Delete state tokens those have no corresponding pending tokens
     size_t commitTokenCount = 0, obsoleteTokenCount = 0;
-    ErrorOr<keystore::KeyStore::Values> errorOrValues =
-        m_keyStore->getAll(StateTokenFamily);
+    ErrorOr<keystore::KeyStore::Values> errorOrValues = m_keyStore->getAll(StateTokenFamily);
     if (errorOrValues.hasCcode()) return errorOrValues.ccode();
     keystore::KeyStore::Values stateTokenValues = *errorOrValues;
     errorOrValues = m_keyStore->getAll(PendingTokenFamily);
     if (errorOrValues.hasCcode()) return errorOrValues.ccode();
     keystore::KeyStore::Values pendingTokenValues = *errorOrValues;
 
-    for (auto it = stateTokenValues.begin(); it != stateTokenValues.end();
-         ++it) {
+    for (auto it = stateTokenValues.begin(); it != stateTokenValues.end(); ++it) {
         const auto &key = it->first;
         auto itPending = pendingTokenValues.find(key);
         if (itPending == pendingTokenValues.end()) {
-            if (auto ccode = m_keyStore->deleteKey(StateTokenFamily, key))
-                return ccode;
+            if (auto ccode = m_keyStore->deleteKey(StateTokenFamily, key)) return ccode;
             ++obsoleteTokenCount;
         } else {
             ++commitTokenCount;
@@ -204,15 +189,13 @@ Error IServiceEndpoint::commitScan() noexcept {
     }
 
     // Finally delete pending and backup tokens
-    if (auto ccode = m_keyStore->deleteAll(PendingTokenFamily) ||
-                     m_keyStore->deleteAll(BackupTokenFamily))
+    if (auto ccode = m_keyStore->deleteAll(PendingTokenFamily) || m_keyStore->deleteAll(BackupTokenFamily))
         return ccode;
 
     LOGT("State", *state, "->", SYNC_SCAN_STATE::STATE);
     if (auto ccode = setSyncState(SYNC_SCAN_STATE::STATE)) return ccode;
 
-    MONITOR(status, _ts("commitScan: ", commitTokenCount, " token committed, ",
-                        obsoleteTokenCount, " token removed"));
+    MONITOR(status, _ts("commitScan: ", commitTokenCount, " token committed, ", obsoleteTokenCount, " token removed"));
 
     return {};
 }
@@ -224,15 +207,12 @@ Error IServiceEndpoint::commitScan() noexcept {
 Error IServiceEndpoint::resetScan() noexcept {
     // Validate if sync tokens supported
     if (!isSyncEndpoint())
-        return APERR(Ec::NotSupported, "The", config.logicalType,
-                     "service does not support sync tokens");
+        return APERR(Ec::NotSupported, "The", config.logicalType, "service does not support sync tokens");
 
     if (auto ccode = isKeyStoreInitialized()) return ccode;
 
-    return m_keyStore->deleteKey(StateKey) ||
-           m_keyStore->deleteAll(StateTokenFamily) ||
-           m_keyStore->deleteAll(PendingTokenFamily) ||
-           m_keyStore->deleteAll(BackupTokenFamily);
+    return m_keyStore->deleteKey(StateKey) || m_keyStore->deleteAll(StateTokenFamily) ||
+           m_keyStore->deleteAll(PendingTokenFamily) || m_keyStore->deleteAll(BackupTokenFamily);
 }
 
 //-----------------------------------------------------------------
@@ -240,9 +220,7 @@ Error IServiceEndpoint::resetScan() noexcept {
 ///     Checks whether the keystore is initialized.
 //-----------------------------------------------------------------
 Error IServiceEndpoint::isKeyStoreInitialized() const noexcept {
-    return m_keyStore ? Error()
-                      : APERR(Ec::InvalidKeyStore,
-                              "Key store required, and is not specified");
+    return m_keyStore ? Error() : APERR(Ec::InvalidKeyStore, "Key store required, and is not specified");
 }
 
 }  // namespace rocketride::store

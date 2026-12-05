@@ -25,8 +25,7 @@
 
 namespace rocketride::store::filter::pipe {
 IFilterInstance::IFilterInstance(const FactoryArgs &args) noexcept
-    : Parent(args),
-      global(std::dynamic_pointer_cast<IFilterGlobal>(Parent::global)) {}
+    : Parent(args), global(std::dynamic_pointer_cast<IFilterGlobal>(Parent::global)) {}
 
 IFilterInstance::~IFilterInstance() noexcept {}
 
@@ -42,9 +41,7 @@ Error IFilterInstance::open(Entry &entry) noexcept {
     LOGPIPE(entry.url());
 
     // If we already have an object open, error
-    if (currentEntry)
-        return APERR(Ec::InvalidCommand, "Object is already open on pipe",
-                     pipeId);
+    if (currentEntry) return APERR(Ec::InvalidCommand, "Object is already open on pipe", pipeId);
 
     // Update our monitor
     if (config::monitor()->isAppMonitor()) {
@@ -55,8 +52,7 @@ Error IFilterInstance::open(Entry &entry) noexcept {
 
             // Format it
             StackText msg;
-            _tsbo(msg, {Format::HEX, {}, '*'}, "BEGIN", this->pipeId,
-                  this->endpoint->getPipeCount(), name, "{}");
+            _tsbo(msg, {Format::HEX, {}, '*'}, "BEGIN", this->pipeId, this->endpoint->getPipeCount(), name, "{}");
 
             config::monitor()->other("DBG", msg);
         }
@@ -64,8 +60,7 @@ Error IFilterInstance::open(Entry &entry) noexcept {
 
     if (m_openMode == OPEN_MODE::PIPELINE) {
         // Get our pipe id and call it
-        if (auto ccode = global->beginObjectMetrics(pipeId, entry))
-            return ccode;
+        if (auto ccode = global->beginObjectMetrics(pipeId, entry)) return ccode;
     }
 
     // Call down, if it fails, clear it.
@@ -111,13 +106,13 @@ Error IFilterInstance::close() noexcept {
         if (traceLevel >= PIPELINE_TRACE_LEVEL::METADATA) {
             // Serialize response at SUMMARY level, fall back to empty object
             auto responseStr = (traceLevel >= PIPELINE_TRACE_LEVEL::SUMMARY && object->response)
-                ? object->response().stringify(false)
-                : std::string("{}");
+                                   ? object->response().stringify(false)
+                                   : std::string("{}");
 
             // Format it
             StackText msg;
-            _tsbo(msg, {Format::HEX, {}, '*'}, "END", this->pipeId,
-                  this->endpoint->getPipeCount(), name, responseStr.c_str());
+            _tsbo(msg, {Format::HEX, {}, '*'}, "END", this->pipeId, this->endpoint->getPipeCount(), name,
+                  responseStr.c_str());
 
             config::monitor()->other("DBG", msg);
         }

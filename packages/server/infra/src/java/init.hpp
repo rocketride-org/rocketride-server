@@ -101,20 +101,16 @@ inline void onJvmCrash(TextView reason) noexcept {
 
     // Log JVM heap usage (if available)
     if (log::options().additionalMemoryUsed)
-        LOG(Always, "Current JVM heap usage: {,s}",
-            log::options().additionalMemoryUsed);
+        LOG(Always, "Current JVM heap usage: {,s}", log::options().additionalMemoryUsed);
 }
 
 //-------------------------------------------------------------------------
 // Declare our externals define in the cpp
 //------------------------------------------------------------------------
-void registerNativeCallback(jclass clazz,
-                            const JNINativeMethod &method) noexcept(false);
-void registerNativeCallback(const char *className,
-                            const JNINativeMethod &method) noexcept(false);
-ROCKETRIDE_CORE_API void registerNativeCallbacks(
-    const char *className, const JNINativeMethod *functionTable,
-    size_t functionCount) noexcept(false);
+void registerNativeCallback(jclass clazz, const JNINativeMethod &method) noexcept(false);
+void registerNativeCallback(const char *className, const JNINativeMethod &method) noexcept(false);
+ROCKETRIDE_CORE_API void registerNativeCallbacks(const char *className, const JNINativeMethod *functionTable,
+                                                 size_t functionCount) noexcept(false);
 ErrorOr<Jvm *> getJvm() noexcept;
 ROCKETRIDE_CORE_API ErrorOr<Jni *> getJni(bool detachable = false) noexcept;
 ErrorOr<JNIEnv *> getEnv(bool detachable = false) noexcept;
@@ -129,36 +125,36 @@ void deinit() noexcept;
 //-----------------------------------------------------------------------------
 // Declare macros to easily get a reference to our Java JVM
 //-----------------------------------------------------------------------------
-#define GET_JAVA_JVM(jvm)                   \
-    auto jvm##ref = ::rocketride::java::getJvm();         \
-    if (!jvm##ref) return jvm##ref.ccode(); \
+#define GET_JAVA_JVM(jvm)                         \
+    auto jvm##ref = ::rocketride::java::getJvm(); \
+    if (!jvm##ref) return jvm##ref.ccode();       \
     auto &jvm = **jvm##ref
-#define GET_JAVA_JVM_THROW(jvm)            \
-    auto jvm##ref = ::rocketride::java::getJvm();        \
-    if (!jvm##ref) throw jvm##ref.ccode(); \
+#define GET_JAVA_JVM_THROW(jvm)                   \
+    auto jvm##ref = ::rocketride::java::getJvm(); \
+    if (!jvm##ref) throw jvm##ref.ccode();        \
     auto &jvm = **jvm##ref
 
 //-----------------------------------------------------------------------------
 // Declare macros to easily get a reference to our Java JNI class for the
 // calling thead
 //-----------------------------------------------------------------------------
-#define GET_JAVA_JNI(jni)                   \
-    auto jni##ref = ::rocketride::java::getJni();         \
-    if (!jni##ref) return jni##ref.ccode(); \
+#define GET_JAVA_JNI(jni)                         \
+    auto jni##ref = ::rocketride::java::getJni(); \
+    if (!jni##ref) return jni##ref.ccode();       \
     auto &jni = **jni##ref
-#define GET_JAVA_JNI_THROW(jni)            \
-    auto jni##ref = ::rocketride::java::getJni();        \
-    if (!jni##ref) throw jni##ref.ccode(); \
+#define GET_JAVA_JNI_THROW(jni)                   \
+    auto jni##ref = ::rocketride::java::getJni(); \
+    if (!jni##ref) throw jni##ref.ccode();        \
     auto &jni = **jni##ref
 
 //-----------------------------------------------------------------------------
 // Declare macros to easily get a reference to the JNI API
 //-----------------------------------------------------------------------------
-#define GET_JAVA_ENV(env)                   \
-    auto env##ref = ::rocketride::java::getEnv();         \
-    if (!env##ref) return env##ref.ccode(); \
+#define GET_JAVA_ENV(env)                         \
+    auto env##ref = ::rocketride::java::getEnv(); \
+    if (!env##ref) return env##ref.ccode();       \
     auto &env = **env##ref
-#define GET_JAVA_ENV_THROW(env)            \
-    auto env##ref = ::rocketride::java::getEnv();        \
-    if (!env##ref) throw env##ref.ccode(); \
+#define GET_JAVA_ENV_THROW(env)                   \
+    auto env##ref = ::rocketride::java::getEnv(); \
+    if (!env##ref) throw env##ref.ccode();        \
     auto &env = **env##ref

@@ -35,16 +35,13 @@ Error IFilterInstance::open(Entry &entry) noexcept {
     if (auto ccode = Parent::open(entry)) return ccode;
 
     // Something went wrong if any upload info
-    if (!m_uploadSessionUrl.empty())
-        return APERRT(Ec::Unexpected,
-                      "Sharepoint multipart upload not completed");
+    if (!m_uploadSessionUrl.empty()) return APERRT(Ec::Unexpected, "Sharepoint multipart upload not completed");
 
     // create new connection
     if (auto ccode = getClient()) return ccode;
 
     // Create the target path
-    if (auto ccode = endpoint.mapPath(entry.url(), m_targetObjectUrl))
-        return ccode;
+    if (auto ccode = endpoint.mapPath(entry.url(), m_targetObjectUrl)) return ccode;
 
     // Multipart upload
     if (entry.size() > SharePointDefaultPartSize) {
@@ -77,8 +74,7 @@ Error IFilterInstance::writeTag(const TAG *pTag) noexcept {
             break;
         case TAG_OBJECT_STREAM_DATA::ID:
             // Write stream data
-            if (auto ccode = processObjectStreamData(&pTagData->streamData))
-                return ccode;
+            if (auto ccode = processObjectStreamData(&pTagData->streamData)) return ccode;
             break;
         case TAG_OBJECT_STREAM_END::ID:
             // Write stream data
@@ -101,8 +97,7 @@ Error IFilterInstance::writeTag(const TAG *pTag) noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::processObjectStreamData(
-    const TAG_OBJECT_STREAM_DATA *pTag) noexcept {
+Error IFilterInstance::processObjectStreamData(const TAG_OBJECT_STREAM_DATA *pTag) noexcept {
     // Skip if object failed
     if (currentEntry->objectFailed()) return {};
 
@@ -119,8 +114,7 @@ Error IFilterInstance::processObjectStreamData(
             auto siteIdCcode = endpoint.getTargetSiteId(sharepointName);
             if (siteIdCcode.hasCcode()) return siteIdCcode.ccode();
             Text siteId = siteIdCcode.value();
-            auto uploadUrl = m_msSharepointNode->getUploadSession(
-                currentEntry, siteId, m_targetObjectUrl.path());
+            auto uploadUrl = m_msSharepointNode->getUploadSession(currentEntry, siteId, m_targetObjectUrl.path());
             if (uploadUrl.hasCcode() || !uploadUrl.hasValue()) {
                 currentEntry->completionCode(APERR(Ec::Warning, "failed"));
                 return {};
@@ -145,8 +139,7 @@ Error IFilterInstance::processObjectStreamData(
 
             if (m_targetObjectDataBuffer.size() >= SharePointDefaultPartSize ||
                 m_targetObjectDataBuffer.size() + lastUploaded >= totalSize) {
-                if (auto ccode = uploadWithSession())
-                    currentEntry->completionCode(ccode);
+                if (auto ccode = uploadWithSession()) currentEntry->completionCode(ccode);
 
                 m_targetObjectDataBuffer.clear();
             }
@@ -159,8 +152,7 @@ Error IFilterInstance::processObjectStreamData(
         if (dataSize) m_targetObjectDataBuffer.append(data, dataSize);
 
         if (m_targetObjectDataBuffer.size() >= currentEntry->size()) {
-            if (auto ccode = uploadWithoutSession())
-                currentEntry->completionCode(ccode);
+            if (auto ccode = uploadWithoutSession()) currentEntry->completionCode(ccode);
             m_targetObjectDataBuffer.clear();
         }
     }
@@ -178,16 +170,13 @@ Error IFilterInstance::close() noexcept {
     if (m_targetObjectDataBuffer.size()) {
         if (m_uploadInParts) {
             if (!m_uploadSessionUrl.empty())
-                if (auto ccode = uploadWithSession())
-                    currentEntry->completionCode(ccode);
+                if (auto ccode = uploadWithSession()) currentEntry->completionCode(ccode);
         } else {
             if (m_targetObjectDataBuffer.size() >= currentEntry->size()) {
-                if (auto ccode = uploadWithoutSession())
-                    currentEntry->completionCode(ccode);
+                if (auto ccode = uploadWithoutSession()) currentEntry->completionCode(ccode);
                 m_targetObjectDataBuffer.clear();
             } else {
-                return APERR(Ec::Failed, "file failed to be uploaded:",
-                             currentEntry->name());
+                return APERR(Ec::Failed, "file failed to be uploaded:", currentEntry->name());
             }
         }
     }
@@ -213,8 +202,7 @@ Error IFilterInstance::uploadWithoutSession() noexcept {
     auto siteIdCcode = endpoint.getTargetSiteId(sharepointName);
     if (siteIdCcode.hasCcode()) return siteIdCcode.ccode();
     Text siteId = siteIdCcode.value();
-    if (auto ccode = m_msSharepointNode->uploadFile(
-            currentEntry, siteId, filePath, m_targetObjectDataBuffer)) {
+    if (auto ccode = m_msSharepointNode->uploadFile(currentEntry, siteId, filePath, m_targetObjectDataBuffer)) {
         currentEntry->completionCode(ccode);
     }
     return {};
@@ -227,8 +215,7 @@ Error IFilterInstance::uploadWithoutSession() noexcept {
 ///		Error
 //------------------------------------------------------------------
 Error IFilterInstance::uploadWithSession() noexcept {
-    if (auto ccode = m_msSharepointNode->uploadFileInParts(
-            m_uploadSessionUrl, m_targetObjectDataBuffer))
+    if (auto ccode = m_msSharepointNode->uploadFileInParts(m_uploadSessionUrl, m_targetObjectDataBuffer))
         currentEntry->completionCode(ccode);
 
     return {};
@@ -247,12 +234,10 @@ Error IFilterInstance::uploadWithSession() noexcept {
 ///		Error
 //--------------------------------------------------------------------------------------------
 Error IFilterInstance::isObjectUpdateNeeded() noexcept {
-    if (endpoint.config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::UNKNOWN)
-        return {};
+    if (endpoint.config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::UNKNOWN) return {};
 
     // Create the target path
-    if (auto ccode = endpoint.mapPath(currentEntry->url(), m_targetObjectUrl))
-        return ccode;
+    if (auto ccode = endpoint.mapPath(currentEntry->url(), m_targetObjectUrl)) return ccode;
     // get the filename
     auto filePath = m_targetObjectUrl.path();
     // Get the SiteName, path format "/siteName/filepath"
@@ -261,8 +246,7 @@ Error IFilterInstance::isObjectUpdateNeeded() noexcept {
     if (siteIdCcode.hasCcode()) return siteIdCcode.ccode();
     Text siteId = siteIdCcode.value();
 
-    auto ccode =
-        m_msSharepointNode->getMetaDataUsingPath(siteId, filePath.str());
+    auto ccode = m_msSharepointNode->getMetaDataUsingPath(siteId, filePath.str());
 
     if (ccode.hasCcode()) {
         LOGT("File does not exist", m_targetObjectUrl);
@@ -272,22 +256,16 @@ Error IFilterInstance::isObjectUpdateNeeded() noexcept {
     // file exist
     if (endpoint.config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::SKIP) {
         LOGT("Skipping existent object", m_targetObjectUrl);
-        currentEntry->completionCode(
-            APERR(Ec::Skipped, "Skipping existent file"));
+        currentEntry->completionCode(APERR(Ec::Skipped, "Skipping existent file"));
         return {};
     }
-    if (endpoint.config.exportUpdateBehavior ==
-        EXPORT_UPDATE_BEHAVIOR::UPDATE) {
+    if (endpoint.config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::UPDATE) {
         if (object.modifyTime() == currentEntry->modifyTime()) {
-            LOGT("Sharepoint", m_targetObjectDataBuffer,
-                 "has unchanged last modified time");
-            currentEntry->completionCode(
-                APERR(Ec::Skipped,
-                      "Timestamp the same:", currentEntry->modifyTime()));
+            LOGT("Sharepoint", m_targetObjectDataBuffer, "has unchanged last modified time");
+            currentEntry->completionCode(APERR(Ec::Skipped, "Timestamp the same:", currentEntry->modifyTime()));
             return {};
         }
-        LOGT("Sharepoint", m_targetObjectDataBuffer,
-             "has either different last modified time, or is not set");
+        LOGT("Sharepoint", m_targetObjectDataBuffer, "has either different last modified time, or is not set");
         return {};
     }
     LOGT("Unexpected value for `update` flag, doing rewrite");

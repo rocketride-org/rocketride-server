@@ -42,58 +42,49 @@ namespace rocketride::store {
 bool IServiceFilterInstance::cb_hasListener(std::string lane) noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use hasListener");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use hasListener");
 
     return this->binder.hasListener(lane);
 }
 
-std::vector<std::string> IServiceFilterInstance::cb_getListeners() noexcept(
-    false) {
+std::vector<std::string> IServiceFilterInstance::cb_getListeners() noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use getListeners");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use getListeners");
 
     return this->binder.getListeners();
 }
 
-std::vector<std::string> IServiceFilterInstance::cb_getControllerNodeIds(
-    std::string &classType) noexcept(false) {
+std::vector<std::string> IServiceFilterInstance::cb_getControllerNodeIds(std::string &classType) noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use getControllerNodeIds");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use getControllerNodeIds");
 
     std::vector<std::string> result;
     auto it = this->controller.find(classType);
     if (it != this->controller.end()) {
         for (auto idx : it->second) {
-            auto &filter =
-                this->endpoint->m_instanceStacks[this->pipeId][idx];
+            auto &filter = this->endpoint->m_instanceStacks[this->pipeId][idx];
             result.push_back(filter->pipeType.id);
         }
     }
     return result;
 }
 
-void IServiceFilterInstance::cb_control(std::string &classType,
-                                        py::object &control,
+void IServiceFilterInstance::cb_control(std::string &classType, py::object &control,
                                         std::string nodeId) noexcept(false) {
     Error ccode;
 
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use control");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use control");
 
     // Get the filters that are registered for this type of control
     auto controls = this->controller.find(classType);
 
     // If we don't have any, throw
     if (controls == this->controller.end())
-        throw APERR(Ec::InvalidParam, "No control listeners registered for ",
-                    classType);
+        throw APERR(Ec::InvalidParam, "No control listeners registered for ", classType);
 
     // Get the trace level
     auto traceLevel = endpoint->config.pipelineTraceLevel;
@@ -101,8 +92,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
     // ---- Targeted dispatch: if nodeId is provided, call that node directly
     if (!nodeId.empty()) {
         for (auto filterId : controls->second) {
-            ServiceInstance filter =
-                this->endpoint->m_instanceStacks[this->pipeId][filterId];
+            ServiceInstance filter = this->endpoint->m_instanceStacks[this->pipeId][filterId];
 
             if (filter->pipeType.id != nodeId) continue;
 
@@ -113,8 +103,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
                 enterTrace["invoke"] = classType.c_str();
 
                 if (traceLevel >= PIPELINE_TRACE_LEVEL::FULL)
-                    enterTrace["data"] = python::pyjson::dictToJson(
-                        control.attr("model_dump")());
+                    enterTrace["data"] = python::pyjson::dictToJson(control.attr("model_dump")());
             }
 
             this->pipe->debugger.debugEnter(filter.get(), enterTrace);
@@ -128,12 +117,10 @@ void IServiceFilterInstance::cb_control(std::string &classType,
                 leaveTrace["invoke"] = classType.c_str();
                 leaveTrace["result"] = ccode ? "error" : "continue";
 
-                if (ccode && ccode.code() != Ec::PreventDefault)
-                    leaveTrace["error"] = ccode.message();
+                if (ccode && ccode.code() != Ec::PreventDefault) leaveTrace["error"] = ccode.message();
 
                 if (traceLevel >= PIPELINE_TRACE_LEVEL::FULL)
-                    leaveTrace["data"] = python::pyjson::dictToJson(
-                        control.attr("model_dump")());
+                    leaveTrace["data"] = python::pyjson::dictToJson(control.attr("model_dump")());
             }
 
             this->pipe->debugger.debugLeave(filter.get(), leaveTrace);
@@ -142,15 +129,13 @@ void IServiceFilterInstance::cb_control(std::string &classType,
             return;
         }
 
-        throw APERR(Ec::InvalidParam, "Node '", nodeId,
-                    "' not found for control type '", classType, "'");
+        throw APERR(Ec::InvalidParam, "Node '", nodeId, "' not found for control type '", classType, "'");
     }
 
     // ---- Chain dispatch: walk all filters until one succeeds
     for (auto filterId : controls->second) {
         // Get a ptr to the specified filter
-        ServiceInstance filter =
-            this->endpoint->m_instanceStacks[this->pipeId][filterId];
+        ServiceInstance filter = this->endpoint->m_instanceStacks[this->pipeId][filterId];
 
         // Build enter trace if tracing is enabled
         json::Value enterTrace;
@@ -159,8 +144,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
             enterTrace["invoke"] = classType.c_str();
 
             if (traceLevel >= PIPELINE_TRACE_LEVEL::FULL)
-                enterTrace["data"] = python::pyjson::dictToJson(
-                    control.attr("model_dump")());
+                enterTrace["data"] = python::pyjson::dictToJson(control.attr("model_dump")());
         }
 
         this->pipe->debugger.debugEnter(filter.get(), enterTrace);
@@ -178,8 +162,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
                 leaveTrace["result"] = "continue";
 
                 if (traceLevel >= PIPELINE_TRACE_LEVEL::FULL)
-                    leaveTrace["data"] = python::pyjson::dictToJson(
-                        control.attr("model_dump")());
+                    leaveTrace["data"] = python::pyjson::dictToJson(control.attr("model_dump")());
             }
 
             // And inform we are leaving
@@ -197,8 +180,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
                 leaveTrace["result"] = "skip";
 
                 if (traceLevel >= PIPELINE_TRACE_LEVEL::FULL)
-                    leaveTrace["data"] = python::pyjson::dictToJson(
-                        control.attr("model_dump")());
+                    leaveTrace["data"] = python::pyjson::dictToJson(control.attr("model_dump")());
             }
 
             // And inform we are leaving
@@ -221,8 +203,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
     }
 
     // If we got here, we didn't get a valid response from any of the filters
-    throw APERR(Ec::InvalidParam, "No driver accepted the ", classType,
-                " invoke command");
+    throw APERR(Ec::InvalidParam, "No driver accepted the ", classType, " invoke command");
 }
 
 void IServiceFilterInstance::cb_open(py::object entry) noexcept(false) {
@@ -256,8 +237,7 @@ void IServiceFilterInstance::cb_open(py::object entry) noexcept(false) {
 void IServiceFilterInstance::cb_writeTagBeginObject() noexcept(false) {
     // Check to make sure target mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to us writeTagBeginObject");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to us writeTagBeginObject");
 
     // Unlock python and send it along
     _block() {
@@ -275,8 +255,7 @@ void IServiceFilterInstance::cb_writeTagBeginObject() noexcept(false) {
 void IServiceFilterInstance::cb_writeTagBeginStream() noexcept(false) {
     // Check to make sure target mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeTagBeginStream");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeTagBeginStream");
 
     // Unlock python and send it along
     _block() {
@@ -287,8 +266,8 @@ void IServiceFilterInstance::cb_writeTagBeginStream() noexcept(false) {
         if (auto ccode = getTagBuffer(&pTagBuffer)) throw ccode;
 
         // Setup the default stream begin tag
-        const auto pStreamBeginTag = TAG_OBJECT_STREAM_BEGIN::build(
-            pTagBuffer, TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA);
+        const auto pStreamBeginTag =
+            TAG_OBJECT_STREAM_BEGIN::build(pTagBuffer, TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA);
 
         // Save the size and offset
         pStreamBeginTag->data.streamSize = 0;
@@ -302,8 +281,7 @@ void IServiceFilterInstance::cb_writeTagBeginStream() noexcept(false) {
 void IServiceFilterInstance::cb_writeTagData(py::object &data) noexcept(false) {
     // Check to make sure target mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeTagData");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeTagData");
 
     // Send it
     const auto send = localfcn(size_t size, const void *pData) {
@@ -409,20 +387,17 @@ void IServiceFilterInstance::cb_writeTagData(py::object &data) noexcept(false) {
 void IServiceFilterInstance::cb_writeTag(py::bytes data) noexcept(false) {
     // Check to make sure target mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeTag");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeTag");
 
     TAG *tag = nullptr;
     py::ssize_t length = 0;
 
     // Cast input bytes to TAG pointer
-    if (PYBIND11_BYTES_AS_STRING_AND_SIZE(data.ptr(), reinterpret_cast<char **>(&tag),
-                                          &length))
+    if (PYBIND11_BYTES_AS_STRING_AND_SIZE(data.ptr(), reinterpret_cast<char **>(&tag), &length))
         throw APERR(Ec::InvalidParam, "Invalid bytes");
 
     // Сheck that enough bytes sent
-    if (length < sizeof(*tag))
-        throw APERR(Ec::InvalidParam, "Not enough tag bytes");
+    if (length < sizeof(*tag)) throw APERR(Ec::InvalidParam, "Not enough tag bytes");
 
     // Сheck that the tag sent is valid
     switch (tag->tagId) {
@@ -445,12 +420,10 @@ void IServiceFilterInstance::cb_writeTag(py::bytes data) noexcept(false) {
     if (auto ccode = binder.writeTag(tag)) throw ccode;
 }
 
-void IServiceFilterInstance::cb_writeText(const std::u16string &text) noexcept(
-    false) {
+void IServiceFilterInstance::cb_writeText(const std::u16string &text) noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeText");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeText");
 
     // Unlock python and send it along
     _block() {
@@ -460,12 +433,10 @@ void IServiceFilterInstance::cb_writeText(const std::u16string &text) noexcept(
     }
 }
 
-void IServiceFilterInstance::cb_writeTable(const std::u16string &text) noexcept(
-    false) {
+void IServiceFilterInstance::cb_writeTable(const std::u16string &text) noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeTable");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeTable");
 
     // Unlock python and send it along
     _block() {
@@ -475,12 +446,10 @@ void IServiceFilterInstance::cb_writeTable(const std::u16string &text) noexcept(
     }
 }
 
-void IServiceFilterInstance::cb_writeWords(
-    const WordVector &textWords) noexcept(false) {
+void IServiceFilterInstance::cb_writeWords(const WordVector &textWords) noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeWords");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeWords");
 
     // Unlock python and send it along
     _block() {
@@ -490,12 +459,10 @@ void IServiceFilterInstance::cb_writeWords(
     }
 }
 
-void IServiceFilterInstance::cb_writeJson(
-    python::IJson json) noexcept(false) {
+void IServiceFilterInstance::cb_writeJson(python::IJson json) noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeJson");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeJson");
 
     // Unlock python and send it along
     _block() {
@@ -505,63 +472,52 @@ void IServiceFilterInstance::cb_writeJson(
     }
 }
 
-void IServiceFilterInstance::cb_writeAudio(
-    const AVI_ACTION action, Text &mimeType,
-    const pybind11::bytes &streamData) noexcept(false) {
+void IServiceFilterInstance::cb_writeAudio(const AVI_ACTION action, Text &mimeType,
+                                           const pybind11::bytes &streamData) noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeAudio");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeAudio");
 
     // Unlock python and send it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = binder.writeAudio(action, mimeType, streamData))
-            throw ccode;
+        if (auto ccode = binder.writeAudio(action, mimeType, streamData)) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_writeVideo(
-    const AVI_ACTION action, Text &mimeType,
-    const pybind11::bytes &streamData) noexcept(false) {
+void IServiceFilterInstance::cb_writeVideo(const AVI_ACTION action, Text &mimeType,
+                                           const pybind11::bytes &streamData) noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeVideo");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeVideo");
 
     // Unlock python and send it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = binder.writeVideo(action, mimeType, streamData))
-            throw ccode;
+        if (auto ccode = binder.writeVideo(action, mimeType, streamData)) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_writeImage(
-    const AVI_ACTION action, Text &mimeType,
-    const pybind11::bytes &streamData) noexcept(false) {
+void IServiceFilterInstance::cb_writeImage(const AVI_ACTION action, Text &mimeType,
+                                           const pybind11::bytes &streamData) noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeImage");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeImage");
 
     // Unlock python and send it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = binder.writeImage(action, mimeType, streamData))
-            throw ccode;
+        if (auto ccode = binder.writeImage(action, mimeType, streamData)) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_writeQuestions(
-    const pybind11::object &question) noexcept(false) {
+void IServiceFilterInstance::cb_writeQuestions(const pybind11::object &question) noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeQuestions");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeQuestions");
 
     // Unlock python and send it along
     _block() {
@@ -571,12 +527,10 @@ void IServiceFilterInstance::cb_writeQuestions(
     }
 }
 
-void IServiceFilterInstance::cb_writeAnswers(
-    const pybind11::object &answers) noexcept(false) {
+void IServiceFilterInstance::cb_writeAnswers(const pybind11::object &answers) noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeAnswers");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeAnswers");
 
     // Unlock python and send it along
     _block() {
@@ -586,12 +540,10 @@ void IServiceFilterInstance::cb_writeAnswers(
     }
 }
 
-void IServiceFilterInstance::cb_writeDocuments(
-    const pybind11::object &documents) noexcept(false) {
+void IServiceFilterInstance::cb_writeDocuments(const pybind11::object &documents) noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeDocuments");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeDocuments");
 
     // Unlock python and send it along
     _block() {
@@ -601,46 +553,39 @@ void IServiceFilterInstance::cb_writeDocuments(
     }
 }
 
-void IServiceFilterInstance::cb_writeClassifications(
-    const json::Value &classifications, const json::Value &classificationPolicy,
-    const json::Value &classificationRules) noexcept(false) {
+void IServiceFilterInstance::cb_writeClassifications(const json::Value &classifications,
+                                                     const json::Value &classificationPolicy,
+                                                     const json::Value &classificationRules) noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeClassifications");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeClassifications");
 
     // Unlock python and send it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = binder.writeClassifications(
-                classifications, classificationPolicy, classificationRules))
+        if (auto ccode = binder.writeClassifications(classifications, classificationPolicy, classificationRules))
             throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_writeClassificationContext(
-    const json::Value &context) noexcept(false) {
+void IServiceFilterInstance::cb_writeClassificationContext(const json::Value &context) noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(
-            Ec::InvalidParam,
-            "You must be in target mode to use writeClassificationContext");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeClassificationContext");
 
     // Unlock python and send it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = binder.writeClassificationContext(context))
-            throw ccode;
+        if (auto ccode = binder.writeClassificationContext(context)) throw ccode;
     }
 }
 
 void IServiceFilterInstance::cb_writeTagEndStream() noexcept(false) {
     // Check to make sure target mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeTagEndStream");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeTagEndStream");
 
     // Unlock python and send it along
     _block() {
@@ -657,8 +602,7 @@ void IServiceFilterInstance::cb_writeTagEndStream() noexcept(false) {
 void IServiceFilterInstance::cb_writeTagEndObject() noexcept(false) {
     // Check to make sure target mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use writeTagEndObject");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use writeTagEndObject");
 
     // Unlock python and send it along
     _block() {
@@ -676,8 +620,7 @@ void IServiceFilterInstance::cb_writeTagEndObject() noexcept(false) {
 void IServiceFilterInstance::cb_close() noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use close");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use close");
 
     // Unlock python and send it along
     _block() {
@@ -705,8 +648,7 @@ void IServiceFilterInstance::cb_close() noexcept(false) {
 void IServiceFilterInstance::cb_closing() noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
-        throw APERR(Ec::InvalidParam,
-                    "You must be in target mode to use closing");
+        throw APERR(Ec::InvalidParam, "You must be in target mode to use closing");
 
     // Unlock python and send it along
     _block() {

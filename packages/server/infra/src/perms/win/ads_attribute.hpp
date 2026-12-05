@@ -32,14 +32,12 @@ public:
 
     // For now, wrap a single ADSI object attribute, and retrieve the attribute
     // in the constructor
-    Attribute(IDirectoryObject &object, const wchar_t *name) noexcept(false)
-        : m_name{name} {
+    Attribute(IDirectoryObject &object, const wchar_t *name) noexcept(false) : m_name{name} {
         ADS_ATTR_INFO *attributes;
         DWORD attributeCount;
         // TODO: Support fetching ranges of attribute values; see
         // http://systemmanager.ru/adam-sdk.en/ad/example_code_for_ranging_with_idirectoryobject.htm
-        if (HRESULT hr = object.GetObjectAttributes(
-                const_cast<wchar_t **>(&name), 1, &attributes, &attributeCount);
+        if (HRESULT hr = object.GetObjectAttributes(const_cast<wchar_t **>(&name), 1, &attributes, &attributeCount);
             FAILED(hr))
             APERRT_THROW(hr);
 
@@ -103,9 +101,7 @@ class SingleValueAttribute abstract : public Attribute<AdsiValueType> {
 public:
     using Parent = Attribute<AdsiValueType>;
 
-    SingleValueAttribute(IDirectoryObject &object,
-                         const wchar_t *name) noexcept(false)
-        : Parent{object, name} {
+    SingleValueAttribute(IDirectoryObject &object, const wchar_t *name) noexcept(false) : Parent{object, name} {
         if (Parent::size() > 1)
             APERRT_THROW(Ec::Unexpected,
                          "IDirectoryObject::GetObjectAttributes returned an "
@@ -124,8 +120,7 @@ class OctetString : public SingleValueAttribute<ADSTYPE_OCTET_STRING> {
 public:
     using Parent = SingleValueAttribute<ADSTYPE_OCTET_STRING>;
 
-    OctetString(IDirectoryObject &object, const wchar_t *name) noexcept(false)
-        : Parent{object, name} {
+    OctetString(IDirectoryObject &object, const wchar_t *name) noexcept(false) : Parent{object, name} {
         if (!empty() && (!value().lpValue || !value().dwLength))
             APERRT_THROW(Ec::Unexpected,
                          "IDirectoryObject::GetObjectAttributes returned an "
@@ -148,20 +143,15 @@ public:
     using Parent = OctetString;
     using Parent::LogLevel;
 
-    Sid(IDirectoryObject &object) noexcept(false)
-        : OctetString{object, L"objectSid"} {
-        if (empty())
-            APERRT_THROW(Ec::Unexpected,
-                         "Failed to retrieve SID from IDirectoryObject");
+    Sid(IDirectoryObject &object) noexcept(false) : OctetString{object, L"objectSid"} {
+        if (empty()) APERRT_THROW(Ec::Unexpected, "Failed to retrieve SID from IDirectoryObject");
     }
 
     virtual ~Sid() = default;
     Sid(const Sid &) = delete;
     Sid(Sid &&) = default;
 
-    perms::Sid sid() const noexcept(false) {
-        return perms::Sid::fromPtr(value().lpValue, value().dwLength);
-    }
+    perms::Sid sid() const noexcept(false) { return perms::Sid::fromPtr(value().lpValue, value().dwLength); }
 
     operator perms::Sid() const noexcept(false) { return sid(); }
 };
@@ -170,8 +160,7 @@ class DnString : public SingleValueAttribute<ADSTYPE_DN_STRING> {
 public:
     using Parent = SingleValueAttribute<ADSTYPE_DN_STRING>;
 
-    DnString(IDirectoryObject &object, const wchar_t *name) noexcept(false)
-        : Parent{object, name} {
+    DnString(IDirectoryObject &object, const wchar_t *name) noexcept(false) : Parent{object, name} {
         if (!empty()) {
             m_value = Parent::value().DNString;
             if (!m_value)
@@ -196,11 +185,8 @@ protected:
 
 class Dn : public DnString {
 public:
-    Dn(IDirectoryObject &object) noexcept(false)
-        : DnString{object, L"distinguishedName"} {
-        if (empty())
-            APERRT_THROW(Ec::Unexpected,
-                         "Failed to retrieve DN from IDirectoryObject");
+    Dn(IDirectoryObject &object) noexcept(false) : DnString{object, L"distinguishedName"} {
+        if (empty()) APERRT_THROW(Ec::Unexpected, "Failed to retrieve DN from IDirectoryObject");
         ASSERT(m_value);
     }
 
@@ -213,8 +199,7 @@ class SidHistory : public Attribute<ADSTYPE_OCTET_STRING> {
 public:
     using Parent = Attribute<ADSTYPE_OCTET_STRING>;
 
-    SidHistory(IDirectoryObject &object) noexcept(false)
-        : Parent{object, L"sIDHistory"} {}
+    SidHistory(IDirectoryObject &object) noexcept(false) : Parent{object, L"sIDHistory"} {}
 
     virtual ~SidHistory() = default;
     SidHistory(const SidHistory &) = delete;
@@ -240,8 +225,7 @@ class DnStringArray : public Attribute<ADSTYPE_DN_STRING> {
 public:
     using Parent = Attribute<ADSTYPE_DN_STRING>;
 
-    DnStringArray(IDirectoryObject &object, const wchar_t *name) noexcept(false)
-        : Parent(object, name) {}
+    DnStringArray(IDirectoryObject &object, const wchar_t *name) noexcept(false) : Parent(object, name) {}
 
     virtual ~DnStringArray() = default;
     DnStringArray(const DnStringArray &) = delete;

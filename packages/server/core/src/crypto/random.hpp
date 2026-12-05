@@ -36,9 +36,8 @@ inline auto &randomGenerator() noexcept {
 // Generate a random number from min to max
 // used mainly for testing
 template <typename IntegerType = uint32_t>
-inline IntegerType randomNumber(
-    IntegerType start = std::numeric_limits<IntegerType>::lowest(),
-    IntegerType end = std::numeric_limits<IntegerType>::max()) noexcept {
+inline IntegerType randomNumber(IntegerType start = std::numeric_limits<IntegerType>::lowest(),
+                                IntegerType end = std::numeric_limits<IntegerType>::max()) noexcept {
     if constexpr (sizeof(IntegerType) == sizeof(uint8_t)) {
         std::uniform_int_distribution<int16_t> d(start, end);
         return static_cast<IntegerType>(d(randomGenerator()));
@@ -52,8 +51,7 @@ inline IntegerType randomNumber(
 inline ErrorOr<Buffer> randomBytes(size_t length) noexcept {
     Buffer bytes(length);
     if (!RAND_bytes(bytes, _nc<int>(length)))
-        return APERRL(Crypto, Ec::Cipher, "Unable to generate random bytes",
-                      ERR_reason_error_string(ERR_get_error()));
+        return APERRL(Crypto, Ec::Cipher, "Unable to generate random bytes", ERR_reason_error_string(ERR_get_error()));
     return bytes;
 }
 
