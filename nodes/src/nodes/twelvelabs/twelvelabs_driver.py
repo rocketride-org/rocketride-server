@@ -21,71 +21,113 @@
 # SOFTWARE.
 # =============================================================================
 
-import uuid
-from typing import Any, List
+"""
+TwelveLabs node - the driver: one video in, the text TwelveLabs generates for it out.
+
+The video goes up as a TwelveLabs asset (a direct upload through the node's
+connection at the egress proxy), is analyzed by its asset id, and the asset is
+deleted again. No index is made: ``analyze`` takes an asset directly.
+
+A direct upload carries at most 200 MB. Above that TwelveLabs takes a video only
+as a multipart upload to presigned URLs on another host, which would leave
+around the proxy and its connection, so the node refuses such a video in words
+before anything is sent, and never calls the SDK's ``multipart_upload``.
+"""
+
+import os
 import time
+from typing import Any, List
 
 from rocketlib import debug
 
+#: The most a direct asset upload carries: TwelveLabs' limit for a local video or audio file.
+MAX_UPLOAD_BYTES = 200 * 1000 * 1000
 
-def process_video(client: Any, video_path: str, instructions: List[str]) -> str:
+#: How long an asset may stay ``processing`` before the node gives up on it.
+MAX_WAIT_SECONDS = 15 * 60
+
+#: How often the asset's status is asked for while it is processing.
+POLL_SECONDS = 5
+
+
+def too_large_message(name: str, size: int) -> str:
     """
-    Upload a video to TwelveLabs, wait for indexing, generate text, and return it.
+    The refusal for a video above the direct-upload limit: the limit, the video, and what to do.
 
-    Creates a temporary index, uploads the video, waits for the task to complete,
-    generates text using the provided instructions, then deletes the index.
+    Args:
+        name: The object's name as the pipe knows it, or '' when it has none.
+        size: The video's size in bytes.
+
+    Returns:
+        The sentence the node raises.
+    """
+    video = f'the video "{name}"' if name else 'this video'
+    return (
+        f'TwelveLabs: {video} is {size / 1_000_000:.1f} MB, and the node uploads at most 200 MB per video '
+        "(TwelveLabs' limit for a direct upload): shorten or compress it below 200 MB."
+    )
+
+
+def process_video(client: Any, video_path: str, instructions: List[str], name: str = '') -> str:
+    """
+    Upload a video to TwelveLabs as an asset, analyze it, and return the generated text.
+
+    The asset is deleted again whether or not the analysis succeeds.
 
     Args:
         client:       The control's TwelveLabs client, on its connection at the egress proxy.
         video_path:   Path to the local video file to analyze.
         instructions: List of instruction strings joined into the generation prompt.
+        name:         The object's name, used only to name the video in a refusal.
 
     Returns:
         Generated text from TwelveLabs.
+
+    Raises:
+        ValueError: The video is larger than a direct upload carries.
+        RuntimeError: TwelveLabs could not process the video, took too long, or answered with an error.
     """
-    from twelvelabs.indexes import IndexesCreateRequestModelsItem
+    from twelvelabs import VideoContext_AssetId
+
+    # Refused before anything is sent: a larger file would need the presigned-URL
+    # upload, which goes to another host around the proxy
+    size = os.path.getsize(video_path)
+    if size > MAX_UPLOAD_BYTES:
+        raise ValueError(too_large_message(name, size))
 
     prompt = '\n'.join(instructions) if instructions else 'Describe this video.'
 
-    index_name = f'rocketride-{uuid.uuid4().hex[:8]}'
-    debug(f'TwelveLabs: creating index "{index_name}"')
-
-    index = None
+    asset_id = None
 
     try:
-        index = client.indexes.create(
-            index_name=index_name,
-            models=[
-                IndexesCreateRequestModelsItem(
-                    model_name='pegasus1.2',
-                    model_options=['visual', 'audio'],
-                ),
-            ],
-        )
-
-        debug(f'TwelveLabs: uploading video "{video_path}"')
+        debug(f'TwelveLabs: uploading video "{video_path}" ({size} bytes)')
         with open(video_path, 'rb') as video_file:
-            task = client.tasks.create(index_id=index.id, video_file=video_file)
-        debug(f'TwelveLabs: started task {task.id}')
+            asset = client.assets.create(method='direct', file=video_file, filename=os.path.basename(video_path))
+        asset_id = asset.id
+        debug(f'TwelveLabs: uploaded asset {asset_id}, status={asset.status}')
 
-        MAX_WAIT_TIME = 60 * 15  # 15 minutes
+        # The platform processes an upload after answering: wait until it is ready
         waited = 0
-        while True:
-            task = client.tasks.retrieve(task.id)
-            debug(f'TwelveLabs: task status={task.status}')
-            if task.status == 'ready':
-                break
-            if task.status == 'failed':
-                raise RuntimeError('TwelveLabs task failed')
+        while asset.status != 'ready':
+            if asset.status == 'failed':
+                raise RuntimeError(
+                    'TwelveLabs could not process this video: the uploaded file is invalid, corrupt or unreadable'
+                )
+            if waited >= MAX_WAIT_SECONDS:
+                raise RuntimeError(
+                    f'TwelveLabs did not finish processing this video within {MAX_WAIT_SECONDS // 60} minutes'
+                )
+            time.sleep(POLL_SECONDS)
+            waited += POLL_SECONDS
+            asset = client.assets.retrieve(asset_id)
+            debug(f'TwelveLabs: asset {asset_id} status={asset.status}')
 
-            # check if we waited too long
-            if waited >= MAX_WAIT_TIME:
-                raise RuntimeError('TwelveLabs task timed out')
-            time.sleep(5)
-            waited += 5
-
-        debug(f'TwelveLabs: generating text, video_id={task.video_id}')
-        result = client.analyze(video_id=task.video_id, prompt=prompt)
+        debug(f'TwelveLabs: generating text, asset_id={asset_id}')
+        result = client.analyze(video=VideoContext_AssetId(asset_id=asset_id), prompt=prompt)
+        if result.error is not None:
+            # The provider's own words go to the log; the message names its error code only
+            debug(f'TwelveLabs: analysis error {result.error.code}: {result.error.message}')
+            raise RuntimeError(f'TwelveLabs could not analyze this video ({result.error.code or "no reason given"})')
         generated_text = result.data or ''
         debug(f'TwelveLabs: generated text length={len(generated_text)}')
         return generated_text
@@ -94,9 +136,9 @@ def process_video(client: Any, video_path: str, instructions: List[str]) -> str:
         debug(f'TwelveLabs: Error: {e}')
         raise
     finally:
-        if index:
+        if asset_id:
             try:
-                debug(f'TwelveLabs: deleting index "{index.id}"')
-                client.indexes.delete(index.id)
+                debug(f'TwelveLabs: deleting asset {asset_id}')
+                client.assets.delete(asset_id)
             except Exception as e:
-                debug(f'TwelveLabs: failed to delete index: {e}')
+                debug(f'TwelveLabs: failed to delete asset: {e}')

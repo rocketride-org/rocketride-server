@@ -31,6 +31,13 @@ The node holds no key: its service declares a ``twelvelabs`` credential, so
 the server resolves the connection the caller's levels chose, and the client
 reaches TwelveLabs through the egress proxy, which writes the connection's
 key into each request.
+
+The client is the SDK's ``BaseClient``, not its ``TwelveLabs`` wrapper: the
+wrapper puts the ``TWELVELABS_BASE_URL`` environment variable in place of an
+explicit base URL (twelvelabs 1.3.8, client.py:38-39), which would send the
+node's requests around its connection. ``BaseClient`` reads no environment, and
+the node needs nothing the wrapper adds (the driver calls ``assets`` and
+``analyze`` only), so the node reads no environment variable at all.
 """
 
 import os
@@ -44,17 +51,6 @@ from ai.egress.sdk import sdk_http_client
 #: Each request's timeout: the SDK's own default, 600 s, which it reads off an injected client
 #: (base_client.py: httpx_client.timeout.read) and sends with every request (core/http_client.py).
 REQUEST_TIMEOUT = 600.0
-
-#: The environment variable the SDK's wrapper puts in place of an explicit base URL (client.py).
-BASE_URL_ENV = 'TWELVELABS_BASE_URL'
-
-#: Why the node will not start while that variable is set: fixed, it names no value.
-BASE_URL_ENV_REFUSED = (
-    "TWELVELABS_BASE_URL is set in the engine's environment: the TwelveLabs SDK would send this node's "
-    'requests there instead of through its connection. Another TwelveLabs endpoint is now the Custom '
-    "endpoint of the node's TwelveLabs connection (Settings > Agent Connections): set that address there, "
-    'then unset TWELVELABS_BASE_URL.'
-)
 
 
 class IGlobal(IGlobalBase):
@@ -76,7 +72,6 @@ class IGlobal(IGlobalBase):
         Build the control's TwelveLabs client on the node's connection at the egress proxy.
 
         Raises:
-            RuntimeError: TWELVELABS_BASE_URL is set, which the SDK would use in place of the connection's URL.
             GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         # install requirements
@@ -85,12 +80,8 @@ class IGlobal(IGlobalBase):
         requirements = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt')
         depends(requirements)
 
-        # The SDK's wrapper overwrites an explicit base_url with this variable, so
-        # while it is set the requests would leave around the proxy: refuse
-        if os.getenv(BASE_URL_ENV):
-            raise RuntimeError(BASE_URL_ENV_REFUSED)
-
-        from twelvelabs import TwelveLabs
+        # The base client, never the wrapper, which reads TWELVELABS_BASE_URL (see the module docstring)
+        from twelvelabs.base_client import BaseClient
 
         # The connection's URL and label at the proxy; no key is in either
         credential = self.server.credential()
@@ -99,7 +90,7 @@ class IGlobal(IGlobalBase):
         # which the proxy replaces with the connection's; the URL ends with the
         # type's clientBase, /v1.3, the SDK's own API base
         self._http_client = sdk_http_client(credential, timeout=REQUEST_TIMEOUT)
-        self.client = TwelveLabs(api_key=PLACEHOLDER_KEY, base_url=credential.url, httpx_client=self._http_client)
+        self.client = BaseClient(api_key=PLACEHOLDER_KEY, base_url=credential.url, httpx_client=self._http_client)
 
     def endGlobal(self) -> None:
         """

@@ -6,8 +6,8 @@ the service's generated text response.
 ## About TwelveLabs
 
 TwelveLabs is the video-analysis service that this node contacts. RocketRide
-uses it to index a submitted video temporarily and request text generated from
-that indexed video.
+uploads a submitted video to it as a temporary asset and requests text
+generated from that asset.
 
 ## What it does
 
@@ -51,10 +51,12 @@ refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A
 pipe saved before connections existed still opens: the `apikey` it stored is
 dropped when it is converted.
 
-The node refuses to start while `TWELVELABS_BASE_URL` is set in the engine's
-environment, since the TwelveLabs SDK would send its requests there instead of
-through the connection. Another TwelveLabs endpoint is now the connection's
-**Custom endpoint**: set the address there, then unset the variable. Each request, the video upload included, keeps the
+`TWELVELABS_BASE_URL` is no longer read by the node: set the address as the
+**Custom endpoint** of the node's TwelveLabs connection. While the variable is
+set in the engine's environment, a pipe holding the node is refused before it
+starts. (The node builds the SDK's base client, which reads no environment; the
+SDK's `TwelveLabs` wrapper would have sent the requests to that address, around
+the proxy.) Each request, the video upload included, keeps the
 SDK's own 600-second timeout. The egress proxy, though, waits at most 300 seconds
 for TwelveLabs to start answering, so for now an analysis or an upload's answer
 that takes longer fails, until the proxy takes a longer wait for TwelveLabs.
@@ -64,12 +66,26 @@ that takes longer fails, until the proxy takes a longer wait for TwelveLabs.
 ### Submission lifecycle and failures
 
 Every stream is written to a temporary file as its chunks arrive (not buffered
-in memory first), then analyzed through a new index named
-`rocketride-<random>` once the stream ends. The node polls the indexing task
-every five seconds, fails if that task reports `failed`, and raises
-`TwelveLabs task timed out` after 15 minutes. It attempts to delete both the
-temporary index and the local temporary file even when processing fails; an
-empty service response is emitted as `No data from TwelveLabs`.
+in memory first). Once the stream ends, the file is uploaded as a TwelveLabs
+asset (a direct upload), the node polls the asset every five seconds until it
+is ready, fails if TwelveLabs reports it `failed`, and gives up after 15
+minutes; then it asks TwelveLabs to analyze the asset by its id. No index is
+created. It attempts to delete both the asset and the local temporary file even
+when processing fails; an empty service response is emitted as
+`No data from TwelveLabs`.
+
+### Limits
+
+A video may be at most **200 MB** (200,000,000 bytes), TwelveLabs' limit for a
+direct upload. A larger video is refused before anything is sent, with a
+message naming the video, its size and the limit: shorten or compress it.
+TwelveLabs takes larger files only as a multipart upload to presigned URLs on
+another host, which would bypass the node's connection and the egress proxy, so
+the node never uses that path. TwelveLabs' own analysis limits apply as well
+(for example a video of 1 second to 1 hour).
+
+The analysis uses TwelveLabs' default Pegasus model for `analyze`; the node no
+longer names `pegasus1.2`, which the index it used to create asked for.
 
 ### Input file suffix
 
@@ -80,9 +96,8 @@ that accurately describes the input so the upload is not mislabeled.
 
 ### SDK version and redirects
 
-The node pins `twelvelabs` 1.3.1, the last release whose `analyze` takes the
-indexed video's id, as the node calls it; 1.3.2 and later name a video only by
-URL, asset id or base64. The node's TwelveLabs client follows no redirect: a 3xx
+The node pins `twelvelabs` 1.3.8, whose assets API and `analyze` by asset id
+the driver calls. The node's TwelveLabs client follows no redirect: a 3xx
 answer fails the request, where the SDK's default client followed it.
 
 ## Upstream docs
@@ -101,7 +116,7 @@ answer fails the request, where the SDK's default client followed it.
 
 ## Dependencies
 
-- `twelvelabs` `==1.3.1`
+- `twelvelabs` `==1.3.8`
 
 ## Source
 

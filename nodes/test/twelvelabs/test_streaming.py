@@ -36,6 +36,8 @@ class _Capture:
     def __init__(self, listeners=('text',)):
         self.texts = []
         self._listeners = listeners
+        # The object the stream belongs to: its name words the driver's too-large refusal
+        self.currentObject = SimpleNamespace(hasName=True, name='clip.mp4')
 
     def hasListener(self, lane):  # noqa: N802 (engine method name)
         return lane in self._listeners
@@ -50,12 +52,12 @@ def _instance(monkeypatch, *, response='fake response', listeners=('text',)):
 
     calls = []
 
-    def _fake_process_video(client, video_path, instructions):
+    def _fake_process_video(client, video_path, instructions, name=''):
         # Read the file now, while it still exists, to prove the bytes already
         # landed on disk at submission time (not held only in a Python list).
         with open(video_path, 'rb') as f:
             data = f.read()
-        calls.append({'client': client, 'path': video_path, 'instructions': instructions, 'data': data})
+        calls.append({'client': client, 'path': video_path, 'instructions': instructions, 'data': data, 'name': name})
         return response
 
     monkeypatch.setattr(driver_module, 'process_video', _fake_process_video)
@@ -86,6 +88,8 @@ def test_video_is_streamed_to_disk_not_buffered_in_a_list(monkeypatch):
         inst.writeVideo(AVI_ACTION.END, 'video/mp4', b'')
 
         assert inst.driver_calls[0]['data'] == big_chunk + b'chunk-two'
+        # The object's name reaches the driver, which words a too-large refusal with it
+        assert inst.driver_calls[0]['name'] == 'clip.mp4'
         assert inst.instance.texts == ['fake response']
     finally:
         # A failed assertion above would otherwise leave the 2 MB temp file on
@@ -272,7 +276,7 @@ def test_a_driver_error_propagates_and_still_deletes_the_temp_file(monkeypatch):
 
     import twelvelabs.twelvelabs_driver as driver_module
 
-    def _raise(client, video_path, instructions):
+    def _raise(client, video_path, instructions, name=''):
         raise RuntimeError('boom')
 
     monkeypatch.setattr(driver_module, 'process_video', _raise)

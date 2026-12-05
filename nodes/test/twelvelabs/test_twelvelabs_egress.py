@@ -9,26 +9,30 @@ The TwelveLabs node reaches TwelveLabs through its connection at the egress prox
 The node's service declares a ``twelvelabs`` credential and no key, so its
 config holds none. ``IGlobal.beginGlobal`` builds an httpx client on
 ``self.server.credential()`` (``ai.egress.sdk.sdk_http_client``, 600 s, the
-SDK's own default) and ``TwelveLabs(api_key=<placeholder>, base_url=<the
-connection's URL>, httpx_client=<that client>)``, and refuses to while
-``TWELVELABS_BASE_URL`` is set, which the SDK's wrapper puts in place of an
-explicit base URL (twelvelabs 1.3.1, client.py:38-39).
+SDK's own default) and the SDK's ``BaseClient(api_key=<placeholder>,
+base_url=<the connection's URL>, httpx_client=<that client>)``. It builds the
+base client, never the ``TwelveLabs`` wrapper, which puts ``TWELVELABS_BASE_URL``
+in place of an explicit base URL (twelvelabs 1.3.8, client.py:38-39): the node
+reads no environment variable, and the variable changes nothing it sends (the
+server refuses a pipe holding the node while it is set; that is tested with the
+server's pre-launch check, not here).
+
+The driver uploads the video as an asset (a direct upload), waits for it to be
+ready, analyzes it by its asset id and deletes it (R305: the assets API, Rod's
+decision 49 option 1). A video above 200 MB is refused in words before anything
+is sent, and the SDK's ``multipart_upload`` (presigned URLs on another host,
+around the proxy) is never used.
 
 Each test that builds the client runs twice: over a stand-in SDK, and over the
-installed twelvelabs 1.3.1 (skipped where the engine has none). The stand-in
-has 1.3.1's behaviour on the node's path: the wrapper's environment override,
-the base client's timeout read off an injected client
-(``httpx_client.timeout.read``), each call sent as its fern client sends it
-(``httpx_client.request`` under the base URL, ``x-api-key``, that timeout; the
-video as a multipart file part), the answers' ``_id`` read as ``id``, and
-``analyze``'s keywords. Both run the node's driver against a stand-in upstream
-on a local port, with a video larger than one upload chunk, with the same
-checks of what reached it.
-
-The node pins twelvelabs 1.3.1, the last release whose ``analyze`` takes the
-``video_id`` the driver passes: from 1.3.2 a video is named only by a ``video``
-context (a URL, an asset id or base64), and the driver's call raises
-``TypeError``.
+installed twelvelabs 1.3.8 (skipped where the engine has none). The stand-in
+has 1.3.8's behaviour on the node's path: the base client's timeout read off an
+injected client (``httpx_client.timeout.read``), each call sent as its fern
+client sends it (``httpx_client.request`` under the base URL, ``x-api-key``,
+that timeout; the video as a multipart file part beside the ``method`` and
+``filename`` form fields), the answers' ``_id`` read as ``id``, and
+``analyze``'s body with the video as an asset-id context. Both run the node's
+driver against a stand-in upstream on a local port, with a video larger than
+one upload chunk, with the same checks of what reached it.
 """
 
 from __future__ import annotations
@@ -42,7 +46,7 @@ from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin
 
 import pytest
@@ -58,35 +62,41 @@ from test.framework.controls import control_config
 from test.framework.discovery import _parse_service_json
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'twelvelabs'
-
-#: The connection's path at the proxy: the type's name and its clientBase.
 _BASE = '/h/twelvelabs/v1.3'
-
-#: A video larger than httpx's 64 KiB upload chunk, so the multipart body goes up in many chunks.
 _VIDEO = bytes(range(256)) * 4096
-
 _OMIT = object()
 
+#: The upstream's answers by (method, path under the base): an object's id is "_id", as TwelveLabs sends it.
+_ANSWERS = {
+    ('POST', '/assets'): {'_id': 'asset-1', 'method': 'direct', 'status': 'processing'},
+    ('GET', '/assets/asset-1'): {'_id': 'asset-1', 'method': 'direct', 'status': 'ready'},
+    ('POST', '/analyze'): {'id': 'gen-1', 'data': 'A cat plays the piano.', 'finish_reason': 'stop'},
+}
 
-class _Models:
-    """Stands in for ``twelvelabs.indexes.IndexesCreateRequestModelsItem``."""
 
-    def __init__(self, *, model_name: str, model_options: List[str]) -> None:
-        self.model_name, self.model_options = model_name, model_options
+class _VideoContextAssetId:
+    """Stands in for ``twelvelabs.VideoContext_AssetId``."""
+
+    def __init__(self, *, asset_id: str) -> None:
+        self.type, self.asset_id = 'asset_id', asset_id
 
 
-class _TwelveLabs:
-    """Stands in for twelvelabs 1.3.1's ``TwelveLabs`` on the node's path (see the module docstring)."""
+def _never(*args: Any, **kwargs: Any) -> Any:
+    """The presigned-URL upload, which would leave around the proxy: the node must never reach it."""
+    raise AssertionError('the node used multipart_upload, which uploads to presigned URLs around the proxy')
 
-    def __init__(self, *, api_key: str = None, **kwargs: Any) -> None:
-        # client.py: the wrapper overwrites an explicit base_url with the variable
-        if os.getenv('TWELVELABS_BASE_URL'):
-            kwargs['base_url'] = os.getenv('TWELVELABS_BASE_URL')
-        self._key, self._base, self._http = api_key, kwargs['base_url'], kwargs['httpx_client']
+
+class _BaseClient:
+    """Stands in for twelvelabs 1.3.8's ``BaseClient`` on the node's path (see the module docstring)."""
+
+    def __init__(self, *, api_key: str, base_url: Optional[str] = None, httpx_client: Any = None, **_: Any) -> None:
+        self._key, self._base, self._http = api_key, base_url, httpx_client
         # base_client.py: with an injected client, its read timeout is every request's
         self._timeout = self._http.timeout.read
-        self.indexes = SimpleNamespace(create=self._create_index, delete=self._delete_index)
-        self.tasks = SimpleNamespace(create=self._create_task, retrieve=self._retrieve_task)
+        self.assets = SimpleNamespace(
+            create=self._create_asset, retrieve=self._retrieve_asset, delete=self._delete_asset
+        )
+        self.multipart_upload = SimpleNamespace(create=_never, get_status=_never, report_chunk_batch=_never)
 
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
         response = self._http.request(
@@ -103,54 +113,32 @@ class _TwelveLabs:
         answer = response.json()
         return SimpleNamespace(**{('id' if key == '_id' else key): value for key, value in answer.items()})
 
-    def _create_index(self, *, index_name: str, models: List[_Models], addons=_OMIT, request_options=None) -> Any:
-        body = {'index_name': index_name, 'models': [vars(model) for model in models]}
-        return self._request('POST', 'indexes', json=body)
+    def _create_asset(self, *, method: str, file=_OMIT, url=_OMIT, filename=_OMIT, request_options=None, **_: Any):
+        # assets/raw_client.py: the given form fields, the file as the "file" part
+        fields = {'method': method, 'url': url, 'filename': filename}
+        data = {key: value for key, value in fields.items() if value is not _OMIT}
+        return self._request('POST', 'assets', data=data, files={'file': file})
 
-    def _delete_index(self, index_id: str, *, request_options=None) -> None:
-        self._request('DELETE', f'indexes/{index_id}')
+    def _retrieve_asset(self, asset_id: str, *, request_options=None) -> Any:
+        return self._request('GET', f'assets/{asset_id}')
 
-    def _create_task(
-        self,
-        *,
-        index_id: str,
-        video_file=_OMIT,
-        video_url=_OMIT,
-        enable_video_stream=_OMIT,
-        user_metadata=_OMIT,
-        request_options=None,
-    ) -> Any:
-        return self._request('POST', 'tasks', data={'index_id': index_id}, files={'video_file': video_file})
+    def _delete_asset(self, asset_id: str, *, request_options=None) -> None:
+        self._request('DELETE', f'assets/{asset_id}')
 
-    def _retrieve_task(self, task_id: str, *, request_options=None) -> Any:
-        return self._request('GET', f'tasks/{task_id}')
-
-    def analyze(
-        self,
-        *,
-        model_name=_OMIT,
-        video_id=_OMIT,
-        video=_OMIT,
-        prompt=_OMIT,
-        prompt_v_2=_OMIT,
-        temperature=_OMIT,
-        response_format=_OMIT,
-        max_tokens=_OMIT,
-        start_time=_OMIT,
-        end_time=_OMIT,
-        request_options=None,
-    ) -> Any:
-        # raw_base_client.py: the body's given fields, and stream off
-        fields = {'model_name': model_name, 'video_id': video_id, 'video': video, 'prompt': prompt}
+    def analyze(self, *, model_name=_OMIT, video=_OMIT, prompt=_OMIT, request_options=None, **_: Any) -> Any:
+        # raw_base_client.py: the body's given fields, the video context as its fields, and stream off
+        fields = {'model_name': model_name, 'video': vars(video) if video is not _OMIT else _OMIT, 'prompt': prompt}
         body = {key: value for key, value in fields.items() if value is not _OMIT}
-        return self._request('POST', 'analyze', json={**body, 'stream': False})
+        answer = self._request('POST', 'analyze', json={**body, 'stream': False})
+        return SimpleNamespace(error=None, **vars(answer))
 
 
 class _Upstream:
     """A local HTTP server standing in for the proxy in front of TwelveLabs: records each request, answers by path."""
 
-    def __init__(self) -> None:
+    def __init__(self, answers: Optional[Dict[Any, Any]] = None) -> None:
         self.requests: List[Dict[str, Any]] = []
+        self.answers = _ANSWERS if answers is None else answers
 
     def __enter__(self) -> '_Upstream':
         upstream = self
@@ -163,14 +151,7 @@ class _Upstream:
                 raw = self.rfile.read(int(self.headers.get('content-length') or 0))
                 headers = {name.lower(): value for name, value in self.headers.items()}
                 upstream.requests.append({'method': self.command, 'path': self.path, 'headers': headers, 'raw': raw})
-                path = self.path.removeprefix(_BASE)
-                # The answers as TwelveLabs sends them: an object's id is "_id"
-                reply = {
-                    ('POST', '/indexes'): {'_id': 'idx-1'},
-                    ('POST', '/tasks'): {'_id': 'task-1', 'video_id': 'vid-1'},
-                    ('GET', '/tasks/task-1'): {'_id': 'task-1', 'status': 'ready', 'video_id': 'vid-1'},
-                    ('POST', '/analyze'): {'id': 'gen-1', 'data': 'A cat plays the piano.'},
-                }.get((self.command, path))
+                reply = upstream.answers.get((self.command, self.path.removeprefix(_BASE)))
                 data = json.dumps(reply).encode() if reply is not None else b''
                 self.send_response(200 if reply is not None else 204)
                 if data:
@@ -193,6 +174,9 @@ class _Upstream:
 
     def url(self, path: str) -> str:
         return f'http://127.0.0.1:{self._httpd.server_address[1]}{path}'
+
+    def calls(self) -> List[tuple]:
+        return [(request['method'], request['path'].removeprefix(_BASE)) for request in self.requests]
 
 
 def _installed_sdk(request, monkeypatch, name: str, version: str) -> ModuleType:
@@ -223,13 +207,13 @@ def _installed_sdk(request, monkeypatch, name: str, version: str) -> ModuleType:
     return sdk
 
 
-@pytest.fixture(params=['stand-in', 'twelvelabs-1.3.1'])
+@pytest.fixture(params=['stand-in', 'twelvelabs-1.3.8'])
 def node(request, monkeypatch):
     """
-    The node's IGlobal and driver over the stand-in SDK, then over the installed twelvelabs 1.3.1.
+    The node's IGlobal and driver over the stand-in SDK, then over the installed twelvelabs 1.3.8.
 
-    ``depends`` is a no-op, and either SDK's ``TwelveLabs`` is wrapped to record
-    the arguments of the client the node builds.
+    ``depends`` is a no-op, the driver polls without waiting, and either SDK's
+    ``BaseClient`` is wrapped to record the arguments of the client the node builds.
     """
     depends = ModuleType('depends')
     depends.depends = lambda *args, **kwargs: None
@@ -237,26 +221,28 @@ def node(request, monkeypatch):
     monkeypatch.delenv('TWELVELABS_BASE_URL', raising=False)
     if request.param == 'stand-in':
         sdk = ModuleType('twelvelabs')
-        sdk.TwelveLabs = _TwelveLabs
-        indexes = ModuleType('twelvelabs.indexes')
-        indexes.IndexesCreateRequestModelsItem = _Models
-        monkeypatch.setitem(sys.modules, 'twelvelabs.indexes', indexes)
+        sdk.VideoContext_AssetId = _VideoContextAssetId
+        base_client = ModuleType('twelvelabs.base_client')
+        base_client.BaseClient = _BaseClient
+        sdk.base_client = base_client
+        monkeypatch.setitem(sys.modules, 'twelvelabs.base_client', base_client)
     else:
-        sdk = _installed_sdk(request, monkeypatch, 'twelvelabs', '1.3.1')
+        sdk = _installed_sdk(request, monkeypatch, 'twelvelabs', '1.3.8')
+        base_client = importlib.import_module('twelvelabs.base_client')
     built: List[Dict[str, Any]] = []
 
-    class _Recording(sdk.TwelveLabs):
+    class _Recording(base_client.BaseClient):
         def __init__(self, **kwargs: Any) -> None:
             built.append(dict(kwargs))
             super().__init__(**kwargs)
+            # The presigned-URL upload goes around the proxy: any use of it fails the test
+            self.multipart_upload = SimpleNamespace(create=_never, get_status=_never, report_chunk_batch=_never)
 
-    monkeypatch.setattr(sdk, 'TwelveLabs', _Recording)
+    monkeypatch.setattr(base_client, 'BaseClient', _Recording)
     monkeypatch.setitem(sys.modules, 'twelvelabs', sdk)
-    return SimpleNamespace(
-        IGlobal=importlib.import_module('nodes.twelvelabs.IGlobal'),
-        driver=importlib.import_module('nodes.twelvelabs.twelvelabs_driver'),
-        built=built,
-    )
+    driver = importlib.import_module('nodes.twelvelabs.twelvelabs_driver')
+    monkeypatch.setattr(driver, 'POLL_SECONDS', 0)
+    return SimpleNamespace(IGlobal=importlib.import_module('nodes.twelvelabs.IGlobal'), driver=driver, built=built)
 
 
 def _iglobal(node, monkeypatch, credential=None):
@@ -306,7 +292,14 @@ def test_the_config_holds_no_key():
 
 
 def test_the_sdk_is_pinned_to_the_verified_version():
-    assert (NODE / 'requirements.txt').read_text(encoding='utf-8').split() == ['twelvelabs==1.3.1']
+    assert (NODE / 'requirements.txt').read_text(encoding='utf-8').split() == ['twelvelabs==1.3.8']
+
+
+def test_the_node_reads_no_environment_variable():
+    """The node's code never reads the environment: TWELVELABS_BASE_URL is the server's to refuse."""
+    for source in NODE.glob('*.py'):
+        text = source.read_text(encoding='utf-8')
+        assert 'os.getenv' not in text and 'os.environ' not in text, source.name
 
 
 # =============================================================================
@@ -324,21 +317,22 @@ def test_the_client_is_built_on_the_connection_with_the_sdks_600_seconds(node, m
     assert iglobal._http_client.timeout.read == 600
 
 
-def test_the_node_refuses_to_build_while_twelvelabs_base_url_is_set(node, monkeypatch):
-    """The SDK would put the variable in place of the connection's URL: the node starts no client at all."""
-    monkeypatch.setenv('TWELVELABS_BASE_URL', 'https://elsewhere.example/v1.3')
+def test_twelvelabs_base_url_changes_nothing_the_node_sends(node, monkeypatch, tmp_path):
+    """The base client reads no environment: with the variable set, every request still goes to the connection's URL."""
+    monkeypatch.setenv('TWELVELABS_BASE_URL', 'http://127.0.0.1:9/elsewhere/v1.3')
+    video = tmp_path / 'clip.mp4'
+    video.write_bytes(_VIDEO)
     with _Upstream() as upstream:
-        iglobal = _iglobal(node, monkeypatch, egress_credential(upstream.url(_BASE)))
-        with pytest.raises(RuntimeError) as refused:
-            iglobal.beginGlobal()
+        iglobal = _started(node, monkeypatch, upstream)
+        text = node.driver.process_video(iglobal.client, str(video), ['Describe the music.'])
 
-    assert str(refused.value) == node.IGlobal.BASE_URL_ENV_REFUSED
-    assert 'elsewhere' not in str(refused.value)
-    assert node.built == [] and iglobal.client is None and iglobal._http_client is None and iglobal.asked == []
+    assert node.built[0]['base_url'] == upstream.url(_BASE)
+    assert text == 'A cat plays the piano.'
+    assert len(upstream.requests) == 4
 
 
 def test_a_video_is_analyzed_end_to_end_through_the_connections_url(node, monkeypatch, tmp_path):
-    """The driver end to end: index, upload, poll, analyze by the video's id, then the index deleted."""
+    """The driver end to end: upload as an asset, poll it ready, analyze it by its id, then the asset deleted."""
     video = tmp_path / 'clip.mp4'
     video.write_bytes(_VIDEO)
     with _Upstream() as upstream:
@@ -346,17 +340,15 @@ def test_a_video_is_analyzed_end_to_end_through_the_connections_url(node, monkey
         text = node.driver.process_video(iglobal.client, str(video), ['Describe the music.'])
 
     assert text == 'A cat plays the piano.'
-    calls = [(request['method'], request['path'].removeprefix(_BASE)) for request in upstream.requests]
-    assert calls == [
-        ('POST', '/indexes'),
-        ('POST', '/tasks'),
-        ('GET', '/tasks/task-1'),
+    assert upstream.calls() == [
+        ('POST', '/assets'),
+        ('GET', '/assets/asset-1'),
         ('POST', '/analyze'),
-        ('DELETE', '/indexes/idx-1'),
+        ('DELETE', '/assets/asset-1'),
     ]
-    # The analysis names the indexed video by its id, as the driver asks
-    assert json.loads(upstream.requests[3]['raw']) == {
-        'video_id': 'vid-1',
+    # The analysis names the uploaded asset by its id; no index, no video id, no model the node picks
+    assert json.loads(upstream.requests[2]['raw']) == {
+        'video': {'type': 'asset_id', 'asset_id': 'asset-1'},
         'prompt': 'Describe the music.',
         'stream': False,
     }
@@ -367,18 +359,56 @@ def test_a_video_is_analyzed_end_to_end_through_the_connections_url(node, monkey
         assert request['headers']['x-api-key'] == PLACEHOLDER_KEY
         assert 'authorization' not in request['headers']
     # Every request, the upload included, carries the SDK's 600 s, not httpx's 5 s default
-    assert iglobal.timeouts == [{'connect': 600.0, 'read': 600.0, 'write': 600.0, 'pool': 600.0}] * 5
+    assert iglobal.timeouts == [{'connect': 600.0, 'read': 600.0, 'write': 600.0, 'pool': 600.0}] * 4
 
-    # The upload: a multipart body many chunks long, the video in it byte for byte
-    upload = upstream.requests[1]
+    # The upload: a direct, multipart body many chunks long, the video in it byte for byte
+    upload = upstream.requests[0]
     assert len(upload['raw']) > len(_VIDEO) > 64 * 1024
     content_type = upload['headers']['content-type']
     assert content_type.startswith('multipart/form-data; boundary=')
     message = BytesParser().parsebytes(f'Content-Type: {content_type}\r\n\r\n'.encode() + upload['raw'])
     parts = {part.get_param('name', header='content-disposition'): part for part in message.get_payload()}
-    assert parts['index_id'].get_payload(decode=True) == b'idx-1'
-    assert parts['video_file'].get_filename() == 'clip.mp4'
-    assert parts['video_file'].get_payload(decode=True) == _VIDEO
+    assert parts['method'].get_payload(decode=True) == b'direct'
+    assert parts['filename'].get_payload(decode=True) == b'clip.mp4'
+    assert parts['file'].get_filename() == 'clip.mp4'
+    assert parts['file'].get_payload(decode=True) == _VIDEO
+
+
+def test_a_video_above_the_direct_upload_limit_is_refused_before_anything_is_sent(node, monkeypatch, tmp_path):
+    """Above 200 MB TwelveLabs takes only presigned-URL uploads, around the proxy: the node refuses in words."""
+    assert node.driver.MAX_UPLOAD_BYTES == 200 * 1000 * 1000
+    # A real 200 MB file is not needed: the limit is lowered under this video's size
+    monkeypatch.setattr(node.driver, 'MAX_UPLOAD_BYTES', len(_VIDEO) - 1)
+    video = tmp_path / 'clip.mp4'
+    video.write_bytes(_VIDEO)
+    with _Upstream() as upstream:
+        iglobal = _started(node, monkeypatch, upstream)
+        with pytest.raises(ValueError) as refused:
+            node.driver.process_video(iglobal.client, str(video), [], name='holiday.mp4')
+
+    assert str(refused.value) == node.driver.too_large_message('holiday.mp4', len(_VIDEO))
+    assert '"holiday.mp4"' in str(refused.value) and '200 MB' in str(refused.value)
+    assert upstream.requests == []
+
+
+def test_the_too_large_message_names_the_video_its_size_and_the_limit(node):
+    assert node.driver.too_large_message('a.mp4', 312_400_000) == (
+        'TwelveLabs: the video "a.mp4" is 312.4 MB, and the node uploads at most 200 MB per video '
+        "(TwelveLabs' limit for a direct upload): shorten or compress it below 200 MB."
+    )
+    assert node.driver.too_large_message('', 250_000_000).startswith('TwelveLabs: this video is 250.0 MB')
+
+
+def test_an_asset_twelvelabs_cannot_process_fails_and_is_still_deleted(node, monkeypatch, tmp_path):
+    failed = {**_ANSWERS, ('GET', '/assets/asset-1'): {'_id': 'asset-1', 'method': 'direct', 'status': 'failed'}}
+    video = tmp_path / 'clip.mp4'
+    video.write_bytes(_VIDEO)
+    with _Upstream(failed) as upstream:
+        iglobal = _started(node, monkeypatch, upstream)
+        with pytest.raises(RuntimeError, match='could not process this video'):
+            node.driver.process_video(iglobal.client, str(video), [])
+
+    assert upstream.calls() == [('POST', '/assets'), ('GET', '/assets/asset-1'), ('DELETE', '/assets/asset-1')]
 
 
 # =============================================================================

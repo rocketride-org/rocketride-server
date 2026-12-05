@@ -109,10 +109,13 @@ class IInstance(IInstanceBase):
 
             debug(f'TwelveLabs: submitting {self._tmp_path}')
 
+            # The object's name only words a refusal (a video too large to upload); the temp file's means nothing
+            current = self.instance.currentObject
             text = twelvelabs_driver.process_video(
                 self.IGlobal.client,
                 self._tmp_path,
                 [str(instruction) for instruction in (self.settings.instructions or [])],  # this call's
+                name=current.name if current.hasName else '',
             )
 
             if self.instance.hasListener('text'):
