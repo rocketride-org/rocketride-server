@@ -106,6 +106,12 @@ egress proxy, which needs network access to Google Cloud APIs. The Firestore
 emulator and private endpoints are not reachable through a connection yet: a
 connection of the `firestore` type reaches `firestore.googleapis.com` only.
 
+When Google refuses the proxy's token request for the connection's key
+(`invalid_grant`: a revoked or wrong key, or a server clock that is off), the
+node is told only that the call was unauthenticated, so it reports a refused
+key: the sign-in sentence that also names the clock is not reached on this path
+until the proxy passes Google's error code on (R489).
+
 ## Notes
 
 ### Startup probe

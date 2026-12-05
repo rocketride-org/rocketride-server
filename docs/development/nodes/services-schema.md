@@ -193,6 +193,48 @@ two nodes respectively). Do not add a `legacy` block to a new node, and do not
 edit `profiles`: it describes the old world, which does not change. The block
 and the converter are removed together once no old-format pipeline remains.
 
+A converted node's `legacy` block also says what happens to a pipe saved with
+its old key and endpoint: `dropped` drops the key (with the usual warning),
+`warn` names a stored endpoint or region so the person picks a connection for
+it, and `refuse` turns away a pipe saved against an endpoint the node no longer
+reaches (`in`, `notIn`, or `hostNotUnder` for a provider whose deployments each
+have a host of their own).
+
+## `credentials`: the node's connection type, and every place a type is pinned
+
+`"credentials": { "type": "<type>" }` makes the node hold no key: the egress
+proxy writes the key of the connection the caller's levels chose into each
+request. The type itself (origin or regions, auth placement, allow list) is
+defined once, in `nodes/src/nodes/core/services.credentials.json`, but its
+rules are pinned in several tests, and a change that misses one fails the gate.
+Change a type, or convert a node onto a new one, in one pass over:
+
+1. `nodes/src/nodes/core/services.credentials.json`: the type and any type-level
+   property definitions.
+2. `packages/ai/tests/ai/egress/credential_types.json`: the engine-resolved
+   snapshot (sorted keys, fields expanded, an engine-added `region` field after
+   the type's own); `packages/ai/tests/rocketlib/test_credential_types.py`
+   compares it with the engine.
+3. `packages/ai/tests/ai/egress/test_credential_types.py`: the exact sets (every
+   type, bytes-only, optional auth, regions, gRPC, token flows) and the per-type
+   tables (origin, placement, client base, allow rules).
+4. `packages/ai/tests/ai/egress/test_rules.py`: each API-key type's allowed and
+   refused calls, and the dot-segment cases.
+5. `packages/ai/tests/ai/egress/test_relay_api_key_types.py` (an allowed and a
+   refused call per type, uploads) and `test_regions_and_hosts.py` (regions,
+   host templates, the path a region reaches).
+6. `packages/server/engine-lib/test/store/tests/services.cpp`: the engine's
+   credential-type sections (named lists, region checks, the API-key tool table
+   with each allow list). This is C++: the gate rebuilds compile-tests for it.
+7. `tools/sync_models/src/sync_models.config.json` and
+   `tools/sync_models/test/test_new_providers.py`: a node on a connection takes
+   no `apikey` or endpoint from `extra_profile_fields`.
+8. The node's own side: its `services.json` (`credentials`, `test.connection`,
+   `legacy`, no `env` on a moved field), `nodes/test/framework/pipeline.py`
+   (its mock key goes), `nodes/test/test_c26_*_params.py` (no stored key),
+   `examples/*.pipe` and `docs/agents/context/ROCKETRIDE_PIPELINES.md` (no key
+   or endpoint in a shown config).
+
 ## Full example
 
 `nodes/src/nodes/tool_oura/services.json` is a small complete example:
