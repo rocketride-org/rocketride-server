@@ -54,7 +54,7 @@ what it starts, names the request that triggered it (the engine's data
 connection, ``trace_binding``); the C++ engine makes a binding current on
 the thread where it dispatches the binding's call (``Binder::callMethods``),
 and its S3 and Azure blob signers and CONNECT tunnel name it. A carrier that
-cannot name a binding yet goes in :data:`UNBOUND_CARRIERS` (empty today):
+cannot name a binding yet goes in :data:`UNBOUND_CARRIERS` (today a signing SDK, such as a node's own boto3 client):
 its requests that name none are served on the hold alone there, and each one
 is counted (:func:`unbound_accepted`) with a debug line, so the residual can
 be watched. A request of such a carrier that does name a binding is checked
@@ -106,7 +106,7 @@ from .credential_types import (
     credential_types,
     host_labels,
 )
-from .identity import EngineRef, Grant, Identity, IdentityError, ticket
+from .identity import SIGNING_CARRIER, EngineRef, Grant, Identity, IdentityError, ticket
 from .keyring import AccountRef, KeyringBackend, keyring_backend, secret_fields
 from .label import Label
 from .origins import effective_fields, origin_problem
@@ -150,12 +150,18 @@ NOT_BOUND_REFUSAL = (
 #: (:func:`unbound_accepted`). Each carrier leaves the table in the change that
 #: teaches it its binding. A request that names a binding is checked whatever
 #: its carrier, and every other carrier's unbound request there is refused.
-#: Empty since R396 step 2: pymilvus names its binding per call (piece i), a
-#: node global's beginGlobal names the request that triggered it (piece ii),
-#: and the C++ S3 and Azure blob signers and CONNECT tunnel read the binding
-#: the engine makes current where it dispatches a binding's call (piece iii).
-#: A carrier found later that cannot name one goes here, with why.
-UNBOUND_CARRIERS: Dict[str, str] = {}
+#: Since R396 step 2, pymilvus names its binding per call (piece i), a node
+#: global's beginGlobal names the request that triggered it (piece ii), and
+#: the C++ S3 and Azure blob signers and CONNECT tunnel read the binding the
+#: engine makes current where it dispatches a binding's call (piece iii), so
+#: none of them is here. A carrier found later that cannot name one goes
+#: here, with why.
+UNBOUND_CARRIERS: Dict[str, str] = {
+    SIGNING_CARRIER: (
+        "A signing SDK (boto3/botocore) carries the engine's token as its session token and has no hook the engine "
+        "sets to add a header per request, so a node's own AWS client names no binding (R401 gives it one)"
+    ),
+}
 
 # How many unbound requests of each carrier were served on their hold alone
 # (R396), since the process started; read with unbound_accepted()

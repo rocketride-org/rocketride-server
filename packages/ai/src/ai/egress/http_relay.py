@@ -103,7 +103,7 @@ from starlette.types import Receive, Scope, Send
 from .credential_types import CredentialType, CredentialTypes, FieldMissing, pem_problem
 from .destination import DestinationRefused, Resolver, is_private, resolve_destination
 from .flows import FlowError
-from .identity import EngineRef, Grant, Identity, IdentityError
+from .identity import SIGNING_CARRIER, EngineRef, Grant, Identity, IdentityError
 
 # CREDENTIAL_HEADER and ENGINE_HEADER live beside the label (so the engine's
 # client names them without importing this module); this module still offers
@@ -1502,13 +1502,16 @@ def create_http_app(
 
         # Step 3: the calling engine, then what its label may reach inside the
         # request's binding (R396). An SDK that signs carries the engine's
-        # token where it puts a session token
+        # token where it puts a session token; that lane has no hook to name a
+        # binding, so it is its own carrier (SIGNING_CARRIER), never the type's
         signing = provider.signing
         token = request.headers.get(ENGINE_HEADER)
+        carrier = provider.name
         if not token and signing is not None and signing.signer is not None:
             token = signing.signer.engine_token_in(request.headers.get)
+            carrier = SIGNING_CARRIER
         try:
-            engine = (await identity.engine_for(token, peer_of(request))).with_binding(binding, provider.name)
+            engine = (await identity.engine_for(token, peer_of(request))).with_binding(binding, carrier)
             grant = await identity.grant(engine, label, provider.name)
         except IdentityError as error:
             return _error(error.status, error.code, str(error))

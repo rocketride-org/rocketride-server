@@ -30,7 +30,7 @@ import logging
 import pytest
 
 from ai.egress.credential_types import parse_type
-from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
+from ai.egress.identity import SIGNING_CARRIER, CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 from ai.egress.task_identity import UNBOUND_CARRIERS, TaskIdentity, _origin, granted_scopes, unbound_accepted
 
@@ -447,8 +447,9 @@ def test_the_carriers_that_cannot_name_a_binding_yet():
     # What is left of the residual; each carrier leaves in the change that teaches it its binding.
     # pymilvus names its binding per call (R396 step 2 piece i); a node global's beginGlobal names the request
     # that triggered it (piece ii), so the database nodes' schema reflection and Qdrant's version check do too
-    # and the C++ S3 and Azure blob signers and the CONNECT tunnel read the binding the engine makes current (piece iii)
-    assert set(UNBOUND_CARRIERS) - {EXEMPT} == set()
+    # and the C++ S3 and Azure blob signers and the CONNECT tunnel read the binding the engine makes current (piece iii).
+    # A signing SDK's session-token lane (a node's own boto3 client) has no hook yet: it stays, served on its hold (R401)
+    assert set(UNBOUND_CARRIERS) - {EXEMPT} == {SIGNING_CARRIER}
     for carrier in ('milvus', 'postgres', 'mysql', 'mariadb', 'qdrant', 's3', 'azure_blob', 'connect'):
         assert carrier not in UNBOUND_CARRIERS
 
@@ -468,6 +469,21 @@ async def test_an_exempt_carriers_unbound_request_on_a_shared_engine_is_served_o
     before = unbound_accepted().get(EXEMPT, 0)
     await _shared().admits(EngineRef('e1', '', EXEMPT), LABEL)
     assert unbound_accepted()[EXEMPT] == before + 1
+
+
+async def test_a_signing_sdks_unbound_request_on_a_shared_engine_is_served_on_its_hold_and_counted():
+    # A node's own boto3 client through the proxy worked before R396 and has no hook yet (R401): never refused.
+    # The pair is the C++ S3 signer, carried by its type, which names its binding and is refused with none
+    before = unbound_accepted().get(SIGNING_CARRIER, 0)
+    await _shared().admits(EngineRef('e1', '', SIGNING_CARRIER), LABEL)
+    assert unbound_accepted()[SIGNING_CARRIER] == before + 1
+    with pytest.raises(IdentityError) as info:
+        await _shared().admits(EngineRef('e1', '', 's3'), LABEL)
+    assert _refusal(info.value) == (403, 'no_binding')
+    # and a bound one is held to its binding like any other
+    with pytest.raises(IdentityError) as wrong:
+        await _shared().admits(EngineRef('e1', BINDING_B, SIGNING_CARRIER), LABEL)
+    assert _refusal(wrong.value) == (403, 'not_bound')
 
 
 async def test_each_unbound_request_through_the_cache_is_counted_once_hit_or_miss():

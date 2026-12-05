@@ -108,7 +108,8 @@ class EngineRef:
             without it; each lane sets it per request (:meth:`with_binding`).
         carrier: What carries the request (R396): the credential type it
             names (its path's, its gRPC service's, its login user's), or
-            :data:`CONNECT_CARRIER` for the CONNECT lane, which names none.
+            :data:`CONNECT_CARRIER` for the CONNECT lane, which names none,
+            or :data:`SIGNING_CARRIER` for a signing SDK's session-token lane.
             It decides whether a request that names no binding is one of the
             carriers that cannot name one yet (``task_identity.UNBOUND_CARRIERS``).
     """
@@ -123,7 +124,8 @@ class EngineRef:
 
         Args:
             binding: The binding as :func:`~ai.egress.label.parse_binding` read it.
-            carrier: The credential type the request names, or the lane (:data:`CONNECT_CARRIER`).
+            carrier: The credential type the request names, or the lane (:data:`CONNECT_CARRIER`,
+                :data:`SIGNING_CARRIER`).
 
         Returns:
             The engine with that binding and carrier.
@@ -133,6 +135,12 @@ class EngineRef:
 
 #: The carrier of a labelled request on the CONNECT lane, which names no credential type (R396).
 CONNECT_CARRIER = 'connect'
+
+#: The carrier of a request whose engine token rides where a signing SDK puts
+#: its session token (boto3/botocore through the proxy, R396): the SDK has no
+#: hook the engine sets that adds a header per request, so it names no
+#: binding. The C++ S3 signer sends ``x-rr-engine`` and is carried by its type.
+SIGNING_CARRIER = 'signing'
 
 
 @dataclass(frozen=True)
