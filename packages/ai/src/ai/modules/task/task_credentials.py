@@ -2074,8 +2074,15 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
     overlong = overlong_key(key)
     if resolved_nodes and overlong:
         raise TaskError(TaskError.INVALID_ARGUMENT, overlong, field='project_id')
-    # The run's org gets the rows; a published pipe's served versions are its publisher's (review M1)
-    publisher = control.deployment.org_id if control.deployment is not None else ''
+    # The run's org gets the rows; a published pipe's served versions are its publisher's (review M1).
+    # A by-reference app run is a spec run with no deployment: its publisher is the org whose store
+    # tree served the version (AppPipeRef.org_id), so another org's public app pipe gets rows too
+    if control.deployment is not None:
+        publisher = control.deployment.org_id
+    elif control.by_reference is not None:
+        publisher = control.by_reference.org_id
+    else:
+        publisher = ''
     await record_requirements(control.orgId, key, needs, control.userId, served_org=publisher)
 
     for node_id, decl, scopes, value, stored in resolved_nodes:

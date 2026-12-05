@@ -302,9 +302,11 @@ def keyring(monkeypatch):
 
     ring = _Keyring(ROW, everyone=ROW.row_id)
     ring.recomputes = []
+    ring.publishers = []
 
-    async def on_run(org_id, key):
+    async def on_run(org_id, key, served_org=''):
         ring.recomputes.append((org_id, key))
+        ring.publishers.append(served_org)
 
     monkeypatch.setattr(served_requirements, 'on_run', on_run)
     set_keyring_backend(ring)
@@ -803,7 +805,7 @@ async def test_a_run_with_a_token_override_reads_its_choices_under_dev_and_the_t
         set_keyring_backend(None)
 
 
-async def _start_by_reference(ts, app_id: str) -> Dict[str, Any]:
+async def _start_by_reference(ts, app_id: str, publisher: str = '') -> Dict[str, Any]:
     """Start the store pipeline as ``app_id``'s own pipe, marked by-reference as the resolver marks it (R252)."""
     from ai.modules.task.task_control import AppPipeRef
 
@@ -816,7 +818,9 @@ async def _start_by_reference(ts, app_id: str) -> Dict[str, Any]:
         org_id='org-1',
         developer_id=app_id.split('.')[0],
         app_id=app_id,
-        by_reference=AppPipeRef(app_id=app_id, version=3, path='pipelines/doc.pipe', project_id='docBrain'),
+        by_reference=AppPipeRef(
+            app_id=app_id, version=3, path='pipelines/doc.pipe', project_id='docBrain', org_id=publisher
+        ),
     )
 
 
@@ -833,6 +837,19 @@ async def test_a_by_reference_run_reads_the_apps_choices_and_records_its_require
     assert {call['pipeline_key'] for call in keyring.named('choice')} == {'app:store.viewer/docBrain'}
     # The run writes no rows of its own (R301): it asks for the served versions' recompute
     assert keyring.recomputes == [('org-1', 'app:store.viewer/docBrain')] and keyring.needs == {}
+
+
+@pytest.mark.asyncio
+async def test_a_by_reference_run_of_another_orgs_app_recomputes_from_the_apps_publisher(
+    catalog, engines, stores, keyring
+):
+    """Review of 299, item 3: a by-reference run is a spec run (no deployment); its publisher is the ref's org."""
+    ts = _proxied()
+    result = await _start_by_reference(ts, 'store.viewer', publisher='org-pub')
+
+    assert ts._task_control[result['token']].deployment is None
+    assert keyring.recomputes == [('org-1', 'app:store.viewer/docBrain')]
+    assert keyring.publishers == ['org-pub']
 
 
 @pytest.mark.asyncio
