@@ -92,7 +92,7 @@ function appArgument(app: AppPipeRef): { appId: string; pipe: string; version: n
 	}
 	// The version is a registry version, an integer (as the Python client requires)
 	if (typeof appId !== 'string' || appId === '' || typeof version !== 'number' || !Number.isInteger(version)) {
-		throw new Error("app needs appId and version (an integer): pass the app's registry name (developerId.slug) and a deployed version the server serves you; a dev preview has no version unless the app names one");
+		throw new Error("app needs appId and version (an integer): pass the app's registry name (developerId.slug) and a deployed version the server serves you; a dev preview has no version unless the app names one, so for a local preview pass the pipeline body as `pipeline` instead of `app`");
 	}
 	return { appId, pipe, version };
 }

@@ -128,6 +128,8 @@ describe('an app pipe by reference', () => {
 		}
 		expect(message).toContain("pass the app's registry name (developerId.slug) and a deployed version the server serves you");
 		expect(message).toContain('a dev preview has no version unless the app names one');
+		// A local preview has no registry name and no version: the message names the pipeline-body alternative
+		expect(message).toContain('for a local preview pass the pipeline body as `pipeline` instead of `app`');
 		expect(message).not.toContain('fills');
 		expect(calls).toEqual([]);
 	});
