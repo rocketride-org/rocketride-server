@@ -183,19 +183,21 @@ def _send_httpx(
     """
 
     def _attempt() -> httpx.Response:
-        sent = client.build_request(method, url, timeout=timeout, **request)
+        # The first request as the client sends any (client.request); only a redirect on the
+        # connection builds and sends the next one itself. httpx never follows on its own,
+        # whatever the client was built with: each target is judged here
+        resp = client.request(method, url, timeout=timeout, follow_redirects=False, **request)
         hops = 0
         while True:
-            # httpx never follows on its own, whatever the client was built with: the target is judged here
-            resp = client.send(sent, follow_redirects=False)
             target = _redirect_target(client, resp)
             if target is None:
                 break
             resp.close()
             if hops == MAX_REDIRECTS:
-                raise httpx.TooManyRedirects(f'more than {MAX_REDIRECTS} redirects', request=sent)
+                raise httpx.TooManyRedirects(f'more than {MAX_REDIRECTS} redirects', request=resp.request)
             hops += 1
-            sent = _redirected(client, sent.method, resp.status_code, target, timeout, request)
+            sent = _redirected(client, resp.request.method, resp.status_code, target, timeout, request)
+            resp = client.send(sent, follow_redirects=False)
         resp.raise_for_status()
         return resp
 
