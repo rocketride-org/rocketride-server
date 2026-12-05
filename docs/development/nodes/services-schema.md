@@ -229,6 +229,9 @@ Change a type, or convert a node onto a new one, in one pass over:
 6. `packages/server/engine-lib/test/store/tests/services.cpp`: the engine's
    credential-type sections (named lists, region checks, the API-key tool table
    with each allow list). This is C++: the gate rebuilds compile-tests for it.
+   The engine checks a token flow's name only for its shape: whether a flow of
+   that name exists (`google-service-account-datastore`) is the proxy's call,
+   and the proxy is the authority on it.
 7. `tools/sync_models/src/sync_models.config.json` and
    `tools/sync_models/test/test_new_providers.py`: a node on a connection takes
    no `apikey` or endpoint from `extra_profile_fields`.

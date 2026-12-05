@@ -206,6 +206,9 @@ _LONG_RUN = re.compile(r'(?<![A-Za-z0-9_\-])(?<![A-Za-z0-9_\-]\.)[A-Za-z0-9_\-]+
 #: The fewest key characters in one dotted part that make it a key, token or id no prefix gives away.
 _LONG_RUN_MIN = 24
 
+#: A canonical dashed UUID (8-4-4-4-12 hex): an object's id, which a long run keeps.
+_UUID = re.compile(r'[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}')
+
 #: One part of a model id or a parameter name that is not a word: a number, or a short letters-digits-letters mark
 #: (v1, 8k, 128k, k2, 32B, R1, qwen3, gpt4o).
 _NAME_MARK = re.compile(r'\d{1,8}|[A-Za-z]{0,5}\d{1,4}[A-Za-z]{0,2}')
@@ -466,7 +469,10 @@ def sanitize_provider_message(text: str) -> str:
       (``eyJ…`` with a dot). A model id or parameter name is kept: parts of
       words, numbers and short marks joined by ``-``, ``_`` or ``.``, one a
       real word (``moonshot-v1-8k-vision-preview-2024``,
-      ``ernie-4.5-turbo-128k-preview-latest``); a UUID is not one;
+      ``ernie-4.5-turbo-128k-preview-latest``), and so is a canonical
+      dashed UUID (an object's id, as in Notion's "Could not find page
+      with ID: ..."; one labelled as a key, or after a key's prefix such
+      as ``pit-``, is redacted by the steps above);
     - whitespace runs collapse to one space, the ends stripped;
     - text longer than :data:`PROVIDER_MESSAGE_LIMIT` is cut to fit with
       ``…`` as its last character, a placeholder the cut split dropped.
@@ -642,6 +648,10 @@ def _long_run_placeholder(match: re.Match) -> str:
     if len(run) < _LONG_RUN_MIN and not run.startswith('eyJ'):
         return run
     if _is_name(run):
+        return run
+    # A canonical dashed UUID is an id the caller needs (Notion's "Could not find page with ID: ..."):
+    # kept bare; one labelled as a key, or after a key's prefix (pit-), went in an earlier step
+    if _UUID.fullmatch(run):
         return run
     if run.startswith('eyJ') and '.' in run:
         return '<redacted>'
