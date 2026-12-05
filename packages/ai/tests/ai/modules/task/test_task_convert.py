@@ -744,6 +744,40 @@ def test_the_providers_own_endpoint_is_not_refused_however_it_is_written():
         assert kept == {'model': 'm'}
 
 
+#: A provider whose every deployment has its own host: its domain, never a list of URLs.
+HOSTED_REFUSE = [{'key': 'serverbase', 'hostNotUnder': ['example-serving.com'], 'message': REFUSED}]
+
+
+def test_a_url_on_the_providers_domain_or_under_it_is_not_refused_however_it_is_written():
+    for serverbase in (
+        'https://api.example-serving.com/v1',
+        'https://My-Deploy.Example-Serving.com/v1/',
+        'https://a.b.c.example-serving.com.',
+        'https://example-serving.com',
+        'http://x.example-serving.com:443/v1',
+        '',
+    ):
+        result, kept = _provider({'model': 'm', 'apikey': 'k', 'serverbase': serverbase}, refuse=HOSTED_REFUSE)
+        assert not result.errors, serverbase
+        assert kept == {'model': 'm'}
+
+
+def test_a_url_off_the_providers_domain_is_refused_and_left_as_saved():
+    for serverbase in (
+        'http://localhost:8000/v1',
+        'https://evil-example-serving.com/v1',
+        'https://example-serving.com.evil.io/v1',
+        'https://user@evil.io/?h=x.example-serving.com',
+        '${GMI_URL}',
+        'example-serving.com',
+        'https://[unclosed',
+    ):
+        config = {'model': 'm', 'apikey': 'k', 'serverbase': serverbase}
+        result, kept = _provider(config, refuse=HOSTED_REFUSE)
+        assert [e['message'] for e in result.errors] == [REFUSED], serverbase
+        assert kept == config and not result.touched
+
+
 def test_a_self_hosted_profile_is_refused_in_an_old_config_too():
     result, _ = _provider({'profile': 'local', 'local': {'model': 'm'}})
     assert [e['message'] for e in result.errors] == [REFUSED]
@@ -996,7 +1030,7 @@ def test_a_node_without_refuse_rules_converts_as_before():
 REPO = Path(__file__).resolve().parents[6]
 
 #: The members a refuse rule may have.
-REFUSE_RULE_MEMBERS = {'key', 'message', 'in', 'notIn'}
+REFUSE_RULE_MEMBERS = {'key', 'message', 'in', 'notIn', 'hostNotUnder'}
 
 
 def _strip_jsonc():
@@ -1263,9 +1297,9 @@ def _refuse_rule_problems(root: Path, schema_of=_engine_schema) -> list:
                 problems.append(f'{at}: no string key')
             if not isinstance(rule.get('message'), str) or not rule['message'].strip():
                 problems.append(f'{at}: no message')
-            modes = [mode for mode in ('in', 'notIn') if mode in rule]
+            modes = [mode for mode in ('in', 'notIn', 'hostNotUnder') if mode in rule]
             if len(modes) != 1:
-                problems.append(f'{at}: needs exactly one of in / notIn, has {modes}')
+                problems.append(f'{at}: needs exactly one of in / notIn / hostNotUnder, has {modes}')
                 continue
             values = rule[modes[0]]
             if not isinstance(values, list) or not values or not all(isinstance(v, str) and v.strip() for v in values):
@@ -1278,7 +1312,7 @@ def test_every_shipped_refuse_rule_is_well_formed():
     The converter skips a malformed rule at run time, so a typo would fail OPEN: a pipe on a
     self-hosted server would convert onto the provider. CI catches it here instead: every rule a
     shipped services file carries has a string key, a non-empty message, and exactly one of
-    `in` / `notIn` as a non-empty list of strings; a dotted key names a schema path or one
+    `in` / `notIn` / `hostNotUnder` as a non-empty list of strings; a dotted key names a schema path or one
     legacy.dropped drops; a scopeFromPaths rule names two root arrays of the node's schema.
     """
     problems = _refuse_rule_problems(REPO)
@@ -1316,8 +1350,8 @@ def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
     report = '\n'.join(_refuse_rule_problems(tmp_path))
     for expected in (
         'legacy.refuse[0]: not an object',
-        'legacy.refuse[1]: needs exactly one of in / notIn',
-        'legacy.refuse[2]: needs exactly one of in / notIn',
+        'legacy.refuse[1]: needs exactly one of in / notIn / hostNotUnder',
+        'legacy.refuse[2]: needs exactly one of in / notIn / hostNotUnder',
         'legacy.refuse[3]: no message',
         'legacy.refuse[4]: no string key',
         'legacy.refuse[5]: notIn is not a non-empty list of strings',

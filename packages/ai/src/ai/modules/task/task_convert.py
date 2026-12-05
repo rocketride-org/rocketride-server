@@ -389,6 +389,27 @@ def _endpoint_text(value: Any) -> str:
     return str(value).strip().rstrip('/').lower() if value is not None else ''
 
 
+def _host_under(text: str, domains: List[str]) -> bool:
+    """
+    Whether a URL's host is one of the domains or under one (``legacy.refuse``'s ``hostNotUnder``).
+
+    Args:
+        text: The stored value as ``_endpoint_text`` gives it (trimmed, lower case).
+        domains: The provider's domains, lower case, without a trailing dot.
+
+    Returns:
+        True when the value parses as a URL with a host that is a domain or a
+        subdomain of one; False for anything else (no scheme or host, a
+        ``${...}``, an unparsable URL, a look-alike such as ``evil-<domain>``).
+    """
+    try:
+        host = urlsplit(text).hostname or ''
+    except ValueError:
+        return False
+    host = host.rstrip('.')
+    return bool(host) and any(host == domain or host.endswith(f'.{domain}') for domain in domains)
+
+
 def _named_value(value: Any) -> str:
     """
     A stored value as a ``legacy.warn`` message names it: trimmed, and a URL without what could be a secret.
@@ -739,7 +760,11 @@ class _Component:
         block; a dotted key is a path, see ``_values_named``), and either the
         values that are refused (``in``) or the only ones that are not
         (``notIn``; an empty value, the default, is never refused by it). Strings compare trimmed, case-insensitive and without a
-        trailing slash. Applies to a current config and an old one alike.
+        trailing slash. A provider whose every deployment has a host of its
+        own names its domains instead (``hostNotUnder``): a non-empty value is
+        refused unless it is a URL whose host is one of them or under one
+        (a value with no host, a ``${...}`` included, is refused). Applies to a
+        current config and an old one alike.
 
         Args:
             config: The stored config.
@@ -761,13 +786,17 @@ class _Component:
             if not isinstance(key, str) or not isinstance(message, str):
                 continue
             refused_values, allowed_values = rule.get('in', []), rule.get('notIn', [])
-            if not isinstance(refused_values, list) or not isinstance(allowed_values, list):
+            domains = rule.get('hostNotUnder', [])
+            if not all(isinstance(values, list) for values in (refused_values, allowed_values, domains)):
                 continue
             refused = {_endpoint_text(value) for value in refused_values}
             allowed = {_endpoint_text(value) for value in allowed_values} if 'notIn' in rule else None
+            under = [_endpoint_text(domain).rstrip('.') for domain in domains] if 'hostNotUnder' in rule else None
             for value in _values_named(config, key, active):
                 text = _endpoint_text(value)
                 if text in refused or (allowed is not None and text and text not in allowed):
+                    return message
+                if under is not None and text and not _host_under(text, under):
                     return message
         return None
 
