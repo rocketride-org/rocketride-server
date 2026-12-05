@@ -149,11 +149,13 @@ class HostedPage implements AppPage {
 			this.watch.touch();
 			const feed = ProblemFeed.start(this.session);
 			try {
+				// step: the preview adopts no edit on its own (bootHiddenPreview), so this approved use is what builds the latest one
+				await this.session.catchUp();
 				const before = await this.ready(win, signal);
 				const problems = [...before.problems];
 				// step: a failed build leaves a stale or broken page, so nothing is acted on
 				const outcomes = before.built ? await this.steps(win, actions, signal) : actions.map(() => NOT_RUN);
-				// step: an edit planned after this call in the same wave may have rebuilt the app under the actions
+				// step: an action may have reloaded the page, which links the app again
 				if (outcomes.some((outcome) => outcome.status !== 'not_run') && !this.leftApp()) problems.push(...(await this.ready(win, signal)).problems);
 				const left = this.leftApp();
 				const outline = left ? [] : readOutline(win, this.refs);

@@ -41,8 +41,11 @@ import { messageOf, requireClient, textArg, type ClientGetter } from './common';
 // CONSTANTS
 // =============================================================================
 
-/** The longest node name a connection request takes, in characters. */
-const MAX_NODE_CHARS = 120;
+/**
+ * The shape of the node a connection request names: a component id (letters, digits, `_`, `.` and `-`,
+ * 1 to 64 characters, such as llm_openai_1). The card shows it, so free text from the model never does.
+ */
+const NODE_ID = /^[A-Za-z0-9_.-]{1,64}$/;
 
 /** The most choices a question offers. */
 const MAX_CHOICES = 4;
@@ -63,7 +66,7 @@ const DESCRIPTION = `Ask the user a question and end the turn. Their reply comes
 - question: what you need from them, in a sentence or two.
 - kind: "question" (default) or "connection" for a node they must choose a connection for in Agent Connections.
 - choices: for a question, up to ${MAX_CHOICES} short answers to offer as buttons.
-- node: for kind "connection", the node's component id (such as llm_openai_1), or the service it reaches.
+- node: for kind "connection", the node's component id as the pipeline names it, such as llm_openai_1 (letters, digits, _ . and -, at most 64 characters).
 - agent: for kind "connection", optional: the pipeline's agent key as rocketride_client's credentials.agents() lists it, so the button opens that pipeline's own page.
 
 Call it alone or last in a step, because nothing after it in the turn runs.`;
@@ -126,7 +129,7 @@ export class AskUserToolkit extends AgentToolkit {
 
 		if (kind === 'connection') {
 			const node = textArg(args, 'node');
-			if (!node || node.length > MAX_NODE_CHARS) throw new Error(`For kind "connection", pass node: the id of the node that needs one, such as llm_openai_1 (at most ${MAX_NODE_CHARS} characters).`);
+			if (!NODE_ID.test(node)) throw new Error('For kind "connection", pass node: the component id of the node that needs one, as the pipeline names it, such as llm_openai_1 (letters, digits, _ . and -, at most 64 characters).');
 			const section = connectionsSectionOf(await this.listedAgent(textArg(args, 'agent')));
 			this.request = { id, kind, question, node, section };
 			return ASKED;

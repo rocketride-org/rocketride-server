@@ -225,7 +225,8 @@ export class FileDocument {
 			// text it replaced goes back. At the version written, so a writer since keeps its text, and a
 			// write equal to the layer below drops the staged entry: the dropped text leaves nothing staged
 			if (generation !== this.generation && this.text !== text) {
-				if (priorBase !== null) await this.view.write(this.path, priorBase, 'editor', mine).catch(() => undefined);
+				// step: a put-back that fails leaves the dropped text stored; logged, the drop still stands
+				if (priorBase !== null) await this.view.write(this.path, priorBase, 'editor', mine).catch((err: unknown) => console.log(`[fileDocument] putting back ${this.path} after a dropped save failed:`, err));
 				throw new SaveDroppedError(this.path);
 			}
 			this.version = mine;

@@ -58,13 +58,6 @@ import type { IStagingStore, Layer, LayerEntry } from './stagedFileSystem';
 /** Root directory of all staging state in the user's file store. */
 export const STAGING_DIR = '.staging';
 
-/**
- * How long isCurrent() waits for this store's pending writes and the manifest
- * read before it answers false ("cannot be told"). A store write that hangs
- * must not hang the caller with it; the chain keeps the real check.
- */
-const IS_CURRENT_TIMEOUT_MS = 5_000;
-
 /** Characters forbidden in an app id used as a path segment (store rules). */
 const INVALID_APPID_CHARS = new Set(['/', '\\', '*', '?', '<', '>', '|', '"']);
 
@@ -342,8 +335,7 @@ export class StagingStore implements IStagingStore {
 	 * Whether the manifest is still the one this store last loaded or wrote,
 	 * once this store's own pending writes are done. False when another
 	 * writer (a second tab, or a second store over the same namespace)
-	 * changed or deleted it since, and when that cannot be told, which
-	 * includes no answer within IS_CURRENT_TIMEOUT_MS.
+	 * changed or deleted it since, and when that cannot be told.
 	 */
 	isCurrent(): Promise<boolean> {
 		const run = this.chain.then(async () => {
@@ -360,12 +352,7 @@ export class StagingStore implements IStagingStore {
 			() => undefined,
 			() => undefined
 		);
-		// step: the caller's answer is bounded; the chain above still waits for the real run
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const timedOut = new Promise<boolean>((resolve) => {
-			timer = setTimeout(() => resolve(false), IS_CURRENT_TIMEOUT_MS);
-		});
-		return Promise.race([run, timedOut]).finally(() => clearTimeout(timer));
+		return run;
 	}
 
 	/**

@@ -77,7 +77,9 @@ export interface HiddenPreview {
 export function bootHiddenPreview(client: RocketRideClient, app: PreviewApp, opts: { signal?: AbortSignal; onDevReady?: (win: Window) => void; onDialog?: (note: string) => void } = {}): Promise<HiddenPreview> {
 	const { signal, onDevReady, onDialog } = opts;
 	// step: hidden, so findDevSession never hands an agent's preview to the user's lookups or to another conversation's check
-	const session = new WebDevSession(client, app.id, app.folder, app.name, { hidden: true });
+	// step: adoptExternalChanges false, so a later agent write never runs under the user's token before the
+	// next approval; a use or a check brings it up to date (catchUp) after its approval
+	const session = new WebDevSession(client, app.id, app.folder, app.name, { hidden: true, adoptExternalChanges: false });
 	const frame = document.createElement('iframe');
 	frame.style.cssText = OFFSCREEN_STYLE;
 	frame.setAttribute('aria-hidden', 'true');

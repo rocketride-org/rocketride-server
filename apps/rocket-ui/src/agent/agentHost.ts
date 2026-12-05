@@ -77,7 +77,8 @@ export function agentDevSession(session: WebDevSession): AgentDevSession {
 		get previewAttached() {
 			return session.previewAttached;
 		},
-		rebuild: () => session.rebuild(),
+		// step: a hidden preview adopts no change on its own, so the check's rebuild first waits for the changes being read in
+		rebuild: () => session.catchUp({ force: true }),
 		subscribeConsole: (l) => session.subscribeConsole(l),
 		subscribeErrors: (l) => session.subscribeErrors(l),
 		subscribeWatch: (l) => session.subscribeWatch(l),

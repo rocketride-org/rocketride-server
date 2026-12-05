@@ -351,12 +351,12 @@ and flat keys, plus a per-node `"parameters": {}` stub:
 ```json
 "config": {
 	"profile": "openai-5",
-	"openai-5": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },
+	"openai-5": { "apikey": "" },
 	"parameters": {}
 }
 ```
 
-(The `apikey` above is how such pipelines carried their key. A node that now takes a
+(The `apikey` above is how such pipelines carried their key; never write one. A node that now takes a
 connection, as `llm_openai` does, drops it on conversion with a warning: its key is the
 connection's, chosen in Settings > Agent Connections.)
 
@@ -435,9 +435,10 @@ server-side when the pipeline starts.
    (`tool_masky`'s `apikey`, `tool_n8n`'s `apiKey`, `telegram`'s `botToken`) takes it as a
    `${ROCKETRIDE_*}` reference, never a literal.
 
-When a pipeline references `${ROCKETRIDE_*}` variables, make sure each one has a value in the
-same change so it can run immediately: `account.getEnvironmentKeys()` lists the names already
-set server-side; ask the user to add any that are missing. Keys do not go in `.env` or any other
+`${ROCKETRIDE_*}` variables are for non-secret settings and for the key of a node with no
+`credentials` block (point 6). The user sets their values server-side: `account.getEnvironmentKeys()`
+lists the names already set, so tell the user which ones the pipeline still needs rather than
+writing a value anywhere. Keys do not go in `.env` or any other
 file: a node with a `credentials` block takes its key from the connection chosen for it in
 Settings > Agent Connections (point 6), and validate's `credentials[]` says, per node, whether
 that connection is `bound`, `unbound` or `insufficient`.
@@ -826,7 +827,9 @@ the bundled RocketRide MCP server), `sse` (legacy, `sse_endpoint` field). A plai
 control wiring only, no lanes.
 
 A published stdio server usually reads its API key from an environment variable: set it in
-`env`, which is added to the engine's environment for that process. `allowedTools` exposes
+`env`, which is added to the engine's environment for that process. `mcp_client` has no
+`credentials` block, so that key is a `${ROCKETRIDE_*}` reference whose value the user sets
+server-side. `allowedTools` exposes
 only the listed tools; the agent never sees the others and a call to one is refused before it
 reaches the server. Leave it empty to expose every tool. `allowedTools` is a parameter of the
 call: a pipeline can expose it in its `parameters` map so each caller narrows the tools
@@ -899,7 +902,7 @@ Three distinct mechanisms — choose deliberately:
 | --- | --- | --- |
 | `memory_internal` | Run-scoped agent scratchpad | `control: [{ "classType": "memory", "from": "<agent_rocketride id>" }]`; config `{}`. Required (exactly 1) by `agent_rocketride` only |
 | `memory_persistent` | Cross-session session store (experimental) | **Data lanes, not control**: pass-through on `questions → questions` and `answers → answers`. Sits in the data path around the LLM; sessions keyed by `session_id` metadata. `backend`: `memory` (in-process, default), `redis` (production) |
-| `tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "tool_mem0" }` plus `api_key` and `user_id`. Exposes `mem0.remember` / `mem0.recall`. Complements — does not replace — the agent's required `memory` node |
+| `tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "tool_mem0" }` plus `api_key` (no `credentials` block, so a `${ROCKETRIDE_MEM0_APIKEY}` reference) and `user_id`. Exposes `mem0.remember` / `mem0.recall`. Complements — does not replace — the agent's required `memory` node |
 
 `memory_persistent` placement: wire `questions` from `chat_1` into `memory_persistent_1`, its
 `questions` output into the LLM, and the LLM's `answers` through a `memory_persistent` input
@@ -919,12 +922,13 @@ webhook → llamaparse | landing_ai_parse | reducto → (text/table) → ...
 
 Three cloud parsers are drop-in alternatives to the built-in `parse` for the `tags →
 text/table` step. `llamaparse` and `landing_ai_parse` take an API key (field name `api_key`, not
-`apikey`); `reducto` holds none:
+`apikey`): they have no `credentials` block, so it is a `${ROCKETRIDE_*}` reference whose value
+the user sets server-side. `reducto` holds none:
 
 | Provider | Strengths | Key config |
 | --- | --- | --- |
 | `llamaparse` | Complex layouts via LVM/agentic modes, markdown output | `api_key`, `parse_mode` (default `parse_page_with_lvm`), `lvm_model` |
-| `landing_ai_parse` | Landing.ai ADE (DPT-2): clean Markdown + tables | `api_key` (falls back to `${ROCKETRIDE_LANDING_AI_KEY}`), `region` |
+| `landing_ai_parse` | Landing.ai ADE (DPT-2): clean Markdown + tables | `api_key` (as `${ROCKETRIDE_LANDING_AI_APIKEY}`), `region` |
 | `reducto` | Handwriting (agentic OCR), multilingual, figure summaries | `Contains_Handwritten_Text`, `Contains_Non_English_Text`, `Summarize_Text`; no `api_key`: the key is a connection, chosen in Settings > Agent Connections |
 
 `landing_ai_extract` extends the pair into schema-driven extraction: it consumes the parser's
@@ -934,7 +938,7 @@ returning partial results):
 
 ```json
 { "id": "landing_ai_extract_1", "provider": "landing_ai_extract",
-  "config": { "api_key": "${ROCKETRIDE_LANDING_AI_KEY}",
+  "config": { "api_key": "${ROCKETRIDE_LANDING_AI_APIKEY}",
       "schema_file": "data:application/json;base64,...", "strict": false },
   "input": [{ "lane": "text", "from": "landing_ai_parse_1" }] }
 ```
@@ -1082,12 +1086,13 @@ chat → agent_rocketride → response_answers
 tools: `<nodeId>.remember` (store text — turned into a knowledge graph + embeddings),
 `<nodeId>.recall` (natural-language query, default strategy
 `GRAPH_COMPLETION_DECOMPOSITION`), and `<nodeId>.memory_status` (poll processing state). Config
-is flat (other fields: `search_type`, `top_k`, `request_timeout`, `allow_dataset_override`):
+is flat (other fields: `search_type`, `top_k`, `request_timeout`, `allow_dataset_override`); the
+node has no `credentials` block, so `api_key` is a `${ROCKETRIDE_*}` reference the user sets server-side:
 
 ```json
 { "id": "tool_cognee_1", "provider": "tool_cognee",
   "config": { "type": "tool_cognee", "base_url": "${ROCKETRIDE_COGNEE_URL}",
-    "api_key": "${ROCKETRIDE_COGNEE_KEY}", "dataset": "shared-research" },
+    "api_key": "${ROCKETRIDE_COGNEE_APIKEY}", "dataset": "shared-research" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 

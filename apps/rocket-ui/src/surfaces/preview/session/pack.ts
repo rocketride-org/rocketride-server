@@ -38,6 +38,7 @@
 
 import { zipSync } from 'fflate';
 import type { RocketRideClient } from 'shell';
+import { isEnvFile } from 'shared/modules/vfs/envFiles';
 import { appPath } from './appStore';
 import { getWorkspace, type Workspace } from '../../workspace/vfs/workspace';
 
@@ -49,7 +50,8 @@ const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', '.git']);
 
 /**
  * Packs the app folder into a zip (all files, text and binary — the pack
- * carries user truth verbatim, not just what the design loop edits).
+ * carries user truth verbatim, not just what the design loop edits). A
+ * `.env` file outside the skipped build trees stops the pack with an error.
  *
  * @param client - The connected RocketRide client.
  * @param folder - The app's folder name under .appdev.
@@ -68,6 +70,9 @@ export async function packAppSource(client: RocketRideClient, folder: string, ws
 			if (entry.type === 'dir') {
 				if (!SKIP_DIRS.has(entry.name)) await walk(childRel);
 			} else if (entry.name !== '.dirmarker') {
+				// step: a .env file is never deployed; the pack stops rather than leave it behind silently
+				const path = `apps/${folder}/${childRel}`;
+				if (isEnvFile(path)) throw new Error(`${path} is a .env file: deploys never include .env files. Credentials live in Agent Connections; remove the file from the app folder.`);
 				paths.push(childRel);
 			}
 		}

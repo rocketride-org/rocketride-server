@@ -45,7 +45,7 @@ import { Approvals } from './toolkits/approval';
 import { AppToolkit, DEPLOY_APP_TIMEOUT_MS } from './toolkits/appTools';
 import { AppUseToolkit } from './toolkits/appUse';
 import { AskUserToolkit } from './toolkits/askUser';
-import { redactDeep, redactText, shellChoice, type ChoiceFn, type ClientGetter } from './toolkits/common';
+import { redactDeep, redactText, requireClient, shellChoice, type ChoiceFn, type ClientGetter } from './toolkits/common';
 import { FilesystemTools, normalizePath, type FileTracker } from './toolkits/filesystem';
 import { findApp, InventoryToolkit, readApps } from './toolkits/inventory';
 import { validateNote, validateSaved, type SaveValidation } from './toolkits/pipelineValidate';
@@ -510,7 +510,13 @@ export async function runAgent(request: string, callback: (type: string, content
 	// step: the runs the conversation started; a fresh use adds one, and Auto stops or restarts only those
 	const scopeKey = host.scopeKey ?? '';
 	const currentScope = deps.currentScope ?? (() => findAgentHost()?.scopeKey);
-	const ledger = new RunLedger(options.runs ?? [], { client, scopeKey, currentScope: () => currentScope() ?? '', conversationId: options.conversationId ?? '' });
+	// a superseded run is stopped through the approvals' checked client, and only when they let the terminate through with no card
+	const terminate = (token: string): Promise<boolean> =>
+		approvals.runUnasked({ name: 'terminate', params: [token] }, async () => {
+			await requireClient(approvals.client).terminate(token);
+			return '';
+		});
+	const ledger = new RunLedger(options.runs ?? [], { client, scopeKey, currentScope: () => currentScope() ?? '', conversationId: options.conversationId ?? '', terminate });
 	// step: the run's approvals; the toolkits and the save hook below get its checked client,
 	// and every card it shows is redacted on its way to the chat
 	const { ask } = options;

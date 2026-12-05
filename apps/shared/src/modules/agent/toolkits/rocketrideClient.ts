@@ -37,10 +37,12 @@
 
 import { Question, type RocketRideClient } from 'rocketride';
 
+import { isEnvFile } from '../../vfs/envFiles';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
-import { AgentTool, AgentToolkit, type ToolStep } from '../tools';
+import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import type { RunRecord } from '../turn';
 import { clip, isJsonObject, isWalkable, messageOf, pipelineArg, redactSecrets, requireClient, textArg, toolText, type ClientGetter, type JsonObject } from './common';
+import { ENV_REFUSAL } from './filesystem';
 
 // =============================================================================
 // CONSTANTS
@@ -168,7 +170,7 @@ function paramsOf(raw: unknown): unknown[] {
  * `deploy.add`, a pipe without a name or project id is refused here, before the registry sees it.
  *
  * @returns The arguments as the client takes them, and the workspace path of the file read, when one was.
- * @throws When the file cannot be read, a run is given an inline pipeline or an incomplete app reference, or `deploy.add`'s pipeline has no name or project id; the message says how to fix it.
+ * @throws RefusedError for a `.env` file (never read); when the file cannot be read, a run is given an inline pipeline or an incomplete app reference, or `deploy.add`'s pipeline has no name or project id; the message says how to fix it.
  */
 async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspaceFileSystem): Promise<{ params: unknown[]; path?: string }> {
 	if (!PIPELINE_METHODS.has(method) || !isJsonObject(params[0])) return { params };
@@ -181,6 +183,8 @@ async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspa
 	// step: an app's pipe by reference runs what a deployed version shipped, so it needs the whole reference
 	if (options.app !== undefined && options.app !== null && RUN_METHODS.has(method)) checkAppRef(method, options.app);
 	if (typeof filepath === 'string' && !inline) {
+		// step: a .env file is never read, whatever the method, as the file tools refuse it
+		if (isEnvFile(filepath)) throw new RefusedError(`${method} refused: ${ENV_REFUSAL}`);
 		const read = await pipelineArg({ path: filepath }, vfs);
 		options = { ...rest, pipeline: read.pipeline };
 		path = read.path;
@@ -340,8 +344,8 @@ export class RocketRideClientToolkit extends AgentToolkit {
 		const { owner, fn } = resolveMethod(requireClient(this.client), method);
 		const { params, path } = await withPipelineFile(method, given, this.vfs);
 		const clientParams = method === 'chat' ? chatParams(params) : params;
-		// step: a use's act names the file it read, so the approval list can ask when the agent wrote it; the client call carries the pipeline only
-		const actParams = method === 'use' && path !== undefined && isJsonObject(clientParams[0]) ? [{ ...clientParams[0], filepath: path }, ...clientParams.slice(1)] : clientParams;
+		// step: a run's act (use, submit, restart) names the file it read, so the approval list can ask when the agent wrote it; the client call carries the pipeline only
+		const actParams = RUN_METHODS.has(method) && path !== undefined && isJsonObject(clientParams[0]) ? [{ ...clientParams[0], filepath: path }, ...clientParams.slice(1)] : clientParams;
 		return {
 			act: { name: method, params: actParams },
 			run: async () => {
@@ -375,7 +379,9 @@ export class RocketRideClientToolkit extends AgentToolkit {
  *   right before an unasked terminate or restart, `recheck` reads the status again: the control must
  *   still answer, in the scope it started in.
  * - An edited spec starts a NEW control (the old one lives until its idle ttl), so a fresh control for
- *   a project and source this conversation already ran supersedes the earlier one, which is terminated.
+ *   a project and source this conversation ran in an earlier turn supersedes that one, which is
+ *   terminated through the approvals when they let it through without a card (else it stays up and the
+ *   model is told). A control this turn started is never superseded automatically.
  * Records live in the session file, so a reloaded conversation still owns its runs.
  */
 
@@ -432,6 +438,12 @@ export interface RunLedgerOptions {
 	currentScope: () => string;
 	/** The conversation (session id). */
 	conversationId: string;
+	/**
+	 * Stops a superseded run through the approvals, never with a card (Approvals.runUnasked on a
+	 * `terminate` act): true once it ran, false when the approvals would ask or refuse. Absent: no
+	 * superseded run is stopped, and the model is told it is still up.
+	 */
+	terminate?: (token: string) => Promise<boolean>;
 }
 
 // =============================================================================
@@ -486,11 +498,12 @@ export class RunLedger implements RunOwnership {
 
 	/**
 	 * Records a control that `use`, or a `submit` of a pipeline, created, from a status read. An
-	 * earlier control this conversation started for the same project and source is superseded: the
-	 * engine never applies an edited spec to it, and it would live on until its idle ttl, so it is
-	 * terminated and its record dropped.
+	 * earlier control this conversation started in an EARLIER turn for the same project and source is
+	 * superseded: the engine never applies an edited spec to it, and it would live on until its idle
+	 * ttl, so it is terminated through the approvals and its record dropped. A control started in this
+	 * turn is never superseded: two runs of edited copies in one turn must not stop each other.
 	 *
-	 * @returns A note naming the runs stopped, or undefined.
+	 * @returns A note naming the runs stopped, and those left up, or undefined.
 	 */
 	private async recordStart(result: unknown): Promise<string | undefined> {
 		if (!isJsonObject(result) || typeof result.token !== 'string') return undefined;
@@ -504,28 +517,37 @@ export class RunLedger implements RunOwnership {
 			console.log(`[agent] run ${token} started, but its status could not be read, so it is not recorded as this conversation's: ${messageOf(err)}`);
 			return undefined;
 		}
-		const superseded = this.records.filter((r) => r.token !== token && r.projectId === record.projectId && r.source === record.source && r.scopeKey === record.scopeKey);
+		// step: only an earlier turn's run of the same pipeline is superseded; this turn's are left alone
+		const superseded = this.records.filter((r) => r.token !== token && r.projectId === record.projectId && r.source === record.source && r.scopeKey === record.scopeKey && !this.started.includes(r));
 		const at = this.records.findIndex((r) => r.token === token);
 		if (at >= 0) this.records.splice(at, 1);
 		this.records.push(record);
 		this.started.push(record);
-		const stopped = await this.terminateSuperseded(superseded);
-		return stopped.length ? `Stopped this conversation's earlier run of the same pipeline (${stopped.join(', ')}); the new run replaces it, so use its token from now on.` : undefined;
+		const { gone, kept } = await this.terminateSuperseded(superseded);
+		const notes: string[] = [];
+		if (gone.length) notes.push(`Stopped this conversation's earlier run of the same pipeline (${gone.join(', ')}); the new run replaces it, so use its token from now on.`);
+		if (kept.length) notes.push(`This conversation's earlier run of the same pipeline is still up (${kept.join(', ')}); the new run replaces it, so stop the old one with terminate when you no longer need it.`);
+		return notes.length ? notes.join(' ') : undefined;
 	}
 
 	/**
-	 * Terminates earlier controls this conversation started and drops their records. One that is
-	 * already gone is dropped too; one that refuses for another reason keeps its record.
+	 * Terminates earlier controls this conversation started, through the approvals with no card, and
+	 * drops their records. One that is already gone is dropped too; one the approvals would ask about,
+	 * or that refuses for another reason, keeps its record.
 	 *
-	 * @returns The control ids that are gone now.
+	 * @returns The control ids that are gone now, and those left up.
 	 */
-	private async terminateSuperseded(old: RunRecord[]): Promise<string[]> {
-		const client = this.o.client();
-		if (!client || old.length === 0) return [];
+	private async terminateSuperseded(old: RunRecord[]): Promise<{ gone: string[]; kept: string[] }> {
 		const gone: string[] = [];
+		const kept: string[] = [];
+		const terminate = this.o.terminate;
 		for (const record of old) {
 			try {
-				await client.terminate(record.token);
+				// step: Ask mode without the runStops grant would need a card, so the run is left up and the model told
+				if (!terminate || !(await terminate(record.token))) {
+					kept.push(record.token);
+					continue;
+				}
 			} catch (err) {
 				// step: a control that no longer answers is gone already; anything else leaves it recorded
 				const alive = await this.status(record.token).then(
@@ -534,6 +556,7 @@ export class RunLedger implements RunOwnership {
 				);
 				if (alive) {
 					console.log(`[agent] the superseded run ${record.token} could not be stopped: ${messageOf(err)}`);
+					kept.push(record.token);
 					continue;
 				}
 			}
@@ -541,7 +564,7 @@ export class RunLedger implements RunOwnership {
 			if (at >= 0) this.records.splice(at, 1);
 			gone.push(record.token);
 		}
-		return gone;
+		return { gone, kept };
 	}
 
 	/** Refreshes a record after a restart; one whose status cannot be read stays as it was, and its recheck then fails. */

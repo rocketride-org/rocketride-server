@@ -763,7 +763,7 @@ const INSTRUCTIONS = `## Checking apps
 /** What the model reads about the tool: when to use it, when not to, one example. */
 const DESCRIPTION = `Run the full check on an app and record what it saw: its TypeScript errors, then a rebuild in its Design preview with the build, runtime and console errors. The result lists every step that ran, its output, and whether it passed.
 
-The user is asked first, because the app's code runs in a preview signed in as them; once they approve, checking the same app again in this turn doesn't ask. If they say no, don't retry; ask what they want instead.
+The user is asked first, because the app's code runs in a preview signed in as them; once they approve, checking or using the same app again in this turn doesn't ask, until you change a file in its folder. If they say no, don't retry; ask what they want instead.
 
 It doesn't run the app's pipelines. You can test one with rocketride_client: start it with use on its .pipe file, give it a realistic input, read what comes back, then terminate it.
 
@@ -821,11 +821,12 @@ export class AppCheckToolkit extends AgentToolkit {
 	}
 
 	/**
-	 * Gets one check ready: finds the app and names the act, so the approval list asks before the
-	 * agent-written app's code runs in a preview signed in as the user. Only reads.
+	 * Gets one check ready: finds the app and names the act, so the approvals ask before the app's code
+	 * runs in a preview signed in as the user (their boot approval, one per app folder per turn). Only reads.
 	 *
 	 * @param args - The model's arguments: the app, by folder, manifest id or name.
-	 * @returns The step: its act (`check_app` on the app's id, or its folder when it has none) and its run.
+	 * @returns The step: its act (`check_app` on `[appId, folder path]`; none for an app with no id, which
+	 *   boots nothing: checkApp reports its manifest) and its run.
 	 * @throws When no app is named or none matches (the message names the apps that exist), or when the app's package.json cannot be read; the listener hears nothing then.
 	 */
 	private async prepare(args: Record<string, unknown>): Promise<ToolStep> {
@@ -834,7 +835,8 @@ export class AppCheckToolkit extends AgentToolkit {
 		if (!ref) throw new Error('app is required: pass the app id or its folder under apps/ to check.');
 		const app = findApp(await readApps(this.host.vfs, (id) => this.host.devSession(id) !== null), ref);
 		const target = app.id ?? app.folder;
-		return { act: { name: APP_CHECK_TOOL, params: [target] }, run: () => this.run(app, target) };
+		const run = (): Promise<string> => this.run(app, target);
+		return app.id && !app.unreadable ? { act: { name: APP_CHECK_TOOL, params: [app.id, app.path] }, run } : { run };
 	}
 
 	/**

@@ -318,8 +318,12 @@ export class WebDevSession {
 	private mounted = false;
 
 	// ── Settling (settled()) ─────────────────────────────────────────────
-	/** File changes being adopted: up in onFsChange, down when the adoption ends. Covers the gap between a write and `building`. */
-	private adopting = 0;
+	/** File changes being adopted: added in onFsChange, removed when the adoption ends. Covers the gap between a write and `building`. */
+	private readonly adoptions = new Set<Promise<void>>();
+	/** Whether the preview re-renders on its own when a file changes (the constructor's `adoptExternalChanges`). */
+	private readonly adoptsOnItsOwn: boolean;
+	/** A session that does not re-render on its own adopted a change the preview does not show yet; the next build clears it. */
+	private unbuilt = false;
 	/** Links injected into the preview. */
 	private linked = 0;
 	/** The newest link whose loader the shell has called and whose import has finished. */
@@ -355,12 +359,17 @@ export class WebDevSession {
 	 * @param folder - The .appdev folder name.
 	 * @param appName - Display name (registerLocalApp meta).
 	 * @param opts - `hidden`: an agent's preview, which never joins the open sessions, so findDevSession
-	 *   only ever returns the user's own.
+	 *   only ever returns the user's own. `adoptExternalChanges` (default true): whether a file change
+	 *   written elsewhere (an editor tab, the agent, the Store pane) re-renders the preview on its own. The
+	 *   change is always read into the models; false only holds back the hot swap and the rebuild, so the
+	 *   preview keeps running the code it was approved with until catchUp() or rebuild() is called. The
+	 *   agent's hidden preview passes false; the user's own preview keeps the default.
 	 */
-	constructor(client: RocketRideClient, appId: string, folder: string, appName: string, opts: { hidden?: boolean } = {}) {
+	constructor(client: RocketRideClient, appId: string, folder: string, appName: string, opts: { hidden?: boolean; adoptExternalChanges?: boolean } = {}) {
 		this.appId = appId;
 		this.folder = folder;
 		this.appName = appName;
+		this.adoptsOnItsOwn = opts.adoptExternalChanges ?? true;
 		// The dev container is named by this host: the org's developer id plus
 		// the slug, or local_<slug> before the org has claimed one
 		this.moduleId = devContainerNameOf(appId, client.getAccountInfo()?.organization?.developerId);
@@ -535,7 +544,7 @@ export class WebDevSession {
 
 	/** Nothing being adopted, nothing building or queued, and the latest link loaded (or the build failed, which loads nothing). */
 	private isSettled(): boolean {
-		return this.adopting === 0 && !this.building && !this.buildQueued && (this.showsLatestLink() || this.watchStatus.state === 'error');
+		return this.adoptions.size === 0 && !this.building && !this.buildQueued && (this.showsLatestLink() || this.watchStatus.state === 'error');
 	}
 
 	/** Whether the shell has loaded the latest link, in the document the preview shows now. */
@@ -682,11 +691,26 @@ export class WebDevSession {
 		const virtual = storePathToVirtual(uri);
 		const prefix = `apps/${this.folder}/`;
 		if (!virtual || !virtual.startsWith(prefix)) return;
-		this.adopting++;
-		void this.adoptExternalChange(virtual.slice(prefix.length)).finally(() => {
-			this.adopting--;
+		const adoption = this.adoptExternalChange(virtual.slice(prefix.length)).finally(() => {
+			this.adoptions.delete(adoption);
 			this.poke();
 		});
+		this.adoptions.add(adoption);
+	}
+
+	/**
+	 * Brings a session that does not re-render on its own (`adoptExternalChanges: false`) up to date: waits
+	 * for the file changes being read in, then starts a rebuild when one of them is not shown yet, or always
+	 * with `force`. settled() waits for that rebuild. On a session that re-renders on its own it is a plain
+	 * rebuild() when forced, and nothing otherwise.
+	 *
+	 * @param opts - `force`: rebuild even when nothing changed (check_app's rebuild).
+	 */
+	async catchUp(opts: { force?: boolean } = {}): Promise<void> {
+		if (this.adoptsOnItsOwn) return opts.force ? this.rebuild() : undefined;
+		while (this.adoptions.size > 0) await Promise.allSettled([...this.adoptions]);
+		// step: not awaited, so a long build is waited for in settled(), under its caller's limit and signal
+		if (!this.disposed && (opts.force || this.unbuilt)) void this.rebuild();
 	}
 
 	/**
@@ -732,7 +756,7 @@ export class WebDevSession {
 		if (!isTextFile(path)) {
 			this.vfs.invalidate(path);
 			this.vfs.upsert(path, 'file');
-			if (iconPkg && this.previewWindow) await this.rebuild();
+			if (iconPkg && this.previewWindow) await this.rerender();
 			return;
 		}
 
@@ -765,6 +789,11 @@ export class WebDevSession {
 		// .tsx change with refresh attached re-imports just that module
 		// (state survives); everything else re-links and remounts.
 		if (!this.previewWindow) return;
+		// step: a session that does not re-render on its own only notes the change; catchUp() builds it
+		if (!this.adoptsOnItsOwn) {
+			this.unbuilt = true;
+			return;
+		}
 		if (this.mounted && this.refresh && path.endsWith('.tsx') && path !== ENTRY_PATH && this.lastLink) {
 			const emitted = await this.emitOne(path);
 			if (emitted && (await isComponentOnlyModule(emitted.js))) {
@@ -773,6 +802,12 @@ export class WebDevSession {
 			}
 		}
 		await this.rebuild();
+	}
+
+	/** Rebuilds for an adopted change, or only notes it on a session that does not re-render on its own. */
+	private async rerender(): Promise<void> {
+		if (this.adoptsOnItsOwn) await this.rebuild();
+		else this.unbuilt = true;
 	}
 
 	/** Queues/coalesces a full rebuild. */
@@ -848,6 +883,8 @@ export class WebDevSession {
 			this.pushConsole('warn', `[link] preview shell serves a v${(api as { version?: number }).version ?? 1} dev scope — using builder-local ${filled.join(', ')} (hard-reload the preview to pick up the current shell)`);
 		}
 		const started = performance.now();
+		// step: this build reads the models as they stand, so a change adopted from here on is owed again
+		this.unbuilt = false;
 		this.setWatch({ state: 'building' });
 
 		try {

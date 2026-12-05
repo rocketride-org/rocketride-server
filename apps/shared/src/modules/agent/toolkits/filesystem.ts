@@ -36,6 +36,8 @@
  * does not move.
  */
 
+import { getMediaInfo } from '../../../utils/mediaTypes';
+import { isEnvFile } from '../../vfs/envFiles';
 import { sha256Hex } from '../../vfs/hash';
 import { ROCKETRIDE_ROOT, isReferencePath } from '../../vfs/referenceTree';
 import { StaleVersionError, StaleWriteError } from '../../vfs/stagedFileSystem';
@@ -72,15 +74,29 @@ const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', '.git']);
 /** Extensions treated as text for search (everything else is skipped). */
 const TEXT_EXTENSIONS = new Set(['ts', 'tsx', 'js', 'jsx', 'json', 'pipe', 'md', 'txt', 'css', 'html', 'svg', 'py', 'yaml', 'yml', 'toml', 'env', 'sh', 'cmd', 'sql', 'csv']);
 
-/** Why every file tool refuses a `.env` file. */
-const ENV_REFUSAL = 'Credentials live in Agent Connections; the agent does not read or write .env files.';
+/** Why every file tool refuses a `.env` file (see isEnvFile in ../../vfs/envFiles). */
+export const ENV_REFUSAL = 'Credentials live in Agent Connections; the agent does not read or write .env files.';
 
-/** A `.env` file's name, in any case: `.env`, `.env.<anything>` (`.env.local`) or `.envrc`; not `.environment` or `.envoy.yaml`. */
-const ENV_FILE_NAME = /^\.env(?:\..*|rc)?$/i;
+/** Folder checks before a move or delete: the most entries (files and folders) one walk lists. */
+const FOLDER_CHECK_MAX_ENTRIES = 5_000;
+/** Folder checks before a move or delete: the deepest folder level one walk enters below the folder named. */
+const FOLDER_CHECK_MAX_DEPTH = 32;
+/**
+ * The key check before a move: the longest text file, in characters, it reads. A longer one stops the
+ * move, since it cannot be checked. Set to the write cap, so every file the agent could write passes,
+ * and so do lockfiles and generated sources (about 1 MiB at most in this repo's apps).
+ */
+const SECRET_CHECK_MAX_CHARS = WRITE_MAX_BYTES;
 
-/** Whether a canonical path names a `.env` file, by its last segment. */
-function isEnvFile(path: string): boolean {
-	return ENV_FILE_NAME.test(path.slice(path.lastIndexOf('/') + 1));
+/**
+ * Whether the key check reads a file: text by extension (the search set, or any extension the viewer
+ * opens inline as text, which includes no extension at all, `.npmrc` and `.ini`). Images, media and
+ * archives are not read.
+ */
+function isTextLike(path: string): boolean {
+	const name = path.slice(path.lastIndexOf('/') + 1);
+	const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
+	return TEXT_EXTENSIONS.has(ext) || getMediaInfo(name).contentMode === 'inline';
 }
 
 /** Printable characters the platform store refuses in paths (client-side mirror). */
@@ -495,59 +511,90 @@ export class FilesystemTools extends AgentToolkit {
 	}
 
 	/**
-	 * Refuses moving or deleting a folder that holds a `.env` file, which would move or delete that file too.
-	 * The walk skips the platform-owned build trees, as search does.
+	 * The files a move or delete of a folder takes along, refused when one is a `.env` file. The name decides,
+	 * so nothing is read, and no folder is skipped: a `.env` file inside node_modules moves with it too.
+	 *
+	 * @returns Every file at or under the folder.
+	 * @throws RefusedError when a file is a `.env` file, or the folder is too large or too deep to check.
 	 */
-	private async refuseEnvUnder(op: string, dir: string): Promise<void> {
-		const found = await this.envFileUnder(dir);
-		if (found !== null) throw new RefusedError(`${op} refused: ${dir} holds ${found}. ${ENV_REFUSAL}`);
+	private async folderToCheck(op: 'rename' | 'delete_file', dir: string): Promise<string[]> {
+		const files = await this.folderFiles(dir);
+		const checks = op === 'rename' ? '.env files and keys' : '.env files';
+		const instead = op === 'rename' ? 'Move' : 'Delete';
+		if (files === null) throw new RefusedError(`${op} refused: ${dir} is too large to check for ${checks} (more than ${FOLDER_CHECK_MAX_ENTRIES} entries, or folders nested more than ${FOLDER_CHECK_MAX_DEPTH} deep). ${instead} its files individually instead.`);
+		const env = files.find(isEnvFile);
+		if (env !== undefined) throw new RefusedError(`${op} refused: ${dir} holds ${env}. ${ENV_REFUSAL}`);
+		return files;
 	}
 
-	/** The first `.env` file at or under a folder, or null. */
-	private async envFileUnder(dir: string): Promise<string | null> {
-		for (const entry of await this.vfs.list(dir)) {
-			const path = `${dir}/${entry.name}`;
-			if (entry.type !== 'dir') {
-				if (isEnvFile(path)) return path;
-				continue;
+	/**
+	 * Every file at or under a folder, with no folder skipped, within FOLDER_CHECK_MAX_ENTRIES entries and
+	 * FOLDER_CHECK_MAX_DEPTH levels.
+	 *
+	 * @returns The files' paths, or null when the folder is over either cap.
+	 */
+	private async folderFiles(dir: string): Promise<string[] | null> {
+		const files: string[] = [];
+		let entries = 0;
+		const walk = async (folder: string, depth: number): Promise<boolean> => {
+			if (depth > FOLDER_CHECK_MAX_DEPTH) return false;
+			for (const entry of await this.vfs.list(folder)) {
+				entries += 1;
+				if (entries > FOLDER_CHECK_MAX_ENTRIES) return false;
+				const path = `${folder}/${entry.name}`;
+				if (entry.type !== 'dir') files.push(path);
+				else if (!(await walk(path, depth + 1))) return false;
 			}
-			if (SKIP_DIRS.has(entry.name)) continue;
-			const found = await this.envFileUnder(path);
-			if (found !== null) return found;
-		}
-		return null;
+			return true;
+		};
+		return (await walk(dir, 0)) ? files : null;
 	}
 
 	/**
 	 * Refuses moving a file whose text holds a hidden key: a marker goes back only into the file that holds
-	 * its value, and a move would take the key wherever the model chose. Reads the file as it is now, after
-	 * any unsaved changes were settled.
+	 * its value, and a move would take the key wherever the model chose. Reads the files as they are now,
+	 * after any unsaved changes were settled. A text file that cannot be read, or is too long to check,
+	 * refuses too, since it may hold one.
+	 *
+	 * @param files - What the move takes along: the file, or every file of the folder (see folderToCheck).
 	 */
-	private async refuseSecretMove(oldPath: string, newPath: string): Promise<void> {
+	private async refuseSecretMove(oldPath: string, newPath: string, files: string[]): Promise<void> {
 		if (oldPath === newPath || isReferencePath(oldPath)) return;
-		const type = await this.vfs.stat(oldPath);
-		// step: a folder moves every file in it, so any file under it that holds a key stops the move
-		const holder = type === 'file' ? ((await this.holdsSecret(oldPath)) ? oldPath : null) : type === 'dir' ? await this.secretFileUnder(oldPath) : null;
-		if (holder === null) return;
-		const where = holder === oldPath ? '' : ` (inside ${oldPath})`;
-		throw new RefusedError(`rename refused: ${holder}${where} holds a key in plain text (a value hidden from you), and moving it would take the key to ${newPath}. Ask the user to move the key into Agent Connections and take it out of the file first.`);
+		const found = await this.uncheckedOrSecret(oldPath, files);
+		if (found === null) return;
+		const where = found.path === oldPath ? '' : ` (inside ${oldPath})`;
+		const holder = `${found.path}${where}`;
+		if (found.why === 'key') throw new RefusedError(`rename refused: ${holder} holds a key in plain text (a value hidden from you), and moving it would take the key to ${newPath}. Ask the user to move the key into Agent Connections and take it out of the file first.`);
+		const why = found.why === 'unread' ? 'could not be read' : `is longer than ${SECRET_CHECK_MAX_CHARS} characters`;
+		throw new RefusedError(`rename refused: ${holder} ${why}, so it could not be checked for a key, and a key in it would move to ${newPath}. Move the other files individually, or ask the user to move this one.`);
 	}
 
-	/** Whether a file's current text holds a hidden key. */
-	private async holdsSecret(path: string): Promise<boolean> {
-		const { content } = await this.vfs.readVersioned(path);
-		return this.secrets.holds(path, String(content));
-	}
-
-	/** The first file at or under a folder whose text holds a hidden key, or null. Skips the platform-owned build trees, as search does. */
-	private async secretFileUnder(dir: string): Promise<string | null> {
-		for (const entry of await this.vfs.list(dir)) {
-			const path = `${dir}/${entry.name}`;
-			if (entry.type === 'dir') {
-				if (SKIP_DIRS.has(entry.name)) continue;
-				const found = await this.secretFileUnder(path);
-				if (found !== null) return found;
-			} else if (await this.holdsSecret(path)) return path;
+	/**
+	 * The first of a move's files whose text holds a hidden key, or that is text and cannot be checked.
+	 * Binary files (by extension, see isTextLike) are not read; neither is anything in a platform-owned
+	 * build tree below the folder moved, as search does. Reads go in batches of SEARCH_READ_BATCH.
+	 *
+	 * @param root - The path moved; build trees are looked for below it only.
+	 * @returns The file and why, or null when every file is clear.
+	 */
+	private async uncheckedOrSecret(root: string, files: string[]): Promise<{ path: string; why: 'key' | 'unread' | 'large' } | null> {
+		const inBuildTree = (path: string) =>
+			path
+				.slice(root.length + 1)
+				.split('/')
+				.slice(0, -1)
+				.some((segment) => SKIP_DIRS.has(segment));
+		const toRead = files.filter((path) => isTextLike(path) && !inBuildTree(path));
+		for (let i = 0; i < toRead.length; i += SEARCH_READ_BATCH) {
+			const batch = toRead.slice(i, i + SEARCH_READ_BATCH);
+			const read = await this.vfs.readMany(batch);
+			for (const path of batch) {
+				// step: readMany omits a file it could not read
+				if (!Object.hasOwn(read, path)) return { path, why: 'unread' };
+				const text = String(read[path]);
+				if (text.length > SECRET_CHECK_MAX_CHARS) return { path, why: 'large' };
+				if (this.secrets.holds(path, text)) return { path, why: 'key' };
+			}
 		}
 		return null;
 	}
@@ -865,19 +912,22 @@ export class FilesystemTools extends AgentToolkit {
 	/**
 	 * rename: move within the tree; the backend enforces any structural
 	 * rules about what may move where. A `.env` file moves neither in nor
-	 * out, nor inside a folder, and a file holding a hidden key, or a folder with one inside, stays put.
+	 * out, nor inside a folder, and a file holding a hidden key, or a folder with one inside, stays put,
+	 * as does one whose text cannot be checked (see refuseSecretMove).
 	 */
 	private async rename(rawOld: unknown, rawNew: unknown): Promise<string> {
 		const oldPath = normalizePath(rawOld);
 		const newPath = normalizePath(rawNew);
 		this.refuseEnv('rename', oldPath, newPath);
-		if ((await this.vfs.stat(oldPath)) === 'dir') await this.refuseEnvUnder('rename', oldPath);
+		// step: what the move takes along, by name first; a folder holding a .env file stops here
+		const type = await this.vfs.stat(oldPath);
+		const takenAlong = type === 'dir' ? await this.folderToCheck('rename', oldPath) : type === 'file' ? [oldPath] : [];
 		// step: both ends — the target's dirty buffer would be overwritten too
 		const settled = await this.settleUnsaved([oldPath, newPath], 'rename', `move ${oldPath} to ${newPath}`);
 		// step: the user's text landed, so the move the agent planned is out of date
 		if (settled?.choice === 'save') throw new Error(`rename refused: the user saved their unsaved changes in ${listPaths(settled.dirty)} first, so the files changed since you planned the move. Read ${listPaths(settled.dirty)} again, then ask the user whether to move ${oldPath} to ${newPath}.`);
 		// step: checked on the text that would move, once unsaved changes are settled
-		await this.refuseSecretMove(oldPath, newPath);
+		await this.refuseSecretMove(oldPath, newPath, takenAlong);
 		const ends = await this.undoEnds(oldPath, newPath);
 		this.refuseDirty([oldPath, newPath], 'rename');
 		const from = { old: this.vfs.version(oldPath), new: this.vfs.version(newPath) };
@@ -940,7 +990,7 @@ export class FilesystemTools extends AgentToolkit {
 		if (type === 'dir' && !recursive) {
 			throw new Error(`${path} is a directory — pass recursive: true to delete it and its contents.`);
 		}
-		if (type === 'dir') await this.refuseEnvUnder('delete_file', path);
+		if (type === 'dir') await this.folderToCheck('delete_file', path);
 		if (!this.canSettle([path])) this.refuseDirty([path], 'delete_file');
 		return {
 			act: { name: type === 'dir' ? 'delete_folder' : 'delete_file', params: [path] },
