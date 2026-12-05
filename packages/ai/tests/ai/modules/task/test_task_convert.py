@@ -878,6 +878,12 @@ def test_a_named_url_never_carries_its_credentials():
             '(a URL that could not be parsed; open the pipe to see it)',
         ),
         ('https://user:1234?secret@host.example', '(a URL that could not be parsed; open the pipe to see it)'),
+        # CodeRabbit on #3745, round 2: a port from the environment is no password; the '@' after the
+        # query can then not be told from a password's, so the marker is named, never the query's text
+        (
+            'https://host.example:${ROCKETRIDE_PORT}/v1?token=a@private-token',
+            '(a URL that could not be parsed; open the pipe to see it)',
+        ),
     ):
         result, _ = _provider({'model': 'm', 'base_url': stored}, **rules)
         messages = [w['message'] for w in result.warnings]

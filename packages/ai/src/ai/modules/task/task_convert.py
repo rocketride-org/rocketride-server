@@ -435,6 +435,10 @@ def _last_at_may_be_query(rest: str) -> bool:
     if '?' not in before and '#' not in before:
         return False
     authority = re.split(r'[/?#]', rest, maxsplit=1)[0]
+    # A ${...} in the authority (a port or a host from the environment) is no password: the '@' after
+    # the '?' or '#' may then be the query's, and cannot be told from a password's
+    if '${' in authority:
+        return True
     password_start = bool(_USER_PASSWORD_START.fullmatch(authority)) and not _HOST_PORT.fullmatch(authority)
     return not (rest.count('@') == 1 and password_start)
 

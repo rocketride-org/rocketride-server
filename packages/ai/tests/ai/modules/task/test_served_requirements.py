@@ -619,6 +619,61 @@ async def test_a_subscription_lookup_that_fails_keeps_the_rows_and_is_asked_agai
 
 
 @pytest.mark.asyncio
+async def test_a_blocked_subscription_version_is_never_asked_about(world, monkeypatch):
+    # CodeRabbit on #3745, round 2: a disabled subscriber-only version beside an enabled free one still asked
+    # the subscription; that lookup failing stopped the recompute, so neither version's rows were written
+    ring, registry = world
+    caller = 'org-b'
+    holds = _subscription_app(registry, monkeypatch)
+    free, paid = registry.publishes[APP]
+    registry.publishes[APP] = [free, {**paid, 'state': 'disabled'}]
+    holds['org-b'] = OSError('the billing store is down')
+
+    await served.recompute(caller, APP, served_org=ORG)
+    assert ring.needs[(caller, f'app:{APP}/doc', None)] == [_need('store_free')]
+
+
+@pytest.mark.asyncio
+async def test_a_caller_who_subscribes_after_a_run_gets_the_paid_versions_rows_on_the_next_run(world, monkeypatch):
+    # CodeRabbit on #3745, round 2: the first run, before the subscription, wrote the free version's rows only
+    # and was marked done, so after subscribing the caller's runs never recomputed. A recompute that withheld a
+    # version for want of the subscription is not marked done: the next run asks again
+    ring, registry = world
+    caller = 'org-b'
+    key = f'app:{APP}/doc'
+    holds = _subscription_app(registry, monkeypatch)
+
+    await served.on_run(caller, key, served_org=ORG)
+    assert ring.needs[(caller, key, None)] == [_need('store_free')]
+
+    holds['org-b'] = True
+    await served.on_run(caller, key, served_org=ORG)
+    assert _need('store_paid') in ring.needs[(caller, key, None)]
+
+
+@pytest.mark.asyncio
+async def test_a_recompute_of_the_callers_own_same_named_artifact_leaves_no_other_publishers_run_marked_done(
+    world, monkeypatch
+):
+    # CodeRabbit on #3745, round 2: rows are keyed by (org, artifact) and marks by publisher too. B's run of A's
+    # app wrote the rows and was marked done; B's own same-named artifact (nothing served) then emptied them, and
+    # the mark still said A's rows were in place, so B's next run of A's app never restored them
+    ring, registry = world
+    caller = 'org-b'
+    key = f'app:{APP}/doc'
+    _subscription_app(registry, monkeypatch)
+
+    await served.on_run(caller, key, served_org=ORG)
+    assert ring.needs[(caller, key, None)] == [_need('store_free')]
+
+    await served.recompute(caller, APP)
+    assert ring.needs[(caller, key, None)] == []
+
+    await served.on_run(caller, key, served_org=ORG)
+    assert ring.needs[(caller, key, None)] == [_need('store_free')]
+
+
+@pytest.mark.asyncio
 async def test_a_validation_by_reference_before_the_run_never_marks_the_publishers_recompute_done(world):
     # Review of 12d54546c8, HIGH 2: B validated A's public pipe with no served_org; that recompute read B's
     # empty registry, succeeded and marked (B, pipe) done, so the run's own (served_org=A) never ran

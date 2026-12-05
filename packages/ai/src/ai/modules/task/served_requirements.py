@@ -93,6 +93,9 @@ _epochs: Dict[Tuple[str, str], int] = {}
 _run_started: Set[Tuple[str, str, str]] = set()
 #: (org, artifact, publisher) whose first run's recompute is under way, so concurrent first runs start one
 _run_pending: Set[Tuple[str, str, str]] = set()
+#: (org, artifact, publisher) whose last recompute left out a version only because the caller's org held no
+#: subscription: such a run is never marked done, so the caller's next run after subscribing gets its rows
+_run_withheld: Set[Tuple[str, str, str]] = set()
 #: How many serve changes each (publisher, artifact) has had: a first run's recompute that one overtook
 #: (it read the versions served before it) is never marked done
 _serve_gens: Dict[Tuple[str, str], int] = {}
@@ -116,6 +119,7 @@ def reset() -> None:
     _epochs.clear()
     _run_started.clear()
     _run_pending.clear()
+    _run_withheld.clear()
     _serve_gens.clear()
 
 
@@ -143,9 +147,13 @@ def artifact_of_key(key: str) -> Optional[str]:
 
 async def _served(
     org_id: str, artifact_id: str, *, public_only: bool = False, caller_org: str = ''
-) -> Tuple[str, Dict[int, int]]:
+) -> Tuple[str, Dict[int, int], bool]:
     """
-    The artifact's kind and its served versions, each with how many audiences serve it.
+    The artifact's kind, its served versions (each with how many audiences serve it), and whether one was withheld.
+
+    The third value is True when a version that would serve was left out only because the caller's org
+    holds no subscription: the rows written from this are complete for now, not for good (the caller
+    may subscribe), so a run is never marked done on them (:func:`on_run`).
 
     Args:
         org_id: The publisher's org.
@@ -173,12 +181,21 @@ async def _served(
     kind = (await account.deployments_kinds(org_id, [artifact_id])).get(artifact_id) or 'pipe'
     served: Dict[int, int] = {}
     subscribed: Optional[bool] = None
+    withheld = False
     for row in await account.publish_of_app(org_id, kind, artifact_id):
         version = row.get('version')
         if not isinstance(version, int):
             continue
         public = audience_of_fields(row.get('audience') or {}) == PUBLIC_AUDIENCE
         if public_only and not public:
+            continue
+        # A version that cannot serve counts for nothing, so its subscription is never asked: a failed lookup
+        # for a disabled version must not stop the versions that do serve from being written
+        if kind == 'app':
+            blocked = serving_block_of(row, bool(account.review_ladder))
+        else:
+            blocked = pipe_serving_block_of(row.get('state') or '', row.get('artifactState') or '', public=public)
+        if blocked:
             continue
         # A subscription app's version, for a caller outside its publisher: only with the
         # subscription, as the bundle gate serves it (the row's org is the publisher's)
@@ -192,14 +209,10 @@ async def _served(
                 # a failure raises, so the rows stay and the run's next start asks again
                 subscribed = bool(await account.has_subscription(caller_org, artifact_id))
             if not subscribed:
+                withheld = True
                 continue
-        if kind == 'app':
-            blocked = serving_block_of(row, bool(account.review_ladder))
-        else:
-            blocked = pipe_serving_block_of(row.get('state') or '', row.get('artifactState') or '', public=public)
-        if not blocked:
-            served[version] = served.get(version, 0) + 1
-    return kind, served
+        served[version] = served.get(version, 0) + 1
+    return kind, served, withheld
 
 
 def _needs(pipeline: Any) -> List[Dict[str, Any]]:
@@ -352,7 +365,9 @@ async def recompute(org_id: str, artifact_id: str, served_org: str = '') -> None
 
     # Step 1: what the publisher serves THIS org, and each served version's needs per key: in
     # another org, only its @public versions (a team-only version is never the caller's)
-    kind, audiences = await _served(publisher, artifact_id, public_only=publisher != org_id, caller_org=org_id)
+    kind, audiences, withheld = await _served(
+        publisher, artifact_id, public_only=publisher != org_id, caller_org=org_id
+    )
     if kind == 'app':
         wanted, unknown = await _app_needs(publisher, artifact_id, sorted(audiences))
         prefix = f'{APP_KEY_PREFIX}{artifact_id}/'
@@ -379,6 +394,17 @@ async def recompute(org_id: str, artifact_id: str, served_org: str = '') -> None
                 backend.put_requirements(org_id=org_id, pipeline_key=key, nodes=rows)
 
     await asyncio.to_thread(write)
+
+    # Step 3: the rows of (org, artifact) are now this publisher's, whole. They are keyed by name, not by
+    # publisher, so a run of ANOTHER publisher's same-named artifact marked done no longer has its rows in
+    # place: it recomputes on its next run. And rows written with a version withheld for want of a
+    # subscription are not this run's for good (the caller may subscribe): on_run does not mark it done
+    for slot in [slot for slot in _run_started if slot[:2] == (org_id, artifact_id) and slot[2] != publisher]:
+        _run_started.discard(slot)
+    if withheld:
+        _run_withheld.add((org_id, artifact_id, publisher))
+    else:
+        _run_withheld.discard((org_id, artifact_id, publisher))
 
 
 async def _recompute_ordered(org_id: str, artifact_id: str, served_org: str = '') -> None:
@@ -504,14 +530,16 @@ async def on_run(org_id: str, key: str, served_org: str = '') -> None:
     generation = _serve_gens.get(serves, 0)
 
     def settled(done: 'asyncio.Task[bool]') -> None:
-        # Marked done only on success, and only when the publisher's serve did not change meanwhile
-        # (the recompute may have read the versions served before it); else the key is the next run's
+        # Marked done only on success, only when the publisher's serve did not change meanwhile (the
+        # recompute may have read the versions served before it), and only when no version was withheld
+        # for want of a subscription (the caller may subscribe); else the key is the next run's
         _run_pending.discard(slot)
         if (
             not done.cancelled()
             and done.exception() is None
             and done.result()
             and _serve_gens.get(serves, 0) == generation
+            and slot not in _run_withheld
         ):
             _run_started.add(slot)
 
