@@ -62,6 +62,37 @@ the connection chosen holds that org id and reaches that endpoint: the Productio
 for production, the Staging region for staging, and that endpoint as its custom endpoint
 for any other.
 
+The node no longer honours `HTTPS_PROXY` or `NO_PROXY` in the engine's environment (its
+old `requests` calls did): its requests go to the egress proxy only. An operator's
+outbound proxy is the egress proxy's setting now, read from the RocketRide server's own
+environment.
+
+### What a custom endpoint can no longer reach
+
+The node's old `base_url` was any URL, which the engine reached itself. A custom endpoint
+on the connection is reached by the egress proxy instead, under the RocketRide server's
+network rules, so three xTrace deployments the node reached before are out of its reach
+now:
+
+- **An xTrace on a public address over plain `http://`.** The egress proxy sends the
+  xTrace key across a public network over TLS only. Put TLS (`https://`) in front of the
+  xTrace server, or, on a RocketRide server of your own, reach it at its private address
+  with `egress.allow_private` on.
+- **An xTrace beside the engine under docker or k8s engines.** `localhost` and
+  `127.0.0.1` in the custom endpoint are the RocketRide server host's loopback, where the
+  proxy runs, not the engine container's. An xTrace running as a sidecar in the engine's
+  container or pod is no longer reachable at `localhost`: give the connection an address
+  the RocketRide server can reach. Under the spawn runtime (the engine on the server's own
+  machine) nothing changes.
+- **An xTrace at a private address where `egress.allow_private` is off** (the hosted
+  server, or a server of your own with the setting off): the proxy reaches no loopback or
+  private address (`localhost`, `10.x`, `192.168.x`) there.
+
+Whether these stay out of reach is pending a decision by Rod, alongside the same losses
+in `tool_cognee`.
+
+### Errors
+
 Failed HTTP requests are returned to the tool as failed result objects; idempotent retrieval retries rate limits, server errors, and timeouts, while ingestion avoids ambiguous retries that could duplicate memory. A redirect is not followed. The `error` field names what is wrong and where to fix it, never the key, the org id, a host or xTrace's own text:
 
 - a key (or org id) xTrace refuses (401 or 403): `xTrace Memory: xTrace refused the key: check the connection chosen for this node in Agent Connections`;

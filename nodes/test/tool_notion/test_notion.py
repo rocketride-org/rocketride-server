@@ -130,6 +130,26 @@ class TestRequest:
         with pytest.raises(_nc.NotionAPIError, match='internal error'):
             _nc.request('GET', '/x', client=client, max_retries=0)
 
+    def test_notions_message_is_sanitized_and_bounded(self, client):
+        said = 'Bad body from https://api.notion.com/v1/pages with token secret_ab12cd34ef56gh78ij90kl12 ' + 'x ' * 400
+        client.request.return_value = _resp(400, json_data={'code': 'validation_error', 'message': said})
+        with pytest.raises(_nc.NotionAPIError) as exc_info:
+            _nc.request('GET', '/x', client=client, max_retries=0)
+        shown = str(exc_info.value)
+        assert shown.startswith('Notion API 400 (validation_error): Bad body from <url> with token <redacted>')
+        assert 'notion.com' not in shown and 'secret_ab12' not in shown
+        assert len(shown) <= len('Notion API 400 (validation_error): ') + 300
+
+    def test_a_whole_body_that_is_not_json_is_sanitized_and_bounded(self, client):
+        page = '<html>proxy at 10.0.0.7:8443 said no ' + 'y ' * 5000 + '</html>'
+        client.request.return_value = _resp(500, text=page)
+        with pytest.raises(_nc.NotionAPIError) as exc_info:
+            _nc.request('GET', '/x', client=client, max_retries=0)
+        shown = str(exc_info.value)
+        assert shown.startswith('Notion API 500 (unknown): <html>proxy at <host> said no')
+        assert '10.0.0.7' not in shown
+        assert len(shown) <= len('Notion API 500 (unknown): ') + 300
+
     def test_retries_on_429_then_succeeds(self, client, monkeypatch):
         monkeypatch.setattr(_nc.time, 'sleep', lambda *_: None)
         client.request.side_effect = [_resp(429), _resp(200, json_data={'ok': True})]

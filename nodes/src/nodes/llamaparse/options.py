@@ -36,7 +36,8 @@ sentence saying what to do instead.
 
 The options LlamaParse itself acts on stay allowed, those that carry a secret
 among them (``SECRET_OPTIONS``: a model provider's key, an Azure OpenAI
-endpoint and key, a proxy URL that may hold a user and password). They are
+endpoint and key, a webhook URL, a proxy URL that may hold a user and
+password, an S3 output path). They are
 sent to LlamaParse as part of the job and are stored in the node's settings,
 as before the conversion (R459 tracks moving them to a connection), and no
 sentence or log line of the node ever quotes a value of the block.
@@ -191,9 +192,23 @@ ALLOWED_OPTIONS = frozenset(
     }
 )
 
-#: The allowed options whose value is a secret (a key, or a proxy URL that may carry a user and password):
-#: never quoted in a sentence, a log line or a debug dump of the client's arguments (``masked``).
-SECRET_OPTIONS = frozenset({'vendor_multimodal_api_key', 'gpt4o_api_key', 'azure_openai_key', 'http_proxy'})
+#: The allowed options whose value is or may hold a secret: a key; an Azure OpenAI endpoint, a webhook URL
+#: or a proxy URL (each may carry a user and password, a token in its path or query, or a private host); an
+#: S3 path (the bucket's name and layout). Never quoted in a sentence or a log line: the node logs the
+#: client's arguments by name only (``IGlobal.parser_for``), names an option the SDK refuses without its
+#: value (``parser.refused_values``), and sanitizes the provider's words before it logs them, since a
+#: provider's error may echo a submitted value. The tests set every one and check no log line holds it.
+SECRET_OPTIONS = frozenset(
+    {
+        'vendor_multimodal_api_key',
+        'gpt4o_api_key',
+        'azure_openai_key',
+        'azure_openai_endpoint',
+        'webhook_url',
+        'output_s3_path_prefix',
+        'http_proxy',
+    }
+)
 
 #: The ``LlamaParse`` fields the advanced block may NOT set, each with why and what to do instead: the
 #: LlamaParse key, and the SDK's own client. ``base_url`` is refused by ``_base_url_problem``.
@@ -202,9 +217,6 @@ REFUSED_OPTIONS: Dict[str, str] = {
     'custom_client': "is the SDK's client, which is the node's own; remove it",
     'check_for_updates': "makes the SDK call PyPI around the node's connection; remove it",
 }
-
-#: What a value of ``SECRET_OPTIONS`` is shown as.
-MASK = '***'
 
 #: The option that chose LlamaParse's host before the connection did.
 BASE_URL = 'base_url'
@@ -241,22 +253,6 @@ def parse_advanced_block(text: Optional[str]) -> Dict[str, Any]:
     if not isinstance(parsed, dict):
         raise ValueError('advanced configuration must be a JSON object')
     return parsed
-
-
-def masked(arguments: Mapping[str, Any]) -> Dict[str, Any]:
-    """
-    Client arguments as they may be shown or logged: each secret's value replaced by ``MASK``.
-
-    Args:
-        arguments: The ``LlamaParse`` constructor arguments, or an advanced block.
-
-    Returns:
-        A copy; ``api_key`` and every option of ``SECRET_OPTIONS`` that is set reads ``MASK``.
-    """
-    return {
-        name: MASK if (name in SECRET_OPTIONS or name == 'api_key') and value is not None else value
-        for name, value in arguments.items()
-    }
 
 
 def _base_url_problem(value: Any) -> str:

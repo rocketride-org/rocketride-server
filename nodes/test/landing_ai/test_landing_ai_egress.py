@@ -16,10 +16,10 @@ max_retries=2, http_client=<that client>)``, so the SDK reads nothing from the
 engine's environment.
 
 Each test that builds the client runs twice: over a stand-in SDK, and over the
-installed landingai-ade 1.18.1 (skipped where the engine has none). The
-stand-in has 1.18.1's signatures (``LandingAIADE.__init__``'s keywords,
-``parse(*, document, model, ...)``, ``extract(*, schema, markdown, strict,
-...)``) and sends each call as the SDK does (_client.py ``parse`` and
+installed landingai-ade 1.18.1 (skipped where the engine has none, failed
+where it has another version). The stand-in has 1.18.1's signatures
+(``LandingAIADE.__init__``'s keywords, ``parse(*, document, model, ...)``,
+``extract(*, schema, markdown, strict, ...)``) and sends each call as the SDK does (_client.py ``parse`` and
 ``extract``): a multipart POST to ``/v1/ade/parse`` or ``/v1/ade/extract``
 under its ``base_url``, on its ``http_client``, with ``Authorization: Bearer
 <apikey>`` and its timeout on the request; a 401 or 403 raised as the SDK's
@@ -292,7 +292,12 @@ def _through_the_proxy(request: Dict[str, Any], path: str) -> None:
 
 def _installed_sdk(request, monkeypatch, name: str, version: str) -> ModuleType:
     """
-    The installed SDK ``name`` at ``version``; skips the test without it.
+    The installed SDK ``name`` at ``version``; skips the test without it, fails it on another version.
+
+    The engine installs a node's SDK only when the node runs, so an engine
+    without it skips, as every node's SDK test does. One of another version
+    fails: the node is verified against ``version`` alone, and its
+    requirements.txt pins that one.
 
     The SDK's modules are imported afresh and dropped again when the test ends,
     so no other test sees them (the project mock of this SDK among them).
@@ -310,7 +315,8 @@ def _installed_sdk(request, monkeypatch, name: str, version: str) -> ModuleType:
     except ImportError:
         pytest.skip(f'{name} {version} is not installed in this engine')
     if getattr(sdk, '__version__', None) != version:
-        pytest.skip(f'{name} {version} is not installed in this engine (found {getattr(sdk, "__version__", None)})')
+        found = getattr(sdk, '__version__', None)
+        pytest.fail(f'{name} {found} is installed in this engine; the node is verified against {version}')
     return sdk
 
 

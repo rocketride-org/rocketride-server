@@ -109,6 +109,11 @@ When `documents` is connected, Extract turns an object result into one JSON
 document. If the extracted value is a list, it emits one JSON document per
 item, numbering their chunk IDs from zero for each input object.
 
+### Redirects
+
+The node's ADE client follows no redirect: a 3xx answer fails the request,
+where the SDK's default client followed it.
+
 ## Upstream docs
 
 - [Landing.ai ADE Python documentation](https://docs.landing.ai/ade/ade-python)
@@ -122,22 +127,18 @@ item, numbering their chunk IDs from zero for each input object.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `landing_ai_extract.api_key` | `string` | **API Key**<br/>Your Landing.ai ADE API key. Falls back to the ROCKETRIDE_LANDING_AI_KEY environment variable when left blank. |  |
-| `landing_ai_extract.region` | `string` | **Region**<br/>Which Landing.ai deployment to call. Use EU for the eu-west-1 data-residency endpoint. | `"production"` |
-| `landing_ai_extract.schema_file` | `string` | **Extraction Schema (JSON Schema file)**<br/>Upload a .json file describing the fields to extract. Supports the ADE x-alternativeNames and format keywords. |  |
-| `landing_ai_extract.strict` | `boolean` | **Strict**<br/>Fail the extraction when the document does not match the schema, instead of returning partial results. | `false` |
+| `schema_file` | `upload` | **Extraction Schema (JSON Schema file)**<br/>Upload a .json file describing the fields to extract. Supports the ADE x-alternativeNames and format keywords. |  |
+| `strict` | `boolean` | **Strict**<br/>Fail the extraction when the document does not match the schema, instead of returning partial results. | `false` |
 
 ### Landing.ai Parse (`services.parse.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `landing_ai_parse.api_key` | `string` | **API Key**<br/>Your Landing.ai ADE API key. Falls back to the ROCKETRIDE_LANDING_AI_KEY environment variable when left blank. |  |
-| `landing_ai_parse.model` | `string` | **Model**<br/>ADE parse model to use. | `"dpt-2-latest"` |
-| `landing_ai_parse.region` | `string` | **Region**<br/>Which Landing.ai deployment to call. Use EU for the eu-west-1 data-residency endpoint. | `"production"` |
+| `model` | `string` | **Model**<br/>ADE parse model to use. | `"dpt-2-latest"` |
 
 ## Dependencies
 
-- `landingai-ade`
+- `landingai-ade` `==1.18.1`
 
 ## Source
 

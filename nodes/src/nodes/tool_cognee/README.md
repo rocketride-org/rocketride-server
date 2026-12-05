@@ -73,6 +73,11 @@ private address (`localhost`, `10.x`, `192.168.x`) only where the server's
 the hosted one), plain `http://` only to such an address, and `https://` to any other.
 `localhost` is the RocketRide server's own machine, where the proxy runs.
 
+The node no longer honours `HTTPS_PROXY` or `NO_PROXY` in the engine's environment (its
+old `requests` calls did): its requests go to the egress proxy only. An operator's
+outbound proxy is the egress proxy's setting now, read from the RocketRide server's own
+environment.
+
 ### What the node can no longer reach
 
 Two servers the node reached before its connection are out of its reach now:

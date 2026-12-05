@@ -65,6 +65,22 @@ def test_a_pipe_that_stored_adc_is_refused_in_so_many_words(auth_type):
     assert _messages(result.errors) == [ADC_REFUSED]
 
 
+def test_a_pipe_saved_before_the_conversion_with_no_auth_type_ran_on_adc_and_is_refused():
+    """ADC was authType's default, never written: a key file stored with no authType was ignored for ADC."""
+    result, kept = _convert({'serviceAccountKey': _KEY, 'projectId': 'acme-prod', 'collection': 'orders'})
+
+    assert _messages(result.errors) == [ADC_REFUSED]
+    # Refused, the pipe is left as saved
+    assert kept.get('serviceAccountKey') == _KEY
+
+
+def test_a_current_pipe_with_no_auth_type_is_not_judged_by_the_old_default():
+    """No signal of a pipe saved before the conversion: it cannot be told from a new one (refused at start)."""
+    result, _ = _convert({'projectId': 'acme-prod', 'collection': 'orders'})
+
+    assert not result.errors
+
+
 def test_a_service_account_pipe_drops_its_key_says_what_to_do_and_keeps_its_project():
     saved = {
         'authType': 'service_account',

@@ -48,7 +48,7 @@ import httpx
 
 from rocketlib import IInstanceBase, debug, tool_function
 
-from ai.common.egress_chat import CONNECTION_FIX
+from ai.common.egress_chat import CONNECTION_FIX, sanitize_provider_message
 from ai.common.utils import normalize_tool_input, post_with_retry
 from ai.egress.client import proxy_refusal
 
@@ -64,10 +64,18 @@ NODE_TITLE = 'DeepL'
 # A key DeepL refused: the connection's key, never a field of the node's.
 KEY_REFUSED = f'{NODE_TITLE}: DeepL refused the key: {CONNECTION_FIX}'
 
-# A key sent to the other plan's host: DeepL answers 403 "Wrong endpoint" (a
-# Free key on the Pro host, or a Pro key on the Free host). The old node chose
-# the host from the key; the connection's region chooses it now.
-WRONG_REGION = f'{KEY_REFUSED} (a DeepL API Free key, ending :fx, needs a connection of the Free region)'
+# A key sent to the other plan's host: DeepL answers 403 "Wrong endpoint. Use
+# https://api-free.deepl.com" (a Free key on the Pro host) or "... Use
+# https://api.deepl.com" (a Pro key on the Free host). The old node chose the
+# host from the key; the connection's region chooses it now. The node knows
+# neither the key nor the region (its URL is the proxy's), so the host DeepL
+# names picks the sentence; one naming neither host covers both ways.
+WRONG_REGION_FREE_KEY = f'{KEY_REFUSED} (a DeepL API Free key, ending :fx, needs a connection of the Free region)'
+WRONG_REGION_PRO_KEY = f'{KEY_REFUSED} (a DeepL API Pro key, not ending :fx, needs a connection of the Pro region)'
+WRONG_REGION = (
+    f'{KEY_REFUSED} (the key and the region are of different plans: a DeepL API Free key, ending :fx, '
+    'needs a connection of the Free region, and any other key one of the Pro region)'
+)
 
 # DeepL caps a single request at 50 text entries.
 MAX_TEXT_ENTRIES = 50
@@ -467,8 +475,8 @@ def _request(
         # resp.json() raises json.JSONDecodeError (a ValueError) on a body that is not JSON
         return error_factory('DeepL returned a non-JSON response body')
     except httpx.HTTPError as exc:
-        # The failure's own text (DeepL's body, the proxy's address) stays in the log only
-        debug(f'tool_deepl: request to {path} failed: {type(exc).__name__}: {exc}')
+        # The failure's own text (DeepL's body, the proxy's address) is logged sanitized, never shown whole
+        debug(f'tool_deepl: request to {path} failed: {type(exc).__name__}: {sanitize_provider_message(str(exc))}')
         return error_factory(_error_message(exc))
 
     return shaper(body)
@@ -482,10 +490,13 @@ def _error_message(exc: httpx.HTTPError) -> str:
     connection's type and what was refused, never a value). A refused key and
     a service that could not be reached are a fixed classification naming the
     connection, never a host, URL or key: a 403 DeepL answers with "Wrong
-    endpoint" is a key of the other plan than the connection's region; any
-    other 401 or 403 is a key DeepL refused. Quota and rate limits keep their
-    own sentences, and any other status names DeepL's own ``message`` field (a
-    400 for a formality the target language does not take, which the node
+    endpoint" is a key of the other plan than the connection's region, and the
+    host DeepL's message names says which way (``api-free.deepl.com``: a Free
+    key on a Pro connection; ``api.deepl.com``: a Pro key on a Free one;
+    neither: a sentence covering both); any other 401 or 403 is a key DeepL
+    refused. Quota and rate limits keep their own sentences, and any other
+    status names DeepL's own ``message`` field, sanitized and bounded (a 400
+    for a formality the target language does not take, which the node
     surfaces).
 
     Args:
@@ -512,15 +523,39 @@ def _error_message(exc: httpx.HTTPError) -> str:
     status = resp.status_code
     message = _deepl_message(resp)
     if status == 403 and 'wrong endpoint' in message.lower():
-        return WRONG_REGION
+        return _wrong_region(message)
     if status in (401, 403):
         return KEY_REFUSED
     if status == 456:
         return 'DeepL quota exceeded (HTTP 456): the character limit for this key was reached (the Free tier caps at 500,000 characters/month).'
     if status == 429:
         return 'DeepL rate limit hit (HTTP 429): too many requests. Retry after a short delay.'
-    detail = f': {message}' if message else ''
+    # DeepL's own words, sanitized (no URL, host or key; one line of at most 300 characters)
+    shown = sanitize_provider_message(message) if message else ''
+    detail = f': {shown}' if shown else ''
     return f'DeepL request failed (HTTP {status}){detail}'
+
+
+def _wrong_region(message: str) -> str:
+    """
+    Name which way a key and the connection's region differ, from the host DeepL's "Wrong endpoint" names.
+
+    Read from DeepL's raw message, before any sanitizing (which would turn
+    the host into ``<url>``); the message itself is never shown.
+
+    Args:
+        message: DeepL's ``message`` field of the 403.
+
+    Returns:
+        The Free-key sentence when DeepL names ``api-free.deepl.com``, the
+        Pro-key one when it names ``api.deepl.com``, else the one covering both.
+    """
+    said = message.lower()
+    if 'api-free.deepl.com' in said:
+        return WRONG_REGION_FREE_KEY
+    if 'api.deepl.com' in said:
+        return WRONG_REGION_PRO_KEY
+    return WRONG_REGION
 
 
 def _deepl_message(resp: httpx.Response) -> str:

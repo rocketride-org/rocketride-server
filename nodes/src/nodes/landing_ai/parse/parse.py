@@ -24,6 +24,7 @@
 import traceback
 from typing import Any, Dict, List, Optional, Tuple
 
+from ai.common.egress_chat import sanitize_provider_message
 from ai.common.utils import guess_filename
 from rocketlib import debug, warning, error
 
@@ -94,12 +95,12 @@ class Parser:
         except Exception as e:  # noqa: BLE001 — log, then re-raise so the failure isn't silently empty
             # The proxy's refusal and every ADE answer and connection failure is said
             # in one sentence naming the connection or the status; the error log line
-            # names only the classification, and the SDK's own text goes to the debug
-            # log and stays on the raised error's cause
+            # names only the classification, the SDK's own text goes to the debug log
+            # sanitized (its type named) and stays on the raised error's cause
             failure = first_use_failure('Landing.ai Parse', e)
             error(f'Landing.ai Parse: error parsing document ({failure[0] if failure else type(e).__name__})')
-            debug(f'Landing.ai Parse: error parsing document: {e}')
-            debug(f'Landing.ai Parse: traceback: {traceback.format_exc()}')
+            debug(f'Landing.ai Parse: error parsing document ({type(e).__name__}): {sanitize_provider_message(str(e))}')
+            debug(f'Landing.ai Parse: traceback (frames only): {"".join(traceback.format_tb(e.__traceback__))}')
             if failure is not None:
                 raise ValueError(failure[1]) from e
             raise

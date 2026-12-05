@@ -239,7 +239,9 @@ sub-account id wherever the endpoint wants it, and return a compact result. The
 `Authorization` and `Version` headers are added for you, and rate-limit retries and
 read-only enforcement apply the same way. Writes under `/conversations/messages`
 additionally require the `message_sending` tool group, the same opt-in the typed send
-tools sit behind. Two things it does not do for you: the
+tools sit behind; that check reads the path percent-decoded, with dot segments resolved
+and casing ignored, so `/conversations/%6dessages` is held back too (the path is sent as
+given). Two things it does not do for you: the
 sub-account id is not injected (most endpoints want `locationId`, but
 `GET /opportunities/search` spells it `location_id`), and a trailing slash and the exact
 casing of the path are both load-bearing, since GoHighLevel answers a mis-cased path with
@@ -377,6 +379,11 @@ is not read. A pipeline started with no connection chosen for the node is refuse
 connections existed still opens: the `privateIntegrationToken` it stored is dropped, with a
 warning, when it is converted, and its location id and settings are kept. The node no
 longer checks the token's `pit-` prefix: it never sees the token.
+
+The node no longer honours `HTTPS_PROXY` or `NO_PROXY` in the engine's environment (its
+old `requests` calls did): its requests go to the egress proxy only. An operator's
+outbound proxy is the egress proxy's setting now, read from the RocketRide server's own
+environment.
 
 A request the egress proxy refuses itself (a call the connection does not allow,
 GoHighLevel unreachable from the server) fails as `GoHighLevel request refused by the egress

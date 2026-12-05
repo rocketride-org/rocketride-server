@@ -42,6 +42,7 @@ import posixpath
 import re
 
 from typing import Callable
+from urllib.parse import unquote
 
 from rocketlib import IInstanceBase, tool_function
 
@@ -264,10 +265,12 @@ class IInstance(
             # schedule cancels) is refused. GET stays open, reading messages is default.
             # Compared against the path the request will actually carry, not the spelling
             # given: requests resolves dot segments before sending, so `./conversations
-            # /messages` reaches the send endpoint while matching no prefix. Collapse slash
-            # runs first (normpath keeps a leading '//'), resolve the dots, then compare
+            # /messages` reaches the send endpoint while matching no prefix. Percent-decode
+            # first, for this comparison only (GoHighLevel decodes `/conversations/%6dessages`
+            # to the send endpoint; what is sent stays as given), collapse slash runs
+            # (normpath keeps a leading '//'), resolve the dots, then compare
             # case-insensitively.
-            normalized = posixpath.normpath(re.sub(r'/+', '/', '/' + path)).lstrip('/').lower()
+            normalized = posixpath.normpath(re.sub(r'/+', '/', '/' + unquote(path))).lstrip('/').lower()
             if 'message_sending' not in self._options().tool_groups and normalized.startswith('conversations/messages'):
                 raise ValueError(
                     'This operation is not permitted: writes under /conversations/messages require the '

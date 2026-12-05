@@ -60,6 +60,8 @@ from typing import Any, Optional, Tuple
 
 from rocketlib import IGlobalBase, debug, warning
 
+from ai.common.egress_chat import sanitize_provider_message
+
 from nodes.core.google_errors import classify, sentence
 
 from depends import depends
@@ -140,6 +142,24 @@ def say(error: BaseException) -> str:
     if kind in ('key refused', 'no credentials'):
         return KEY_REFUSED
     return sentence(TITLE, error, NOT_FOUND)
+
+
+def logged(error: BaseException) -> str:
+    """
+    A failed Firestore call as the debug log holds it: the error's type and its text made safe.
+
+    The SDK's text can carry a URL, a host or a key (a token in an
+    ``authorization`` echo, a key file's body in a parse error), so the log
+    holds it as the egress sanitizer leaves it
+    (``ai.common.egress_chat.sanitize_provider_message``), never raw.
+
+    Args:
+        error: What the SDK raised.
+
+    Returns:
+        ``<type>: <sanitized text>``.
+    """
+    return f'{type(error).__name__}: {sanitize_provider_message(str(error))}'
 
 
 def project_of(config: Any) -> Optional[str]:
@@ -223,7 +243,7 @@ class IGlobal(IGlobalBase):
         Saving the node never contacts Google (R418), so this is where a key
         or sign-in Google refuses or a database that does not exist is named,
         in one sentence (see :func:`say`); the SDK's text goes to the debug log
-        and stays on the raised error's cause.
+        sanitized (see :func:`logged`) and stays on the raised error's cause.
 
         Raises:
             ImportError: google-cloud-firestore is not installed.
@@ -248,7 +268,7 @@ class IGlobal(IGlobalBase):
         try:
             self.client, self.channel = proxied_client(credential, project, self.database)
         except Exception as e:
-            debug(f'db_firestore: client failed: {type(e).__name__}: {e}')
+            debug(f'db_firestore: client failed: {logged(e)}')
             raise RuntimeError(say(e)) from e
 
         # Step 3: an optional connectivity probe. Listing collections needs
@@ -259,7 +279,7 @@ class IGlobal(IGlobalBase):
             next(self.client.collections(), None)
             debug(f'db_firestore: connected to project {self.client.project}, database={self.database}')
         except Exception as e:
-            debug(f'db_firestore: collection listing failed: {type(e).__name__}: {e}')
+            debug(f'db_firestore: collection listing failed: {logged(e)}')
             if classify(e) in _FATAL_AT_START:
                 # The node will not run: its channel to the proxy is not left open
                 self.endGlobal()

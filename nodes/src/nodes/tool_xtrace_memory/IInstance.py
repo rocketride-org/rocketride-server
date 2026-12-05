@@ -37,7 +37,7 @@ from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_expo
 
 from rocketlib import IInstanceBase, tool_function, debug
 
-from ai.common.egress_chat import CONNECTION_FIX
+from ai.common.egress_chat import CONNECTION_FIX, sanitize_provider_message
 from ai.common.utils import normalize_tool_input
 from ai.egress.client import proxy_refusal
 
@@ -442,8 +442,8 @@ def _request_with_retry(
             reraise=True,
         )(_attempt)
     except httpx.HTTPError as exc:
-        # The failure's own text (xTrace's body, the proxy's address) stays in the log only
-        debug(f'xtrace_memory: {method} {path} failed: {type(exc).__name__}: {exc}')
+        # The failure's own text (xTrace's body, the proxy's address) is logged sanitized, never shown whole
+        debug(f'xtrace_memory: {method} {path} failed: {type(exc).__name__}: {sanitize_provider_message(str(exc))}')
         raise RuntimeError(_error_message(exc)) from exc
     except ValueError as exc:
         # A body that is not JSON fails as it did with requests (whose JSONDecodeError was a RequestException)

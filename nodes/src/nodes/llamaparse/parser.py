@@ -30,6 +30,7 @@ depends(requirements)
 
 import copy
 from typing import Any, Dict, List, Mapping, Optional
+from ai.common.egress_chat import sanitize_provider_message
 from ai.egress.client import PLACEHOLDER_KEY, async_http_client, proxy_refusal
 from ai.web.metrics import metrics
 from rocketlib import debug
@@ -381,10 +382,12 @@ class Parser:
                     return parsed_document
                 debug('LlamaParse load_data completed successfully')
             except Exception as e:
-                debug(f'LlamaParse load_data error: {str(e)}')
+                # The SDK's error carries LlamaParse's answer, which may echo a submitted value
+                # (a key, a webhook URL): only its sanitized words are logged
+                debug(f'LlamaParse load_data error: {sanitize_provider_message(str(e))}')
                 # Try to get more info about the error
                 if hasattr(e, 'response'):
-                    debug(f'Error response: {e.response}')
+                    debug(f'Error response: {sanitize_provider_message(str(e.response))}')
                 raise
 
             # Check if parser has any project-related attributes
@@ -567,7 +570,7 @@ class Parser:
                 'parsing_metadata': {},
             }
         except Exception as e:
-            debug(f'Error parsing document with LlamaParse: {str(e)}')
+            debug(f'Error parsing document with LlamaParse: {sanitize_provider_message(str(e))}')
             return {
                 'text': '',
                 'structured_data': [],
@@ -685,7 +688,7 @@ class Parser:
                                 f'Alternative parsing returned: {type(result)}, length: {len(result) if hasattr(result, "__len__") else "N/A"}'
                             )
                         except Exception as alt_e:
-                            debug(f'Alternative parsing also failed: {str(alt_e)}')
+                            debug(f'Alternative parsing also failed: {sanitize_provider_message(str(alt_e))}')
 
                         # The retry came back with nothing because a request was refused: name it
                         if watch.message and hasattr(result, '__len__') and len(result) == 0:
@@ -695,7 +698,7 @@ class Parser:
                     debug('LlamaParse completed successfully in isolated thread')
                 except RuntimeError as e:
                     if 'Event loop is closed' in str(e):
-                        debug(f'Event loop closed error in isolated thread: {str(e)}')
+                        debug(f'Event loop closed error in isolated thread: {sanitize_provider_message(str(e))}')
                         debug('This error is expected and can be ignored if processing succeeded')
                         # Don't put this specific error in the error queue
                         # Check if we can still get a result
@@ -722,7 +725,7 @@ class Parser:
 
             except Exception as e:
                 error_queue.put(e)
-                debug(f'Error in isolated LlamaParse call: {str(e)}')
+                debug(f'Error in isolated LlamaParse call: {sanitize_provider_message(str(e))}')
 
         # Run in a separate thread with timeout
         thread = self._process.thread(isolated_llamaparse_call, daemon=True)
@@ -763,7 +766,7 @@ class Parser:
         # Check for errors first
         if not error_queue.empty():
             error = error_queue.get()
-            debug(f'LlamaParse error in isolated thread: {str(error)}')
+            debug(f'LlamaParse error in isolated thread: {sanitize_provider_message(str(error))}')
             raise error
 
         # Get the result

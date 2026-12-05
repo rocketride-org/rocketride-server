@@ -923,24 +923,25 @@ webhook → llamaparse | landing_ai_parse | reducto → (text/table) → ...
 ```
 
 Three cloud parsers are drop-in alternatives to the built-in `parse` for the `tags →
-text/table` step. `llamaparse` and `landing_ai_parse` take an API key (field name `api_key`, not
-`apikey`); `reducto` holds none:
+text/table` step. None of them holds a key: each one's key (and region) is its connection's,
+chosen in Settings > Agent Connections, and a `.pipe` names no connection and has no `api_key`
+field (one saved with a key converts, the key dropped with a warning):
 
 | Provider | Strengths | Key config |
 | --- | --- | --- |
-| `llamaparse` | Complex layouts via LVM/agentic modes, markdown output | `api_key`, `parse_mode` (default `parse_page_with_lvm`), `lvm_model` |
-| `landing_ai_parse` | Landing.ai ADE (DPT-2): clean Markdown + tables | `api_key` (falls back to `${ROCKETRIDE_LANDING_AI_KEY}`), `region` |
-| `reducto` | Handwriting (agentic OCR), multilingual, figure summaries | `Contains_Handwritten_Text`, `Contains_Non_English_Text`, `Summarize_Text`; no `api_key`: the key is a connection, chosen in Settings > Agent Connections |
+| `llamaparse` | Complex layouts via LVM/agentic modes, markdown output | `parse_mode` (default `parse_page_with_lvm`), `lvm_model`; the key is a `llamaparse` connection (region North America or EU, or a Custom endpoint for a self-hosted LlamaCloud) |
+| `landing_ai_parse` | Landing.ai ADE (DPT-2): clean Markdown + tables | `model` (default `dpt-2-latest`); the key is a `landing_ai` connection (region US (production) or EU (eu-west-1)) |
+| `reducto` | Handwriting (agentic OCR), multilingual, figure summaries | `Contains_Handwritten_Text`, `Contains_Non_English_Text`, `Summarize_Text`; the key is a connection |
 
 `landing_ai_extract` extends the pair into schema-driven extraction: it consumes the parser's
 `text` and emits `answers`/`documents` shaped by a JSON Schema you supply (`schema_file` — in a
 `.pipe` file a `data:application/json;base64,...` URI; `strict: true` fails instead of
-returning partial results):
+returning partial results). It reaches Landing.ai on its own `landing_ai` connection, chosen
+for it as for the parser, and holds no key:
 
 ```json
 { "id": "landing_ai_extract_1", "provider": "landing_ai_extract",
-  "config": { "api_key": "${ROCKETRIDE_LANDING_AI_KEY}",
-      "schema_file": "data:application/json;base64,...", "strict": false },
+  "config": { "schema_file": "data:application/json;base64,...", "strict": false },
   "input": [{ "lane": "text", "from": "landing_ai_parse_1" }] }
 ```
 

@@ -55,10 +55,23 @@ _IMPROVED = {'improvements': [{'text': 'Polished.', 'detected_source_language': 
 #: The sentence for a key DeepL refuses.
 _KEY_REFUSED = 'DeepL: DeepL refused the key: check the connection chosen for this node in Agent Connections'
 
-#: The sentence for a key of the other plan than the connection's region.
-_WRONG_REGION = (
+#: The sentence for a Free key on a connection of the Pro region (DeepL names api-free.deepl.com).
+_WRONG_REGION_FREE_KEY = (
     'DeepL: DeepL refused the key: check the connection chosen for this node in Agent Connections '
     '(a DeepL API Free key, ending :fx, needs a connection of the Free region)'
+)
+
+#: The sentence for a Pro key on a connection of the Free region (DeepL names api.deepl.com).
+_WRONG_REGION_PRO_KEY = (
+    'DeepL: DeepL refused the key: check the connection chosen for this node in Agent Connections '
+    '(a DeepL API Pro key, not ending :fx, needs a connection of the Pro region)'
+)
+
+#: The sentence for a "Wrong endpoint" that names neither host: both ways.
+_WRONG_REGION = (
+    'DeepL: DeepL refused the key: check the connection chosen for this node in Agent Connections '
+    '(the key and the region are of different plans: a DeepL API Free key, ending :fx, '
+    'needs a connection of the Free region, and any other key one of the Pro region)'
 )
 
 #: httpx's form of the 30-second timeout each attempt is sent with.
@@ -227,12 +240,22 @@ def test_a_free_key_on_the_pro_region_names_the_free_region(waits):
         result = _translate(client)
 
     assert len(seen) == 1
-    assert result == _failed(_WRONG_REGION)
+    assert result == _failed(_WRONG_REGION_FREE_KEY)
     assert 'deepl.com' not in result['error']
 
 
-def test_a_pro_key_on_the_free_region_is_named_the_same_way(waits):
+def test_a_pro_key_on_the_free_region_names_the_pro_region(waits):
     wrong = httpx.Response(403, json={'message': 'Wrong endpoint. Use https://api.deepl.com'})
+    client, _ = _upstream_client([wrong])
+    with client:
+        result = _translate(client)
+
+    assert result == _failed(_WRONG_REGION_PRO_KEY)
+    assert 'deepl.com' not in result['error']
+
+
+def test_a_wrong_endpoint_naming_neither_host_names_both_ways(waits):
+    wrong = httpx.Response(403, json={'message': 'Wrong endpoint'})
     client, _ = _upstream_client([wrong])
     with client:
         assert _translate(client) == _failed(_WRONG_REGION)
@@ -368,6 +391,33 @@ def test_another_status_names_deepls_message(waits):
     assert result == _failed(
         "DeepL request failed (HTTP 400): Value for 'formality' not supported for this target_lang"
     )
+
+
+def test_deepls_message_is_shown_sanitized_and_bounded(waits):
+    # DeepL's words pass through the shared sanitizer: no host, no key, one line of at most 300 characters
+    said = 'Bad request at https://api.deepl.com/v2/translate for key ab12cd34ef56gh78ij90kl12mn34 ' + 'x ' * 400
+    client, _ = _upstream_client([httpx.Response(400, json={'message': said})])
+    with client:
+        result = _translate(client)
+
+    error = result['error']
+    assert error.startswith('DeepL request failed (HTTP 400): Bad request at <url> for key <redacted>')
+    assert 'deepl.com' not in error and 'ab12cd34' not in error
+    assert len(error) <= len('DeepL request failed (HTTP 400): ') + 300
+
+
+def test_the_log_names_the_failures_type_and_its_sanitized_text(monkeypatch, waits):
+    _, module = _modules()
+    logged = []
+    monkeypatch.setattr(module, 'debug', logged.append)
+    client, _ = _upstream_client([httpx.Response(400, json={'message': 'bad'})])
+    with client:
+        _translate(client)
+
+    (line,) = logged
+    assert line.startswith('tool_deepl: request to /v2/translate failed: HTTPStatusError: ')
+    # httpx's text names the proxy's URL: the log carries it sanitized
+    assert '<url>' in line and '127.0.0.1' not in line
 
 
 def test_a_redirect_is_not_followed_and_fails_the_call(waits):

@@ -1419,6 +1419,25 @@ class TestGroupGating:
         mock_request.assert_not_called()
 
     @patch(_CLIENT)
+    def test_the_raw_request_tool_refuses_a_percent_encoded_route_to_the_send_endpoint(self, mock_request):
+        """GoHighLevel decodes ``%6d`` to ``m``: the gate compares the decoded path (R491)."""
+        inst = _instance()  # DEFAULT_GROUPS: message_sending is absent
+        for path in ('/conversations/%6dessages', '/%63onversations/messages', '/conversations/%4D%45ssages'):
+            with pytest.raises(ValueError, match='message_sending'):
+                inst.request({'method': 'POST', 'path': path, 'body': {'type': 'SMS'}})
+        mock_request.assert_not_called()
+
+    @patch(_CLIENT)
+    def test_a_percent_encoded_path_is_sent_as_given(self, mock_request):
+        """The decoding is the gate's only: what is sent stays as the agent spelled it."""
+        mock_request.return_value = _ok({'messageId': RECORD_ID})
+        inst = _instance(tool_groups=normalize_groups(['messages', 'message_sending']))
+        inst.request({'method': 'POST', 'path': '/conversations/%6dessages', 'body': {'type': 'SMS'}})
+
+        args, _kwargs = _sent(mock_request)
+        assert args == ('POST', f'{PROXY_URL}/conversations/%6dessages')
+
+    @patch(_CLIENT)
     def test_dot_segments_elsewhere_are_still_allowed(self, mock_request):
         """Only the send prefix is gated: normalizing must not refuse other routes."""
         mock_request.return_value = _ok({'contacts': []})

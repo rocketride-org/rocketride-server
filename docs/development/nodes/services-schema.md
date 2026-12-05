@@ -198,7 +198,10 @@ its old key and endpoint: `dropped` drops the key (with the usual warning),
 `warn` names a stored endpoint or region so the person picks a connection for
 it, and `refuse` turns away a pipe saved against an endpoint the node no longer
 reaches (`in`, `notIn`, or `hostNotUnder` for a provider whose deployments each
-have a host of their own).
+have a host of their own). A refuse rule's `absent` names what the old node ran
+on when the key was not stored (its default, never written): a pipe that shows
+it was saved before the conversion (an old shape, or a dropped key still held)
+and stores no value is judged as holding that one.
 
 ## `credentials`: the node's connection type, and every place a type is pinned
 

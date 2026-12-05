@@ -27,6 +27,8 @@ from typing import Any, Dict, Optional
 
 from rocketlib import debug, warning, error
 
+from ai.common.egress_chat import sanitize_provider_message
+
 from ..landing_ai_base import build_client, first_use_failure, load_schema_from_data_url
 
 
@@ -106,12 +108,12 @@ class Extractor:
         except Exception as e:  # noqa: BLE001 — log, then re-raise so the failure isn't silently empty
             # The proxy's refusal and every ADE answer and connection failure is said
             # in one sentence naming the connection or the status; the error log line
-            # names only the classification, and the SDK's own text goes to the debug
-            # log and stays on the raised error's cause
+            # names only the classification, the SDK's own text goes to the debug log
+            # sanitized (its type named) and stays on the raised error's cause
             failure = first_use_failure('Landing.ai Extract', e)
             error(f'Landing.ai Extract: extraction failed ({failure[0] if failure else type(e).__name__})')
-            debug(f'Landing.ai Extract: extraction failed: {e}')
-            debug(f'Landing.ai Extract: traceback: {traceback.format_exc()}')
+            debug(f'Landing.ai Extract: extraction failed ({type(e).__name__}): {sanitize_provider_message(str(e))}')
+            debug(f'Landing.ai Extract: traceback (frames only): {"".join(traceback.format_tb(e.__traceback__))}')
             if failure is not None:
                 raise ValueError(failure[1]) from e
             raise

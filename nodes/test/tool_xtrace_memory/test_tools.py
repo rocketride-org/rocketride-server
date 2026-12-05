@@ -488,6 +488,19 @@ def test_a_redirect_is_not_followed(waits):
     assert str(error.value) == 'xtrace_memory: request failed (HTTP 302): HTTPError'
 
 
+def test_the_log_names_the_failures_type_and_its_sanitized_text(monkeypatch, waits):
+    logged = []
+    monkeypatch.setattr(IInstanceMod, 'debug', logged.append)
+    proxy_client, _ = _upstream_client([httpx.Response(400, json={})])
+    with proxy_client, pytest.raises(RuntimeError):
+        _search(proxy_client)
+
+    (line,) = logged
+    assert line.startswith('xtrace_memory: POST /v1/memories/search failed: HTTPStatusError: ')
+    # httpx's text names the proxy's URL: the log carries it sanitized
+    assert '<url>' in line and '127.0.0.1' not in line
+
+
 def test_a_body_that_is_not_json_fails_as_before():
     proxy_client, _ = _upstream_client([httpx.Response(200, text='<html>not json</html>')])
     with proxy_client, pytest.raises(RuntimeError) as error:

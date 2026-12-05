@@ -62,7 +62,14 @@ proxy's address. A key Notion refuses (HTTP 401) fails as `Notion: Notion refuse
 key: check the connection chosen for this node in Agent Connections`, and a call that
 gets no answer as `Notion: could not reach Notion (timed out | TLS refused |
 unreachable): check the connection chosen for this node in Agent Connections`. Any
-other failure is Notion's own code and message.
+other failure is Notion's own code and message (or its whole body, when it is not
+Notion's JSON), passed through the shared provider-message sanitizer: no URL, host or
+key, one line of at most 300 characters.
+
+The node no longer honours `HTTPS_PROXY` or `NO_PROXY` in the engine's environment (its
+old `requests` calls did): its requests go to the egress proxy only. An operator's
+outbound proxy is the egress proxy's setting now, read from the RocketRide server's own
+environment.
 
 Access is granted per page, not per scope: an integration sees only the pages and databases explicitly shared with it from a page's connection menu, and sharing a page also shares everything nested beneath it. A search that returns nothing usually means nothing has been shared yet.
 

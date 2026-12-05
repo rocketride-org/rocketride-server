@@ -29,7 +29,7 @@ from typing import Any
 
 from rocketlib import IInstanceBase, debug, tool_function
 
-from .IGlobal import IGlobal, say
+from .IGlobal import IGlobal, logged, say
 
 
 def _as_dict(args: Any) -> dict:
@@ -40,9 +40,9 @@ def _failure(what: str, error: Exception) -> str:
     """
     Log a failed Firestore call and return the one sentence the caller is shown.
 
-    The SDK's text goes to the debug log only; the sentence names the cause and
-    where to fix it (``IGlobal.say``: a refused key is the connection's), never
-    a host, key or value.
+    The SDK's text goes to the debug log only, sanitized (``IGlobal.logged``);
+    the sentence names the cause and where to fix it (``IGlobal.say``: a
+    refused key is the connection's), never a host, key or value.
 
     Args:
         what: The tool's own words for the failed operation, which start the sentence.
@@ -51,7 +51,7 @@ def _failure(what: str, error: Exception) -> str:
     Returns:
         str: ``<what>: <sentence>``.
     """
-    debug(f'db_firestore: {what}: {type(error).__name__}: {error}')
+    debug(f'db_firestore: {what}: {logged(error)}')
     return f'{what}: {say(error)}'
 
 

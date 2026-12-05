@@ -8,8 +8,9 @@
 Saving no longer contacts Google, so the start and the first tool call say what
 the old save-time check said: a key Google refuses, Google out of reach, a
 database that does not exist. Each sentence names the cause and where to fix
-it, never a host, key or the SDK's text, which goes to the debug log only and
-stays on the raised error's cause. The node holds no key (it reaches Firestore
+it, never a host, key or the SDK's text, which goes to the debug log only (its
+type and its text as the egress sanitizer leaves it, never raw) and stays on
+the raised error's cause. The node holds no key (it reaches Firestore
 on a ``firestore`` connection), so a refused key points to the connection
 chosen for it in Agent Connections; the shared module's own words for a key on
 the node are tool_vertex_search's, tested here as the module's.
@@ -342,6 +343,18 @@ def node_module(monkeypatch):
     return glb, inst, logs
 
 
+def _assert_logged_sanitized(lines, kind):
+    """
+    The debug log names the failure by its type, and holds the SDK's text only as the egress sanitizer leaves it.
+
+    Args:
+        lines: The debug lines the node wrote.
+        kind: The failure's class name.
+    """
+    assert any(f'{kind}: ' in line and 'raw SDK text: <url> said' in line for line in lines), lines
+    assert not any(_SECRET in line or 'firestore.googleapis.com' in line for line in lines), lines
+
+
 def _start(monkeypatch, glb, config, failure=None, build=None, opened=None):
     """
     Run beginGlobal over ``config`` on a stand-in connection, the client (or its build) stood in for.
@@ -380,7 +393,7 @@ def test_a_refused_key_at_start_names_the_connection_with_the_sdk_error_as_cause
         _start(monkeypatch, glb, _CONFIG, failure=failure)
     assert str(raised.value) == _KEY_REFUSED
     assert raised.value.__cause__ is failure
-    assert any(_SECRET in line for line in logs['debug'])
+    _assert_logged_sanitized(logs['debug'], 'Unauthenticated')
     assert not any(_SECRET in line for line in logs['warning'])
 
 
@@ -433,7 +446,7 @@ def test_a_client_that_cannot_be_built_fails_the_start_in_one_sentence(node_modu
         _start(monkeypatch, glb, _CONFIG, build=failure)
     assert str(raised.value) == 'Firestore: ' + _REACH.format('unreachable')
     assert raised.value.__cause__ is failure
-    assert any(_SECRET in line for line in logs['debug'])
+    _assert_logged_sanitized(logs['debug'], 'ServiceUnavailable')
 
 
 @pytest.mark.parametrize(
@@ -460,4 +473,4 @@ def test_a_failed_tool_call_returns_the_sentence_not_the_sdk_text(node_module, f
     assert written == f'Failed to set document: {said}'
     read = node.get_document({'collection': 'orders', 'document_id': 'a'})
     assert read == {'error': f'Failed to get document: {said}'}
-    assert any(_SECRET in line for line in logs['debug'])
+    _assert_logged_sanitized(logs['debug'], type(failure).__name__)

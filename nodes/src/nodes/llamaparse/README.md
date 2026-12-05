@@ -27,8 +27,10 @@ page boundaries, coordinates, or the original table-cell grid.
 
 ## Configuration
 
-Choose a LlamaParse connection for the node (see Authentication) and start
-with the default **Simple options** configuration. Simple mode builds the
+The node has no key or address field: add a LlamaParse connection in Settings >
+Agent Connections (region **North America** or **Europe (EU)**, or a **Custom
+endpoint** for your own LlamaCloud), choose it for the node (see
+Authentication), and start with the default **Simple options** configuration. Simple mode builds the
 LlamaParse constructor arguments from the visible controls; **Advanced JSON
 configuration** instead parses the supplied JSON and merges its options into
 those arguments.
@@ -104,11 +106,12 @@ the default, where every pipe that set no `base_url` parsed) or **Europe (EU)**
 (`https://api.cloud.eu.llamaindex.ai`); a key works only in its own region. A
 self-hosted or BYOC LlamaCloud is the connection's **Custom endpoint**.
 
-The node reads no environment variable. `LLAMA_CLOUD_BASE_URL`, which once
-chose the host when no `base_url` was set, is no longer read, and a pipe is
-refused while it is set in the engine's environment, so documents never move
-to another region silently: choose a connection for that region (or set the
-address as its Custom endpoint), then unset the variable.
+The node reads no environment variable. `LLAMA_CLOUD_BASE_URL` and
+`LLAMA_CLOUD_API_KEY`, which once chose the host and the key when the node
+set none, are no longer read: the node passes the connection's address and a
+placeholder key to the client itself. A pipe that relied on
+`LLAMA_CLOUD_BASE_URL` for the EU or its own LlamaCloud needs a connection for
+that region, or one with that address as its Custom endpoint.
 
 The node reaches LlamaParse through the egress proxy, which writes the
 connection's key into each request (`Authorization: Bearer`) and lets through
@@ -134,6 +137,25 @@ this node's option list and calls were read from) and `llama-cloud==0.1.46`
 (the version that SDK requires).
 
 ## Notes
+
+### Limitations
+
+A `base_url` in the advanced block used to be any URL, reached straight from
+the engine. Its replacement, the connection's **Custom endpoint**, is reached
+through the egress proxy, which does not reach three of those addresses:
+
+- A LlamaCloud on a public address over plain `http://`: the proxy sends a key
+  to a public address over TLS only, so the endpoint must be `https://`.
+- Under docker or Kubernetes engines, a LlamaCloud in the engine's own
+  container at `localhost`: `localhost` now means the loopback of the server
+  host, where the proxy runs, not the engine's container. Under spawn engines
+  the engine runs on the server host, so `localhost` reaches what it reached
+  before.
+- A LlamaCloud on a private address while the server's `egress.allow_private`
+  is off: the proxy refuses it.
+
+These reaches are pending a decision by Rod, together with the same ones for
+the Cognee node.
 
 ### Scale-header preservation
 
@@ -173,8 +195,13 @@ empty result with no tables, except a refused request (the connection's key,
 or the egress proxy: see Authentication), which fails the object instead; a result with no text but with structured tables
 still writes them to a connected `table` lane. A client that cannot be built
 (the `llama_parse` import failing, or a configuration it refuses) fails the
-object instead, and nothing is written for it. A stream that ends with no
-bytes writes nothing.
+object instead, and nothing is written for it. Any other error while the node
+handles the document's `tags` stream fails the object with "LlamaParse: the
+document could not be parsed" and the error's type, followed by its words with
+every URL, host and key removed; an error's text is never written to `text`,
+since LlamaParse's answer may echo a value the job sent (a key or the
+`webhook_url` of the advanced block). The run log holds the same sanitized
+words. A stream that ends with no bytes writes nothing.
 
 For files over 50 MiB the isolated call raises the client's timeouts to at
 least 600 seconds. A call that returns no documents, at any size, is retried
@@ -213,20 +240,21 @@ starts.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `llamaparse.advanced_config` | `string` | **Advanced Configuration (JSON)**<br/>Enter configuration options in JSON format. For more information, see: <a href='https://developers.llamaindex.ai/llamaparse/parse/v1/presets_and_modes/advance_parsing_modes/' target='_blank'>LlamaParse Documentation</a> | `"{\n  \"parse_mode\": \"parse_page_with_llm\",\n  \"spreadsheet_extract_sub_tables\": false,\n  \"system_prompt_append\": \"\",\n  \"lvm_model\": \"anthropic-sonnet-4.0\"\n}"` |
-| `llamaparse.api_key` | `string` | **API Key**<br/>Your LlamaIndex API key for LlamaParse service |  |
-| `llamaparse.lvm_model` | `string` | **LVM Model**<br/>The LVM model to use for parsing when LVM or agentic modes are selected. | `"anthropic-sonnet-4.0"` |
-| `llamaparse.parse_mode` | `string` | **Parse Mode**<br/>The parse mode to use for chosing complexity of the parse | `"parse_page_with_lvm"` |
-| `llamaparse.spreadsheet_extract_sub_tables` | `boolean` | **Extract Sub Tables**<br/>Extract sub-tables from spreadsheets for better table parsing. | `false` |
-| `llamaparse.system_prompt_append` | `string` | **Additional Instructions**<br/>Additional instructions to append to the system prompt for LlamaParse. |  |
-| `llamaparse.use_advanced_config` | `boolean` | **Advanced Configuration**<br/>Check to use advanced JSON configuration instead of simple options. | `false` |
-| `llamaparse.use_system_prompt_append` | `boolean` | **Use Additional Instructions**<br/>Check to add custom instructions to the system prompt for LlamaParse. | `false` |
+| `configMode` | `string (selector)` | **Configuration**<br/>Simple options, or a raw JSON configuration passed to LlamaParse.<br/>One of: `simple`, `advanced` | `"simple"` |
+| `simple.parse_mode` | `string (selector)` | **Parse Mode**<br/>The parse mode to use for choosing the complexity of the parse<br/>One of: `cost_effective`, `agentic`, `agentic_plus`, `parse_page_with_lvm` | `"parse_page_with_lvm"` |
+| `simple.agentic.lvm_model` | `string` | **LVM Model**<br/>The LVM model to use for parsing when LVM or agentic modes are selected. | `"anthropic-sonnet-4.0"` |
+| `simple.agentic_plus.lvm_model` | `string` | **LVM Model**<br/>The LVM model to use for parsing when LVM or agentic modes are selected. | `"anthropic-sonnet-4.0"` |
+| `simple.parse_page_with_lvm.lvm_model` | `string` | **LVM Model**<br/>The LVM model to use for parsing when LVM or agentic modes are selected. | `"anthropic-sonnet-4.0"` |
+| `simple.parse_page_with_lvm.system_prompt_append` | `string` | **Additional Instructions**<br/>Additional instructions appended to the system prompt for LlamaParse. Leave empty for none. | `""` |
+| `simple.spreadsheet_extract_sub_tables` | `boolean` | **Extract Sub Tables**<br/>Extract sub-tables from spreadsheets for better table parsing. | `false` |
+| `advanced.advanced_config` | `string` | **Advanced Configuration (JSON)**<br/>Enter LlamaParse options in JSON format. The region, the address and the LlamaParse key are the connection's: base_url, api_key, custom_client, check_for_updates and a name LlamaParse 0.6.94 does not have are refused. Keys you set here for LlamaParse to use (vendor_multimodal_api_key, gpt4o_api_key, azure_openai_key) are sent to LlamaParse as part of the job and are stored in the node's settings, not masked. For more information, see: <a href='https://developers.llamaindex.ai/llamaparse/parse/v1/presets_and_modes/advance_parsing_modes/' target='_blank'>LlamaParse Documentation</a> | `"{\n  \"parse_mode\": \"parse_page_with_llm\",\n  \"spreadsheet_extract_sub_tables\": false,\n  \"system_prompt_append\": \"\",\n  \"vendor_multimodal_model_name\": \"anthropic-sonnet-4.0\"\n}"` |
 
 ## Dependencies
 
-- `llama-parse`
+- `llama-parse` `==0.6.94`
+- `llama-cloud-services` `==0.6.94`
+- `llama-cloud` `==0.1.46`
 - `llama-index-core`
-- `llama-cloud`
 
 ## Source
 

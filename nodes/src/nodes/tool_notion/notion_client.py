@@ -53,6 +53,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from ai.common.egress_chat import sanitize_provider_message
 from ai.egress.client import proxy_refusal
 
 NOTION_VERSION = '2026-03-11'
@@ -179,7 +180,9 @@ def _raise_for_error(resp: httpx.Response) -> None:
     never a value. A 401 is a key Notion refused: the connection's, so the
     sentence names the connection and never Notion's words. Any other status
     keeps Notion's code and message, which say what to share with the
-    integration or which argument was wrong.
+    integration or which argument was wrong, through
+    ``sanitize_provider_message`` (no URL, host or key; one line of at most
+    300 characters); a body that is not Notion's JSON is sanitized the same.
 
     Args:
         resp: The answer.
@@ -196,11 +199,16 @@ def _raise_for_error(resp: httpx.Response) -> None:
         raise NotionAPIError(401, 'unauthorized', KEY_REFUSED, plain=True)
     try:
         body = resp.json()
-        code = body.get('code', 'unknown')
-        message = body.get('message', resp.text)
     except ValueError:
-        code = 'unknown'
-        message = resp.text or resp.reason_phrase or 'unknown error'
+        body = None
+    if isinstance(body, dict):
+        code, message = body.get('code', 'unknown'), body.get('message', resp.text)
+    else:
+        code, message = 'unknown', resp.text
+    # Notion's words (or its whole body) reach the agent sanitized: no URL, host or key, one line of at most
+    # 300 characters
+    code = sanitize_provider_message(str(code)) or 'unknown'
+    message = sanitize_provider_message(str(message or '')) or resp.reason_phrase or 'unknown error'
     raise NotionAPIError(resp.status_code, code, message)
 
 

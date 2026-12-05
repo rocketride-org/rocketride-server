@@ -33,6 +33,7 @@ import importlib.metadata
 import json
 import sys
 import threading
+from collections import OrderedDict
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -58,6 +59,20 @@ _BASE = '/h/llamaparse'
 
 #: The SDK version whose calls and fields the node was converted against.
 _SDK_VERSION = '0.6.94'
+
+#: Every package the node pins (requirements.txt), at the version the conversion was verified on.
+_PINNED = {'llama-parse': _SDK_VERSION, 'llama-cloud-services': _SDK_VERSION, 'llama-cloud': '0.1.46'}
+
+#: A value for every option of the advanced block that is or may hold a secret (options.SECRET_OPTIONS).
+_SECRETS = {
+    'vendor_multimodal_api_key': 'sk-vendor-0123456789abcdef',  # gitleaks:allow
+    'gpt4o_api_key': 'sk-gpt4o-0123456789abcdef',  # gitleaks:allow
+    'azure_openai_key': 'azure0123456789abcdef0123456789',
+    'azure_openai_endpoint': 'https://mine.openai.azure.com',
+    'webhook_url': 'https://hook.example/done?token=hook0123456789',
+    'http_proxy': 'http://user:proxy0123@proxy.example:3128',
+    'output_s3_path_prefix': 's3://bucket-name/out/',
+}
 
 #: What the stand-in proxy answers each call with, by the path's last segment.
 _REPLIES = {
@@ -101,7 +116,9 @@ class _LlamaParse:
         try:
             files = {'file': (extra_info['file_name'], data, 'application/pdf')}
             upload = await client.post('/api/parsing/upload', files=files, data={'from_python_package': True})
-            upload.raise_for_status()
+            # The SDK's own error for a refused upload carries LlamaParse's answer whole
+            if not upload.is_success:
+                raise Exception(f'Failed to parse the file: {upload.text}')
             job_id = upload.json()['id']
             status = await client.get(f'/api/parsing/job/{job_id}')
             status.raise_for_status()
@@ -174,13 +191,22 @@ def _process() -> ProcessApi:
 
 
 def _installed_llama_parse() -> Any:
-    """The installed SDK's ``LlamaParse`` at the verified version; skips the test without it."""
-    try:
-        version = importlib.metadata.version('llama-cloud-services')
-    except importlib.metadata.PackageNotFoundError:
-        pytest.skip(f'llama-cloud-services {_SDK_VERSION} is not installed in this engine')
-    if version != _SDK_VERSION:
-        pytest.skip(f'llama-cloud-services {_SDK_VERSION} is not installed in this engine (found {version})')
+    """
+    The installed SDK's ``LlamaParse`` at the verified version.
+
+    A pinned package that is absent skips the test, as every node test does
+    for a package the node installs itself. One installed at another version
+    fails it: the node's calls and allow list were read from the pinned
+    version, so a mismatch is a pin to raise or an engine to fix, never a
+    reason to stop checking.
+    """
+    for package, pinned in _PINNED.items():
+        try:
+            version = importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            pytest.skip(f'{package} {pinned} is not installed in this engine')
+        if version != pinned:
+            pytest.fail(f'{package} {version} is installed in this engine; the node pins and was verified on {pinned}')
     return importlib.import_module('llama_parse').LlamaParse
 
 
@@ -289,26 +315,14 @@ def test_every_client_is_built_on_the_connection_with_the_placeholder_key(parser
 
 
 def test_the_options_llamaparse_itself_acts_on_are_passed_secrets_among_them(parser_module):
-    """Status (a, b): the keys, endpoint, webhook, proxy and bucket LlamaParse takes for the job stay allowed."""
-    reached = {
-        'vendor_multimodal_api_key': 'sk-vendor-secret',
-        'gpt4o_api_key': 'sk-gpt4o-secret',
-        'azure_openai_key': 'azure-secret',
-        'azure_openai_endpoint': 'https://mine.openai.azure.com',
-        'webhook_url': 'https://hook.example/done',
-        'http_proxy': 'http://user:proxy-secret@proxy.example:3128',
-        'output_s3_path_prefix': 's3://bucket/out/',
-    }
-    block = json.dumps(reached)
+    """The keys, endpoint, webhook, proxy and bucket LlamaParse takes for the job stay allowed, each a secret."""
+    block = json.dumps(_SECRETS)
     args = parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, egress_credential())
 
-    assert {name: args[name] for name in reached} == reached
-    # Shown or logged, every secret reads as the mask, the LlamaParse key too
+    assert {name: args[name] for name in _SECRETS} == _SECRETS
+    # Every one of them is in the set the node never logs or quotes a value of
     options = importlib.import_module('nodes.llamaparse.options')
-    shown = options.masked(args)
-    for secret in ('sk-vendor-secret', 'sk-gpt4o-secret', 'azure-secret', 'proxy-secret', PLACEHOLDER_KEY):
-        assert secret not in repr(shown)
-    assert shown['webhook_url'] == 'https://hook.example/done'
+    assert set(_SECRETS) == set(options.SECRET_OPTIONS)
 
 
 @pytest.mark.parametrize('option', ['api_key', 'custom_client', 'check_for_updates', 'not_a_llamaparse_option'])
@@ -391,7 +405,7 @@ def test_a_base_url_on_llamaparses_own_host_names_the_region_to_choose(parser_mo
     ],
 )
 def test_a_base_url_anywhere_else_names_the_connections_custom_endpoint_without_naming_it(parser_module, base_url):
-    """Status (c): a self-hosted or BYOC LlamaCloud is the connection's Custom endpoint, never the node's config."""
+    """A self-hosted or BYOC LlamaCloud is the connection's Custom endpoint, never the node's config."""
     block = json.dumps({'base_url': base_url})
     with pytest.raises(RuntimeError) as refused:
         parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, egress_credential())
@@ -560,6 +574,110 @@ def test_a_refused_parse_fails_the_object_and_writes_nothing(parser_module, path
 
     assert codes == [parser_module.KEY_REFUSED]
     assert instance.instance.written == []
+
+
+class _TextLanes(_Lanes):
+    """The text and table lanes listened to (a document needs the engine's object to build its metadata)."""
+
+    def hasListener(self, lane):  # noqa: N802 (engine method name)
+        return lane in ('text', 'table')
+
+
+class _Settings(dict):
+    """A call's resolved settings as the IGlobal reads them: the values, and the node's provider."""
+
+    node = SimpleNamespace(provider='llamaparse')
+
+
+def _logged(monkeypatch, *modules) -> List[str]:
+    """Every debug line the given node modules write, from here on."""
+    lines: List[str] = []
+    for module in modules:
+        monkeypatch.setattr(module, 'debug', lambda text: lines.append(str(text)))
+    return lines
+
+
+def test_no_log_line_or_lane_holds_a_value_of_the_blocks_secrets(parser_module, monkeypatch):
+    """
+    A job LlamaParse refuses with a 422 echoing the submitted webhook URL and key, the SDK raising its answer.
+
+    The client's arguments are logged by name, the SDK's error only sanitized,
+    and the text lane carries the empty-result note, never the error's body.
+    """
+    # The SDK the IGlobal imports is the stand-in, so the IGlobal's own log line of the arguments runs too
+    sdk_module = ModuleType('llama_parse')
+    sdk_module.LlamaParse = _LlamaParse
+    monkeypatch.setitem(sys.modules, 'llama_parse', sdk_module)
+    global_module = importlib.import_module('nodes.llamaparse.IGlobal')
+    instance_module = importlib.import_module('nodes.llamaparse.IInstance')
+    lines = _logged(monkeypatch, parser_module, global_module, instance_module)
+
+    block = dict(_SECRETS, ignore_errors=False)
+    settings = _Settings(configMode='advanced', advanced_config=json.dumps(block))
+    echo = {
+        'detail': f'webhook_url {_SECRETS["webhook_url"]} did not answer; '
+        f'vendor_multimodal_api_key {_SECRETS["vendor_multimodal_api_key"]} was refused'
+    }
+    codes: List[str] = []
+    with _Upstream() as upstream:
+        upstream.answers['upload'] = (422, {}, echo)
+        owner = SimpleNamespace(
+            _credential=egress_credential(upstream.url(_BASE)),
+            _cacheLock=threading.Lock(),
+            _parsers=OrderedDict(),
+            process=_process(),
+        )
+        instance = instance_module.IInstance()
+        instance.IGlobal = SimpleNamespace(_parserLock=threading.Lock())
+        instance._call_parser = global_module.IGlobal.parser_for(owner, settings)
+        instance.instance = _TextLanes()
+        instance.open(SimpleNamespace(fileName='a.pdf', size=10, objectFailed=False, completionCode=codes.append))
+        instance._process_document(document_data=b'%PDF-1.7 a', mime_type='application/pdf')
+
+    # The SDK's error reached the log, sanitized: its words are there, its URL and key are not
+    assert any('Failed to parse the file' in line and '<url>' in line for line in lines)
+    written = json.dumps([str(item) for item in instance.instance.written])
+    for name, value in _SECRETS.items():
+        assert all(value not in line for line in lines), name
+        assert value not in written, name
+    assert 'hook0123456789' not in ''.join(lines) and 'proxy0123' not in ''.join(lines)
+    # The text lane holds the empty-result note, never the error's body
+    assert 'Failed to parse' not in written and 'did not answer' not in written
+    assert codes == []
+
+
+def test_an_error_while_handling_a_document_fails_it_with_a_fixed_sentence_and_writes_nothing(
+    parser_module, monkeypatch
+):
+    """An error raised past the parse fails the object; its body, which may echo a submitted value, is no content."""
+    instance_module = importlib.import_module('nodes.llamaparse.IInstance')
+    lines = _logged(monkeypatch, instance_module)
+    body = '{"detail": "webhook_url https://hook.example/done?token=hook0123456789 is not reachable"}'
+
+    class _Failing:
+        """A parser whose parse raises the SDK's error, its answer in it."""
+
+        def parse(self, file_data, file_name=None):
+            """Raise as the SDK raises a refused job."""
+            raise RuntimeError(f'Failed to parse the file: {body}')
+
+    codes: List[str] = []
+    instance = instance_module.IInstance()
+    instance.IGlobal = SimpleNamespace(_parserLock=threading.Lock())
+    instance._call_parser = _Failing()
+    instance.instance = _Lanes()
+    instance.open(SimpleNamespace(fileName='a.pdf', size=10, objectFailed=False, completionCode=codes.append))
+    instance._process_document(document_data=b'%PDF-1.7 a', mime_type='application/pdf')
+
+    (code,) = codes
+    assert code.startswith('LlamaParse: the document could not be parsed (RuntimeError): Failed to parse the file: ')
+    assert 'webhook_url <url> is not reachable' in code
+    assert instance.instance.written == []
+    for text in [code, *lines]:
+        assert 'hook.example' not in text and 'hook0123456789' not in text
+    # The traceback is still logged, as its frames: the error's own line, the provider's text, is not in it
+    (frames,) = [line for line in lines if 'Full traceback' in line]
+    assert '_process_document' in frames and 'RuntimeError:' not in frames
 
 
 # =============================================================================

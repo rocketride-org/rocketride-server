@@ -69,6 +69,9 @@ PROJECT, DATABASE = 'acme-prod', 'orders-db'
 #: The database's resource name, as the SDK writes it into every request and its routing metadata.
 DATABASE_PATH = f'projects/{PROJECT}/databases/{DATABASE}'
 
+#: The release whose private attributes IGlobal.proxied_client was read against (requirements.txt pins it).
+_PINNED = '2.34.1'
+
 #: The time every stand-in answer carries.
 _TIME = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
 
@@ -212,8 +215,25 @@ def relay_port(standin):
 
 @pytest.fixture
 def node(monkeypatch):
-    """The node's modules on the installed google-cloud-firestore; ``depends`` a no-op; the emulator variable unset."""
-    pytest.importorskip('google.cloud.firestore')
+    """
+    The node's modules on the installed google-cloud-firestore; ``depends`` a no-op; the emulator variable unset.
+
+    The pinned release is installed by this folder's conftest (the node's
+    requirements.txt). A release missing or other than the pinned one FAILS
+    every test that takes this fixture, never skips it: these are the tests
+    that prove no call leaves the node except through the proxy.
+    """
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        installed = version('google-cloud-firestore')
+    except PackageNotFoundError:
+        pytest.fail(f'google-cloud-firestore {_PINNED} is not installed in this engine (the node requires it)')
+    assert installed == _PINNED, (
+        f'google-cloud-firestore {installed} is installed; IGlobal.proxied_client was read against {_PINNED}'
+    )
+    import google.cloud.firestore  # noqa: F401 (an import that fails is the test's failure)
+
     depends = ModuleType('depends')
     depends.depends = lambda *args, **kwargs: None
     monkeypatch.setitem(sys.modules, 'depends', depends)
@@ -341,10 +361,6 @@ def test_the_client_is_built_on_the_proxys_listener_with_no_credentials_of_its_o
         assert warned == []
     finally:
         channel.close()
-
-
-#: The release whose private attributes IGlobal.proxied_client was read against (requirements.txt pins it).
-_PINNED = '2.34.1'
 
 
 def _never(what: str):
