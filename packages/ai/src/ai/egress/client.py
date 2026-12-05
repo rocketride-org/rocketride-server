@@ -39,6 +39,8 @@ Everything here runs inside an engine and works without a round trip:
   they add the label and the engine's token to each request, so neither ever
   sits in a node variable, a log line or a trace. Both headers go to the
   proxy's own origin only: a redirect elsewhere is followed without them.
+  Each request also names its binding (``x-rr-binding``; on the login lane
+  the user's last part), read as it is sent (:func:`current_binding`, R396).
 - :func:`shared_ssl_context`: one TLS context per process. A client that builds
   its own loads the CA bundle every time (measured: 808 KB and 5.4 ms per httpx
   client, against 21 KB and 0.16 ms with a shared context).
@@ -64,7 +66,7 @@ from urllib.parse import quote, urljoin
 
 import httpx
 
-from .label import CREDENTIAL_HEADER, ENGINE_HEADER, Label, LabelError, parse_label
+from .label import BINDING_HEADER, BINDING_SEPARATOR, CREDENTIAL_HEADER, ENGINE_HEADER, Label, LabelError, parse_label
 
 #: The engine runtimes (plan §1.5); the token is the password only under spawn.
 RUNTIMES = ('spawn', 'docker', 'k8s')
@@ -100,6 +102,90 @@ _DEFAULT_PORTS = {'http': 80, 'https': 443}
 
 class EgressConfigError(ValueError):
     """The task file's ``egress`` section, or a credential's resolved value, is not usable."""
+
+
+# ==== The binding (R396) ==========================================================
+#
+# The proxy uses a label only inside a request of the label's own control: one
+# engine may hold several controls, and node code serving one of them must not
+# spend another's credential. Every egress request therefore names the binding
+# it is made for: the server-minted correlationId of the request current where
+# it is made, as the engine's billing sees it (the request tree the work is
+# charged to, which self.process carries into threads, pools and loops). Work
+# that belongs to no request (a node global being built, a listener's own loop,
+# a scan) names none. The hooks read it at each request, never when a client is
+# built: a client built in beginGlobal serves every later request of its control.
+
+
+def _no_binding() -> str:
+    """The binding source with none installed: no request is ever current."""
+    return ''
+
+
+_binding_source: Callable[[], str] = _no_binding
+
+
+def set_binding_source(source: Optional[Callable[[], str]]) -> None:
+    """
+    Install what names the binding of the work current on the calling thread or task (R396).
+
+    The engine's data server installs it (the binding of the request tree
+    current there); with none every request names no binding, which the proxy
+    accepts only where one control holds a private engine.
+
+    Args:
+        source: Returns the current binding's ``correlationId``, or ``''``; None removes it.
+    """
+    global _binding_source
+    _binding_source = source if source is not None else _no_binding
+
+
+def current_binding() -> str:
+    """
+    The binding of the work current on the calling thread or task: its ``correlationId``, or ``''`` for none (R396).
+
+    Returns:
+        The binding; ``''`` when no request is current, no source is
+        installed, or the source failed (the proxy then decides as for
+        engine-level work, never more).
+    """
+    try:
+        binding = _binding_source()
+    except Exception:  # noqa: BLE001 - a hook never fails a request over it: no binding is the strictest answer
+        return ''
+    return binding if isinstance(binding, str) else ''
+
+
+def _put_binding(headers: Any) -> None:
+    """
+    Set a proxy request's ``x-rr-binding`` to the current binding, or take it off when there is none.
+
+    Args:
+        headers: The request's headers (httpx's, httpx2's or requests').
+    """
+    binding = current_binding()
+    if binding:
+        headers[BINDING_HEADER] = binding
+    else:
+        headers.pop(BINDING_HEADER, None)
+
+
+def login_with_binding(login: str) -> str:
+    """
+    A login lane user with the current binding as its last part: ``<type>/<label>/<binding>`` (R396).
+
+    A driver's login carries nothing but its user and password (the
+    password is the engine's proof), so the binding rides in the user, read
+    as each connection opens.
+
+    Args:
+        login: The resolved login user, ``<type>/<label>``.
+
+    Returns:
+        The user to log in as: unchanged when no request is current.
+    """
+    binding = current_binding()
+    return f'{login}{BINDING_SEPARATOR}{binding}' if binding else login
 
 
 @dataclass(frozen=True)
@@ -466,6 +552,29 @@ def sqlalchemy_token_hook(endpoints: ProxyEndpoints) -> Optional[Callable[..., N
     return hook
 
 
+def sqlalchemy_binding_hook() -> Callable[..., None]:
+    """
+    A ``do_connect`` listener that puts the current binding into the login lane user as each connection opens (R396).
+
+    The engine's URL names the login ``<type>/<label>``; the connection logs
+    in as ``<type>/<label>/<binding>`` when a request is current where it
+    opens (:func:`login_with_binding`), so the proxy uses the label only
+    inside a request of its own control. A pooled connection keeps the
+    binding it logged in under; the login lane's engines pool nothing
+    (``NullPool``), so each request opens its own.
+
+    Returns:
+        The listener.
+    """
+
+    def hook(dialect: Any, conn_rec: Any, cargs: Any, cparams: Dict[str, Any]) -> None:
+        user = cparams.get('user')
+        if isinstance(user, str) and user:
+            cparams['user'] = login_with_binding(user)
+
+    return hook
+
+
 #: The SQLAlchemy dialect and driver for each protocol the login lane serves (egress proxy E6a). Keyed by the
 #: protocol, the wire the proxy's listener speaks, which the dialect must match: the ``mariadb`` listener greets
 #: as MariaDB, and SQLAlchemy's ``mariadb`` dialect refuses a server that is not.
@@ -654,8 +763,10 @@ def db_engine(
         query=query,
     )
 
-    # Step 2: the engine, and under spawn the hook that puts the token in as each connection opens
+    # Step 2: the engine, the hook that puts the current binding into the login
+    # user (R396), and under spawn the one that puts the token in, each as a connection opens
     engine = create_engine(url, **create_engine_kwargs)
+    event.listen(engine, 'do_connect', sqlalchemy_binding_hook())
     hook = sqlalchemy_token_hook(endpoints)
     if hook is not None:
         event.listen(engine, 'do_connect', hook)
@@ -691,11 +802,13 @@ def db_connect(
             ``kwargs`` names an argument the lane sets itself (the listener,
             the login, the database or the password).
     """
-    # Step 1: the lane's own arguments, which no caller overrides
+    # Step 1: the lane's own arguments, which no caller overrides; the login
+    # user names the binding current as the connection opens (R396)
     params = db_params(endpoints, account_value, database)
     clash = sorted(set(kwargs) & (set(params) | _LOGIN_KEYS))
     if clash:
         raise EgressConfigError(f'The login lane sets {", ".join(clash)} itself')
+    params['user'] = login_with_binding(params['user'])
 
     # Step 2: under spawn the token is the password; under docker the proxy knows the engine by its address
     if endpoints.runtime == 'spawn':
@@ -747,14 +860,15 @@ class EgressAuth(httpx.Auth):
         return origin is not None and origin == self._proxy
 
     def auth_flow(self, request: httpx.Request):
-        """Add the two headers when the request is for the proxy, then send."""
+        """Add the two headers, and the binding current now (R396), when the request is for the proxy, then send."""
         if self._for_proxy(request.url):
             request.headers.update(self._headers)
+            _put_binding(request.headers)
         yield request
 
     def on_request(self, request: httpx.Request) -> None:
         """
-        Strip both headers from a request off the proxy's origin, redirect hops included.
+        Strip both headers and the binding from a request off the proxy's origin, redirect hops included.
 
         Only ever strips: a chain that has left the proxy does not get them
         back if it is sent back there, so another origin cannot steer the
@@ -764,7 +878,7 @@ class EgressAuth(httpx.Auth):
             request: The request about to be sent.
         """
         if not self._for_proxy(request.url):
-            for name in self._headers:
+            for name in (*self._headers, BINDING_HEADER):
                 request.headers.pop(name, None)
 
     async def on_request_async(self, request: httpx.Request) -> None:
@@ -813,6 +927,7 @@ class EgressRequestsAuth:
         """
         if self._for_proxy(request.url):
             request.headers.update(self._headers)
+            _put_binding(request.headers)
         request.register_hook('response', self._on_response)
         return request
 
@@ -828,7 +943,7 @@ class EgressRequestsAuth:
             The same response.
         """
         if response.is_redirect and not self._for_proxy(urljoin(response.url, response.headers['location'])):
-            for name in self._headers:
+            for name in (*self._headers, BINDING_HEADER):
                 response.request.headers.pop(name, None)
         return response
 
@@ -1011,6 +1126,12 @@ def _open_egress_proxy(endpoints: ProxyEndpoints, label: Optional[Label]) -> htt
     One place builds them for the sync and the asyncio client, so the two
     cannot drift on what the engine presents to its proxy.
 
+    A labelled client names the binding current when it is built (R396):
+    httpx sends a proxy's headers as they were given, so a client made for
+    one call (``with self.server.http() as client``) names that call's
+    request. One kept past its request names an ended binding, which the
+    proxy reads as engine-level work, as it reads no binding at all.
+
     Args:
         endpoints: This engine's proxy.
         label: The control's label, or None.
@@ -1018,11 +1139,14 @@ def _open_egress_proxy(endpoints: ProxyEndpoints, label: Optional[Label]) -> htt
     Returns:
         The proxy.
     """
-    # The engine's proof and the label ride the CONNECT (or the forwarded
-    # plain-HTTP request's proxy headers), never the tunnel to the destination
+    # The engine's proof, the label and its binding ride the CONNECT (or the
+    # forwarded plain-HTTP request's proxy headers), never the tunnel to the destination
     headers = {ENGINE_HEADER: endpoints.token}
     if label is not None:
         headers['proxy-authorization'] = f'Bearer {label}'
+        binding = current_binding()
+        if binding:
+            headers[BINDING_HEADER] = binding
     return httpx.Proxy(f'http://{endpoints.address("connect")}', headers=headers)
 
 

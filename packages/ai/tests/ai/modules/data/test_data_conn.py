@@ -927,6 +927,48 @@ async def test_open_stamps_the_caller_on_the_pipe_at_its_trace_level(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_the_opens_node_code_runs_inside_its_binding(monkeypatch):
+    """R396: from the open on, the egress requests a node makes name its caller's correlationId to the proxy."""
+    from ai.modules.data import data_conn as data_conn_mod
+
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=7, traceId=4242)
+    seen = []
+    # the node's open runs here: what an egress hook would read at that moment
+    pipe.open.side_effect = lambda entry: seen.append(data_conn_mod.trace_binding())
+    target = MagicMock()
+    target.getPipe.return_value = pipe
+    conn._server._target = target
+    conn._require_target = lambda: target
+    conn._pipe_sem = asyncio.Semaphore(2)
+    conn._thread_count = 2
+    conn._pipe_map = {}
+    conn._open_by_correlation = {}
+    conn._pipe_timeout = 60
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._determine_lane = lambda mime, p: 'raw'
+    conn._warn_on_unconsumed_lane = lambda *a: None
+    conn._begin = lambda conn_pipe: None
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+    monkeypatch.setattr(data_conn_mod, 'getObject', lambda obj: MagicMock(hasSize=False))
+    binding = 'c' * 32
+    try:
+        await conn._open(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            {
+                'object': {'name': 'x'},
+                'mimeType': 'application/octet-stream',
+                'correlationId': binding,
+                '_caller': {'userId': 'u1', 'correlationId': binding},
+            },
+        )
+        assert seen == [binding]
+        assert data_conn_mod._TRACE_BINDINGS[4242] == binding
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(4242, None)
+
+
+@pytest.mark.asyncio
 async def test_a_borrowed_tool_pipe_carries_the_caller_and_books_its_hold(monkeypatch):
     """A standalone tool call borrows a pipe like an open: caller stamped, hold booked, traceId in the body."""
     conn = _make_conn()
@@ -966,6 +1008,41 @@ async def test_a_borrowed_tool_pipe_carries_the_caller_and_books_its_hold(monkey
     assert holds[0][2] == 11, "the hold is booked into the borrowed tool's own tree"
 
 
+@pytest.mark.asyncio
+async def test_a_borrowed_tool_call_runs_inside_its_binding(monkeypatch):
+    """R396: a standalone tool call is a binding like an open: the tool's egress requests name its correlationId."""
+    from ai.modules.data import data_conn as data_conn_mod
+
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=2, traceId=4343)
+    seen = []
+
+    def invoke(param):
+        seen.append(data_conn_mod.trace_binding())
+        param.output = {'ok': True}
+
+    pipe.pipeType.id = 'tool_1'
+    pipe.next = None
+    pipe.pyInstance.invoke = invoke
+    target = MagicMock()
+    target.getPipe.return_value = pipe
+    conn._server._target = target
+    conn._pipe_sem = asyncio.Semaphore(2)
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._emit_tool_trace = lambda *a, **k: None
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+    monkeypatch.setattr(conn, '_record_hold', lambda started, bytes_in, trace_id=None: None)
+    binding = 'd' * 32
+    try:
+        await conn._tool(
+            {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+            {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1', 'correlationId': binding}},
+        )
+        assert seen == [binding]
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(4343, None)
+
+
 def test_record_hold_books_the_tree_less_its_queue_wait_and_closes_it(monkeypatch):
     """Occupancy, never contention (P29): the model server's queue wait inside the request comes off the hold;
     the hold and bytes land in the tree's bucket, which is then final.
@@ -992,6 +1069,26 @@ def test_record_hold_books_the_tree_less_its_queue_wait_and_closes_it(monkeypatc
     assert calls[0] == ('bind', 7) and calls[3] == ('bind', 3), 'bound to the tree, then the previous tree restored'
     assert calls[1][1]['hold_time'] == pytest.approx(80.0)
     assert calls[2] == ('count', 'bytes_in', 64) and calls[4] == ('close', 7)
+
+
+def test_record_hold_ends_the_trees_binding_with_the_tree(monkeypatch):
+    """R396: once the hold is booked the tree is closed, and work outliving it names no binding to the egress proxy."""
+    from ai.modules.data import data_conn as data_conn_mod
+
+    fake_metrics = MagicMock()
+    fake_metrics.trace_timer = lambda trace_id, name: 0.0
+    fake_metrics.set_current_trace = lambda trace_id: None
+    fake_metrics.report = lambda: {}
+    monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
+    data_conn_mod._bind_trace(7, {'correlationId': 'c' * 32})
+    data_conn_mod._bind_trace(8, {'correlationId': 'd' * 32})
+    try:
+        data_conn_mod.DataConn._record_hold(0.0, 0, 7)
+        assert 7 not in data_conn_mod._TRACE_BINDINGS
+        assert data_conn_mod._TRACE_BINDINGS[8] == 'd' * 32
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(7, None)
+        data_conn_mod._TRACE_BINDINGS.pop(8, None)
 
 
 # ---------------------------------------------------------------------------

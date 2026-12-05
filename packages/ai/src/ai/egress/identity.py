@@ -98,13 +98,41 @@ class IdentityError(Exception):
 @dataclass(frozen=True)
 class EngineRef:
     """
-    A calling engine, as the proxy recognised it.
+    A calling engine, as the proxy recognised it, and the binding its request names.
 
     Attributes:
         engine_id: The engine's id on this server.
+        binding: The binding the request names (R396): the server-minted
+            ``correlationId`` of the request the engine was serving, or
+            ``''`` for engine-level work. The engine's recognition is cached
+            without it; each lane sets it per request (:meth:`with_binding`).
+        carrier: What carries the request (R396): the credential type it
+            names (its path's, its gRPC service's, its login user's), or
+            :data:`CONNECT_CARRIER` for the CONNECT lane, which names none.
+            It decides whether a request that names no binding is one of the
+            carriers that cannot name one yet (``task_identity.UNBOUND_CARRIERS``).
     """
 
     engine_id: str
+    binding: str = ''
+    carrier: str = ''
+
+    def with_binding(self, binding: str, carrier: str = '') -> 'EngineRef':
+        """
+        The same engine, naming the binding one request carries and what carries it.
+
+        Args:
+            binding: The binding as :func:`~ai.egress.label.parse_binding` read it.
+            carrier: The credential type the request names, or the lane (:data:`CONNECT_CARRIER`).
+
+        Returns:
+            The engine with that binding and carrier.
+        """
+        return replace(self, binding=binding, carrier=carrier)
+
+
+#: The carrier of a labelled request on the CONNECT lane, which names no credential type (R396).
+CONNECT_CARRIER = 'connect'
 
 
 @dataclass(frozen=True)
@@ -212,19 +240,22 @@ class Identity(Protocol):
 
     async def admits(self, engine: EngineRef, label: Label) -> None:
         """
-        Check that a calling engine holds the control its label names, and nothing more.
+        Check that a calling engine holds the control its label names, inside that control's binding, and nothing more.
 
         The CONNECT lane's check: open egress names no account, so it cannot
         ask for a grant, but a label still speaks for one control only, and
-        only an engine holding that control may use it.
+        only an engine holding that control may use it, inside a request of
+        that control (R396). :class:`CachedIdentity` asks it before every
+        grant too, a cached one included.
 
         Args:
-            engine: The calling engine.
+            engine: The calling engine, with the binding its request names.
             label: The label the request carries.
 
         Raises:
             IdentityError: 403 ``not_held`` when the engine does not hold the
-                label's control.
+                label's control; 403 ``no_binding`` or ``not_bound`` when the
+                request's binding is not one of the label's control on that engine.
         """
         ...
 
@@ -261,7 +292,12 @@ class CachedIdentity:
     the server calls when a control releases its engine, its accounts change,
     an engine ends, or a keyring row is deleted or changed.
     Refusals are never cached, so a control that has just been granted an
-    account is served on the next request.
+    account is served on the next request. What is cached is the grant, never
+    the right to use it: every request, a cache hit included, first asks the
+    inner identity's :meth:`Identity.admits` (the engine holds the label's
+    control now, and the request's binding is that control's, R396), one
+    dictionary read each in the server, so a grant one binding fetched serves
+    no request of another control.
 
     Concurrent first requests for the same label share one real answer. An
     answer still being fetched when a forget arrives serves the requests that
@@ -372,6 +408,12 @@ class CachedIdentity:
         Raises:
             IdentityError: As the inner identity raises it.
         """
+        # Step 0: the engine holds the label's control now, inside a binding of
+        # that control (R396). Asked of every request, before the cache: the
+        # grant is keyed by engine and label, never by binding, so a hit (or a
+        # lookup another request started) is served only to a request this check passed
+        await self._inner.admits(engine, label)
+
         # Step 1: a recent grant for the same engine, label and provider
         self._sweep_if_due()
         key = (engine.engine_id, str(label), provider)

@@ -510,6 +510,10 @@ class _RowStore:
             await self.gate.wait()
         return rowed('A')
 
+    async def admits(self, engine: EngineRef, label: Label) -> None:
+        """Admit every request: the cache asks before every grant (R396)."""
+        return None
+
 
 def _gated_mint(flow: MicrosoftClientCredentials) -> asyncio.Event:
     """Hold the flow's mints until the returned event is set; ``flow.started`` is set as one begins."""

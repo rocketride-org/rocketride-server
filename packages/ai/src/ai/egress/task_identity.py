@@ -34,7 +34,10 @@ server's egress service runs, behind a ``CachedIdentity``:
   wired so far) every engine is a subprocess on the server's own machine, so a
   connection from any other address is refused whatever it presents.
 - **What may its label reach?** The engine must hold the label's control right
-  now (the server answers that through ``holds``), and the account store must
+  now (the server answers that through ``holds``), the request's binding must
+  be an open request of that control on that engine (``binding``, R396: one
+  engine may hold several controls, and node code serving one of them must not
+  spend another's credential), and the account store must
   open the label's account of that type to that control. The store is
   :class:`KeyringAccountStore`: the label's account part is a node id, and the
   credential is the keyring row the control resolved for that node when it
@@ -42,8 +45,42 @@ server's egress service runs, behind a ``CachedIdentity``:
   grant holds only the scopes the node asked for that its connection allows
   (:func:`granted_scopes`).
 
+The binding (R396). A request names the binding it is made for; the server
+names the control that binding works for on the calling engine, and it must
+be the label's. A request that names no binding is engine-level work, which
+speaks for the one control holding a private engine and for nobody on a shared
+engine or one more than one control holds. Some carriers cannot name a binding
+yet (:data:`UNBOUND_CARRIERS`: the C++ store nodes, pymilvus's slot, the AWS
+SDK's signing lane, the CONNECT tunnel, and the nodes whose beginGlobal calls
+their provider: the database nodes' schema reflection, Qdrant's version check):
+their requests that name none are served on the hold alone there, as before
+R396, and each one is counted (:func:`unbound_accepted`) with a debug line, so
+the residual can be watched shrinking as each carrier learns its binding. A
+request of such a carrier that does name a binding is checked like any other.
+
+What the binding does not close:
+
+- A hostile node can read another live binding's ``correlationId`` inside its
+  own engine process (every open pipe's caller is in that process's memory)
+  and name it while that request is open on the engine. The binding narrows a
+  stolen use to "while the other holder's request is open on this engine", the
+  bar the R7 doors set; closing it is process isolation per holder, R304
+  (Rod's).
+- A long-lived session is checked when it opens, not at every use: a login
+  lane session at its login, a WebSocket at its handshake (a frame type's
+  frames are each checked against the handshake's binding), a gRPC stream at
+  its first headers. What bounds them today: the login lane has no idle
+  timeout for a session once it is proven; it ends when the driver closes it,
+  or is cut by the control's release or an account change
+  (``LoginLane.close_control``), the engine's exit (``close_engine``, as its
+  token is revoked) or a keyring row change (``close_row``). A WebSocket ends
+  with either side or the same cuts (``SocketCuts``). A gRPC stream ends with
+  its call; its connection closes after ``grpc_relay.IDLE_TIMEOUT`` (300 s)
+  with nothing read, and the same cuts reset its streams. Every one of them
+  ends with the engine's exit.
+
 Nothing here imports the task or database modules: the server hands in
-``holds`` and the control's credentials, so the package stays standalone.
+``holds``, ``binding`` and the control's credentials, so the package stays standalone.
 """
 
 from __future__ import annotations
@@ -82,6 +119,107 @@ _READS = 3
 
 #: ``(engine_id, control_id) -> whether that engine holds that control now``.
 Holds = Callable[[str, str], bool]
+
+#: ``(engine_id, binding) -> the id of the control that binding works for on
+#: that engine now`` (``=control/<hex>``), or None when the server can name
+#: none (R396). ``binding`` is the request's ``correlationId``; ``''`` is
+#: engine-level work, which the server names a control for only where one
+#: control holds a private engine (``TaskEngine.binding_control_key``).
+BindingOf = Callable[[str, str], Optional[str]]
+
+#: The refusal of a request that names no binding on an engine whose
+#: engine-level work speaks for no one control (R396).
+NO_BINDING_REFUSAL = (
+    'The request names no binding, and on an engine that more than one control holds (or a shared engine) '
+    'work outside a request speaks for none of them: a label is used only inside a request of its own control'
+)
+
+#: The refusal of a request whose binding is not one of the label's control on the calling engine (R396).
+NOT_BOUND_REFUSAL = (
+    "The request's binding is not an open request of the control its label names on the calling engine: "
+    "a label is used only inside a request of its own control, never another holder's"
+)
+
+#: The carriers that cannot name a binding yet (R396), by credential type, or
+#: by lane for one that names none (``identity.CONNECT_CARRIER``), with why. A
+#: request of one of these that names NO binding, on an engine where
+#: engine-level work speaks for no one control (shared, or held by more than
+#: one control), is served on the hold alone, as before R396, and counted
+#: (:func:`unbound_accepted`). Each carrier leaves the table in the change that
+#: teaches it its binding. A request that names a binding is checked whatever
+#: its carrier, and every other carrier's unbound request there is refused.
+UNBOUND_CARRIERS: Mapping[str, str] = {
+    's3': (
+        'The C++ object store nodes (objstore) sign through the proxy from a signer built once per client, '
+        'and the AWS SDK may send from its own executor threads; a Python AWS SDK signing with the engine '
+        'token as its session token (the sign lane, no hook) carries none either'
+    ),
+    'azure_blob': 'The C++ Azure blob node adds the proxy headers from a policy built once per client',
+    'milvus': (
+        'pymilvus writes "<label>:<token>" into its token slot once, when its client is built, '
+        'and adds nothing per call (grpc_sdk.grpc_slot_value)'
+    ),
+    # The nodes whose beginGlobal (or a thread it starts) calls the provider: engine work, no request current.
+    # Step 2's piece (ii) binds that work to the request that triggered it, and removes these
+    'postgres': (
+        'db_postgres (and its supabase service): beginGlobal calls the schema reflection on a login lane '
+        'connection (DatabaseGlobalBase.beginGlobal, db_global_base.py:1173)'
+    ),
+    'mysql': (
+        'db_mysql: beginGlobal calls the schema reflection on a login lane connection '
+        '(DatabaseGlobalBase.beginGlobal, db_global_base.py:1173)'
+    ),
+    'mariadb': (
+        'db_mysql (its mariadb service): beginGlobal calls the schema reflection on a login lane connection '
+        '(DatabaseGlobalBase.beginGlobal, db_global_base.py:1173)'
+    ),
+    'qdrant': (
+        'store_qdrant: beginGlobal starts a thread that calls GET / (client.info(), the server version check; '
+        'store_qdrant/IGlobal.py:96, :64)'
+    ),
+    'connect': (
+        "The engine's CONNECT tunnel (egress::connectGet / connectPut, for SharePoint's pre-authenticated URLs) "
+        'sends its label from C++ with no binding'
+    ),
+}
+
+# How many unbound requests of each carrier were served on their hold alone
+# (R396), since the process started; read with unbound_accepted()
+_unbound_lock = threading.Lock()
+_unbound_accepted: Dict[str, int] = {}
+
+
+def unbound_accepted() -> Dict[str, int]:
+    """
+    How many requests that named no binding were served on their hold alone, by carrier (R396).
+
+    Each is a request of a carrier in :data:`UNBOUND_CARRIERS` on an engine
+    where engine-level work speaks for no one control: the residual that
+    shrinks as each carrier learns to name its binding.
+
+    Returns:
+        A copy of the counts, by carrier.
+    """
+    with _unbound_lock:
+        return dict(_unbound_accepted)
+
+
+def _count_unbound(carrier: str, engine_id: str) -> None:
+    """
+    Count one unbound request served on its hold alone, with one debug line naming its carrier and engine.
+
+    Args:
+        carrier: The request's credential type, or its lane.
+        engine_id: The calling engine launch.
+    """
+    with _unbound_lock:
+        count = _unbound_accepted.get(carrier, 0) + 1
+        _unbound_accepted[carrier] = count
+    # The carrier and the engine only: never the label's account, a binding or a key
+    _log.debug(
+        'R396: an unbound %s request from engine %s served on its hold alone (%d so far)', carrier, engine_id, count
+    )
+
 
 #: ``(control_id, node_id) -> (the row, the node's scope names, the node's
 #: targets)`` the live control resolved for that node, or None when the
@@ -695,17 +833,25 @@ def _is_loopback(peer: Optional[str]) -> bool:
 
 
 class TaskIdentity(Identity):
-    """The real answers: engines by their per-launch token, labels by ``holds`` and the account store."""
+    """The real answers: engines by their per-launch token, labels by ``holds``, ``binding`` and the account store."""
 
-    def __init__(self, *, holds: Holds, accounts: Optional[AccountStore] = None) -> None:
+    def __init__(
+        self, *, holds: Holds, binding: Optional[BindingOf] = None, accounts: Optional[AccountStore] = None
+    ) -> None:
         """
         Args:
             holds: Whether an engine holds a control now. It runs on the
-                proxy's loop for every first use of a label, so it must not
+                proxy's loop for every request with a label, so it must not
                 block and must be safe to call from the proxy's thread.
+            binding: The control a binding of an engine works for (R396), on
+                the proxy's loop for every request with a label, under the
+                same rules as ``holds``. The server always passes it; None
+                checks no binding (a proxy whose engines each serve one
+                control: the package's own tests).
             accounts: The account store, or None until the keyring exists.
         """
         self._holds = holds
+        self._binding = binding
         self._accounts = accounts
 
         # Written from the server's thread, read on the proxy's loop. The two
@@ -820,21 +966,77 @@ class TaskIdentity(Identity):
 
     async def admits(self, engine: EngineRef, label: Label) -> None:
         """
-        Check that the engine holds the label's control now, with no account asked for.
+        Check that the engine holds the label's control now, inside a request of that control, with no account asked for.
 
-        The CONNECT lane asks this for every labelled request, and ``grant``
-        asks it first.
+        The CONNECT lane asks this for every labelled request, ``grant`` asks
+        it first, and ``CachedIdentity`` asks it before every grant, a cached
+        one included.
+
+        The binding (R396): one engine may hold several controls (a shared
+        engine on a published rung, a private one an owner's several controls
+        share), and node code runs for one of them at a time, so holding the
+        label's control is not enough. The request names the binding it is
+        made for (``engine.binding``, the server-minted ``correlationId``),
+        and the server names the control that binding works for on that
+        engine: it must be the label's. No binding (``''``, engine-level
+        work: a listener's own loop, a scan, a node global being built), and
+        a binding not open there (ended, or never minted there), name the
+        engine's one holder where one control holds a private engine, and no
+        control anywhere else. There, a request that names no binding is
+        served on the hold alone only when its carrier (``engine.carrier``)
+        cannot name one yet (:data:`UNBOUND_CARRIERS`), and is counted.
 
         Args:
-            engine: The calling engine.
+            engine: The calling engine, with the binding its request names.
             label: The label the request carries.
 
         Raises:
             IdentityError: 403 ``not_held`` when the engine does not hold the
-                label's control.
+                label's control; 403 ``no_binding`` when the request names no
+                binding, the engine's work outside a request speaks for no
+                one control, and its carrier is not one of
+                :data:`UNBOUND_CARRIERS`; 403 ``not_bound`` when the binding is not an open
+                request of the label's control on that engine.
         """
+        self._admit(engine, label, count=True)
+
+    def _admit(self, engine: EngineRef, label: Label, *, count: bool) -> None:
+        """
+        :meth:`admits`' checks; ``count`` says whether an unbound carrier served here is counted.
+
+        ``CachedIdentity`` asks :meth:`admits` before every grant, so a
+        request is counted there once; :meth:`grant` checks again on a cache
+        miss without counting it twice.
+
+        Args:
+            engine: The calling engine, with the binding its request names and its carrier.
+            label: The label the request carries.
+            count: Count an unbound carrier's request served on its hold alone.
+
+        Raises:
+            IdentityError: As :meth:`admits` raises it.
+        """
+        # Step 1: the engine holds the label's control now
         if not self._holds(engine.engine_id, label.control_id):
             raise IdentityError(403, 'not_held', 'The calling engine does not hold the control its label names')
+
+        # Step 2: the request is the label's control's own (R396), from the
+        # server's record of the engine's bindings, never from the engine
+        if self._binding is None:
+            return
+        if self._binding(engine.engine_id, engine.binding) == label.control_id:
+            return
+        if engine.binding:
+            raise IdentityError(403, 'not_bound', NOT_BOUND_REFUSAL)
+
+        # Step 3: no binding, where engine-level work speaks for no one control:
+        # a carrier that cannot name one yet is served on the hold alone (step
+        # 1), as before R396, and counted; every other is refused
+        if engine.carrier in UNBOUND_CARRIERS:
+            if count:
+                _count_unbound(engine.carrier, engine.engine_id)
+            return
+        raise IdentityError(403, 'no_binding', NO_BINDING_REFUSAL)
 
     async def grant(self, engine: EngineRef, label: Label, provider: str) -> Grant:
         """
@@ -850,15 +1052,19 @@ class TaskIdentity(Identity):
 
         Raises:
             IdentityError: 403 ``not_held`` when the engine does not hold the
-                label's control; 403 ``no_account`` when there is no account
+                label's control; 403 ``no_binding`` or ``not_bound`` when the
+                request is not one of that control's (:meth:`admits`); 403
+                ``no_account`` when there is no account
                 store or it has no such account for the control; 403
                 ``wrong_provider`` when the store's grant is for another
                 provider; any refusal of the store's (``scope_not_granted``
                 beyond what the node or its connection allows).
         """
-        # Step 1: the engine must hold the label's control now; the store is
-        # never asked about a control the engine does not hold
-        await self.admits(engine, label)
+        # Step 1: the engine must hold the label's control now, inside a request
+        # of that control; the store is never asked about a control the engine
+        # does not hold, nor for a request that is not that control's
+        # (CachedIdentity counted an unbound carrier's request as it asked admits)
+        self._admit(engine, label, count=False)
 
         # Step 2: the account, as the control resolves it, for the scopes the label asks for
         if self._accounts is None:

@@ -25,12 +25,14 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from ai.egress.credential_types import parse_type
-from ai.egress.identity import EngineRef, Grant, IdentityError
+from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
-from ai.egress.task_identity import TaskIdentity, _origin, granted_scopes
+from ai.egress.task_identity import UNBOUND_CARRIERS, TaskIdentity, _origin, granted_scopes, unbound_accepted
 
 from .types_fixture import bearer, login, types_of
 
@@ -325,6 +327,171 @@ async def test_the_labels_scopes_are_what_the_store_is_asked_for():
     store = _Store()
     await _identity(store=store).grant(EngineRef('e1'), Label(CONTROL, 'work', ('write', 'read')), 'openai')
     assert store.asked == [(CONTROL_ID, 'work', 'openai', ('read', 'write'))]
+
+
+# ==== The binding (R396): a label is used only inside a request of its own control =====
+
+OTHER = 'fedcba9876543210fedcba9876543210'
+OTHER_ID = f'=control/{OTHER}'
+BINDING_A = 'a' * 32
+BINDING_B = 'b' * 32
+
+
+class _Bindings:
+    """
+    The server's record of e1's bindings, as ``TaskServer._egress_binding`` answers it.
+
+    e1 is shared by CONTROL (binding A) and OTHER (binding B); its engine-level
+    work speaks for ``engine_level`` (None on a shared engine, the one holder
+    of a private one).
+    """
+
+    def __init__(self, engine_level=None):
+        self.open = {BINDING_A: CONTROL_ID, BINDING_B: OTHER_ID}
+        self.engine_level = engine_level
+        self.asked = []
+
+    def __call__(self, engine_id, binding):
+        self.asked.append((engine_id, binding))
+        if engine_id != 'e1':
+            return None
+        return self.open.get(binding, self.engine_level) if binding else self.engine_level
+
+
+def _shared(store=None, bindings=None):
+    """A TaskIdentity for e1, which CONTROL and OTHER both hold, asking ``bindings``."""
+    pairs = {('e1', CONTROL_ID), ('e1', OTHER_ID)}
+    identity = TaskIdentity(
+        holds=lambda engine, control: (engine, control) in pairs,
+        binding=bindings if bindings is not None else _Bindings(),
+        accounts=store,
+    )
+    identity.register('e1', TOKEN)
+    return identity
+
+
+async def test_a_label_inside_its_own_controls_binding_gets_the_grant():
+    store = _Store()
+    granted = await _shared(store).grant(EngineRef('e1', BINDING_A), LABEL, 'openai')
+    assert granted.control_id == CONTROL_ID
+    assert store.asked == [(CONTROL_ID, 'work', 'openai', ())]
+
+
+async def test_a_label_inside_another_holders_binding_is_refused_before_the_store_is_asked():
+    # Failing first: the engine holds both controls, so the hold alone let A's request spend B's credential
+    store = _Store()
+    with pytest.raises(IdentityError) as info:
+        await _shared(store).grant(EngineRef('e1', BINDING_B), LABEL, 'openai')
+    assert _refusal(info.value) == (403, 'not_bound')
+    assert 'a label is used only inside a request of its own control' in str(info.value)
+    assert store.asked == []
+
+
+@pytest.mark.parametrize('binding', ['', 'c' * 32])
+async def test_no_binding_or_one_not_open_is_refused_on_a_shared_engine(binding):
+    store = _Store()
+    with pytest.raises(IdentityError) as info:
+        await _shared(store).grant(EngineRef('e1', binding), LABEL, 'openai')
+    assert _refusal(info.value) == (403, 'no_binding' if not binding else 'not_bound')
+    assert store.asked == []
+
+
+async def test_no_binding_is_served_where_engine_level_work_speaks_for_the_labels_control():
+    # a private engine one control holds (a listener's, a scan's): its work outside a request is that control's
+    store = _Store()
+    identity = _shared(store, _Bindings(engine_level=CONTROL_ID))
+    assert (await identity.grant(EngineRef('e1', ''), LABEL, 'openai')).control_id == CONTROL_ID
+    with pytest.raises(IdentityError) as info:
+        await identity.admits(EngineRef('e1', ''), Label(OTHER, 'work'))
+    assert _refusal(info.value) == (403, 'no_binding')
+
+
+async def test_admits_checks_the_binding_after_the_hold():
+    bindings = _Bindings()
+    identity = _shared(bindings=bindings)
+    with pytest.raises(IdentityError) as info:
+        await identity.admits(EngineRef('e2', BINDING_A), LABEL)
+    assert _refusal(info.value) == (403, 'not_held')
+    assert bindings.asked == []
+    await identity.admits(EngineRef('e1', BINDING_A), LABEL)
+    assert bindings.asked == [('e1', BINDING_A)]
+
+
+async def test_a_cached_grant_is_refused_to_another_holders_binding():
+    # The cache keeps the grant by engine and label, never by binding: the
+    # binding is asked again before a hit is served
+    store = _Store()
+    cached = CachedIdentity(_shared(store))
+    await cached.grant(EngineRef('e1', BINDING_A), LABEL, 'openai')
+    await cached.grant(EngineRef('e1', BINDING_A), LABEL, 'openai')
+    assert len(store.asked) == 1
+    with pytest.raises(IdentityError) as info:
+        await cached.grant(EngineRef('e1', BINDING_B), LABEL, 'openai')
+    assert _refusal(info.value) == (403, 'not_bound')
+    with pytest.raises(IdentityError):
+        await cached.grant(EngineRef('e1', ''), LABEL, 'openai')
+    assert len(store.asked) == 1
+
+
+async def test_an_exempt_carriers_unbound_request_on_a_shared_engine_is_served_on_its_hold_and_counted():
+    # Step 1 of R396: a carrier that cannot name a binding yet (the C++ S3 node) keeps working, holds-only, counted
+    before = unbound_accepted().get('s3', 0)
+    await _shared().admits(EngineRef('e1', '', 's3'), LABEL)
+    assert unbound_accepted()['s3'] == before + 1
+    assert set(UNBOUND_CARRIERS) >= {'s3', 'azure_blob', 'milvus', 'postgres', 'mysql', 'mariadb', 'qdrant', 'connect'}
+
+
+async def test_each_unbound_request_through_the_cache_is_counted_once_hit_or_miss():
+    cached = CachedIdentity(_shared(_Store(provider='s3')))
+    before = unbound_accepted().get('s3', 0)
+    await cached.grant(EngineRef('e1', '', 's3'), LABEL, 's3')  # a miss: admits, then the grant's own check
+    await cached.grant(EngineRef('e1', '', 's3'), LABEL, 's3')  # a hit: admits alone
+    assert unbound_accepted()['s3'] == before + 2
+
+
+async def test_a_carrier_not_in_the_table_is_refused_unbound_on_a_shared_engine():
+    # the pair: the same unbound request, carried by a type that names its binding, is refused and not counted
+    before = unbound_accepted()
+    with pytest.raises(IdentityError) as info:
+        await _shared().admits(EngineRef('e1', '', 'openai'), LABEL)
+    assert _refusal(info.value) == (403, 'no_binding')
+    assert unbound_accepted() == before
+
+
+async def test_an_exempt_carriers_bound_request_is_still_checked():
+    # naming a binding, an exempt carrier is held to it: another holder's is refused, its own passes
+    before = unbound_accepted()
+    with pytest.raises(IdentityError) as info:
+        await _shared().admits(EngineRef('e1', BINDING_B, 's3'), LABEL)
+    assert _refusal(info.value) == (403, 'not_bound')
+    await _shared().admits(EngineRef('e1', BINDING_A, 's3'), LABEL)
+    assert unbound_accepted() == before
+
+
+async def test_an_exempt_carrier_never_reaches_a_control_the_engine_does_not_hold():
+    with pytest.raises(IdentityError) as info:
+        await _shared().admits(EngineRef('e1', '', 's3'), Label('9' * 32, 'work'))
+    assert _refusal(info.value) == (403, 'not_held')
+
+
+async def test_an_unbound_request_where_one_control_holds_a_private_engine_is_not_counted():
+    # not a residual: there engine-level work is that one control's
+    before = unbound_accepted()
+    await _shared(bindings=_Bindings(engine_level=CONTROL_ID)).admits(EngineRef('e1', '', 's3'), LABEL)
+    assert unbound_accepted() == before
+
+
+async def test_the_unbound_debug_line_names_the_carrier_and_the_engine_and_nothing_of_the_label(caplog):
+    with caplog.at_level(logging.DEBUG, logger='ai.egress.task_identity'):
+        await _shared().admits(EngineRef('e1', '', 'milvus'), LABEL)
+    lines = [r.getMessage() for r in caplog.records if 'R396' in r.getMessage()]
+    assert len(lines) == 1 and 'milvus' in lines[0] and 'e1' in lines[0]
+    assert LABEL.account not in lines[0] and CONTROL not in lines[0]
+
+
+async def test_with_no_binding_question_the_hold_alone_decides():
+    # The package's own tests build identities with no binding question; the server always passes one
+    assert (await _identity(store=_Store()).grant(EngineRef('e1', BINDING_B), LABEL, 'openai')).control_id == CONTROL_ID
 
 
 # ==== The grant: what the node asked for, within what its connection allows =============

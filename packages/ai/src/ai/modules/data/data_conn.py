@@ -64,6 +64,45 @@ if TYPE_CHECKING:
 # A character the engine's trace component does not take (emitTrace)
 _NOT_TRACE_COMPONENT = re.compile(r'[^A-Za-z0-9_.:\-/@()]')
 
+# The binding of each request tree open here (R396): the server-minted
+# correlationId the binding's caller carries, by the tree's bare traceId. Set
+# once the tree is known (after getPipe, before any node code of the request
+# runs), dropped when its hold is booked and the tree closes (_record_hold).
+# A tree's trace id is never reused, and sub-pipes a node opens join it
+_TRACE_BINDINGS: Dict[int, str] = {}
+
+
+def _bind_trace(trace_id: Optional[int], caller: Any) -> None:
+    """
+    Record the binding of a request tree: its caller's ``correlationId`` (R396).
+
+    Args:
+        trace_id: The tree's bare traceId.
+        caller: The ``_caller`` the server stamped on the binding; None or
+            one with no ``correlationId`` records nothing (no binding).
+    """
+    binding = caller.get('correlationId') if isinstance(caller, dict) else None
+    if trace_id is not None and isinstance(binding, str) and binding:
+        _TRACE_BINDINGS[trace_id] = binding
+
+
+def trace_binding() -> str:
+    """
+    The binding of the request current on this thread or task, as the engine's billing sees it (R396).
+
+    The egress client's hooks name it on every request to the proxy
+    (``ai.egress.client.set_binding_source``), so the proxy uses a label only
+    inside a request of the label's own control. The current request is the
+    one ``self.process`` carries into threads, pools and loops; engine work
+    (a node global being built, a listener's own loop, a scan) has none.
+
+    Returns:
+        The binding's ``correlationId``, or ``''`` when no request is current
+        or the current one names none.
+    """
+    trace_id = metrics.current_trace()
+    return _TRACE_BINDINGS.get(trace_id, '') if trace_id is not None else ''
+
 
 def _traceComponent(label: str) -> str:
     """
@@ -779,6 +818,9 @@ class DataConn(DAPConn):
         finally:
             metrics.set_current_trace(previous)
         if trace_id is not None:
+            # The tree's binding ends with it: work that outlives the request
+            # names none to the egress proxy (R396)
+            _TRACE_BINDINGS.pop(trace_id, None)
             # A pool item the request never put back goes back now: its
             # processes would otherwise hold the tree open for good. The tree
             # closes whatever the put-back does
@@ -1310,6 +1352,9 @@ class DataConn(DAPConn):
                     # works for this binding's request tree (plan 8.2)
                     pipe_id = pipe_instance.pipeId
                     trace_id = pipe_instance.traceId
+                    # The tree's binding, before any node code of the request
+                    # runs: what its egress requests name to the proxy (R396)
+                    _bind_trace(trace_id, caller)
                     metrics.set_current_trace(trace_id)
                     metrics.take_excluded_thread_cpu()
                     stopwatch = time.thread_time()
@@ -2000,6 +2045,8 @@ class DataConn(DAPConn):
             # raise, and the pipe is taken already, so it must still go back
             # and its hold be booked (and the request's held-pipe count released)
             pipe.caller = caller
+            # The borrowed tree's binding: what the call's egress requests name to the proxy (R396)
+            _bind_trace(pipe.traceId, caller)
             return self._exec_request(pipe.traceId, lambda: self._tool_exec(pipe, call, None))
         finally:
             # Read before putPipe: the slot may be re-stamped by another binding at once.

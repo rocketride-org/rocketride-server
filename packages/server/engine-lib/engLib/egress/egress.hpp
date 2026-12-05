@@ -136,6 +136,11 @@ inline constexpr char CredentialHeader[] = "x-rr-credential";
 /// listener, carries the engine's token in (ai.egress.http_relay.ENGINE_HEADER)
 inline constexpr char EngineHeader[] = "x-rr-engine";
 
+/// The header a request to the proxy names its binding in: the
+/// correlationId of the request it is made for (R396;
+/// ai.egress.label.BINDING_HEADER). A header placement never names it
+inline constexpr char BindingHeader[] = "x-rr-binding";
+
 /// Install this process's proxy from the task file, once per process: the
 /// first task decides, so a later task (an Exec job) neither clears nor
 /// replaces it, nor installs one the first task did not have. Exported, as

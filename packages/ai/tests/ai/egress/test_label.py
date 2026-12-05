@@ -37,7 +37,15 @@ from urllib.parse import quote
 
 import pytest
 
-from ai.egress.label import CONTROL_ID_PREFIX, Label, LabelError, parse_label
+from ai.egress.label import (
+    BINDING_HEADER,
+    BINDING_SEPARATOR,
+    CONTROL_ID_PREFIX,
+    Label,
+    LabelError,
+    parse_binding,
+    parse_label,
+)
 
 CONTROL = '0123456789abcdef0123456789abcdef'
 UNRESERVED = set(string.ascii_letters + string.digits + '-._~')
@@ -191,3 +199,30 @@ def test_the_engines_client_loads_without_the_servers_relay():
     done = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == ''
+
+
+# ==== The binding a request names beside its label (R396) ==============================
+
+
+@pytest.mark.parametrize('text', [None, ''])
+def test_no_binding_is_engine_level_work(text):
+    assert parse_binding(text) == ''
+
+
+@pytest.mark.parametrize('text', ['0123456789abcdef0123456789abcdef', 'req-1', 'A_b-9', 'x' * 64])
+def test_a_binding_is_kept_as_sent(text):
+    assert parse_binding(text) == text
+
+
+@pytest.mark.parametrize('text', ['has/slash', 'has~tilde', 'has space', 'x' * 65, 'é', 42])
+def test_a_binding_that_is_not_well_formed_is_refused_without_quoting_it(text):
+    with pytest.raises(LabelError) as info:
+        parse_binding(text)
+    assert str(text) not in str(info.value)
+
+
+def test_the_binding_rides_a_header_of_its_own_and_the_login_users_last_part():
+    # '/' is in no label part, so a login user <type>/<label>/<binding> splits one way only
+    assert BINDING_HEADER == 'x-rr-binding'
+    assert BINDING_SEPARATOR == '/'
+    assert BINDING_SEPARATOR not in str(Label('0' * 32, 'node_1', ('read',)))

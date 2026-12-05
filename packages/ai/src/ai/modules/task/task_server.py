@@ -3719,6 +3719,7 @@ class TaskServer(DAPBase):
             self._register_default_keyring()
             service = EgressService(
                 holds=self._egress_holds,
+                binding=self._egress_binding,
                 accounts=KeyringAccountStore(self._egress_credential),
                 host=settings.get('host') or '127.0.0.1',
                 ports=settings.get('ports') or None,
@@ -3779,6 +3780,30 @@ class TaskServer(DAPBase):
         """
         engine = self._egress_engines.get(engine_id)
         return engine is not None and engine.holds_control(control_id)
+
+    def _egress_binding(self, engine_id: str, correlation_id: str) -> Optional[str]:
+        """
+        The egress proxy's binding question (R396): which control the binding ``correlation_id`` of launch ``engine_id`` works for now.
+
+        The proxy uses a label only inside a request of the label's own
+        control, so node code serving one holder of a shared engine cannot
+        spend another holder's credential. The answer comes from the server's
+        own record of the bindings it sent that launch, never from the
+        engine. Runs on the proxy's own thread, so it only reads, as
+        ``_egress_holds`` does (``TaskEngine.binding_control_key``).
+
+        Args:
+            engine_id: The id the launch was registered under (``egress_admit``).
+            correlation_id: The binding the request names; empty for engine-level work.
+
+        Returns:
+            The control's id (``=control/<32 hex>``): an open binding's control,
+            or for engine-level work (and a binding not open on that launch)
+            the one control holding a private engine. None when the launch is
+            not running, or such work speaks for no one control there.
+        """
+        engine = self._egress_engines.get(engine_id)
+        return engine.binding_control_key(correlation_id) if engine is not None else None
 
     def _egress_meter(self, grant: 'Grant', traffic: 'Traffic') -> None:
         """

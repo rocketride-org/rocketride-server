@@ -39,6 +39,12 @@ token depends on the SDK:
   ``<label>:<engine token>``, where its key would go; the proxy reads it
   there, decoded as the type's placement encodes it.
 
+The binding a call is made for (``x-rr-binding``, R396) is read as each call
+is made, so only the channel this module builds carries it. Metadata an SDK
+takes once (:func:`grpc_hook_metadata`) and the slot form carry none: the
+proxy reads such a call as engine-level work, which it serves only where one
+control holds a private engine.
+
 Every channel takes :func:`grpc_channel_options`: grpcio follows
 ``grpc_proxy``, ``https_proxy`` and ``http_proxy`` from the environment by
 default, and the engine's ``HTTPS_PROXY`` names the CONNECT listener, so a
@@ -55,8 +61,9 @@ from __future__ import annotations
 from typing import Any, Iterable, List, Sequence, Tuple
 from urllib.parse import urlsplit
 
-from .client import Credential, EgressConfigError
+from .client import Credential, EgressConfigError, current_binding
 from .http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
+from .label import BINDING_HEADER
 
 #: The channel option every channel aimed at the proxy carries: never the environment's proxy.
 NO_ENV_PROXY: Tuple[str, int] = ('grpc.enable_http_proxy', 0)
@@ -181,10 +188,17 @@ def grpc_channel(credential: Credential, *, options: Sequence[Tuple[str, Any]] =
 
 
 def _merged(metadata: Any, hooks: Tuple[Tuple[str, str], ...]) -> List[Tuple[str, str]]:
-    """A call's metadata with the hook headers in place of any the caller set."""
-    names = {name for name, _ in hooks}
+    """
+    A call's metadata with the hook headers, and the binding current as the call is made (R396), in place of any the caller set.
+
+    Read per call, never when the channel is built: a channel built in
+    ``beginGlobal`` serves every later request of its control.
+    """
+    binding = current_binding()
+    sent = (*hooks, (BINDING_HEADER, binding)) if binding else hooks
+    names = {name for name, _ in hooks} | {BINDING_HEADER}
     kept = [(k, v) for k, v in (metadata or ()) if k.lower() not in names]
-    return [*kept, *hooks]
+    return [*kept, *sent]
 
 
 def _hook_interceptor_class() -> type:

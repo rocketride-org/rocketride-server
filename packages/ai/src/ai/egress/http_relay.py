@@ -108,7 +108,7 @@ from .identity import EngineRef, Grant, Identity, IdentityError
 # CREDENTIAL_HEADER and ENGINE_HEADER live beside the label (so the engine's
 # client names them without importing this module); this module still offers
 # them under its own name, as its readers import them from here
-from .label import CREDENTIAL_HEADER, ENGINE_HEADER, LabelError, parse_label
+from .label import BINDING_HEADER, CREDENTIAL_HEADER, ENGINE_HEADER, LabelError, parse_binding, parse_label
 from .listing import LISTINGS, MAX_LISTING, Listing, ListingError, filter_listing
 from .rules import (
     PATH_SAFE,
@@ -148,8 +148,10 @@ HOP_BY_HOP = frozenset(
     }
 )
 
-#: Request headers that carry a credential or the proxy's own proof; never sent upstream.
-CREDENTIAL_SHAPED = frozenset({'authorization', 'x-api-key', 'api-key', CREDENTIAL_HEADER, ENGINE_HEADER})
+#: Request headers that carry a credential or the proxy's own proof (the binding, R396, among them); never sent upstream.
+CREDENTIAL_SHAPED = frozenset(
+    {'authorization', 'x-api-key', 'api-key', CREDENTIAL_HEADER, ENGINE_HEADER, BINDING_HEADER}
+)
 
 #: Methods that carry no body unless the engine said it sends one.
 _BODYLESS = frozenset({'GET', 'HEAD', 'DELETE', 'OPTIONS'})
@@ -1494,17 +1496,19 @@ def create_http_app(
             return _error(401, 'no_credential', 'The request carries no credential label')
         try:
             label = parse_label(text)
+            binding = parse_binding(request.headers.get(BINDING_HEADER))
         except LabelError:
-            return _error(401, 'bad_credential', 'The request carries a malformed credential label')
+            return _error(401, 'bad_credential', 'The request carries a malformed credential label or binding')
 
-        # Step 3: the calling engine, then what its label may reach. An SDK
-        # that signs carries the engine's token where it puts a session token
+        # Step 3: the calling engine, then what its label may reach inside the
+        # request's binding (R396). An SDK that signs carries the engine's
+        # token where it puts a session token
         signing = provider.signing
         token = request.headers.get(ENGINE_HEADER)
         if not token and signing is not None and signing.signer is not None:
             token = signing.signer.engine_token_in(request.headers.get)
         try:
-            engine = await identity.engine_for(token, peer_of(request))
+            engine = (await identity.engine_for(token, peer_of(request))).with_binding(binding, provider.name)
             grant = await identity.grant(engine, label, provider.name)
         except IdentityError as error:
             return _error(error.status, error.code, str(error))
@@ -1967,17 +1971,20 @@ def create_http_app(
             return _error(401, 'unknown_engine', 'The request carries no engine token')
         try:
             label = parse_label(text)
+            binding = parse_binding(request.headers.get(BINDING_HEADER))
         except LabelError:
-            return _error(401, 'bad_credential', 'The request carries a malformed credential label')
+            return _error(401, 'bad_credential', 'The request carries a malformed credential label or binding')
 
-        # Step 4: the engine, then the one opted-in type the label's connection is of
+        # Step 4: the engine with the request's binding (R396), then the one
+        # opted-in type the label's connection is of
         try:
-            engine = await identity.engine_for(token, peer_of(request))
+            engine = (await identity.engine_for(token, peer_of(request))).with_binding(binding)
         except IdentityError as error:
             return _error(error.status, error.code, str(error))
         for provider in candidates:
             try:
-                grant = await identity.grant(engine, label, provider.name)
+                # each candidate type is the request's carrier while it is asked
+                grant = await identity.grant(engine.with_binding(binding, provider.name), label, provider.name)
             except IdentityError as error:
                 if error.code in ('no_account', 'wrong_provider'):
                     continue

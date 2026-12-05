@@ -48,10 +48,14 @@ from ai.egress.client import (
     ProxyEndpoints,
     async_http_client,
     credential,
+    current_binding,
+    db_connect,
     db_url,
     http_client,
     proxy_refusal,
+    set_binding_source,
     shared_ssl_context,
+    sqlalchemy_binding_hook,
     sqlalchemy_token_hook,
 )
 from ai.egress.core import ProxyCore
@@ -388,6 +392,89 @@ def test_the_requests_hook_adds_both_headers_for_the_proxy_only():
     assert 'x-rr-engine' not in elsewhere.headers
 
 
+# ==== The binding (R396): every request names the request it is made for ==============
+
+BINDING = 'a' * 32
+
+
+@pytest.fixture
+def bound():
+    """A binding source that answers what the test sets in ``current['binding']``, removed after the test."""
+    current = {'binding': BINDING}
+    set_binding_source(lambda: current['binding'])
+    try:
+        yield current
+    finally:
+        set_binding_source(None)
+
+
+def test_the_httpx_hook_names_the_binding_current_as_each_request_is_sent(bound):
+    # One client, built once (as in beginGlobal), serves requests of
+    # different bindings: the hook reads the binding per request, never at build
+    seen = []
+
+    def handler(request):
+        seen.append(dict(request.headers))
+        return httpx.Response(200)
+
+    cred = credential(ProxyEndpoints.from_task_file(_section()), _account())
+    with httpx.Client(transport=httpx.MockTransport(handler), auth=EgressAuth(cred)) as client:
+        client.get('http://127.0.0.1:7480/h/openai/v1/models')
+        bound['binding'] = 'b' * 32
+        client.get('http://127.0.0.1:7480/h/openai/v1/models')
+        bound['binding'] = ''
+        # a binding the node set itself is taken off where no request is current
+        client.get('http://127.0.0.1:7480/h/openai/v1/models', headers={'x-rr-binding': 'forged'})
+        bound['binding'] = BINDING
+        client.get('http://127.0.0.1:7481/elsewhere')  # another origin never gets it
+    assert [h.get('x-rr-binding') for h in seen] == [BINDING, 'b' * 32, None, None]
+
+
+def test_the_requests_hook_names_the_binding_for_the_proxy_only(bound):
+    auth = EgressRequestsAuth(credential(ProxyEndpoints.from_task_file(_section()), _account()))
+    prepared = requests.Request('GET', 'http://127.0.0.1:7480/h/openai/v1/models', auth=auth).prepare()
+    assert prepared.headers['x-rr-binding'] == BINDING
+    elsewhere = requests.Request('GET', 'https://elsewhere.example/x', auth=auth).prepare()
+    assert 'x-rr-binding' not in elsewhere.headers
+
+
+def test_no_binding_source_names_no_binding():
+    set_binding_source(None)
+    assert current_binding() == ''
+    auth = EgressRequestsAuth(credential(ProxyEndpoints.from_task_file(_section()), _account()))
+    prepared = requests.Request('GET', 'http://127.0.0.1:7480/h/openai/v1/models', auth=auth).prepare()
+    assert 'x-rr-binding' not in prepared.headers
+
+
+def test_a_binding_source_that_fails_names_no_binding():
+    def broken():
+        raise RuntimeError('no metrics yet')
+
+    set_binding_source(broken)
+    try:
+        assert current_binding() == ''
+    finally:
+        set_binding_source(None)
+
+
+def test_the_login_lane_user_names_the_binding_as_each_connection_opens(bound):
+    # db_connect: the raw driver's user is <type>/<label>/<binding>
+    login = _account(user=f'postgres/{HEX}~db~write', protocol='postgres', type='postgres', port=7483)
+    endpoints = ProxyEndpoints.from_task_file(_section())
+    opened = []
+    db_connect(endpoints, login, lambda **kwargs: opened.append(kwargs), 'sales')
+    bound['binding'] = ''
+    db_connect(endpoints, login, lambda **kwargs: opened.append(kwargs), 'sales')
+    assert [kwargs['user'] for kwargs in opened] == [f'postgres/{HEX}~db~write/{BINDING}', f'postgres/{HEX}~db~write']
+
+    # db_engine's do_connect listener does the same for each connection the engine opens
+    hook = sqlalchemy_binding_hook()
+    bound['binding'] = BINDING
+    params = {'user': f'postgres/{HEX}~db~write'}
+    hook(None, None, (), params)
+    assert params['user'] == f'postgres/{HEX}~db~write/{BINDING}'
+
+
 @pytest.fixture(scope='module')
 def origins():
     """
@@ -447,19 +534,22 @@ def _follow(cred, client_kind, path):
 
 
 @pytest.mark.parametrize('client_kind', ['httpx', 'httpx-async', 'requests'])
-def test_a_redirect_off_the_proxy_carries_neither_header(origins, client_kind):
+def test_a_redirect_off_the_proxy_carries_neither_header(origins, client_kind, bound):
     landed = _follow(origins, client_kind, '/away')
     assert landed['origin'] == 'elsewhere'
     assert 'x-rr-credential' not in landed['headers']
     assert 'x-rr-engine' not in landed['headers']
+    # nor the binding (R396)
+    assert 'x-rr-binding' not in landed['headers']
 
 
 @pytest.mark.parametrize('client_kind', ['httpx', 'httpx-async', 'requests'])
-def test_a_redirect_on_the_proxy_keeps_both_headers(origins, client_kind):
+def test_a_redirect_on_the_proxy_keeps_both_headers(origins, client_kind, bound):
     landed = _follow(origins, client_kind, '/here')
     assert landed['origin'] == 'proxy'
     assert landed['headers']['x-rr-credential'] == origins.key
     assert landed['headers']['x-rr-engine'] == TOKEN
+    assert landed['headers']['x-rr-binding'] == BINDING
 
 
 def test_a_client_built_as_a_base_class_would_reaches_the_provider_with_the_real_key(monkeypatch):

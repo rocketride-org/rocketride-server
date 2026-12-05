@@ -37,7 +37,10 @@ the server refuses a credential to such a node when the control starts.
 It is not a secret. The proxy honours a label only together with the calling
 engine's proof (its per-launch token, and under docker and k8s its address),
 so a copy that lands in a log, a trace or an error message is worthless
-anywhere else.
+anywhere else. Beside it every request names its binding (``x-rr-binding``,
+or the login user's last part): the ``correlationId`` of the request the
+engine is serving. One engine may hold several controls, so the proxy uses a
+label only inside a binding of the label's own control (R396).
 
 Every character in a label is URL-unreserved (``A-Z a-z 0-9 - . _ ~``),
 because a label is carried in header values, URL path segments, the AWS
@@ -51,7 +54,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Iterable, Tuple
+from typing import Iterable, Optional, Tuple
 
 #: The prefix every control id carries (``task_control.CONTROL_ID_PREFIX``).
 #: Repeated here, not imported, so this package stays standalone until it is
@@ -72,7 +75,19 @@ CREDENTIAL_HEADER = 'x-rr-credential'
 #: The header the base classes' hooks carry the engine's per-launch token in.
 ENGINE_HEADER = 'x-rr-engine'
 
+#: The header the hooks carry the binding in: the server-minted
+#: ``correlationId`` of the request the egress request is made for (R396).
+#: The proxy uses a label only inside a binding of the label's own control on
+#: the calling engine, so node code serving one holder of a shared engine
+#: cannot spend another holder's credential. Never sent upstream.
+BINDING_HEADER = 'x-rr-binding'
+
+#: Between a login lane user's label and its binding: ``<type>/<label>/<binding>``.
+#: A driver's login carries nothing but the user, so the binding rides there.
+BINDING_SEPARATOR = '/'
+
 _CONTROL = re.compile(r'[0-9a-f]{32}')
+_BINDING = re.compile(r'[A-Za-z0-9_-]{1,64}')
 _ACCOUNT = re.compile(r'[A-Za-z0-9_-]{1,64}')
 _SCOPE = re.compile(r'[a-z0-9_]{1,64}')
 
@@ -186,3 +201,29 @@ def parse_label(text: str) -> Label:
 
     # Step 2: an empty scope part asks for everything the approval holds
     return Label(control, account, tuple(scopes.split(SCOPE_SEPARATOR)) if scopes else ())
+
+
+def parse_binding(text: Optional[str]) -> str:
+    """
+    Read the binding a request names beside its label (R396).
+
+    The binding is the server-minted ``correlationId`` of the request the
+    engine was serving when it made the egress request. Absent or empty is
+    engine-level work (a listener's own loop, a scan, a node global being
+    built), which names no binding.
+
+    Args:
+        text: The binding's text, or None when the request carries none.
+
+    Returns:
+        The binding, or ``''`` for none.
+
+    Raises:
+        LabelError: The text is not 1 to 64 letters, digits, ``-`` or ``_``.
+            The message never quotes it.
+    """
+    if text is None or text == '':
+        return ''
+    if not isinstance(text, str) or not _BINDING.fullmatch(text):
+        raise LabelError('A binding is 1 to 64 letters, digits, "-" or "_"')
+    return text

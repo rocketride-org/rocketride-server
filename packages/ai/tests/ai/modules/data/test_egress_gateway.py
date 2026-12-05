@@ -41,8 +41,8 @@ from rocketlib import gateway as rocketlib_gateway
 from rocketlib.filters import IInstanceBase
 from rocketlib.gateway import GatewayError, setNodeGateway
 
-from ai.egress.client import NodeGateway
-from ai.modules.data import data_server
+from ai.egress.client import NodeGateway, current_binding, set_binding_source
+from ai.modules.data import data_conn, data_server
 from ai.modules.data.data_server import DataServer, node_gateway, task_file_path
 
 HEX = '0123456789abcdef0123456789abcdef'
@@ -53,9 +53,10 @@ ACCOUNT = {'node': 'work', 'control': f'=control/{HEX}', 'url': 'http://127.0.0.
 
 @pytest.fixture(autouse=True)
 def _no_gateway_after():
-    """Every test leaves the process without a gateway, as it found it."""
+    """Every test leaves the process without a gateway or a binding source, as it found it."""
     yield
     setNodeGateway(None)
+    set_binding_source(None)
 
 
 @pytest.fixture
@@ -118,6 +119,57 @@ def test_start_up_installs_it_and_a_node_reaches_it_through_self_server(task_fil
     cred = _Node().server.credential(ACCOUNT, ['read'])
     assert cred.key == f'{HEX}~work~read'
     assert TOKEN not in repr(cred)
+
+
+def test_the_gateway_names_the_binding_of_the_request_current_where_a_request_is_made(task_file):
+    """
+    R396: every request to the proxy names its binding: the request tree current where it is made, as billing sees it.
+
+    The tree's binding is its caller's correlationId; engine work (no tree
+    current) names none, and work run in a copy of the request's context (what
+    self.process's threads, pools and loops run in) carries its binding.
+    """
+    import contextvars
+    import threading
+
+    from ai.web.metrics import metrics
+
+    assert node_gateway(['node.py', task_file(egress=SECTION), '--data_port=5']) is not None
+    binding = 'c' * 32
+    data_conn._bind_trace(9001, {'correlationId': binding, 'userId': 'u'})
+    previous = metrics.set_current_trace(9001)
+    try:
+        assert current_binding() == binding
+        seen = []
+        context = contextvars.copy_context()
+        worker = threading.Thread(target=lambda: seen.append(context.run(current_binding)))
+        worker.start()
+        worker.join(5)
+        assert seen == [binding]
+    finally:
+        metrics.set_current_trace(previous)
+        data_conn._TRACE_BINDINGS.pop(9001, None)
+    # engine work: no request current
+    assert current_binding() == ''
+
+    # a caller with no correlationId, or none at all, records nothing
+    data_conn._bind_trace(9002, {'userId': 'u'})
+    data_conn._bind_trace(9003, None)
+    assert 9002 not in data_conn._TRACE_BINDINGS and 9003 not in data_conn._TRACE_BINDINGS
+
+
+def test_without_a_gateway_no_binding_source_is_installed(task_file):
+    set_binding_source(None)
+    assert node_gateway(['node.py', task_file()]) is None
+    data_conn._bind_trace(9004, {'correlationId': 'd' * 32})
+    from ai.web.metrics import metrics
+
+    previous = metrics.set_current_trace(9004)
+    try:
+        assert current_binding() == ''
+    finally:
+        metrics.set_current_trace(previous)
+        data_conn._TRACE_BINDINGS.pop(9004, None)
 
 
 def test_start_up_without_a_section_leaves_self_server_failing_closed(task_file, monkeypatch):
