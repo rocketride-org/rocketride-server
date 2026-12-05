@@ -191,6 +191,30 @@ def _same_outside_values(
             raise joined
 
 
+def _placeholders_in_range(statement: 'statements.Statement', params: list) -> None:
+    """Refuse a placeholder past the values given, in R10's own words, before the driver text is made.
+
+    The shared scanner's driver_sql refuses it too, in the door's words; a node's execute tool has
+    answered ``placeholder $n out of range for k param(s)`` since R10, on every dialect (the MySQL and
+    ClickHouse scanner keeps those words), so that sentence stays.
+
+    Args:
+        statement: The node's statement, as the scanner read it.
+        params: Its positional values.
+
+    Raises:
+        StatementError: A ``$0``, or a ``$n`` past the end of ``params``.
+    """
+    text = statement.text
+    for index in range(len(statement)):
+        if statement.kind(index) != statements.PARAM:
+            continue
+        start, end = statement.span(index)
+        number = int(text[start + 1 : end])
+        if number < 1 or number > len(params):
+            raise StatementError(f'placeholder ${number} out of range for {len(params)} param(s)')
+
+
 def _postgres_codec(raw) -> str:
     """The Python codec of a psycopg2 connection's client encoding, which ``mogrify``'s bytes are in.
 
@@ -242,6 +266,7 @@ def _postgres_wire(conn: Connection, sql: str, params: list) -> str:
     # Step 2: the one statement, and the driver's text: %(pN)s at its real $n tokens only, every other % doubled;
     # with no real $n at all, its text as it is and no values
     statement = statements.parse_statement(sql, 'postgresql')
+    _placeholders_in_range(statement, params)
     text, values = statements.driver_sql(statement, params, 'postgresql')
     if values is None:
         statements.one_wire_statement(text, 'postgresql', statement.first_keyword)
@@ -411,6 +436,7 @@ def _execute_bound(conn: Connection, sql: str, params: list):
     # Step 1: SQLite binds for real
     if dialect == 'sqlite':
         statement = statements.parse_statement(sql, 'sqlite')
+        _placeholders_in_range(statement, params)
         text, values = statements.driver_sql(statement, params, 'sqlite')
         if values is None:
             return conn.exec_driver_sql(text, execution_options=_SENT_AS_WRITTEN)
