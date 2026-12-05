@@ -27,6 +27,8 @@
 // =============================================================================
 
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import type { ChatMessage } from 'shell';
@@ -39,7 +41,7 @@ import { agentConnectionsSection, PipeException } from 'rocketride';
 import { StagedFileSystem } from '../vfs/stagedFileSystem';
 import { AgentSession } from './agent';
 import { setAgentHost, type AgentHost } from './host';
-import { DEFAULT_MODEL, ModelFailure, modelAmong } from './model';
+import { CURRENT_MODELS, DEFAULT_MODEL, ModelFailure, modelAmong } from './model';
 import { openChatModel, providersOf, readModelOffers } from './modelEngine';
 import type { AgentSessionFile } from './sessions';
 import { FilesystemTools } from './toolkits/filesystem';
@@ -67,8 +69,8 @@ function node(o: { title: string; credentials?: string; models?: Record<string, 
 
 /** The engine's nodes in these tests: three providers, and the nodes the rule leaves out. */
 const SERVICES = {
-	llm_anthropic: node({ title: 'Anthropic', credentials: 'anthropic', default: 'claude-sonnet-4-6', models: { 'claude-sonnet-4-6': 'Claude Sonnet 4.6', 'claude-fable-5-1': 'Claude Fable 5.1', 'claude-opus-5': 'Claude Opus 5', 'claude-sonnet-5-5': 'Claude Sonnet 5.5', 'claude-3-haiku': 'Claude 3 Haiku (deprecated)', custom: 'Custom model' } }),
-	llm_openai: node({ title: 'OpenAI', credentials: 'openai', default: 'gpt-5.4', models: { 'gpt-5.4': 'GPT-5.4', 'gpt-6-sol': 'GPT-6 Sol', custom: 'Custom model' } }),
+	llm_anthropic: node({ title: 'Anthropic', credentials: 'anthropic', default: 'claude-sonnet-4-6', models: { 'claude-sonnet-4-6': 'Claude Sonnet 4.6', 'claude-sonnet-5-5': 'Claude Sonnet 5.5', 'claude-opus-5': 'Claude Opus 5', 'claude-fable-5-1': 'Anthropic: Claude Fable 5.1', custom: 'Custom model' } }),
+	llm_openai: node({ title: 'OpenAI', credentials: 'openai', default: 'gpt-5.2', models: { 'gpt-5.2': 'GPT-5.2', 'gpt-5.4': 'GPT-5.4', 'gpt-6-sol': 'GPT-6 Sol', 'gpt-6.1-sol': 'GPT-6.1 Sol', custom: 'Custom model' } }),
 	llm_openai_api: node({ title: 'OpenAI-Compatible API', credentials: 'openai_compatible' }),
 	// its key is still in its config, so it declares no credential type
 	llm_glm: node({ title: 'GLM', default: 'glm-5', models: { 'glm-5': 'GLM-5' } }),
@@ -552,27 +554,53 @@ test("a provider's listed models share one pipeline that holds no key and takes 
 	}
 });
 
-test('a provider is a chat node that takes a connection: vision nodes, nodes with the key in their config and other answering nodes are not, and custom and deprecated models are not offered', () => {
-	const providers = providersOf(SERVICES as never);
+test("a provider is a chat node that takes a connection, and offers its current models as its node lists them, else its node's default alone: vision nodes, nodes with the key in their config and other answering nodes are not providers", () => {
+	const providers = providersOf({ ...SERVICES, llm_kimi: node({ title: 'Kimi', credentials: 'kimi', default: 'kimi-k2.6', models: { 'kimi-k2': 'Kimi K2', 'kimi-k2.6': 'Kimi K2.6' } }) } as never);
 	assert.deepEqual(
 		providers.map(({ id, title, credentialType }) => [id, title, credentialType]),
 		[
 			['anthropic', 'Anthropic', 'anthropic'],
+			['kimi', 'Kimi', 'kimi'],
 			['openai', 'OpenAI', 'openai'],
 			['openai_api', 'OpenAI-Compatible API', 'openai_compatible'],
 		]
 	);
-	assert.deepEqual(providers[0].models, {
-		kind: 'listed',
-		offers: [
-			{ model: 'claude-sonnet-4-6', title: 'Claude Sonnet 4.6' },
-			{ model: 'claude-fable-5-1', title: 'Claude Fable 5.1' },
-			{ model: 'claude-opus-5', title: 'Claude Opus 5' },
-			{ model: 'claude-sonnet-5-5', title: 'Claude Sonnet 5.5' },
-		],
-		default: 'claude-sonnet-4-6',
-	});
-	assert.deepEqual(providers[2].models, { kind: 'typed' }, 'a free-text model field takes the name the user types');
+	assert.deepEqual(
+		providers[0].models,
+		{
+			kind: 'listed',
+			offers: [
+				{ model: 'claude-fable-5-1', title: 'Claude Fable 5.1' },
+				{ model: 'claude-opus-5', title: 'Claude Opus 5' },
+				{ model: 'claude-sonnet-5-5', title: 'Claude Sonnet 5.5' },
+			],
+			default: 'claude-sonnet-5-5',
+		},
+		"the current models' order, titles and default, without those the node does not list"
+	);
+	assert.deepEqual(providers[1].models, { kind: 'listed', offers: [{ model: 'kimi-k2.6', title: 'Kimi K2.6' }], default: 'kimi-k2.6' }, "a provider with no current models offers its node's default alone");
+	assert.deepEqual(providers[3].models, { kind: 'typed' }, 'a free-text model field takes the name the user types');
+});
+
+test('every current model is one its node lists, so the list cannot drift from the engine unseen', () => {
+	const nodes = path.join(__dirname, '../../../../../nodes/src/nodes');
+	const definitions = new Map<string, string>();
+	for (const dir of readdirSync(nodes).filter((name) => name.startsWith('llm_'))) {
+		for (const file of readdirSync(path.join(nodes, dir)).filter((name) => /^services.*\.json$/.test(name))) {
+			const text = readFileSync(path.join(nodes, dir, file), 'utf8');
+			const provider = /"protocol":\s*"llm_(\w+):\/\//.exec(text)?.[1];
+			if (provider) definitions.set(provider, text);
+		}
+	}
+	for (const [provider, { offers, default: model }] of Object.entries(CURRENT_MODELS)) {
+		const text = definitions.get(provider);
+		assert.ok(text, `llm_${provider} is a node`);
+		for (const offer of offers) assert.ok(text.includes(`"${offer.model}": {`), `llm_${provider} lists ${offer.model}`);
+		assert.ok(
+			offers.some((offer) => offer.model === model),
+			`${provider}'s default is one of its models`
+		);
+	}
 });
 
 test('a model that refuses tools is asked in text, and its next turn skips the native try', async () => {
@@ -682,14 +710,14 @@ test("a conversation keeps its model: a turn asks it, it is saved with it, and a
 	await until(() => (written.get(sessionPath(MODEL_SESSION)) as AgentSessionFile).model?.model === opus.model);
 });
 
-test("the model a turn asks: the conversation's own while reachable, then the last pick, then Sonnet 5.5 while Anthropic shows, then the first provider at its node's default", () => {
+test("the model a turn asks: the conversation's own while reachable, then the last pick, then Sonnet 5.5 while Anthropic shows, then the first provider at its current default", () => {
 	const [anthropic, openai, typed] = providersOf(SERVICES as never);
 	const own = { provider: 'openai', model: 'gpt-6-sol' };
 	const last = { provider: 'anthropic', model: 'claude-opus-5' };
 	assert.deepEqual(modelAmong([anthropic, openai], [own, last]), own);
 	assert.deepEqual(modelAmong([anthropic], [own, last]), last, 'its provider is out of reach');
 	assert.deepEqual(modelAmong([anthropic, openai], [{ provider: 'openai', model: 'gpt-6-1-sol' }, undefined]), DEFAULT_MODEL, 'its model is gone, and nothing was picked');
-	assert.deepEqual(modelAmong([openai], [last, last]), { provider: 'openai', model: 'gpt-5.4' }, "no Anthropic: the node's default");
+	assert.deepEqual(modelAmong([openai], [last, last]), { provider: 'openai', model: 'gpt-6.1-sol' }, "no Anthropic: OpenAI's current default, not its node's");
 	assert.deepEqual(modelAmong([typed, openai], [{ provider: 'openai_api', model: 'my-llama' }, undefined]), { provider: 'openai_api', model: 'my-llama' }, 'a typed name is taken as typed');
 	assert.equal(modelAmong([typed], [last, undefined]), undefined, 'a provider that takes typed names has no default');
 	assert.equal(modelAmong([], [own, last]), undefined);

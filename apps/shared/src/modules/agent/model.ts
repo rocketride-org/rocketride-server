@@ -164,17 +164,110 @@ export interface ChatModel {
 // THE PROVIDERS
 // =============================================================================
 
-/** A model a provider's node lists. */
+/** A model the picker offers: its id, as its node's `model` field names it, and its title. */
 export interface ModelOffer {
 	readonly model: string;
 	readonly title: string;
 }
 
+/** A provider's models in the picker's order, and the one it starts on. */
+export interface ModelList {
+	readonly offers: readonly ModelOffer[];
+	readonly default: string;
+}
+
 /**
- * The models a provider's node takes: the ones it lists, with the one it defaults to, or any name
- * the user types (OpenAI-compatible, whose server is the user's own).
+ * The current models of each provider, by hand. The engine has the last word: a model shows only
+ * while its node lists it, since the engine refuses any other (modelEngine.ts). A provider with no
+ * row offers its node's own default model.
  */
-export type ProviderModels = { readonly kind: 'listed'; readonly offers: readonly ModelOffer[]; readonly default: string } | { readonly kind: 'typed' };
+export const CURRENT_MODELS: Readonly<Record<ProviderId, ModelList>> = {
+	anthropic: {
+		offers: [
+			{ model: 'claude-fable-5-1', title: 'Claude Fable 5.1' },
+			{ model: 'claude-opus-5-5', title: 'Claude Opus 5.5' },
+			{ model: 'claude-opus-5', title: 'Claude Opus 5' },
+			{ model: 'claude-sonnet-5-5', title: 'Claude Sonnet 5.5' },
+			{ model: 'claude-haiku-5-5', title: 'Claude Haiku 5.5' },
+		],
+		default: 'claude-sonnet-5-5',
+	},
+	openai: {
+		offers: [
+			{ model: 'gpt-6-astra', title: 'GPT-6 Astra' },
+			{ model: 'gpt-6.1-sol', title: 'GPT-6.1 Sol' },
+			{ model: 'gpt-6-sol', title: 'GPT-6 Sol' },
+			{ model: 'gpt-6-luna', title: 'GPT-6 Luna' },
+			{ model: 'gpt-5.4', title: 'GPT-5.4' },
+			{ model: 'gpt-5.4-mini', title: 'GPT-5.4 mini' },
+		],
+		default: 'gpt-6.1-sol',
+	},
+	gemini: {
+		offers: [
+			{ model: 'models/gemini-3.1-pro-preview', title: 'Gemini 3.1 Pro' },
+			{ model: 'models/gemini-3-flash-preview', title: 'Gemini 3 Flash' },
+			{ model: 'models/gemini-3.1-flash-lite-preview', title: 'Gemini 3.1 Flash Lite' },
+		],
+		default: 'models/gemini-3.1-pro-preview',
+	},
+	mistral: {
+		offers: [
+			{ model: 'mistral-large-2512', title: 'Mistral Large 3' },
+			{ model: 'mistral-medium-2508', title: 'Mistral Medium 3.1' },
+			{ model: 'magistral-medium-2509', title: 'Magistral Medium 1.2' },
+			{ model: 'devstral-2512', title: 'Devstral 2' },
+			{ model: 'mistral-small-2506', title: 'Mistral Small 3.2' },
+		],
+		default: 'mistral-large-2512',
+	},
+	xai: {
+		offers: [
+			{ model: 'grok-4-1-fast-reasoning', title: 'Grok 4.1 Fast' },
+			{ model: 'grok-4-1-fast-non-reasoning', title: 'Grok 4.1 Fast Non-Reasoning' },
+			{ model: 'grok-code-fast-1', title: 'Grok Code Fast 1' },
+			{ model: 'grok-4-0709', title: 'Grok 4' },
+		],
+		default: 'grok-4-1-fast-reasoning',
+	},
+	qwen: {
+		offers: [
+			{ model: 'qwen3.7-max', title: 'Qwen3.7 Max' },
+			{ model: 'qwen3.7-plus', title: 'Qwen3.7 Plus' },
+			{ model: 'qwen3.6-flash', title: 'Qwen3.6 Flash' },
+		],
+		default: 'qwen3.7-plus',
+	},
+	deepseek: {
+		offers: [
+			{ model: 'deepseek-chat', title: 'DeepSeek Chat' },
+			{ model: 'deepseek-reasoner', title: 'DeepSeek Reasoner' },
+		],
+		default: 'deepseek-chat',
+	},
+	perplexity: {
+		offers: [
+			{ model: 'sonar-pro', title: 'Sonar Pro' },
+			{ model: 'sonar', title: 'Sonar' },
+			{ model: 'sonar-reasoning-pro', title: 'Sonar Reasoning Pro' },
+		],
+		default: 'sonar-pro',
+	},
+	nebius: {
+		offers: [
+			{ model: 'meta-llama/Llama-3.3-70B-Instruct', title: 'Llama 3.3 70B' },
+			{ model: 'Qwen/Qwen3-235B-A22B', title: 'Qwen3 235B' },
+			{ model: 'deepseek-ai/DeepSeek-V3', title: 'DeepSeek V3' },
+		],
+		default: 'meta-llama/Llama-3.3-70B-Instruct',
+	},
+};
+
+/**
+ * The models a provider takes: the ones it offers, with the one it starts on, or any name the user
+ * types (OpenAI-compatible, whose server is the user's own).
+ */
+export type ProviderModels = ({ readonly kind: 'listed' } & ModelList) | { readonly kind: 'typed' };
 
 /** An LLM provider the agent can ask: a chat node that takes a connection, as the engine describes it. */
 export interface Provider {
@@ -186,7 +279,7 @@ export interface Provider {
 	readonly models: ProviderModels;
 }
 
-/** Whether the provider's node lists the model, as telemetry needs: a typed name is the user's own text. */
+/** Whether the provider offers the model, as telemetry needs: a typed name is the user's own text. */
 export function listsModel(provider: Provider, model: string): boolean {
 	return provider.models.kind === 'listed' && provider.models.offers.some((offer) => offer.model === model);
 }
@@ -194,7 +287,7 @@ export function listsModel(provider: Provider, model: string): boolean {
 /**
  * The model a turn asks among the providers the user can reach: the first of `wanted` whose provider
  * shows and takes it, else DEFAULT_MODEL while Anthropic shows, else the first provider that lists
- * models, at its node's default.
+ * models, at its default.
  *
  * @param providers - The providers the user can reach, in the picker's order.
  * @param wanted - The conversation's own model, then the user's last pick.

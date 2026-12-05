@@ -35,7 +35,7 @@ import { Answer, Question, agentConnectionsSection } from 'rocketride';
 import type { AgentConnections, AnswerError, CredentialRecord, PIPELINE_RESULT, PipelineConfig, RocketRideClient, ServiceDefinition, ServiceProperty, SUBMIT_RESULT } from 'rocketride';
 
 import { isAuthRequiredRefusal, pipelineKeyOf } from '../../tools/pipelines/authRequired';
-import { listsModel, ModelFailure, modelAmong, modelSetting, type ChatModel, type ModelChoice, type ModelOffer, type ModelRequest, type ModelResponse, type Provider, type ProviderId, type ProviderModels, type ProviderOffer } from './model';
+import { CURRENT_MODELS, listsModel, ModelFailure, modelAmong, modelSetting, type ChatModel, type ModelChoice, type ModelRequest, type ModelResponse, type Provider, type ProviderId, type ProviderModels, type ProviderOffer } from './model';
 import { messageOf, NOT_CONNECTED_MESSAGE, type ClientGetter } from './toolkits/common';
 import { readTokens, type Tokens } from './usage';
 
@@ -45,12 +45,6 @@ import { readTokens, type Tokens } from './usage';
 
 /** A provider's node is `llm_<provider id>`. */
 const SERVICE_PREFIX = 'llm_';
-
-/** The model branch every node offers for a name it does not list; the agent offers only listed ones. */
-const CUSTOM_MODEL = 'custom';
-
-/** How a node's model title marks a model its provider no longer serves. */
-const DEPRECATED_MARK = ' (deprecated)';
 
 /**
  * The providers among the engine's service definitions: every chat node (an LLM whose questions lane
@@ -71,23 +65,28 @@ function providerOf(name: string, service: ServiceDefinition): Provider | undefi
 	const credentials: unknown = service.credentials;
 	const credentialType = credentials && typeof credentials === 'object' && 'type' in credentials ? credentials.type : undefined;
 	if (!chats || typeof credentialType !== 'string' || credentialType === '') return undefined;
-	const models = modelsOf(service.properties?.find((property) => property.name === 'model'));
-	return models && { id: name.slice(SERVICE_PREFIX.length), title: service.title || name, credentialType, models };
+	const id = name.slice(SERVICE_PREFIX.length);
+	const field = service.properties?.find((property) => property.name === 'model');
+	const models = modelsOf(id, field);
+	return models && { id, title: service.title || name, credentialType, models };
 }
 
-/** A model field: an enum keyed by model id lists its models, but `custom` and deprecated ones; a plain text field takes any name. */
-function modelsOf(field: ServiceProperty | undefined): ProviderModels | undefined {
+/**
+ * A model field's models. An enum keyed by model id gives the provider's CURRENT_MODELS row, kept
+ * where the enum lists it, and with none kept, the node's own default alone. A plain text field
+ * takes any name.
+ */
+function modelsOf(provider: ProviderId, field: ServiceProperty | undefined): ProviderModels | undefined {
 	if (!field) return undefined;
-	const { enum: choices } = field;
+	const { enum: choices, default: fallback } = field;
 	if (!choices || typeof choices !== 'object') return field.type === 'string' ? { kind: 'typed' } : undefined;
-	const offers = Object.entries(choices).flatMap(([model, branch]): ModelOffer[] => {
-		const title: unknown = branch && typeof branch === 'object' && 'title' in branch ? branch.title : undefined;
-		const shown = typeof title === 'string' && title !== '' ? title : model;
-		return model === CUSTOM_MODEL || shown.endsWith(DEPRECATED_MARK) ? [] : [{ model, title: shown }];
-	});
-	if (offers.length === 0) return undefined;
-	const named = offers.find((offer) => offer.model === field.default) ?? offers[0];
-	return { kind: 'listed', offers, default: named.model };
+	const row = Object.hasOwn(CURRENT_MODELS, provider) ? CURRENT_MODELS[provider] : undefined;
+	const offers = row?.offers.filter(({ model }) => Object.hasOwn(choices, model)) ?? [];
+	if (row && offers.length > 0) return { kind: 'listed', offers, default: offers.some(({ model }) => model === row.default) ? row.default : offers[0].model };
+	if (typeof fallback !== 'string' || !Object.hasOwn(choices, fallback)) return undefined;
+	const branch: unknown = (choices as Record<string, unknown>)[fallback];
+	const title: unknown = branch && typeof branch === 'object' && 'title' in branch ? branch.title : undefined;
+	return { kind: 'listed', offers: [{ model: fallback, title: typeof title === 'string' && title !== '' ? title : fallback }], default: fallback };
 }
 
 /** Each client's providers: read once, as the canvas reads its node list, since the engine's nodes do not change under a page. */
@@ -138,7 +137,7 @@ async function readReach(c: RocketRideClient): Promise<Reach | null> {
  * and the turn finds out.
  *
  * @param wanted - The conversation's own model, then the user's last pick.
- * @returns The model, and whether its node lists it: telemetry names only those. Never rejects.
+ * @returns The model, and whether its provider lists it: telemetry names only those. Never rejects.
  */
 export async function turnModel(client: ClientGetter, wanted: readonly [ModelChoice, ModelChoice | undefined]): Promise<{ choice: ModelChoice; listed: boolean }> {
 	const c = client();
