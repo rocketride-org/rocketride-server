@@ -400,6 +400,8 @@ def _team_run(address, task_id):
         source=source,
         run_kind='deploy',
         rung='team',
+        # Where the run lives, as a running-snapshot row states it (TaskControl.run_identity)
+        run_identity=lambda: {'address': address, 'rung': 'team'},
         owner_kind='team',
         owner_id='team-1',
         owner='=team/team-1',

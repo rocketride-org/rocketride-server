@@ -14,25 +14,9 @@
 		"categories": [
 			"tools"
 		],
-		"mode": "subscription",
+		"mode": "free",
 		"authenticated": true,
-		"showStatusBar": true,
-		"billing": {
-			"plans": [
-				{
-					"nickname": "Free",
-					"amountCents": 0,
-					"currency": "usd",
-					"interval": "month"
-				},
-				{
-					"nickname": "Builder",
-					"amountCents": 15000,
-					"currency": "usd",
-					"interval": "month"
-				}
-			]
-		}
+		"showStatusBar": true
 	},
 	"scripts": {
 		"build": "rsbuild build",

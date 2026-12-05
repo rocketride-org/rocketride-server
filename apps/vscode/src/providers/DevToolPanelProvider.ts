@@ -240,7 +240,8 @@ export class DevToolPanelProvider {
 	 * @param appId - The tool's app id.
 	 * @param docKey - The host-document key ('' = the tool's single frame).
 	 * @param title - Tab title for a per-document panel (the tool names its
-	 *                documents); defaults to the tool's name.
+	 *                documents); defaults to the tool's name. An open
+	 *                per-document panel is retitled with it.
 	 * @param column - Where a NEW panel opens (`ViewColumn.Beside` for a
 	 *                 pipeline's node button); an open panel is then revealed
 	 *                 where it is, not moved. Absent = the first column, for
@@ -258,6 +259,9 @@ export class DevToolPanelProvider {
 			if (row && mounted !== undefined && row.registryVersion !== undefined && mounted !== row.registryVersion) {
 				existing.panel.dispose(); // onDidDispose clears the maps
 			} else {
+				// A per-document panel takes the title it is opened with NOW:
+				// the pipeline it belongs to may have been renamed since
+				if (title && docKey) existing.panel.title = title;
 				existing.panel.reveal(column === undefined ? vscode.ViewColumn.One : undefined);
 				return;
 			}
