@@ -959,11 +959,12 @@ _ZIP_MAX_MANIFEST = 1 * 1024 * 1024  # 1 MB — package.json read before the gua
 
 def env_file_refusal(entry: str) -> str:
     """
-    The one refusal for an app upload that carries a ``.env`` file (R456).
+    The one refusal for an upload (an app or a pipe bundle) that carries a ``.env`` file (R456).
 
     Shared by the deploy door (``_zip_guard``) and the build worker, worded
     as the SDK packers word theirs, so the developer reads the same sentence
-    whichever door refused.
+    whichever door refused. The SDK packers honour ``.gitignore``, so an
+    ignored file is a fix as good as a removed one.
 
     Args:
         entry: The zip entry (or packed path) that is a ``.env`` file.
@@ -972,13 +973,13 @@ def env_file_refusal(entry: str) -> str:
         The message, naming the entry.
     """
     return (
-        f'{entry} is a .env file: app uploads never include .env files. '
-        'Credentials live in Agent Connections; remove the file and deploy again.'
+        f'{entry} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
+        'Credentials live in Agent Connections; public build-time settings do not come from .env files.'
     )
 
 
 def _zip_guard(archive: Any) -> str:
-    """Reject unsafe archives (traversal, bombs, .env files); '' when acceptable.
+    """Reject unsafe archives (traversal, bombs, ':' names, .env files); '' when acceptable.
 
     The unpacked-size cap is measured on the ACTUAL decompressed bytes, not
     the central directory's declared ``file_size`` — that field is
@@ -992,7 +993,13 @@ def _zip_guard(archive: Any) -> str:
     version's ``source/`` tree is readable by store reviewers, and app
     credentials live in Agent Connections. Every entry is checked by name
     before any is decompressed, so the refusal names the file whatever else
-    the zip holds.
+    the zip holds. The guard serves the pipe-bundle door too
+    (``pipe_bundle.read_pipe_bundle``): a hand-made bundle could carry one.
+
+    An entry name holding ``:`` is refused first, for the same reason: the
+    store's path rule (``file_store.normalize_path``) refuses it at the
+    write, which runs after the registry row is allocated, so ``.env::$DATA``
+    or ``.env:x`` would otherwise burn a version number and fail late.
     """
     import zipfile
 
@@ -1002,6 +1009,8 @@ def _zip_guard(archive: Any) -> str:
     if len(names) > _ZIP_MAX_FILES:
         return f'zip contains too many files ({len(names)} > {_ZIP_MAX_FILES})'
     for name in names:
+        if ':' in name:
+            return f"{name}: a file name may not contain ':'."
         if is_env_file(name):
             return env_file_refusal(name)
     total = 0

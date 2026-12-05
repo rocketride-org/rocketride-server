@@ -52,11 +52,11 @@ export const DOCS_STAMP_FILE = '.version';
 
 /**
  * Gitignore entries every provisioned workspace carries: the vendored docs
- * and the whole `.env` family an app deploy refuses, keeping the secret-free
- * `.env.example` (its re-include follows `.env.*`, as git's last-match rule
- * needs).
+ * and the whole `.env` family an upload refuses, then the re-includes of the
+ * three secret-free templates (last: git's last matching pattern wins). The
+ * VS Code extension appends this same list (`agents/agent-manager.ts`).
  */
-export const GITIGNORE_ENTRIES = ['.rocketride/', '.env', '.env.*', '!.env.example', '*.env', '.envrc', '.flaskenv'] as const;
+export const GITIGNORE_ENTRIES = ['.rocketride/', '.env', '.env.*', '*.env', '.envrc', '.flaskenv', '!.env.example', '!.env.sample', '!.env.template'] as const;
 
 /** Progress line sink; consumers route it to their own output/logger. */
 export type ProgressSink = (line: string) => void;
@@ -354,9 +354,15 @@ export function installStub(workspaceRoot: string, stubSource: string, stubTarge
 }
 
 /**
- * Ensure the standard entries are git-ignored (the `.env` family, with a
- * committed `.env.example` re-included). Creates `.gitignore` when absent;
+ * Ensure the standard entries are git-ignored (the `.env` family, with the
+ * committed templates re-included). Creates `.gitignore` when absent;
  * appends only missing entries.
+ *
+ * The re-includes (`!` lines) must follow every ignore line that could match
+ * a template, as git's last match wins: when any ignore line is appended,
+ * all of the re-includes are appended after it, even those the file already
+ * holds earlier (a repeated line is harmless; a re-include left above a new
+ * `.env.*` would no longer apply).
  *
  * @param workspaceRoot - Workspace directory.
  * @returns True when `.gitignore` was created or updated.
@@ -365,7 +371,9 @@ export function ensureGitignore(workspaceRoot: string): boolean {
 	const gitignorePath = path.join(workspaceRoot, '.gitignore');
 	const existing = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, 'utf-8') : '';
 	const lines = existing.split(/\r?\n/).map((line) => line.trim());
-	const missing = GITIGNORE_ENTRIES.filter((entry) => !lines.includes(entry));
+	const ignores = GITIGNORE_ENTRIES.filter((entry) => !entry.startsWith('!') && !lines.includes(entry));
+	const negations = GITIGNORE_ENTRIES.filter((entry) => entry.startsWith('!') && (ignores.length > 0 || !lines.includes(entry)));
+	const missing = [...ignores, ...negations];
 	if (missing.length === 0) {
 		return false;
 	}

@@ -52,9 +52,19 @@ DOC_FILE_PATTERN = re.compile(r'^ROCKETRIDE_.*\.md$')
 DOCS_STAMP_FILE = '.version'
 
 # Gitignore entries every provisioned workspace carries: the vendored docs and
-# the whole .env family an app deploy refuses, keeping the secret-free
-# .env.example (its re-include follows .env.*, as git's last-match rule needs)
-GITIGNORE_ENTRIES = ('.rocketride/', '.env', '.env.*', '!.env.example', '*.env', '.envrc', '.flaskenv')
+# the whole .env family an upload refuses, then the re-includes of the three
+# secret-free templates (last: git's last matching pattern wins)
+GITIGNORE_ENTRIES = (
+    '.rocketride/',
+    '.env',
+    '.env.*',
+    '*.env',
+    '.envrc',
+    '.flaskenv',
+    '!.env.example',
+    '!.env.sample',
+    '!.env.template',
+)
 
 # Progress line sink; consumers route it to their own output/logger
 ProgressSink = Callable[[str], None]
@@ -407,8 +417,14 @@ def install_stub(workspace_root: str, stub_source: str, stub_target: str) -> boo
 def ensure_gitignore(workspace_root: str) -> bool:
     """
     Ensure the standard entries are git-ignored (the ``.env`` family, with
-    a committed ``.env.example`` re-included). Creates ``.gitignore`` when
+    the committed templates re-included). Creates ``.gitignore`` when
     absent; appends only missing entries.
+
+    The re-includes (``!`` lines) must follow every ignore line that could
+    match a template, as git's last match wins: when any ignore line is
+    appended, all of the re-includes are appended after it, even those the
+    file already holds earlier (a repeated line is harmless; a re-include
+    left above a new ``.env.*`` would no longer apply).
 
     Args:
         workspace_root: Workspace directory.
@@ -422,7 +438,9 @@ def ensure_gitignore(workspace_root: str) -> bool:
         with open(gitignore_path, 'r', encoding='utf-8') as f:
             existing = f.read()
     lines = [line.strip() for line in existing.splitlines()]
-    missing = [entry for entry in GITIGNORE_ENTRIES if entry not in lines]
+    ignores = [entry for entry in GITIGNORE_ENTRIES if not entry.startswith('!') and entry not in lines]
+    negations = [entry for entry in GITIGNORE_ENTRIES if entry.startswith('!') and (ignores or entry not in lines)]
+    missing = ignores + negations
     if not missing:
         return False
     next_content = (existing.rstrip() + '\n' + '\n'.join(missing) + '\n').lstrip('\n')

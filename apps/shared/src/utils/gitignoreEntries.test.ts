@@ -24,48 +24,85 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { appendGitignoreEntries, missingGitignoreEntries } from './gitignoreEntries';
+// The list the VS Code extension appends (agent-manager.ts imports the same
+// constant), so these tests exercise the real entries, not a stand-in
+import { GITIGNORE_ENTRIES } from '../../../../packages/client-common/typescript/src/provision';
 
-const ENTRIES = ['.rocketride/', '.env'] as const;
+const ENTRIES = GITIGNORE_ENTRIES;
 
-test('creates both entries in an empty .gitignore', () => {
-	assert.equal(appendGitignoreEntries('', ENTRIES), '.rocketride/\n.env\n');
+/** Every entry, one per line: what an empty file gains. */
+const ALL = `${ENTRIES.join('\n')}\n`;
+
+/** The three secret-free templates the list re-includes. */
+const TEMPLATES = ['.env.example', '.env.sample', '.env.template'];
+
+test('the real list ignores the whole .env family and re-includes the three templates last', () => {
+	for (const entry of ['.rocketride/', '.env', '.env.*', '*.env', '.envrc', '.flaskenv']) {
+		assert.ok(ENTRIES.includes(entry as (typeof ENTRIES)[number]), entry);
+	}
+	const negations = ENTRIES.filter((entry) => entry.startsWith('!'));
+	assert.deepEqual(negations, TEMPLATES.map((name) => `!${name}`));
+	assert.deepEqual(ENTRIES.slice(-negations.length), negations);
 });
 
-test('appends only the missing entry', () => {
-	assert.equal(appendGitignoreEntries('.rocketride/\n', ENTRIES), '.rocketride/\n.env\n');
+test('creates every entry in an empty .gitignore', () => {
+	assert.equal(appendGitignoreEntries('', ENTRIES), ALL);
+});
+
+test('appends only the missing ignore entries, then the re-includes', () => {
+	const rest = ENTRIES.filter((entry) => entry !== '.rocketride/');
+	assert.equal(appendGitignoreEntries('.rocketride/\n', ENTRIES), `.rocketride/\n${rest.join('\n')}\n`);
 });
 
 test('returns null when nothing is missing, so the caller can skip the write', () => {
-	assert.equal(appendGitignoreEntries('.rocketride/\n.env\n', ENTRIES), null);
+	assert.equal(appendGitignoreEntries(ALL, ENTRIES), null);
+});
+
+test('a missing re-include alone is appended without repeating the others', () => {
+	const existing = `${ENTRIES.filter((entry) => entry !== '!.env.sample').join('\n')}\n`;
+	assert.equal(appendGitignoreEntries(existing, ENTRIES), `${existing}!.env.sample\n`);
+});
+
+test('a .env* file that re-includes .env.example keeps it un-ignored after appending', () => {
+	// git's last match wins: the appended .env.* would re-ignore the template
+	// if its re-include stayed above it, so every re-include follows again
+	const existing = '.env*\n!.env.example\n';
+	const lines = (appendGitignoreEntries(existing, ENTRIES) ?? '').split('\n');
+	const lastIgnore = Math.max(lines.lastIndexOf('.env*'), lines.lastIndexOf('.env.*'));
+	for (const name of TEMPLATES) {
+		assert.ok(lines.lastIndexOf(`!${name}`) > lastIgnore, `!${name} follows every ignore line`);
+	}
+	assert.ok(lines.join('\n').startsWith(existing), "the user's text is kept verbatim");
 });
 
 test('preserves existing user content and trailing-newline shape', () => {
 	const existing = '# my project\nnode_modules/\ndist/\n';
-	assert.equal(appendGitignoreEntries(existing, ENTRIES), `${existing}.rocketride/\n.env\n`);
+	assert.equal(appendGitignoreEntries(existing, ENTRIES), `${existing}${ALL}`);
 });
 
 test('tolerates a missing trailing newline', () => {
-	assert.equal(appendGitignoreEntries('node_modules/', ENTRIES), 'node_modules/\n.rocketride/\n.env\n');
+	assert.equal(appendGitignoreEntries('node_modules/', ENTRIES), `node_modules/\n${ALL}`);
 });
 
 test('whitespace-only content does not gain a leading blank line', () => {
 	// Regression: trimming the content but testing the UNtrimmed string for the
 	// separator emitted a leading newline here.
-	assert.equal(appendGitignoreEntries('   ', ENTRIES), '   \n.rocketride/\n.env\n');
+	assert.equal(appendGitignoreEntries('   ', ENTRIES), `   \n${ALL}`);
 });
 
 test("preserves the user's trailing blank lines verbatim", () => {
 	// A hand-edited .gitignore is the user's file. Adding one entry must not
 	// silently reformat the rest of it.
 	const existing = 'node_modules/\n\n\n';
-	assert.equal(appendGitignoreEntries(existing, ENTRIES), `${existing}.rocketride/\n.env\n`);
+	assert.equal(appendGitignoreEntries(existing, ENTRIES), `${existing}${ALL}`);
 });
 
 test('ignores trailing whitespace but treats leading spaces as part of the pattern', () => {
 	// Git strips only unescaped TRAILING spaces from a pattern; an indented
 	// `  .env` is a different pattern and must not suppress the real rule.
-	assert.deepEqual(missingGitignoreEntries('.env  \n', ENTRIES), ['.rocketride/']);
-	assert.deepEqual(missingGitignoreEntries('  .env\n', ENTRIES), ['.rocketride/', '.env']);
+	const pair = ['.rocketride/', '.env'];
+	assert.deepEqual(missingGitignoreEntries('.env  \n', pair), ['.rocketride/']);
+	assert.deepEqual(missingGitignoreEntries('  .env\n', pair), ['.rocketride/', '.env']);
 });
 
 test('does not treat .env.example as covering .env', () => {

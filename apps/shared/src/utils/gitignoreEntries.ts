@@ -53,9 +53,19 @@ export function missingGitignoreEntries(content: string, entries: readonly strin
  * reformatting someone's `.gitignore` while adding one line to it is the kind
  * of thing that makes a tool untrustworthy. A separating newline is added only
  * when the content does not already end in one.
+ *
+ * Re-includes (`!` entries) must follow every ignore line that could match
+ * what they re-include, as git's last match wins: when any ignore entry is
+ * appended, all of the re-include entries are appended after it, even those
+ * the file already holds earlier (a repeated line is harmless; a re-include
+ * left above a new `.env.*` would no longer apply). List the re-includes
+ * last in `entries`.
  */
 export function appendGitignoreEntries(content: string, entries: readonly string[]): string | null {
-	const missing = missingGitignoreEntries(content, entries);
+	const absent = missingGitignoreEntries(content, entries);
+	const ignores = absent.filter((entry) => !entry.startsWith('!'));
+	const negations = entries.filter((entry) => entry.startsWith('!') && (ignores.length > 0 || absent.includes(entry)));
+	const missing = [...ignores, ...negations];
 	if (missing.length === 0) {
 		return null;
 	}

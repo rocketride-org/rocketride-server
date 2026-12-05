@@ -985,6 +985,8 @@ registerAppPack({
 	MAX_ICON_BYTES,
 	MAX_README_IMAGE_BYTES,
 	collectPackedFiles,
+	isEnvFile,
+	envFileRefusal,
 	readIncludeEntries,
 	packAppSource,
 	verifyAppSource,

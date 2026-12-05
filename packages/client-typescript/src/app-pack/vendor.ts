@@ -135,19 +135,21 @@ export function ensureWorkspaceFile(workspaceRoot: string, log: VendorLog = sile
  * names the deploy pack refuses, with the secret-free `.env.example` kept),
  * the vendored platform packages and docs (.rocketride/), and the
  * dependency trees and build output the root install and app builds produce
- * at every depth. The `!.env.example` re-include follows `.env.*` in this
- * order, as git's last-match rule needs.
+ * at every depth. The re-includes of the three secret-free templates (`!`
+ * lines) come LAST, as git's last-match rule needs.
  */
 const WORKSPACE_IGNORES: ReadonlyArray<{ line: string; spellings: string[] }> = [
 	{ line: '.env', spellings: ['.env', '/.env'] },
 	{ line: '.env.*', spellings: ['.env.*', '/.env.*'] },
-	{ line: '!.env.example', spellings: ['!.env.example', '!/.env.example'] },
 	{ line: '*.env', spellings: ['*.env'] },
 	{ line: '.envrc', spellings: ['.envrc', '/.envrc'] },
 	{ line: '.flaskenv', spellings: ['.flaskenv', '/.flaskenv'] },
 	{ line: '.rocketride/', spellings: ['.rocketride', '.rocketride/', '/.rocketride', '/.rocketride/'] },
 	{ line: '**/node_modules/', spellings: ['node_modules', 'node_modules/', '**/node_modules', '**/node_modules/'] },
 	{ line: '**/dist/', spellings: ['dist', 'dist/', '**/dist', '**/dist/'] },
+	{ line: '!.env.example', spellings: ['!.env.example', '!/.env.example'] },
+	{ line: '!.env.sample', spellings: ['!.env.sample', '!/.env.sample'] },
+	{ line: '!.env.template', spellings: ['!.env.template', '!/.env.template'] },
 ];
 
 /**
@@ -158,6 +160,11 @@ const WORKSPACE_IGNORES: ReadonlyArray<{ line: string; spellings: string[] }> = 
  * Conservative with the user-owned file: a missing file is created; an
  * existing file only gains the patterns it does not already carry (checked
  * against the common spellings), appended at the end under one comment.
+ * The re-includes (`!` lines) must follow every ignore line that could match
+ * a template, as git's last match wins: when any ignore line is appended,
+ * all of the re-includes are appended after it, even those the file already
+ * holds earlier (a repeated line is harmless; a re-include left above a new
+ * `.env.*` would no longer apply).
  *
  * @param workspaceRoot - The workspace folder owning .gitignore.
  * @param log - Per-step narration.
@@ -167,7 +174,10 @@ export function ensureWorkspaceGitignore(workspaceRoot: string, log: VendorLog =
 	const ignorePath = path.join(workspaceRoot, '.gitignore');
 	const existing = fs.existsSync(ignorePath) ? fs.readFileSync(ignorePath, 'utf8') : '';
 	const lines = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
-	const missing = WORKSPACE_IGNORES.filter((w) => !w.spellings.some((s) => lines.has(s))).map((w) => w.line);
+	const covered = (w: { spellings: string[] }): boolean => w.spellings.some((s) => lines.has(s));
+	const ignores = WORKSPACE_IGNORES.filter((w) => !w.line.startsWith('!') && !covered(w));
+	const negations = WORKSPACE_IGNORES.filter((w) => w.line.startsWith('!') && (ignores.length > 0 || !covered(w)));
+	const missing = [...ignores, ...negations].map((w) => w.line);
 	if (missing.length === 0) return [];
 	// step: append only what is missing, under one explanatory comment
 	const block = `${existing && !existing.endsWith('\n') ? '\n' : ''}${existing ? '\n' : ''}# RocketRide workspace: credentials, vendored packages, dependencies and build output\n${missing.join('\n')}\n`;

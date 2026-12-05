@@ -655,20 +655,124 @@ def test_is_env_file_allows_the_templates_and_lookalikes(path):
     assert is_env_file(path) is False
 
 
+def _env_refusal(entry):
+    """The refusal every door and packer words for an upload carrying a .env file (R456)."""
+    return (
+        f'{entry} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
+        'Credentials live in Agent Connections; public build-time settings do not come from .env files.'
+    )
+
+
+def _raw_zip(entries):
+    """An app source zip whose extra entry names are written VERBATIM.
+
+    ``zipfile`` rewrites ``os.sep`` to ``/`` when it builds a ``ZipInfo``
+    from a name (so on Windows ``writestr('a\\\\b')`` stores ``a/b``);
+    setting ``filename`` after construction keeps a backslash or a
+    trailing slash exactly as a hand-made zip would carry it. A name
+    listed twice is written twice (a duplicate entry).
+
+    Args:
+        entries: ``[(name, content)]`` in zip order.
+
+    Returns:
+        The zip bytes.
+    """
+    import warnings
+
+    buffer = io.BytesIO(_app_zip())
+    with zipfile.ZipFile(buffer, 'a') as archive, warnings.catch_warnings():
+        warnings.simplefilter('ignore')  # zipfile warns on a duplicate name
+        for name, content in entries:
+            info = zipfile.ZipInfo('placeholder')
+            info.filename = name
+            archive.writestr(info, content)
+    return buffer.getvalue()
+
+
+def _entry_as_read(data, name):
+    """The entry name as the server's ``zipfile`` reads it back (Windows turns ``\\\\`` into ``/``)."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return next(n for n in archive.namelist() if n.replace('\\', '/') == name.replace('\\', '/'))
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize('entry', [p for p in _ENV_FILES if '\\' not in p])
+@pytest.mark.parametrize('entry', _ENV_FILES)
 async def test_add_refuses_an_upload_carrying_a_env_file(registry, content_store, entry):
-    """A zip carrying a .env file is refused whole, naming the entry, before any row or byte is stored (R456)."""
+    """A zip carrying a .env file is refused whole, naming the entry, before any row or byte is stored (R456).
+
+    Backslash names are written verbatim (``_raw_zip``), so the door sees
+    them as a hand-made zip carries them on every platform.
+    """
     conn = _FakeConn()
-    result = await handle_app_add(conn, _add_request(data=_app_zip(files={entry: 'OPENAI_API_KEY=sk-secret'})))
+    data = _raw_zip([(entry, 'OPENAI_API_KEY=sk-secret')])
+    result = await handle_app_add(conn, _add_request(data=data))
 
     assert result['success'] is False
-    assert result['message'] == (
-        f'{entry} is a .env file: app uploads never include .env files. '
-        'Credentials live in Agent Connections; remove the file and deploy again.'
-    )
+    assert result['message'] == _env_refusal(_entry_as_read(data, entry))
     assert registry.publish_calls == []
     assert _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'entries, named',
+    [
+        # A directory entry named .env (trailing slash): the folder alone is refused
+        ([('cfg/.env/', '')], 'cfg/.env/'),
+        # Backslash separators all the way down, under a .env folder
+        ([('cfg\\.env\\settings.json', '{}')], 'cfg\\.env\\settings.json'),
+        # The same .env entry twice: refused by name, not passed on the second copy
+        ([('.env.local', 'A=1'), ('.env.local', 'A=2')], '.env.local'),
+        # A benign duplicate does not hide a .env file behind it
+        ([('src/util.ts', 'x'), ('src/util.ts', 'y'), ('prod.env', 'A=1')], 'prod.env'),
+    ],
+)
+async def test_add_refuses_a_env_file_in_any_entry_shape(registry, content_store, entries, named):
+    """Directory entries, backslash names and duplicate entries are all read by the one rule (R456)."""
+    conn = _FakeConn()
+    data = _raw_zip(entries)
+    result = await handle_app_add(conn, _add_request(data=data))
+
+    assert result['success'] is False
+    assert result['message'] == _env_refusal(_entry_as_read(data, named))
+    assert registry.publish_calls == []
+    assert _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('entry', ['.env::$DATA', '.env:x', 'src/a:b.ts', 'docs/README.md:Zone.Identifier'])
+async def test_add_refuses_an_entry_name_holding_a_colon_before_anything_is_stored(registry, content_store, entry):
+    """A ':' in an entry name is refused at the guard, not at the store write after a version is allocated."""
+    conn = _FakeConn()
+    result = await handle_app_add(conn, _add_request(data=_raw_zip([(entry, 'x')])))
+
+    assert result['success'] is False
+    assert result['message'] == f"{entry}: a file name may not contain ':'."
+    assert registry.publish_calls == []
+    assert _written(content_store) == {}
+
+
+@pytest.mark.parametrize(
+    'entry, message',
+    [
+        ('sample.env', _env_refusal('sample.env')),
+        ('docs/.env.local', _env_refusal('docs/.env.local')),
+        ('.env:x', ".env:x: a file name may not contain ':'."),
+    ],
+)
+def test_a_pipe_bundle_is_refused_by_the_same_guard(entry, message):
+    """The pipe-bundle door shares ``_zip_guard``: a hand-made bundle carrying a .env file or a ':' name is refused."""
+    import re
+
+    from ai.account.pipe_bundle import read_pipe_bundle
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('docBrain.pipe', json.dumps({'project_id': 'docBrain', 'name': 'Doc Brain', 'components': []}))
+        archive.writestr(entry, 'OPENAI_API_KEY=sk-secret')
+    with pytest.raises(ValueError, match=f'^{re.escape(message)}$'):
+        read_pipe_bundle(buffer.getvalue())
 
 
 @pytest.mark.asyncio

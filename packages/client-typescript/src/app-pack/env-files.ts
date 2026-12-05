@@ -78,5 +78,5 @@ export function isEnvFile(path: string): boolean {
  * @returns The message, naming the file.
  */
 export function envFileRefusal(path: string): string {
-	return `${path} is a .env file: app uploads never include .env files. Credentials live in Agent Connections; remove the file and deploy again.`;
+	return `${path} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. Credentials live in Agent Connections; public build-time settings do not come from .env files.`;
 }

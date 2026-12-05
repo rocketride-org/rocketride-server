@@ -149,8 +149,8 @@ async def test_add_app_caller_project_id_wins(sent, tmp_path):
 def _env_refusal(path):
     """The refusal the packer and the server's deploy door both word."""
     return (
-        f'{path} is a .env file: app uploads never include .env files. '
-        'Credentials live in Agent Connections; remove the file and deploy again.'
+        f'{path} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
+        'Credentials live in Agent Connections; public build-time settings do not come from .env files.'
     )
 
 
@@ -214,6 +214,21 @@ async def test_add_app_refuses_a_env_file_before_anything_is_sent(sent, tmp_path
     report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
     assert report.ok is False
     assert any(c.id == 'env-files' and not c.ok and c.note == _env_refusal(f'apps/clock/{name}') for c in report.checks)
+
+
+def test_pack_refuses_a_env_file_an_include_entry_carries(tmp_path):
+    """An env file pulled in by an ``appManifest.include`` entry is refused like one under the app root."""
+    _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', 'include': ['shared']})
+    os.makedirs(os.path.join(str(tmp_path), 'shared'))
+    with open(os.path.join(str(tmp_path), 'shared', '.ENV'), 'w', encoding='utf-8') as f:
+        f.write('SECRET=1\n')
+
+    with pytest.raises(ValueError) as refused:
+        _app_pack.pack_app_source(str(tmp_path), 'apps/clock')
+
+    assert str(refused.value) == _env_refusal('shared/.ENV')
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    assert any(c.id == 'env-files' and not c.ok and c.note == _env_refusal('shared/.ENV') for c in report.checks)
 
 
 def test_pack_carries_the_template_and_a_gitignored_env_stays_out(tmp_path):
