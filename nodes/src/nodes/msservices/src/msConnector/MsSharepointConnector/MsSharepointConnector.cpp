@@ -456,7 +456,7 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
             if (!siteId.empty()) return siteId;
         }
     }
-    return MONERR(warning, Ec::Warning, "Site with name:", siteName,
+    return MONERR(warning, Ec::NotFound, "Site with name:", siteName,
                   " not found");
 }
 
@@ -1191,9 +1191,13 @@ ErrorOr<Text> MsSharepointNode::getItemId(const Text &siteId,
 
     auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
                                      SHAREPOINT_MAX_RETRIES);
-    if (ccode.hasCcode() ||
-        ccode.value().status_code() != web::http::status_codes::OK)
-        return MONERR(warning, Ec::Warning, "Item not found", siteId, path);
+    // Graph's 404 is "not there" (Ec::NotFound, which the scan does not
+    // report as a failure); a request that failed is the scan's error
+    if (ccode.hasCcode())
+        return MONERR(warning, Ec::Warning, "Item lookup failed:", path, "-",
+                      ccode.ccode().message());
+    if (ccode.value().status_code() != web::http::status_codes::OK)
+        return MONERR(warning, Ec::NotFound, "Item not found", siteId, path);
     response = ccode.value();
 
     web::json::value jsonData = extract_data<web::json::value>(

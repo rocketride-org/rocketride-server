@@ -690,10 +690,14 @@ TEST_CASE(
             graph.clear();
             size_t added = 0;
             engine::store::Path path{"Archive/Documents"};
-            (void)(*endpoint)->scanObjects(path, [&](Entry &) -> Error {
-                ++added;
-                return {};
-            });
+            auto scanned =
+                (*endpoint)->scanObjects(path, [&](Entry &) -> Error {
+                    ++added;
+                    return {};
+                });
+            // The path's error, never an empty success
+            REQUIRE(scanned);
+            REQUIRE(!(scanned == Ec::NotFound));
             REQUIRE(added == 0);
             // Asked once: an answer of another shape is not sent again
             auto requests = graph.requests();
@@ -964,5 +968,39 @@ TEST_CASE(
         std::vector<Text> files;
         auto scanned = scanDrive(*endpoint, files);
         REQUIRE(scanned == Ec::ShortRead);
+    }
+}
+
+TEST_CASE(
+    "sharepoint: a first page that fails is the scan's error; Graph's 404 is "
+    "an empty path",
+    "[review-308]") {
+    // A first page that failed through its retries returned Ec::Warning,
+    // which scanObjects logged at trace level: the scan succeeded with
+    // nothing emitted. The scanner reports a path's error ("Scanning path
+    // failed") and goes on with the next path
+    using namespace msservices_test;
+    auto drive = std::make_shared<PagedDrive>();
+    test::StandInProxy graph{pagedDriveHandler(drive)};
+    REQUIRE(graph);
+    drive->base = graph.url();
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    SECTION("throttled through every retry: the scan's error") {
+        drive->pages = {throttled()};
+        std::vector<Text> files;
+        auto scanned = scanDrive(*endpoint, files);
+        REQUIRE(scanned);
+        REQUIRE(!(scanned == Ec::NotFound));
+        REQUIRE(files.empty());
+    }
+
+    SECTION("Graph's 404 for the listing: an empty path, no error") {
+        drive->pages = {reply(404, R"({"error": {"code": "itemNotFound"}})")};
+        std::vector<Text> files;
+        REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
+        REQUIRE(files.empty());
     }
 }

@@ -47,12 +47,17 @@ Error IFilterEndpoint::scanObjects(Path &path,
 
     if (auto ccode = m_msSharepointNode->getItems(
             path, callback, setSyncTokenFn, getSyncTokenFn)) {
-        // A listing that stopped part way fails the scan: a scan that read
-        // only some of its pages must not report success. Any other failure
-        // is logged and the scan goes on, as it always has
-        if (MsNode::isCutShort(ccode)) return ccode;
-        LOGT("Failed to scan path '{}': {}", path, ccode);
-        return {};
+        // Graph's own "not there" (a site, item or listing it answers 404
+        // for) is logged and the path scanned as empty. Any other failure
+        // (a request that failed through its retries, an answer of another
+        // shape, a listing that stopped part way) is the path's error: the
+        // scanner reports it ("Scanning path failed") and goes on with the
+        // next path; a scan that read nothing must not report success
+        if (ccode == Ec::NotFound) {
+            LOGT("Nothing to scan at path '{}': {}", path, ccode);
+            return {};
+        }
+        return ccode;
     }
 
     return {};

@@ -746,10 +746,14 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
     auto ccode = requestWithCallBack(
         requestCallBack, CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA, MS_MAX_RETRIES);
 
-    // Error or response code is NOTFOUND
-    if (ccode.hasCcode() ||
-        ccode.value().status_code() == web::http::status_codes::NotFound)
-        return MONERR(warning, Ec::Warning, "Items not found", url);
+    // Graph's 404 is "not there" (Ec::NotFound); a first page that failed
+    // (its retries spent) is the listing's error, which the scan reports:
+    // it was an empty success before
+    if (ccode.hasCcode())
+        return MONERR(warning, Ec::Warning, "A Microsoft Graph listing failed:",
+                      ccode.ccode().message());
+    if (ccode.value().status_code() == web::http::status_codes::NotFound)
+        return MONERR(warning, Ec::NotFound, "Items not found", url);
 
     http_response response = ccode.value();
 
