@@ -175,7 +175,7 @@ pipeline starts:
 {
 	"id": "webhook_1",
 	"provider": "webhook",
-	"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "webhook" }
+	"config": { "hideForm": true, "mode": "Source", "type": "webhook" }
 }
 ```
 
@@ -342,8 +342,7 @@ As a pipeline step (adapted from the shipped round-trip template):
 		"baseUrl": "${ROCKETRIDE_N8N_URL}",
 		"apiKey": "${ROCKETRIDE_N8N_KEY}",
 		"workflow": "my-workflow-path",
-		"mode": "sync",
-		"parameters": {}
+		"mode": "sync"
 	},
 	"input": [{ "lane": "text", "from": "webhook_1" }]
 }
@@ -412,14 +411,15 @@ in on typed lanes, and the pipeline's first answer is automatically sent back to
 ### Setup
 
 1. Message `@BotFather` on Telegram, run `/newbot`, and copy the bot token it issues.
-2. Put the token in `.env` as a `ROCKETRIDE_*` variable so it substitutes server-side
+2. Store the token as a `ROCKETRIDE_*` variable (server-side, or in `.env` in a local
+   checkout) and reference it as `${ROCKETRIDE_*}` so it substitutes server-side
    (ROCKETRIDE_PIPELINES.md §Environment variable substitution). The bot token is the
    `telegram` node's own field; it is not a connection.
 3. Author the pipeline with a `telegram` source.
 4. Create or choose an OpenAI connection in Settings > Agent Connections and choose it for the
    LLM node (`llm_openai_1` below): the LLM node takes its key from that connection, and its
-   `openai-4o` profile sets none. Over MCP, `list_integrations` gives the setup steps. Then
-   start the pipeline.
+   config sets none. Over MCP, `list_integrations` gives the setup steps. Then start the
+   pipeline.
 
 Node configuration (fields live under `config.parameters`):
 
@@ -441,8 +441,6 @@ A complete minimal Q&A bot (`telegram -> question -> llm -> response_answers`; t
 			"id": "telegram_1",
 			"provider": "telegram",
 			"config": {
-				"hideForm": true,
-				"mode": "Source",
 				"type": "telegram",
 				"parameters": {
 					"botToken": "${ROCKETRIDE_TELEGRAM_TOKEN}",
@@ -453,17 +451,13 @@ A complete minimal Q&A bot (`telegram -> question -> llm -> response_answers`; t
 		{
 			"id": "question_1",
 			"provider": "question",
-			"config": { "type": "question" },
+			"config": {},
 			"input": [{ "lane": "text", "from": "telegram_1" }]
 		},
 		{
 			"id": "llm_openai_1",
 			"provider": "llm_openai",
-			"config": {
-				"profile": "openai-4o",
-				"openai-4o": {},
-				"parameters": {}
-			},
+			"config": { "model": "gpt-4o" },
 			"input": [{ "lane": "questions", "from": "question_1" }]
 		},
 		{
@@ -473,11 +467,15 @@ A complete minimal Q&A bot (`telegram -> question -> llm -> response_answers`; t
 			"input": [{ "lane": "answers", "from": "llm_openai_1" }]
 		}
 	],
+	"source": "telegram_1",
 	"project_id": "REPLACE-WITH-A-FRESH-GUID",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
 	"version": 1
 }
 ```
+
+The `telegram` schema declares no `mode`, so the top-level `source` names the entry point.
+`llm_openai_1` holds no key: choose an OpenAI connection for it in Settings > Agent Connections.
 
 ### Message routing
 
@@ -582,7 +580,7 @@ when the pipeline starts, so it never reaches the browser, the agent, or the pip
 	"config": {
 		"type": "tool_http_request",
 		"authType": "bearer",
-		"authToken": "${ROCKETRIDE_GITHUB_TOKEN}",
+		"bearer": { "authToken": "${ROCKETRIDE_GITHUB_TOKEN}" },
 		"urlWhitelist": [{ "whitelistPattern": "^https://api\\.github\\.com(?:/|$)" }],
 		"defaultHeaders": [{ "headerName": "Accept", "headerValue": "application/vnd.github+json" }]
 	},
@@ -695,8 +693,7 @@ Notes for reliable CI runs:
   teardown failures. Per-file upload failures are reported in the output summary
   (`Failed uploads: N`) but do **not** flip the exit code — keep the fixture small and
   known-good, or grep the log if you need a per-file gate.
-- **Output is a TTY monitor** (box-style frames with ANSI codes) — noisy in a CI log but
-  harmless. Do **not** use `status` in CI: it monitors continuously until interrupted.
+- **Output is plain lines.** Every command is one-shot, and the CLI has no monitor command.
   For richer assertions drive the SDK directly (ROCKETRIDE_typescript_API.md §8 Events &
   Monitoring).
 - An alternative HTTP-level smoke for an always-on deployment: `curl` its webhook URL with
@@ -708,8 +705,8 @@ Notes for reliable CI runs:
 
 - **Authoring the pipelines these integrations expose** — ROCKETRIDE_PIPELINES.md
   (file format, lanes, source/response nodes, env substitution) and
-  ROCKETRIDE_COMPONENT_REFERENCE.md (node catalog; per-node schemas live in
-  `.rocketride/schema/<name>.json`).
+  ROCKETRIDE_COMPONENT_REFERENCE.md (node catalog; `getService(name)` returns a node's
+  schema, and a local checkout copies it to `.rocketride/schema/<name>.json`).
 - **Driving pipelines from your own code** — ROCKETRIDE_python_API.md /
   ROCKETRIDE_typescript_API.md, §3 Pipeline Execution and §4 Sending Data; the full CLI
   reference is §15 of the TypeScript doc.

@@ -42,7 +42,7 @@
  * surface is the only host-rendered piece, passed in as a slot.
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { TabControl } from 'shell';
 import type { ViewMenu } from 'shell';
 import { DesignView } from './panels/design/DesignView';
@@ -54,8 +54,8 @@ import type { AppBuilderStage, AppSummary, IAppBuilderHost } from '../../types';
 // TYPES
 // =============================================================================
 
-/** The prefs key holding the active activity view. */
-const STAGE_PREF_KEY = 'stage';
+/** The prefs key holding the active activity view; the agent's show_view writes it too. */
+export const STAGE_PREF_KEY = 'stage';
 
 /**
  * Maps a persisted stage to the CURRENT vocabulary, defaulting to the landing
@@ -131,6 +131,14 @@ export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
 	// Builder UI pref, read synchronously off the host's prefs partition.
 	// Both hosts used to carry identical stage plumbing of their own.
 	const [stage, setStage] = useState<AppBuilderStage>(() => normalizeStage(host.getPref?.(STAGE_PREF_KEY)));
+	// The stage follows its pref live, so a write from outside this screen (the agent showing Design) moves
+	// an open builder too. The first read catches a write that landed between render and subscribe.
+	// Hosts without live prefs (VS Code) read it once more here and never again.
+	useEffect(() => {
+		const follow = (): void => setStage(normalizeStage(host.getPref?.(STAGE_PREF_KEY)));
+		follow();
+		return host.subscribePrefs?.(follow);
+	}, [host]);
 
 	// The activity views (named-pipes mockups 1.x, 2026-11-16): Design lands
 	// first; Package describes the app, Store included, in side tabs.
