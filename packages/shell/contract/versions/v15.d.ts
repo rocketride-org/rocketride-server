@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-05T17:10:38.251Z
-// Source commit: 0ebc2dc47341e6717431f0d0c59f90b53220fd45
+// Generated:     2026-12-05T18:16:30.288Z
+// Source commit: f70b998ad5f905716088cf1bc8df0dc7359f521d
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1860,6 +1860,8 @@ export interface CredentialTypeInfo {
     description: string;
     /** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
     fields: Record<string, unknown>[];
+    /** True on a type whose scopes may be patterns (a storage type: `*` is every bucket in the account); absent otherwise. */
+    scopePatterns?: boolean;
 }
 /** One level, addressed: a team level names its team. */
 export type ConnectionLevel = {
