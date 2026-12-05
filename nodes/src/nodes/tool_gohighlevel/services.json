@@ -12,19 +12,18 @@
 	"description": ["Exposes the GoHighLevel (LeadConnector) v2 REST API as agent tools.", "Covers contacts, notes, tasks, opportunities, pipelines, conversations, messages,", "calendars, appointments, custom fields, custom values, tags, businesses and users."],
 	"tile": ["GoHighLevel${parameters.gohighlevel.locationId ? ': ' + parameters.gohighlevel.locationId : ''}"],
 	"lanes": {},
+	//
+	// Optional:
+	//		Local property definitions. The Private Integration Token is the
+	//		node's connection's (see "credentials"), never its config's; the
+	//		location id it is scoped to stays a field of the node's, since
+	//		every tool places it in its own request (query, body or path).
+	//
 	"propertyDefinitions": {
-		"gohighlevel.privateIntegrationToken": {
-			"type": "string",
-			"title": "Private Integration Token",
-			"description": "Sub-account Private Integration Token (Settings -> Private Integrations), sent as <code>Authorization: Bearer</code>. It starts with <code>pit-</code>. Agency tokens, OAuth access tokens and v1 API keys are not supported: one token reaches exactly one sub-account, so N sub-accounts need N node instances.",
-			"secret": true,
-			"env": "ROCKETRIDE_GOHIGHLEVEL_TOKEN",
-			"required": true
-		},
 		"gohighlevel.locationId": {
 			"type": "string",
 			"title": "Location ID",
-			"description": "The sub-account (location) this node operates on, from Settings -> Business Profile. The token is opaque, so the location cannot be derived from it. Without this value GoHighLevel answers <code>403</code> with a message that blames the token rather than the missing parameter.",
+			"description": "The sub-account (location) this node operates on, from Settings -> Business Profile: the one the connection's Private Integration Token belongs to. The token is opaque, so the location cannot be derived from it. Without this value GoHighLevel answers <code>403</code> with a message that blames the token rather than the missing parameter.",
 			"required": true
 		},
 		"gohighlevel.readOnly": {
@@ -86,20 +85,57 @@
 			]
 		}
 	},
-	"properties": ["type", "gohighlevel.privateIntegrationToken", "gohighlevel.locationId", "gohighlevel.readOnly", "gohighlevel.toolGroups", "gohighlevel.allowRawRequest"],
+	"properties": ["type", "gohighlevel.locationId", "gohighlevel.readOnly", "gohighlevel.toolGroups", "gohighlevel.allowRawRequest"],
+	//
+	// Optional:
+	//		The connection this node reaches GoHighLevel with: a keyring
+	//		connection of the shared "gohighlevel" type
+	//		(core/services.credentials.json), which holds the sub-account
+	//		Private Integration Token. The node's config names none and holds
+	//		no token: each level (a person, a team, the workspace) chooses a
+	//		connection for the node, and the egress proxy writes its token into
+	//		each request as Authorization: Bearer.
+	//
+	"credentials": { "type": "gohighlevel" },
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its secret fields, as rrext_credentials create takes them (${NAME}
+	//		reads the environment). The location id is the node's own field.
+	//
+	"test": {
+		"profiles": ["default"],
+		"config": { "locationId": "mock-location-for-tests" },
+		// A dummy token: the case only starts the node, it sends no request
+		"connection": { "secretFields": { "apikey": "pit-mock-gohighlevel-placeholder-for-tests" } }, // gitleaks:allow
+		"outputs": [],
+		"cases": [
+			{
+				"name": "GoHighLevel smoke test (placeholder token)",
+				"text": "test query"
+			}
+		]
+	},
+	//
+	// Optional:
+	//		A pipe saved with a token converts: the token is dropped with a
+	//		warning (a person chooses a connection for the node); the location
+	//		id and the call settings are kept. GoHighLevel has one API host, so
+	//		there is no stored region or endpoint to name.
+	//
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
 				"title": "GoHighLevel",
-				"privateIntegrationToken": "",
 				"locationId": "",
 				"readOnly": false,
 				"toolGroups": [],
 				"allowRawRequest": true
 			}
 		},
-		"dropped": []
+		"dropped": ["privateIntegrationToken"]
 	}
 }

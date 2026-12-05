@@ -47,7 +47,6 @@ from rocketlib import IInstanceBase, tool_function
 
 from ai.common.utils import require_str
 
-from .gohighlevel_client import redact_payload
 from .IGlobal import IGlobal
 from .tool_groups import RAW_REQUEST_TOOL
 from .tools._base import OBJ
@@ -79,6 +78,41 @@ from .tools import (
 #: quietly widening the promise.
 _SAFE_METHODS = {'GET'}
 _ALLOWED_METHODS = {'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'}
+
+#: The one sentence a path the ``request`` tool will not send is refused with. It names the
+#: rule and never echoes the path, which may name another host.
+PATH_REFUSED = (
+    'request: "path" must be a path on the GoHighLevel API that starts with a single "/", such as '
+    '"/contacts/": no scheme or host, no "//" prefix, no backslash, no "@" before the query, no ".." '
+    'and no encoded "/" or "\\"'
+)
+
+#: ``%2f`` and ``%5c`` in any case: an encoded "/" or "\", which a server may decode into a separator.
+_ENCODED_SEPARATOR = re.compile(r'%(2f|5c)', re.IGNORECASE)
+
+
+def _path_is_on_the_api(path: str) -> bool:
+    """Whether a ``request`` path can only address GoHighLevel's API, under the connection's URL.
+
+    The path is appended to the connection's URL at the egress proxy, and the session sends to the
+    proxy's origin only; this refuses, before anything is sent, every spelling that could still
+    steer a URL parser (the node's, the proxy's or GoHighLevel's) toward another host or path
+    root: a scheme or an absolute URL, a ``//host`` prefix, a backslash (read as a slash by some
+    parsers), an ``@`` before the query (userinfo), a ``..`` segment and an encoded ``/`` or ``\\``.
+    The query string may carry anything else but a URL: ``://`` is refused anywhere, as it was before.
+
+    Args:
+        path: The path the agent gave.
+
+    Returns:
+        True when the path may be sent.
+    """
+    route = path.split('?', 1)[0]
+    if not path.startswith('/') or path.startswith('//'):
+        return False
+    if '://' in path or '\\' in path:
+        return False
+    return '@' not in route and '..' not in route and not _ENCODED_SEPARATOR.search(route)
 
 
 class IInstance(
@@ -165,7 +199,9 @@ class IInstance(
                     'description': (
                         'Path relative to the API root, starting with a slash: for example "/contacts/", '
                         '"/opportunities/pipelines" or "/locations/<locationId>/customValues". Do not include '
-                        'the host. A trailing slash is load-bearing on several endpoints, and so is casing: '
+                        'the host: a path that does not start with a single slash, or carries a scheme, a '
+                        'backslash, an "@" before the query, ".." or an encoded slash, is refused. '
+                        'A trailing slash is load-bearing on several endpoints, and so is casing: '
                         'GoHighLevel answers a mis-cased path with 401 rather than 404, so copy the path from '
                         'the API reference exactly.'
                     ),
@@ -213,6 +249,11 @@ class IInstance(
         method = require_str(args, 'method', tool_name='request').upper()
         path = require_str(args, 'path', tool_name='request')
 
+        # Before anything else, so no spelling of the path can steer the request off
+        # GoHighLevel's API; the sentence names the rule, never the path
+        if not _path_is_on_the_api(path):
+            raise ValueError(PATH_REFUSED)
+
         if method not in _ALLOWED_METHODS:
             raise ValueError(f'request: method must be one of {", ".join(sorted(_ALLOWED_METHODS))}')
         if method not in _SAFE_METHODS:
@@ -233,9 +274,6 @@ class IInstance(
                     'message_sending tool group'
                 )
 
-        if '://' in path:
-            raise ValueError('request: "path" must be a path such as "/contacts/", not a full URL')
-
         params = args.get('params')
         body = args.get('body')
         version = args.get('version')
@@ -246,7 +284,7 @@ class IInstance(
         if version is not None and not isinstance(version, str):
             raise ValueError('request: "version" must be a string such as "2021-07-28"')
 
-        payload = self._call_envelope(method, path, params=params, body=body, version=version or None)
         # The only tool that returns a response this node has not projected through a key
-        # allowlist, so it is the one place a payload could echo the credential back.
-        return redact_payload(payload, self._token())
+        # allowlist. The node holds no token to mask in it any more: the egress proxy
+        # writes the connection's into the request and never hands it to the node
+        return self._call_envelope(method, path, params=params, body=body, version=version or None)
