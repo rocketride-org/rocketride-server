@@ -2928,10 +2928,12 @@ def test_the_allow_list_names_only_the_server_measured_metrics():
     Rod, 2026-12-05 (item 18): LLM and egress usage is never priced. Before: the llm.input/output/cache_read/
     cache_write and egress.bytes_in/bytes_out prefixes were on the list, so a rate row on them charged.
     """
-    assert task_metrics.CONST_BILLABLE_METRICS.names == {'cpu_compute', 'cpu_memory', 'gpu_compute', 'gpu_memory'}
+    assert task_metrics.CONST_BILLABLE_METRICS.names == {'cpu_compute', 'gpu_compute', 'gpu_memory'}
     assert task_metrics.CONST_BILLABLE_METRICS.prefixes == ()
-    for name in ('cpu_compute', 'cpu_memory', 'gpu_compute', 'gpu_memory'):
+    for name in ('cpu_compute', 'gpu_compute', 'gpu_memory'):
         assert task_metrics.is_billable(name), name
+    # CPU memory is monitoring only (Rod, 2026-12-05): off the list
+    assert not task_metrics.is_billable('cpu_memory')
     for name in (
         'llm.input:openai:gpt-4o',
         'llm.output:openai:gpt-4o',
