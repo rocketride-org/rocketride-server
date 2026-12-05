@@ -706,3 +706,68 @@ TEST_CASE(
 
     (*endpoint)->putPipe(*pipe);
 }
+
+TEST_CASE(
+    "sharepoint: a listing whose later page fails fails the scan; an empty "
+    "one succeeds") {
+    // A next page that failed (or that Graph answered 404) was logged as
+    // "Items not found" and the listing returned the pages before it: a scan
+    // that succeeded short, silently
+    using namespace msservices_test;
+    auto base = std::make_shared<Text>();
+    auto second = std::make_shared<Text>("missing");
+    test::StandInProxy graph{[base,
+                              second](const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (request.method == "GET" && request.path == "/v1.0/sites/")
+            return reply(200, R"({"value": [{"id": "site-2",
+                "displayName": "Archive"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives")
+            return reply(200, R"({"value": [{"id": "drive-1",
+                "name": "Documents"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root")
+            return reply(200, R"({"id": "root-1"})");
+        if (request.path ==
+            "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
+            if (*second == "empty")
+                return reply(200, _ts(R"({"value": [], "@odata.deltaLink": ")",
+                                      *base, R"(/v1.0/delta?token=next"})"));
+            if (request.query.find("skiptoken=page2") == Text::npos)
+                return reply(
+                    200,
+                    _ts(R"({"value": [{"id": "item-1", "name": "a.txt",
+                        "size": 5, "file": {},
+                        "createdDateTime": "2026-01-01T00:00:00Z",
+                        "lastModifiedDateTime": "2026-01-02T00:00:00Z",
+                        "parentReference": {"id": "root-1",
+                            "path": "/drives/drive-1/root:"}}],
+                        "@odata.nextLink": ")",
+                        *base,
+                        R"(/v1.0/sites/site-2/drives/drive-1/items/root-1/delta?$skiptoken=page2"})"));
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    *base = graph.url();
+    StandInEndpoints endpoints{graph};
+
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+    engine::store::Path path{"Archive/Documents"};
+
+    SECTION("its second page gone (404): the scan fails") {
+        auto scanned =
+            (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
+        REQUIRE(scanned == Ec::ShortRead);
+    }
+
+    SECTION("nothing in it: the scan succeeds with nothing") {
+        *second = "empty";
+        size_t added = 0;
+        REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, [&](Entry &entry) {
+            if (!entry.isContainer()) ++added;
+            return Error{};
+        }));
+        REQUIRE(added == 0);
+    }
+}

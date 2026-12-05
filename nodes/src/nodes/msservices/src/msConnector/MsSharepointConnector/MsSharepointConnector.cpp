@@ -861,6 +861,10 @@ Error MsSharepointNode::getAllSitesAndItems(
     const msNode::GetSyncTokenCallBack &getSyncToken) noexcept {
     auto sites = getAllSites();
     if (sites.hasCcode()) return sites.ccode();
+
+    // A listing that stopped part way: the other sites and drives are
+    // scanned, then the scan reports it rather than succeed
+    Error cutShort;
     for (auto site : sites.value()) {
         // skip the onedrive, if siteId contains my.sharepoint.com then it is
         // onedrive
@@ -871,6 +875,8 @@ Error MsSharepointNode::getAllSitesAndItems(
         entries.push_back(siteEntry);
         auto allDrives = getAllDrives(site.siteId);
         if (allDrives.hasCcode()) {
+            if (isCutShort(allDrives.ccode()) && !cutShort)
+                cutShort = allDrives.ccode();
             MONERR(warning, Ec::Warning,
                    "No drives found in site:", site.siteName);
             continue;
@@ -878,11 +884,13 @@ Error MsSharepointNode::getAllSitesAndItems(
         for (auto drive : allDrives.value()) {
             if (auto ccode =
                     getItemsAndFolders(entries, drive, path, site.siteId,
-                                       callback, setSyncToken, getSyncToken))
+                                       callback, setSyncToken, getSyncToken)) {
+                if (isCutShort(ccode) && !cutShort) cutShort = ccode;
                 continue;
+            }
         }
     }
-    return {};
+    return cutShort;
 }
 
 //-----------------------------------------------------------------

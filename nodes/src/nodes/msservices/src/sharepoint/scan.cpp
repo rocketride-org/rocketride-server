@@ -47,6 +47,10 @@ Error IFilterEndpoint::scanObjects(Path &path,
 
     if (auto ccode = m_msSharepointNode->getItems(
             path, callback, setSyncTokenFn, getSyncTokenFn)) {
+        // A listing that stopped part way fails the scan: a scan that read
+        // only some of its pages must not report success. Any other failure
+        // is logged and the scan goes on, as it always has
+        if (MsNode::isCutShort(ccode)) return ccode;
         LOGT("Failed to scan path '{}': {}", path, ccode);
         return {};
     }

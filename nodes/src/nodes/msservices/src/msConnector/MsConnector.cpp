@@ -702,6 +702,21 @@ Error MsNode::checkAndWait(http_response &response, int &retries) noexcept {
     return {};
 }
 
+//-----------------------------------------------------------------
+/// @details
+///		A listing's error when a page after its first failed:
+///		Ec::ShortRead with its cause, so the scan reports it
+///		(MsNode::isCutShort) rather than succeed with the pages before it
+///	@param[in]	ccode
+///		The page's error
+//------------------------------------------------------------------
+static Error listingCutShort(const Error &ccode) noexcept {
+    return APERR(Ec::ShortRead,
+                 "A Microsoft Graph listing stopped part way: a page after "
+                 "the first failed:",
+                 ccode.message());
+}
+
 //------------------------------------------------------------------
 /// @details
 ///		get values from a http_request and callback with values
@@ -759,12 +774,10 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
     }
     // get next link values
     while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
-        // check if config has expired
+        // check if config has expired: a sign-in that fails here stops the
+        // listing part way, an error, never the pages before it as success
         if (m_msConfig->m_expires_at <= std::time(0))
-            if (auto ccode = requestToken()) {
-                callback(msContainer);
-                return msContainer;
-            }
+            if (auto ccode = requestToken()) return listingCutShort(ccode);
 
         http_client tempClient(graphText(responseValue, "@odata.nextLink"),
                                getHttpConfig());
@@ -777,13 +790,14 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
         auto ccode = requestWithCallBack(
             requestCallBackNextLink, CODE_FOR_OK_OR_NOT_FOUND, MS_MAX_RETRIES);
 
-        // Error or response code is NOTFOUND
-        if (ccode.hasCcode() ||
-            ccode.value().status_code() == web::http::status_codes::NotFound) {
-            MONERR(warning, Ec::Warning, "Items not found",
-                   Text{graphText(responseValue, "@odata.nextLink")});
-            break;
-        }
+        // A page after the first that fails, or that Graph no longer has,
+        // stops the listing as an error: a scan that reached part of its
+        // listing never reports success
+        if (ccode.hasCcode()) return listingCutShort(ccode.ccode());
+        if (ccode.value().status_code() == web::http::status_codes::NotFound)
+            return APERR(Ec::ShortRead,
+                         "A Microsoft Graph listing stopped part way: its "
+                         "next page was not found (HTTP 404)");
         http_response responseNextLink = ccode.value();
 
         responseValue = extract_data<web::json::value>(
@@ -846,11 +860,10 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
     if (!values) return values.ccode();
     msContainer.pushValues(*values);
     while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
-        // check if config has expired
+        // check if config has expired: a sign-in that fails here stops the
+        // listing part way, an error, never the pages before it as success
         if (m_msConfig->m_expires_at <= std::time(0))
-            if (auto ccode = requestToken()) {
-                return msContainer;
-            }
+            if (auto ccode = requestToken()) return listingCutShort(ccode);
 
         http_client tempClient(graphText(responseValue, "@odata.nextLink"),
                                getHttpConfig());
@@ -861,10 +874,9 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
 
         auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,
                                          MS_MAX_RETRIES);
-        if (ccode.hasCcode()) {
-            MONERR(warning, Ec::Warning, "Items not found");
-            break;
-        }
+        // A page after the first that fails is the listing's error, never a
+        // short list
+        if (ccode.hasCcode()) return listingCutShort(ccode.ccode());
         http_response responseNextLink = ccode.value();
 
         responseValue = extract_data<web::json::value>(

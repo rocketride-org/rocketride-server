@@ -371,6 +371,18 @@ public:
         const std::vector<web::http::status_code> &codes,
         const unsigned short int max_retries) noexcept;
 
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		Whether an error is a listing that stopped part way (a page
+    ///		after its first failed): the scan reports it, and never succeeds
+    ///		with the pages before it
+    ///	@param[in]	ccode
+    ///		The error
+    //-------------------------------------------------------------------------
+    static bool isCutShort(const Error &ccode) noexcept {
+        return ccode == Ec::ShortRead;
+    }
+
 protected:
     http_client_config getHttpConfig() { return m_msConfig->m_http_config; }
 
