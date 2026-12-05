@@ -115,9 +115,7 @@ public:
 
         // The node output written before the exit goes out before its frame,
         // the C runtime's buffers included (R352), and none after it: the
-        // frame is the last line. The exit has begun: a real stderr nobody
-        // reads no longer holds it (R352 item 9)
-        sink::exitBegun();
+        // frame is the last line
         sink::settle(1000);
         sink::close();
 

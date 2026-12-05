@@ -105,8 +105,7 @@ void deinit() noexcept {
     // Python and the tasks are gone. With no exit frame written (a Java run
     // turns it off), what they wrote goes out first, bounded; after an exit
     // frame the sink is closed already and nothing more goes out. Then the
-    // sink stops. The exit has begun (R352 item 9)
-    sink::exitBegun();
+    // sink stops
     sink::settle(1000);
     sink::uninstall();
 
