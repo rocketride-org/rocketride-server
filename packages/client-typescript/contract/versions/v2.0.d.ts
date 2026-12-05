@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 0dfe6a78ccd6af995c09be753cb4d2baf6b4ae8f
+// Source commit: 57171444dba8c564765af1757d134ea4b933fe6e
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1869,6 +1869,8 @@ export interface AgentNode {
     scopes: string[];
     /** The choices made for it. */
     choices: NodeChoices;
+    /** The node's component (`store_postgres`), when the server records it: what a Test for the node checks it needs. */
+    provider?: string;
 }
 /** An agent (a pipeline) with the nodes that need a connection (`agents`). */
 export interface AgentConnections {
