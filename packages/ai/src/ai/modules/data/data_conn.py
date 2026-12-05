@@ -23,8 +23,10 @@ import codecs
 import json
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TYPE_CHECKING
 from starlette.websockets import WebSocketDisconnect
 from ai.constants import (
     CONST_DATA_OPEN_TARGET_WAIT,
@@ -72,6 +74,20 @@ _NOT_TRACE_COMPONENT = re.compile(r'[^A-Za-z0-9_.:\-/@()]')
 _TRACE_BINDINGS: Dict[int, str] = {}
 
 
+def _binding_of(caller: Any) -> str:
+    """
+    The binding a caller carries: its ``correlationId`` (R396).
+
+    Args:
+        caller: The ``_caller`` the server stamped on a frame, or None.
+
+    Returns:
+        The ``correlationId``, or ``''`` when the caller names none.
+    """
+    binding = caller.get('correlationId') if isinstance(caller, dict) else None
+    return binding if isinstance(binding, str) else ''
+
+
 def _bind_trace(trace_id: Optional[int], caller: Any) -> None:
     """
     Record the binding of a request tree: its caller's ``correlationId`` (R396).
@@ -81,27 +97,59 @@ def _bind_trace(trace_id: Optional[int], caller: Any) -> None:
         caller: The ``_caller`` the server stamped on the binding; None or
             one with no ``correlationId`` records nothing (no binding).
     """
-    binding = caller.get('correlationId') if isinstance(caller, dict) else None
-    if trace_id is not None and isinstance(binding, str) and binding:
+    binding = _binding_of(caller)
+    if trace_id is not None and binding:
         _TRACE_BINDINGS[trace_id] = binding
+
+
+# The binding of the request step running in this context (R396 step 2 ii): set
+# by every step of a request (its open, from before getPipe; a write, a close,
+# a tool call), so engine work that step triggers names it too. A node global
+# is built inside whichever request first touches it, as engine work with no
+# request current for billing (rocketlib.process.engine_work), and its
+# beginGlobal may call its provider (a database node's schema reflection, a
+# store's version check): that call is made for the request that triggered
+# it, whose control the node global belongs to. A thread the global starts
+# runs in a copy of this context and names it too
+_STEP_BINDING: ContextVar[str] = ContextVar('rr_step_binding', default='')
+
+
+@contextmanager
+def _step_binding(binding: Optional[str]) -> Iterator[None]:
+    """
+    Run a request step with its binding current for the engine work it triggers (R396).
+
+    Args:
+        binding: The step's binding (its caller's ``correlationId``), or None/'' for none.
+    """
+    token = _STEP_BINDING.set(binding if isinstance(binding, str) else '')
+    try:
+        yield
+    finally:
+        _STEP_BINDING.reset(token)
 
 
 def trace_binding() -> str:
     """
-    The binding of the request current on this thread or task, as the engine's billing sees it (R396).
+    The binding of the work current on this thread or task (R396).
 
     The egress client's hooks name it on every request to the proxy
     (``ai.egress.client.set_binding_source``), so the proxy uses a label only
-    inside a request of the label's own control. The current request is the
-    one ``self.process`` carries into threads, pools and loops; engine work
-    (a node global being built, a listener's own loop, a scan) has none.
+    inside a request of the label's own control. With a request current, as
+    the engine's billing sees it (the one ``self.process`` carries into
+    threads, pools and loops), its binding. With none, the binding of the
+    request step that triggered the engine work running (a node global's
+    ``beginGlobal``, and what it starts): the node global belongs to that
+    request's control. Engine work no request triggered (a listener's own
+    loop, a scan, the idle sweep's ``endGlobal``) has none.
 
     Returns:
-        The binding's ``correlationId``, or ``''`` when no request is current
-        or the current one names none.
+        The binding's ``correlationId``, or ``''`` for none.
     """
     trace_id = metrics.current_trace()
-    return _TRACE_BINDINGS.get(trace_id, '') if trace_id is not None else ''
+    if trace_id is not None:
+        return _TRACE_BINDINGS.get(trace_id, '')
+    return _STEP_BINDING.get()
 
 
 def _traceComponent(label: str) -> str:
@@ -859,10 +907,32 @@ class DataConn(DAPConn):
         metrics.take_excluded_thread_cpu()
         started = time.thread_time()
         try:
-            return work()
+            # The engine work the step triggers names the step's binding (R396)
+            with _step_binding(_TRACE_BINDINGS.get(trace_id, '') if trace_id is not None else ''):
+                return work()
         finally:
             DataConn._book_step_cpu(started)
             metrics.set_current_trace(previous)
+
+    @staticmethod
+    def _in_binding(binding: str, fn: Callable[..., Any], *args: Any) -> Any:
+        """
+        Run one request step (on a worker thread) with its binding current from its first line (R396).
+
+        An open, or a tool call on a borrowed pipe, takes its pipe first, and
+        taking it may build node globals (``beginGlobal``, engine work with no
+        request current yet): they name the request that triggered them.
+
+        Args:
+            binding: The step's binding (its caller's ``correlationId``).
+            fn: The step's synchronous work.
+            *args: Its arguments.
+
+        Returns:
+            Whatever ``fn`` returns.
+        """
+        with _step_binding(binding):
+            return fn(*args)
 
     @staticmethod
     def _book_step_cpu(started: float) -> None:
@@ -1429,7 +1499,8 @@ class DataConn(DAPConn):
                     metrics.set_current_trace(None)
 
             # Execute sync operations in thread
-            pipe_id, trace_id = await asyncio.to_thread(open_sync)
+            # From before getPipe: a node global the open builds names this request (R396)
+            pipe_id, trace_id = await asyncio.to_thread(DataConn._in_binding, _binding_of(caller), open_sync)
 
             # Return success response: the slot (pipe_id stays until the Step 3
             # wire rename moves the clients to pipeId) and the request tree
@@ -1989,7 +2060,10 @@ class DataConn(DAPConn):
         if conn_pipe is not None:
             conn_pipe.in_use = True
         try:
-            result, trace_id = await asyncio.to_thread(self._tool_call, call, conn_pipe, caller)
+            # From before a borrowed pipe is taken: a node global it builds names this request (R396)
+            result, trace_id = await asyncio.to_thread(
+                DataConn._in_binding, _binding_of(caller), self._tool_call, call, conn_pipe, caller
+            )
             return self.build_response(request, body={'result': result, 'traceId': trace_id})
         except Exception as exc:
             # A tool call on a cancelled pipe answers with the request's code

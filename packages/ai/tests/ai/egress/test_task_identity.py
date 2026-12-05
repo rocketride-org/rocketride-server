@@ -445,17 +445,21 @@ def _exempt_carrier(monkeypatch):
 
 def test_the_carriers_that_cannot_name_a_binding_yet():
     # What is left of the residual; each carrier leaves in the change that teaches it its binding.
-    # pymilvus names its binding per call (R396 step 2 piece i)
-    assert set(UNBOUND_CARRIERS) - {EXEMPT} == {'s3', 'azure_blob', 'postgres', 'mysql', 'mariadb', 'qdrant', 'connect'}
-    assert 'milvus' not in UNBOUND_CARRIERS
+    # pymilvus names its binding per call (R396 step 2 piece i); a node global's beginGlobal names the request
+    # that triggered it (piece ii), so the database nodes' schema reflection and Qdrant's version check do too
+    assert set(UNBOUND_CARRIERS) - {EXEMPT} == {'s3', 'azure_blob', 'connect'}
+    for carrier in ('milvus', 'postgres', 'mysql', 'mariadb', 'qdrant'):
+        assert carrier not in UNBOUND_CARRIERS
 
 
-async def test_a_milvus_call_that_names_no_binding_is_refused_on_a_shared_engine():
-    # pymilvus's calls carry their binding now, so one with none is no longer served on its hold alone
+@pytest.mark.parametrize('carrier', ['milvus', 'postgres', 'mysql', 'mariadb', 'qdrant'])
+async def test_a_carrier_that_names_its_binding_now_is_refused_with_none_on_a_shared_engine(carrier):
+    # pymilvus's calls (piece i) and a node global's beginGlobal work (piece ii) carry their binding now,
+    # so a request of theirs with none is no longer served on its hold alone
     with pytest.raises(IdentityError) as info:
-        await _shared().admits(EngineRef('e1', '', 'milvus'), LABEL)
+        await _shared().admits(EngineRef('e1', '', carrier), LABEL)
     assert _refusal(info.value) == (403, 'no_binding')
-    await _shared().admits(EngineRef('e1', BINDING_A, 'milvus'), LABEL)
+    await _shared().admits(EngineRef('e1', BINDING_A, carrier), LABEL)
 
 
 async def test_an_exempt_carriers_unbound_request_on_a_shared_engine_is_served_on_its_hold_and_counted():

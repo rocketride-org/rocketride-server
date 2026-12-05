@@ -49,11 +49,12 @@ The binding (R396). A request names the binding it is made for; the server
 names the control that binding works for on the calling engine, and it must
 be the label's. A request that names no binding is engine-level work, which
 speaks for the one control holding a private engine and for nobody on a shared
-engine or one more than one control holds. Some carriers cannot name a binding
-yet (:data:`UNBOUND_CARRIERS`: the C++ store nodes, the AWS SDK's signing lane, the CONNECT tunnel, and the nodes whose beginGlobal calls
-their provider: the database nodes' schema reflection, Qdrant's version check):
-their requests that name none are served on the hold alone there, as before
-R396, and each one is counted (:func:`unbound_accepted`) with a debug line, so
+engine or one more than one control holds. A node global's beginGlobal, and
+what it starts, names the request that triggered it (the engine's data
+connection, ``trace_binding``). Some carriers cannot name a binding yet
+(:data:`UNBOUND_CARRIERS`: the C++ store nodes, the AWS SDK's signing lane,
+the CONNECT tunnel): their requests that name none are served on the hold
+alone there, as before R396, and each one is counted (:func:`unbound_accepted`) with a debug line, so
 the residual can be watched shrinking as each carrier learns its binding. A
 request of such a carrier that does name a binding is checked like any other.
 
@@ -154,24 +155,6 @@ UNBOUND_CARRIERS: Mapping[str, str] = {
         'token as its session token (the sign lane, no hook) carries none either'
     ),
     'azure_blob': 'The C++ Azure blob node adds the proxy headers from a policy built once per client',
-    # The nodes whose beginGlobal (or a thread it starts) calls the provider: engine work, no request current.
-    # Step 2's piece (ii) binds that work to the request that triggered it, and removes these
-    'postgres': (
-        'db_postgres (and its supabase service): beginGlobal calls the schema reflection on a login lane '
-        'connection (DatabaseGlobalBase.beginGlobal, db_global_base.py:1173)'
-    ),
-    'mysql': (
-        'db_mysql: beginGlobal calls the schema reflection on a login lane connection '
-        '(DatabaseGlobalBase.beginGlobal, db_global_base.py:1173)'
-    ),
-    'mariadb': (
-        'db_mysql (its mariadb service): beginGlobal calls the schema reflection on a login lane connection '
-        '(DatabaseGlobalBase.beginGlobal, db_global_base.py:1173)'
-    ),
-    'qdrant': (
-        'store_qdrant: beginGlobal starts a thread that calls GET / (client.info(), the server version check; '
-        'store_qdrant/IGlobal.py:96, :64)'
-    ),
     'connect': (
         "The engine's CONNECT tunnel (egress::connectGet / connectPut, for SharePoint's pre-authenticated URLs) "
         'sends its label from C++ with no binding'

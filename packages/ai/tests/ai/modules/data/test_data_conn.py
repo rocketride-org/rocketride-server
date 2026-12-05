@@ -937,7 +937,18 @@ async def test_the_opens_node_code_runs_inside_its_binding(monkeypatch):
     # the node's open runs here: what an egress hook would read at that moment
     pipe.open.side_effect = lambda entry: seen.append(data_conn_mod.trace_binding())
     target = MagicMock()
-    target.getPipe.return_value = pipe
+    began = []
+
+    def get_pipe(level):
+        # getPipe builds the node globals the binding reaches first: their beginGlobal runs as engine work, with
+        # no request current for billing, and names the request that triggered it (R396 step 2 ii)
+        from rocketlib.process import engine_work
+
+        with engine_work():
+            began.append(data_conn_mod.trace_binding())
+        return pipe
+
+    target.getPipe.side_effect = get_pipe
     conn._server._target = target
     conn._require_target = lambda: target
     conn._pipe_sem = asyncio.Semaphore(2)
@@ -963,6 +974,7 @@ async def test_the_opens_node_code_runs_inside_its_binding(monkeypatch):
             },
         )
         assert seen == [binding]
+        assert began == [binding]
         assert data_conn_mod._TRACE_BINDINGS[4242] == binding
     finally:
         data_conn_mod._TRACE_BINDINGS.pop(4242, None)
@@ -1025,7 +1037,17 @@ async def test_a_borrowed_tool_call_runs_inside_its_binding(monkeypatch):
     pipe.next = None
     pipe.pyInstance.invoke = invoke
     target = MagicMock()
-    target.getPipe.return_value = pipe
+    began = []
+
+    def get_pipe(level):
+        # a node global the borrowed pipe builds: engine work that names the call's request (R396 step 2 ii)
+        from rocketlib.process import engine_work
+
+        with engine_work():
+            began.append(data_conn_mod.trace_binding())
+        return pipe
+
+    target.getPipe.side_effect = get_pipe
     conn._server._target = target
     conn._pipe_sem = asyncio.Semaphore(2)
     conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
@@ -1039,8 +1061,58 @@ async def test_a_borrowed_tool_call_runs_inside_its_binding(monkeypatch):
             {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1', 'correlationId': binding}},
         )
         assert seen == [binding]
+        assert began == [binding]
     finally:
         data_conn_mod._TRACE_BINDINGS.pop(4343, None)
+
+
+def test_engine_work_a_step_triggers_names_the_steps_binding_and_what_it_starts_too(monkeypatch):
+    """
+    R396 step 2 (ii): a node global's beginGlobal runs as engine work, with no request current for billing.
+
+    It names the request step that triggered it (whose control the node global
+    belongs to), and a thread it starts in a copy of its context (as
+    self.process.thread does) names it too. Engine work no step triggered
+    names none.
+    """
+    import contextvars
+    import threading
+
+    from rocketlib.process import engine_work
+
+    from ai.modules.data import data_conn as data_conn_mod
+    from ai.web.metrics import metrics
+
+    # the step books no CPU here: no tree's bucket is left behind in the process's metrics
+    monkeypatch.setattr(data_conn_mod.DataConn, '_book_step_cpu', staticmethod(lambda started: None))
+    binding = 'e' * 32
+    data_conn_mod._TRACE_BINDINGS[9101] = binding
+    try:
+        # a write step of the request: its node code names the request through its tree
+        seen = []
+
+        def step():
+            seen.append(data_conn_mod.trace_binding())
+            with engine_work():
+                # beginGlobal of a node global the write reached first
+                seen.append(data_conn_mod.trace_binding())
+                context = contextvars.copy_context()
+                started = threading.Thread(target=lambda: seen.append(context.run(data_conn_mod.trace_binding)))
+                started.start()
+                started.join(5)
+
+        data_conn_mod.DataConn._exec_request(9101, step)
+        assert seen == [binding, binding, binding]
+    finally:
+        data_conn_mod._TRACE_BINDINGS.pop(9101, None)
+
+    # no step: the idle sweep's endGlobal, a listener's own loop
+    previous = metrics.set_current_trace(None)
+    try:
+        with engine_work():
+            assert data_conn_mod.trace_binding() == ''
+    finally:
+        metrics.set_current_trace(previous)
 
 
 def test_record_hold_books_the_tree_less_its_queue_wait_and_closes_it(monkeypatch):
