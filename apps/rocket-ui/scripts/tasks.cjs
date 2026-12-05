@@ -25,7 +25,9 @@ appModule.actions.push({
 			const testFiles = (await readdir(path.join(APP_ROOT, 'src'), { recursive: true }))
 				.filter((f) => f.endsWith('.test.ts'))
 				.map((f) => path.join('src', f));
-			await execCommand('node', ['--import', 'tsx', '--test', '--test-reporter=spec', ...testFiles], {
+			// stub-css: the shell barrel imports stylesheets, which node cannot load
+			const preload = ['--require', '../shared/scripts/stub-css.cjs'];
+			await execCommand('node', [...preload, '--import', 'tsx', '--test', '--test-reporter=spec', ...testFiles], {
 				task,
 				cwd: APP_ROOT,
 			});
