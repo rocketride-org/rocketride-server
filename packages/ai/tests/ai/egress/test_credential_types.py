@@ -34,6 +34,7 @@ import pytest
 
 from ai.egress import credential_types as module
 from ai.egress.credential_types import (
+    LOGIN_BUDGETS,
     LOGIN_PROTOCOLS,
     UNBUILT_PROTOCOLS,
     ConnectionFieldError,
@@ -47,22 +48,35 @@ from ai.egress.credential_types import (
     Region,
     Template,
     allowed_scopes,
+    basic_auth_problem,
     check_connection_origin,
     credential_types,
     forget_credential_types,
+    held_fields,
     host_labels,
     load_credential_types,
     normalize_connection_fields,
+    one_of_problem,
     parse_type,
+    placed_fields,
     scope_pattern_refusal,
+    trimmed_placed_fields,
+    trimmed_secrets,
 )
+from ai.egress.http_relay import Refused, check_request, header_values_in, label_and_path, render_auth, secret_texts
+from ai.egress.identity import Grant
+from ai.egress.label import Label
 
 from .types_fixture import (
+    ARANGO_BASIC,
+    ARANGO_BEARER,
     BEARER,
     LOGIN,
     LOGIN_FIELDS,
     REGIONS,
+    arangoish,
     bearer,
+    connecting,
     field,
     fixture_schemas,
     fixture_types,
@@ -113,16 +127,20 @@ PORTED = {
 LOGIN_TYPES = {'postgres', 'mysql', 'mariadb'}
 
 #: The types added since: object stores signed at the proxy, Microsoft Graph and Cloud Storage
-#: through a token trade, and Milvus over the gRPC relay.
-ADDED = {'s3', 'azure_blob', 'microsoft', 'milvus', 'google_storage'}
+#: through a token trade, Milvus over the gRPC relay, HydraDB's API key (graph_hydradb, R121), Astra DB's
+#: Data API (R121) and a Chroma server's HTTP API (R121).
+ADDED = {'s3', 'azure_blob', 'microsoft', 'milvus', 'google_storage', 'hydradb', 'astra', 'chroma'}
 
 #: The API-key types added for the egress proxy's tools (R290): search, scraping, data, documents, video, calls, apps.
 API_KEY_TOOLS = {'exa', 'tavily', 'crustdata', 'firecrawl', 'apify', 'reducto', 'twelvelabs', 'bland', 'v0'}
 
+#: The database REST APIs converted since (R121): Hotdata, with a key and the workspace it works in.
+DATABASE_APIS = {'hotdata'}
+
 
 def test_the_engines_types_are_the_22_providers_those_added_since_the_login_types_and_the_tools_and_all_parse():
     types = fixture_types()
-    assert {t.name for t in types} == PORTED | ADDED | LOGIN_TYPES | API_KEY_TOOLS
+    assert {t.name for t in types} == PORTED | ADDED | LOGIN_TYPES | API_KEY_TOOLS | DATABASE_APIS
     assert {t.name for t in types if t.protocol} == LOGIN_TYPES
 
 
@@ -159,8 +177,13 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         ('header', 'authorization', 'Bearer $apikey', True)
     ]
     assert compatible.fields == ('url', 'apikey')
-    # ... and a Milvus or a Qdrant may take none either
-    assert sorted(t.name for t in types if any(p.optional for p in t.auth)) == ['milvus', 'openai_compatible', 'qdrant']
+    # ... and a Milvus, a Qdrant or a Chroma may take none either
+    assert sorted(t.name for t in types if any(p.optional for p in t.auth)) == [
+        'chroma',
+        'milvus',
+        'openai_compatible',
+        'qdrant',
+    ]
     # Milvus is served over gRPC: its key base64 in the authorization metadata,
     # the one service it lists, its allow list held to the calls store_milvus makes
     milvus = types.get('milvus')
@@ -185,6 +208,7 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         'pipedrive',
         *ADDED,
         *API_KEY_TOOLS,
+        *DATABASE_APIS,
     }
 
 
@@ -292,6 +316,45 @@ def test_each_api_key_tool_type_loads_with_its_origin_header_base_and_rules(name
     ] == [(url, methods, (), (), None) for url, methods in allow]
 
 
+#: Every call db_hotdata makes to Hotdata's API, as the hotdata type allows it: (url, methods, query names).
+HOTDATA_ALLOW = [
+    ('^/v1/databases$', {'POST'}, None),
+    ('^/v1/databases/[^/]+$', {'DELETE'}, None),
+    ('^/v1/query$', {'POST'}, None),
+    ('^/v1/query-runs/[^/]+$', {'GET'}, None),
+    ('^/v1/results/[^/]+$', {'GET'}, '^(offset|limit)$'),
+    ('^/v1/information_schema$', {'GET'}, '^(connection_id|include_columns|schema|table|limit)$'),
+    ('^/v1/uploads$', {'POST'}, None),
+    ('^/v1/uploads/[^/]+/parts$', {'POST'}, None),
+    ('^/v1/uploads/[^/]+/finalize$', {'POST'}, None),
+    ('^/v1/databases/[^/]+/schemas/[^/]+/tables$', {'POST'}, None),
+    ('^/v1/databases/[^/]+/schemas/[^/]+/tables/[^/]+/loads$', {'POST'}, None),
+    ('^/v1/connections/[^/]+/tables/[^/]+/[^/]+/indexes$', {'POST'}, None),
+    ('^/v1/jobs/[^/]+$', {'GET'}, None),
+]
+
+
+def test_the_shipped_hotdata_writes_its_key_and_workspace_and_allows_only_the_nodes_calls():
+    hotdata = fixture_types().get('hotdata')
+    assert (hotdata.origin, hotdata.origin_field, hotdata.client_base) == ('https://api.hotdata.dev', '', '')
+    assert hotdata.fields == ('apikey', 'workspace', 'customEndpoint', 'caCertificate')
+    # The key and the workspace, both written by the proxy: the node cannot aim the key at another workspace
+    assert [(p.kind, p.name, p.value.text, p.optional) for p in hotdata.auth] == [
+        ('header', 'authorization', 'Bearer $apikey', False),
+        ('header', 'x-workspace-id', '$workspace', False),
+    ]
+    # Hotdata's alternate environments (the node's api_url) and a private CA for one; never the check off
+    assert hotdata.custom_origin_field == 'customEndpoint'
+    assert (hotdata.tls.ca, hotdata.tls.verify) == ('caCertificate', '')
+    # No scopes: SQL names any table of the workspace, so a scope would bound nothing
+    assert not hotdata.scoped and not hotdata.usage and not hotdata.body_targets
+    assert hotdata.signing is None and hotdata.token_flow is None
+    assert hotdata.rules.enforced and hotdata.rules.deny == ()
+    assert [
+        (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names) for rule in hotdata.rules.allow
+    ] == [(url, methods, (), (), names) for url, methods, names in HOTDATA_ALLOW]
+
+
 def test_only_openai_has_stream_usage_asked_for():
     assert [t.name for t in fixture_types() if t.include_usage] == ['openai']
 
@@ -336,8 +399,8 @@ def test_qdrant_checks_the_collections_a_query_or_a_new_collection_names_in_its_
     assert not query.matches('POST', '/collections/docs/points/search') and not init.matches(
         'POST', '/collections/docs'
     )
-    # no other type names a target in a body
-    assert [t.name for t in fixture_types() if t.body_targets] == ['qdrant']
+    # Astra DB's Data API names its collection in a body too (R121); no other type does
+    assert [t.name for t in fixture_types() if t.body_targets] == ['astra', 'qdrant']
 
 
 # ==== A type the proxy refuses ==========================================================
@@ -1118,7 +1181,11 @@ def test_the_shared_login_types_log_in_as_their_user_or_their_read_only_one(name
     assert ctype.protocol == name
     # no HTTP placement and no HTTP origin: the login lane serves it
     assert (ctype.auth, ctype.origin, ctype.origin_field, ctype.client_base, ctype.usage) == ((), '', '', '', '')
-    assert ctype.fields == (*LOGIN_FIELDS, 'scopes') and ctype.scoped
+    # The client certificate on every login type (R121 item 6); options and the target session on postgres alone (items 17, 10)
+    client = ('sslcert', 'sslkey', 'sslpassword')
+    postgres_only = ('options', 'targetSessionAttrs') if name == 'postgres' else ()
+    assert ctype.fields == (*LOGIN_FIELDS, *client, *postgres_only, 'scopes')
+    assert ctype.scoped
     assert (ctype.login_origin.host.names, ctype.login_origin.port.names) == (('host',), ('port',))
     assert (ctype.login.user.names, ctype.login.password.names) == (('user',), ('password',))
     assert (ctype.read_tier.user.names, ctype.read_tier.password.names) == (('readUser',), ('readPassword',))
@@ -1424,6 +1491,157 @@ def _without_secret(name):
 def test_a_login_password_is_read_from_a_secret_field_only(plain, change, match):
     # a field without secret: true is saved in plain text and listed with the connection
     _refused(login(properties=_without_secret(plain), **change), name='acme_db', match=match)
+
+
+# ==== A secret's surrounding whitespace (R376) ==========================================
+
+
+def _keeping(name, trim):
+    """The login type's fields, with ``name``'s ``trim`` member removed (None) or set to ``trim``."""
+    properties = [field(each) for each in LOGIN_FIELDS] + [scopes_field()]
+    for prop in properties:
+        if prop['name'] == name:
+            prop.pop('trim', None)
+            if trim is not None:
+                prop['trim'] = trim
+    return properties
+
+
+@pytest.mark.parametrize(
+    'name, match',
+    [
+        ('password', 'auth entry 1\'s password reads password, a field without "trim": false'),
+        ('readPassword', 'the read tier\'s password reads readPassword, a field without "trim": false'),
+    ],
+)
+def test_a_login_password_keeps_its_whitespace_by_declaration(name, match):
+    # a new login type cannot forget it: a password's leading or trailing space is its own
+    _refused(login(properties=_keeping(name, None)), name='acme_db', match=match)
+
+
+@pytest.mark.parametrize('trim', [True, 'false', 0, None, []])
+def test_only_trim_false_is_meaningful(trim):
+    properties = [field('url'), {**field('apikey'), 'trim': trim}]
+    _refused(bearer(properties=properties), match='a "trim" that is not false: only "trim": false is meaningful')
+
+
+def test_a_types_untrimmed_fields_are_its_multi_line_ones_and_those_keeping_their_whitespace():
+    properties = [
+        field('url'),
+        field('apikey'),
+        {**field('password'), 'trim': False},
+        {**field('serviceAccountKey'), 'format': 'textarea'},
+    ]
+    ctype = parse_type('acme', bearer(properties=properties))
+    assert ctype.untrimmed == frozenset({'password', 'serviceAccountKey'})
+    # a login type's passwords keep theirs
+    assert parse_type('acme_db', login()).untrimmed == frozenset({'password', 'readPassword'})
+
+
+def test_a_single_line_secret_loses_the_whitespace_around_it_and_no_other_does():
+    properties = [
+        field('url'),
+        field('apikey'),
+        {**field('password'), 'trim': False},
+        {**field('serviceAccountKey'), 'format': 'textarea'},
+    ]
+    ctype = parse_type('acme', bearer(properties=properties))
+    pem = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n'
+    secrets = {'apikey': ' \tsk-live\r\n', 'password': ' pass word ', 'serviceAccountKey': pem}
+
+    assert trimmed_secrets(ctype, secrets) == {'apikey': 'sk-live', 'password': ' pass word ', 'serviceAccountKey': pem}
+    # only spaces, tabs, CRs and LFs: a value's own other characters stay
+    assert trimmed_secrets(ctype, {'apikey': ' sk '}) == {'apikey': ' sk '}
+    # one left empty stays empty, for the save to refuse as any empty one
+    assert trimmed_secrets(ctype, {'apikey': ' \n'}) == {'apikey': ''}
+    # a type the proxy does not serve trims nothing
+    assert trimmed_secrets(None, {'apikey': ' k '}) == {'apikey': ' k '}
+
+
+# ==== A placed plain value's surrounding whitespace (R376's rule for a plain field) ======
+
+#: Every plain (non-secret) single-line field a shipped type writes into a header or a URL,
+#: as ``type.field`` and where it goes. The list trimmed_placed_fields trims; any other
+#: plain field (a CA's PEM, a flag, a region's id, a field no placement names) keeps its value.
+PLACED_PLAIN = {
+    'hotdata.workspace': 'header',
+    'astra.url': 'origin',
+    'azure_blob.endpoint': 'origin',
+    'chroma.url': 'origin',
+    'dashscope.url': 'origin',
+    'milvus.url': 'origin',
+    'openai_compatible.url': 'origin',
+    'qdrant.url': 'origin',
+    's3.endpoint': 'origin',
+    'google_storage.customEndpoint': 'customOrigin',
+    'hotdata.customEndpoint': 'customOrigin',
+    'hydradb.customEndpoint': 'customOrigin',
+    'reducto.customEndpoint': 'customOrigin',
+    'twelvelabs.customEndpoint': 'customOrigin',
+    'gmi.deployment': 'host template',
+    'pipedrive.company': 'host template',
+    'azure_blob.account': 'sign',
+    's3.accessKeyId': 'sign',
+    's3.region': 'sign',
+}
+
+
+def test_the_shipped_types_place_exactly_these_plain_single_line_fields():
+    found = set()
+    for ctype in fixture_types():
+        secret = {p['name'] for p in fixture_schemas()[ctype.name]['properties'] if p.get('secret')}
+        found.update(f'{ctype.name}.{name}' for name in placed_fields(ctype) - secret - ctype.untrimmed)
+    assert found == set(PLACED_PLAIN)
+
+
+def test_a_placed_plain_value_loses_the_whitespace_around_it_and_no_other_field_does():
+    ctype = fixture_types().get('hotdata')
+    pem = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n'
+    fields = {'workspace': ' \tws-1\r\n', 'customEndpoint': ' https://h.example.com\n', 'caCertificate': pem}
+
+    trimmed = trimmed_placed_fields(ctype, fields)
+    assert trimmed == {'workspace': 'ws-1', 'customEndpoint': 'https://h.example.com', 'caCertificate': pem}
+    # a copy: the row's own fields are never written
+    assert fields['workspace'] == ' \tws-1\r\n'
+    # only spaces, tabs, CRs and LFs: a value's own other characters stay
+    assert trimmed_placed_fields(ctype, {'workspace': ' ws '}) == {'workspace': ' ws '}
+    # one left empty stays empty, for the placement to refuse or leave out as any empty one
+    assert trimmed_placed_fields(ctype, {'workspace': ' \n'}) == {'workspace': ''}
+
+
+def test_a_field_no_placement_names_or_one_kept_exactly_keeps_its_whitespace():
+    # an extra plain field no placement or origin names, and a placed one declaring "trim": false
+    schema = kind(
+        [
+            {'type': 'header', 'name': 'x-tenant', 'value': '$tenant'},
+            {'type': 'header', 'name': 'x-note', 'value': '$note'},
+        ],
+        names=('url', 'apikey', 'tenant', 'comment'),
+    )
+    schema['properties'].append({**field('note'), 'trim': False})
+    ctype = parse_type('acme', schema)
+    fields = {'url': ' https://a.example.com ', 'tenant': ' t1 ', 'comment': ' c ', 'note': ' n '}
+
+    assert trimmed_placed_fields(ctype, fields) == {
+        'url': 'https://a.example.com',
+        'tenant': 't1',
+        'comment': ' c ',
+        'note': ' n ',
+    }
+    # a login type places nothing in a header or a URL: its host and port are read as its origin reads them
+    assert placed_fields(parse_type('acme_db', login())) == frozenset()
+
+
+def test_a_basic_user_and_a_trimmed_workspace_are_written_without_the_whitespace():
+    ctype = fixture_types().get('hotdata')
+    fields = trimmed_placed_fields(ctype, {'workspace': 'ws-1\n'})
+    grant = Grant('=control/' + 'a' * 32, 'n_1', 'hotdata', 'https://api.hotdata.dev', {'apikey': 'k'}, (), fields)
+    assert render_auth(ctype, grant).headers == (('authorization', 'Bearer k'), ('x-workspace-id', 'ws-1'))
+
+    # a Basic user is written into the Authorization header: placed, so trimmed
+    arango = parse_type('arango', arangoish())
+    assert {'url', 'user'} <= placed_fields(arango)
+    assert trimmed_placed_fields(arango, {'url': 'https://db.example.com', 'user': ' root\n'})['user'] == 'root'
 
 
 def test_a_login_password_in_a_secret_field_inside_a_group_is_read():
@@ -2408,8 +2626,9 @@ def test_a_test_the_types_own_deny_covers_is_refused_at_load():
 
 
 def test_a_test_is_judged_by_the_live_requests_own_function_its_deny_readings_included():
-    # Proxy's review: check_request, so a deny a decoded reading (R337) catches refuses the test at load
-    allow = [{'url': '^/'}]
+    # Proxy's review: check_request, so a deny a decoded reading (R337) catches refuses the test at load.
+    # Its allow rule names $scopes, as a scoped test's type must (R374)
+    allow = [{'url': '^/($scopes)(/|$)'}]
     deny = [{'url': '^/[^/]+/admin(/|$)'}]
     _refused(
         kind(BEARER, scoped=True, allow=allow, deny=deny, test={'method': 'GET', 'path': '/$scope/%61dmin'}),
@@ -2437,6 +2656,10 @@ TYPE_TEST_CASES = json.loads(
 )
 
 
+#: The rules of the table's HTTP type: a granted target as the path's first or second segment.
+TABLE_ALLOW = [{'url': '^/($scopes)(/|$)'}, {'url': '^/c/($scopes)(/|$)'}]
+
+
 def test_the_reasons_are_the_shared_tables_word_for_word():
     assert module.TEST_REASONS == TYPE_TEST_CASES['reasons']
 
@@ -2448,7 +2671,9 @@ def test_a_test_is_taken_or_refused_as_the_shared_case_table_says(case):
         schema = _grpc(test=case['test'])
         schema['grpcServices'] = ['p.S', 'milvus.proto.milvus.MilvusService']
     else:
-        schema = kind(BEARER, scoped=True, allow=[{'url': '^/'}], test=case['test'])
+        # Rules that let every table path through for the target it is run for, and nothing for
+        # one not granted (R374): the engine's half sets the same two
+        schema = kind(BEARER, scoped=True, allow=copy.deepcopy(TABLE_ALLOW), test=case['test'])
     if case['refused'] is None:
         parse_type('store', schema)
         return
@@ -2534,3 +2759,706 @@ def test_a_listing_test_names_no_target_and_only_a_scoped_type_has_one():
     _refused(bearer(testList=listing), match='testList lists what a scope names')
     # ... and a scoped type's own test names its target
     _refused(_scoped(test={'method': 'HEAD', 'path': '/'}), name='store', match=r"a scoped type's test names \$scope")
+
+
+# ==== A scoped test reaches only a target the connection grants (R374) =================
+
+#: Members set on the scoped type (url, apikey, scopes; its rule on ``/c/($scopes)``) that both
+#: parsers take: each scoped test has an allow rule whose url names $scopes. A member set to None
+#: is left out. The engine's test "a scoped test needs an allow rule naming $scopes, in the proxy's
+#: words" reads the same lists.
+SCOPED_TEST_TAKEN = [
+    {'test': {'method': 'GET', 'path': '/c/$scope'}},
+    {
+        'allow': [{'url': '^/($scopes)/?$', 'method': ['HEAD']}],
+        'test': {'method': 'HEAD', 'path': '/$scope', 'expect': [200]},
+    },
+    {
+        'allow': [{'url': '^/health$'}, {'url': '^/c/($scopes)(/|$)', 'method': ['POST']}],
+        'test': {'method': 'POST', 'path': '/c/$scope/query'},
+    },
+    {
+        'allow': [{'url': '^/c/($scopes)(/|$)'}, {'url': '^/c$', 'method': ['GET']}],
+        'test': {'method': 'GET', 'path': '/c/$scope'},
+        'testList': {'method': 'GET', 'path': '/c'},
+    },
+]
+
+#: The words both refuse a scoped test with when no allow rule's url names $scopes.
+SCOPED_TEST_REFUSAL = (
+    'has a scoped "test" but no "allow" rule whose url names $scopes, '
+    'so its test could reach a target the connection does not grant'
+)
+
+#: Members both refuse on that type, each in :data:`SCOPED_TEST_REFUSAL`'s words: a rule that lets
+#: any path through, one that lets any target's, a $scopes in a deny rule only, and no allow list.
+#: (A testList naming $scope is refused by the engine in these words for "testList"; the proxy
+#: refuses it first, as a listing that names $scope, so it is no shared case.)
+SCOPED_TEST_REFUSED = [
+    ({'allow': [{'url': '^/'}], 'test': {'method': 'GET', 'path': '/$scope'}}, SCOPED_TEST_REFUSAL),
+    (
+        {'allow': [{'url': '^/c/[^/]+$', 'method': ['GET']}], 'test': {'method': 'GET', 'path': '/c/$scope'}},
+        SCOPED_TEST_REFUSAL,
+    ),
+    (
+        {
+            'allow': [{'url': '^/c/'}],
+            'deny': [{'url': '^/c/($scopes)/admin'}],
+            'test': {'method': 'GET', 'path': '/c/$scope?restype=container'},
+        },
+        SCOPED_TEST_REFUSAL,
+    ),
+    ({'allow': None, 'test': {'method': 'GET', 'path': '/c/$scope'}}, SCOPED_TEST_REFUSAL),
+]
+
+
+def _scoped_test_type(members):
+    """The scoped type with the given members set, one set to None left out."""
+    schema = _scoped_type()
+    schema.update(copy.deepcopy(members))
+    return {key: value for key, value in schema.items() if value is not None}
+
+
+@pytest.mark.parametrize('members', SCOPED_TEST_TAKEN)
+def test_a_scoped_test_both_parsers_take_names_its_targets_in_an_allow_rule(members):
+    assert parse_type('acme', _scoped_test_type(members)).test.scoped
+
+
+@pytest.mark.parametrize('members, refusal', SCOPED_TEST_REFUSED)
+def test_a_scoped_test_with_no_allow_rule_naming_scopes_is_refused_in_the_engines_words(members, refusal):
+    assert refusal in str(_refused(_scoped_test_type(members)))
+
+
+#: The words the proxy alone refuses a type with whose rules let its scoped test reach a target
+#: not granted (judged with none granted, and with only another granted).
+UNGRANTED = "the type's own rules let its test reach a target the connection does not grant"
+
+
+@pytest.mark.parametrize(
+    'allow',
+    [
+        [{'url': '^/($scopes)/?$'}, {'url': '^/'}],
+        [{'url': '^/($scopes)/?$'}, {'url': '^/[^/]+$', 'method': ['HEAD']}],
+    ],
+    ids=['any path', 'any one segment'],
+)
+def test_a_scoped_test_a_rule_lets_through_for_a_target_not_granted_is_refused(allow):
+    # R374: a $scopes rule is there, so the shape check passes; another rule still lets
+    # HEAD /rr-test-scope through with no target granted, or with only another one
+    refused = _refused(_head_scope(allow), name='store')
+    assert f'{UNGRANTED} (HEAD /$scope)' in str(refused)
+
+
+def test_a_scoped_test_whose_rules_name_no_targets_is_refused_before_it_is_judged():
+    # Rules that let any path through and name $scopes nowhere: the shape check (both parsers'
+    # words) refuses the type before its test is judged
+    refused = str(_refused(_head_scope([{'url': '^/'}]), name='store'))
+    assert SCOPED_TEST_REFUSAL in refused and UNGRANTED not in refused
+
+
+def test_a_rule_on_the_credential_does_not_hide_a_target_not_granted():
+    # The Bearer value is absent at load, so the rule on it refuses the ungranted request there;
+    # a live request carries it, so the rule is judged with that condition set aside too
+    allow = [{'url': '^/', 'header': {'authorization': '^Bearer .+$'}}, {'url': '^/($scopes)/?$'}]
+    assert f'{UNGRANTED} (HEAD /$scope)' in str(_refused(_head_scope(allow), name='store'))
+
+
+def test_a_scoped_test_its_rules_tie_to_the_granted_targets_is_taken():
+    for allow in (
+        [{'url': '^/($scopes)/?$', 'method': ['HEAD', 'GET']}],
+        [{'url': '^/($scopes)/?$'}, {'url': '^/$', 'method': ['GET'], 'query': {'comp': '^list$'}}],
+    ):
+        assert parse_type('store', _head_scope(allow)).test.target('alpha') == '/alpha'
+
+
+def _head_scope(allow):
+    """A scoped store type with the given allow rules, its test HEAD on the target."""
+    return kind(BEARER, scoped=True, allow=allow, test={'method': 'HEAD', 'path': '/$scope'})
+
+
+def test_the_shipped_scoped_tests_reach_only_granted_targets():
+    # s3 and azure_blob: each test names $scope, and as the Test sends it for "alpha" (its
+    # method, path, query and headers) their rules let it through with alpha granted and
+    # refuse it with no target granted and with only another one
+    shipped = fixture_types()
+    for name in ('s3', 'azure_blob'):
+        ctype = shipped.get(name)
+        test = ctype.test
+        assert test.scoped, name
+        path, _, query = test.target('alpha').partition('?')
+        headers = header_values_in(
+            [*test.headers, *([('content-type', test.content_type)] if test.content_type else [])]
+        )
+
+        def sent(granted, ctype=ctype, test=test, path=path, query=query, headers=headers):
+            return check_request(ctype, granted, test.method, path, headers, query)
+
+        assert sent(('alpha',)) is None, name
+        for granted in ((), ('beta',)):
+            with pytest.raises(Refused):
+                sent(granted)
+
+
+def test_a_grpc_type_names_a_ca_and_never_turns_the_check_off():
+    # R365: a Milvus behind a private CA; a grpc type never signs, so its check stays on
+    ctype = parse_type('milvusish', _grpc(tls={'ca': '$url'}))
+    assert (ctype.tls.ca, ctype.tls.verify) == ('url', '')
+    refused = str(_refused(_grpc(tls={'verify': '$url'})))
+    assert 'has a "tls" verify, which only a type whose requests are signed may name' in refused
+
+
+def test_the_shipped_milvus_reads_its_ca_and_has_no_verify_switch():
+    milvus = fixture_types().get('milvus')
+    assert (milvus.tls.ca, milvus.tls.verify) == ('caCertificate', '')
+
+
+# ==== A type's own timeouts (milvus 13, postgres 16; reducto, twelvelabs, apify, firecrawl) ====
+
+#: Forms of ``timeouts`` both parsers take on an HTTP type. The engine's test "a timeouts member is
+#: checked in the proxy's words" reads the same lists.
+TIMEOUTS_TAKEN = [
+    {'connect': 60},
+    {'read': 3600},
+    {'connect': 1, 'read': 86400},
+    {'connect': 600, 'read': 1.5},
+]
+
+#: Forms both refuse on that type, and the refusal each gets.
+TIMEOUTS_REFUSED = [
+    ({}, 'has a "timeouts" that is not {"connect": seconds, "read": seconds}'),
+    ([], 'has a "timeouts" that is not {"connect": seconds, "read": seconds}'),
+    ({'write': 10}, 'has a "timeouts" that is not {"connect": seconds, "read": seconds}'),
+    ({'connect': 0}, 'has a "timeouts" connect that is not a number of seconds from 1 to 600'),
+    ({'connect': 601}, 'has a "timeouts" connect that is not a number of seconds from 1 to 600'),
+    ({'connect': '60'}, 'has a "timeouts" connect that is not a number of seconds from 1 to 600'),
+    ({'connect': True}, 'has a "timeouts" connect that is not a number of seconds from 1 to 600'),
+    ({'read': 0.5}, 'has a "timeouts" read that is not a number of seconds from 1 to 86400'),
+    ({'read': 86401}, 'has a "timeouts" read that is not a number of seconds from 1 to 86400'),
+]
+
+
+@pytest.mark.parametrize('timeouts', TIMEOUTS_TAKEN)
+def test_a_timeouts_form_both_parsers_take_is_read(timeouts):
+    read = parse_type('acme', bearer(timeouts=timeouts)).timeouts
+    assert (read.connect, read.read) == (timeouts.get('connect'), timeouts.get('read'))
+
+
+@pytest.mark.parametrize('timeouts, refusal', TIMEOUTS_REFUSED)
+def test_a_timeouts_form_both_parsers_refuse_is_refused_in_the_engines_words(timeouts, refusal):
+    assert refusal in str(_refused(bearer(timeouts=timeouts)))
+
+
+def test_a_read_timeout_is_an_http_types_only_and_a_type_without_one_keeps_the_relays():
+    read_refusal = (
+        'has a "timeouts" read, which only an HTTP type takes: '
+        'a gRPC call carries its own deadline, and a login connection has none'
+    )
+    assert parse_type('milvusish', _grpc(timeouts={'connect': 60})).timeouts.connect == 60
+    assert read_refusal in str(_refused(_grpc(timeouts={'read': 60})))
+    assert parse_type('pg', login(timeouts={'connect': 60})).timeouts.connect == 60
+    assert read_refusal in str(_refused(login(timeouts={'read': 60})))
+    assert (parse_type('acme', bearer()).timeouts.connect, parse_type('acme', bearer()).timeouts.read) == (None, None)
+
+
+#: A login type's ``(protocol, connect)`` both parsers take: a connect under its protocol's
+#: whole-login budget (LOGIN_BUDGETS: postgres 120, mysql and mariadb 30). The engine's test
+#: "a login type's connect timeout is under its login budget, in the proxy's words" reads the
+#: same lists.
+LOGIN_TIMEOUTS_TAKEN = [('postgres', 60), ('postgres', 119), ('mysql', 29), ('mariadb', 1.5)]
+
+#: Those both refuse, and the refusal each gets: a connect at or past the budget would let one
+#: dead address use the whole login, and no other host be tried.
+LOGIN_TIMEOUTS_REFUSED = [
+    (
+        'postgres',
+        120,
+        'has a "timeouts" connect of 120 seconds, which a postgres login cannot wait: its whole login has 120 seconds',
+    ),
+    (
+        'postgres',
+        600,
+        'has a "timeouts" connect of 600 seconds, which a postgres login cannot wait: its whole login has 120 seconds',
+    ),
+    (
+        'mysql',
+        30,
+        'has a "timeouts" connect of 30 seconds, which a mysql login cannot wait: its whole login has 30 seconds',
+    ),
+    (
+        'mariadb',
+        45,
+        'has a "timeouts" connect of 45 seconds, which a mariadb login cannot wait: its whole login has 30 seconds',
+    ),
+]
+
+
+@pytest.mark.parametrize('protocol, connect', LOGIN_TIMEOUTS_TAKEN)
+def test_a_login_connect_timeout_under_its_budget_is_read(protocol, connect):
+    assert parse_type('acme_db', login(protocol, timeouts={'connect': connect})).timeouts.connect == connect
+
+
+@pytest.mark.parametrize('protocol, connect, refusal', LOGIN_TIMEOUTS_REFUSED)
+def test_a_login_connect_timeout_at_or_past_its_budget_is_refused_in_the_engines_words(protocol, connect, refusal):
+    assert refusal in str(_refused(login(protocol, timeouts={'connect': connect}), name='acme_db'))
+
+
+def test_the_login_budgets_are_the_terminators_whole_login_bounds():
+    from ai.egress.login import mysql, postgres
+
+    assert set(LOGIN_BUDGETS) == LOGIN_PROTOCOLS
+    assert (postgres.LOGIN_TIMEOUT, mysql.LOGIN_TIMEOUT) == (LOGIN_BUDGETS['postgres'], LOGIN_BUDGETS['mysql'])
+
+
+def test_the_shipped_slow_providers_wait_as_their_nodes_clients_did():
+    shipped = {ctype.name: (ctype.timeouts.connect, ctype.timeouts.read) for ctype in fixture_types()}
+    assert shipped['milvus'] == (60, None) and shipped['postgres'] == (60, None)
+    assert shipped['reducto'] == (None, 3600) and shipped['twelvelabs'] == (None, 600)
+    assert shipped['apify'] == (None, 3600) and shipped['firecrawl'] == (None, 3600)
+    assert shipped['openai'] == (None, None)
+
+
+# ==== The hosts a labelled tunnel may reach (R295) ======================================
+
+#: Forms of ``connect`` both parsers take on an HTTP type (url, apikey): host names, suffixes, and
+#: the plain url field leading a first label. The engine's test "a connect member is checked in the
+#: proxy's words" reads the same lists.
+CONNECT_TAKEN = [
+    ['files.1drv.com'],
+    ['.files.1drv.com'],
+    ['$url.sharepoint.com', '$url-my.sharepoint.com'],
+    ['api.example.com', '.example.net', '$url.example.org'],
+    ['$url-0--a.x-1.example'],
+    # The literal text after the field is 62 characters at most, as the engine caps it
+    ['$url-' + 'a' * 61 + '.example.com'],
+]
+
+#: The words both refuse a ``connect`` that is not a list of 1 to 16 with.
+CONNECT_FORM = 'has a "connect" that is not a list of 1 to 16 host patterns'
+
+
+def _connect_entry(index):
+    """The words both refuse a ``connect`` entry with, naming it by its place from 1."""
+    return (
+        f'has a "connect" entry {index} that is not a host pattern: a host name of two or more lowercase '
+        'DNS labels ("files.1drv.com"), one with a leading dot for it and every name under it '
+        '(".files.1drv.com"), or one $field leading its first label ("$tenant.sharepoint.com", '
+        '"$tenant-my.sharepoint.com"), with no scheme, port, path or "*"'
+    )
+
+
+#: Forms both refuse on that type, and the refusal each gets.
+CONNECT_REFUSED = [
+    (None, CONNECT_FORM),
+    ('files.1drv.com', CONNECT_FORM),
+    ([], CONNECT_FORM),
+    ({}, CONNECT_FORM),
+    ([1], _connect_entry(1)),
+    ([''], _connect_entry(1)),
+    (['https://files.1drv.com'], _connect_entry(1)),
+    (['files.1drv.com:443'], _connect_entry(1)),
+    (['files.1drv.com/path'], _connect_entry(1)),
+    (['*.files.1drv.com'], _connect_entry(1)),
+    (['Files.1drv.com'], _connect_entry(1)),
+    (['files.1drv.com.'], _connect_entry(1)),
+    (['localhost'], _connect_entry(1)),
+    (['.com'], _connect_entry(1)),
+    (['$url'], _connect_entry(1)),
+    (['$url.com'], _connect_entry(1)),
+    (['$.example.com'], _connect_entry(1)),
+    (['$url$apikey.example.com'], _connect_entry(1)),
+    (['x$url.example.com'], _connect_entry(1)),
+    (['$url-.example.com'], _connect_entry(1)),
+    (['$url-My.example.com'], _connect_entry(1)),
+    (['$url*.example.com'], _connect_entry(1)),
+    (['$url-' + 'a' * 62 + '.example.com'], _connect_entry(1)),
+    (['files.1drv.com', '.com'], _connect_entry(2)),
+    (['$nope.example.com'], 'reads $nope, which is none of its fields'),
+    (
+        ['$apikey.example.com'],
+        'has a "connect" that reads $apikey, a field with "secret": true - a host is read from a plain field',
+    ),
+]
+
+
+@pytest.mark.parametrize('connect', CONNECT_TAKEN)
+def test_a_connect_form_both_parsers_take_is_read(connect):
+    read = parse_type('acme', bearer(connect=connect)).connect_hosts
+    assert tuple(host.text for host in read) == tuple(connect)
+
+
+@pytest.mark.parametrize('connect, refusal', CONNECT_REFUSED)
+def test_a_connect_form_both_parsers_refuse_is_refused_in_the_engines_words(connect, refusal):
+    assert refusal in str(_refused(bearer(connect=connect)))
+
+
+def test_a_connect_list_holds_16_hosts_at_most_and_each_253_characters():
+    # Both parsers: 16 taken and 17 refused; a name of 255 characters (four 63-letter labels) refused
+    hosts = [f'h{index}.example.com' for index in range(17)]
+    assert len(parse_type('acme', bearer(connect=hosts[:16])).connect_hosts) == 16
+    assert CONNECT_FORM in str(_refused(bearer(connect=hosts)))
+    assert _connect_entry(1) in str(_refused(bearer(connect=['.'.join(['a' * 63] * 4)])))
+
+
+def test_a_login_type_takes_no_connect_and_a_type_without_one_lists_none():
+    _refused(login(connect=['files.1drv.com']), name='acme_db', match='holds connect, which a login type does not take')
+    assert parse_type('acme', bearer()).connect_hosts == ()
+
+
+def test_a_connect_hosts_field_matches_one_dns_label_of_its_value_only():
+    # $tenant-my.sharepoint.com: the value lowercased, one label, with "-my" after it still one
+    (tenant, mine) = parse_type('sp', connecting()).connect_hosts
+    fields = {'tenant': 'Contoso'}
+    assert tenant.matches('contoso.sharepoint.com', fields.get)
+    assert mine.matches('contoso-my.sharepoint.com', fields.get)
+    assert not tenant.matches('fabrikam.sharepoint.com', fields.get)
+    assert not tenant.matches('x.contoso.sharepoint.com', fields.get)
+    for value in ('', 'con.toso', 'contoso.evil.com', '-contoso', 'contoso-', 'con toso', 'a' * 64, 'Kcontoso', None):
+        assert not tenant.matches(f'{value}.sharepoint.com'.lower(), {'tenant': value}.get), value
+    # 61 letters and "-my" is 64: past one label, so the second pattern matches nothing
+    assert tenant.matches(f'{"a" * 61}.sharepoint.com', {'tenant': 'a' * 61}.get)
+    assert not mine.matches(f'{"a" * 61}-my.sharepoint.com', {'tenant': 'a' * 61}.get)
+
+
+def test_a_connect_host_name_and_suffix_match_as_platform_hosts_do():
+    (name, dotted) = parse_type('od', bearer(connect=['files.1drv.com', '.files.1drv.com'])).connect_hosts
+    nothing = {}.get
+    assert name.matches('files.1drv.com', nothing) and not name.matches('a.files.1drv.com', nothing)
+    assert dotted.matches('files.1drv.com', nothing) and dotted.matches('a.b.files.1drv.com', nothing)
+    assert not dotted.matches('evilfiles.1drv.com', nothing) and not dotted.matches('files.1drv.com.evil', nothing)
+
+
+# ==== A Basic credential, and a type a connection holds one way of (graph_arango) ====
+
+#: The Basic member every row below varies: the arangoish type's user and password.
+_USER_PASSWORD = {'user': '$user', 'password': '$password'}
+
+#: ``basic`` placements both parsers take, each the only placement of the arangoish type (no
+#: oneOf). The engine's test "a basic placement and a oneOf are checked in the proxy's words"
+#: reads the same lists.
+BASIC_TAKEN = [
+    {'type': 'header', 'name': 'authorization', 'basic': _USER_PASSWORD},
+    {'type': 'header', 'name': 'Authorization', 'basic': _USER_PASSWORD, 'optional': True},
+    # The user may be read from a secret field as well; the password always is
+    {'type': 'header', 'name': 'x-basic', 'basic': {'user': '$token', 'password': '$password'}},
+]
+
+#: Those both refuse, and the words each is refused in.
+BASIC_REFUSED = [
+    (
+        {'type': 'query', 'name': 'auth', 'basic': _USER_PASSWORD},
+        'has a "basic", which only a header placement takes',
+    ),
+    (
+        {'type': 'url', 'value': '/db$user', 'basic': _USER_PASSWORD},
+        'has a "basic", which only a header placement takes',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'value': 'Basic $user', 'basic': _USER_PASSWORD},
+        'has a "basic" beside a "value" or an "encoding": a basic placement writes its value itself',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'encoding': 'base64', 'basic': _USER_PASSWORD},
+        'has a "basic" beside a "value" or an "encoding": a basic placement writes its value itself',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'basic': '$user:$password'},
+        'has a "basic" that is not {"user": "$field", "password": "$field"}',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'basic': {'user': '$user'}},
+        'has a "basic" that is not {"user": "$field", "password": "$field"}',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'basic': {**_USER_PASSWORD, 'realm': 'arango'}},
+        'has a "basic" that is not {"user": "$field", "password": "$field"}',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'basic': {'user': 'root', 'password': '$password'}},
+        'has a "basic" that is not {"user": "$field", "password": "$field"}',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'basic': {'user': '$user', 'password': '$user$x'}},
+        'has a "basic" that is not {"user": "$field", "password": "$field"}',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'basic': {'user': '$nope', 'password': '$password'}},
+        'reads $nope, which is none of its fields',
+    ),
+    (
+        {'type': 'header', 'name': 'authorization', 'basic': {'user': '$user', 'password': '$url'}},
+        'has a "basic" whose password reads $url, a field without "secret": true - '
+        'a password is read from a secret field only',
+    ),
+]
+
+
+@pytest.mark.parametrize('entry', BASIC_TAKEN)
+def test_a_basic_placement_both_parsers_take_is_read(entry):
+    (placement,) = parse_type('arangoish', arangoish([entry], oneOf=None)).auth
+    assert (placement.kind, placement.name, placement.value, placement.encoding) == (
+        'header',
+        entry['name'].lower(),
+        None,
+        '',
+    )
+    assert placement.basic.names == (entry['basic']['user'][1:], 'password')
+    assert placement.optional is entry.get('optional', False)
+
+
+@pytest.mark.parametrize('entry, refusal', BASIC_REFUSED)
+def test_a_basic_placement_both_parsers_refuse_is_refused_in_the_engines_words(entry, refusal):
+    assert refusal in str(_refused(arangoish([entry], oneOf=None), name='arangoish'))
+
+
+def test_an_optional_basic_placement_reads_no_field_the_type_requires():
+    schema = arangoish([ARANGO_BASIC], oneOf=None)
+    schema['properties'][1] = {**schema['properties'][1], 'required': True}
+    assert 'is optional, but its value reads user, which the type requires' in str(_refused(schema, name='arangoish'))
+
+
+#: ``oneOf`` members both parsers take on the arangoish type (its two optional placements on
+#: ``authorization``, the Basic one gated by user, the bearer one by token). The engine's test
+#: reads the same lists.
+ONE_OF_TAKEN = [
+    [['user'], ['token']],
+    [['token'], ['user']],
+    [['user'], ['token'], ['url']],
+]
+
+#: ``oneOf`` members both refuse on it, and the words each is refused in.
+ONE_OF_REFUSED = [
+    ([], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    ([['user']], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    ({'user': ['token']}, 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    ('user', 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    ([['user'], []], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    ([['user'], 'token'], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    ([['user'], [7]], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    ([['user'], ['']], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
+    (
+        [['user'], ['token', 'user']],
+        'has a "oneOf" that is not a list of two or more groups of its fields, no field in two',
+    ),
+    (
+        [['user', 'user'], ['token']],
+        'has a "oneOf" that is not a list of two or more groups of its fields, no field in two',
+    ),
+    ([['user'], ['token'], ['nope']], 'reads $nope, which is none of its fields'),
+]
+
+
+@pytest.mark.parametrize('one_of', ONE_OF_TAKEN)
+def test_a_one_of_both_parsers_take_is_read(one_of):
+    ctype = parse_type('arangoish', arangoish(oneOf=one_of))
+    assert ctype.one_of == tuple(tuple(group) for group in one_of)
+    # Each placement on the shared header reads its slot strictly
+    assert [placement.shared for placement in ctype.auth] == [True, True]
+
+
+@pytest.mark.parametrize('one_of, refusal', ONE_OF_REFUSED)
+def test_a_one_of_both_parsers_refuse_is_refused_in_the_engines_words(one_of, refusal):
+    assert refusal in str(_refused(arangoish(oneOf=one_of), name='arangoish'))
+
+
+def test_a_one_of_naming_a_field_the_type_requires_is_refused_in_the_engines_words():
+    # A bearer placement alone, so no optional placement reads the required user first
+    schema = arangoish([{'type': 'header', 'name': 'authorization', 'value': 'bearer $token'}])
+    schema['properties'][1] = {**schema['properties'][1], 'required': True}
+    assert 'has a "oneOf" that names $user, a field the type requires - a connection holds one group or another' in str(
+        _refused(schema, name='arangoish')
+    )
+
+
+def test_a_login_type_takes_no_one_of():
+    refused = str(_refused(login(oneOf=[['user'], ['password']]), name='acme_db'))
+    assert 'holds oneOf, which a login type does not take' in refused
+
+
+#: Placements on one header both parsers take on the arangoish type (members set on it; one
+#: set to None left out). The engine's test reads the same lists.
+SHARED_HEADER_TAKEN = [
+    {'auth': [ARANGO_BASIC, ARANGO_BEARER]},
+    {'auth': [ARANGO_BEARER, {**ARANGO_BASIC, 'name': 'Authorization'}]},
+]
+
+#: Those both refuse, and the words each is refused in: two placements a connection could write together.
+SHARED_HEADER_REFUSED = [
+    # Not both optional
+    ({'auth': [{**ARANGO_BASIC, 'optional': False}, ARANGO_BEARER]}, 'authorization'),
+    ({'auth': [ARANGO_BASIC, {**ARANGO_BEARER, 'optional': False}]}, 'authorization'),
+    # No oneOf to keep them apart
+    ({'auth': [ARANGO_BASIC, ARANGO_BEARER], 'oneOf': None}, 'authorization'),
+    # Gated by the same group
+    ({'auth': [ARANGO_BASIC, ARANGO_BASIC]}, 'authorization'),
+    ({'auth': [ARANGO_BEARER, {**ARANGO_BEARER, 'value': 'Bearer $token'}]}, 'authorization'),
+    # One gated by no group: written whatever group the connection holds
+    ({'auth': [ARANGO_BASIC, {**ARANGO_BEARER, 'value': 'bearer $url'}]}, 'authorization'),
+    # A group not every field of which the placement reads
+    ({'auth': [ARANGO_BASIC, ARANGO_BEARER], 'oneOf': [['user', 'password'], ['token']]}, 'authorization'),
+    # Names compared without case
+    (
+        {
+            'auth': [
+                {'type': 'header', 'name': 'X-Token', 'value': '$token'},
+                {'type': 'header', 'name': 'x-token', 'value': '$user'},
+            ]
+        },
+        'x-token',
+    ),
+]
+
+
+@pytest.mark.parametrize('members', SHARED_HEADER_TAKEN)
+def test_placements_on_one_header_both_parsers_take_are_read(members):
+    ctype = parse_type('arangoish', arangoish(**members))
+    assert [(placement.name, placement.shared) for placement in ctype.auth] == [
+        ('authorization', True),
+        ('authorization', True),
+    ]
+
+
+@pytest.mark.parametrize('members, name', SHARED_HEADER_REFUSED)
+def test_placements_on_one_header_both_parsers_refuse_are_refused_in_the_engines_words(members, name):
+    refusal = (
+        f'has two auth entries that write the header "{name}": two may share a header only when both '
+        'are optional and each reads every field of a different "oneOf" group'
+    )
+    assert refusal in str(_refused(arangoish(**members), name='arangoish'))
+
+
+def test_a_header_one_placement_writes_is_not_shared():
+    ctype = parse_type('arangoish', arangoish([ARANGO_BASIC, {**ARANGO_BEARER, 'name': 'x-token'}]))
+    assert [placement.shared for placement in ctype.auth] == [False, False]
+
+
+def _arango(**values):
+    """The arangoish type's two placements, and a field lookup over the values given."""
+    ctype = parse_type('arangoish', arangoish())
+    return ctype, *ctype.auth, values.get
+
+
+def test_a_basic_placement_writes_what_requests_sends():
+    _ctype, basic, _bearer, _ = _arango()
+    written = {
+        ('root', 'openSesame'): 'Basic cm9vdDpvcGVuU2VzYW1l',
+        # An empty password is a password, as requests writes it
+        ('root', ''): 'Basic cm9vdDo=',
+        # Latin-1, as requests encodes a str: not UTF-8 (am9zw6k6cMOkc3M=)
+        ('josé', 'päss'): 'Basic am9z6Tpw5HNz',
+    }
+    for (user, password), header in written.items():
+        assert basic.write({'user': user, 'password': password}.get) == header
+    # A password the connection does not hold at all (the keyring keeps no empty secret) is empty
+    assert basic.write({'user': 'root'}.get) == 'Basic cm9vdDo='
+
+    # The very header requests' HTTPBasicAuth would send
+    requests_auth = pytest.importorskip('requests.auth')
+    for user, password in written:
+        assert basic.write({'user': user, 'password': password}.get) == requests_auth._basic_auth_str(user, password)
+
+
+def test_a_basic_placement_refuses_a_user_it_cannot_write_naming_the_field_never_the_value():
+    _ctype, basic, _bearer, _ = _arango()
+    with pytest.raises(FieldMissing):
+        basic.write({'password': 'pw'}.get)
+    with pytest.raises(FieldMissing):
+        basic.write({'user': '', 'password': 'pw'}.get)
+    for held, field_name, said in (
+        ({'user': 'ro:ot', 'password': 'pw'}, 'user', 'user holds a ":"'),
+        ({'user': 'r€ot', 'password': 'pw'}, 'user', 'user holds a character outside Latin-1'),
+        ({'user': 'root', 'password': 'p€ss'}, 'password', 'password holds a character outside Latin-1'),
+    ):
+        with pytest.raises(ConnectionFieldError) as refused:
+            basic.write(held.get)
+        assert refused.value.field == field_name and said in str(refused.value)
+        assert held['user'] not in str(refused.value) and held['password'] not in str(refused.value)
+
+
+def test_an_optional_basic_placement_is_left_out_for_an_empty_user_only():
+    _ctype, basic, bearer_placement, _ = _arango()
+    for held in ({}, {'user': ''}, {'user': '', 'password': 'pw'}, {'token': 'jwt'}):
+        assert basic.left_out(held.get), held
+    for held in ({'user': 'root'}, {'user': 'root', 'password': ''}, {'user': 'root', 'password': 'pw'}):
+        assert not basic.left_out(held.get), held
+    # The bearer one is left out for an empty token, as any optional placement is
+    assert bearer_placement.left_out({'user': 'root'}.get)
+    assert not bearer_placement.left_out({'token': 'jwt'}.get)
+
+
+def test_the_relay_writes_the_one_placement_a_connection_holds_on_the_shared_header():
+    ctype, *_ = _arango()
+    origin = 'https://arango.example:8529'
+
+    basic = render_auth(ctype, Grant('c', 'n', 'arangoish', origin, {'password': 'openSesame'}, (), {'user': 'root'}))
+    assert basic.headers == (('authorization', 'Basic cm9vdDpvcGVuU2VzYW1l'),)
+    no_password = render_auth(ctype, Grant('c', 'n', 'arangoish', origin, {}, (), {'user': 'root'}))
+    assert no_password.headers == (('authorization', 'Basic cm9vdDo='),)
+    jwt = render_auth(ctype, Grant('c', 'n', 'arangoish', origin, {'token': 'eyJ.jwt'}, (), {'user': ''}))
+    assert jwt.headers == (('authorization', 'bearer eyJ.jwt'),)
+
+    # A user holding ":" is refused as the request is placed, naming the field, never the value
+    with pytest.raises(Refused) as refused:
+        render_auth(ctype, Grant('c', 'n', 'arangoish', origin, {'password': 'pw'}, (), {'user': 'ro:ot'}))
+    assert (refused.value.status, refused.value.code) == (403, 'unsupported_credential')
+    assert 'ro:ot' not in str(refused.value) and "arangoish connection's user holds" in str(refused.value)
+
+
+def test_a_basic_credential_in_base64_is_kept_out_of_the_response_headers():
+    ctype, *_ = _arango()
+    grant = Grant('c', 'n', 'arangoish', 'https://a.example', {'password': 'openSesame'}, (), {'user': 'root'})
+    assert 'cm9vdDpvcGVuU2VzYW1l' in secret_texts(grant, ctype).anywhere
+
+
+LABEL_TEXT = str(Label('0123456789abcdef0123456789abcdef', 'graph_1'))
+
+
+@pytest.mark.parametrize(
+    'slot, found',
+    [
+        # A client with no hook writes the label as the user and an empty password
+        ('Basic ' + base64.b64encode(f'{LABEL_TEXT}:'.encode('latin-1')).decode('ascii'), LABEL_TEXT),
+        ('basic ' + base64.b64encode(f'{LABEL_TEXT}:'.encode('latin-1')).decode('ascii'), LABEL_TEXT),
+        # Whatever it puts after the first ":" is no part of the label
+        ('Basic ' + base64.b64encode(f'{LABEL_TEXT}:x:y'.encode('latin-1')).decode('ascii'), LABEL_TEXT),
+        # Base64 that is not strict, no ":", an empty user, another scheme: no label
+        ('Basic !!not-base64!!', None),
+        ('Basic ' + base64.b64encode(LABEL_TEXT.encode('latin-1')).decode('ascii'), None),
+        ('Basic ' + base64.b64encode(b':pw').decode('ascii'), None),
+        (f'bearer {LABEL_TEXT}', None),
+        ('Basic', None),
+        (None, None),
+    ],
+)
+def test_a_basic_slot_holds_the_label_as_its_user(slot, found):
+    _ctype, basic, _bearer, _ = _arango()
+    assert basic.slot_text(slot) == found
+
+
+def test_the_shared_header_finds_the_label_in_whichever_placement_the_client_wrote():
+    ctype, _basic, bearer_placement, _ = _arango()
+    basic_slot = 'Basic ' + base64.b64encode(f'{LABEL_TEXT}:'.encode('latin-1')).decode('ascii')
+    for slot in (basic_slot, f'bearer {LABEL_TEXT}', f'Bearer {LABEL_TEXT}'):
+        label, path = label_and_path(ctype, {'authorization': slot}.get, {}.get, '/_api/version')
+        assert (label, path) == (LABEL_TEXT, '/_api/version'), slot
+    # On a shared header the bearer placement reads its own slot only: a Basic one is not its label
+    assert bearer_placement.slot_text(basic_slot) is None
+
+
+def test_a_connection_holds_exactly_one_one_of_group_and_a_basic_user_it_can_write():
+    ctype, *_ = _arango()
+    assert one_of_problem(ctype, held_fields({'url': 'u', 'user': 'root', 'password': 'pw'})) is None
+    assert one_of_problem(ctype, held_fields({'url': 'u', 'token': 'jwt'})) is None
+    assert one_of_problem(ctype, held_fields({'url': 'u', 'user': 'root', 'token': 'jwt'})) == (
+        'The arangoish connection holds user and token together: a connection holds exactly one of user or token'
+    )
+    assert one_of_problem(ctype, held_fields({'url': 'u', 'user': '', 'password': 'pw'})) == (
+        'The arangoish connection holds none of user or token: a connection holds exactly one of them'
+    )
+    assert basic_auth_problem(ctype, {'user': 'root', 'password': ''}) is None
+    assert basic_auth_problem(ctype, {'user': 'ro:ot'}) == (
+        'user',
+        'The arangoish connection\'s user holds a ":", which the user of a Basic credential cannot hold',
+    )
+    # A type with no oneOf and no Basic placement has nothing to say
+    plain = parse_type('acme', bearer())
+    assert one_of_problem(plain, ()) is None and basic_auth_problem(plain, {'apikey': 'a:b'}) is None

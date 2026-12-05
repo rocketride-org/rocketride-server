@@ -204,7 +204,10 @@
 	//
 	"credentials": {
 		"type": "postgres",
-		"scopes": ["write", { "field": "database" }]
+		"scopes": ["write", { "field": "database" }],
+		// The vector store needs pgvector in its database: its connection's Test,
+		// run for this node, fails a database without it (as its save-time probe did)
+		"needs": ["pgvector"]
 	},
 	//
 	// The old "local" profile kept results scoring 0.5 and up, which is no value

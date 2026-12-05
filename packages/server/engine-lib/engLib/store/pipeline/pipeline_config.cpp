@@ -341,11 +341,25 @@ Error PipelineConfig::upgradeComponent(json::Value &component,
     const auto *params =
         config.isMember("parameters") ? &config["parameters"] : nullptr;
 
+    // The two test-only Outlook services were removed (and "outlook", the
+    // provider a version 0 pipeline upgraded to one of them): a pipeline that
+    // still names one is refused here, in words that say so, rather than
+    // as a provider this engine never had. A service type is found without
+    // regard to case, so the refusal is too ("Outlook-Enterprise")
+    if (provider == iTextView("outlook") ||
+        provider == iTextView("outlook-enterprise") ||
+        provider == iTextView("outlook-personal"))
+        return APERR(Ec::InvalidParam,
+                     _ts("Component ", id, " names provider ", provider,
+                         ": the Outlook Enterprise and Outlook Personal "
+                         "sources were removed; remove the component "
+                         "from the pipeline"));
+
     // Upgrade the component configuration based on its version
     if (version < 1) {
         if (params &&
             (provider == "gmail" || provider == "google-drive" ||
-             provider == "ms-onedrive" || provider == "outlook" ||
+             provider == "ms-onedrive" ||
              provider == "slack" || provider == "llm_vertex") &&
             params->isMember("authType")) {
             auto authType = params->lookup<Text>("authType");

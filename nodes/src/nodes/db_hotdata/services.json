@@ -11,7 +11,8 @@
 	"documentation": "https://docs.rocketride.ai/nodes/db_hotdata",
 	"description": [
 		"Gives each caller a scratch Hotdata database of their own, kept across their requests until shortly before its lifetime ends, or attaches to an existing one every caller shares.",
-		"Lets agents inspect its live schema and execute read-only SQL; Hotdata deletes a scratch database when its lifetime ends, and an attached one is left in place."
+		"Lets agents inspect its live schema and execute read-only SQL; Hotdata deletes a scratch database when its lifetime ends, and an attached one is left in place.",
+		"The API key and workspace are the node's Hotdata connection's (Agent Connections), which the egress proxy writes into each request."
 	],
 	"tile": [],
 	"lanes": {
@@ -26,39 +27,17 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. Every field is stored flat; the API
-	//		key and workspace are required, the key a secret an account
-	//		variable can supply.
+	//		Local property definitions. Every field is stored flat. The API
+	//		key, the workspace and the endpoint are the node's connection's
+	//		(see "credentials"), never its config.
 	//
 	"propertyDefinitions": {
-		"hotdata.apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Hotdata API key.",
-			"secret": true,
-			"env": "ROCKETRIDE_DB_HOTDATA_APIKEY",
-			"required": true
-		},
-		"hotdata.workspace_id": {
-			"type": "string",
-			"title": "Workspace ID",
-			"description": "Hotdata workspace ID.",
-			"required": true,
-			"env": "ROCKETRIDE_DB_HOTDATA_WORKSPACE_ID"
-		},
 		"hotdata.database_id": {
 			"type": "string",
 			"title": "Existing database ID",
 			"description": "Leave empty to give each caller a scratch database of their own (the default). Set an existing database ID so every caller and run shares one database. An attached database is never deleted by this node, and indexes cannot be built on one.",
 			"default": "",
 			"env": "ROCKETRIDE_DB_HOTDATA_DATABASE_ID"
-		},
-		"hotdata.api_url": {
-			"type": "string",
-			"title": "API URL",
-			"description": "Hotdata API base URL. Leave empty for https://api.hotdata.dev.",
-			"default": "",
-			"env": "ROCKETRIDE_DB_HOTDATA_API_URL"
 		},
 		"hotdata.ttl": {
 			"type": "string",
@@ -150,10 +129,7 @@
 	//
 	"properties": [
 		"type",
-		"hotdata.apikey",
-		"hotdata.workspace_id",
 		"hotdata.database_id",
-		"hotdata.api_url",
 		"hotdata.ttl",
 		"hotdata.table",
 		"hotdata.db_description",
@@ -166,11 +142,17 @@
 	],
 	//
 	// Optional:
-	//		Test configuration for automated node testing. The credentials
-	//		come from the named variables and are stored flat.
+	//		Test configuration for automated node testing. "connection" is
+	//		the Hotdata connection the test adds to the keyring and chooses
+	//		for the node (the node's config names none): its key and
+	//		workspace come from the named variables, as before.
 	//
 	"test": {
 		"requires": ["ROCKETRIDE_DB_HOTDATA_KEY", "ROCKETRIDE_DB_HOTDATA_WORKSPACE_ID"],
+		"connection": {
+			"fields": { "workspace": "${ROCKETRIDE_DB_HOTDATA_WORKSPACE_ID}" },
+			"secretFields": { "apikey": "${ROCKETRIDE_DB_HOTDATA_KEY}" }
+		},
 		"profiles": ["default"],
 		"outputs": [],
 		"cases": [
@@ -180,6 +162,19 @@
 			}
 		]
 	},
+	//
+	// Optional:
+	//		The connection this node reaches Hotdata with: a keyring
+	//		connection of the shared "hotdata" type (core/services.credentials.json),
+	//		which holds the API key, the workspace and, for one of Hotdata's
+	//		alternate environments, its address (Custom endpoint) and a private
+	//		CA. The node's config names none and holds no key: each level (a
+	//		person, a team, the workspace) chooses a connection for the node,
+	//		and the egress proxy writes its key and workspace into each request.
+	//		The type has no scopes: every SQL statement can name any table of
+	//		the workspace, so a scope on the table would bound nothing.
+	//
+	"credentials": { "type": "hotdata" },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
@@ -189,6 +184,27 @@
 				"apikey": ""
 			}
 		},
-		"dropped": []
+		// The key, the workspace and the endpoint are the connection's now. The key
+		// goes without a word; the workspace and an endpoint other than the default
+		// are named, so the connection is made for them
+		"dropped": ["apikey", "workspace_id", "api_url"],
+		"warn": [
+			{
+				"key": "workspace_id",
+				"message": "this pipe worked in the Hotdata workspace {value}: choose a Hotdata connection for that workspace in Settings > Agent Connections"
+			},
+			{
+				"key": "api_url",
+				"message": "this pipe reached Hotdata at {value}: choose a Hotdata connection whose Custom endpoint is that address in Settings > Agent Connections. An http:// address is reached exactly as written: the node no longer follows a redirect from it to https (that would leave the connection), so give its https:// address"
+			},
+			// Entry 4 (a): the variables the key came from, by name. Keyed on the
+			// workspace, which every old pipe stores, since a rule on the key itself
+			// would quote a key the pipe held as written; names both spellings, the
+			// field's marker and the one the example and the test block use
+			{
+				"key": "workspace_id",
+				"message": "this pipe's Hotdata API key is the Hotdata connection's now: if the pipe took it from ${ROCKETRIDE_DB_HOTDATA_APIKEY} or ${ROCKETRIDE_DB_HOTDATA_KEY}, put that key in the connection for the workspace {value}"
+			}
+		]
 	}
 }
