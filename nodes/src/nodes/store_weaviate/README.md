@@ -74,7 +74,8 @@ does not match the service. A 403, which Weaviate sends for a key it knows whose
 roles do not permit the call, is not a refused key: it reads "Weaviate: Weaviate
 answered with an error (HTTP 403): " followed by Weaviate's own explanation, with
 any address or key in it removed (any other HTTP error status reads the same
-way). The full error stays in the run log.
+way). The client's own error is written to the engine log at debug level, its
+type and its text with any address or key removed.
 
 ### Collection
 

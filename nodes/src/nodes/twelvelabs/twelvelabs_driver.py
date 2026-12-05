@@ -95,6 +95,25 @@ def too_large_message(name: str, size: int) -> str:
     )
 
 
+def _time_left(deadline: float) -> float:
+    """
+    The seconds left before the processing cap, by the monotonic clock.
+
+    Args:
+        deadline: The ``time.monotonic()`` reading at which the cap ends.
+
+    Returns:
+        The seconds left, always more than zero.
+
+    Raises:
+        RuntimeError: The cap has passed.
+    """
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise RuntimeError(f'TwelveLabs did not finish processing this video within {MAX_WAIT_SECONDS // 60} minutes')
+    return left
+
+
 def process_video(client: Any, video_path: str, instructions: List[str], name: str = '') -> str:
     """
     Upload a video to TwelveLabs as an asset, analyze it, and return the generated text.
@@ -136,20 +155,20 @@ def process_video(client: Any, video_path: str, instructions: List[str], name: s
         debug(f'TwelveLabs: uploaded asset {asset_id}, status={asset.status}')
 
         # The platform processes an upload after answering: wait until it is ready. The cap is the clock's,
-        # not a count of sleeps: each retrieve may itself take up to the client's timeout
+        # not a count of sleeps: each sleep and each retrieve's timeout is held to what is left of it
         deadline = time.monotonic() + MAX_WAIT_SECONDS
         while asset.status != 'ready':
             if asset.status == 'failed':
                 raise RuntimeError(
                     'TwelveLabs could not process this video: the uploaded file is invalid, corrupt or unreadable'
                 )
-            if time.monotonic() >= deadline:
-                raise RuntimeError(
-                    f'TwelveLabs did not finish processing this video within {MAX_WAIT_SECONDS // 60} minutes'
-                )
-            time.sleep(POLL_SECONDS)
-            asset = client.assets.retrieve(asset_id)
+            time.sleep(min(POLL_SECONDS, _time_left(deadline)))
+            asset = client.assets.retrieve(asset_id, request_options={'timeout_in_seconds': _time_left(deadline)})
             debug(f'TwelveLabs: asset {asset_id} status={asset.status}')
+
+        # A ready answer that came after the cap does not start an analysis: the SDK's retries can outlast the
+        # retrieve's timeout, so the clock is read again here
+        _time_left(deadline)
 
         debug(f'TwelveLabs: generating text, asset_id={asset_id}')
         result = client.analyze(model_name=MODEL_NAME, video=VideoContext_AssetId(asset_id=asset_id), prompt=prompt)

@@ -83,7 +83,8 @@ class IGlobal(IGlobalBase):
             ImportError: google-cloud-firestore is not installed.
             RuntimeError: The credentials could not be built, the client could
                 not be opened, or the collection listing found a refused key,
-                no credentials or no such database.
+                no credentials or no such database (the client is closed
+                first).
         """
         if firestore is None:
             raise ImportError('google-cloud-firestore is not installed.')
@@ -119,6 +120,12 @@ class IGlobal(IGlobalBase):
         except Exception as e:
             debug(f'db_firestore: collection listing failed: {type(e).__name__}: {e}')
             if classify(e) in _FATAL_AT_START:
+                # The engine calls no endGlobal for a start that fails, so the client is closed here; a failed
+                # close only logs, so the person still sees why the start failed
+                try:
+                    self.endGlobal()
+                except Exception as close_error:
+                    debug(f'db_firestore: closing the client failed: {type(close_error).__name__}')
                 raise RuntimeError(sentence(TITLE, e, NOT_FOUND, self.auth_type)) from e
             warning(
                 f'Firestore: listing collections at start failed ({classify(e) or type(e).__name__}); '
@@ -126,7 +133,7 @@ class IGlobal(IGlobalBase):
             )
 
     def endGlobal(self) -> None:
-        """Close the Firestore client."""
-        if self.client is not None:
-            self.client.close()
-            self.client = None
+        """Close the Firestore client; it is let go first, so a close that raises leaves none behind."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

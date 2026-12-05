@@ -86,13 +86,17 @@ def check_elasticsearch(config: Mapping) -> None:
     Reports each problem with ``warning()`` and never raises: the user is
     still editing the node. Each check runs whatever the other found, so a
     bad index name and a bad port are both reported. A port that is not a
-    whole number (``port_number``) is reported as such.
+    whole number (``port_number``) is reported as such, and so is an index
+    name that is not text: the resolver skips the type check for a value
+    holding a ${...}, a list or dict holding one included.
 
     Args:
         config: The resolved node config (index, port).
     """
-    index = (config['index'] or '').strip()
-    if not INDEX_NAME_RE.fullmatch(index):
+    index = config['index'] or ''
+    if not isinstance(index, str):
+        warning('Index name must be text')
+    elif not INDEX_NAME_RE.fullmatch(index.strip()):
         warning("Index name is invalid. Use 1-255 lowercase chars: letters, digits, '_', '-', '.'; no '/' or spaces")
     port = port_number(config['port'])
     if port is None:
@@ -106,14 +110,23 @@ def check_opensearch(config: Mapping) -> None:
     Check the OpenSearch config's host, collection name and basic-auth user name.
 
     Reports the first problem with ``warning()`` and never raises: the user
-    is still editing the node.
+    is still editing the node. A host, collection or user name that is not
+    text is a problem too: the resolver skips the type check for a value
+    holding a ${...}, a list or dict holding one included.
 
     Args:
         config: The resolved node config (host, collection, auth; username on the basic branch).
     """
+    use_auth = config['auth'] == 'basic'
+    fields = [('Host', config['host']), ('Collection name', config['collection'])]
+    if use_auth:
+        fields.append(('Username', config['username']))
+    for label, value in fields:
+        if not isinstance(value or '', str):
+            warning(f'{label} must be text')
+            return
     host = (config['host'] or '').strip()
     collection = (config['collection'] or '').strip()
-    use_auth = config['auth'] == 'basic'
     username = (config['username'] or '').strip() if use_auth else None
 
     if not host:

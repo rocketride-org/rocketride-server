@@ -53,7 +53,7 @@ from __future__ import annotations
 
 import re
 import ssl
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 from urllib.parse import unquote
 
 from rocketlib import debug
@@ -158,7 +158,12 @@ _LABELLED = re.compile(
     r'(?<![A-Za-z])(api[\s_\-]?key|access[\s_\-]?token|key|token|authorization|secret|password|passwd)(?![A-Za-z])'
     r'(["\']?\s*[:=：]\s*|\s+is\s+|\s+)'
     r'(?!<|' + _SCHEMES + r'\b)'
-    r'("[^"\n<>]{1,200}"|\'[^\'\n<>]{1,200}\'|[(\[{`"\']?[^\s"\'`<>,;&()\[\]{}]+)',
+    # A quoted value whole; a quote with no closing one on its line within 200 characters, everything to the
+    # next quote within 200 characters, lines included (its first run alone would leave the rest of the
+    # secret showing); else one unquoted run
+    r'("[^"\n<>]{1,200}"|\'[^\'\n<>]{1,200}\''
+    r'|"(?![^"\n]{0,200}")[^"]{1,200}"?|\'(?![^\'\n]{0,200}\')[^\']{1,200}\'?'
+    r'|[(\[{`"\']?[^\s"\'`<>,;&()\[\]{}]+)',
     re.IGNORECASE,
 )
 
@@ -425,6 +430,21 @@ def sanitize_provider_message(text: str) -> str:
       kept: any scheme (Bearer, Basic, Token, ApiKey, Digest) after an
       Authorization label (``Authorization: Token <redacted>``), and a
       bearer token anywhere that is not a plain word (``Bearer <redacted>``);
+    - the value after a key, token, secret, password or authorization label
+      becomes ``<redacted>`` (``api key``, ``apikey``, ``api_key``,
+      ``x-api-key``, ``access token``, ``accesstoken``, ``access_token``,
+      ``secret``, ``password``, ``passwd``, any case; the Chinese 密钥,
+      秘钥, API密钥, 令牌 and 访问令牌), a quoted value to its closing
+      quote, and one whose closing quote is not on its line within 200
+      characters to the next quote within 200 characters, lines included:
+      always after ``:``, ``=`` or the full-width ``：`` (a quote allowed
+      before it, ``"api-key":"abc"``), and after a space or " is " alone
+      when it is not a plain word or a number ("key ab12cd" and "the key is
+      hunter2" are redacted, "the key has expired" is kept). The word after
+      "unknown key" is a parameter's name and is kept. This runs before the
+      URL and host rules, so a host inside a quoted secret cannot end its
+      match early; a label inside a URL (``?token=...``) is left to the URL
+      rule, which takes the URL whole;
     - a user and password before a host, with no scheme
       (``user:pass@host.com``), becomes ``<url>``;
     - a URL becomes ``<url>``: one with an http, https, ws or wss scheme; a
@@ -437,16 +457,6 @@ def sanitize_provider_message(text: str) -> str:
       (``.com``, ``.ai``, ``.cn``, ``.chat``, ``.io``, ``.svc`` and the
       like), ``localhost``, a hyphenated single label with its port
       (``rr-egress-proxy:8443``), or an IPv6 address, a port allowed;
-    - the value after a key, token, secret, password or authorization label
-      becomes ``<redacted>`` (``api key``, ``apikey``, ``api_key``,
-      ``x-api-key``, ``access token``, ``accesstoken``, ``access_token``,
-      ``secret``, ``password``, ``passwd``, any case; the Chinese 密钥,
-      秘钥, API密钥, 令牌 and 访问令牌), a quoted value to its closing
-      quote: always after ``:``, ``=`` or the full-width ``：`` (a quote
-      allowed before it, ``"api-key":"abc"``), and after a space or " is "
-      alone when it is not a plain word or a number ("key ab12cd" and "the
-      key is hunter2" are redacted, "the key has expired" is kept). The
-      word after "unknown key" is a parameter's name and is kept;
     - a key by its prefix (``sk-``, ``xai-``, ``AIza``, ``pk-``, ``lx_``,
       ``tk_``, Stripe's, Groq's, Hugging Face's, GitHub's, GitLab's,
       Slack's, and GoHighLevel's ``pit-``) becomes ``<redacted>``, whole or
@@ -490,11 +500,15 @@ def sanitize_provider_message(text: str) -> str:
     if _PERCENT_ENCODED.search(text):
         text = unquote(text)
     text = _SCHEME.sub(_scheme_placeholder, text)
+    # A labelled value before the URL and host passes: a <url> or <host> put inside a quoted secret
+    # would end its quoted match early and leave the rest of the secret showing
+    urls = [match.span() for pattern in (_USERINFO, _URL) for match in pattern.finditer(text)]
+    text = _LABELLED.sub(lambda match: _labelled_placeholder(match, urls), text)
+    urls = [match.span() for pattern in (_USERINFO, _URL) for match in pattern.finditer(text)]
+    text = _LABELLED_CJK.sub(lambda match: _labelled_placeholder(match, urls), text)
     text = _USERINFO.sub(_url_placeholder, text)
     text = _URL.sub(_url_placeholder, text)
     text = _HOST.sub('<host>', text)
-    text = _LABELLED.sub(_labelled_placeholder, text)
-    text = _LABELLED_CJK.sub(_labelled_placeholder, text)
     text = _AWS_KEY_ID.sub('<redacted>', text)
     text = _PREFIXED_KEY.sub('<redacted>', text)
     text = _MASKED.sub('<redacted>', text)
@@ -665,7 +679,7 @@ def _url_placeholder(match: re.Match) -> str:
     return '<url>' + url[len(kept) :]
 
 
-def _labelled_placeholder(match: re.Match) -> str:
+def _labelled_placeholder(match: re.Match, urls: Sequence[Tuple[int, int]] = ()) -> str:
     """
     Replace the value after a key, token, secret, password or authorization label with ``<redacted>``.
 
@@ -676,15 +690,22 @@ def _labelled_placeholder(match: re.Match) -> str:
     "the key is hunter2" or "token sk-...abcd" does not. The word after
     "unknown key" is a parameter's name the provider did not accept, and is
     kept ("Unknown key max_tokens2"); a key-shaped one is still caught by the
-    rules after this one.
+    rules after this one. A label inside a URL is left to the URL pass,
+    which takes the URL whole.
 
     Args:
         match: A match of a labelled-value pattern.
+        urls: The spans the URL and userinfo passes will replace, as
+            ``(start, end)`` in the text the match was made in.
 
     Returns:
         The label and separator, then ``<redacted>`` and the value's trailing punctuation, or the match unchanged.
     """
     label, separator, value = match.group(1), match.group(2), match.group(3)
+    # A label inside a URL (?token=..., &api_key=...) is left to the URL pass, which takes the URL whole:
+    # this pass runs first, and a <redacted> put inside a URL would end the URL's match early
+    if any(start <= match.start() < end for start, end in urls):
+        return match.group(0)
     # Quotes and brackets around the value stay, so the sentence still reads
     opened = value[: len(value) - len(value.lstrip(_VALUE_HEAD))]
     bare = value[len(opened) :].rstrip(_VALUE_TAIL)

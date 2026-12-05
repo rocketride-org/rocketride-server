@@ -75,7 +75,9 @@ workspace). The regions, each with its API path in its origin:
 | International **(default)** | `https://api.z.ai/api/paas/v4` |
 | China (mainland) | `https://open.bigmodel.cn/api/paas/v4` |
 | International, GLM Coding Plan | `https://api.z.ai/api/coding/paas/v4` |
-| China (mainland), GLM Coding Plan | `https://open.bigmodel.cn/api/coding/paas/v4` | The node reaches the Z.ai API through the egress proxy, which writes the
+| China (mainland), GLM Coding Plan | `https://open.bigmodel.cn/api/coding/paas/v4` |
+
+The node reaches the Z.ai API through the egress proxy, which writes the
 connection's key into each request; the node's client carries only a placeholder key.
 A pipeline started with no connection chosen for the node is refused with
 `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
@@ -106,8 +108,10 @@ naming them, and a stored `serverbase` is named in a second warning so the conne
 chosen for the node is one of its region (`api.z.ai` is International,
 `open.bigmodel.cn` China mainland, and an `/api/coding/` path that host's GLM Coding
 Plan region). Z.ai's API counts however its URL was written: `api.z.ai` or
-`open.bigmodel.cn`, over https or http, with or without `:443`, bare, with
-`/api/paas/v4` or with the GLM Coding Plan's `/api/coding/paas/v4`. A server URL other
+`open.bigmodel.cn`, bare, with `/api/paas/v4` or with the GLM Coding Plan's
+`/api/coding/paas/v4`, over https with or without `:443`, or over http with no port
+(`http://...:443` is not a form Z.ai's API is reached by, so it is refused like any
+other server URL); case and a trailing slash do not matter. A server URL other
 than Z.ai's API (a self-hosted vLLM or SGLang server, any other path on Z.ai's hosts,
 or a `${...}` reference) is refused with
 "this node now reaches only Z.ai's API: remove the serverbase to use Z.ai's API, or for

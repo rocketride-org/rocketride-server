@@ -177,8 +177,8 @@ def first_use_failure(title: str, error: BaseException) -> Optional[Tuple[str, s
       a region or a suspended account is the reason a person needs);
     - a timeout, or a connection that failed (TLS refused, or unreachable);
     - 429: a rate limit, with Landing.ai's words when it gave any;
-    - any other 4xx: its status and Landing.ai's words, sanitized;
-    - a 5xx: its status, and the run log for the words.
+    - any other answer, a 5xx included: its status and Landing.ai's words,
+      sanitized, or the run log for them when it gave none.
 
     The SDK's own text stays in the debug log and on the raised error's cause.
     The classes are looked up by name, so a release that lacks one classifies
@@ -227,8 +227,9 @@ def first_use_failure(title: str, error: BaseException) -> Optional[Tuple[str, s
     if isa('RateLimitError') or status == 429:
         said = _provider_words(error)
         return 'rate limit', f'{title}: Landing.ai is limiting requests (rate limit): {said or "try again later"}'
-    # A 5xx body is the provider's internals, not a reason the person can act on
-    said = _provider_words(error) if status < 500 else ''
+    # Every other answer, a 5xx included, shows its status and Landing.ai's words, sanitized (a 503 can say when
+    # maintenance ends); the run log is named only when it gave none
+    said = _provider_words(error)
     return f'HTTP {status}', f'{title}: Landing.ai answered with an error (HTTP {status}): {said or _SEE_THE_LOG}'
 
 

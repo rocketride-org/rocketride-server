@@ -669,6 +669,19 @@ _REVIEW_PROBES = [
     ),
     ('token pit-...abcd expired; pit-****abcd revoked.', 'token <redacted> expired; <redacted> revoked.'),
     ('the pit-stop and pit-stop-crew', 'the pit-stop and pit-stop-crew'),
+    # A quoted secret with a host inside goes whole: the labelled rule runs before the host rule (CodeRabbit #3749)
+    ('token "abc1 host.example.com def ghi"', 'token "<redacted>"'),
+    ('token "plain host.example.com def ghi"', 'token "<redacted>"'),
+    # ... and one with a URL inside
+    ('api key: "sk-live https://evil.example/x?y=1 rest"', 'api key: "<redacted>"'),
+    # A URL with a labelled secret in its query goes whole as a URL, its tail with it
+    ('see https://api.example.com/v1?token=abcd1234efgh&x=1 now', 'see <url> now'),
+    ('https://github.com/o/r?token=ghp_secret', '<url>'),
+    # A quoted secret broken by a line, or with no closing quote: to the next quote, or the whole rest
+    ('token "abc def\nghi" end', 'token "<redacted>" end'),
+    ('secret "unterminated value with words and https://x.example/path', 'secret "<redacted>'),
+    # A form body's labels are no URL's: each value goes
+    ('password=hunter2&token=abc', 'password=<redacted>&token=<redacted>'),
 ]
 
 
