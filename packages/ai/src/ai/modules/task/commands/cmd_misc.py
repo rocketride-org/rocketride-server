@@ -67,6 +67,7 @@ from ..task_convert import convert_pipeline
 from ..types import SessionChanged, session_standing
 from ..pipeline import (
     MultipleSourcesError,
+    engine_env_macro_errors,
     resolve_implied_source,
     resolve_pipeline_env,
     substituted_env,
@@ -634,11 +635,18 @@ class MiscCommands(DAPConn):
             # Placeholders: only ROCKETRIDE_* names, only in config values (plan
             # 6.2). Checked on the SUBMITTED text, so the message names what the
             # author wrote and is never templated; both payload forms are checked
-            placeholder_errors = validate_placeholders(
+            as_pipeline = (
                 submitted
                 if 'components' in submitted
                 else {**submitted, 'components': [submitted.get('component') or {}]}
             )
+            placeholder_errors = validate_placeholders(as_pipeline)
+            # A hosted engine refuses the engine's $ENV[...] macro at every start (R468 (b),
+            # task_engine.hosted_refusal), so its validate says so first
+            from ..task_engine import _is_saas_engine  # deferred: task_engine loads this command package
+
+            if _is_saas_engine():
+                placeholder_errors = placeholder_errors + engine_env_macro_errors(as_pipeline)
             if placeholder_errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + placeholder_errors

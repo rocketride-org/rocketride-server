@@ -121,7 +121,7 @@ from .engine_key import (
     written_config_digest,
 )
 from .interfaces import source_kind
-from .pipeline import references_env, resolve_pipeline_env, substituted_env
+from .pipeline import engine_env_macro_errors, references_env, resolve_pipeline_env, substituted_env
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
 from . import node_doors, run_log
@@ -975,11 +975,13 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     """
     Why the engine must refuse ``pipeline`` before launch, or None when it may run.
 
-    Two checks. On EVERY engine, hosted or not: a node whose engine
+    Three checks. On EVERY engine, hosted or not: a node whose engine
     environment still sets a variable it once read (``engine_env_violation``).
-    On a hosted engine only: the hosted policy (nosaas nodes, the stdio MCP
-    transport; ``saas_pipeline_violation``). The name is the hosted policy's,
-    which came first; the server calls it on every control either way.
+    On a hosted engine only: no string holds the engine's ``$ENV[...]``
+    macro (``pipeline.engine_env_macro_errors``, R468 (b)), and the hosted
+    policy (nosaas nodes, the stdio MCP transport;
+    ``saas_pipeline_violation``). The name is the hosted policy's, which came
+    first; the server calls it on every control either way.
 
     The server asks on EVERY control before it holds an engine, warm or cold
     (``TaskServer.start_task``): the stdio MCP transport and the HydraDB
@@ -1008,7 +1010,14 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     if refusal or not _is_saas_engine():
         return refusal
 
-    # Step 2: the hosted policy
+    # Step 2: on a hosted engine (whose tasks all share its host), no string may hold the engine's $ENV[...]
+    # macro, which the engine would expand from the task's own environment (R468 (b)); the pipeline as it
+    # will run, its ${ROCKETRIDE_*} values resolved, so a variable cannot carry one in either
+    macros = engine_env_macro_errors(pipeline)
+    if macros:
+        return macros[0]['message']
+
+    # Step 3: the hosted policy
     return saas_pipeline_violation(pipeline, get_service, resolve_node_config, shared_host=True)
 
 
