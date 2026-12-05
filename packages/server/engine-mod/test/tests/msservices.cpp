@@ -1307,3 +1307,94 @@ TEST_CASE(
         return TextView{name}.substr(0, 6) == "From A";
     }));
 }
+
+TEST_CASE(
+    "sharepoint: a drive listed in three pages hands each file out once, in "
+    "order",
+    "[review-308]") {
+    using namespace msservices_test;
+    auto drive = std::make_shared<PagedDrive>();
+    test::StandInProxy graph{pagedDriveHandler(drive)};
+    REQUIRE(graph);
+    drive->base = graph.url();
+    drive->pages = {listingPage(drive->base, {"A", "B"}, 2),
+                    listingPage(drive->base, {"C", "D"}, 3),
+                    listingPage(drive->base, {"E", "F"}, 0)};
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    std::vector<Text> files;
+    REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
+    REQUIRE(files == std::vector<Text>{"A.txt", "B.txt", "C.txt", "D.txt",
+                                       "E.txt", "F.txt"});
+    REQUIRE(drive->asked[0] == 1);
+    REQUIRE(drive->asked[1] == 1);
+    REQUIRE(drive->asked[2] == 1);
+}
+
+TEST_CASE(
+    "sharepoint: a later page failing 5xx through its retries fails the scan "
+    "(about 150 s: 10 tries, 15 s apart)",
+    "[review-308]") {
+    using namespace msservices_test;
+    auto drive = std::make_shared<PagedDrive>();
+    test::StandInProxy graph{pagedDriveHandler(drive)};
+    REQUIRE(graph);
+    drive->base = graph.url();
+    drive->pages = {
+        listingPage(drive->base, {"A", "B"}, 2),
+        reply(503, R"({"error": {"code": "serviceNotAvailable"}})")};
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    std::vector<Text> files;
+    REQUIRE(scanDrive(*endpoint, files) == Ec::ShortRead);
+    REQUIRE(files == std::vector<Text>{"A.txt", "B.txt"});
+    REQUIRE(drive->asked[1] >= 2);
+}
+
+TEST_CASE(
+    "sharepoint: stat of an object as this services file's scan names it "
+    "(a URL, no unique URL) fails that object",
+    "[stat-nouid-proof]") {
+    // SharePoint's services file declares no "sync" capability (only
+    // "internal", "network"; services.cpp:4871-4872 is the one flag that
+    // sets PROTOCOL_CAPS::SYNC). So Scanner::addEntry takes its non-sync
+    // branch: the object's path is currentPath / name (scan.cpp:113) and
+    // ScanDirect::addScanObject sets its URL from it (Pipeline.cpp:68-71);
+    // the entry stack, which alone sets a unique URL (scan.cpp:69-73,
+    // syncEntryStack.hpp patchEntry), is used only for a sync endpoint
+    // (scan.cpp:51). The node sets uniqueName and parentUniqueName, never a
+    // unique URL. stat began with object.uniqueUrl().path(), and Url::path()
+    // throws on an unset URL (Url.hpp:230), inside noexcept
+    using namespace msservices_test;
+    test::StandInProxy graph{[](const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+
+    // As the scan hands it on: its URL, its name, its Graph id
+    Url url;
+    REQUIRE_NO_ERROR(Url::toUrl("ms-sharepointcpp"_itv,
+                                engine::store::Path{"Archive/Documents/a.txt"},
+                                url));
+    Entry entry(url);
+    entry.name("a.txt");
+    entry.uniqueName("item-1");
+    entry.parentUniqueName("drive-1");
+    entry.size(5);
+
+    auto deleted = (*pipe)->stat(entry);
+    REQUIRE_NO_ERROR(deleted);
+    REQUIRE(!deleted.value());
+    REQUIRE(entry.objectFailed());
+    (*endpoint)->putPipe(*pipe);
+}
