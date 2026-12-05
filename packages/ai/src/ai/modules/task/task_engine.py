@@ -2621,6 +2621,11 @@ class TaskEngine(DAPBase):
         # Block new operations (e.g. data requests) during teardown
         self._is_terminating = True
 
+        # This run's end is on its way: a server stop that finds its writers
+        # now lets this teardown write its own outcome (end_live_runs)
+        for writer in list(self._run_logs.values()):
+            writer.mark_ending()
+
         # What the run was before it ended decides what it becomes: a crash
         # after RUNNING leaves holders dormant, an end before it is a start
         # failure (plan 7.2)
@@ -3181,10 +3186,29 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Unexpected error in status update loop: {e}')
 
+    def _run_numbered(self, numbered: Optional[Callable[[Dict[str, Any]], None]], body: Any) -> None:
+        """
+        Run a ``_forward_task_event`` caller's ``numbered`` step, never at the event's cost.
+
+        The step is the caller's (the trace analytics): a failure in it is
+        reported, and the event is still recorded and delivered.
+
+        Args:
+            numbered: The caller's step, or None.
+            body: The event body with its final seq.
+        """
+        if numbered is None or not isinstance(body, dict):
+            return
+        try:
+            numbered(body)
+        except Exception as e:
+            self.debug_message(f"The step that follows an event's numbering failed; the event is delivered: {e}")
+
     async def _forward_task_event(
         self,
         type: EVENT_TYPE,
         message: Dict[str, Any] = None,
+        numbered: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         """
         Deliver one engine event to the controls it belongs to (plan 7.5), or to the ops stream.
@@ -3199,6 +3223,10 @@ class TaskEngine(DAPBase):
         Args:
             type: Event category for routing.
             message: Event payload.
+            numbered: Called with the body once its continuum seq is final
+                (it may be numbered again here, Step 4) and before anything
+                is broadcast: a caller's state that names the seq (the trace
+                analytics) is then current before any send can suspend.
         """
         # Step 1: the identity every task-scoped body carries (project_id +
         # source, the run classification) so clients filter uniformly by body
@@ -3227,6 +3255,7 @@ class TaskEngine(DAPBase):
         targets = self._route(type, event_name, body if isinstance(body, dict) else {})
         if not targets:
             self.stamp_log_event(message)
+            self._run_numbered(numbered, body)
             await self._emit_ops(event_name, body)
             return
 
@@ -3239,11 +3268,25 @@ class TaskEngine(DAPBase):
         # Step 4: the continuum stamps, numbered above everything the receiving
         # continua recorded (another engine may append to a shared one while
         # this control drains). Idempotent: events stamped at ingress or at
-        # their build site pass through unchanged
-        for writer in writers.values():
-            if writer is not None:
-                self.raise_log_seq_floor(writer.last_seq + 1)
+        # their build site pass through unchanged, with one exception. An
+        # event BUILT before its continuum was opened (build_event numbers at
+        # once, and a new engine counts from 1) carries a seq the continuum
+        # already recorded: the first status of every run of a restored
+        # stream was written as seq 1, in the middle of a stream thousands
+        # of events long, and a reader's seq-ordered search then lost it. It
+        # is numbered again here, the delivery point, before any log or any
+        # client has seen it
+        # Above everything OFFERED to the continua, not only recorded: a
+        # status a writer sampled away was still delivered under its seq
+        recorded_through = max(
+            (writer.last_offered_seq for writer in writers.values() if writer is not None), default=0
+        )
+        self.raise_log_seq_floor(recorded_through + 1)
+        if isinstance(body, dict) and isinstance(body.get('logSeq'), int) and body['logSeq'] <= recorded_through:
+            del body['logSeq']
         self.stamp_log_event(message)
+        # The caller's step that needs the FINAL seq, before anything below awaits
+        self._run_numbered(numbered, body)
 
         # Step 5: one copy per receiving control, carrying its controlId (the
         # control's key string, ALB seam 3) and ITS identity, appended to THAT
@@ -3778,6 +3821,10 @@ class TaskEngine(DAPBase):
             self.debug_message(f'Run-log setup failed for {key} (its run continues unlogged): {e}')
             return None
         self._run_logs[key] = writer
+        # Opened after this engine's teardown began (its marking pass is past):
+        # its end is still the teardown's to write (RunLogWriter.mark_ending)
+        if self._is_terminating:
+            writer.mark_ending()
         return writer
 
     def _update_status(self, message: Dict[str, Any]) -> None:
@@ -4018,12 +4065,23 @@ class TaskEngine(DAPBase):
             # Build the derived flow event; build_event assigns its continuum
             # seq. It inherits the source trace message's time.
             flow = self.build_event('apaevt_flow', body=body, event_time=(message.get('body') or {}).get('eventTime'))
-            # Accumulate run analytics from the derived flow (its body carries
-            # the stamped eventTime, and for 'begin' its logSeq is the trace's
-            # permanent identity).
-            self._accumulate_analytics(operation, pipe_id, component_name, pipes, flow['body'])
-            # Forward off the event
-            await self._forward_task_event(EVENT_TYPE.FLOW, flow)
+
+            def fold(numbered: Dict[str, Any]) -> None:
+                """
+                Accumulate run analytics from the flow as it is DELIVERED.
+
+                Called once its seq is final and before any broadcast awaits:
+                for 'begin' the logSeq recorded and sent is the trace's
+                permanent identity (slowestDocs[].beginSeq names that seq),
+                and a stalled send can no longer let a status go out without
+                this trace. The status is marked dirty after the fold.
+                """
+                self._accumulate_analytics(operation, pipe_id, component_name, pipes, numbered)
+                self._status_updated = True
+
+            # Forward off the event: its delivery may number it again
+            # (_forward_task_event, Step 4), and folds it then
+            await self._forward_task_event(EVENT_TYPE.FLOW, flow, numbered=fold)
         # Handle real-time node-to-UI SSE messages (pass-through, no status tracking)
         elif event_type == 'apaevt_sse':
             await self._forward_task_event(EVENT_TYPE.SSE, message)

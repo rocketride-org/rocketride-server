@@ -38,6 +38,7 @@
 import { Question, type RocketRideClient } from 'rocketride';
 
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
+import { DEVELOPER_REQUIRED_GUIDANCE, isDeveloperRequiredRefusal } from '../../../tools/pipelines/developerRequired';
 import { AgentTool, AgentToolkit, type ToolStep } from '../tools';
 import type { RunRecord } from '../turn';
 import { clip, isJsonObject, isWalkable, messageOf, pipelineArg, redactSecrets, requireClient, textArg, toolText, type ClientGetter, type JsonObject } from './common';
@@ -330,6 +331,9 @@ export class RocketRideClientToolkit extends AgentToolkit {
 					result = await fn.apply(owner, clientParams);
 				} catch (err) {
 					const reason = messageOf(err);
+					// An organization with no developer id runs nothing: the model is
+					// told what the user must do, as Play's own offer tells the user
+					if (isDeveloperRequiredRefusal(err)) throw new Error(`${method} failed: ${reason}. ${DEVELOPER_REQUIRED_GUIDANCE}`);
 					throw new Error(`${method} failed: ${reason}.${method === 'use' && ALREADY_RUNNING.test(reason) ? ` ${RERUN_GUIDANCE}` : ''}`);
 				}
 				await this.runs?.afterCall(method, params, result);

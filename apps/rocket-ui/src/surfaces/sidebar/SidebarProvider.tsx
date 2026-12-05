@@ -48,7 +48,10 @@ import { appdevFrames } from '../preview/session/appdevFrames';
 import { BxExport, useSidebarCollapsed, useSidebarActiveView } from 'shell';
 import type { ProjectEntry, TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
-import { playClientOf } from 'shared/tools/pipelines/playClient';
+import { play } from 'shared/tools/pipelines/playClient';
+import { developerStateOf, noteRegistered } from 'shared/tools/pipelines/developerRequired';
+import type { IDeveloperOffer } from 'shared/tools/pipelines/developerRequired';
+import { DeveloperRequiredDialog } from 'shared/tools/pipelines/components/DeveloperRequiredDialog';
 import { getSourceComponents } from 'shared/tools/pipelines/utils/parse';
 import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
 import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
@@ -265,6 +268,9 @@ const SidebarProvider: React.FC = () => {
 
 	// Action error state — shown as a dialog when a file action or a run/stop fails
 	const [actionError, setActionError] = useState<string | null>(null);
+	// A Play in an organization with no developer id: the offer to register
+	// one, in place of a run (nothing started)
+	const [developerOffer, setDeveloperOffer] = useState<IDeveloperOffer | null>(null);
 
 	/**
 	 * Handles navigation button clicks.
@@ -423,6 +429,21 @@ const SidebarProvider: React.FC = () => {
 		[client, showConfirm]
 	);
 
+	/** Claims the organization's developer id on this connection (the offer's action; the server refuses anyone but an org admin). */
+	const registerDeveloper = useCallback(
+		async (developerId: string): Promise<string> => {
+			if (!client || !isConnected) throw new Error('Not connected to server');
+			// The organization this registration is for, before the call
+			const organizationId = client.getAccountInfo()?.organization?.id;
+			const res = await client.registerDeveloper(developerId);
+			const registered = typeof res.developerId === 'string' ? res.developerId : developerId;
+			// Play reads it before the account push arrives (noteRegistered)
+			noteRegistered(organizationId, registered);
+			return registered;
+		},
+		[client, isConnected]
+	);
+
 	/**
 	 * Handles run/stop actions on source components.
 	 */
@@ -447,10 +468,20 @@ const SidebarProvider: React.FC = () => {
 					const traceLevel = rawTrace === 'none' || rawTrace === 'metadata' || rawTrace === 'summary' || rawTrace === 'full' ? rawTrace : 'full';
 					// The developer's own pipeline, run as VS Code runs it: the shared
 					// client stamps no appId, so the run carries the account's developer
-					// id. An account with none keeps the app's client, so it can still
-					// Play (playClientOf)
+					// id. An organization with none has no name to run under: Play
+					// starts nothing there and offers the registration (play)
 					const shared = ConnectionManager.getInstance().getClient();
-					await playClientOf(client, shared, shared?.getAccountInfo()?.organization?.developerId).use({ pipeline: pipeline as unknown as PipelineConfig, source: sourceId, name, pipelineTraceLevel: traceLevel });
+					const account = developerStateOf((shared ?? client).getAccountInfo());
+					const runPipeline = pipeline as unknown as PipelineConfig;
+					const outcome = await play({
+						appClient: client,
+						sharedClient: shared,
+						developerId: account.developerId,
+						pipelineName: name,
+						canRegister: account.canRegister,
+						start: (runner) => runner.use({ pipeline: runPipeline, source: sourceId, name, pipelineTraceLevel: traceLevel }),
+					});
+					if (outcome.offer) setDeveloperOffer(outcome.offer);
 				} catch (err) {
 					// A Play refused because the live control runs with other
 					// environment values offers the restart that applies them
@@ -813,6 +844,10 @@ const SidebarProvider: React.FC = () => {
 			</SidebarCollapsedGate>
 			{confirmState && <ConfirmDialog title={confirmState.title} message={confirmState.message} confirmLabel={confirmState.confirmLabel} cancelLabel="Cancel" onConfirm={() => handleConfirmResult(true)} onCancel={() => handleConfirmResult(false)} />}
 			{actionError && <ConfirmDialog title="Pipeline Error" message={actionError} confirmLabel="OK" onConfirm={() => setActionError(null)} onCancel={() => setActionError(null)} />}
+			{/* A Play in an organization with no developer id: what is missing
+			    and the registration itself. Nothing was started; Play again
+			    once the id is registered. */}
+			{developerOffer && <DeveloperRequiredDialog offer={developerOffer} onRegister={registerDeveloper} onClose={() => setDeveloperOffer(null)} />}
 		</>
 	);
 };
