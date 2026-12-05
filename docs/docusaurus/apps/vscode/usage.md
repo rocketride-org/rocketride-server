@@ -50,7 +50,7 @@ In VS Code's own Settings editor, the descriptions of `rocketride.development.co
 Deploying, publishing and developer registration go to the server the development connection points at. The extension checks only that the connection is live, not that you are signed in to RocketRide Cloud. The server decides what they do:
 
 - **Open-source server.** Local, Docker and Service run the open-source edition, and a Direct Connect server can too. Apps deploy and publish to that server only, under its fixed developer id `rocketride`, and an app id outside that namespace is refused. `@public` publishes to that server's store directly, without review. Developer registration does not exist there: the server answers "Developer registration requires SaaS mode".
-- **RocketRide Cloud server.** Cloud mode always connects to one. An organization admin registers the organization's developer id once, on the App Builder's Deploy tab, before any app can be deployed or published. App ids start with that id, and a `@public` release goes live only after review. The [App Builder guide](/guides/apps/app-builder) has the details.
+- **RocketRide Cloud server.** Cloud mode always connects to one. An organization admin registers the organization's developer id once, on the page the extension opens with while the organization has none; until it is set, the extension shows nothing else, so nothing runs, deploys or publishes. App ids start with that id, and a `@public` release goes live only after review. The [App Builder guide](/guides/apps/app-builder) has the details.
 
 The status bar, the sidebar and the Direct Connect panel do not say which of the two a Direct Connect server is (its **Test connection** button reports only success or failure).
 

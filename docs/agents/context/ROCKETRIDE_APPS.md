@@ -161,10 +161,11 @@ registry name is `<developerId>.<pipeId>`. Two organizations can deploy the
 same source and each gets its own rail, its own versions and its own
 publications; nothing in the file decides whose it is.
 
-Your organization claims its developer id once (self-service, on the Deploy
-tab: letters and underscores only). Until it has one, Design and Package
-work as usual and Deploy refuses with a message naming the ways to claim
-it. A manifest written under the old rule may still carry
+Your organization claims its developer id once (an org admin, self-service:
+letters and underscores only). On RocketRide Cloud, Rocket Builder and the
+VS Code extension open on a page that asks for it, and show nothing else
+until it is set; a member sees which admins can set it. Deploy refuses with
+the same message if it is somehow reached without one. A manifest written under the old rule may still carry
 `<prefix>.<slug>`: everything up to and including the last dot is ignored
 as if it had never been written, and it is never stored or written back.
 
@@ -1922,8 +1923,10 @@ audiences at them.
 
 ### Register as a developer (once per organization)
 
-If your org has no developer id yet, the Deploy tab shows a registration
-banner. Claim a slug (letters and underscores, e.g. `acme_labs`); every app
+If your org has no developer id yet, Rocket Builder and the VS Code
+extension open on the developer-id page, and nothing else shows until it is
+set: an org admin claims a slug there (letters and underscores, e.g.
+`acme_labs`), and a member is told which admins can. Every app
 you deploy is registered as `<developerId>.<slug>` — the namespace
 guarantee: the name comes from your organization at deploy time, so nobody
 outside your org can ever deploy into it, and nothing in a file can claim
