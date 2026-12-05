@@ -26,26 +26,36 @@ Landing.ai Parse save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``: the API key is required, model and region are
-enums), and that is the whole check. Nothing here calls ADE or installs
-anything: a key ADE refuses is reported when the pipeline first parses.
+enums), then the one check that needs no provider: the key is not only
+spaces (the schema refuses an empty one, not a blank one). Nothing here calls
+ADE or installs anything: a key ADE refuses is reported when the pipeline
+first parses.
 """
 
-from rocketlib import IValidatorBase
+from rocketlib import IValidatorBase, warning
+
+from ..landing_ai_base import no_api_key_sentence, resolve_api_key
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver; no provider call."""
+    """Schema check through the resolver, then the blank-key check (warn-only); no provider call."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config against the schema.
+        Validate the stored config and, unless ``syntaxOnly``, that the API key is not blank.
 
         Args:
-            syntaxOnly (bool): True checks the shape only; this node has no other check.
+            syntaxOnly (bool): True checks the shape only.
 
         Raises:
             ConfigError: The stored configuration does not fit the schema.
         """
         # The schema check: a config that does not fit raises ConfigError here.
-        # Every check this node has needs no provider, so syntaxOnly changes nothing
-        self.config
+        # syntaxOnly asks for that check alone
+        config = self.config
+        if syntaxOnly:
+            return
+
+        # A key of spaces passes the schema; the start refuses it with the same sentence
+        if not resolve_api_key(config):
+            warning(no_api_key_sentence('Landing.ai Parse'))

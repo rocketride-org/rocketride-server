@@ -61,12 +61,20 @@ value.
 
 Set each service's **API Key** to a Landing.ai ADE key; the field is required.
 Saving the node checks only its settings (and Extract's uploaded schema) and
-never calls Landing.ai. A node whose key is blank does not start: "Landing.ai
-Parse: no API key: set the node's API key." (Extract likewise). A key ADE
-refuses shows on the first parse or extract as "Landing.ai Parse: Landing.ai
-refused the key: check the node's API key", and a host it cannot reach as
-"Landing.ai Parse: could not reach Landing.ai (unreachable): check the node's
-Region" (or "timed out"); ADE's own message is in the job log.
+never calls Landing.ai. A key of spaces is warned of when the node is saved,
+and a node whose key is blank does not start, both as "Landing.ai Parse: no
+API key: set the node's API key." (Extract likewise). A key ADE refuses shows
+on the first parse or extract as "Landing.ai Parse: Landing.ai refused the
+key: check the node's API key" (on a 403, followed by ADE's own reason in
+parentheses, sanitized: a plan, a region or a suspended account), and a host it cannot reach as "Landing.ai
+Parse: could not reach Landing.ai (unreachable): check the node's Region" (or
+"timed out", "TLS refused"). Any other answer is named by its status: a rate
+limit as "Landing.ai Parse: Landing.ai is limiting requests (rate limit): ..."
+with ADE's words, another 4xx as "Landing.ai Parse: Landing.ai answered with an
+error (HTTP 422): ..." with ADE's words (one line, at most 300 characters, no
+URL or key), and a 5xx with "the run log holds its message". ADE's whole
+message is in the debug log; the error log line names only the
+classification.
 
 ## Notes
 
@@ -74,8 +82,8 @@ Region" (or "timed out"); ADE's own message is in the job log.
 
 Parse skips the ADE call entirely when neither its `text` nor `table` output
 has a listener. With an empty document it returns empty text and no tables; an
-ADE request failure is logged and re-raised (a refused key or an unreachable
-host as the sentences under Authentication). Extract joins all received text
+ADE request failure is logged and re-raised (an ADE answer or connection
+failure as the sentences under Authentication). Extract joins all received text
 with blank lines. Empty input produces an empty extraction, while an invalid
 schema or ADE failure is logged and re-raised. If the upstream response includes extraction warnings, the node
 logs them but returns the response extraction.

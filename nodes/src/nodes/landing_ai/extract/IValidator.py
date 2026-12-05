@@ -26,14 +26,15 @@ Landing.ai Extract save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``: the API key is required, region an enum), then the
-one check that needs no provider: the uploaded schema must decode to a JSON
+checks that need no provider: the key is not only spaces (the schema refuses
+an empty one, not a blank one), and the uploaded schema must decode to a JSON
 object. Nothing here calls ADE or installs anything: a key ADE refuses is
 reported when the pipeline first parses or extracts.
 """
 
 from rocketlib import IValidatorBase, warning
 
-from ..landing_ai_base import load_schema_from_data_url
+from ..landing_ai_base import load_schema_from_data_url, no_api_key_sentence, resolve_api_key
 
 
 _PREFIX = 'Landing.ai Extract: '
@@ -46,11 +47,11 @@ def _prefixed(message: object) -> str:
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the upload check (warn-only); no provider call."""
+    """Schema check through the resolver, then the blank-key and upload checks (warn-only); no provider call."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, the uploaded extraction schema.
+        Validate the stored config and, unless ``syntaxOnly``, the API key and the uploaded extraction schema.
 
         Args:
             syntaxOnly (bool): True checks the shape only.
@@ -63,6 +64,10 @@ class IValidator(IValidatorBase):
         config = self.config
         if syntaxOnly:
             return
+
+        # A key of spaces passes the schema; the start refuses it with the same sentence
+        if not resolve_api_key(config):
+            warning(no_api_key_sentence('Landing.ai Extract'))
 
         # The upload is decoded in memory (a data URL, no file or network read)
         schema_file = config.get('schema_file') or ''

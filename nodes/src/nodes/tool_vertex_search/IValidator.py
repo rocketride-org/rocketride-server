@@ -27,7 +27,7 @@ Vertex AI Vector Search save-time validation.
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no Google service and no
 Google library: the authentication branch is a known one, and a service
-account's uploaded key is present and parses as JSON. Nothing here imports
+account's uploaded key is present and parses as a JSON object. Nothing here imports
 google-auth or builds credentials: the key is turned into credentials, and
 Application Default Credentials are looked up, when the pipeline starts.
 ``nodes.core.gcp_auth`` imports only the standard library at import, so this
@@ -37,6 +37,11 @@ module stays import-light.
 from rocketlib import IValidatorBase, warning
 
 import nodes.core.gcp_auth as gcp_auth
+
+#: The words core/gcp_auth.py refuses a key that is not a JSON object with once the Egres change (340) lands.
+_NOT_AN_OBJECT = (
+    'The Service Account JSON key is not a JSON object: upload the key file Google Cloud gave for the service account.'
+)
 
 
 class IValidator(IValidatorBase):
@@ -57,7 +62,11 @@ class IValidator(IValidatorBase):
             return
         try:
             # The authType and the uploaded key, parsed without google-auth
-            gcp_auth._parse_auth_config(config)
+            key_info = gcp_auth._parse_auth_config(config)
+            # A key of JSON null, a list, a string or a number would start as ADC. Once 340 lands,
+            # _parse_auth_config refuses it itself in the same words and this check is redundant but harmless
+            if config.get('authType', 'adc') == 'service_account' and not isinstance(key_info, dict):
+                raise gcp_auth.GCPAuthError(_NOT_AN_OBJECT)
         except gcp_auth.GCPAuthError as e:
             warning(f'Auth configuration error: {e}')
         except Exception as e:

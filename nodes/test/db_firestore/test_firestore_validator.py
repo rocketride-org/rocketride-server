@@ -7,12 +7,13 @@
 
 ``validateConfig`` runs on the server's event loop, so it keeps the schema check
 and the checks that need no Google service and no Google library: the authType,
-the uploaded service-account key (present, parses as JSON) and the collection
+the uploaded service-account key (present, parses as a JSON object) and the collection
 hint. It never imports google-auth or builds credentials, not even in memory:
 the key becomes credentials, and Application Default Credentials are looked up,
 when the pipeline starts.
 """
 
+import base64
 import builtins
 import importlib.util
 import json
@@ -148,3 +149,27 @@ def test_syntax_only_runs_no_auth_check(offline, monkeypatch):
     validator, warned = _validator(monkeypatch, resolved=resolved)
     validator.validateConfig(syntaxOnly=True)
     assert warned == []
+
+
+_NOT_AN_OBJECT = (
+    'Auth configuration error: The Service Account JSON key is not a JSON object: '
+    'upload the key file Google Cloud gave for the service account.'
+)
+
+
+@pytest.mark.parametrize(
+    'key',
+    [
+        'null',
+        'data:application/json;base64,' + base64.b64encode(b'null').decode('ascii'),
+        '[{"type": "service_account"}]',
+        '"service_account"',
+        '42',
+    ],
+)
+def test_a_key_that_is_not_a_json_object_warns(offline, monkeypatch, key):
+    # Such a key parses, and the start would take it for no key at all (ADC)
+    resolved = {'authType': 'service_account', 'serviceAccountKey': key, 'collection': 'orders'}
+    validator, warned = _validator(monkeypatch, resolved=resolved)
+    validator.validateConfig(syntaxOnly=False)
+    assert warned == [_NOT_AN_OBJECT]

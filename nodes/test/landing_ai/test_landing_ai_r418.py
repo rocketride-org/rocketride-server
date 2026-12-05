@@ -9,9 +9,12 @@
 and the checks that need no provider (Extract's uploaded schema must decode) and
 calls nothing: no ADE client, no dependency install, no socket. A node without a
 key is refused when the pipeline starts, before anything is installed or built,
-with one sentence that names the field to set; a key ADE refuses, or a host it
-cannot reach, is one fixed sentence from the first parse or extract, with the
-SDK's error kept as the cause and its text in the job log only.
+with one sentence that names the field to set, and a key of spaces is warned of
+at save in the same words; a key ADE refuses, a host it cannot reach, or any
+other ADE answer is one fixed sentence from the first parse or extract (a 4xx
+with ADE's own words, sanitized), with the SDK's error kept as the cause, the
+error log line naming only the classification and the SDK's text in the debug
+log only.
 """
 
 from __future__ import annotations
@@ -132,6 +135,21 @@ def test_extract_still_warns_of_a_schema_that_is_not_an_object(offline, monkeypa
     assert warned == ['Landing.ai Extract: extraction schema must be a JSON object']
 
 
+@pytest.mark.parametrize(
+    ('module', 'logical_type', 'extra', 'title'),
+    [
+        (_parse_validator, 'landing_ai_parse', {}, 'Landing.ai Parse'),
+        (_extract_validator, 'landing_ai_extract', {'schema_file': _SCHEMA}, 'Landing.ai Extract'),
+    ],
+)
+def test_a_key_of_spaces_is_warned_of_at_save(offline, monkeypatch, module, logical_type, extra, title):
+    # The schema refuses an empty key; a key of spaces passes it and is warned of here, in the start's words
+    warned = _warnings(monkeypatch, module)
+    node = _node(module, logical_type, {'api_key': '   ', **extra})
+    node.validateConfig(syntaxOnly=False)
+    assert warned == [f"{title}: no API key: set the node's API key."]
+
+
 # --- a blank key is refused at start ------------------------------------------
 
 
@@ -177,6 +195,20 @@ class _PermissionDeniedError(Exception):
     pass
 
 
+class _APIStatusError(Exception):
+    """The SDK's status error: its message, parsed body and status (landingai_ade/_exceptions.py:55)."""
+
+    def __init__(self, status_code: int, body: object, message: str = ''):
+        super().__init__(message or f'Error code: {status_code} - {body}')
+        self.message = str(self)
+        self.status_code = status_code
+        self.body = body
+
+
+class _RateLimitError(_APIStatusError):
+    pass
+
+
 _RAW = 'raw SDK text: https://api.va.landing.ai said no'
 
 
@@ -188,6 +220,8 @@ def sdk_errors(monkeypatch):
     ade.APITimeoutError = _APITimeoutError
     ade.AuthenticationError = _AuthenticationError
     ade.PermissionDeniedError = _PermissionDeniedError
+    ade.APIStatusError = _APIStatusError
+    ade.RateLimitError = _RateLimitError
     monkeypatch.setitem(sys.modules, 'landingai_ade', ade)
 
 
@@ -235,20 +269,105 @@ def _extractor(monkeypatch, failure):
 def test_the_first_call_names_the_problem_and_logs_the_sdk_text(
     sdk_errors, monkeypatch, module, make, title, failure, tail
 ):
-    logged: list = []
-    monkeypatch.setattr(module, 'error', logged.append)
+    errors, debugs = _logs(monkeypatch, module)
     call = make(monkeypatch, failure)
     with pytest.raises(ValueError) as raised:
         call()
     assert str(raised.value) == f'{title}: {tail}'
     assert raised.value.__cause__ is failure
     assert 'landing.ai said' not in str(raised.value) and 'https://' not in str(raised.value)
-    assert any(_RAW in line for line in logged)
+    # The error line names the classification only; the SDK's text is in the debug log
+    assert not any(_RAW in line for line in errors)
+    assert any(_RAW in line for line in debugs)
+
+
+def _logs(monkeypatch, module):
+    """Capture a module's error and debug lines."""
+    errors: list = []
+    debugs: list = []
+    monkeypatch.setattr(module, 'error', errors.append)
+    monkeypatch.setattr(module, 'debug', debugs.append)
+    return errors, debugs
+
+
+_KEYISH = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'
+
+
+@pytest.mark.parametrize(
+    ('module', 'make', 'title'),
+    [(_parse_mod, _parser, 'Landing.ai Parse'), (_extract_mod, _extractor, 'Landing.ai Extract')],
+)
+@pytest.mark.parametrize(
+    ('failure', 'tail', 'classification'),
+    [
+        (
+            _APIStatusError(400, {'detail': f'Unsupported file type, see https://docs.landing.ai/ade for {_KEYISH}'}),
+            'Landing.ai answered with an error (HTTP 400): Unsupported file type, see <url> for <redacted>',
+            'HTTP 400',
+        ),
+        (
+            _APIStatusError(422, {'detail': [{'msg': 'field required'}, {'msg': 'schema is invalid'}]}),
+            'Landing.ai answered with an error (HTTP 422): field required; schema is invalid',
+            'HTTP 422',
+        ),
+        (
+            _APIStatusError(402, {'message': 'Insufficient credits\non this account'}),
+            'Landing.ai answered with an error (HTTP 402): Insufficient credits on this account',
+            'HTTP 402',
+        ),
+        (
+            _APIStatusError(404, None, message='Error code: 404'),
+            'Landing.ai answered with an error (HTTP 404): the run log holds its message',
+            'HTTP 404',
+        ),
+        (
+            _RateLimitError(429, {'message': 'Monthly page quota reached'}),
+            'Landing.ai is limiting requests (rate limit): Monthly page quota reached',
+            'rate limit',
+        ),
+        (
+            _RateLimitError(429, None, message='Error code: 429'),
+            'Landing.ai is limiting requests (rate limit): try again later',
+            'rate limit',
+        ),
+        (
+            _APIStatusError(503, {'message': f'upstream at https://internal.landing.ai failed {_KEYISH}'}),
+            'Landing.ai answered with an error (HTTP 503): the run log holds its message',
+            'HTTP 503',
+        ),
+        (
+            # A 403 says why, in Landing.ai's words, sanitized: the key it echoes is redacted
+            _APIStatusError(403, {'message': f'key {_KEYISH} has no access'}),
+            "Landing.ai refused the key: check the node's API key (key <redacted> has no access)",
+            'key refused',
+        ),
+    ],
+)
+def test_every_ade_answer_is_one_sentence_with_only_sanitized_words(
+    sdk_errors, monkeypatch, module, make, title, failure, tail, classification
+):
+    errors, _debugs = _logs(monkeypatch, module)
+    call = make(monkeypatch, failure)
+    with pytest.raises(ValueError) as raised:
+        call()
+    assert str(raised.value) == f'{title}: {tail}'
+    assert raised.value.__cause__ is failure
+    assert _KEYISH not in str(raised.value) and 'https://' not in str(raised.value)
+    assert len(errors) == 1 and errors[0].endswith(f'({classification})')
+
+
+def test_a_long_message_is_one_line_of_at_most_300_characters(sdk_errors, monkeypatch):
+    _logs(monkeypatch, _parse_mod)
+    call = _parser(monkeypatch, _APIStatusError(400, {'detail': 'word ' * 400}))
+    with pytest.raises(ValueError) as raised:
+        call()
+    words = str(raised.value).split('(HTTP 400): ', 1)[1]
+    assert len(words) <= 300 and '\n' not in words and words.endswith('\u2026')
 
 
 @pytest.mark.parametrize(('module', 'make'), [(_parse_mod, _parser), (_extract_mod, _extractor)])
 def test_other_sdk_failures_pass_through_unchanged(sdk_errors, monkeypatch, module, make):
-    monkeypatch.setattr(module, 'error', lambda *a: None)
+    _logs(monkeypatch, module)
     failure = RuntimeError('sdk down')
     call = make(monkeypatch, failure)
     with pytest.raises(RuntimeError) as raised:

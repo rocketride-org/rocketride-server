@@ -26,7 +26,7 @@ Firestore save-time validation.
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no Google service and no
 Google library: the authentication branch is a known one, and a service
-account's uploaded key is present and parses as JSON. Nothing here imports
+account's uploaded key is present and parses as a JSON object. Nothing here imports
 google-auth or builds credentials: the key is turned into credentials, and
 Application Default Credentials are looked up, when the pipeline starts. The
 auth helper (standard library only at import) is imported inside the check so
@@ -34,6 +34,11 @@ this module stays import-light.
 """
 
 from rocketlib import IValidatorBase, warning
+
+#: The words core/gcp_auth.py refuses a key that is not a JSON object with once the Egres change (340) lands.
+_NOT_AN_OBJECT = (
+    'The Service Account JSON key is not a JSON object: upload the key file Google Cloud gave for the service account.'
+)
 
 
 class IValidator(IValidatorBase):
@@ -59,7 +64,11 @@ class IValidator(IValidatorBase):
 
         try:
             # The authType and the uploaded key, parsed without google-auth
-            _parse_auth_config(config)
+            key_info = _parse_auth_config(config)
+            # A key of JSON null, a list, a string or a number would start as ADC. Once 340 lands,
+            # _parse_auth_config refuses it itself in the same words and this check is redundant but harmless
+            if config.get('authType', 'adc') == 'service_account' and not isinstance(key_info, dict):
+                raise GCPAuthError(_NOT_AN_OBJECT)
             if not config.collection.strip():
                 warning('collection is recommended')
         except GCPAuthError as e:

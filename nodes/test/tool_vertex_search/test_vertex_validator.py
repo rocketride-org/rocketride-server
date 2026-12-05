@@ -31,6 +31,7 @@ credentials, and Application Default Credentials are looked up, when the
 pipeline starts.
 """
 
+import base64
 import builtins
 import importlib.util
 import os
@@ -166,4 +167,35 @@ def test_an_unknown_auth_type_is_a_warning(validator):
 def test_syntax_only_skips_the_auth_check(validator):
     instance, warnings = validator
     instance.validateConfig(syntaxOnly=True)
+    assert warnings == []
+
+
+_NOT_AN_OBJECT = (
+    'Auth configuration error: The Service Account JSON key is not a JSON object: '
+    'upload the key file Google Cloud gave for the service account.'
+)
+
+
+@pytest.mark.parametrize(
+    'key',
+    [
+        'null',
+        'data:application/json;base64,' + base64.b64encode(b'null').decode('ascii'),
+        '[{"type": "service_account"}]',
+        '"service_account"',
+        '42',
+    ],
+)
+def test_a_key_that_is_not_a_json_object_is_a_warning(validator, key):
+    # Such a key parses, and the start would take it for no key at all (ADC)
+    instance, warnings = validator
+    instance.config['serviceAccountKey'] = key
+    instance.validateConfig(syntaxOnly=False)
+    assert warnings == [_NOT_AN_OBJECT]
+
+
+def test_a_non_object_is_not_checked_for_adc(validator):
+    instance, warnings = validator
+    instance.config.update({'authType': 'adc', 'serviceAccountKey': 'null'})
+    instance.validateConfig(syntaxOnly=False)
     assert warnings == []

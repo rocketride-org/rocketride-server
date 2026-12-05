@@ -27,7 +27,7 @@ The server-name prefix is `vertex`, producing this registered function.
 
 `search` requires `query_vector`, an array of numbers holding the query embedding. `top_k` sets how many neighbors to request and falls back to `10` when it is omitted, zero, or not a number. `score_threshold` is optional and defaults to `0.0`.
 
-A successful call returns a list of `{id, distance}` objects, one per neighbor, in the order Vertex AI returned them. Failures are not raised: a disconnected index endpoint or an error from the Vertex AI call comes back as a one-item list holding a single `error` key, so an agent should check for that key before treating the result as neighbors.
+A successful call returns a list of `{id, distance}` objects, one per neighbor, in the order Vertex AI returned them. Failures are not raised: a disconnected index endpoint or an error from the Vertex AI call comes back as a one-item list holding a single `error` key, so an agent should check for that key before treating the result as neighbors. A failed call is one fixed sentence that names the cause and the field to fix (a refused key, permission denied, could not reach Google, a rate limit), never the SDK's text; a 4xx that is none of those carries Google's own message, one line with no URL or key.
 
 `score_threshold` is applied by the node after Vertex AI answers, and only when the value is greater than zero — a zero or negative threshold filters nothing. Neighbors whose `distance` is below the threshold are dropped, which assumes similarity semantics where a higher number is a better match, such as an index built with `DOT_PRODUCT_DISTANCE`. It is wrong for a distance metric such as `SQUARED_L2_DISTANCE`, where a lower number is the better match and thresholding this way discards the closest results. Because the filter runs locally on the `top_k` neighbors Vertex AI already returned, a threshold can return fewer than `top_k` results and never more.
 
@@ -53,7 +53,7 @@ The node uses RocketRide's shared Google Cloud credential resolution and request
 
 Grant the credential enough IAM to read the index endpoint and query the deployed index.
 
-Saving the node checks the authentication type and that an uploaded key is present and parses as JSON; it never contacts Google or builds credentials. The credentials are resolved when the pipeline starts.
+Saving the node checks the authentication type and that an uploaded key is present and parses as a JSON object; it never contacts Google or builds credentials. The credentials are resolved when the pipeline starts, where a problem is one sentence naming the field: "Vertex AI Vector Search: Google refused the service account key: check the node's Service Account Key JSON", or "Vertex AI Vector Search: no Google credentials: choose a service account key on the node".
 
 ## Limitations
 
@@ -63,7 +63,7 @@ Declared `noremote`: this node runs on the local engine host only and is not ava
 
 ### Startup checks
 
-Connecting builds the index endpoint handle with the resolved project, region, and credentials passed in directly; the node deliberately avoids `aiplatform.init()`, which would mutate process-global SDK state and affect other nodes in the same runtime. It then lists the endpoint's deployed indexes and fails startup when the configured deployed index ID is not among them, so a wrong ID surfaces at pipeline start instead of as empty search results later. In configuration-only open mode the node skips connecting entirely.
+Connecting builds the index endpoint handle with the resolved project, region, and credentials passed in directly; the node deliberately avoids `aiplatform.init()`, which would mutate process-global SDK state and affect other nodes in the same runtime. It then lists the endpoint's deployed indexes and fails startup when the configured deployed index ID is not among them, so a wrong ID surfaces at pipeline start instead of as empty search results later: "Vertex AI Vector Search: the deployed index is not on the index endpoint: check the node's Deployed Index ID and Index Endpoint ID". An endpoint that does not exist fails startup as "Vertex AI Vector Search: the index endpoint does not exist: check the node's Index Endpoint ID, Location and Project ID". In configuration-only open mode the node skips connecting entirely.
 
 ### Missing dependency
 

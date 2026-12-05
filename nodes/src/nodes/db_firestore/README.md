@@ -25,7 +25,7 @@ The registered tool names are the bare method names below; an agent catalog name
 | `get_document` | Fetch a single document by ID and return its fields. |
 | `set_document` | Create or merge a document from a JSON object. |
 
-`get_document` requires `document_id` and accepts an optional `collection`. It returns the document's fields as an object. A document that does not exist, an unconnected client, or a Firestore failure comes back as an object with a single `error` key rather than as a raised exception.
+`get_document` requires `document_id` and accepts an optional `collection`. It returns the document's fields as an object. A document that does not exist, an unconnected client, or a Firestore failure comes back as an object with a single `error` key rather than as a raised exception. A Firestore failure is one fixed sentence that names the cause and the field to fix ("Failed to get document: Firestore: the database does not exist: check the node's Database ID and Project ID", a refused key, permission denied, could not reach Google), never the SDK's text; a 4xx that is none of those carries Google's own message, one line with no URL or key.
 
 `set_document` requires `data`, a JSON object to store, and accepts optional `collection` and `document_id`. With a `document_id` it writes with merge semantics, so listed fields are updated and unlisted fields on an existing document are left alone. With no `document_id` Firestore generates one and the returned message names it. Both success and failure are returned as a plain sentence, so an agent should read the returned text to confirm the write.
 
@@ -55,7 +55,7 @@ The node uses RocketRide's shared Google Cloud credential resolution and request
 
 Grant the credential enough IAM to read and write the documents the agent will touch. Listing collections is not required — see the startup probe under Notes.
 
-Saving the node checks the authentication type and that an uploaded key is present and parses as JSON; it never contacts Google or builds credentials. The credentials are resolved when the pipeline starts.
+Saving the node checks the authentication type and that an uploaded key is present and parses as a JSON object; it never contacts Google or builds credentials. The credentials are resolved when the pipeline starts, where a problem is one sentence naming the field: "Firestore: Google refused the service account key: check the node's Service Account Key JSON", or "Firestore: no Google credentials: choose a service account key on the node".
 
 ## Limitations
 
@@ -68,7 +68,7 @@ host provides.
 
 ### Startup probe
 
-After connecting, the node tries to read one entry from the project's collection listing as a connectivity check. Listing collections needs broader IAM than document reads and writes, so a failure here is logged as a warning and startup continues — a narrowly scoped service account that can only touch documents is a supported setup. A warning from this probe is therefore not by itself proof that the tools will fail.
+After connecting, the node tries to read one entry from the project's collection listing as a connectivity check. Listing collections needs broader IAM than document reads and writes, so a refusal of access (or an unreachable service) here is logged as a warning and startup continues — a narrowly scoped service account that can only touch documents is a supported setup. A warning from this probe is therefore not by itself proof that the tools will fail. What no IAM role explains fails startup in one sentence: a key Google refuses, no credentials, or a database that does not exist ("Firestore: the database does not exist: check the node's Database ID and Project ID").
 
 ### Missing dependency
 
