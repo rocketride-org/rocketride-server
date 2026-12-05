@@ -35,9 +35,12 @@ from ai.constants import (
 from ai.common.dap import DAPConn
 from ai.common.cprofile_manager import profiler
 from ai.common.schema import Question, Doc, Answer
-from ai.web.metrics import metrics
-from ai.web.metrics.cpu import REQUEST_PIPES
-from rocketlib.process import HELD
+
+# The engine's own references, taken at import: rebinding a public name of
+# this module or of ai.web.metrics redirects nothing data_conn books (R389)
+from ai.web.metrics import metrics as _metrics
+from ai.web.metrics.cpu import _REQUEST_PIPES
+from rocketlib.process import _HELD
 from .caller_context import set_pending_caller
 from rocketlib import (
     APERR,
@@ -52,7 +55,7 @@ from rocketlib import (
     isCancelled,
     monitorCompleted,
     monitorFailed,
-    monitorMetrics,
+    monitorMetrics as _monitor,
     releaseGlobals,
     warning,
 )
@@ -763,34 +766,32 @@ class DataConn(DAPConn):
             return
         # The request's pipe is back (or its putPipe failed): the engine no
         # longer holds it for a request (R106)
-        REQUEST_PIPES.returned()
+        _REQUEST_PIPES.returned()
         # Step 2: the hold in milliseconds, less the queue wait the model
         # server reported inside this request, as a TIMER (float ms is what
         # bills against a metrics_conversions rate row); bytes as a counter;
         # both booked to the tree, which is final from here
         held_ms = (time.perf_counter() - hold_started) * 1000
         if trace_id is not None:
-            held_ms = max(0.0, held_ms - metrics.trace_timer(trace_id, 'gpu_queue_wait'))
-        previous = metrics.set_current_trace(trace_id)
+            held_ms = max(0.0, held_ms - _metrics._trace_timer(trace_id, 'gpu_queue_wait'))
+        previous = _metrics._set_current_trace(trace_id)
         try:
-            metrics.add_time({'hold_time': held_ms})
+            _metrics._add_engine_time({'hold_time': held_ms})
             if bytes_in:
-                metrics.counter('bytes_in', int(bytes_in))
+                _metrics._count_engine('bytes_in', int(bytes_in))
         finally:
-            metrics.set_current_trace(previous)
+            _metrics._set_current_trace(previous)
         if trace_id is not None:
             # A pool item the request never put back goes back now: its
             # processes would otherwise hold the tree open for good. The tree
             # closes whatever the put-back does
             try:
-                HELD.request_ended(trace_id)
+                _HELD.request_ended(trace_id)
             finally:
-                metrics.close_trace(trace_id)
+                _metrics._close_trace(trace_id)
         # Step 3: flush the cumulative snapshot through the >MET* protocol now,
-        # not at the next object end
-        report = metrics.report()
-        if report:
-            monitorMetrics(report)
+        # not at the next object end (the engine reads it from metrics, R389)
+        _monitor()
 
     @staticmethod
     def _exec_request(trace_id: Optional[int], work: Callable[[], Any]) -> Any:
@@ -803,7 +804,9 @@ class DataConn(DAPConn):
         clock, is booked as ``cpu_thread``; the clock stands still while the
         thread waits (on a provider, a lock, a child process), so waiting
         books nothing. Pool threads are reused, so the binding is always
-        restored.
+        restored. The step also marks its thread (``_metrics._begin_step``):
+        work it runs in a context of its own on this thread is still the
+        request's (R389).
 
         Args:
             trace_id: The engine's bare traceId of the binding's tree.
@@ -812,15 +815,15 @@ class DataConn(DAPConn):
         Returns:
             Whatever ``work`` returns.
         """
-        previous = metrics.set_current_trace(trace_id)
+        step = _metrics._begin_step(trace_id)
         # Engine work an earlier step left on this pool thread is not this step's
-        metrics.take_excluded_thread_cpu()
+        _metrics._take_excluded_thread_cpu()
         started = time.thread_time()
         try:
             return work()
         finally:
             DataConn._book_step_cpu(started)
-            metrics.set_current_trace(previous)
+            _metrics._end_step(step)
 
     @staticmethod
     def _book_step_cpu(started: float) -> None:
@@ -828,14 +831,14 @@ class DataConn(DAPConn):
         Book a request step's thread CPU since ``started`` as ``cpu_thread``, less the engine work it ran.
 
         A node global built or ended inside the step (``beginGlobal``,
-        ``endGlobal``) runs as engine work (``rocketlib.process.engine_work``):
+        ``endGlobal``) runs as engine work (``rocketlib.process._engine_work``):
         it serves every control that shares it, so its CPU is not the step's.
 
         Args:
             started: ``time.thread_time()`` when the step began.
         """
-        used = (time.thread_time() - started) * 1000 - metrics.take_excluded_thread_cpu()
-        metrics.add_time({'cpu_thread': max(0.0, used)})
+        used = (time.thread_time() - started) * 1000 - _metrics._take_excluded_thread_cpu()
+        _metrics._add_engine_time({'cpu_thread': max(0.0, used)})
 
     def _write_text(self, conn_pipe: DataConnPipe, data: bytes) -> None:
         """
@@ -1282,6 +1285,7 @@ class DataConn(DAPConn):
                 pipe_instance = None
                 hold_started = None
                 stopwatch = None  # set once the thread works for the binding's request tree
+                step = None  # the step's mark on this thread (_metrics._begin_step)
 
                 try:
                     # Create an entry object from the provided object metadata
@@ -1295,11 +1299,11 @@ class DataConn(DAPConn):
                     set_pending_caller(caller)
                     # Held for a request from before getPipe until the hold
                     # is booked after putPipe (_record_hold), R106
-                    REQUEST_PIPES.taking()
+                    _REQUEST_PIPES.taking()
                     try:
                         pipe_instance = self._require_target().getPipe(trace_level)
                     except BaseException:
-                        REQUEST_PIPES.returned()
+                        _REQUEST_PIPES.returned()
                         raise
                     finally:
                         set_pending_caller(None)
@@ -1310,8 +1314,8 @@ class DataConn(DAPConn):
                     # works for this binding's request tree (plan 8.2)
                     pipe_id = pipe_instance.pipeId
                     trace_id = pipe_instance.traceId
-                    metrics.set_current_trace(trace_id)
-                    metrics.take_excluded_thread_cpu()
+                    step = _metrics._begin_step(trace_id)
+                    _metrics._take_excluded_thread_cpu()
                     stopwatch = time.thread_time()
                     lane = self._determine_lane(mime_type, pipe_instance)
                     self._warn_on_unconsumed_lane(mime_type, lane, pipe_instance)
@@ -1381,7 +1385,9 @@ class DataConn(DAPConn):
                 finally:
                     if stopwatch is not None:
                         self._book_step_cpu(stopwatch)
-                    metrics.set_current_trace(None)
+                    if step is not None:
+                        _metrics._end_step(step)
+                    _metrics._set_current_trace(None)
 
             # Execute sync operations in thread
             pipe_id, trace_id = await asyncio.to_thread(open_sync)
@@ -1987,11 +1993,11 @@ class DataConn(DAPConn):
         hold_started = time.perf_counter()
         set_pending_caller(caller)
         # Held for a request from before getPipe until the hold is booked (R106)
-        REQUEST_PIPES.taking()
+        _REQUEST_PIPES.taking()
         try:
             pipe = self._target.getPipe((caller or {}).get('traceLevel'))
         except BaseException:
-            REQUEST_PIPES.returned()
+            _REQUEST_PIPES.returned()
             raise
         finally:
             set_pending_caller(None)

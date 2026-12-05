@@ -315,6 +315,11 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         # The test-mock module directory (test servers only): node.py puts it
         # first on sys.path; a pipeline's avoidMocks removes it below
         'RR_MOCK',
+        # Operator-tier billing switch (R389, Rod's decision): '1' charges a
+        # pool item's start-up (its create()) to the request whose take made
+        # it; unset, start-up is unpaid, as today. rocketlib.process reads it
+        # once, as the engine loads it, before any node code runs
+        'RR_POOL_STARTUP_BILLED',
         # Executable override for the media toolkit nodes
         'MEDIA_TOOLKIT_FFMPEG',
         # Bare names individual node READMEs document as engine-host fallbacks

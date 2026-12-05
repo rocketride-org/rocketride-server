@@ -1,6 +1,6 @@
 """The request a model call works for rides into every thread ``ai.common.models`` starts for it.
 
-GPU time is billed to the request whose context booked it (``metrics.add_time``
+GPU time is billed to the request whose context booked it (``metrics._add_engine_time``
 reads the current trace from a context variable). A thread started without a
 copy of the context books onto no request: its GPU reaches the engine totals
 only, and the caller is never charged. These tests pin the caption watchdog's
@@ -110,10 +110,10 @@ def test_the_caption_watchdog_runs_inference_in_the_callers_context(monkeypatch)
     monkeypatch.setattr(
         captioner, '_infer_local', lambda image, task: seen.append(metrics.current_trace()) or 'a cat', raising=False
     )
-    previous = metrics.set_current_trace(42)
+    previous = metrics._set_current_trace(42)
     try:
         assert captioner._caption_local(object(), 'caption') == 'a cat'
     finally:
-        metrics.set_current_trace(previous)
+        metrics._set_current_trace(previous)
 
     assert seen == [42]

@@ -852,11 +852,11 @@ def test_cleanup_pipe_books_the_hold_and_flushes_a_snapshot(monkeypatch):
     counted = []
     flushed = []
     fake_metrics = MagicMock()
-    fake_metrics.add_time = lambda timers: booked.append(timers)
-    fake_metrics.counter = lambda name, value: counted.append((name, value))
-    fake_metrics.report = lambda: {'timers': {'hold_time': 1.0}, 'counters': {}, 'events': []}
-    monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
-    monkeypatch.setattr(data_conn_mod, 'monitorMetrics', lambda report: flushed.append(report))
+    fake_metrics._add_engine_time = lambda timers: booked.append(timers)
+    fake_metrics._count_engine = lambda name, value: counted.append((name, value))
+    fake_metrics._take_snapshot = lambda: {'timers': {'hold_time': 1.0}, 'counters': {}, 'events': []}
+    monkeypatch.setattr(data_conn_mod, '_metrics', fake_metrics)
+    monkeypatch.setattr(data_conn_mod, '_monitor', lambda: flushed.append(fake_metrics._take_snapshot()))
 
     conn = _make_conn()
     target = MagicMock()
@@ -878,13 +878,13 @@ def test_cleanup_pipe_without_a_hold_books_nothing(monkeypatch):
 
     monkeypatch.setattr(data_conn_mod, 'monitorCompleted', lambda s: None)
     fake_metrics = MagicMock()
-    monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
+    monkeypatch.setattr(data_conn_mod, '_metrics', fake_metrics)
     conn = _make_conn()
     conn._server._target = MagicMock()
 
     conn._cleanup_pipe(DataConnPipe(pipe_id=5, pipe=MagicMock(), written=10))
 
-    fake_metrics.add_time.assert_not_called()
+    fake_metrics._add_engine_time.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -974,15 +974,14 @@ def test_record_hold_books_the_tree_less_its_queue_wait_and_closes_it(monkeypatc
 
     calls = []
     fake_metrics = MagicMock()
-    fake_metrics.trace_timer = lambda trace_id, name: 20.0 if (trace_id, name) == (7, 'gpu_queue_wait') else 0.0
+    fake_metrics._trace_timer = lambda trace_id, name: 20.0 if (trace_id, name) == (7, 'gpu_queue_wait') else 0.0
     # The thread was bound to tree 3 before: the restore must put it back
-    fake_metrics.set_current_trace = lambda trace_id: (calls.append(('bind', trace_id)), 3)[1]
-    fake_metrics.add_time = lambda timers: calls.append(('time', timers))
-    fake_metrics.counter = lambda name, value: calls.append(('count', name, value))
-    fake_metrics.close_trace = lambda trace_id: calls.append(('close', trace_id))
-    fake_metrics.report = lambda: {'timers': {}, 'counters': {}, 'events': [], 'traces': {}}
-    monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
-    monkeypatch.setattr(data_conn_mod, 'monitorMetrics', lambda report: calls.append(('flush',)))
+    fake_metrics._set_current_trace = lambda trace_id: (calls.append(('bind', trace_id)), 3)[1]
+    fake_metrics._add_engine_time = lambda timers: calls.append(('time', timers))
+    fake_metrics._count_engine = lambda name, value: calls.append(('count', name, value))
+    fake_metrics._close_trace = lambda trace_id: calls.append(('close', trace_id))
+    monkeypatch.setattr(data_conn_mod, '_metrics', fake_metrics)
+    monkeypatch.setattr(data_conn_mod, '_monitor', lambda: calls.append(('flush',)))
 
     # A fixed clock: the hold is exactly 100 ms, 20 ms of it the GPU queue
     monkeypatch.setattr(data_conn_mod.time, 'perf_counter', lambda: 1000.0)
@@ -1659,13 +1658,18 @@ async def test_a_text_body_is_written_bound_to_its_request_tree(monkeypatch):
     bound = [None]
     fake_metrics = MagicMock()
 
-    def set_current_trace(trace_id):
+    def begin_step(trace_id):
         previous, bound[0] = bound[0], trace_id
         return previous
 
-    fake_metrics.set_current_trace = set_current_trace
-    fake_metrics.take_excluded_thread_cpu.return_value = 0.0  # no engine work ran in the step
-    monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
+    def end_step(previous):
+        bound[0] = previous
+
+    # A request step binds its tree and marks its thread (R389), then restores both
+    fake_metrics._begin_step = begin_step
+    fake_metrics._end_step = end_step
+    fake_metrics._take_excluded_thread_cpu.return_value = 0.0  # no engine work ran in the step
+    monkeypatch.setattr(data_conn_mod, '_metrics', fake_metrics)
     seen = []
     conn_pipe.pipe.writeText.side_effect = lambda _text: seen.append(bound[0])
 
@@ -1758,7 +1762,7 @@ def fresh_metrics(monkeypatch):
     from ai.web.metrics.metrics import MetricsManager
 
     manager = MetricsManager()
-    monkeypatch.setattr(data_conn, 'metrics', manager)
+    monkeypatch.setattr(data_conn, '_metrics', manager)
     return manager
 
 
@@ -1766,12 +1770,13 @@ def test_exec_request_books_the_steps_cpu_and_not_its_waiting(fresh_metrics):
     """A step that waits books (almost) nothing; a step that computes books its CPU; the binding is restored."""
     import time
 
-    fresh_metrics.set_current_trace(3)
+    fresh_metrics._set_current_trace(3)
     DataConn._exec_request(5, lambda: time.sleep(0.3))
     DataConn._exec_request(6, lambda: _busy(0.3))
 
-    assert fresh_metrics.set_current_trace(None) == 3, 'the thread is bound to its previous tree again'
-    traces = fresh_metrics.report()['traces']
+    assert fresh_metrics.current_trace() == 3, 'the thread is bound to its previous tree again'
+    fresh_metrics._set_current_trace(None)
+    traces = fresh_metrics._take_snapshot()['traces']
     assert traces['5']['timers']['cpu_thread'] < 50.0
     assert traces['6']['timers']['cpu_thread'] >= 250.0
 
@@ -1785,7 +1790,7 @@ def test_exec_request_books_even_when_the_step_raises(fresh_metrics):
 
     with pytest.raises(RuntimeError):
         DataConn._exec_request(8, fail)
-    assert fresh_metrics.report()['traces']['8']['timers']['cpu_thread'] >= 50.0
+    assert fresh_metrics._take_snapshot()['traces']['8']['timers']['cpu_thread'] >= 50.0
 
 
 def test_exec_request_leaves_out_the_engine_work_it_ran(fresh_metrics, monkeypatch):
@@ -1794,18 +1799,18 @@ def test_exec_request_leaves_out_the_engine_work_it_ran(fresh_metrics, monkeypat
     from ai.web.metrics import _MetricsProcessMeter
 
     monkeypatch.setattr(process, '_meter', _MetricsProcessMeter())
-    monkeypatch.setattr('ai.web.metrics.metrics', fresh_metrics)
-    fresh_metrics.exclude_thread_cpu(5000.0)  # left on this pool thread by work outside any step
+    monkeypatch.setattr('ai.web.metrics._metrics', fresh_metrics)
+    fresh_metrics._exclude_thread_cpu(5000.0)  # left on this pool thread by work outside any step
 
     def step():
         _busy(0.1)
-        with process.engine_work():  # beginGlobal, as rocketlib runs it
+        with process._engine_work():  # beginGlobal, as rocketlib runs it
             assert fresh_metrics.current_trace() is None
             _busy(0.3)
 
     DataConn._exec_request(9, step)
 
-    cpu = fresh_metrics.report()['traces']['9']['timers']['cpu_thread']
+    cpu = fresh_metrics._take_snapshot()['traces']['9']['timers']['cpu_thread']
     assert 50.0 <= cpu < 250.0
 
 
@@ -1844,7 +1849,7 @@ async def test_a_borrowed_tool_call_books_its_cpu_to_the_borrowed_tree(fresh_met
     )
 
     assert body == {'result': 'done', 'traceId': 21}
-    assert fresh_metrics.report()['traces']['21']['timers']['cpu_thread'] >= 150.0
+    assert fresh_metrics._take_snapshot()['traces']['21']['timers']['cpu_thread'] >= 150.0
     assert events == ['BEGIN', 'ENTER', 'LEAVE', 'END', 'put', ('hold', 21)]
 
 
@@ -1882,7 +1887,7 @@ async def test_a_tool_call_on_an_open_pipe_books_its_cpu_to_that_request(fresh_m
     )
 
     assert body == {'result': 'done', 'traceId': 21}
-    assert fresh_metrics.report()['traces']['21']['timers']['cpu_thread'] >= 150.0
+    assert fresh_metrics._take_snapshot()['traces']['21']['timers']['cpu_thread'] >= 150.0
     assert events == ['BEGIN', 'ENTER', 'LEAVE', 'END']  # nothing borrowed: no put, no hold
     conn._server._target.getPipe.assert_not_called()
 
@@ -1906,7 +1911,7 @@ def test_a_put_back_books_its_work_to_the_request_before_the_hold(fresh_metrics,
 
     conn._target.putPipe.side_effect = put_pipe
     conn._record_hold = lambda started, bytes_in, trace_id=None: events.append(
-        ('hold', trace_id, fresh_metrics.current_trace(), fresh_metrics.trace_timer(trace_id, 'cpu_thread'))
+        ('hold', trace_id, fresh_metrics.current_trace(), fresh_metrics._trace_timer(trace_id, 'cpu_thread'))
     )
 
     conn._cleanup_pipe(DataConnPipe(pipe_id=4, pipe=MagicMock(), trace_id=7, hold_started=1.0, has_failed=True))
@@ -1929,12 +1934,12 @@ async def test_the_close_hooks_of_a_close_that_failed_are_booked_to_the_request(
 
     def put_pipe(pipe):
         # The object is still open: its close pass, and every node's close hook, run here
-        at_put.append(fresh_metrics.trace_timer(7, 'cpu_thread'))
+        at_put.append(fresh_metrics._trace_timer(7, 'cpu_thread'))
         _busy(0.2)
 
     conn._target.putPipe.side_effect = put_pipe
     conn._record_hold = lambda started, bytes_in, trace_id=None: at_hold.append(
-        fresh_metrics.trace_timer(trace_id, 'cpu_thread')
+        fresh_metrics._trace_timer(trace_id, 'cpu_thread')
     )
     await conn._write({}, {'pipeId': 1, 'data': 'ok П'.encode('utf-8')[:-1]})
 
@@ -1961,7 +1966,7 @@ async def test_a_borrowed_pipes_put_back_is_booked_to_its_tree_before_the_hold(f
 
     conn._server._target.putPipe.side_effect = put_pipe
     conn._record_hold = lambda started, bytes_in, trace_id=None: events.append(
-        ('hold', trace_id, fresh_metrics.trace_timer(trace_id, 'cpu_thread'))
+        ('hold', trace_id, fresh_metrics._trace_timer(trace_id, 'cpu_thread'))
     )
     await conn._tool(
         {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
@@ -2037,7 +2042,7 @@ async def test_a_failed_open_books_its_cpu_to_the_tree_before_the_hold_closes_it
     monkeypatch.setattr(data_conn, 'getObject', lambda obj: MagicMock(hasSize=False))
     holds = []
     conn._record_hold = lambda started, bytes_in, trace_id=None: holds.append(
-        (trace_id, fresh_metrics.trace_timer(trace_id, 'cpu_thread'))
+        (trace_id, fresh_metrics._trace_timer(trace_id, 'cpu_thread'))
     )
 
     with pytest.raises(RuntimeError, match='the object was refused'):
@@ -2058,7 +2063,7 @@ async def test_an_open_cancelled_by_node_code_still_returns_the_pipe_and_books_i
     is booked, so the request's held-pipe count comes back down (R106) instead of staying up for good.
     """
     busy, pipes = _busy_counter()
-    monkeypatch.setattr(data_conn, 'REQUEST_PIPES', pipes)
+    monkeypatch.setattr(data_conn, '_REQUEST_PIPES', pipes)
     conn = _make_conn()
     pipe = MagicMock(pipeId=7, traceId=3)
     pipe.open.side_effect = asyncio.CancelledError()
@@ -2089,19 +2094,19 @@ async def test_an_open_cancelled_by_node_code_still_returns_the_pipe_and_books_i
 
 
 def test_record_hold_closes_the_tree_even_when_its_pool_items_fail_to_go_back(fresh_metrics, monkeypatch):
-    """HELD.request_ended raising (a pool item that will not close) still leaves the request's tree closed."""
+    """_HELD.request_ended raising (a pool item that will not close) still leaves the request's tree closed."""
     import time
 
     held = MagicMock()
     held.request_ended.side_effect = RuntimeError('the pool item would not close')
-    monkeypatch.setattr(data_conn, 'HELD', held)
-    monkeypatch.setattr(data_conn, 'monitorMetrics', lambda report: None)
+    monkeypatch.setattr(data_conn, '_HELD', held)
+    monkeypatch.setattr(data_conn, '_monitor', lambda: None)
 
     with pytest.raises(RuntimeError, match='would not close'):
         DataConn._record_hold(time.perf_counter() - 0.05, 0, 7)
 
     held.request_ended.assert_called_once_with(7)
-    tree = fresh_metrics.report()['traces']['7']
+    tree = fresh_metrics._take_snapshot()['traces']['7']
     assert tree['closed'] is True
     assert tree['timers']['hold_time'] >= 50.0
 
@@ -2136,11 +2141,12 @@ async def test_a_pool_item_still_out_goes_back_when_its_pipe_is_reaped_or_its_co
     monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
     monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
     reports = []
-    monkeypatch.setattr(data_conn, 'monitorMetrics', reports.append)
+    monkeypatch.setattr(data_conn, '_monitor', lambda: reports.append(fresh_metrics._take_snapshot()))
 
     # Request 7 took a pool item and never put it back
     scope = process.PoolScope(shared=False)
-    scope.define_pool('worker', create=SimpleNamespace, max_items=1)
+    with process._defining_pools():  # as the node's beginGlobal defines it
+        scope.define_pool('worker', create=SimpleNamespace, max_items=1)
     monkeypatch.setattr(process, '_meter', _OneRequestMeter(7))
     item = scope.get('worker')
     monkeypatch.setattr(process, '_meter', _OneRequestMeter(None))
@@ -2187,9 +2193,9 @@ def _busy_counter():
 @pytest.mark.asyncio
 async def test_a_borrowed_pipe_is_held_for_its_request_from_before_get_pipe_to_its_hold(fresh_metrics, monkeypatch):
     """R106: every ms the engine counts busy for a request's pipe, getPipe and putPipe included, falls while the request holds it."""
-    monkeypatch.setattr(data_conn, 'monitorMetrics', lambda report: None)
+    monkeypatch.setattr(data_conn, '_monitor', lambda: None)
     busy, pipes = _busy_counter()
-    monkeypatch.setattr(data_conn, 'REQUEST_PIPES', pipes)
+    monkeypatch.setattr(data_conn, '_REQUEST_PIPES', pipes)
     pipes.taking()
     pipes.returned()  # an earlier request left the engine holding no request pipe
 
@@ -2221,7 +2227,7 @@ async def test_a_borrowed_pipe_is_held_for_its_request_from_before_get_pipe_to_i
 @pytest.mark.asyncio
 async def test_a_get_pipe_that_fails_leaves_no_request_pipe_held(fresh_metrics, monkeypatch):
     busy, pipes = _busy_counter()
-    monkeypatch.setattr(data_conn, 'REQUEST_PIPES', pipes)
+    monkeypatch.setattr(data_conn, '_REQUEST_PIPES', pipes)
     conn, _ = _tool_conn([], lambda param: None)
     conn._server._target.getPipe.side_effect = RuntimeError('out of credit')
 
@@ -2269,7 +2275,7 @@ async def test_a_borrowed_pipe_goes_back_and_its_hold_is_booked_when_stamping_or
     taken, so it still goes back, its hold is booked and the request's held-pipe count is released.
     """
     busy, pipes = _busy_counter()
-    monkeypatch.setattr(data_conn, 'REQUEST_PIPES', pipes)
+    monkeypatch.setattr(data_conn, '_REQUEST_PIPES', pipes)
     events = []
     conn, _ = _tool_conn(events, lambda param: None)
     pipe = pipe_cls()

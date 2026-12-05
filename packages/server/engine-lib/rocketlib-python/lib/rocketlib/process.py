@@ -49,8 +49,27 @@ made; a call made outside any request charges none.
   the item's processes are charged to it.
 
 rocketlib does not import ``ai``: the engine's metrics module registers a
-``ProcessMeter`` (``set_meter``) when it loads. Until one is registered,
+``ProcessMeter`` (``_set_meter``) when it loads. Until one is registered,
 everything here works and nothing is charged.
+
+The metering is the engine's (R389): registering the meter, running work as
+the engine's (``_engine_work``), work charged to no request
+(``MeteredExecutor._submit_detached``), and the engine's tables of linked
+children, held pool items and engine pools (``_CHILDREN``, ``_HELD``,
+``_ENGINE_POOLS``) are private, so no public call switches charging off,
+moves a request's CPU to nobody, or names another request. Node code shares
+this process, so a private name stays reachable: this closes the public
+surface only, and node review is the boundary for code that reaches one.
+``tests/ai/web/metrics/test_public_surface.py`` fails on any new public name.
+
+Our own threads charge the request that needed them: a pool item made for a
+take is that request's from its start (``create()`` included), pools are
+defined outside requests, and work a request step runs in a context of its
+own on the step's thread (``contextvars.Context().run``) is still the step's
+(the engine marks the thread). The stated limit, by name: work node code
+runs on a stdlib ``threading.Thread`` it starts itself, or in a
+``contextvars.Context()`` it runs on another thread, carries no request and
+is charged to none; ``self.process`` is the way to start either.
 """
 
 import asyncio
@@ -62,10 +81,11 @@ import time
 from collections import deque
 from collections.abc import Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from concurrent.futures import wait as wait_all
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, Deque, Dict, Iterator, List, Optional, Protocol, Set
+from typing import Any, Callable, Deque, Dict, Iterator, List, Optional, Protocol, Set, Tuple
 
 import psutil
 
@@ -82,6 +102,31 @@ CONST_POOL_ITEM_STOP_SECONDS = 5.0
 
 #: Reads of a pool item's process, as a request takes it, before one that is whole is given up on
 CONST_BASELINE_READS = 3
+
+#: Seconds after which a pool item's ``create()`` still running is NAMED: logged
+#: once per pool and counted (``pool_create_overruns``), never failed (R389).
+#: A legitimate ``create()`` can run for minutes (a model's first load on a
+#: cold cache downloads its weights; a slow disk or a busy GPU), so failing it
+#: would be a loss; and with ``define_pool`` confined to a node global's
+#: ``beginGlobal`` its work cannot be chosen per request, so there is nothing
+#: per request for a cap to bound. The take simply waits for the item.
+CONST_POOL_CREATE_SECONDS = 60.0
+
+#: How many pool ``create()`` calls ran past ``CONST_POOL_CREATE_SECONDS`` in this process (R389)
+pool_create_overruns = 0
+
+#: The operator-tier switch that bills a pool item's start-up (R389). The
+#: billing decision is Rod's (his page, item 58), so its default is today's
+#: billing: unset, a ``create()`` runs charged to no request and its processes
+#: are charged only what they use while a request holds them. Set to '1', the
+#: ``create()`` a take ran is charged to that take's request, its processes
+#: from their start. The server passes it to task engines by name (the
+#: subprocess environment allowlist, ``task_engine``)
+CONST_POOL_STARTUP_BILLED_ENV = 'RR_POOL_STARTUP_BILLED'
+
+#: The switch as this engine read it, once, as rocketlib.process loaded (the
+#: engine loads it before any node code runs)
+_POOL_STARTUP_BILLED = os.environ.get(CONST_POOL_STARTUP_BILLED_ENV, '').strip() == '1'
 
 
 # ============================================================================
@@ -156,9 +201,14 @@ class _NoMeter:
 _meter: ProcessMeter = _NoMeter()
 
 
-def set_meter(meter: Optional[ProcessMeter]) -> None:
+def _set_meter(meter: Optional[ProcessMeter]) -> None:
     """
     Register what charges requests (the engine's metrics module does, when it loads).
+
+    The engine's alone (R389): ``ai.web.metrics`` registers its meter once,
+    when the engine imports it. Set by node code, the meter could switch
+    charging off for every request on the engine (None) or charge through
+    anything.
 
     Args:
         meter: The meter, or None to charge nothing.
@@ -167,8 +217,33 @@ def set_meter(meter: Optional[ProcessMeter]) -> None:
     _meter = meter if meter is not None else _NoMeter()
 
 
+#: True while a node global's ``beginGlobal`` runs (rocketlib.filters): the only place a pool is defined (R389)
+_IN_BEGIN_GLOBAL: contextvars.ContextVar[bool] = contextvars.ContextVar('rr_in_begin_global', default=False)
+
+
 @contextmanager
-def engine_work() -> Iterator[None]:
+def _defining_pools(allowed: bool = True) -> Iterator[None]:
+    """
+    Run a block where pools may be defined (``allowed``) or may not.
+
+    rocketlib's alone (R389): ``rocketlib.filters`` runs a node global's
+    ``beginGlobal`` in it, and its ``endGlobal`` with ``allowed`` False.
+    Tests that define pools outside a node global enter it themselves. Node
+    code shares the process, so this private name stays reachable; node
+    review is the boundary for code that reaches one.
+
+    Args:
+        allowed: Whether a pool may be defined inside the block.
+    """
+    token = _IN_BEGIN_GLOBAL.set(allowed)
+    try:
+        yield
+    finally:
+        _IN_BEGIN_GLOBAL.reset(token)
+
+
+@contextmanager
+def _engine_work() -> Iterator[None]:
     """
     Run work that belongs to the engine, not to the request that happened to trigger it.
 
@@ -179,6 +254,11 @@ def engine_work() -> Iterator[None]:
     the triggering request's stopwatch. That CPU stays in the engine's
     total: the owner's on a private engine, part of the rest a shared engine
     splits by share.
+
+    The engine's alone (R389): rocketlib runs a node global's
+    ``beginGlobal``, ``endGlobal`` and pool close in it. Node code that ran
+    its own request's work in it would move that CPU onto the other callers
+    of a shared engine.
     """
     previous = _meter.detach()
     started = time.thread_time()
@@ -273,8 +353,8 @@ def _is_linked_process(child: _Child, started: Optional[float]) -> bool:
     return started is not None and (child.started is None or abs(started - child.started) <= 0.01)
 
 
-class ChildTable:
-    """The child processes charged to a request, by pid (one per node engine: ``CHILDREN``)."""
+class _ChildTable:
+    """The child processes charged to a request, by pid (one per node engine: ``_CHILDREN``)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -413,11 +493,19 @@ class ChildTable:
         reused it) is released without reading it. A process inside its reap
         (``mark_reaping``) is left to the reap.
         """
-        # Step 0: the children dropped before they were reaped: reaped here, their CPU booked
+        # Step 0: the children dropped before they were reaped: reaped here, their CPU booked.
+        # Through this class's own poll, never an override a node's subclass gave its
+        # child (R389): this runs in the snapshot's path, so one that blocked or raised
+        # would hang or skip every snapshot. One that fails anyway is let go, logged
         for _ in range(len(_DROPPED)):
             dropped = _DROPPED.popleft()
-            if dropped.poll() is None:
-                _DROPPED.append(dropped)
+            try:
+                if MeteredPopen.poll(dropped) is None:
+                    _DROPPED.append(dropped)
+            except Exception as e:
+                from .engine import warning
+
+                warning(f'A dropped child could not be reaped; it is let go: {e}')
 
         with self._lock:
             linked = list(self._by_pid.items())
@@ -461,14 +549,14 @@ class ChildTable:
                     _meter.release(child.request)
 
 
-CHILDREN = ChildTable()
+_CHILDREN = _ChildTable()
 
 #: Set while a pool item is being made: the processes started then are part of the item
 _CAPTURE: contextvars.ContextVar[Optional[List['MeteredPopen']]] = contextvars.ContextVar(
     'rr_process_capture', default=None
 )
 
-#: Linked children dropped before they were reaped: the next ``CHILDREN.sample`` reaps them
+#: Linked children dropped before they were reaped: the next ``_CHILDREN.sample`` reaps them
 _DROPPED: Deque['MeteredPopen'] = deque()
 
 
@@ -484,7 +572,7 @@ class MeteredPopen(subprocess.Popen):
     request holds the item.
     """
 
-    #: The entry ``CHILDREN.link`` made for the child; None while it is charged to no request
+    #: The entry ``_CHILDREN.link`` made for the child; None while it is charged to no request
     _rr_child: Optional[_Child] = None
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -494,7 +582,7 @@ class MeteredPopen(subprocess.Popen):
         if captured is not None:
             captured.append(self)
         else:
-            self._rr_child = CHILDREN.link(self.pid, _meter.current_request())
+            self._rr_child = _CHILDREN.link(self.pid, _meter.current_request())
 
     def __del__(self, _dropped: Deque['MeteredPopen'] = _DROPPED) -> None:
         """
@@ -524,20 +612,20 @@ class MeteredPopen(subprocess.Popen):
             ChildProcessError: The child was reaped elsewhere (its request is
                 released with nothing more booked).
         """
-        CHILDREN.mark_reaping(self.pid, True)
+        _CHILDREN.mark_reaping(self.pid, True)
         try:
             try:
                 pid, sts, usage = os.wait4(self.pid, wait_flags)
             except ChildProcessError:
-                CHILDREN.reaped(self.pid, 0.0, self._rr_child)
+                _CHILDREN.reaped(self.pid, 0.0, self._rr_child)
                 raise
             # The entry read now: a pool item handed on during a blocking wait has its next holder's
             if pid == self.pid:
-                CHILDREN.reaped(self.pid, (usage.ru_utime + usage.ru_stime) * 1000.0, self._rr_child)
+                _CHILDREN.reaped(self.pid, (usage.ru_utime + usage.ru_stime) * 1000.0, self._rr_child)
             return pid, sts
         finally:
             # Booked, or still running (WNOHANG): a sample may read, or release, it again
-            CHILDREN.mark_reaping(self.pid, False)
+            _CHILDREN.mark_reaping(self.pid, False)
 
     def _try_wait(self, wait_flags: int):
         """The reap inside ``Popen.wait`` (subprocess 3.12 and 3.14), through ``os.wait4`` where it exists."""
@@ -556,7 +644,7 @@ class MeteredPopen(subprocess.Popen):
         if not HAS_WAIT4:
             returncode = super().poll()
             if returncode is not None:
-                CHILDREN.unlink(self.pid, self._rr_child)
+                _CHILDREN.unlink(self.pid, self._rr_child)
             return returncode
         # The reap holds the Popen's own lock, as the original's does: a thread
         # inside wait() holds it, and that wait books the exit
@@ -581,7 +669,7 @@ class MeteredPopen(subprocess.Popen):
         """``Popen.wait``; without ``os.wait4`` the reap releases the request with what the last read saw."""
         returncode = super().wait(timeout)
         if not HAS_WAIT4:
-            CHILDREN.unlink(self.pid, self._rr_child)
+            _CHILDREN.unlink(self.pid, self._rr_child)
         return returncode
 
 
@@ -625,8 +713,14 @@ class MeteredExecutor(ThreadPoolExecutor):
         """Submit work charged to the current request."""
         return super().submit(_metered(fn, _meter.current_request(), contextvars.copy_context()), *args, **kwargs)
 
-    def submit_detached(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future:
-        """Submit work that belongs to no request: nothing it does is charged to one."""
+    def _submit_detached(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future:
+        """
+        Submit work that belongs to no request: nothing it does is charged to one.
+
+        The engine's alone (R389): node code reaches this executor as
+        ``self.process.executor``, and its own request's work submitted here
+        would move its CPU onto the other callers of a shared engine.
+        """
         context = contextvars.Context()
         return super().submit(_metered(fn, None, context), *args, **kwargs)
 
@@ -648,7 +742,7 @@ class _SharedExecutor(ThreadPoolExecutor):
         self._jobs: Set[Future] = set()  # This loop's work not yet done
 
     def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future:
-        job = METERED_EXECUTOR.submit(fn, *args, **kwargs)
+        job = _EXECUTOR.submit(fn, *args, **kwargs)
         with self._jobs_lock:
             self._jobs.add(job)
         job.add_done_callback(self._job_done)
@@ -668,8 +762,26 @@ class _SharedExecutor(ThreadPoolExecutor):
             wait_all(jobs)
 
 
+class _EngineExecutor(MeteredExecutor):
+    """The node engine's one metered pool (``self.process.executor``): every node shares it, so none may shut it down."""
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        """
+        Does nothing (R389): a node that shut the shared pool down would stop every other node's work on the engine.
+
+        Its threads end with the engine. A node that needs a pool it can
+        shut down, or whose queued work it cancels, takes its own
+        (``self.process.new_executor``).
+        """
+
+
 #: The node engine's one metered thread pool
-METERED_EXECUTOR = MeteredExecutor(thread_name_prefix='rr-process')
+METERED_EXECUTOR = _EngineExecutor(thread_name_prefix='rr-process')
+
+#: The engine's own reference, taken at import: what self.process and the
+#: loops' default executor submit to. Rebinding the public name redirects
+#: none of it (R389)
+_EXECUTOR = METERED_EXECUTOR
 
 
 class _MeteredCoroutine(Coroutine):
@@ -810,8 +922,8 @@ class _Item:
     request: Optional[int] = None
 
 
-class HeldItems:
-    """Pool items out, by the request that took them (one per node engine: ``HELD``)."""
+class _HeldItems:
+    """Pool items out, by the request that took them (one per node engine: ``_HELD``)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -845,13 +957,13 @@ class HeldItems:
             # back at this moment (and another request taking it next), and
             # the request's close must still happen
             try:
-                if pool.put_held(item, request):
+                if pool._put_held(item, request):
                     warning(f'Pool "{pool.name}": an item was still out when its request ended; put back')
             except Exception as e:
                 warning(f'Pool "{pool.name}": putting back an item of an ended request failed: {e}')
 
 
-HELD = HeldItems()
+_HELD = _HeldItems()
 
 
 def _close_procs(procs: List[MeteredPopen]) -> None:
@@ -915,10 +1027,20 @@ class ProcessPool:
         self._returning: Dict[int, _Item] = {}
         self._count = 0  # items idle + out
         self._closed = False
+        self._overrun_named = False  # a create() past CONST_POOL_CREATE_SECONDS logged already
 
     def get(self, timeout: Optional[float] = None, *, out_elsewhere: Optional[Callable[[Any], bool]] = None) -> Any:
         """
         Take an item; its processes are charged to the current request until ``put``.
+
+        An item made for this take (none was idle) is charged as the
+        operator's switch says (R389, ``RR_POOL_STARTUP_BILLED``). Unset (the
+        default, today's billing): its start-up is unpaid, ``create()`` runs
+        charged to no request and its processes are charged only what they
+        use from this take on. Set: ``create()`` runs charged to this take's
+        request, and its processes are charged everything they used, start-up
+        included. Either way ``create()`` may take at most
+        ``CONST_POOL_CREATE_SECONDS``.
 
         Args:
             timeout: Seconds to wait for a free item; None waits as long as it takes.
@@ -929,11 +1051,15 @@ class ProcessPool:
             The item.
 
         Raises:
-            TimeoutError: No item was free in time.
+            TimeoutError: No item was free in time, or ``create()`` ran past
+                ``CONST_POOL_CREATE_SECONDS``.
             RuntimeError: The pool is closed, or closed while the item was made.
             ValueError: ``create()`` returned an object that is already out.
         """
-        item = self._take(timeout)
+        request = _meter.current_request()
+        item, fresh = self._take(timeout, request if _POOL_STARTUP_BILLED else None)
+        # Start-up billed: an item made for this take is the request's from its start
+        fresh = fresh and _POOL_STARTUP_BILLED
         with self._cond:
             # put finds an item by its object: an object already out, idle,
             # or still being given back (and maybe closed) cannot be a second item
@@ -957,13 +1083,17 @@ class ProcessPool:
         if refused:
             _close_item(item)
             raise RuntimeError(f'Pool "{self.name}" is closed')
-        item.request = _meter.current_request()
+        item.request = request
         if item.request is not None:
             for proc in item.procs:
                 baseline = _baseline_ms(proc.pid)
-                # A process with no whole read is not linked: it has ended, and what it used is not this request's
-                proc._rr_child = None if baseline is None else CHILDREN.link(proc.pid, item.request, baseline)
-            HELD.add(item.request, self, item)
+                # A process with no whole read is not linked: it has ended, and what it used is not this request's.
+                # One made for this take with start-up billed is the request's from its start; else from now
+                if baseline is not None:
+                    proc._rr_child = _CHILDREN.link(proc.pid, item.request, 0.0 if fresh else baseline)
+                else:
+                    proc._rr_child = None
+            _HELD.add(item.request, self, item)
         return item.value
 
     def put(self, value: Any, *, discard: bool = False) -> None:
@@ -976,7 +1106,7 @@ class ProcessPool:
             raise ValueError(f'Pool "{self.name}": that item is not out of this pool')
         self._return(item, discard)
 
-    def put_held(self, item: _Item, request: int) -> bool:
+    def _put_held(self, item: _Item, request: int) -> bool:
         """
         Give back an item that a request still held when it ended.
 
@@ -996,12 +1126,12 @@ class ProcessPool:
         self._return(item, False)
         return True
 
-    def is_out(self, value: Any) -> bool:
+    def _is_out(self, value: Any) -> bool:
         """Whether ``value`` is an item taken from this pool and not yet given back."""
         with self._cond:
             return id(value) in self._out
 
-    def is_held(self, value: Any) -> bool:
+    def _is_held(self, value: Any) -> bool:
         """Whether ``value`` is an item taken from this pool, or given back and not yet kept or closed."""
         with self._cond:
             return id(value) in self._out or id(value) in self._returning
@@ -1013,9 +1143,9 @@ class ProcessPool:
             if item.request is not None:
                 for proc in item.procs:
                     # An entry left to a reap under way keeps its name: that reap settles it
-                    if CHILDREN.unlink(proc.pid, proc._rr_child):
+                    if _CHILDREN.unlink(proc.pid, proc._rr_child):
                         proc._rr_child = None
-                HELD.remove(item.request, self, item)
+                _HELD.remove(item.request, self, item)
                 item.request = None
             kept = self._give_back(item, discard)
         finally:
@@ -1025,14 +1155,24 @@ class ProcessPool:
                 with self._cond:
                     self._returning.pop(id(item.value), None)
 
-    def _take(self, timeout: Optional[float]) -> _Item:
+    def _take(self, timeout: Optional[float], request: Optional[int]) -> Tuple[_Item, bool]:
+        """
+        An idle item, or a new one made, its ``create()`` charged to ``request``.
+
+        Args:
+            timeout: Seconds to wait for a free item; None waits as long as it takes.
+            request: The request ``create()`` is charged to, or None (start-up unpaid).
+
+        Returns:
+            The item, and whether it was made for this take.
+        """
         deadline = None if timeout is None else time.monotonic() + timeout
         with self._cond:
             while True:
                 if self._closed:
                     raise RuntimeError(f'Pool "{self.name}" is closed')
                 if self._idle:
-                    return self._idle.pop()
+                    return self._idle.pop(), False
                 if self._count < self.max_items:
                     # Reserve the slot; the item is made outside the lock
                     self._count += 1
@@ -1041,19 +1181,33 @@ class ProcessPool:
                 if (remaining is not None and remaining <= 0) or not self._cond.wait(remaining):
                     raise TimeoutError(f'Pool "{self.name}": no item free within {timeout} s')
         try:
-            return self._make()
+            return self._make(request), True
         except BaseException:
             with self._cond:
                 self._count -= 1
                 self._cond.notify()
             raise
 
-    def _make(self) -> _Item:
+    def _make(self, request: Optional[int]) -> _Item:
         """
-        Make an item with no request: its start-up is not charged to whichever request needed it first.
+        Make an item, ``create()`` charged to ``request`` (None: to no request), within ``CONST_POOL_CREATE_SECONDS``.
 
         It is made on a thread of its own, not on the metered pool: a caller
         that is itself a worker of that pool must never wait for a free one.
+        No request is current there, so what ``create()`` starts is linked to
+        a request only by the take; the CPU ``create()`` itself uses on that
+        thread is booked to ``request``. With start-up unpaid (the default,
+        ``RR_POOL_STARTUP_BILLED`` unset) and for an item made with no
+        request (engine work: warming a pool in ``beginGlobal``), that is
+        none.
+
+        A ``create()`` still running after ``CONST_POOL_CREATE_SECONDS`` is
+        named (logged once per pool, counted in ``pool_create_overruns``) and
+        waited for: a slow legitimate load (a cold model download) is never
+        failed (R389).
+
+        Args:
+            request: The request ``create()`` is charged to, or None.
         """
         made: Future = Future()
 
@@ -1073,12 +1227,29 @@ class ProcessPool:
             finally:
                 _CAPTURE.reset(token)
 
-        # An empty context: no request is current while the item is made
-        maker = threading.Thread(
-            target=contextvars.Context().run, args=(make,), name=f'rr-pool-{self.name}', daemon=True
-        )
+        # Start-up unpaid (``request`` None): an empty context, no request is
+        # current while the item is made. Billed: the taker's own context, so
+        # what create() books (a model's GPU) is the taker's request's too,
+        # and the thread's CPU is booked to it (R389, Rod's item 58)
+        context = contextvars.copy_context() if request is not None else contextvars.Context()
+        maker = threading.Thread(target=_metered(make, request, context), name=f'rr-pool-{self.name}', daemon=True)
         maker.start()
-        # The caller waits for the item, which burns no CPU
+        # The caller waits for the item, which burns no CPU, for so long
+        try:
+            return made.result(timeout=CONST_POOL_CREATE_SECONDS)
+        except FutureTimeoutError:
+            # Named, never failed: a slow legitimate create() (a cold model
+            # download) runs on, and the take waits for its item
+            global pool_create_overruns
+            pool_create_overruns += 1
+            if not self._overrun_named:
+                self._overrun_named = True
+                from .engine import warning
+
+                warning(
+                    f'Pool "{self.name}": create() is still running after {CONST_POOL_CREATE_SECONDS} s; '
+                    'waiting for it (counted in pool_create_overruns)'
+                )
         return made.result()
 
     def _give_back(self, item: _Item, discard: bool) -> bool:
@@ -1124,15 +1295,15 @@ class ProcessPool:
 
         Args:
             abandon: Also close the items taken with no request and still out
-                (see ``retire``).
+                (see ``_retire``).
         """
-        self.close_idle(self.retire(abandon))
+        self._close_idle(self._retire(abandon))
 
-    def retire(self, abandon: bool = False) -> List[_Item]:
+    def _retire(self, abandon: bool = False) -> List[_Item]:
         """
         Hand nothing more out: a checkout still being made is refused as it ends.
 
-        The items returned stay reserved (``is_held``) until ``close_idle`` has
+        The items returned stay reserved (``_is_held``) until ``_close_idle`` has
         closed them: a pool of the same name cannot hand one out meanwhile.
 
         Args:
@@ -1141,7 +1312,7 @@ class ProcessPool:
                 An item a request holds still closes when it is put back.
 
         Returns:
-            The items to close, for ``close_idle``.
+            The items to close, for ``_close_idle``.
         """
         with self._cond:
             self._closed = True
@@ -1155,9 +1326,9 @@ class ProcessPool:
             self._cond.notify_all()
         return items
 
-    def close_idle(self, idle: List[_Item]) -> None:
+    def _close_idle(self, idle: List[_Item]) -> None:
         """
-        Close the items ``retire`` returned, then release them.
+        Close the items ``_retire`` returned, then release them.
 
         Args:
             idle: The items.
@@ -1197,7 +1368,13 @@ class PoolScope:
         validate: Optional[Callable[[Any], bool]] = None,
     ) -> None:
         """
-        Define a named pool (in ``beginGlobal``).
+        Define a named pool, in ``beginGlobal`` and nowhere else (R389).
+
+        A pool's items are made with their start-up unpaid (unless
+        ``RR_POOL_STARTUP_BILLED`` is set), so a pool defined anywhere else (in
+        a request, a thread of the node's own) would let a node run any work
+        in ``create()`` charged to no request. rocketlib runs ``beginGlobal``
+        inside ``_defining_pools``; nowhere else is.
 
         Args:
             name: The pool's name in this scope.
@@ -1208,7 +1385,10 @@ class PoolScope:
         Raises:
             ValueError: The name is already defined on this node global, or an
                 engine pool of this name has another ``max_items``.
+            RuntimeError: Not in ``beginGlobal``.
         """
+        if not _IN_BEGIN_GLOBAL.get():
+            raise RuntimeError(f'Pool "{name}": pools are defined in beginGlobal, and nowhere else')
         with self._lock:
             pool = self._pools.get(name)
             if pool is None:
@@ -1226,15 +1406,15 @@ class PoolScope:
         # An object still out of a closed pool of this name, or still being given
         # back to it (and closed), cannot be a new item: put could not tell the
         # two leases apart
-        out_elsewhere = (lambda value: any(p.is_held(value) for p in retired)) if retired else None
+        out_elsewhere = (lambda value: any(p._is_held(value) for p in retired)) if retired else None
         return pool.get(timeout, out_elsewhere=out_elsewhere)
 
     def put(self, name: str, item: Any, *, discard: bool = False) -> None:
         """Give an item back to the named pool, or to the pool of that name closed while it was out; ``discard`` closes it instead."""
         with self._lock:
             pool = self._pools.get(name)
-            if pool is None or not pool.is_out(item):
-                pool = next((p for p in self._closed if p.name == name and p.is_out(item)), pool)
+            if pool is None or not pool._is_out(item):
+                pool = next((p for p in self._closed if p.name == name and p._is_out(item)), pool)
         if pool is None:
             raise KeyError(name)
         pool.put(item, discard=discard)
@@ -1254,7 +1434,7 @@ class PoolScope:
 
         Args:
             abandon: Also close the items taken with no request and still out
-                (``ProcessPool.retire``): a ``beginGlobal`` that failed. The
+                (``ProcessPool._retire``): a ``beginGlobal`` that failed. The
                 pools an earlier close already closed are included: a
                 ``beginGlobal`` that ended its global itself (its
                 ``endGlobal`` closed the pools, without abandon) and then
@@ -1267,13 +1447,13 @@ class PoolScope:
             # Every pool stops handing out items before any item's teardown,
             # which may take a while: nothing is taken once the close has begun
             closing = pools + earlier
-            idle = [pool.retire(abandon) for pool in closing]
+            idle = [pool._retire(abandon) for pool in closing]
         for pool, items in zip(closing, idle):
-            pool.close_idle(items)
+            pool._close_idle(items)
 
 
 #: The node engine's pools, shared by every node global
-ENGINE_POOLS = PoolScope(shared=True)
+_ENGINE_POOLS = PoolScope(shared=True)
 
 
 # ============================================================================
@@ -1289,7 +1469,19 @@ class _NodePools:
         self._namespace = namespace
 
     def _key(self, name: str) -> str:
-        return f'{self._namespace}:{name}' if self._namespace else name
+        """
+        The engine-pool key for one of this node type's pool names (R389).
+
+        A pool name holds no ':' (the separator), so no name of one node type
+        reads as another's key; an API with no node type reaches no engine
+        pool (``ProcessApi.engine`` refuses it).
+
+        Raises:
+            ValueError: The name holds a ':'.
+        """
+        if not isinstance(name, str) or ':' in str.__str__(name):
+            raise ValueError(f'Engine pool {name!r}: a pool name holds no ":"')
+        return f'{self._namespace}:{str.__str__(name)}'
 
     def define_pool(
         self,
@@ -1318,13 +1510,18 @@ class _NodePools:
 class ProcessApi:
     """``self.process``: the only way node code starts processes, threads and event loops."""
 
-    def __init__(self, namespace: str = '') -> None:
+    def __init__(self) -> None:
         """
-        Args:
-            namespace: The node type's package (``nodes.<node>``): its engine pool names are its own.
+        An API with no node type: its engine pools are under no node type's name.
+
+        A node global's own API comes from ``_process_api_of``, which names
+        its node type (``nodes.<node>``) from the global's own module, so
+        its engine pool names are its own. The name is never an argument
+        (R389): an API made for another node type's name would take that
+        node type's engine-pool items.
         """
         self._iglobal = PoolScope(shared=False)
-        self._namespace = namespace
+        self._namespace = ''
 
     @property
     def iglobal(self) -> PoolScope:
@@ -1333,8 +1530,18 @@ class ProcessApi:
 
     @property
     def engine(self) -> _NodePools:
-        """The pools shared by every node global of this node type on this node engine (closed at shutdown)."""
-        return _NodePools(ENGINE_POOLS, self._namespace)
+        """
+        The pools shared by every node global of this node type on this node engine (closed at shutdown).
+
+        Raises:
+            RuntimeError: This API names no node type (made directly, not a
+                node global's ``self.process``): it reaches no engine pool (R389).
+        """
+        if not self._namespace:
+            raise RuntimeError(
+                "Engine pools belong to a node type: this API names none (use a node global's self.process)"
+            )
+        return _NodePools(_ENGINE_POOLS, self._namespace)
 
     def run(
         self,
@@ -1383,12 +1590,12 @@ class ProcessApi:
 
     @property
     def executor(self) -> MeteredExecutor:
-        """The node engine's metered thread pool."""
-        return METERED_EXECUTOR
+        """The node engine's metered thread pool, shared by every node: its ``shutdown`` does nothing."""
+        return _EXECUTOR
 
     def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future:
         """Run ``fn`` on the metered thread pool, charged to the current request."""
-        return METERED_EXECUTOR.submit(fn, *args, **kwargs)
+        return _EXECUTOR.submit(fn, *args, **kwargs)
 
     def new_executor(
         self, max_workers: Optional[int] = None, thread_name_prefix: str = 'rr-process'
@@ -1453,9 +1660,13 @@ class ProcessApi:
 _api_lock = threading.Lock()
 
 
-def process_api_of(owner: Any) -> ProcessApi:
+def _process_api_of(owner: Any) -> ProcessApi:
     """
     The ``ProcessApi`` of a node global, made on first use.
+
+    rocketlib's alone (R389): the node bases' ``self.process`` calls it, and
+    it names the API's node type from the global's own module, so a node's
+    engine pools are its own type's.
 
     Args:
         owner: The node global.
@@ -1468,6 +1679,7 @@ def process_api_of(owner: Any) -> ProcessApi:
         with _api_lock:
             api = owner.__dict__.get('_rr_process_api')
             if api is None:
-                namespace = '.'.join(type(owner).__module__.split('.')[:2])
-                api = owner.__dict__['_rr_process_api'] = ProcessApi(namespace)
+                api = ProcessApi()
+                api._namespace = '.'.join(type(owner).__module__.split('.')[:2])
+                owner.__dict__['_rr_process_api'] = api
     return api

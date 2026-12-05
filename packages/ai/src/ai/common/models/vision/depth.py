@@ -39,7 +39,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from ai.web.metrics import metrics
+from ai.web.metrics import metrics as _metrics  # the engine's own reference (R389)
 from ai.common.utils.image_utils import image_to_bytes, encode_ndarray, decode_ndarray
 from ai.common.utils.cuda_utils import resolve_pipeline_device, model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
@@ -234,7 +234,7 @@ class DepthEstimator:
         Returns:
             HxW float32 numpy array at the input image's resolution.
         """
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         if self._proxy_mode:
             result = self._client.send_command(
@@ -257,7 +257,7 @@ class DepthEstimator:
         out = DepthEstimatorLoader.postprocess(self._bundle, raw, 1, ['depth'], metadata=self._metadata)
         t_post = (time.perf_counter() - t0) * 1000
         inference_sec = (t_pre + t_gpu + t_post) / 1000.0
-        metrics.add_time(
+        _metrics._add_engine_time(
             {
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,

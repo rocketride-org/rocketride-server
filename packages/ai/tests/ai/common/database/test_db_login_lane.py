@@ -41,7 +41,7 @@ from types import SimpleNamespace
 
 import pytest
 from rocketlib.config import CREDENTIAL_KEY
-from rocketlib.gateway import setNodeGateway
+from rocketlib.gateway import _test_gateway, setNodeGateway
 from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 
@@ -126,7 +126,7 @@ def recorder():
     gateway = _RecordingGateway()
     setNodeGateway(gateway)
     yield gateway
-    setNodeGateway(None)
+    _test_gateway(None, unset=True)
     gateway.engine.dispose()
 
 
@@ -171,7 +171,7 @@ def test_a_login_opens_the_engine_on_the_lane_with_no_password_in_it(protocol):
         node = _LaneGlobal({CREDENTIAL_KEY: _login(protocol)})
         engine = node._open_engine(node._connection_params(node.config))
     finally:
-        setNodeGateway(None)
+        _test_gateway(None, unset=True)
 
     # The driver the connection's protocol greets as, the login the server resolved, the node's database
     assert engine.url.drivername == LOGIN_DRIVERS[protocol]
@@ -189,7 +189,7 @@ def test_under_spawn_each_connection_opens_with_the_token_as_its_password():
         node = _LaneGlobal({CREDENTIAL_KEY: _login()})
         engine = node._open_engine(node._connection_params(node.config))
     finally:
-        setNodeGateway(None)
+        _test_gateway(None, unset=True)
 
     assert _handed_to_the_driver(engine)['password'] == TOKEN
 
@@ -200,7 +200,7 @@ def test_under_docker_no_token_hook_is_installed():
         node = _LaneGlobal({CREDENTIAL_KEY: _login()})
         engine = node._open_engine(node._connection_params(node.config))
     finally:
-        setNodeGateway(None)
+        _test_gateway(None, unset=True)
 
     assert not engine.dialect.dispatch.do_connect
     assert 'password' not in _handed_to_the_driver(engine)
