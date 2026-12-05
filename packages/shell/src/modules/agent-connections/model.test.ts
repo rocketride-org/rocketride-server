@@ -55,6 +55,7 @@ import {
 	everyScopeLabel,
 	footerVerbs,
 	formFieldsFor,
+	keptScopes,
 	levelKey,
 	levelOfKey,
 	missingScopes,
@@ -147,29 +148,29 @@ test('each level lists only its OWN connections of the type', () => {
 test('a node resolves by the ladder: own, home team, workspace, else not set', () => {
 	const ctx = CALLERS.admin;
 	// Own choice wins
-	assert.deepEqual(nodeRowStatus(node('Email pipeline', 'r1'), ctx, BY_ID), { kind: 'set', connection: BY_ID.get('c1'), from: 'yours' });
+	assert.deepEqual(nodeRowStatus(node('Email pipeline', 'r1'), ctx, BY_ID, TYPES), { kind: 'set', connection: BY_ID.get('c1'), from: 'yours' });
 	// No own choice: the home team's (Development), never Data Science's
-	assert.deepEqual(nodeRowStatus(node('My Rag', 'r3'), ctx, BY_ID), { kind: 'set', connection: BY_ID.get('c4'), from: "the Development team's default" });
+	assert.deepEqual(nodeRowStatus(node('My Rag', 'r3'), ctx, BY_ID, TYPES), { kind: 'set', connection: BY_ID.get('c4'), from: "the Development team's default" });
 	// Nothing anywhere
-	assert.deepEqual(nodeRowStatus(node('Sales report', 'r8'), ctx, BY_ID), { kind: 'not_set' });
+	assert.deepEqual(nodeRowStatus(node('Sales report', 'r8'), ctx, BY_ID, TYPES), { kind: 'not_set' });
 	// A Google sign-in without the node's scope needs access
-	assert.deepEqual(nodeRowStatus(node('Email pipeline', 'r2'), ctx, BY_ID), { kind: 'needs_access', connection: BY_ID.get('c1'), missing: ['sheets'] });
+	assert.deepEqual(nodeRowStatus(node('Email pipeline', 'r2'), ctx, BY_ID, TYPES), { kind: 'needs_access', connection: BY_ID.get('c1'), missing: ['sheets'] });
 });
 
 test('the first level that chose decides, as in a run: a connection gone or not active is not skipped', () => {
 	// The home team chose c4, which is gone: the run is refused, it does not fall further
 	const gone = connectionIndex(CONNS.filter((connection) => connection.id !== 'c4'));
-	assert.deepEqual(nodeRowStatus(node('My Rag', 'r3'), CALLERS.admin, gone), { kind: 'unusable', level: { kind: 'team', teamId: DEV.id } });
+	assert.deepEqual(nodeRowStatus(node('My Rag', 'r3'), CALLERS.admin, gone, TYPES), { kind: 'unusable', level: { kind: 'team', teamId: DEV.id } });
 	assert.equal(unusableWords({ kind: 'team', teamId: DEV.id }, CALLERS.admin), 'Not set: the connection Team Development chose can no longer be used');
 	assert.equal(unusableWords({ kind: 'user' }, CALLERS.admin), 'Not set: the connection you chose can no longer be used');
 	// The team chose c7 and the workspace c8: with c7 gone the workspace's is NOT used
 	const noTeamKey = connectionIndex(CONNS.filter((connection) => connection.id !== 'c7'));
-	assert.equal(nodeRowStatus(node('My Rag', 'r6'), CALLERS.admin, noTeamKey).kind, 'unusable');
+	assert.equal(nodeRowStatus(node('My Rag', 'r6'), CALLERS.admin, noTeamKey, TYPES).kind, 'unusable');
 	assert.equal(resolveChoices(node('My Rag', 'r6').choices, CALLERS.admin, noTeamKey, 'openai'), null);
 	// A disabled connection is as unusable as a deleted one, and counts as a node needing attention
 	const disabled = connectionIndex(CONNS.map((connection) => (connection.id === 'c7' ? { ...connection, status: 'disabled' as const } : connection)));
-	assert.equal(nodeRowStatus(node('My Rag', 'r6'), CALLERS.admin, disabled).kind, 'unusable');
-	assert.equal(agentProblemCount(AGENTS.find((agent) => agent.name === 'My Rag')!, CALLERS.admin, disabled), 1);
+	assert.equal(nodeRowStatus(node('My Rag', 'r6'), CALLERS.admin, disabled, TYPES).kind, 'unusable');
+	assert.equal(agentProblemCount(AGENTS.find((agent) => agent.name === 'My Rag')!, CALLERS.admin, disabled, TYPES), 1);
 	// The captions say so: under the section that chose it, and under Me, whose default it is
 	const draft = draftOf(node('My Rag', 'r6').choices);
 	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), draft, CALLERS.admin, disabled, 'openai'), { text: UNUSABLE_CAPTION, bad: true });
@@ -179,14 +180,14 @@ test('the first level that chose decides, as in a run: a connection gone or not 
 test('a choice of a connection of another type is unusable, as the run holds it', () => {
 	// The node now declares Qdrant; the person's choice is still their OpenAI key, active and unscoped
 	const retyped: IAgentNode = { ...node('My Rag', 'r6'), type: 'qdrant', choices: { user: 'c6', teams: {} } };
-	assert.deepEqual(nodeRowStatus(retyped, CALLERS.admin, BY_ID), { kind: 'unusable', level: { kind: 'user' } });
+	assert.deepEqual(nodeRowStatus(retyped, CALLERS.admin, BY_ID, TYPES), { kind: 'unusable', level: { kind: 'user' } });
 	assert.equal(resolveChoices(retyped.choices, CALLERS.admin, BY_ID, retyped.type), null);
 	// The header counts it
-	assert.equal(agentProblemCount({ key: 'k', name: 'Retyped', nodes: [retyped] }, CALLERS.admin, BY_ID), 1);
+	assert.equal(agentProblemCount({ key: 'k', name: 'Retyped', nodes: [retyped] }, CALLERS.admin, BY_ID, TYPES), 1);
 	// The node panel says the same under Me, and asks no access of a connection that cannot serve the node
 	assert.deepEqual(sectionCaption(section('admin', 'user'), draftOf(retyped.choices), CALLERS.admin, BY_ID, retyped.type), { text: UNUSABLE_CAPTION, bad: true });
 	const signIn = { ...retyped, scopes: ['docs'], choices: { user: 'c1', teams: {} } };
-	assert.equal(sectionMissing(section('admin', 'user'), draftOf(signIn.choices), signIn, BY_ID), null);
+	assert.equal(sectionMissing(section('admin', 'user'), draftOf(signIn.choices), signIn, BY_ID, QDRANT), null);
 });
 
 test('a connection with a problem cannot be used: its choices read so, are counted, and its dot says why', () => {
@@ -196,8 +197,8 @@ test('a connection with a problem cannot be used: its choices read so, are count
 	assert.equal(usableConnection('c4', broken, 'qdrant'), undefined);
 	assert.equal(usableConnection('c4', BY_ID, 'qdrant'), BY_ID.get('c4'));
 	// The row: the level that chose it can no longer use it; the header counts it
-	assert.deepEqual(nodeRowStatus(node('My Rag', 'r3'), CALLERS.admin, broken), { kind: 'unusable', level: { kind: 'team', teamId: DEV.id } });
-	assert.equal(agentProblemCount(AGENTS.find((agent) => agent.name === 'My Rag')!, CALLERS.admin, broken), 1);
+	assert.deepEqual(nodeRowStatus(node('My Rag', 'r3'), CALLERS.admin, broken, TYPES), { kind: 'unusable', level: { kind: 'team', teamId: DEV.id } });
+	assert.equal(agentProblemCount(AGENTS.find((agent) => agent.name === 'My Rag')!, CALLERS.admin, broken, TYPES), 1);
 	// The node panel: under the team's own section, and under Me, whose default it is
 	const draft = draftOf(node('My Rag', 'r3').choices);
 	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), draft, CALLERS.admin, broken, 'qdrant'), { text: UNUSABLE_CAPTION, bad: true });
@@ -211,16 +212,16 @@ test('what a connection allows is the server’s: one that lists nothing allows 
 	const needsDocs = { scopes: ['read', 'docs'] };
 	const base = BY_ID.get('c3')!;
 	// The server always says what a connection allows
-	assert.deepEqual(missingScopes({ ...base, grants: [] }, needsDocs), ['read', 'docs']);
-	assert.deepEqual(missingScopes({ ...base, grants: ['docs'] }, needsDocs), ['read']);
-	assert.deepEqual(missingScopes({ ...base, grants: ['docs', 'read', 'more'] }, needsDocs), []);
+	assert.deepEqual(missingScopes({ ...base, grants: [] }, needsDocs, QDRANT), ['read', 'docs']);
+	assert.deepEqual(missingScopes({ ...base, grants: ['docs'] }, needsDocs, QDRANT), ['read']);
+	assert.deepEqual(missingScopes({ ...base, grants: ['docs', 'read', 'more'] }, needsDocs, QDRANT), []);
 	// A node that needs nothing is never missing anything
-	assert.deepEqual(missingScopes({ ...base, grants: [] }, { scopes: [] }), []);
+	assert.deepEqual(missingScopes({ ...base, grants: [] }, { scopes: [] }, QDRANT), []);
 	// The row and the node panel's section (with its Allow) read the same rule
 	const r4 = node('Email pipeline', 'r4');
 	const narrow = connectionIndex(CONNS.map((connection) => (connection.id === 'c3' ? { ...connection, grants: ['other'] } : connection)));
-	assert.deepEqual(nodeRowStatus(r4, CALLERS.admin, narrow), { kind: 'needs_access', connection: narrow.get('c3'), missing: ['tickets'] });
-	assert.deepEqual(sectionMissing(section('admin', 'user'), draftOf(r4.choices), r4, narrow), { connection: narrow.get('c3'), missing: ['tickets'] });
+	assert.deepEqual(nodeRowStatus(r4, CALLERS.admin, narrow, TYPES), { kind: 'needs_access', connection: narrow.get('c3'), missing: ['tickets'] });
+	assert.deepEqual(sectionMissing(section('admin', 'user'), draftOf(r4.choices), r4, narrow, QDRANT), { connection: narrow.get('c3'), missing: ['tickets'] });
 });
 
 test('a type with scopes: the connection opens with what it allows, and an update replaces it', () => {
@@ -238,7 +239,7 @@ test('a type with scopes: the connection opens with what it allows, and an updat
 });
 
 test("an agent's count is its nodes that need attention", () => {
-	const count = (name: string): number => agentProblemCount(AGENTS.find((agent) => agent.name === name)!, CALLERS.admin, BY_ID);
+	const count = (name: string): number => agentProblemCount(AGENTS.find((agent) => agent.name === name)!, CALLERS.admin, BY_ID, TYPES);
 	assert.equal(count('Email pipeline'), 1);
 	assert.equal(count('My Rag'), 0);
 	assert.equal(count('Docs search'), 1);
@@ -290,9 +291,9 @@ test("a member's Me caption reads the home team's saved choice they cannot see",
 
 test('a chosen connection missing the node’s access says so in its section', () => {
 	const draft = draftOf(node('Email pipeline', 'r2').choices);
-	assert.deepEqual(sectionMissing(section('admin', 'user'), draft, node('Email pipeline', 'r2'), BY_ID), { connection: BY_ID.get('c1'), missing: ['sheets'] });
+	assert.deepEqual(sectionMissing(section('admin', 'user'), draft, node('Email pipeline', 'r2'), BY_ID, GOOGLE), { connection: BY_ID.get('c1'), missing: ['sheets'] });
 	// The workspace's sign-in allows it
-	assert.equal(sectionMissing(section('admin', 'org'), { ...draft, org: 'c2' }, node('Email pipeline', 'r2'), BY_ID), null);
+	assert.equal(sectionMissing(section('admin', 'org'), { ...draft, org: 'c2' }, node('Email pipeline', 'r2'), BY_ID, GOOGLE), null);
 });
 
 test('Save writes only the sections the person sees, and a default as null', () => {
@@ -491,4 +492,40 @@ test('on, every bucket is "*" in place of the list; off, the named ones come bac
 	assert.deepEqual(formFieldsFor(BUCKET_FIELDS, 'every').map((field) => field.path), ['endpoint']);
 	assert.deepEqual(formFieldsFor(BUCKET_FIELDS, 'named').map((field) => field.path), ['endpoint', 'scopes']);
 	assert.deepEqual(formFieldsFor(BUCKET_FIELDS, null).map((field) => field.path), ['endpoint', 'scopes']);
+});
+
+test('a saved connection naming buckets beside "*" keeps them aside; a save that comes back with one added keeps that too', () => {
+	// Opened holding logs-* and every bucket: logs-* is kept for the toggle's off; one holding only "*" keeps none
+	assert.deepEqual(keptScopes([], ['logs-*', EVERY_SCOPE]), ['logs-*']);
+	assert.deepEqual(keptScopes([], [EVERY_SCOPE]), []);
+	assert.deepEqual(keptScopes([], undefined), []);
+	// Kept logs, saved with every bucket on while photos was allowed elsewhere: both come back, logs first, each once
+	assert.deepEqual(keptScopes(['logs'], [EVERY_SCOPE, 'photos', 'logs']), ['logs', 'photos']);
+	assert.deepEqual(withScopeChoice({ scopes: [EVERY_SCOPE, 'photos'] }, 'named', keptScopes(['logs'], [EVERY_SCOPE, 'photos'])).scopes, ['logs', 'photos']);
+});
+
+test('on a type that takes patterns, "*" in what a connection allows admits every bucket; names admit themselves', () => {
+	const conn = (grants: string[]): IConnection => ({ ...BY_ID.get('c3')!, type: 's3', grants });
+	const photos = { scopes: ['photos'] };
+	// Every bucket in the account: nothing missing; a named grant as the control
+	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), photos, BUCKETS), []);
+	assert.deepEqual(missingScopes(conn(['photos']), photos, BUCKETS), []);
+	assert.deepEqual(missingScopes(conn(['logs']), photos, BUCKETS), ['photos']);
+	// A node's own pattern: the same pattern or "*" admits it
+	assert.deepEqual(missingScopes(conn(['logs-*']), { scopes: ['logs-*', 'logs-2*'] }, BUCKETS), ['logs-2*']);
+	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), { scopes: ['logs-2*'] }, BUCKETS), []);
+	// A narrower pattern the API set is the server's to judge: the panel copies no pattern rule
+	assert.deepEqual(missingScopes(conn(['logs-*']), { scopes: ['logs-2024'] }, BUCKETS), ['logs-2024']);
+	// A type that takes no patterns: "*" is a name like any other
+	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), photos, { ...BUCKETS, scopePatterns: undefined }), ['photos']);
+	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), photos, undefined), ['photos']);
+
+	// The row and the node panel's section read the same rule: set, with no Allow
+	const node: IAgentNode = { nodeId: 's1', title: 'Photos', type: 's3', scopes: ['photos'], choices: { user: 'c3', teams: {} } };
+	const every = connectionIndex([conn([EVERY_SCOPE])]);
+	assert.equal(nodeRowStatus(node, CALLERS.admin, every, [...TYPES, BUCKETS]).kind, 'set');
+	assert.equal(sectionMissing(section('admin', 'user'), draftOf(node.choices), node, every, BUCKETS), null);
+	const named = connectionIndex([conn(['logs'])]);
+	assert.deepEqual(nodeRowStatus(node, CALLERS.admin, named, [...TYPES, BUCKETS]), { kind: 'needs_access', connection: named.get('c3'), missing: ['photos'] });
+	assert.deepEqual(sectionMissing(section('admin', 'user'), draftOf(node.choices), node, named, BUCKETS), { connection: named.get('c3'), missing: ['photos'] });
 });

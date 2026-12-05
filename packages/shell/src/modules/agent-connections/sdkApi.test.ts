@@ -187,8 +187,8 @@ test('a connection the server says cannot be used carries its problem, and nodes
 	assert.equal(connection.problem, problem);
 	// Active and allowing what the node needs, still the run refuses it: so does the page
 	const [ctx, agents] = await Promise.all([api.context(), api.listAgents()]);
-	assert.equal(nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex([connection])).kind, 'unusable');
-	assert.equal(agentProblemCount(agents[0], ctx, connectionIndex([connection])), 1);
+	assert.equal(nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex([connection]), []).kind, 'unusable');
+	assert.equal(agentProblemCount(agents[0], ctx, connectionIndex([connection]), []), 1);
 
 	// None, an empty one, or anything but text (a malformed answer, hence the cast): no problem
 	for (const value of [undefined, '', '  ', 42]) {
@@ -208,14 +208,14 @@ test('the agent page’s states come from the server’s agents and connections'
 	const api = sdkAgentConnectionsApi(fakeClient().client);
 	const [ctx, agents, connections] = await Promise.all([api.context(), api.listAgents(), api.listConnections()]);
 	// The team's connection allows "other", the node needs "docs": needs access, and one node needing attention
-	const status = nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex(connections));
+	const status = nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex(connections), []);
 	assert.equal(status.kind, 'needs_access');
 	assert.deepEqual(status.kind === 'needs_access' ? status.missing : null, ['docs']);
-	assert.equal(agentProblemCount(agents[0], ctx, connectionIndex(connections)), 1);
+	assert.equal(agentProblemCount(agents[0], ctx, connectionIndex(connections), []), 1);
 	// Allowed (what Allow sends), the same node is set
 	const allowed = await api.allowAccess('k1', ['docs']);
 	assert.deepEqual(allowed.grants, ['other', 'docs']);
-	assert.equal(nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex([allowed])).kind, 'set');
+	assert.equal(nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex([allowed]), []).kind, 'set');
 });
 
 test('choices and access go to the server as the seam was given them', async () => {

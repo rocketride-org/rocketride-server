@@ -63,7 +63,7 @@ import { commonStyles } from '../../themes/styles';
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
-import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, everyScopeHelp, everyScopeLabel, footerVerbs, formFieldsFor, levelHeading, levelObject, scopeChoiceOf, scopeWordsOf, shownVerdict, testVerb, withScopeChoice } from './model';
+import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, everyScopeHelp, everyScopeLabel, footerVerbs, formFieldsFor, keptScopes, levelHeading, levelObject, scopeChoiceOf, scopeWordsOf, shownVerdict, testVerb, withScopeChoice } from './model';
 import type { ITestRun, ScopeChoice } from './model';
 import { TypeTile } from './TypeTile';
 
@@ -224,10 +224,11 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	const [confirm, setConfirm] = useState<Confirm>(null);
 
 	// A storage type's reach, an on/off control: off, the buckets it names; on, every one in the
-	// account ("*"), which stands in the bucket list's place; the named ones are kept while it is on
+	// account ("*"), which stands in the bucket list's place; the named ones are kept while it is on,
+	// from the start the ones a saved connection names beside "*"
 	const scopeWords = scopeWordsOf(fields);
 	const scopeChoice = scopeChoiceOf(type, config);
-	const namedScopes = useRef<unknown[]>([]);
+	const namedScopes = useRef<unknown[]>(keptScopes([], baseline.config.scopes));
 
 	// The fields render through the node-config form as a schema of their own
 	const schema = useMemo((): INodeSchema => ({ properties: formFieldsFor(fields ?? [], scopeChoice) }), [fields, scopeChoice]);
@@ -269,6 +270,8 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 			const saved = changes ? await actions.update(current.id, changes) : current;
 			// Step 2: the saved state is the new baseline, so the form is clean and stays open
 			const savedConfig = configOfConnection(saved, fields);
+			// The named ones kept aside follow the save: while every bucket is on, any the server added meanwhile join them
+			namedScopes.current = keptScopes(scopeChoice === 'every' ? namedScopes.current : [], savedConfig.scopes);
 			setBaseline({ name: saved.name, config: savedConfig, connection: saved });
 			setName(saved.name);
 			setConfig(savedConfig);

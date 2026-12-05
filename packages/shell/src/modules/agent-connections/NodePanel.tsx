@@ -339,7 +339,7 @@ export function NodePanel({ agent, node, ctx, connections, types, actions, onClo
 					const own = connectionsOwnedBy(all, node.type, section.level);
 					const value = draft[section.key] ?? '';
 					const caption = sectionCaption(section, draft, ctx, byId, node.type);
-					const missing = sectionMissing(section, draft, node, byId);
+					const missing = sectionMissing(section, draft, node, byId, type);
 					return (
 						<div key={section.key} style={styles.section(index === 0)}>
 							<div style={styles.heading}>{section.heading}</div>

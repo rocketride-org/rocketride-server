@@ -728,6 +728,42 @@ test('a saved storage connection holding "*" opens with every container on; a ty
 	assert.equal(find(tree, everyScopeField), undefined);
 });
 
+test('turning every bucket off brings back the buckets a saved connection names beside "*", and any a save came back with', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const saved = data.connections[0];
+	const fields = [{ name: 'scopes', path: 'scopes', type: 'array', title: 'Buckets', item: { name: 'bucket', type: 'string', title: 'Bucket' } }] as unknown as IConnectionType['fields'];
+	const buckets: IConnectionType = { type: 's3', label: 'Amazon S3', fields, scopePatterns: true };
+	const toggle = (tree: React.ReactElement): AnyProps => propsOf(find(tree, (element) => element.type === BooleanWidget), 'reach toggle');
+	const form = (tree: React.ReactElement): AnyProps => propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form');
+
+	// Saved holding logs-* and every bucket (CodeRabbit #3742): off names logs-*, so a save does not take it away
+	const both = { ...saved, type: 's3', fields: { scopes: ['logs-*', '*'] }, grants: ['logs-*', '*'] };
+	const opened = shallow(ConnectionPanel, { type: buckets, level: saved.level, connection: both, ctx: data.ctx, actions: store.actions, onClose: () => undefined });
+	let tree = opened.render();
+	assert.equal(toggle(tree).value, true);
+	toggle(tree).onChange(false);
+	tree = opened.render();
+	assert.deepEqual(form(tree).config.scopes, ['logs-*']);
+
+	// Saved naming logs, turned on and saved while photos was allowed elsewhere: the server keeps photos, and off shows it beside logs
+	const logs = { ...saved, type: 's3', fields: { scopes: ['logs'] }, grants: ['logs'] };
+	const sent: AnyProps[] = [];
+	const actions = { ...store.actions, update: async (_id: string, changes: AnyProps) => (sent.push(changes), { ...logs, fields: { scopes: ['*', 'photos'] }, grants: ['*', 'photos'] }) } as unknown as IConnectionPanelProps['actions'];
+	const panel = shallow(ConnectionPanel, { type: buckets, level: saved.level, connection: logs, ctx: data.ctx, actions, onClose: () => undefined });
+	tree = panel.render();
+	toggle(tree).onChange(true);
+	tree = panel.render();
+	form(tree).onSubmit({});
+	await settle();
+	tree = panel.render();
+	assert.deepEqual(sent[0].fields.scopes, ['*']);
+	assert.equal(toggle(tree).value, true);
+	toggle(tree).onChange(false);
+	tree = panel.render();
+	assert.deepEqual(form(tree).config.scopes, ['logs', 'photos']);
+});
+
 // =============================================================================
 // TEST FOR THIS NODE
 // =============================================================================
