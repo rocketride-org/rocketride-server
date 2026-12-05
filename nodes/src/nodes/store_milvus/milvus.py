@@ -54,7 +54,14 @@ from rocketlib import warning
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
 from ai.egress.client import Credential
-from ai.egress.grpc_sdk import binding_interceptor, grpc_address, grpc_channel_options, grpc_slot_value
+from ai.egress.grpc_sdk import (
+    binding_interceptor,
+    grpc_address,
+    grpc_channel_options,
+    grpc_slot_value,
+    is_proxy_target,
+    mark_proxy_target,
+)
 
 # Default batch size for bulk upsert operations
 DEFAULT_BULK_INSERT_BATCH_SIZE = 50
@@ -76,11 +83,6 @@ STRONG_CONSISTENCY = 'Strong'
 
 # What stands in a connect error's text where the slot's label or engine token was
 SCRUBBED = '<scrubbed>'
-
-# The proxy gRPC listeners (host:port) pymilvus channels are bound to: only a
-# channel aimed at one of them gets the binding interceptor, so no correlationId
-# ever reaches a Milvus the node would dial directly
-_PROXY_TARGETS: set = set()
 
 # What is logged, once per process, when this pymilvus's channel setup is one the hook does not know (R396).
 # The node still runs: its calls go out with no binding part (unhooked), which the proxy serves and counts by
@@ -154,7 +156,7 @@ def bind_pymilvus_calls(target: str) -> None:
         target: The proxy's gRPC listener as pymilvus addresses it (``grpc_address``).
     """
     # Step 1: the target, then the hook, installed once
-    _PROXY_TARGETS.add(target)
+    mark_proxy_target(target)
     try:
         import grpc
         from pymilvus.client.grpc_handler import GrpcHandler
@@ -179,7 +181,7 @@ def bind_pymilvus_calls(target: str) -> None:
         result = original(handler, *args, **kwargs)
         given = args[0] if args else kwargs.get('channel')
         try:
-            if _channel_target(handler, given) not in _PROXY_TARGETS:
+            if not is_proxy_target(_channel_target(handler, given)):
                 return result
 
             # pymilvus 3, a channel handed in: only the returned pair is the new channel's

@@ -349,9 +349,10 @@ def test_a_raw_thread_starts_with_no_request_and_a_context_thread_with_its_start
     from ai.egress.client import sent_binding
     from ai.egress.label import NO_BINDING
 
-    egress_http = importlib.import_module('nodes.tool_apify.egress_http')
+    from ai.egress import sdk
+
     seen = []
-    for kind in (threading.Thread, egress_http.ContextThread):
+    for kind in (threading.Thread, sdk.ContextThread):
         thread = kind(target=lambda: seen.append(sent_binding()), daemon=True)
         thread.start()
         thread.join(5)
@@ -359,7 +360,8 @@ def test_a_raw_thread_starts_with_no_request_and_a_context_thread_with_its_start
 
 
 def test_the_sdks_modules_are_given_the_context_thread_once(monkeypatch):
-    egress_http = importlib.import_module('nodes.tool_apify.egress_http')
+    from ai.egress import sdk
+
     by_module = ModuleType('apify_client._test_by_module')
     by_module.threading = threading
     by_name = ModuleType('apify_client._test_by_name')
@@ -369,14 +371,14 @@ def test_the_sdks_modules_are_given_the_context_thread_once(monkeypatch):
     for module in (by_module, by_name, elsewhere):
         monkeypatch.setitem(sys.modules, module.__name__, module)
 
-    assert egress_http.carry_context_into_sdk_threads() >= 2
-    assert by_module.threading.Thread is egress_http.ContextThread
+    assert sdk.carry_context_into_threads('apify_client') >= 2
+    assert by_module.threading.Thread is sdk.ContextThread
     assert by_module.threading.Event is threading.Event  # everything else as it is
-    assert by_name.Thread is egress_http.ContextThread
+    assert by_name.Thread is sdk.ContextThread
     assert elsewhere.threading is threading  # another package's threads are left alone
     # a second call finds nothing left to replace among these
-    egress_http.carry_context_into_sdk_threads()
-    assert by_module.threading.Thread is egress_http.ContextThread and by_name.Thread is egress_http.ContextThread
+    sdk.carry_context_into_threads('apify_client')
+    assert by_module.threading.Thread is sdk.ContextThread and by_name.Thread is sdk.ContextThread
 
 
 # =============================================================================

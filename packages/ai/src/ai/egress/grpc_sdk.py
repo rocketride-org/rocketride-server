@@ -42,8 +42,10 @@ token depends on the SDK:
 The binding a call is made for (``x-rr-binding``, R396) is read as each call
 is made: the channel this module builds adds it, and an SDK with a slot adds
 it through :func:`binding_interceptor` on its own channel (store_milvus
-installs it on pymilvus's). Both always send it: the binding, or ``-`` when
-no request is current (the explicit none, :func:`~ai.egress.client.sent_binding`).
+installs it on pymilvus's, only on a channel aimed at a listener
+:func:`mark_proxy_target` recorded, :func:`is_proxy_target`). Both always
+send it: the binding, or ``-`` when no request is current (the explicit
+none, :func:`~ai.egress.client.sent_binding`).
 Metadata an SDK takes once (:func:`grpc_hook_metadata`, no user today)
 carries no binding part: the proxy reads such a call as unhooked
 (``task_identity.UNHOOKED_REFUSED``); give the SDK a hooked channel instead
@@ -263,6 +265,38 @@ def _hook_interceptor_class() -> type:
 def _hook_interceptor(hooks: Tuple[Tuple[str, str], ...]) -> Any:
     """The synchronous hook interceptor for one credential's headers."""
     return _hook_interceptor_class()(hooks)
+
+
+#: The proxy's gRPC listeners (``host:port``) an SDK's own channels are aimed at (:func:`mark_proxy_target`). Process
+#: wide, as the listeners are: they are the engine's proxy's, the same for every control. Kept here, never in node
+#: code, whose module scope holds nothing written per control (the node contract's module-cache rule)
+_PROXY_TARGETS: set = set()
+
+
+def mark_proxy_target(target: str) -> None:
+    """
+    Record a proxy gRPC listener a channel hook may add the binding to (:func:`is_proxy_target`).
+
+    Args:
+        target: The listener as the SDK addresses it (:func:`grpc_address`).
+    """
+    _PROXY_TARGETS.add(target)
+
+
+def is_proxy_target(target: Any) -> bool:
+    """
+    Tell whether a channel is aimed at a recorded proxy listener: only such a channel carries the binding.
+
+    A channel aimed anywhere else (a database the node dials directly) never
+    gets a correlationId. A target that cannot be read (None) is never the proxy's.
+
+    Args:
+        target: Where the channel is aimed.
+
+    Returns:
+        True for a recorded listener.
+    """
+    return isinstance(target, str) and target in _PROXY_TARGETS
 
 
 def binding_interceptor() -> Any:

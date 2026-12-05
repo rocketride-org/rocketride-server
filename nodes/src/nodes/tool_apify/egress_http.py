@@ -47,10 +47,6 @@ Actor's run, its wait and log, a dataset's items) is answered with one.
 
 from __future__ import annotations
 
-import contextvars
-import sys
-import threading
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -61,63 +57,6 @@ from ai.egress.sdk import sdk_http_client
 
 #: httpx errors a retry cannot fix (apify-client's own httpx transport treats the same as permanent).
 _PERMANENT_ERRORS = (httpx.LocalProtocolError, httpx.UnsupportedProtocol, httpx.TooManyRedirects, httpx.HTTPStatusError)
-
-
-# ==== The SDK's own threads carry the request (R396) =============================
-#
-# ``ActorClient.call()`` with its default logger starts two raw threads of its
-# own (the run's streamed log and its status-message watcher), which poll and
-# stream the run through this client. A raw ``threading.Thread`` starts in an
-# empty context, so the request the call was made in is not current there and
-# the proxy hook names no binding for those requests (the explicit none). The
-# SDK's modules are given a Thread that runs in a copy of its starter's
-# context, so each of those requests names the binding of the call that
-# started the run, as the call's own requests do.
-
-
-class ContextThread(threading.Thread):  # noqa: TID251 - stands in for the SDK's own Thread, not a thread of the node's
-    """A thread that runs in a copy of the context it was made in: the request current where the SDK starts it."""
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        """Take the maker's context with the thread's arguments, as ``threading.Thread`` takes them."""
-        super().__init__(*args, **kwargs)
-        self._starter_context = contextvars.copy_context()
-
-    def run(self) -> None:
-        """Run the target (or a subclass's run) inside the maker's context."""
-        self._starter_context.run(super().run)
-
-
-#: ``threading`` as the SDK's modules see it: everything as it is, but ``Thread`` carries its starter's context.
-_THREADING = SimpleNamespace(**{**vars(threading), 'Thread': ContextThread})
-
-
-def carry_context_into_sdk_threads(prefix: str = 'apify_client') -> int:
-    """
-    Make every loaded module of the SDK start its threads in the starter's context.
-
-    A module that imported ``threading`` gets :data:`_THREADING` in its
-    place; one that imported ``Thread`` itself gets :class:`ContextThread`.
-    Idempotent, and cheap enough to call before each run: a module the SDK
-    imports late is covered by the next call.
-
-    Args:
-        prefix: The SDK's package name.
-
-    Returns:
-        How many module attributes were replaced by this call.
-    """
-    replaced = 0
-    for name, module in list(sys.modules.items()):
-        if module is None or not (name == prefix or name.startswith(f'{prefix}.')):
-            continue
-        if getattr(module, 'threading', None) is threading:
-            module.threading = _THREADING
-            replaced += 1
-        if getattr(module, 'Thread', None) is threading.Thread:  # noqa: TID251 - finds the SDK's own Thread to replace
-            module.Thread = ContextThread
-            replaced += 1
-    return replaced
 
 
 class EgressHttpClient(HttpClient):
