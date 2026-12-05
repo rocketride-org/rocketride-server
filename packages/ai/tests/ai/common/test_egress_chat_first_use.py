@@ -710,17 +710,15 @@ def test_a_model_id_or_parameter_name_is_never_redacted(text):
 @pytest.mark.parametrize(
     'text, sanitized',
     [
+        ('id 0f8fad5b-d9cb-469f-a165-70867728950e x', 'id <redacted> x'),
         ('key part xKzP-qWeR-tYuI-oPaS-dFgH-jKlZ end', 'key part <redacted> end'),
         ('chunks Ab3dE5gH-Jk7mN9pQ-Rs2tU4vW-xyz end', 'chunks <redacted> end'),
         ('Unknown key sk-abcdef123', 'Unknown key <redacted>'),
-        # Not a canonical UUID: one hex group too long, or a non-hex letter
-        ('id 0f8fad5b-d9cb-469f-a165-70867728950e0 x', 'id <redacted> x'),
-        ('id 0f8fad5b-d9cb-469f-a165-70867728950g x', 'id <redacted> x'),
     ],
-    ids=['mixed-case-chunks', 'mixed-chunks-and-a-word', 'unknown-key-still-a-key', 'long-group', 'non-hex'],
+    ids=['uuid', 'mixed-case-chunks', 'mixed-chunks-and-a-word', 'unknown-key-still-a-key'],
 )
 def test_a_key_shaped_like_a_name_is_still_redacted(text, sanitized):
-    """A key in hyphenated chunks is no model id, nor is a near-UUID; a key after "unknown key" is still a key."""
+    """A UUID (a legacy Pinecone key is one) or a key in hyphenated chunks is no model id; nor is "unknown key"'s."""
     assert sanitize_provider_message(text) == sanitized
 
 
@@ -735,15 +733,18 @@ def test_a_key_shaped_like_a_name_is_still_redacted(text, sanitized):
             'and databases are shared with your integration.',
         ),
         ('id 0F8FAD5B-D9CB-469F-A165-70867728950E x', 'id 0F8FAD5B-D9CB-469F-A165-70867728950E x'),
-        # A UUID labelled as a key, or after a key's prefix, is still a key (a legacy Pinecone key is a UUID)
+        # Even so, a UUID labelled as a key, or after a key's prefix, is still a key
         ('invalid api key 0f8fad5b-d9cb-469f-a165-70867728950e', 'invalid api key <redacted>'),
         ('token pit-0f8fad5b-d9cb-469f-a165-70867728950e bad', 'token <redacted> bad'),
+        # Not a canonical UUID: one hex group too long, or a non-hex letter
+        ('id 0f8fad5b-d9cb-469f-a165-70867728950e0 x', 'id <redacted> x'),
+        ('id 0f8fad5b-d9cb-469f-a165-70867728950g x', 'id <redacted> x'),
     ],
-    ids=['notion-page-id', 'upper-case', 'labelled-key', 'pit-prefixed'],
+    ids=['notion-page-id', 'upper-case', 'labelled-key', 'pit-prefixed', 'long-group', 'non-hex'],
 )
-def test_a_canonical_uuid_is_an_id_and_kept_unless_labelled_a_key(text, sanitized):
-    """A bare dashed UUID is an object's id and reads; labelled as a key, or prefixed as one, it is redacted."""
-    assert sanitize_provider_message(text) == sanitized
+def test_a_caller_that_keeps_uuids_keeps_a_bare_one_only(text, sanitized):
+    """keep_uuids (Notion's caller): a bare canonical UUID is an object's id and reads; nothing else changes."""
+    assert sanitize_provider_message(text, keep_uuids=True) == sanitized
 
 
 def test_a_word_the_scan_limit_cuts_is_dropped_whole():

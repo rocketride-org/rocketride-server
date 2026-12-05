@@ -208,7 +208,8 @@ def _raise_for_error(resp: httpx.Response) -> None:
     # Notion's words (or its whole body) reach the agent sanitized: no URL, host or key, one line of at most
     # 300 characters
     code = sanitize_provider_message(str(code)) or 'unknown'
-    message = sanitize_provider_message(str(message or '')) or resp.reason_phrase or 'unknown error'
+    # Notion names its objects by UUID ("Could not find page with ID: ..."), and its key is no UUID: kept
+    message = sanitize_provider_message(str(message or ''), keep_uuids=True) or resp.reason_phrase or 'unknown error'
     raise NotionAPIError(resp.status_code, code, message)
 
 

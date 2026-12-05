@@ -124,6 +124,15 @@ class TestRequest:
         assert exc_info.value.code == 'object_not_found'
         assert 'Could not find page' in str(exc_info.value)
 
+    def test_a_page_notion_cannot_find_is_named_by_its_id(self, client):
+        # Notion names objects by UUID and its key is no UUID: the node keeps the id the caller needs
+        page = '0f8fad5b-d9cb-469f-a165-70867728950e'
+        said = f'Could not find page with ID: {page}. Make sure the relevant pages are shared with your integration.'
+        client.request.return_value = _resp(404, json_data={'code': 'object_not_found', 'message': said})
+        with pytest.raises(_nc.NotionAPIError) as exc_info:
+            _nc.request('GET', f'/pages/{page}', client=client)
+        assert f'Could not find page with ID: {page}.' in str(exc_info.value)
+
     def test_error_response_with_non_json_body_falls_back_to_text(self, client):
         resp = _resp(500, json_data=None, text='internal error')
         client.request.return_value = resp

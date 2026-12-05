@@ -206,7 +206,7 @@ _LONG_RUN = re.compile(r'(?<![A-Za-z0-9_\-])(?<![A-Za-z0-9_\-]\.)[A-Za-z0-9_\-]+
 #: The fewest key characters in one dotted part that make it a key, token or id no prefix gives away.
 _LONG_RUN_MIN = 24
 
-#: A canonical dashed UUID (8-4-4-4-12 hex): an object's id, which a long run keeps.
+#: A canonical dashed UUID (8-4-4-4-12 hex): an object's id where the caller says so (``keep_uuids``).
 _UUID = re.compile(r'[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}')
 
 #: One part of a model id or a parameter name that is not a word: a number, or a short letters-digits-letters mark
@@ -414,7 +414,7 @@ class EgressChat:
             client.close()
 
 
-def sanitize_provider_message(text: str) -> str:
+def sanitize_provider_message(text: str, keep_uuids: bool = False) -> str:
     """
     Make a provider's error text safe to show a caller: no URL, host or key, one line, bounded.
 
@@ -469,10 +469,12 @@ def sanitize_provider_message(text: str) -> str:
       (``eyJ…`` with a dot). A model id or parameter name is kept: parts of
       words, numbers and short marks joined by ``-``, ``_`` or ``.``, one a
       real word (``moonshot-v1-8k-vision-preview-2024``,
-      ``ernie-4.5-turbo-128k-preview-latest``), and so is a canonical
-      dashed UUID (an object's id, as in Notion's "Could not find page
-      with ID: ..."; one labelled as a key, or after a key's prefix such
-      as ``pit-``, is redacted by the steps above);
+      ``ernie-4.5-turbo-128k-preview-latest``); a canonical dashed UUID is
+      not one (a legacy Pinecone key is a UUID) unless the caller passes
+      ``keep_uuids`` (a provider whose objects are named by UUID and whose
+      key is not one: Notion's "Could not find page with ID: ..."); one
+      labelled as a key, or after a key's prefix such as ``pit-``, is
+      redacted by the steps above either way;
     - whitespace runs collapse to one space, the ends stripped;
     - text longer than :data:`PROVIDER_MESSAGE_LIMIT` is cut to fit with
       ``…`` as its last character, a placeholder the cut split dropped.
@@ -488,6 +490,9 @@ def sanitize_provider_message(text: str) -> str:
 
     Args:
         text: The provider's own message.
+        keep_uuids: Keep a bare canonical dashed UUID, for a provider that
+            names its objects by UUID and issues no key of that shape
+            (tool_notion). Off by default: some providers' keys are UUIDs.
 
     Returns:
         The sanitized message; empty when nothing is left.
@@ -505,7 +510,7 @@ def sanitize_provider_message(text: str) -> str:
     text = _PREFIXED_KEY.sub('<redacted>', text)
     text = _MASKED.sub('<redacted>', text)
     text = _BASE64.sub(_base64_placeholder, text)
-    text = _LONG_RUN.sub(_long_run_placeholder, text)
+    text = _LONG_RUN.sub(lambda match: _long_run_placeholder(match, keep_uuids), text)
     text = ' '.join(text.split())
     if len(text) > PROVIDER_MESSAGE_LIMIT:
         cut = text[: PROVIDER_MESSAGE_LIMIT - 1]
@@ -628,7 +633,7 @@ def _is_name_word(part: str) -> bool:
     return humps <= 1
 
 
-def _long_run_placeholder(match: re.Match) -> str:
+def _long_run_placeholder(match: re.Match, keep_uuids: bool = False) -> str:
     """
     Replace a run of key characters with ``<redacted>`` when it is a key, token or id, never a name.
 
@@ -640,6 +645,8 @@ def _long_run_placeholder(match: re.Match) -> str:
 
     Args:
         match: A match of the long-run pattern.
+        keep_uuids: Keep a bare canonical dashed UUID (the caller's provider
+            names objects by UUID and issues no key of that shape).
 
     Returns:
         ``<redacted>``, or the run unchanged.
@@ -649,9 +656,9 @@ def _long_run_placeholder(match: re.Match) -> str:
         return run
     if _is_name(run):
         return run
-    # A canonical dashed UUID is an id the caller needs (Notion's "Could not find page with ID: ..."):
-    # kept bare; one labelled as a key, or after a key's prefix (pit-), went in an earlier step
-    if _UUID.fullmatch(run):
+    # An object's id, for a caller whose provider allows it; one labelled as a key, or after a key's
+    # prefix (pit-), went in an earlier step
+    if keep_uuids and _UUID.fullmatch(run):
         return run
     if run.startswith('eyJ') and '.' in run:
         return '<redacted>'
