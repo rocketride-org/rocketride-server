@@ -148,14 +148,8 @@ class TestProviderWiring:
             # Nebius reaches its API on a nebius connection, which holds the URL and the
             # key: new profiles carry neither (the default key placeholder is dropped too)
             ('llm_nebius', {}),
-            # GMI Cloud's driver refuses to start without an endpoint in the profile.
-            (
-                'llm_gmi_cloud',
-                {
-                    'apikey': '',
-                    'serverbase': 'https://api.gmi-serving.com/v1',
-                },
-            ),
+            # GMI Cloud's key and endpoint host are its gmi connection's (E3a): likewise none
+            ('llm_gmi_cloud', {}),
         ],
     )
     def test_provider_extra_profile_fields_reach_new_profiles(self, monkeypatch, config, provider, expected):
@@ -199,14 +193,15 @@ class TestProviderWiring:
             if needed != set(node.held_leaves):
                 unguarded.append(f'{name}: every branch supplies {sorted(needed)}; held {list(node.held_leaves)}')
         assert not unguarded, '\n'.join(unguarded)
-        # The real catalogue has two such hosts today; llm_deepseek, which now reaches
-        # only the DeepSeek API, has no per-branch endpoint left and is no longer held
+        # The real catalogue has no such host left: llm_deepseek, llm_minimax and
+        # llm_gmi_cloud reach their providers on a connection (E3a), which holds the
+        # endpoint, so no branch carries one and none is held
         held = {
             name
             for name in sync_models._PROVIDER_REGISTRY
             if patcher.read_selector(str(_REPO_ROOT / sync_models._SERVICES_JSON_PATHS[name])).held_leaves
         }
-        assert held == {'llm_minimax', 'llm_gmi_cloud'}
+        assert held == set()
 
 
 class TestRoutingAliases:

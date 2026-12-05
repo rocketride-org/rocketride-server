@@ -513,9 +513,10 @@ class TestStampReasoning:
 
 class TestHeldAndRecorded:
     @pytest.mark.parametrize('provider', ['llm_minimax', 'llm_gmi_cloud'])
-    def test_a_host_that_needs_a_per_model_endpoint_takes_no_new_model(self, tmp_path, provider):
+    def test_a_host_whose_endpoint_is_its_connections_takes_a_new_model(self, tmp_path, provider):
+        # Both nodes held every new model while each branch carried its own serverbase;
+        # converted (E3a), the endpoint is the connection's and a branch is its model alone
         path = _copy(tmp_path, provider)
-        before = path.read_bytes()
         # Only the new model is listed; every branch is protected, so nothing else changes
         report = _sync(
             path,
@@ -523,10 +524,9 @@ class TestHeldAndRecorded:
             protected=['custom', *get_profiles(str(path))],
         )
 
-        assert report.added == []
-        assert [key for key, _reason in report.held] == ['vendor/new-model-9']
-        assert 'serverbase' in report.held[0][1]
-        assert path.read_bytes() == before
+        assert report.added == ['vendor/new-model-9']
+        assert report.held == []
+        assert 'serverbase' not in path.read_text(encoding='utf-8').split('"legacy"', 1)[0]
 
     def test_a_change_the_branch_cannot_record_is_not_reported(self, tmp_path):
         # A vision node's branches pin no output limit, and no branch records its source
