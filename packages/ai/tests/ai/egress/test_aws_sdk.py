@@ -125,6 +125,23 @@ def test_a_request_to_anything_but_the_proxy_is_left_untouched(current, endpoint
     assert 'x-rr-binding' not in _sent(_client(botocore.session.Session(), endpoint))
 
 
+@pytest.mark.parametrize('host', ['localhost', 'LOCALHOST', '127.0.0.1', '127.1.2.3', '[::1]'])
+def test_a_loopback_host_is_the_proxys_whichever_name_it_goes_by(current, host):
+    # Failing first: the endpoints say 127.0.0.1 and a credential URL may say localhost, and an exact match left
+    # that request unhooked. Any loopback name on the proxy's port and scheme is the proxy's
+    install_botocore_binding_hook(ORIGINS)
+    assert _sent(_client(botocore.session.Session(), f'http://{host}:7480/h/s3'))['x-rr-binding'] == BINDING
+
+
+@pytest.mark.parametrize(
+    'endpoint', ['http://localhost:9999/h/s3', 'https://localhost:7480/h/s3', 'http://10.0.0.1:7480']
+)
+def test_loopback_is_matched_on_its_port_and_scheme_too_and_another_host_is_not(current, endpoint):
+    # the pair: a loopback name on another port or scheme, and a non-loopback host on the proxy's port, stay untouched
+    install_botocore_binding_hook(ORIGINS)
+    assert 'x-rr-binding' not in _sent(_client(botocore.session.Session(), endpoint))
+
+
 def test_a_binding_set_by_the_caller_is_replaced_not_doubled(current):
     install_botocore_binding_hook(ORIGINS)
     client = _client(botocore.session.Session())

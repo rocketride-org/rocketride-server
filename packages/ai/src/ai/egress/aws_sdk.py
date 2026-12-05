@@ -74,11 +74,39 @@ HANDLER_ID = 'rocketride-egress-binding'
 #: What marks ``Session.__init__`` as already wrapped, so a second installation wraps nothing.
 _MARK = '_rocketride_egress_binding'
 
-#: The proxy's origins, ``(scheme, host, port)`` for each of its listeners: where :func:`put_binding` names the binding.
+#: The proxy's origins, ``(scheme, host, port)`` for each of its listeners, loopback hosts as one
+#: (:func:`_matched`): where :func:`put_binding` names the binding.
 _proxy_origins: FrozenSet[Tuple[str, str, int]] = frozenset()
 
 # One installation at a time
 _lock = threading.Lock()
+
+#: What every loopback host reads as here: ``localhost``, ``127.x.x.x`` and ``::1`` name this machine alike.
+_LOOPBACK = 'loopback'
+
+
+def _matched(origin: Any) -> Any:
+    """
+    An origin as the hook compares it: a loopback host (``localhost``, ``127.x.x.x``, ``::1``) read as one.
+
+    A credential URL may say ``localhost`` where the engine's endpoints say
+    ``127.0.0.1``; both reach this machine's listener on that port, so the
+    request is the proxy's and is hooked. Only here: the token-stripping
+    hooks (``client.EgressAuth``) keep their exact comparison.
+
+    Args:
+        origin: ``(scheme, host, port)``, or None.
+
+    Returns:
+        The origin with a loopback host read as :data:`_LOOPBACK`; None as it is.
+    """
+    if origin is None:
+        return None
+    scheme, host, port = origin
+    host = (host or '').lower().strip('[]')
+    if host in ('localhost', '::1') or host.startswith('127.'):
+        host = _LOOPBACK
+    return scheme, host, port
 
 
 def put_binding(request: Any, **kwargs: Any) -> None:
@@ -94,7 +122,7 @@ def put_binding(request: Any, **kwargs: Any) -> None:
         None, always: a handler's answer would be taken as the request's response.
     """
     try:
-        if _origin(getattr(request, 'url', None)) not in _proxy_origins:
+        if _matched(_origin(getattr(request, 'url', None))) not in _proxy_origins:
             return None
         headers = request.headers
         if BINDING_HEADER in headers:
@@ -130,7 +158,7 @@ def install_botocore_binding_hook(origins: Iterable[Tuple[str, str, int]]) -> bo
 
     # Step 2: the origins, then the wrapper, once
     with _lock:
-        _proxy_origins = frozenset(origins)
+        _proxy_origins = frozenset(_matched(origin) for origin in origins)
         session_class = botocore.session.Session
         if getattr(session_class.__init__, _MARK, False):
             return True

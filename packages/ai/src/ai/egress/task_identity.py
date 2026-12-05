@@ -287,6 +287,33 @@ def binding_refusals() -> Dict[Tuple[str, str, str], int]:
         return dict(_binding_refusals)
 
 
+#: The engine key an ended launch's counts are rolled up under (:func:`_roll_up`).
+ENDED_ENGINES = 'ended'
+
+
+def _roll_up(engine_id: str) -> None:
+    """
+    Fold an ended launch's counts into :data:`ENDED_ENGINES`, so the tables hold live engines only (R396).
+
+    Called when the engine's token is revoked (:meth:`TaskIdentity.revoke`,
+    the launch's end). The totals by state, carrier and code are kept, so a
+    gate reading them after its engines ended still sees every one; only the
+    per-engine split of an ended launch is given up. A request already past
+    the token check when it was revoked may still count under the engine;
+    the next revoke of it (none) leaves that one entry.
+
+    Args:
+        engine_id: The ended launch.
+    """
+    if engine_id == ENDED_ENGINES:
+        return
+    with _counts_lock:
+        for table in (_unbound_accepted, _binding_refusals):
+            for key in [key for key in table if key[2] == engine_id]:
+                rolled = (key[0], key[1], ENDED_ENGINES)
+                table[rolled] = table.get(rolled, 0) + table.pop(key)
+
+
 def _count_unbound(state: str, carrier: str, engine_id: str) -> None:
     """
     Count one request served on its hold alone, with one debug line naming its state, carrier and engine.
@@ -1004,7 +1031,7 @@ class TaskIdentity(Identity):
 
     def revoke(self, engine_id: str) -> None:
         """
-        Drop an engine's token; an engine with none is left as it is.
+        Drop an engine's token; an engine with none is left as it is. Its binding counts roll up (:func:`_roll_up`).
 
         Args:
             engine_id: The engine's id.
@@ -1013,6 +1040,7 @@ class TaskIdentity(Identity):
             digest = self._digest_of.pop(engine_id, None)
             if digest is not None:
                 self._engine_of.pop(digest, None)
+        _roll_up(engine_id)
 
     # ==== Identity ====================================================================
 

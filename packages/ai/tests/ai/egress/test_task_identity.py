@@ -34,6 +34,7 @@ from ai.egress.credential_types import parse_type
 from ai.egress.identity import SIGNING_CARRIER, CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 from ai.egress.task_identity import (
+    ENDED_ENGINES,
     NO_BINDING_REFUSAL,
     STATE_NONE,
     STATE_UNHOOKED,
@@ -531,6 +532,37 @@ async def test_the_two_states_are_counted_apart_by_type_and_engine():
     assert grew((STATE_UNHOOKED, 'openai', 'e1')) == 1
     assert grew((STATE_UNHOOKED, 'postgres', 'e1')) == 1
     assert grew((STATE_NONE, 'openai', 'e2')) == 1
+
+
+async def test_an_ended_launchs_counts_roll_up_and_the_tables_keep_live_engines_only():
+    # Failing first: the counts were keyed by engine for the process's life, one entry per launch x carrier x
+    # state. At the launch's end (revoke) they fold into ENDED_ENGINES: the totals stay, the engine's keys go
+    ended = 'e-ended-' + 'x' * 8
+    pairs = {(ended, CONTROL_ID), (ended, OTHER_ID), ('e-live', CONTROL_ID), ('e-live', OTHER_ID)}
+    identity = TaskIdentity(holds=lambda engine, control: (engine, control) in pairs, binding=_Bindings())
+    identity.register(ended, 'token-ended')
+    accepted, refused = unbound_accepted(), binding_refusals()
+    await identity.admits(_none('openai', engine=ended), LABEL)
+    await identity.admits(_unhooked('postgres', engine=ended), LABEL)
+    await identity.admits(_none('openai', engine='e-live'), LABEL)
+    with pytest.raises(IdentityError):
+        await identity.admits(EngineRef(ended, BINDING_B, 'openai'), LABEL)
+
+    identity.revoke(ended)
+
+    after_accepted, after_refused = unbound_accepted(), binding_refusals()
+    assert not [key for key in (*after_accepted, *after_refused) if key[2] == ended]
+    assert (
+        after_accepted[(STATE_NONE, 'openai', ENDED_ENGINES)]
+        == accepted.get((STATE_NONE, 'openai', ENDED_ENGINES), 0) + accepted.get((STATE_NONE, 'openai', ended), 0) + 1
+    )
+    assert after_accepted[(STATE_UNHOOKED, 'postgres', ENDED_ENGINES)] >= 1
+    assert (
+        after_refused[('not_bound', 'openai', ENDED_ENGINES)]
+        == refused.get(('not_bound', 'openai', ENDED_ENGINES), 0) + 1
+    )
+    # the pair: a live engine keeps its own keys
+    assert after_accepted[(STATE_NONE, 'openai', 'e-live')] == accepted.get((STATE_NONE, 'openai', 'e-live'), 0) + 1
 
 
 async def test_with_the_none_switch_on_the_explicit_none_is_refused_on_a_shared_engine_and_counted(monkeypatch):
