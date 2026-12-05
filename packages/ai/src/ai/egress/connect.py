@@ -314,7 +314,10 @@ def _parse_head(head: bytes) -> Tuple[str, str, dict]:
         ``(method, target, headers)``.
 
     Raises:
-        ValueError: The head is not an HTTP/1.x request.
+        ValueError: The head is not an HTTP/1.x request, or a header name
+            has whitespace before its colon (RFC 9112 5.1: a server rejects
+            it with a 400; forwarded, a downstream could frame the body by a
+            field this proxy read under another name, or not at all).
     """
     lines = head.decode('latin-1').split('\r\n')
     parts = lines[0].split(' ')
@@ -325,6 +328,10 @@ def _parse_head(head: bytes) -> Tuple[str, str, dict]:
         name, sep, value = line.partition(':')
         if not sep:
             raise ValueError('a header line without a colon')
+        # Whitespace after the name only: a line starting with it is an
+        # obs-fold, refused in a forwarded request by _body_framing
+        if name[-1:] in (' ', '\t'):
+            raise ValueError('a header name has whitespace before its colon')
         headers[name.strip().lower()] = value.strip()
     return parts[0], parts[1], headers
 
@@ -430,9 +437,11 @@ def _forward_head(method: str, target: str, head: bytes) -> Tuple[str, int, byte
 #: The longest chunk-size line of a chunked request body (its size in hex, any extensions).
 _MAX_CHUNK_LINE = 4096
 
-#: A chunk-size line, its CRLF taken off: 1 to 16 hex digits, then any extensions in
-#: visible ASCII (never Python's int(text, 16) leniency: 0x10, 1_0, +10)
-_CHUNK_LINE = re.compile(rb'[0-9A-Fa-f]{1,16}(?:;[\x20-\x7e\t]*)?')
+#: A chunk-size line, its CRLF taken off: 1 to 16 hex digits (the size, group 1), then
+#: any extensions in visible ASCII, the first ``;`` after optional SP or HTAB (RFC 9112
+#: 7.1.1's BWS). Never Python's int(text, 16) leniency (0x10, 1_0, +10), and never
+#: whitespace around the size with no extension after it
+_CHUNK_LINE = re.compile(rb'([0-9A-Fa-f]{1,16})(?:[ \t]*;[\x20-\x7e\t]*)?')
 
 
 def _strict_line(line: bytes) -> None:
@@ -529,9 +538,11 @@ async def _forward_body(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
         else:
             while True:
                 line = await reader.readuntil(b'\r\n')
-                if len(line) > _MAX_CHUNK_LINE or not _CHUNK_LINE.fullmatch(line[:-2]):
+                sized = _CHUNK_LINE.fullmatch(line[:-2]) if len(line) <= _MAX_CHUNK_LINE else None
+                if sized is None:
                     raise ValueError('a chunk size line')
-                size = int(line[:-2].split(b';', 1)[0], 16)
+                # the size alone, apart from the extensions' grammar
+                size = int(sized.group(1), 16)
                 writer.write(line)
                 if size == 0:
                     # the trailer section, up to its blank line, each line strict
@@ -649,8 +660,11 @@ def connect_handler(
                 return
             try:
                 method, target, headers = _parse_head(head[:-4])
-            except ValueError:
-                writer.write(_reply(400, 'Bad Request', 'bad_request', 'The request is not HTTP/1.x'))
+            except ValueError as error:
+                # the reason is one of _parse_head's fixed sentences, never the head's text
+                writer.write(
+                    _reply(400, 'Bad Request', 'bad_request', f'The request is not well-formed HTTP/1.x: {error}')
+                )
                 return
 
             # Step 2: a CONNECT tunnel, or one plain-HTTP request in absolute form

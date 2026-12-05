@@ -39,7 +39,6 @@ import ipaddress
 import itertools
 import socket
 import ssl
-import tempfile
 import threading
 import time
 from concurrent import futures
@@ -1542,7 +1541,7 @@ def test_a_ca_stored_before_the_check_that_is_not_pem_is_refused_before_anything
     assert provider.calls == calls
 
 
-def test_each_ca_has_its_own_context_and_its_connections_are_pooled_apart(tls_files):
+def test_each_ca_has_its_own_context_and_its_connections_are_pooled_apart(tls_files, tmp_path):
     cert_pem = Path(tls_files[0]).read_text(encoding='ascii')
     relay = GrpcRelay(identity=_CaIdentity('https://127.0.0.1:1'), types=_ca_types(), allow_private=True)
     echo = _ca_types().get('echo')
@@ -1553,7 +1552,8 @@ def test_each_ca_has_its_own_context_and_its_connections_are_pooled_apart(tls_fi
     # a CA: a context of its own, the same one each time, keyed by the PEM's digest
     key, context = relay.context_for(echo, with_ca)
     assert key and context is not relay.context and relay.context_for(echo, with_ca) == (key, context)
-    other_pem = Path(_make_cert(Path(tempfile.mkdtemp()))[0]).read_text(encoding='ascii')
+    # another CA, in the test's own directory (pytest removes it): never the module's tls_files
+    other_pem = Path(_make_cert(tmp_path)[0]).read_text(encoding='ascii')
     other_key, other_context = relay.context_for(echo, replace(plain, fields={'ca': other_pem}))
     assert other_key != key and other_context is not context
 
@@ -1572,11 +1572,11 @@ def test_the_operators_bundle_reaches_a_milvus_behind_a_private_ca_with_no_field
         tls.server.stop(0)
 
 
-def test_one_origin_reached_with_two_cas_never_shares_a_tls_session(core, tls_files):
+def test_one_origin_reached_with_two_cas_never_shares_a_tls_session(core, tls_files, tmp_path):
     # On one engine connection: a call whose CA the provider's certificate is issued by succeeds;
     # a call to the same origin with another CA is refused, never sent on the first call's connection
     tls, cert_pem = _tls_provider(tls_files)
-    other_pem = Path(_make_cert(Path(tempfile.mkdtemp()))[0]).read_text(encoding='ascii')
+    other_pem = Path(_make_cert(tmp_path)[0]).read_text(encoding='ascii')
     try:
         origin = f'https://127.0.0.1:{tls.port}'
 
@@ -1622,6 +1622,40 @@ async def test_an_origins_idle_connections_past_the_bound_close_and_one_carrying
     assert not busy.closed and list(down.upstreams) == [(origin, 'ca-0'), (origin, 'ca-2'), (origin, 'ca-4')]
 
 
+async def test_connections_all_carrying_streams_at_the_last_open_are_trimmed_as_their_streams_end(monkeypatch):
+    # Past the bound while every one carries a stream, nothing closes; as each last stream ends, the pool
+    # is trimmed back to the bound then, least recently used first, never waiting for another open
+    monkeypatch.setattr(grpc_relay, 'MAX_IDLE_UPSTREAMS', 2)
+
+    async def connected(self, timeout=None):
+        self._connected.set()
+
+    monkeypatch.setattr(grpc_relay._Upstream, 'connect', connected)
+    origin = 'https://milvus.example.com:443'
+    down = grpc_relay._Downstream(
+        GrpcRelay(identity=_Identity(origin), types=_ca_types()), asyncio.StreamReader(), None, None
+    )
+    pooled = []
+    for n in range(4):
+        upstream = await down.upstream_for(origin, f'ca-{n}')
+        upstream.queues[1] = asyncio.Queue()  # a stream on it
+        pooled.append(upstream)
+    assert not any(upstream.closed for upstream in pooled)
+
+    # two idle: at the bound, nothing closes
+    pooled[0].forget(1)
+    pooled[1].forget(1)
+    assert not any(upstream.closed for upstream in pooled) and len(down.upstreams) == 4
+    # a third idle: the least recently used idle one (ca-0) closes, at once
+    pooled[2].forget(1)
+    assert pooled[0].closed and not any(upstream.closed for upstream in pooled[1:])
+    assert list(down.upstreams) == [(origin, 'ca-1'), (origin, 'ca-2'), (origin, 'ca-3')]
+    # the last: ca-1 goes; the two most recent stay pooled, idle, at the bound
+    pooled[3].forget(1)
+    assert pooled[1].closed and not pooled[2].closed and not pooled[3].closed
+    assert list(down.upstreams) == [(origin, 'ca-2'), (origin, 'ca-3')]
+
+
 def test_a_types_own_connect_timeout_bounds_its_upstream_connect(core):
     # A provider that accepts TCP and never answers TLS: refused at the type's 1 s, not the relay's 10 s
     background = asyncio.new_event_loop()
@@ -1635,30 +1669,40 @@ def test_a_types_own_connect_timeout_bounds_its_upstream_connect(core):
         writers.append(writer)
         await asyncio.sleep(60)
 
-    server = asyncio.run_coroutine_threadsafe(asyncio.start_server(never_answers, '127.0.0.1', 0), background).result(5)
+    async def shut(server):
+        # on the loop, while it runs: the handlers cancelled and awaited, their
+        # connections closed, the listener closed and waited for
+        for handler in handlers:
+            handler.cancel()
+        await asyncio.gather(*handlers, return_exceptions=True)
+        for writer in writers:
+            writer.close()
+        server.close()
+        await server.wait_closed()
+
+    # The loop is stopped and its thread joined whatever fails: the startup, the call, or the shutdown
     try:
-        origin = f'https://127.0.0.1:{server.sockets[0].getsockname()[1]}'
-        bearer = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
-        types = types_of(echo=kind(bearer, transport='grpc', grpcServices=['pkg.Echo'], timeouts={'connect': 1}))
-        relay = GrpcRelay(identity=_Identity(origin), types=types, allow_private=True)
-        started = time.monotonic()
-        code, details = _refusal(_listen(core, relay))
-        assert code == grpc.StatusCode.UNAVAILABLE and 'could not be reached in time' in details
-        assert time.monotonic() - started < 6
+        starting = asyncio.run_coroutine_threadsafe(asyncio.start_server(never_answers, '127.0.0.1', 0), background)
+        try:
+            server = starting.result(5)
+        except BaseException:
+            # a startup that timed out is cancelled, so no listener comes up after the test
+            starting.cancel()
+            raise
+        try:
+            origin = f'https://127.0.0.1:{server.sockets[0].getsockname()[1]}'
+            bearer = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
+            types = types_of(echo=kind(bearer, transport='grpc', grpcServices=['pkg.Echo'], timeouts={'connect': 1}))
+            relay = GrpcRelay(identity=_Identity(origin), types=types, allow_private=True)
+            started = time.monotonic()
+            code, details = _refusal(_listen(core, relay))
+            assert code == grpc.StatusCode.UNAVAILABLE and 'could not be reached in time' in details
+            assert time.monotonic() - started < 6
+        finally:
+            asyncio.run_coroutine_threadsafe(shut(server), background).result(5)
     finally:
-
-        async def shut():
-            # on the loop, while it runs: the handlers cancelled and awaited, their
-            # connections closed, the listener closed and waited for
-            for handler in handlers:
-                handler.cancel()
-            await asyncio.gather(*handlers, return_exceptions=True)
-            for writer in writers:
-                writer.close()
-            server.close()
-            await server.wait_closed()
-
-        asyncio.run_coroutine_threadsafe(shut(), background).result(5)
         background.call_soon_threadsafe(background.stop)
         thread.join(5)
-        background.close()
+        # a loop still running (its thread did not end in time) cannot be closed: the first failure stands
+        if not thread.is_alive():
+            background.close()

@@ -389,6 +389,9 @@ def test_the_open_egress_client_goes_through_the_listener(stack):
         ('CONNECT echo.test:99999 HTTP/1.1\r\n\r\n', 'bad_target'),
         ('CONNECT [nope]:443 HTTP/1.1\r\n\r\n', 'bad_target'),
         ('HELLO\r\n\r\n', 'bad_request'),
+        # RFC 9112 5.1: whitespace between a header name and its colon is a 400
+        ('CONNECT echo.test:443 HTTP/1.1\r\nHost : echo.test:443\r\n\r\n', 'bad_request'),
+        ('CONNECT echo.test:443 HTTP/1.1\r\nHost\t: echo.test:443\r\n\r\n', 'bad_request'),
     ],
 )
 def test_a_malformed_request_is_a_400(stack, head, code):
@@ -514,7 +517,12 @@ def test_behind_the_operators_proxy_a_tunnel_connects_to_the_checked_address_thr
         conn.sendall(b'through both')
         got = rest
         while len(got) < len(b'THROUGH BOTH'):
-            got += conn.recv(4096)
+            # EOF before the whole echo ends the loop (a read at EOF returns at once, never
+            # timing out): the exact assertion below reports the short echo
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            got += chunk
         assert got == b'THROUGH BOTH'
     (head,) = behind_proxy['heads'][before:]
     # the address the check let through, never the name; the operator's credentials on CONNECT only
@@ -668,9 +676,12 @@ def _request(method, host, *headers):
     [
         ((), '', ''),
         (('Content-Length: 5',), 'hello', 'hello'),
+        # what the colon rule must still allow: no space after the colon, and spaces around the value
+        (('Content-Length:5',), 'hello', 'hello'),
+        (('Content-Length:   5  ',), 'hello', 'hello'),
         (('Transfer-Encoding: chunked',), '5\r\nhello\r\n0\r\nX-T: 1\r\n\r\n', '5\r\nhello\r\n0\r\nX-T: 1\r\n\r\n'),
     ],
-    ids=['no body', 'content-length', 'chunked'],
+    ids=['no body', 'content-length', 'no space after the colon', 'spaces around the value', 'chunked'],
 )
 def test_a_pipelined_second_request_never_reaches_the_destination(forward_path, headers, body, sent):
     port, host = forward_path
@@ -750,8 +761,11 @@ def test_no_fin_follows_a_forwarded_body_so_a_destination_that_drops_a_half_clos
         'POST http://{host}/ HTTP/1.1\r\nHost: a\r\nX: y\rTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\nx',
         # obs-fold: a header continued on the next line
         'POST http://{host}/ HTTP/1.1\r\nHost: a\r\nX: y\r\n Transfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\nx',
+        # whitespace before a colon (RFC 9112 5.1): framed here by the stripped name, sent on as written
+        'POST http://{host}/ HTTP/1.1\r\nHost: a\r\nContent-Length : 5\r\n\r\nhello',
+        'POST http://{host}/ HTTP/1.1\r\nHost: a\r\nTransfer-Encoding\t: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n',
     ],
-    ids=['bare lf in the head', 'bare cr in the head', 'obs-fold'],
+    ids=['bare lf in the head', 'bare cr in the head', 'obs-fold', 'a space before a colon', 'a tab before a colon'],
 )
 def test_a_head_a_downstream_could_frame_otherwise_is_refused_before_anything_is_sent(
     forward_path, behind_proxy, payload
@@ -762,7 +776,8 @@ def test_a_head_a_downstream_could_frame_otherwise_is_refused_before_anything_is
     # the node's credentials, so the refusal is the framing's, never the policy's
     head += f'\r\nProxy-Authorization: Bearer {LABEL}\r\nx-rr-engine: {TOKEN}'
     status, body = _forwarded(port, head + '\r\n\r\n' + rest + _SMUGGLED)
-    assert status.startswith('HTTP/1.1 400') and ('bare CR or LF' in body or 'obs-fold' in body)
+    words = ('bare CR or LF', 'obs-fold', 'whitespace before its colon')
+    assert status.startswith('HTTP/1.1 400') and any(word in body for word in words)
     assert behind_proxy['heads'][before:] == []
 
 
@@ -831,13 +846,47 @@ async def test_a_chunk_that_does_not_end_with_crlf_closes_the_destinations_side(
     assert writer.closed
 
 
+@pytest.mark.parametrize(
+    'size_line',
+    [b'5;a=b', b'5 ;a=b', b'5\t;a', b'5 \t ;a="x y"'],
+    ids=['no whitespace', 'a space', 'a tab', 'spaces and a tab'],
+)
+async def test_whitespace_before_a_chunk_extension_is_accepted_and_the_body_forwarded_as_sent(size_line):
+    # RFC 9112 7.1.1: BWS before a chunk extension's ';' is allowed; the size is read apart from it
+    body = size_line + b'\r\nhello\r\n0\r\n\r\n'
+    writer = await _forward_chunked(body)
+    assert not writer.closed
+    assert b''.join(data for kind, data in writer.events if kind == 'write') == body
+
+
+@pytest.mark.parametrize(
+    'size_line',
+    [b'5 ', b'5\t', b' 5', b'5 x', b'0x5 ;a', b'+5 ;a'],
+    ids=[
+        'a space and no extension',
+        'a tab and no extension',
+        'a space first',
+        'no semicolon',
+        '0x prefix',
+        'plus sign',
+    ],
+)
+async def test_whitespace_with_no_extension_after_it_is_still_no_chunk_size(size_line):
+    # what the rule must still refuse: whitespace that leads no extension, or a size that is not bare hex
+    writer = await _forward_chunked(size_line + b'\r\nhello\r\n0\r\n\r\n')
+    assert writer.closed
+    assert b'hello' not in b''.join(data for kind, data in writer.events if kind == 'write')
+
+
 async def test_each_trailer_line_is_drained_before_the_next_is_read():
     writer = await _forward_chunked(b'5\r\nhello\r\n0\r\nX-A: 1\r\nX-B: 2\r\n\r\n')
     assert not writer.closed
     trailers = [b'X-A: 1\r\n', b'X-B: 2\r\n', b'\r\n']
-    for i, (kind, data) in enumerate(writer.events):
-        if kind == 'write' and data in trailers:
-            assert writer.events[i + 1][0] == 'drain'
+    # every trailer line written, in order, after the last chunk's size line: none dropped
+    after = writer.events[writer.events.index(('write', b'0\r\n')) + 1 :]
+    assert [data for kind, data in after if kind == 'write'] == trailers
+    # and each one drained before the next is read: write, drain, write, drain, write, drain
+    assert after[: 2 * len(trailers)] == [event for line in trailers for event in (('write', line), ('drain', b''))]
 
 
 # ==== A labelled tunnel bound to its connection type's hosts (R295) =================================

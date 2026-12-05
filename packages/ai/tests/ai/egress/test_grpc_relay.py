@@ -806,7 +806,11 @@ def test_a_provider_lost_after_its_answer_began_ends_the_call_unavailable_as_a_d
                 raw.sendall(conn.data_to_send())
                 if any(isinstance(event, h2.events.RequestReceived) for event in events):
                     stream_id = next(e.stream_id for e in events if isinstance(e, h2.events.RequestReceived))
-                    conn.send_headers(stream_id, [(b':status', b'200'), (b'content-type', b'application/grpc')])
+                    # a marker in its initial metadata: the client seeing it proves the answer began through the relay
+                    conn.send_headers(
+                        stream_id,
+                        [(b':status', b'200'), (b'content-type', b'application/grpc'), (b'x-answer', b'began')],
+                    )
                     raw.sendall(conn.data_to_send())
                     # the answer began; then the connection is gone, with no trailers
                     return
@@ -825,6 +829,9 @@ def test_a_provider_lost_after_its_answer_began_ends_the_call_unavailable_as_a_d
                 _unary(channel, '/pkg.Echo/Unary', timeout=20)
         assert ended.value.code() == grpc.StatusCode.UNAVAILABLE
         assert 'closed the connection' in ended.value.details()
+        # the after-the-answer branch, never the before-headers one (the same code and words, as a
+        # trailers-only refusal with no initial metadata): the provider's headers reached the client
+        assert dict(ended.value.initial_metadata() or ()).get('x-answer') == 'began'
     finally:
         listener.close()
 

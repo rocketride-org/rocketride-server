@@ -86,7 +86,7 @@ import socket
 import ssl
 import time
 from dataclasses import replace
-from typing import Any, Deque, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import quote, unquote, urlsplit
 
 import h2.config
@@ -141,8 +141,9 @@ MAX_PENDING_CONNECTIONS = 512
 MAX_CA_CONTEXTS = 64
 
 #: Idle upstream connections (one per origin and CA) one engine connection
-#: keeps pooled; past it the least recently used idle one closes. One carrying
-#: a stream is never closed for this (MAX_STREAMS bounds those).
+#: keeps pooled; past it the least recently used idle one closes, checked when
+#: one opens and when one's last stream ends. One carrying a stream is never
+#: closed for this (MAX_STREAMS bounds those).
 MAX_IDLE_UPSTREAMS = 64
 
 #: Seconds a connection has to prove an engine (a stream whose engine token checks out).
@@ -970,7 +971,7 @@ class _Downstream:
                 self.retired = [old for old in self.retired if not old.closed]
                 self.retired.append(upstream)
                 upstream.retire()
-            upstream = _Upstream(self.relay, origin, context)
+            upstream = _Upstream(self.relay, origin, context, on_idle=self._trim_upstreams)
             self.upstreams[pool_key] = upstream
             self.upstreams.move_to_end(pool_key)
             # The attempt is the connection's, not this stream's: it runs as a
@@ -993,7 +994,7 @@ class _Downstream:
         return upstream
 
     def _trim_upstreams(self) -> None:
-        """Close the least recently used idle upstream connections past :data:`MAX_IDLE_UPSTREAMS`."""
+        """Close the least recently used idle upstream connections past :data:`MAX_IDLE_UPSTREAMS` (when one opens, and when one's last stream ends)."""
         idle = [key for key, upstream in self.upstreams.items() if upstream.idle]
         for key in idle[: max(0, len(idle) - MAX_IDLE_UPSTREAMS)]:
             self.upstreams.pop(key).retire()
@@ -1542,9 +1543,19 @@ def _grpc_status_of(headers: Iterable[Tuple[bytes, bytes]]) -> Optional[int]:
 class _Upstream:
     """One HTTP/2 client connection to a provider's origin, owned by one engine connection."""
 
-    def __init__(self, relay: GrpcRelay, origin: str, context: Optional[ssl.SSLContext] = None) -> None:
+    def __init__(
+        self,
+        relay: GrpcRelay,
+        origin: str,
+        context: Optional[ssl.SSLContext] = None,
+        on_idle: Optional[Callable[[], None]] = None,
+    ) -> None:
         self.relay = relay
         self.origin = origin
+        # Called when its last stream ends while it stays pooled: the owner's
+        # pool trims its idle connections past MAX_IDLE_UPSTREAMS then, not
+        # only when another one opens (_Downstream._trim_upstreams)
+        self.on_idle = on_idle
         # The TLS context it connects with: the relay's own, or a connection's CA's (GrpcRelay.context_for)
         self.context = context or relay.context
         # the streams a provider's GOAWAY lets finish are still read
@@ -1925,7 +1936,15 @@ class _Upstream:
         self.flush()
 
     def forget(self, stream_id: int) -> None:
-        """Drop a finished stream's queue; a slot under the cap may be free, and a retired or GOAWAY'd connection with none left closes."""
+        """
+        Drop a finished stream's queue; a slot under the cap may be free.
+
+        A retired or GOAWAY'd connection with none left closes; a pooled one
+        with none left is idle, so its owner's pool trims its idle connections
+        past :data:`MAX_IDLE_UPSTREAMS` (``on_idle``): connections that were
+        all carrying streams at the last open do not stay pooled past the
+        bound once those streams end.
+        """
         queue = self.queues.pop(stream_id, None)
         # DATA delivered but never taken (the engine cancelled): its window
         # goes back, else the connection's shared window shrinks for good
@@ -1934,8 +1953,12 @@ class _Upstream:
             if item[0] == 'data':
                 self.ack(stream_id, item[2])
         self.slots.wake()
-        if (self.retired or self.goaway_id is not None) and not self.queues:
+        if self.queues:
+            return
+        if self.retired or self.goaway_id is not None:
             self._lost()
+        elif self.on_idle is not None and not self.closed:
+            self.on_idle()
 
     def ack(self, stream_id: int, size: int) -> None:
         """Give the provider back window for data the engine has taken (the connection's share for a closed stream too)."""
