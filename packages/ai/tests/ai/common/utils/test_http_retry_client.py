@@ -280,6 +280,46 @@ def test_a_redirect_chain_past_the_cap_raises_too_many_redirects_and_is_not_retr
     assert len(seen) == hr.MAX_REDIRECTS + 1
 
 
+def test_a_post_answered_with_a_303_is_never_sent_again_when_its_get_is_retried():
+    # The provider acted on the POST (created a record) and points at its result: a 503 on that
+    # GET retries the GET, never the POST, which would create a second record
+    answers = {'get': [503, 200]}
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.method == 'POST':
+            return httpx.Response(303, headers={'location': f'{_BASE}/result'})
+        return httpx.Response(answers['get'].pop(0), json={'at': request.url.path})
+
+    seen = []
+    response = _send(upstream, 'post')
+
+    assert response.status_code == 200
+    assert seen == [('POST', '/h/tavily/search'), ('GET', '/h/tavily/result'), ('GET', '/h/tavily/result')]
+
+
+def test_a_retried_redirect_get_keeps_its_hops_toward_the_cap():
+    # POST -> 303 -> GET hops, whose last one answers 503: the retry resumes at that GET with the
+    # hops already taken, so the chain still stops at MAX_REDIRECTS hops in all
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(request.method)
+        if request.method == 'POST':
+            return httpx.Response(303, headers={'location': f'{_BASE}/hop1'})
+        if len(seen) == hr.MAX_REDIRECTS:
+            # the last hop the cap allows answers 503 once, then keeps redirecting
+            flaky.append(1)
+            if len(flaky) == 1:
+                return httpx.Response(503)
+        return httpx.Response(302, headers={'location': f'{_BASE}/hop{len(seen)}'})
+
+    seen, flaky = [], []
+    with pytest.raises(httpx.TooManyRedirects):
+        _send(upstream, 'post')
+
+    assert seen.count('POST') == 1
+    assert len(seen) == hr.MAX_REDIRECTS + 2  # the POST, MAX_REDIRECTS hops, and the one retried hop
+
+
 def test_a_malformed_request_is_never_retried():
     upstream = _Upstream(httpx.UnsupportedProtocol('no such scheme'))
     with pytest.raises(httpx.UnsupportedProtocol):

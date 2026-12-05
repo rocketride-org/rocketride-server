@@ -1037,7 +1037,9 @@ def test_a_connection_with_no_password_is_refused_by_the_lane_when_the_database_
             assert error_of(messages)['C'] == '28000'
             assert error_of(messages)['M'] == postgres.NO_PASSWORD
             assert postgres.NO_PASSWORD == 'The connection has no password and the database asked for one'
-            # Nothing answered the database's request: no cleartext password, no SCRAM first message, no MD5 proof
+            # Nothing answered the database's request: no cleartext password, no SCRAM first message, no MD5 proof.
+            # The fake records what it reads in its own task: once it has seen the lane's EOF, nothing more comes
+            await eventually(lambda: s.server.ended == 1)
             assert s.server.passwords == [] and s.server.gs2 == [] and not s.server.md5_proof
             # A refusal of the lane's own: a host list does not go on to its next host for it
             assert not postgres.try_next_host(LoginRefused('no_password', postgres.NO_PASSWORD))

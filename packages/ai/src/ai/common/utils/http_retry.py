@@ -191,15 +191,25 @@ def _send_httpx(
     Raises:
         httpx.TooManyRedirects: More than :data:`MAX_REDIRECTS` redirects on the connection.
     """
+    # Where a later attempt starts: the first request, until a redirect turns it into a GET (a 303,
+    # a 302, or a 301 to a POST). From then on that GET: the provider has acted on the request the
+    # redirect answered (it may have created a record), so a retry sends the GET again, never the
+    # first request. The hops already taken count toward the cap on every attempt
+    resume: Dict[str, Any] = {}
 
     def _attempt() -> httpx.Response:
-        # The first request as the client sends any (client.request); only a redirect on the
-        # connection builds and sends the next one itself. httpx never follows on its own,
-        # whatever the client was built with: each target is judged here
-        resp = client.request(method, url, timeout=timeout, follow_redirects=False, **request)
-        hops = 0
-        # The headers and body of the request each redirect answers: the caller's, then each hop's own
-        carried: Dict[str, Any] = request
+        if resume:
+            # A retry after a redirect turned the request into a GET: that GET again
+            hops, carried = resume['hops'], resume['carried']
+            resp = client.send(resume['sent'], follow_redirects=False)
+        else:
+            # The first request as the client sends any (client.request); only a redirect on the
+            # connection builds and sends the next one itself. httpx never follows on its own,
+            # whatever the client was built with: each target is judged here
+            resp = client.request(method, url, timeout=timeout, follow_redirects=False, **request)
+            hops = 0
+            # The headers and body of the request each redirect answers: the caller's, then each hop's own
+            carried = request
         while True:
             target = _redirect_target(client, resp)
             if target is None:
@@ -208,7 +218,10 @@ def _send_httpx(
             if hops == MAX_REDIRECTS:
                 raise httpx.TooManyRedirects(f'more than {MAX_REDIRECTS} redirects', request=resp.request)
             hops += 1
-            sent, carried = _redirected(client, resp.request.method, resp.status_code, target, timeout, carried)
+            answered = resp.request.method
+            sent, carried = _redirected(client, answered, resp.status_code, target, timeout, carried)
+            if resume or (sent.method == 'GET' and answered != 'GET'):
+                resume.update(sent=sent, carried=carried, hops=hops)
             resp = client.send(sent, follow_redirects=False)
         resp.raise_for_status()
         return resp

@@ -265,6 +265,7 @@ async def test_a_postgres_probe_cancelled_while_its_host_stalls_mid_login_closes
         return reader, writer
 
     lane = SimpleNamespace(open=open_, derive=_derive, host_bound=_no_bound)
+    login = None
     try:
         login = asyncio.ensure_future(
             postgres_login.probe(lane, _upstream('postgres', port, 'app', PASSWORD), [b'SELECT 1'])
@@ -276,6 +277,15 @@ async def test_a_postgres_probe_cancelled_while_its_host_stalls_mid_login_closes
         (writer,) = opened
         assert writer.is_closing()
     finally:
+        # A setup that failed (the probe sent too little, the wait timed out) leaves neither the probe
+        # running nor its connection open: cancelled and awaited, and any writer it opened closed
+        if login is not None and not login.done():
+            login.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await login
+        for writer in opened:
+            if not writer.is_closing():
+                writer.close()
         server.close()
 
 
