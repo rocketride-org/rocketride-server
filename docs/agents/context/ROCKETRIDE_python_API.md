@@ -95,10 +95,12 @@ Pipeline configurations may contain `${ROCKETRIDE_*}` template variables. Any st
 ```env
 ROCKETRIDE_APIKEY=your-api-key
 ROCKETRIDE_URI=https://api.rocketride.ai
-ROCKETRIDE_OPENAI_KEY=sk-...
+ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 ```
 
-**A field a credential scope reads is never a variable.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. The service's server and key are the connection's, chosen in Settings > Agent Connections:
+**A provider key is a connection, not a variable.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and an `apikey` written there is dropped on conversion with a warning. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
+
+**A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the proxy judges each request's collection. The service's server and key are the connection's, chosen in Settings > Agent Connections:
 
 ```json
 {
@@ -124,7 +126,7 @@ result = await client.use(filepath='pipeline.pipe')
 - Preserves the original pipeline configuration object
 - Supports quoted and unquoted values in `.env` file
 - Ignores comments and empty lines in `.env` file
-- Per-call overrides: `use(..., env={'ROCKETRIDE_OPENAI_KEY': 'sk-other'})` merges over the `.env` values
+- Per-call overrides: `use(..., env={'ROCKETRIDE_SUPPORT_PROMPT': 'Answer in French.'})` merges over the `.env` values
 - Never in a field a credential scope reads (a collection): there the value is written in
 - The stored pipeline keeps its placeholders: `get_task_pipeline()` returns the UNRESOLVED pipeline, so secrets never come back over the wire
 
@@ -814,6 +816,17 @@ session.close_event_stream()
 - `pause() -> None` — freeze the position (unpins live; a later `play()` resumes here).
 - `ingest_live(msg) -> None` — feed one live event from your own monitor subscription into the session (the session also registers its own monitors on `seek()`; use this when your host owns the event routing). Non-stamped events are ignored.
 - `close_event_stream() -> None` — dispose the session (stops playback, clears caches). The session is unusable afterwards.
+- `async show(pos: LogPosition, speed: float, cb: Callable) -> None` — **the one call**, "show this time, and play forward": it does `seek`, the status seed and `play` for you. `cb` receives exactly one `{'snapshot': {'position', 'status'}}` first (the state at `pos`; `status` is `None` when nothing is logged there), then `{'event': ...}` items in order, rolling into live. It works whether or not a log exists at `pos` (a stream that never logged gives a `None` status, then the first run's events when one starts); where `play()` pauses at the end of a finished recording, a shown stream goes live there; a server that cannot be reached yet is retried every second, and nothing is delivered before the snapshot. A read that fails after the snapshot (the connection dropped) is made again every second from the last event delivered, with no second snapshot. **The last transport call wins:** `seek`, `show`, `play` (with or without a position), `pause` and `close_event_stream` each take the session's one generation when called, and whatever an earlier call still has in flight (a position being read, a show before its snapshot, a pending retry) stops, so a late server answer never positions, snapshots or starts anything. `seek(pos)`, `show(pos)` and `play(pos)` stop the current delivery at once and keep what arrives for the delivery that follows; after a bare `seek` nothing is delivered until the next `play()`/`show()`. `play(None, speed, cb)` keeps the position and restarts delivery with the new callback, so after a `pause()` it resumes a shown stream. **Events arrive in order, once each:** a live event is handed to the callback as it lands only when delivery has caught up with the recording; while the session is still reading (a position, the history, a read being made again after a failure), it waits and is delivered in its turn, after everything recorded before it. The session takes its own stream's live events from the client, so `ingest_live` is only for a host whose transport cannot hand them over.
+
+```python
+def on_item(item):
+    if 'snapshot' in item:
+        render(item['snapshot']['status'])   # once, first
+    else:
+        append(item['event'])                # every later event, in order
+
+await session.show('live', 0, on_item)       # or an epoch-seconds float
+```
 
 ## 8. Events & Monitoring
 
@@ -1110,7 +1123,7 @@ Account management: profile, API keys, organization, members, teams, and server-
 
 ```python
 new_key = await client.account.create_key(name='ci-runner')
-await client.account.set_env('team', {'ROCKETRIDE_OPENAI_KEY': 'sk-...'}, scope_id=team_id)
+await client.account.set_env('team', {'ROCKETRIDE_MASKY_KEY': 'mky_...'}, scope_id=team_id)  # a node that still takes its own key
 ```
 
 #### What members can do vs admins

@@ -32,6 +32,7 @@ stand-in provider on a separate core reports what reached it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import socket
 import struct
@@ -343,6 +344,31 @@ def test_stopping_drops_every_cached_grant(upstream):
     service._identity._grants[('e1', 'label', 'openai')] = (float('inf'), object())
     service.stop()
     assert not service._identity._grants
+
+
+def test_stopping_closes_each_connections_own_tls_client(upstream):
+    # O7: a connection's own CA (or its check off) has a client of its own; the stop closes it
+    # beside the shared ones, and none is built after
+    class _OwnClient:
+        """A stand-in for a connection's own client, its close observed."""
+
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    service = EgressService(holds=lambda engine, control: True, types=TYPES, allow_private=True, workers=1)
+    service.start()
+    clients = service._tls_clients
+    assert clients is not None
+    # One connection's own client, kept by its CA's digest and verify switch as TlsClients keeps it
+    own = _OwnClient()
+    clients._clients[(hashlib.sha256(b'a CA').hexdigest(), True)] = own
+    assert list(clients._clients.values()) == [own] and not own.closed
+    service.stop()
+    assert own.closed
+    assert clients._closed and not clients._clients
 
 
 def test_by_default_a_connection_cannot_aim_the_proxy_at_its_own_machine(upstream):

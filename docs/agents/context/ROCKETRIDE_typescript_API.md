@@ -79,21 +79,23 @@ const client2 = new RocketRideClient({ auth: 'your-api-key', uri: 'https://api.r
 
 // Fully self-contained environment (no process.env involvement)
 const client3 = new RocketRideClient({
-	env: { ROCKETRIDE_APIKEY: 'your-api-key', ROCKETRIDE_URI: 'https://api.rocketride.ai', ROCKETRIDE_OPENAI_KEY: 'sk-...' },
+	env: { ROCKETRIDE_APIKEY: 'your-api-key', ROCKETRIDE_URI: 'https://api.rocketride.ai', ROCKETRIDE_SUPPORT_PROMPT: 'You answer questions about our product.' },
 });
 ```
 
 ### Environment Variable Substitution in Pipelines
 
-Pipeline configurations may reference `${ROCKETRIDE_*}` placeholders. When you call `use()`, the client sends the pipeline **unresolved** together with its `ROCKETRIDE_*`-filtered environment map (plus any per-call `env` overrides); the **server** performs the substitution. Secrets never need to be baked into the pipeline JSON, and `getTaskPipeline()` returns the stored pipeline with placeholders intact.
+Pipeline configurations may reference `${ROCKETRIDE_*}` placeholders. When you call `use()`, the client sends the pipeline **unresolved** together with its `ROCKETRIDE_*`-filtered environment map (plus any per-call `env` overrides); the **server** performs the substitution, and `getTaskPipeline()` returns the stored pipeline with placeholders intact.
 
 **Example environment:**
 
 ```env
-ROCKETRIDE_OPENAI_KEY=sk-...
+ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 ```
 
-**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. The service's server and key are the connection's, chosen in Settings > Agent Connections; any other config value (Pinecone's `apikey`) may still be `${ROCKETRIDE_*}`.
+**A provider key is a connection, not a placeholder.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and an `apikey` written there is dropped on conversion with a warning. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
+
+**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the proxy judges each request's collection. The service's server and key are the connection's, chosen in Settings > Agent Connections.
 
 **Example pipeline configuration (real providers):**
 
@@ -107,7 +109,7 @@ const pipeline = {
 		{
 			id: 'qdrant_1',
 			provider: 'qdrant',
-			// The collection is the node's credential scope: written in, never ${...}
+			// One of the collections the node's Qdrant connection lists (a call may choose another it lists)
 			config: { collection: 'my_documents' },
 			input: [{ lane: 'documents', from: 'parse_1' }],
 		},
@@ -863,6 +865,23 @@ stream.pause();                 // freeze the position (a later play resumes her
 console.log(stream.position()); // epoch seconds; rides the wall clock when live
 stream.closeEventStream();      // dispose (stops playback, releases the monitor)
 ```
+
+**The one call: `show(pos, speed, cb)`.** "Show this time, and play forward": it does `seek`, the status seed and `play` for you. `cb` receives exactly one `{ snapshot: { position, status } }` first (the state at `pos`), then `{ event }` items in order, rolling into live. Use it for any view that follows a stream:
+
+```typescript
+await stream.show('live', 0, (item) => {       // or an epoch-seconds number
+	if (item.snapshot) render(item.snapshot.status);   // once, first; status is null when nothing is logged there
+	else append(item.event);                           // every later event, in order
+});
+```
+
+- It works whether or not a log exists at `pos`: a stream that never logged, or a position before the first run, gives a `null` status and then the first run's events when one starts.
+- Where `play()` pauses at the end of a finished recording, a shown stream goes live there, so the next run is delivered as it starts.
+- A server that cannot be reached yet is retried every second; nothing is delivered before the snapshot.
+- A read that fails after the snapshot (the connection dropped) is made again every second from the last event delivered; there is no second snapshot.
+- **The last transport call wins.** `seek`, `show`, `play` (with or without a position), `pause` and `closeEventStream` each take the session's one generation when called; whatever an earlier call still has in flight (a position being read, a show before its snapshot, a pending retry) stops, so a late server answer never positions, snapshots or starts anything. `seek(pos)`, `show(pos)` and `play(pos)` stop the current delivery at once and keep what arrives for the delivery that follows; after a bare `seek` nothing is delivered until the next `play()`/`show()`. `play(undefined, speed, cb)` keeps the position and restarts delivery with the new callback, so after a `pause()` it resumes a shown stream.
+- **Events arrive in order, once each.** A live event is handed to the callback as it lands only when delivery has caught up with the recording. While the session is still reading (a position, the history, a read being made again after a failure), a live event waits and is delivered in its turn, after everything recorded before it.
+- The session takes its own stream's live events from the client, so you route nothing in. `ingestLive(event)` is only for a host whose transport cannot hand the session the client's events; duplicates are dropped.
 
 ---
 

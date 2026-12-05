@@ -43,7 +43,11 @@ Error IFilterInstance::checkChanged(Entry &object) noexcept {
     auto fullPath = object.url().path();
     // path is /username/path
     Text userName = fullPath.at(USERNAME_POS);
-    auto objectDetails = m_msEmailNode->getMetaData(userName, object.name());
+    // The message is looked up by its Graph id, as stat does; its name is
+    // <subject>-<crc32>.eml, which no message has, so an edited message was
+    // never seen as changed here
+    auto objectDetails =
+        m_msEmailNode->getMetaData(userName, object.uniqueName());
     if (!objectDetails.hasValue()) return {};
     auto objectValue = objectDetails.value();
     if (object.createTime() != objectValue.createTime()) {

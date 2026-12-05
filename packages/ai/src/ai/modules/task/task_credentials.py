@@ -107,7 +107,15 @@ from ai.egress.credential_types import (
 from ai.egress.keyring import AccountRef, keyring_backend
 from ai.egress.label import CONTROL_ID_PREFIX, Label, LabelError
 from ai.egress.origins import origin_problem
-from ai.egress.rules import RuleError, compile_pattern, target_refusal, usable_target
+from ai.egress.rules import (
+    RuleError,
+    compile_pattern,
+    is_scope_pattern,
+    scope_pattern_problem,
+    scopes_admit,
+    target_refusal,
+    usable_target,
+)
 from ai.egress.login.lane import LOGIN_TIER_REFUSAL, LOGIN_TIERS
 
 from .pipeline import PLACEHOLDER
@@ -317,6 +325,9 @@ class CredentialDecl:
             whose values must be equal (``matches``): azure's account label
             and its connection's account (R344 A2), compared at a start and a
             validation, never derived one from the other.
+        patterns: The type takes patterns (``scopePatterns``): a target the
+            node's config names may be one (``logs-*``), checked as a
+            pattern and not against ``rule``.
     """
 
     type: str
@@ -325,6 +336,7 @@ class CredentialDecl:
     # A login type (E6): its tier names and its databases share one scopes list
     login: bool = field(default=False, compare=False)
     matches: Tuple[Tuple[str, str], ...] = ()
+    patterns: bool = field(default=False, compare=False)
 
 
 def _short_name(value: Any, what: str) -> str:
@@ -569,7 +581,9 @@ def credential_decl(
     login = bool(getattr(table.get(kind), 'protocol', None))
     resolved = (schemas if schemas is not None else load_credential_types()).get(kind)
     matches = _read_matches(block.get('matches'), kind, table.get(kind), resolved)
-    return CredentialDecl(kind, tuple(scopes), rule, login, matches)
+    ctype = table.get(kind)
+    patterns = ctype is not None and ctype.scope_patterns
+    return CredentialDecl(kind, tuple(scopes), rule, login, matches, patterns)
 
 
 def _read_matches(raw: Any, kind: str, ctype: Any, resolved: Any) -> Tuple[Tuple[str, str], ...]:
@@ -960,7 +974,16 @@ def node_scopes(
                 # D1): a database named as a tier would grant that tier too
                 if decl.login and any(name in LOGIN_TIERS for name in found):
                     raise refuse(f'{scope.field}: {LOGIN_TIER_REFUSAL}')
-                if decl.rule is not None and not all(decl.rule.takes(name) for name in found):
+                # A pattern (a converted pipe's path) where the type takes them: one
+                # the proxy reads, never one matching nothing; else each a name
+                literal = found
+                if decl.patterns:
+                    for name in found:
+                        reason = scope_pattern_problem(name) if is_scope_pattern(name) else None
+                        if reason is not None:
+                            raise refuse(f'{scope.field} holds a pattern where {reason}')
+                    literal = [name for name in found if not is_scope_pattern(name)]
+                if decl.rule is not None and not all(decl.rule.takes(name) for name in literal):
                     raise refuse(f'{scope.field} holds a value a {decl.type} connection cannot allow')
                 into = targets
         for name in found:
@@ -1062,8 +1085,12 @@ def needs_beyond(ctype: CredentialType, allowed: Iterable[str], scopes: NodeScop
     """
     allows = allowed_scopes(ctype, allowed)
     beyond: List[str] = []
-    for need in (*scopes.names, *scopes.targets):
+    for need in scopes.names:
         if need not in allows and need not in beyond:
+            beyond.append(need)
+    # A target, as the proxy grants it: by name, or by a pattern on a type that takes them
+    for need in scopes.targets:
+        if not scopes_admit(allows, need, patterns=ctype.scope_patterns) and need not in beyond:
             beyond.append(need)
     return beyond
 
@@ -1591,7 +1618,9 @@ async def check_credentials(
     """
     check = CredentialCheck()
     errors = check.errors
-    readable: List[Tuple[str, CredentialDecl, NodeScopes, Mapping[str, Any]]] = []
+    # Each readable node with the entry its lookup's result goes to: its own, or, for a
+    # second component of an id, one the answer never holds (so it cannot reach the first's)
+    readable: List[Tuple[str, CredentialDecl, NodeScopes, Mapping[str, Any], Dict[str, Any]]] = []
     listed = [component for component in components if isinstance(component, Mapping)]
     entries: Dict[str, Dict[str, Any]] = {}
 
@@ -1636,9 +1665,13 @@ async def check_credentials(
         if decl is None:
             continue
         if node_id in entries:
-            # A second component of the same id: the engine's structural error, one entry
-            continue
-        entry = binding(node_id, provider, decl)
+            # A second component of the same id (the engine's structural error names
+            # it): its own checks still run, so the errors are what they always were,
+            # and the answer keeps one entry per id, the first's, which this one's
+            # lookup never writes to (R357)
+            entry = {'id': node_id, 'provider': provider, 'type': decl.type}
+        else:
+            entry = binding(node_id, provider, decl)
 
         # Step 2: its scopes from the .pipe: literal, non-empty, taken by the type (rule 6, V2, V3)
         stored = component.get('config')
@@ -1665,7 +1698,7 @@ async def check_credentials(
         except LabelError as exc:
             errors.append({'id': node_id, 'message': cannot_use(node_id, exc)})
             continue
-        readable.append((node_id, decl, scopes, stored or {}))
+        readable.append((node_id, decl, scopes, stored or {}, entry))
 
     # Step 4: the person's connection for each node, and what it allows (V4):
     # only for a person in an org, of a pipeline whose run has a key to read
@@ -1675,8 +1708,8 @@ async def check_credentials(
     # needs a connection, and no keyring is read under it either
     def none_looked_up(code: str) -> CredentialCheck:
         """Every looked-for node's entry says why no connection was looked up; the check as it stands."""
-        for node_id, *_ in readable:
-            _unchecked(entries[node_id], code)
+        for *_, entry in readable:
+            _unchecked(entry, code)
         return check
 
     if unchecked:
@@ -1693,11 +1726,12 @@ async def check_credentials(
         return none_looked_up('pipeline_key_too_long')
     types = credential_types()
     found: List[Dict[str, Any]] = []
-    # What each lookup found, for the node's entry: kept apart until the end, so a
-    # session that changed meanwhile is answered none of it, as the errors are not
-    looked: Dict[str, Dict[str, Any]] = {}
+    # What each lookup found, by its place in readable, for that lookup's own entry: kept
+    # apart until the end, so a session that changed meanwhile is answered none of it, as
+    # the errors are not
+    looked: Dict[int, Dict[str, Any]] = {}
     silent = False
-    for node_id, decl, scopes, stored in readable:
+    for index, (node_id, decl, scopes, stored, _entry) in enumerate(readable):
         # Each lookup awaits the keyring, so the session may be replaced
         # meanwhile: none is made, and none answered, once it is not this
         # person's (the last node's included); what the lookups found is dropped
@@ -1712,7 +1746,7 @@ async def check_credentials(
                 return none_looked_up('session_changed')
             message = f'The pipeline needs a credential for {missing_text(exc.entry)}'
             found.append({'id': node_id, 'message': message})
-            looked[node_id] = {'status': 'unbound', 'reason': exc.code, 'message': message}
+            looked[index] = {'status': 'unbound', 'reason': exc.code, 'message': message}
             continue
         except Exception as exc:
             # A keyring that cannot answer makes no more of these checks: a
@@ -1731,7 +1765,7 @@ async def check_credentials(
         mismatch = match_problem(node_id, decl, account, stored)
         if mismatch is not None:
             found.append({'id': node_id, 'message': mismatch})
-            looked[node_id] = {'status': 'unbound', **chosen, 'reason': 'connection_mismatch', 'message': mismatch}
+            looked[index] = {'status': 'unbound', **chosen, 'reason': 'connection_mismatch', 'message': mismatch}
             continue
         # A per-call node whose connection lists no target of its own: unbound for that
         # reason (the start's refusal), never "insufficient", since it has no targets to miss
@@ -1739,7 +1773,7 @@ async def check_credentials(
             entry = CredentialMissing(node_id, decl.type, REASON_LISTS_NOTHING, scopes=[PER_CALL_SCOPE]).entry
             message = f'The pipeline needs a credential for {missing_text(entry)}'
             found.append({'id': node_id, 'message': message})
-            looked[node_id] = {
+            looked[index] = {
                 'status': 'unbound',
                 **chosen,
                 'reason': REASON_CODES[REASON_LISTS_NOTHING],
@@ -1755,9 +1789,9 @@ async def check_credentials(
                     'message': f'The pipeline needs a credential for {missing_text(entry)}: {", ".join(beyond)}',
                 }
             )
-            looked[node_id] = {'status': 'insufficient', **chosen, 'missing': list(beyond)}
+            looked[index] = {'status': 'insufficient', **chosen, 'missing': list(beyond)}
         else:
-            looked[node_id] = {'status': 'bound', **chosen}
+            looked[index] = {'status': 'bound', **chosen}
     # Every way out, a keyring that failed included: what the lookups found,
     # and that one failed, is answered only while the session is still this person's
     if not current():
@@ -1765,12 +1799,11 @@ async def check_credentials(
     errors.extend(found)
     if silent:
         check.warnings.append({'message': KEYRING_SILENT})
-    for node_id, *_ in readable:
-        entry = entries[node_id]
-        if node_id in looked:
+    for index, (*_, entry) in enumerate(readable):
+        if index in looked:
             for stale in ('reason', 'message'):
                 entry.pop(stale, None)
-            entry.update(looked[node_id])
+            entry.update(looked[index])
         else:
             _unchecked(entry, 'keyring_silent')
     return check
@@ -1801,6 +1834,119 @@ class NodeCredential:
     scopes: NodeScopes
     # Not hashed: a dict is not hashable, and the row and scopes already tell two apart
     value: Dict[str, Any] = field(hash=False)
+
+
+#: A connection-field placeholder of a pinned endpoint key (``task_convert.STATE_KEY_FIELD``).
+_STATE_FIELD = re.compile(r'\{=([^{}|]+)\}')
+
+#: The connection fields a pinned endpoint key may hold: the S3 access key ID, which the old key held and every
+#: object URL showed. A pin naming any other field gives no key: the pin is in the node's config, which a pipe's
+#: author can write, so it is held to the rule the conversion writes it by (``legacy.stateKey``)
+_STATE_FIELDS = frozenset({'accessKeyId'})
+
+
+def _plain_field(type_name: str, name: str) -> bool:
+    """
+    Whether ``name`` is a field of the credential type, declared without ``"secret": true``.
+
+    Args:
+        type_name: The credential type.
+        name: The field's path or short name.
+
+    Returns:
+        True for a declared plain field; False for a secret one, an unknown one, or an unknown type.
+    """
+    resolved = load_credential_types().get(type_name)
+    if not isinstance(resolved, Mapping):
+        return False
+    found: List[Mapping[str, Any]] = []
+    pending = list(resolved.get('properties') or [])
+    while pending:
+        prop = pending.pop()
+        if not isinstance(prop, Mapping):
+            continue
+        if name in (prop.get('path'), prop.get('name')):
+            found.append(prop)
+        pending.extend(prop.get('properties') or [])
+        branches = prop.get('enum')
+        if isinstance(branches, Mapping):
+            for branch in branches.values():
+                if isinstance(branch, Mapping):
+                    pending.extend(branch.get('properties') or [])
+    return bool(found) and not any(prop.get('secret') is True for prop in found)
+
+
+def fill_state_key(pin: Any, account: AccountRef) -> Optional[str]:
+    """
+    The old endpoint key a converted store node runs with, from its pin and its run's connection (O14/A9).
+
+    The conversion pinned the node's OLD endpoint key (``task_convert``
+    ``_Component.state_key``), which named the node's delta state and the
+    authority of every object URL it produced. The pin holds while the run's
+    connection is for the store the key belongs to: the host (and a port
+    other than 80 or 443) of the origin the proxy sends its requests to (its
+    endpoint field, else its saved origin:
+    :func:`~ai.egress.task_identity.routed_origin`) matches one of the pin's
+    ``store`` patterns, exactly or as a ``.suffix``. A connection for another
+    store gets no key, so the node keys by its connection and scans in full
+    once, as a change of the old url did.
+
+    A ``{=field}`` placeholder is filled from the connection's fields. THE
+    ONE EXCEPTION to "the engine never sees the connection": the S3 key held
+    the pipe's access key ID, so the key the engine gets holds the
+    connection's accessKeyId, a PLAIN field of the type, exactly what the
+    engine held and what every object URL showed before the conversion.
+    Nothing else of the connection goes with it: a placeholder naming any
+    other field (:data:`_STATE_FIELDS`), or a field the type declares
+    ``"secret": true``, is never filled, and the pin then gives no key.
+
+    Args:
+        pin: The node's stored pin: ``{"key": template, "store": [patterns]}``.
+        account: The keyring row the node runs on (its non-secret fields only).
+
+    Returns:
+        The key, or None when the pin is malformed, the connection is for
+        another store, or a placeholder names a field that is not the access
+        key ID, or is secret, unknown or empty.
+    """
+    if not isinstance(pin, Mapping):
+        return None
+    template, patterns = pin.get('key'), pin.get('store')
+    if not isinstance(template, str) or not template or not isinstance(patterns, list):
+        return None
+
+    # Step 1: the store the key belongs to, judged by where the proxy sends the connection's
+    # requests (a connection saved with its endpoint in a field and no origin of its own included)
+    from ai.egress.task_identity import routed_origin
+
+    from .task_convert import store_pattern
+
+    ctype = credential_types().get(account.provider)
+    routed = routed_origin(account, ctype) if ctype is not None else None
+    store = store_pattern(routed if routed is not None else account.origin)
+    if not store or not any(
+        isinstance(pattern, str)
+        and pattern
+        and (store == pattern or (pattern.startswith('.') and store.endswith(pattern)))
+        for pattern in patterns
+    ):
+        return None
+
+    # Step 2: the connection's plain fields the key holds; a secret one never
+    missing = False
+
+    def fill(match: 're.Match[str]') -> str:
+        nonlocal missing
+        name = match.group(1)
+        allowed = name in _STATE_FIELDS and _plain_field(account.provider, name)
+        value = account.fields.get(name) if allowed else None
+        if not isinstance(value, str) or not value:
+            missing = True
+            return ''
+        return value
+
+    key = _STATE_FIELD.sub(fill, template)
+    return None if missing else key
 
 
 async def resolve_credentials(control: 'TaskControl', value_of: Optional[CredentialValue]) -> None:

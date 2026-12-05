@@ -426,6 +426,8 @@ def test_the_node_refuses_to_start_while_reducto_base_url_is_set(node, monkeypat
     with pytest.raises(RuntimeError) as refused:
         iglobal.beginGlobal()
     assert 'REDUCTO_BASE_URL is set' in str(refused.value) and 'eu.platform' not in str(refused.value)
+    # It says where the endpoint goes now: the connection's Custom endpoint (customOrigin)
+    assert 'Custom endpoint' in str(refused.value) and 'unset REDUCTO_BASE_URL' in str(refused.value)
     assert iglobal.parser is None
 
 

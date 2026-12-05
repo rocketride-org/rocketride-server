@@ -46,7 +46,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from ai.egress.credential_types import parse_type, pem_problem, tls_field_problem
-from ai.egress.http_relay import create_http_app, unreachable_cause
+from ai.egress.http_relay import MAX_TLS_CLIENTS, Refused, TlsClients, create_http_app, unreachable_cause
 from ai.egress.identity import EngineRef, Grant
 from ai.egress.label import Label
 
@@ -279,6 +279,13 @@ def test_the_shipped_stores_read_their_ca_and_verify_switch():
         assert (tls.ca, tls.verify) == ('caCertificate', 'verifyCertificate')
 
 
+def test_one_field_named_for_both_ca_and_verify_is_refused_on_a_signing_type_too():
+    # s3 signs, so verify is its to name: the refusal is the one field read as both
+    schema = {**fixture_schemas()['s3'], 'tls': {'ca': '$caCertificate', 'verify': '$caCertificate'}}
+    with pytest.raises(Exception, match='whose ca and verify both read \\$caCertificate'):
+        parse_type('s3', schema)
+
+
 def test_a_connections_tls_fields_are_checked_as_it_is_saved():
     ctype = parse_type('azure_blob', fixture_schemas()['azure_blob'])
     assert tls_field_problem(ctype, {'caCertificate': 'nope'}) == (
@@ -295,6 +302,156 @@ def test_a_connections_tls_fields_are_checked_as_it_is_saved():
 
 
 # ==== The cause of a 502 (O16) ========================================================
+
+
+# ==== The clients' lifetime: held by a request, closed at the stop ======================
+
+
+class _Recording:
+    """A stand-in for one TLS setting's client: whether it was closed."""
+
+    def __init__(self):
+        self.closed = False
+
+    async def aclose(self):
+        self.closed = True
+
+
+def _ca_grant(ca):
+    """An azure_blob grant naming its own CA."""
+    return Grant(
+        CONTROL,
+        'n1',
+        'azure_blob',
+        'https://store.example.com',
+        {'accountKey': KEY},
+        fields={'caCertificate': ca},
+        targets=('photos',),
+    )
+
+
+def _cas(count):
+    """``count`` CA certificates, each its own TLS setting."""
+    return [_pem(_certificate(['localhost'], ca=True)[1]) for _ in range(count)]
+
+
+async def _settle():
+    """Let the closes started on the loop run."""
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+
+def test_a_client_put_out_while_a_request_holds_it_is_closed_only_once_the_request_lets_it_go():
+    # A long stream (a reducto parse, a large download) on the oldest setting's
+    # client is never cut by a new setting putting that client out
+    ctype = parse_type('azure_blob', fixture_schemas()['azure_blob'])
+    made = []
+
+    def factory(verify):
+        made.append(_Recording())
+        return made[-1]
+
+    async def go():
+        clients = TlsClients(object(), factory)
+        cas = _cas(MAX_TLS_CLIENTS + 2)
+        held = clients.lease(ctype, _ca_grant(cas[0]))
+        clients.lease(ctype, _ca_grant(cas[1])).done()
+        for ca in cas[2:]:
+            clients.lease(ctype, _ca_grant(ca)).done()
+        await _settle()
+        # the held one is out but open; the idle one put out after it is closed at once
+        assert (made[0].closed, made[1].closed) == (False, True)
+        held.done()
+        held.done()  # once only
+        await _settle()
+        assert made[0].closed
+        # every setting still kept is open
+        assert not any(client.closed for client in made[2:])
+
+    asyncio.run(go())
+
+
+def test_the_stop_closes_every_client_kept_or_put_out_and_builds_no_new_one():
+    ctype = parse_type('azure_blob', fixture_schemas()['azure_blob'])
+    made = []
+
+    def factory(verify):
+        made.append(_Recording())
+        return made[-1]
+
+    async def go():
+        shared = object()
+        clients = TlsClients(shared, factory)
+        cas = _cas(MAX_TLS_CLIENTS + 2)
+        held = clients.lease(ctype, _ca_grant(cas[0]))
+        for ca in cas[1 : MAX_TLS_CLIENTS + 1]:
+            clients.lease(ctype, _ca_grant(ca)).done()
+        await clients.aclose()
+        assert all(client.closed for client in made) and len(made) == MAX_TLS_CLIENTS + 1
+        # a request let go after the stop closes nothing twice; a new setting is refused, never built
+        held.done()
+        with pytest.raises(Refused) as refused:
+            clients.lease(ctype, _ca_grant(cas[-1]))
+        assert (refused.value.status, refused.value.code) == (503, 'proxy_stopping')
+        assert len(made) == MAX_TLS_CLIENTS + 1
+        # a connection with no CA of its own still has the shared client, which the service closes
+        assert clients.lease(ctype, _ca_grant('')).client is shared
+        await clients.aclose()  # twice is safe
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('answer', ['ok', 'unreachable'])
+def test_a_request_lets_its_client_go_once_its_response_is_closed_or_it_failed(answer):
+    # Given back however the request ends: a closed answer, or a store never reached
+    key, certificate = _certificate(['localhost'], ca=True)
+    ca = _pem(certificate)
+    leases = []
+
+    class Counting(TlsClients):
+        def lease(self, ctype, grant):
+            lease = super().lease(ctype, grant)
+            leases.append(lease)
+            return lease
+
+    def store(request):
+        if answer == 'unreachable':
+            raise httpx.ConnectError('refused')
+        # Streamed, as a real transport's answer is: the relay reads it raw
+        return httpx.Response(200, stream=httpx.ByteStream(b'blob'))
+
+    class Identity:
+        async def engine_for(self, token, peer):
+            return EngineRef('e-tls')
+
+        async def grant(self, engine, label, name):
+            origin = 'https://store.example.com'
+            fields = {'endpoint': origin, 'account': ACCOUNT, 'caCertificate': ca}
+            return Grant(
+                label.control_id, label.account, name, origin, {'accountKey': KEY}, fields=fields, targets=('photos',)
+            )
+
+    async def go():
+        hooks = {'x-rr-credential': str(Label(CONTROL, 'n1')), 'x-rr-engine': ENGINE, 'x-ms-version': VERSION}
+        async with httpx.AsyncClient(trust_env=False) as shared:
+            clients = Counting(shared, lambda verify: httpx.AsyncClient(transport=httpx.MockTransport(store)))
+            app = create_http_app(
+                identity=Identity(),
+                types=types_of(azure_blob=fixture_schemas()['azure_blob']),
+                client=shared,
+                tls_clients=clients,
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url='http://proxy.test'
+            ) as engine:
+                response = await engine.get('/h/azure_blob/photos/a.txt', headers=hooks)
+            held = dict(clients._held)
+            await clients.aclose()
+            return response, held
+
+    response, held = asyncio.run(go())
+    assert response.status_code == (200 if answer == 'ok' else 502)
+    assert len(leases) == 1 and leases[0].client is not None and held == {}
 
 
 def test_a_refused_connection_and_a_name_that_does_not_resolve_are_named():

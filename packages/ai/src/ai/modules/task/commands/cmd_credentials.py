@@ -138,8 +138,10 @@ from ai.common.dap import DAPConn, TransportBase
 from ai.egress.credential_types import (
     ConnectionFieldError,
     credential_types,
+    custom_origin_problem,
     load_credential_types,
     normalize_connection_fields,
+    scope_pattern_refusal,
     tls_field_problem,
 )
 from ai.egress.keyring import (
@@ -160,7 +162,7 @@ from rocketlib import warning
 from .. import services_catalog
 from ..address import validate_segment
 from ..task_credentials import MAX_PIPELINE_KEY, SHORT_NAME, declared_names, is_dev_key
-from ..types import TaskError
+from ..types import TaskError, session_standing
 
 if TYPE_CHECKING:
     from ..task_server import TaskServer
@@ -261,6 +263,8 @@ class _Caller:
         user_name: How the person is shown (their display name, else their id).
         org_name: How the org is shown (its name, else its id).
         teams: The session's teams, ``(id, name)``, in the person's team order (home first).
+        standing: Who the session is and what it may do (``session_standing``),
+            so a refresh that takes a right away is a change (R324).
     """
 
     org_id: str
@@ -269,6 +273,7 @@ class _Caller:
     user_name: str
     org_name: str
     teams: Tuple[Tuple[str, str], ...] = ()
+    standing: Tuple[Any, ...] = ()
 
     def team_name(self, team_id: str) -> str:
         """How one of the session's teams is shown: its name, else its id."""
@@ -766,7 +771,7 @@ def _check_declared(
 
     # A store's own TLS (O7): a CA that loads and a verify switch that is true
     # or false, refused here so the form says so, not at the first request
-    found = tls_field_problem(ctype, fields)
+    found = tls_field_problem(ctype, fields) or custom_origin_problem(ctype, fields)
     if found is not None:
         raise _refuse(f'fields.{found[0]}', found[1])
     held = kept or {}
@@ -872,7 +877,27 @@ def _split_scopes(kind: str, fields: Dict[str, Any]) -> Tuple[Dict[str, Any], Op
     if SCOPES_FIELD not in fields or not _scoped(kind):
         return fields, None
     rest = {name: value for name, value in fields.items() if name != SCOPES_FIELD}
-    return rest, _scope_list(fields[SCOPES_FIELD], f'fields.{SCOPES_FIELD}')
+    scopes = _scope_list(fields[SCOPES_FIELD], f'fields.{SCOPES_FIELD}')
+    _check_patterns(kind, scopes, f'fields.{SCOPES_FIELD}')
+    return rest, scopes
+
+
+def _check_patterns(kind: str, scopes: List[str], field: str) -> None:
+    """
+    Refuse a pattern the egress proxy would read as matching nothing, on a type that takes patterns.
+
+    Args:
+        kind: The credential type.
+        scopes: The scopes given.
+        field: The argument the refusal names.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` (``credential_types.scope_pattern_refusal``).
+    """
+    ctype = credential_types().get(kind)
+    refusal = scope_pattern_refusal(ctype, scopes, field) if ctype is not None else None
+    if refusal is not None:
+        raise _refuse(field, refusal)
 
 
 async def _owned(backend: KeyringBackend, reach: _Reach, row_id: str) -> AccountRef:
@@ -1194,29 +1219,38 @@ class CredentialsCommands(DAPConn):
             user_name=str(getattr(info, 'displayName', '') or '') or user_id,
             org_name=str(org.get('name') or '') or org_id,
             teams=tuple((team, names.get(team) or team) for team in team_order(info)),
+            standing=session_standing(info),
         )
 
     def _credentials_acts_for(self, caller: _Caller) -> bool:
         """
-        Whether the connection's session is still the caller's: the same person, org and home team.
+        Whether the connection's session is still the caller's: the same person, org and home team, with the same rights.
 
         A connection may sign in again, or out, while a request waits
         (``task_conn`` replaces ``_account_info``), and the role check reads
         the session, so a request goes on past a role check, and on to a
         change, only while this holds. A refresh of the same person's
-        session (their roles now) still holds.
+        session with the same rights still holds; one that took a right
+        away (a team or org permission, a platform permission, a narrower
+        key scope: ``session_standing``) does not, so a change the role
+        check passed under the old rights is not made under the new (R324).
 
         Args:
             caller: Who the request began for.
 
         Returns:
-            True while the session is theirs.
+            True while the session is theirs, with the rights it began with.
         """
         try:
             now = self._credentials_caller()
         except PermissionError:
             return False
-        return (now.org_id, now.user_id, now.team_id) == (caller.org_id, caller.user_id, caller.team_id)
+        return (now.org_id, now.user_id, now.team_id, now.standing) == (
+            caller.org_id,
+            caller.user_id,
+            caller.team_id,
+            caller.standing,
+        )
 
     async def _credentials_reach(self, caller: _Caller) -> _Reach:
         """
@@ -1564,6 +1598,7 @@ class CredentialsCommands(DAPConn):
         row = await self._credentials_changeable(backend, reach, row_id)
         if not _scoped(row.provider):
             raise _refuse('credentialId', f'A {row.provider} connection holds no scopes to add to')
+        _check_patterns(row.provider, scopes, 'scopes')
 
         # Step 2: within the limit ``update`` holds a list to, so what
         # ``list`` answers can be sent back whole. Refused here, saying how
@@ -1659,17 +1694,18 @@ class CredentialsCommands(DAPConn):
                 request,
                 body={'ok': False, 'available': False, 'message': 'A test of this connection is already running'},
             )
+        # Held until the service releases it: as the Test ends, or once a gRPC call's
+        # worker thread that outlived the Test (its time ran out, or it was cancelled)
+        # has ended, so a second Test never runs beside it (R357)
         _TESTING.add(row_id)
-        try:
-            answer = await service.test_connection(
-                row.provider,
-                row_id,
-                [] if listing else targets,
-                listing=listing,
-                audit=lambda line: self.debug_message(f'[egress] {line}'),
-            )
-        finally:
-            _TESTING.discard(row_id)
+        answer = await service.test_connection(
+            row.provider,
+            row_id,
+            [] if listing else targets,
+            listing=listing,
+            audit=lambda line: self.debug_message(f'[egress] {line}'),
+            release=lambda: _TESTING.discard(row_id),
+        )
         return self.build_response(request, body=answer)
 
     # =========================================================================

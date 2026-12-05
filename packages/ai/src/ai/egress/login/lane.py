@@ -499,13 +499,19 @@ class LoginLane:
             tier, missing = ctype.read_tier, 'no_read_user'
         else:
             raise LoginRefused('no_scope', 'The approval grants neither read nor write')
+        # A password may be empty (a database that trusts its user, as libpq
+        # logs in with none); the user may not. An empty password is sent only
+        # if the database asks for one, and then it refuses it in its own words
         try:
             login_user = tier.user.render(grant.value) if tier is not None else ''
+        except FieldMissing:
+            login_user = ''
+        try:
             login_password = tier.password.render(grant.value) if tier is not None else ''
         except FieldMissing:
-            login_user = login_password = ''
-        if not login_user or not login_password:
-            what = 'read-only user' if missing == 'no_read_user' else 'user and password'
+            login_password = ''
+        if not login_user:
+            what = 'read-only user' if missing == 'no_read_user' else 'user'
             raise LoginRefused(missing, f'The {name} connection has no {what}')
         # A NUL ends a field in both wire protocols: in the user it would start
         # a parameter of its own (replication=database), so none is sent

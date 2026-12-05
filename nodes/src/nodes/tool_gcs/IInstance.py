@@ -234,8 +234,12 @@ class IInstance(IInstanceBase):
                     )
                 }
 
-            # Step 4: the bytes, capped again: the object can change between reload() and the read
-            data = self._read_capped(blob, max_bytes)
+            # Step 4: the bytes, capped again. Read through a fresh handle of the generation
+            # just sized: the reloaded one holds Cloud Storage's own absolute mediaLink,
+            # which the session refuses to send to, while the fresh one builds its media
+            # URL on the proxy's address. The size check and the read name one version
+            current = bucket.blob(file_name, generation=blob.generation)
+            data = self._read_capped(current, max_bytes)
             if data is None:
                 return {
                     'error': (

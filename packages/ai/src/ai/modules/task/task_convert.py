@@ -471,6 +471,85 @@ def _values_named(config: Mapping[str, Any], key: str, active: Set[str]) -> List
     return found
 
 
+#: The node field a converted store node pins its old endpoint key in (O14/A9, ``legacy.stateKey``).
+STATE_KEY_FIELD = 'stateKey'
+
+#: The members a ``legacy.stateKey`` rule has.
+STATE_KEY_RULE_MEMBERS = frozenset({'key', 'store', 'storeWhenEmpty', 'requires'})
+
+#: A placeholder of a ``legacy.stateKey`` template: ``{path}`` or ``{path|default}`` reads the stored
+#: config at ``path`` (the default when the key is absent), ``{=field}`` is a connection field the server
+#: fills at a run (``task_credentials.fill_state_key``).
+_STATE_PLACEHOLDER = re.compile(r'\{(=?)([^{}|]+)(?:\|([^{}]*))?\}')
+
+#: The ports a store's address is the same with and without.
+_DEFAULT_PORTS = frozenset({'80', '443'})
+
+
+def store_pattern(address: str) -> str:
+    """
+    A store's address as the ``stateKey`` store rule compares it: ``host`` or ``host:port``, lower case.
+
+    The scheme and a port it implies (80, 443) are dropped: the old node chose
+    its scheme from ``useSSL`` and a connection's endpoint always names one, so
+    only the host and an explicit other port say which store it is.
+
+    Args:
+        address: A URL (``https://s3.example.com:9000/``), or a bare host or ``host:port``.
+
+    Returns:
+        The pattern, or '' when the address names no host.
+    """
+    text = address.strip()
+    if not text:
+        return ''
+    try:
+        # A malformed address (an unmatched '[' raises in urlsplit itself, a port that is not
+        # a number in .port) names no store
+        parts = urlsplit(text if '//' in text else f'//{text}')
+        host, port = (parts.hostname or '').lower(), parts.port
+    except ValueError:
+        return ''
+    if not host:
+        return ''
+    return f'{host}:{port}' if port is not None and str(port) not in _DEFAULT_PORTS else host
+
+
+def _state_template(template: Any, config: Mapping[str, Any]) -> Optional[str]:
+    """
+    A ``legacy.stateKey`` template filled from the stored config; its ``{=field}`` placeholders are left for the server.
+
+    A path holds a string or nothing: anything else, or a string that holds a
+    brace (it could pass for a placeholder the server fills), makes no key.
+
+    Args:
+        template: The rule's template.
+        config: The stored (old) config.
+
+    Returns:
+        The text, or None when the template is no string or a value cannot be read as one.
+    """
+    if not isinstance(template, str):
+        return None
+    failed = False
+
+    def fill(match: 're.Match[str]') -> str:
+        nonlocal failed
+        connection, path, default = match.group(1), match.group(2), match.group(3)
+        if connection:
+            return match.group(0)
+        value = _get_path(config, path)
+        if value is None:
+            return default or ''
+        if not isinstance(value, str) or '{' in value or '}' in value:
+            failed = True
+            return ''
+        return value
+
+    text = _STATE_PLACEHOLDER.sub(fill, template)
+    return None if failed else text
+
+
 #: The members a ``legacy.scopeFromPaths`` rule has.
 SCOPE_RULE_MEMBERS = frozenset({'field', 'from', 'message'})
 
@@ -730,6 +809,52 @@ class _Component:
                     found.append(notice)
         return found
 
+    def state_key(self, config: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        """
+        The old endpoint key a converted store node keeps (``legacy.stateKey``, O14/A9), or None.
+
+        A store node's endpoint key named both its delta state (the key store)
+        and the authority of every object URL it produced. The converted node
+        keys by its connection, so without this it would scan everything once
+        and every object would come out under a new URL. The rule rebuilds
+        the OLD key, byte for byte, from the old config's values: ``key`` is a
+        template (``{path}``, ``{path|default}``, and ``{=field}`` for a
+        connection field the server fills at a run), and ``store`` (else
+        ``storeWhenEmpty`` when it fills to nothing: the old node's default
+        store, AWS) says which store that key belongs to, as the patterns a
+        run's connection must match for the pin to hold. ``requires`` lists
+        the paths the old node refused to run without: a config missing one
+        never ran, so it has no old key to keep.
+
+        Args:
+            config: The stored (old) config.
+
+        Returns:
+            ``{"key": template, "store": [patterns]}``, or None when the node
+            has no rule, the rule is malformed, a required value is missing,
+            or a value it reads is no string.
+        """
+        rule = self.legacy.get('stateKey')
+        if not isinstance(rule, dict) or set(rule) - STATE_KEY_RULE_MEMBERS:
+            return None
+        required = rule.get('requires', [])
+        if not isinstance(required, list) or not all(isinstance(path, str) for path in required):
+            return None
+        if any(not isinstance(_get_path(config, path), str) or not _get_path(config, path) for path in required):
+            return None
+        key = _state_template(rule.get('key'), config)
+        store = _state_template(rule.get('store'), config)
+        if not key or store is None:
+            return None
+        if store_pattern(store):
+            patterns = [store_pattern(store)]
+        else:
+            fallback = rule.get('storeWhenEmpty')
+            if not isinstance(fallback, list) or not all(isinstance(entry, str) and entry for entry in fallback):
+                return None
+            patterns = [entry.lower() for entry in fallback]
+        return {'key': key, 'store': patterns}
+
     # ---- scope from paths ---------------------------------------------------
 
     def scope_from_paths(self, config: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[str], List[str]]:
@@ -836,8 +961,20 @@ class _Component:
             ]
             return None, [], errors
 
-        # Step 4: none listed, so derive them, and say what was derived
+        # Step 4: none listed, so derive them, and say what was derived. More than the field
+        # holds is refused here, naming it, never left for the resolver to fail on (R322)
         derived = sorted({first for _, first in segments})
+        target = _root_array_leaf(self.plan, field_name)
+        most = target.descriptor.get('maxItems') if target is not None else None
+        if isinstance(most, int) and not isinstance(most, bool) and len(derived) > most:
+            return (
+                None,
+                [],
+                [
+                    f'the {source} paths name {len(derived)} {field_name} ({", ".join(derived)}), more than the '
+                    f'{most} {field_name} holds: split the pipe, or name fewer'
+                ],
+            )
         out = copy.deepcopy(dict(config))
         out[field_name] = derived
         named = ', '.join(_named_value(name) for name in derived)
@@ -1144,8 +1281,11 @@ class _Component:
         # scope and the paths the pipe was saved with, never deriving a scope in place of the
         # saved one nor finding no paths where the pipe has some. Other defaults still go.
         # A second, different value landing on one of them is refused (scope_written)
+        # Only names: a field or from that is no string (a list) is a malformed rule, refused as
+        # one when the scope is read, never a TypeError here first (R322)
         rule = self.legacy.get('scopeFromPaths')
-        scope_arrays = {rule.get('field'), rule.get('from')} - {None} if isinstance(rule, dict) else set()
+        named = (rule.get('field'), rule.get('from')) if isinstance(rule, dict) else ()
+        scope_arrays = {name for name in named if isinstance(name, str)}
         scope_written: Dict[str, Any] = {}
 
         # Every selector whose chosen branch is not its default
@@ -1264,6 +1404,29 @@ def _note(entries: List[Dict[str, Any]], component_id: Optional[str], message: s
     if component_id is not None:
         entry['id'] = component_id
     entries.append(entry)
+
+
+def _pinned(converted: Dict[str, Any], worker: _Component, stored: Mapping[str, Any]) -> Dict[str, Any]:
+    """
+    A converted config with the old endpoint key its node kept (``_Component.state_key``), when it has one.
+
+    Only a conversion pins: a pipe saved current never ran the old node, so it
+    has no old key to keep. A pin already in the config stays as it is: it was
+    made from the first conversion's values, which a later one no longer has.
+
+    Args:
+        converted: The converted config, changed in place.
+        worker: Its conversion.
+        stored: The config as saved, which the old node ran with.
+
+    Returns:
+        ``converted``.
+    """
+    if STATE_KEY_FIELD not in converted:
+        pin = worker.state_key(stored)
+        if pin is not None:
+            converted[STATE_KEY_FIELD] = pin
+    return converted
 
 
 def _settle(
@@ -1395,9 +1558,17 @@ def convert_pipeline(
         # The config
         legacy = (raw or {}).get('legacy') if isinstance(raw, dict) else None
         config = component.get('config')
-        if not isinstance(legacy, dict) or not isinstance(config, dict) or not config:
+        if not isinstance(legacy, dict) or not isinstance(config, dict):
             continue
         worker = _Component(component_id, provider, schema, legacy)
+        if not config:
+            # Nothing to convert, and no paths to scope; a malformed scope rule (null included)
+            # is still refused, as for any config, since the scope cannot be checked (R322)
+            if 'scopeFromPaths' in legacy and scope_rule_problems(
+                legacy['scopeFromPaths'], worker.plan, worker.dropped
+            ):
+                _note(result.errors, component_id, _MALFORMED_SCOPE_RULE.format(provider=provider))
+            continue
         # A pipe saved against an endpoint the node no longer reaches is refused with the
         # node's own message, before anything is dropped: it never runs somewhere else
         refusal = worker.refusal(config)
@@ -1414,11 +1585,12 @@ def convert_pipeline(
                 f'removed {", ".join(gone)}, which {provider} no longer takes; the rest of its config is kept as written',
                 *notices,
             ]
-            _settle(result, component, component_id, worker, kept, messages)
+            _settle(result, component, component_id, worker, _pinned(kept, worker, config), messages)
             continue
         if not worker.is_old_shape(config):
-            # Current: only a scope read from its paths can change it
-            _settle(result, component, component_id, worker, config, [])
+            # Current: only a scope read from its paths can change it. Its warn notices are
+            # noted as for any other config: legacy.warn reads current and old alike (R322)
+            _settle(result, component, component_id, worker, config, notices)
             continue
         converted = worker.convert(config)
         if worker.errors:
@@ -1427,7 +1599,9 @@ def convert_pipeline(
             for message in worker.errors:
                 _note(result.errors, component_id, message)
             continue
-        _settle(result, component, component_id, worker, converted, [*worker.warnings, *notices])
+        _settle(
+            result, component, component_id, worker, _pinned(converted, worker, config), [*worker.warnings, *notices]
+        )
 
     # The names: filled in a converted pipeline, reported otherwise
     if pipeline_nameless:

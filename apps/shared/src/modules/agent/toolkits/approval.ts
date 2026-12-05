@@ -311,6 +311,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	getTaskPipeline: FREE,
 	addMonitor: never(MONITORS),
 	setEvents: never(MONITORS),
+	subscribeEvents: never(MONITORS),
 	terminate: ask(async ([token], n) => ({ title: `Stop the pipeline run ${await n.run({ token: text(token) })}` }), { grant: 'runStops', target: ([token]) => byToken(token) }),
 	restart: ask(async ([o], n) => ({ title: `Restart the pipeline run ${await n.run(restartTarget(o))}`, detail: 'It stops and starts again with the pipeline sent.' }), { grant: 'runRestarts', target: ([o]) => restartTarget(o) }),
 	removeMonitor: never(MONITORS),

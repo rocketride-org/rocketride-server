@@ -65,11 +65,33 @@ A resolved type holds, as the engine hands it over:
   takes an object's name as data after a scope (``/{scope}/{object*}``,
   ``/storage/v1/b/{scope}/o/{object}``): the scope is judged strictly and
   the name forwarded untouched (``rules.object_path_verdict``, R261).
+- ``scopePatterns``: ``true`` on a type with ``objectPaths`` whose scopes are
+  names that never hold ``*``, ``?``, ``[`` or ``]`` (buckets, containers): a
+  connection's or a node's target may then be a pattern (``logs-*``, ``*``,
+  ``[ab]*``), standing in ``$scopes`` for every name it names
+  (``rules.scope_pattern_regex``). On any other type a target is a name,
+  whatever it holds.
+- ``scopeListing``: on a type with ``scopePatterns``, the account listing
+  the relay lets through for a grant holding a pattern, its answer filtered
+  to what the patterns name (``listing.LISTINGS``: ``s3-list-buckets``,
+  ``azure-list-containers``).
 - ``tls``: ``{"ca": "$field", "verify": "$field"}``, the store's own TLS
   (O7): a plain field holding a CA its certificate is checked against (beside
   the usual roots), and, on a type whose requests are signed only, a plain
   boolean field that turns the check off (the key never travels, only a
   signature; any other type would hand its secret to whoever answers).
+- ``customOrigin``: ``"$field"``, an optional plain field at the type's top
+  level where a connection may name its own origin (a self-hosted or private
+  endpoint, an emulator):
+  filled, it is where the connection's requests go in place of the type's
+  origin, region or host template, under the same destination check and TLS
+  rules as any connection's origin.
+- ``defaultPort``: a port from 1 to 65535 for every scheme (Qdrant's 6333),
+  or an object of them by scheme (Milvus's ``{"http": 19530}``), on a type
+  whose origin is a connection's field (``"$url"``) only: a connection URL
+  that names no port goes to its scheme's port there, on the HTTP and gRPC
+  relays alike; a scheme it does not name keeps its 443 or 80. Not on a
+  frame or login type.
 - ``usage``: the named parser reading the provider's token counts;
   ``includeUsage``: whether the relay asks a stream to report them.
 - ``clientBase``: the path a client's base URL ends with (``/v1``), so the
@@ -150,11 +172,14 @@ from .rules import (
     ObjectPath,
     RuleError,
     RuleSet,
+    is_scope_pattern,
     parse_body_targets,
     parse_object_paths,
     parse_rules,
+    scope_pattern_problem,
 )
 from .flows import FLOWS, TokenFlow
+from .listing import LISTINGS
 from .signers import SIGNERS, Signer
 from .usage import USAGE_KINDS
 
@@ -195,6 +220,10 @@ SCHEMA_KEYS = frozenset(
         # A connection's Test: one request a person asks for, on demand (R344 group 4b)
         'test',
         'testList',
+        'customOrigin',
+        'scopePatterns',
+        'scopeListing',
+        'defaultPort',
     }
 )
 
@@ -323,6 +352,10 @@ _HTTP_ONLY_KEYS = frozenset(
         'tls',
         'test',
         'testList',
+        'customOrigin',
+        'scopePatterns',
+        'scopeListing',
+        'defaultPort',
     }
 )
 
@@ -763,6 +796,16 @@ class CredentialType:
             (``bodyTargets``); empty when no body does.
         tls: The fields its store's own TLS is read from (``tls``); None
             when it is checked against the usual roots alone.
+        custom_origin_field: The optional plain field where a connection may
+            name its own origin (``customOrigin``); ``''`` when the type
+            takes none.
+        scope_listing: The account listing the relay filters to a grant's
+            patterns (``scopeListing``, a ``listing.LISTINGS`` name); ``''``
+            when the type has none.
+        default_port: The port a connection's own URL goes to when it names
+            none, by scheme (``defaultPort``): ``(('http', 19530),)``; a
+            scheme it does not name keeps its own 443 or 80. Empty when the
+            type takes none (:meth:`default_port_for`).
         object_paths: The paths where its provider takes an object's name
             as data after a scope (``objectPaths``, R261): on them the
             scope is judged strictly and the name forwarded untouched
@@ -811,6 +854,9 @@ class CredentialType:
     body_targets: Tuple[BodyTarget, ...] = ()
     object_paths: Tuple[ObjectPath, ...] = ()
     tls: Optional[TlsFields] = None
+    custom_origin_field: str = ''
+    scope_listing: str = ''
+    default_port: Tuple[Tuple[str, int], ...] = ()
     origin: str = ''
     origin_field: str = ''
     client_base: str = ''
@@ -849,10 +895,27 @@ class CredentialType:
             return self.regions[0]
         return next((region for region in self.regions if region.id == region_id), None)
 
+    def default_port_for(self, scheme: str) -> Optional[int]:
+        """
+        The port a connection URL of this scheme goes to when it names none (``defaultPort``).
+
+        Args:
+            scheme: The URL's scheme (``http``, ``https``).
+
+        Returns:
+            The type's port for it; None when the scheme keeps its own (443 or 80).
+        """
+        return next((port for named, port in self.default_port if named == scheme), None)
+
     @property
     def scoped(self) -> bool:
         """Whether a connection of this type holds scopes: what it allows."""
         return self.rules.scoped
+
+    @property
+    def scope_patterns(self) -> bool:
+        """Whether a connection's or a node's target of this type may be a pattern (``scopePatterns``)."""
+        return self.rules.patterns
 
     @property
     def signing(self) -> Optional[Placement]:
@@ -1203,7 +1266,8 @@ def _tls(
     roots; ``verify`` a boolean field that, false, turns the certificate
     check off: only on a type whose requests are signed, since the key never
     travels (only a signature), where any other type's secret would go to
-    whoever answers. Both are plain fields, listed and shown. The same check
+    whoever answers. Both are plain fields, listed and shown, and two: one
+    field cannot be both a CA's text and a switch. The same check
     as the engine's (services.cpp, checkTypeShape and checkTlsFields), in
     the same words.
 
@@ -1217,8 +1281,9 @@ def _tls(
         The fields; None when the type has no ``tls``.
 
     Raises:
-        CredentialTypeError: Another form, a field it does not have or a
-            secret one, ``verify`` on a type that does not sign, or a frame type.
+        CredentialTypeError: Another form, one field named for both, a field
+            it does not have or a secret one, ``verify`` on a type that does
+            not sign, or a frame type.
     """
     # Absent is none; present, even null, is checked (the engine refuses "tls": null too)
     if 'tls' not in schema:
@@ -1236,6 +1301,12 @@ def _tls(
         if not isinstance(value, str) or not value.startswith('$') or not value[1:]:
             raise CredentialTypeError(f'{where} {_TLS_FORM}')
         names[key] = value[1:]
+    # A CA's PEM text and a true/false switch: one field cannot hold both
+    if names.get('ca') is not None and names.get('ca') == names.get('verify'):
+        raise CredentialTypeError(
+            f'{where} has a "tls" whose ca and verify both read ${names["ca"]}: '
+            "a CA's text and the verify switch are two fields"
+        )
     if 'verify' in names and not any(p.kind == 'sign' for p in placements):
         raise CredentialTypeError(
             f'{where} has a "tls" verify, which only a type whose requests are signed may name: '
@@ -1252,6 +1323,185 @@ def _tls(
                 'a CA and the verify switch are plain fields'
             )
     return TlsFields(names.get('ca', ''), names.get('verify', ''))
+
+
+def _custom_origin(
+    schema: Mapping[str, Any], where: str, fields: Tuple[str, ...], placements: Tuple[Placement, ...]
+) -> str:
+    """
+    A type's ``customOrigin``: the optional plain field where a connection may name its own origin.
+
+    A self-hosted or private endpoint, or an emulator, which the old nodes
+    reached through an environment variable (``*_BASE_URL``,
+    ``API_ENDPOINT_OVERRIDE``, ``STORAGE_EMULATOR_HOST``): filled, it is
+    where the connection's requests go in place of the type's origin, region
+    or host template, under the destination check and TLS rules every
+    connection's origin is under. Not on a frame type (its socket opens to
+    its fixed origin). The same check as the engine's (services.cpp), in the
+    same words.
+
+    Args:
+        schema: The type as the engine resolved it.
+        where: What a refusal names.
+        fields: Its fields' short names.
+        placements: Its placements.
+
+    Returns:
+        The field's short name; ``''`` when the type takes none.
+
+    Raises:
+        CredentialTypeError: Not ``"$field"``, a field it does not have, a
+            secret one or one that is not one field at its top level, or a
+            frame type.
+    """
+    raw = schema.get('customOrigin')
+    if raw is None:
+        return ''
+    if not isinstance(raw, str) or not raw.startswith('$') or not raw[1:]:
+        raise CredentialTypeError(f'{where} has a "customOrigin" that is not "$field"')
+    if any(p.kind == 'frame' for p in placements):
+        raise CredentialTypeError(f'{where} takes its credential in a frame, so it has no "customOrigin"')
+    name = raw[1:]
+    if name not in fields:
+        raise CredentialTypeError(f'{where} reads ${name}, which is none of its fields')
+    sealed: Set[str] = set()
+    _field_names(schema.get('properties'), [], where, secret=sealed)
+    if name in sealed:
+        raise CredentialTypeError(
+            f'{where} has a "customOrigin" that reads ${name}, a field with "secret": true - an origin is a plain field'
+        )
+    # One field at the type's top level: a connection's fields are kept by
+    # path, and the relay reads the origin at the field's name, so one in a
+    # group would never be read and its requests would go to the type's origin
+    properties = schema.get('properties') or []
+    found: List[Mapping[str, Any]] = []
+    _fields_named(properties, name, found)
+    if len(found) != 1 or not any(found[0] is prop for prop in properties) or found[0].get('path') != name:
+        raise CredentialTypeError(
+            f'{where} has a "customOrigin" that reads ${name}, which is not one top-level field of the type'
+        )
+    return name
+
+
+#: The schemes a ``defaultPort`` object may name, in the order both parsers check them.
+DEFAULT_PORT_SCHEMES: Tuple[str, ...] = ('http', 'https')
+
+
+def _is_port(value: Any) -> bool:
+    """Whether a JSON value is a port: an integer from 1 to 65535 (a bool or a real is none)."""
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 65535
+
+
+def _default_port(
+    schema: Mapping[str, Any], where: str, origin_field: str, placements: Tuple[Placement, ...]
+) -> Tuple[Tuple[str, int], ...]:
+    """
+    A type's ``defaultPort``: the port a connection's own URL goes to when it names none.
+
+    Either one port for every scheme (Qdrant's 6333: its old node always
+    added it, and Qdrant Cloud answers on it as on 443), or an object of
+    ports by scheme, a scheme it does not name keeping its own 443 or 80
+    (Milvus's ``{"http": 19530}``: its old local profile dialled
+    ``http://host:19530``, its cloud profile ``https://host`` on 443). A
+    port is a whole number from 1 to 65535 (a JSON integer: a bool or a real
+    is none). Only on a type whose origin is a connection's field
+    (``"$url"``): a fixed origin, a region's or a host template's names its
+    own port. Not on a frame type. A login type takes none
+    (``_HTTP_ONLY_KEYS``). The same check as the engine's (services.cpp,
+    checkTypeShape), in the same words.
+
+    Args:
+        schema: The type as the engine resolved it.
+        where: What a refusal names.
+        origin_field: The field holding a connection's whole origin; ``''`` for any other origin.
+        placements: Its placements.
+
+    Returns:
+        ``((scheme, port), ...)`` for the schemes it sets; empty when the type takes none.
+
+    Raises:
+        CredentialTypeError: Neither a port nor an object of them, an object
+            naming no scheme or one but http and https, a scheme's port not
+            one, on a frame type, or on a type whose origin is not a
+            connection's field.
+    """
+    # Present is checked, as the engine checks it: a null is no port, never "none"
+    if 'defaultPort' not in schema:
+        return ()
+    raw = schema['defaultPort']
+    if _is_port(raw):
+        ports = tuple((scheme, raw) for scheme in DEFAULT_PORT_SCHEMES)
+    elif isinstance(raw, Mapping):
+        if not raw or any(key not in DEFAULT_PORT_SCHEMES for key in raw):
+            raise CredentialTypeError(
+                f'{where} has a "defaultPort" whose schemes are not one or both of http and https'
+            )
+        for scheme in DEFAULT_PORT_SCHEMES:
+            if scheme in raw and not _is_port(raw[scheme]):
+                raise CredentialTypeError(
+                    f'{where} has a "defaultPort" whose port for {scheme} is not one from 1 to 65535'
+                )
+        ports = tuple((scheme, raw[scheme]) for scheme in DEFAULT_PORT_SCHEMES if scheme in raw)
+    else:
+        raise CredentialTypeError(
+            f'{where} has a "defaultPort" that is neither a port from 1 to 65535 nor an object of them by scheme'
+        )
+    if any(p.kind == 'frame' for p in placements):
+        raise CredentialTypeError(f'{where} takes its credential in a frame, so it has no "defaultPort"')
+    if not origin_field:
+        raise CredentialTypeError(
+            f'{where} has a "defaultPort", which only a type whose origin is a connection\'s field ("$field") takes'
+        )
+    return ports
+
+
+def scope_pattern_refusal(ctype: 'CredentialType', targets: Iterable[str], field: str) -> Optional[str]:
+    """
+    Why a list of targets cannot be saved for a type, as a sentence naming the field; None when it can.
+
+    On a type that takes patterns (``scopePatterns``), each target holding a
+    pattern character must be a pattern (``rules.scope_pattern_problem``),
+    so the proxy never holds one it reads as matching nothing. On any other
+    type every target is a name, whatever it holds: nothing is refused here.
+
+    Args:
+        ctype: The connection's type.
+        targets: The targets given (a connection's scopes, a node's).
+        field: The argument or field that holds them; the sentence names
+            it, never a value.
+
+    Returns:
+        ``fields.scopes holds a pattern where a "[" opens a class it never
+        closes``, or None.
+    """
+    if not ctype.scope_patterns:
+        return None
+    for target in targets:
+        if isinstance(target, str) and is_scope_pattern(target):
+            reason = scope_pattern_problem(target)
+            if reason is not None:
+                return f'{field} holds a pattern where {reason}'
+    return None
+
+
+def custom_origin_problem(ctype: 'CredentialType', fields: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
+    """
+    Why a connection's own origin cannot be used, as it is saved: the field and a sentence; None when it can.
+
+    Args:
+        ctype: The connection's type.
+        fields: The plain fields given.
+
+    Returns:
+        ``(field, sentence)`` for a value that is not an http(s) URL
+        (:func:`check_connection_origin`); None otherwise, an empty one
+        included (the type's own origin then).
+    """
+    name = ctype.custom_origin_field
+    value = fields.get(name) if name else None
+    if value in (None, '') or check_connection_origin(value) is not None:
+        return None
+    return name, f'{name} is an http or https URL (scheme, host, optional port and base path), or left empty'
 
 
 def pem_problem(field: str, value: Any) -> Optional[str]:
@@ -1712,6 +1962,26 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         raise CredentialTypeError(
             f'{where}: bodyTargets names where a body names a target, but the type has no {name}.scopes'
         )
+    # Patterns only where a scope is a path segment the object path judges
+    # strictly, before any rule (a bucket, a container); the engine says the same
+    scope_patterns = schema.get('scopePatterns', False)
+    if not isinstance(scope_patterns, bool):
+        raise CredentialTypeError(f'{where} has a "scopePatterns" that is not true or false')
+    if scope_patterns and not object_paths:
+        raise CredentialTypeError(
+            f'{where} has "scopePatterns" but no "objectPaths": a pattern names the scope an object path starts with'
+        )
+    # The account's listing, filtered to a grant's patterns: one the relay knows, on a type that takes patterns
+    scope_listing = schema.get('scopeListing', '')
+    if not isinstance(scope_listing, str) or (scope_listing and scope_listing not in LISTINGS):
+        raise CredentialTypeError(
+            f'{where} has a "scopeListing" that names no listing the proxy filters '
+            '(s3-list-buckets or azure-list-containers)'
+        )
+    if scope_listing and not scope_patterns:
+        raise CredentialTypeError(
+            f'{where} has "scopeListing" but no "scopePatterns": a listing is filtered to the connection\'s patterns'
+        )
 
     # Step 7: the named built-ins: its usage parser, whether it asks a stream
     # for its usage, and its OAuth flows
@@ -1783,6 +2053,12 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     # Step 8d: its store's own TLS (O7): a CA, and on a signing type the switch that turns the check off
     tls = _tls(schema, where, fields, placements)
 
+    # Step 8e: a field where a connection may name its own origin (a self-hosted endpoint, an emulator)
+    custom_origin_field = _custom_origin(schema, where, fields, placements)
+
+    # Step 8f: the port a connection's own URL goes to when it names none
+    default_port = _default_port(schema, where, origin_field, placements)
+
     # Step 9: what its rules judge is what the relay holds when it judges: a
     # request is judged before a token is minted (with a stand-in where the
     # minted fields go, so a refused request mints nothing) and before it is
@@ -1819,7 +2095,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
             )
 
     # Step 9: its Test (R344 group 4b): requests a person asks for, of a form the proxy can send
-    rule_set = RuleSet(allow, deny, scoped)
+    rule_set = RuleSet(allow, deny, scoped, scope_patterns)
     # Absent is none; present, even null, is read (the engine refuses "test": null too)
     test = _read_test(schema, 'test', f'{where}: test', transport, scoped, listing=False)
     test_list = _read_test(schema, 'testList', f'{where}: testList', transport, scoped, listing=True)
@@ -1835,6 +2111,9 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         body_targets=body_targets,
         object_paths=object_paths,
         tls=tls,
+        custom_origin_field=custom_origin_field,
+        scope_listing=scope_listing,
+        default_port=default_port,
         origin=fixed,
         origin_field=origin_field,
         client_base=client_base,
@@ -2488,6 +2767,12 @@ def _transport(
         raise CredentialTypeError(f'{where}: a grpc type has no objectPaths (its paths are fixed methods)')
     if 'tls' in schema:
         raise CredentialTypeError(f'{where} has the transport grpc, which has no "tls"')
+    if 'customOrigin' in schema:
+        raise CredentialTypeError(f'{where} has the transport grpc, which has no "customOrigin"')
+    if 'scopePatterns' in schema:
+        raise CredentialTypeError(f'{where} has the transport grpc, which has no "scopePatterns"')
+    if 'scopeListing' in schema:
+        raise CredentialTypeError(f'{where} has the transport grpc, which has no "scopeListing"')
     if usage:
         raise CredentialTypeError(f'{where}: a grpc type has no usage parser')
     if any(rule.query or rule.query_names is not None for rule in (*(allow or ()), *deny)):

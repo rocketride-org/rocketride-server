@@ -235,8 +235,13 @@ TEST_CASE("file::Selections") {
 
     SECTION("Items as a path string or a {path} object") {
         // The server stores an include or exclude item as its path string;
-        // older pipelines store {path, flags...}. Both read the same
-        const auto &base = testPath();
+        // older pipelines store {path, flags...}. Both read the same.
+        // Relative paths, as the engine asks: a selection reads every item
+        // without its leading separator (addPattern), and the scan asks with
+        // its entry stack's relative path (Url::toPath on a pipe). An
+        // absolute testPath() matched only on Windows, whose "C:" has no
+        // leading separator to strip; on Linux its "/" never matched (R358)
+        const file::Path base{"selections"};
         json::Value service;
         service["include"][0] = (Text)(base / "strings/*");
         service["include"][1]["path"] = (Text)(base / "objects/*");

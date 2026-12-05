@@ -26,10 +26,49 @@
 # ------------------------------------------------------------------------------
 from typing import Any, Dict, Mapping
 
+from rocketlib import warning
+
 from ai.common.store import StoreGlobalBase
 
 # How long one request to Qdrant may take, in seconds
 REQUEST_TIMEOUT = 60
+
+# The version check's words, as qdrant_client's own check says them
+NO_SERVER_VERSION = 'Failed to obtain server version. Unable to check client-server compatibility.'
+INCOMPATIBLE = (
+    'Qdrant client version {client} is incompatible with server version {server}. '
+    'Major versions should match and minor version difference must not exceed 1.'
+)
+
+
+def warn_if_incompatible(client: Any) -> None:
+    """
+    Warn when the Qdrant server's version is one this client does not support, as qdrant_client's own check does.
+
+    The server's version comes from ``GET /`` on the control's client, so
+    the request carries the proxy's hooks like every other. The SDK's own
+    check (``check_compatibility``) sends it with a bare ``httpx.get``,
+    which takes none of the client's TLS or proxy settings, so it stays
+    off. Like the SDK's, the check only warns and never raises: a server
+    that does not answer, or answers with no version, is reported as such.
+
+    Args:
+        client: The control's Qdrant client.
+    """
+    try:
+        from importlib.metadata import version
+
+        from qdrant_client.common.version_check import is_compatible
+
+        client_version = version('qdrant-client')
+        server_version = client.info().version
+    except Exception:
+        warning(NO_SERVER_VERSION)
+        return
+    if not server_version:
+        warning(NO_SERVER_VERSION)
+    elif not is_compatible(client_version, server_version):
+        warning(INCOMPATIBLE.format(client=client_version, server=server_version))
 
 
 class IGlobal(StoreGlobalBase):
@@ -50,9 +89,11 @@ class IGlobal(StoreGlobalBase):
     client: Any = None
 
     def beginGlobal(self) -> None:
-        """Start the store cache and build the control's Qdrant client."""
+        """Start the store cache, build the control's Qdrant client, and check the server's version beside the start."""
         super().beginGlobal()
         self.client = self._connect()
+        # In the background, as the SDK's own check ran: the start never waits on it
+        self.process.thread(warn_if_incompatible, self.client, name='qdrant-version-check', daemon=True)
 
     def _connect(self) -> Any:
         """
@@ -70,11 +111,13 @@ class IGlobal(StoreGlobalBase):
         engine's ``HTTPS_PROXY``.
 
         No ``api_key`` is given: the proxy drops any ``api-key`` header a
-        client sends and writes the connection's own, and the client warns
-        about a key on the plain-HTTP hop to the proxy. ``port=None`` keeps
-        the client from adding Qdrant's 6333 to a proxy URL that names no
-        port, and the version check is off because it asks for ``/``, which
-        is no collection's path.
+        client sends and writes the connection's own (none for a keyless
+        connection), and the client warns about a key on the plain-HTTP hop
+        to the proxy. ``port=None`` keeps the client from adding Qdrant's
+        6333 to a proxy URL that names no port. The SDK's version check is
+        off: it sends ``GET /`` with a bare ``httpx.get`` that takes none of
+        these settings; :func:`warn_if_incompatible` makes the same check on
+        this client instead (the type allows exactly ``GET /``).
 
         Returns:
             The client.

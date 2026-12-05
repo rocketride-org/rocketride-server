@@ -105,6 +105,9 @@ class EventMixin(DAPClient):
         # closes; a traceId never is, so an event that arrives after its pipe
         # closed never reaches the next pipe opened on the same slot.
         self._sse_pipe_callbacks: Dict[str, Callable] = {}
+        # The SDK's own listeners for server events (DVR sessions), heard
+        # before the caller's on_event (subscribe_events)
+        self._event_subscribers: List[Callable[[Dict[str, Any]], None]] = []
         # Reference-counted monitor subscriptions: key_string → {event_type: ref_count}
         self._monitor_keys: Dict[str, Dict[str, int]] = {}
 
@@ -310,6 +313,15 @@ class EventMixin(DAPClient):
                 except Exception as e:
                     self.debug_message(f'Error in SSE callback for trace {trace_id}: {e}')
 
+        # The SDK's own sessions hear the event first (a LogEventStream
+        # delivers its stream's live events itself). A listener's failure
+        # never reaches the connection or the other listeners.
+        for listener in list(self._event_subscribers):
+            try:
+                listener(message)
+            except Exception as e:
+                self.debug_message(f'Error in an event subscriber for {event_type} (seq {seq_num}): {e}')
+
         # Call user-provided event handler if available
         if self._caller_on_event is not None:
             try:
@@ -317,6 +329,28 @@ class EventMixin(DAPClient):
             except Exception as e:
                 # Log errors but don't let user code break the connection
                 self.debug_message(f'Error in user event handler for {event_type} (seq {seq_num}): {e}')
+
+    def subscribe_events(self, listener: Callable[[Dict[str, Any]], None]) -> Callable[[], None]:
+        """
+        Hear every server event this client receives, beside the caller's own ``on_event``.
+
+        For the SDK's own sessions: a ``LogEventStream`` takes its stream's
+        live events from here, so a host never has to route them in.
+
+        Args:
+            listener: Called synchronously with each event message, in arrival order.
+
+        Returns:
+            A function that removes the listener.
+        """
+        self._event_subscribers.append(listener)
+
+        def unsubscribe() -> None:
+            """Remove the listener; a second call does nothing."""
+            if listener in self._event_subscribers:
+                self._event_subscribers.remove(listener)
+
+        return unsubscribe
 
     def _register_sse_pipe(self, trace_id: str, callback: Callable) -> None:
         """Register a pipe-scoped SSE callback under its request tree's traceId. Called by DataPipe after open()."""

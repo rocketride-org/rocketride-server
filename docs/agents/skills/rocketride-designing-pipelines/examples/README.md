@@ -20,8 +20,9 @@ Flow: `chat_1 → embedding_1 → qdrant_1 → llm_1 → response_1`
 | llm_1 | llm_openai | `questions` → `answers` | answer with context (profile `openai-4o`) |
 | response_1 | response_answers | `answers` → — | return the answer |
 
-Notes: the query embedding model must match the one used to ingest the docs. The LLM key is
-`${ROCKETRIDE_OPENAI_KEY}`. Ingest the docs first with `document-ingestion.pipe`.
+Notes: the query embedding model must match the one used to ingest the docs. The LLM key is an
+OpenAI connection, chosen for `llm_1` in Settings > Agent Connections. Ingest the docs first with
+`document-ingestion.pipe`.
 
 ---
 

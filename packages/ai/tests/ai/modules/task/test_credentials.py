@@ -82,6 +82,7 @@ from ai.modules.task.task_credentials import (
     env_scope_refusals,
     is_dev_key,
     ladder_account,
+    needs_beyond,
     node_scopes,
     requirement,
     pipeline_key,
@@ -1347,6 +1348,95 @@ async def test_the_node_carries_its_resolved_value_and_the_stored_config_never_d
     assert all('credential' not in (component.get('config') or {}) for component in control.pipeline['components'])
 
 
+def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_it(monkeypatch):
+    """O14/A9: the stored pin never goes to the engine as stored; the key goes while the connection is the old store."""
+    from types import SimpleNamespace
+
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_control import TaskControl
+
+    monkeypatch.setattr(
+        task_credentials,
+        'load_credential_types',
+        lambda: {
+            's3': {
+                'properties': [
+                    {'name': 'accessKeyId', 'path': 'accessKeyId'},
+                    {'name': 'secretAccessKey', 'path': 'secretAccessKey', 'secret': True},
+                ]
+            }
+        },
+    )
+    pin = {'key': 'http://127.0.0.1:9000/{=accessKeyId}', 'store': ['127.0.0.1:9000']}
+
+    def connection(origin):
+        return AccountRef(
+            row_id='r',
+            scope='user',
+            provider='s3',
+            name='Store',
+            origin=origin,
+            fields={'accessKeyId': 'minio-id'},
+            scopes=(),
+        )
+
+    control = SimpleNamespace(
+        credentials={
+            'same_1': NodeCredential(connection('http://127.0.0.1:9000'), NodeScopes((), ('photos',)), {'url': 'x'}),
+            'moved_1': NodeCredential(connection('http://127.0.0.1:9001'), NodeScopes((), ('photos',)), {'url': 'x'}),
+        }
+    )
+    components = [{'id': 'same_1'}, {'id': 'moved_1'}, {'id': 'plain_1'}]
+    entries = [{'buckets': ['photos'], 'stateKey': dict(pin)} for _ in components]
+
+    TaskControl._with_credentials(control, entries, components)
+
+    # The old store: the key the old node made; another store: no key, so the node keys by its buckets
+    assert entries[0]['stateKey'] == 'http://127.0.0.1:9000/minio-id'
+    assert 'stateKey' not in entries[1]
+    # A node with no credential carries neither the pin nor a key
+    assert entries[2] == {'buckets': ['photos']}
+
+
+def test_a_pin_follows_the_endpoint_the_proxy_routes_to_and_fills_the_access_key_id_only(monkeypatch):
+    """The store a pin holds for is judged where the proxy sends the connection; a pin naming another field gives no key."""
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_credentials import fill_state_key
+
+    monkeypatch.setattr(
+        task_credentials,
+        'load_credential_types',
+        lambda: {
+            's3': {
+                'properties': [
+                    {'name': 'endpoint', 'path': 'endpoint'},
+                    {'name': 'region', 'path': 'region'},
+                    {'name': 'accessKeyId', 'path': 'accessKeyId'},
+                    {'name': 'secretAccessKey', 'path': 'secretAccessKey', 'secret': True},
+                ]
+            }
+        },
+    )
+    pin = {'key': 'http://127.0.0.1:9000/{=accessKeyId}', 'store': ['127.0.0.1:9000']}
+
+    def connection(origin, **fields):
+        return AccountRef(
+            row_id='r', scope='user', provider='s3', name='Store', origin=origin, fields=fields, scopes=()
+        )
+
+    # Saved with its endpoint in a field and no origin of its own: the proxy sends it there, so the pin holds
+    fresh = connection('', endpoint='http://127.0.0.1:9000', accessKeyId='minio-id')
+    assert fill_state_key(pin, fresh) == 'http://127.0.0.1:9000/minio-id'
+    # The endpoint field wins over a saved origin, as at the proxy: another store, no key
+    moved = connection('http://127.0.0.1:9000', endpoint='http://127.0.0.1:9001', accessKeyId='minio-id')
+    assert fill_state_key(pin, moved) is None
+    # A pin naming any field but the access key ID gives no key, even a plain one the connection holds
+    other = {'key': 'http://127.0.0.1:9000/{=region}', 'store': ['127.0.0.1:9000']}
+    assert fill_state_key(other, connection('', endpoint='http://127.0.0.1:9000', region='us-east-1')) is None
+
+
 #: A secure parameter's value once the deployment secret decrypts it: what no task file may ever hold.
 PLAIN_SECRET = 'decrypted-api-key-5ec7e7-never-in-a-task-file'
 
@@ -2236,6 +2326,26 @@ async def test_a_keyring_that_stops_answering_leaves_the_rest_unchecked_and_a_ch
 
 
 @pytest.mark.asyncio
+async def test_a_second_component_of_the_same_id_keeps_its_own_errors_and_adds_no_entry(stores, keyring):
+    # R357: the errors are what they were before the bindings; the answer keeps one entry per id, the first's
+    alone = await _bindings([_node('store_1', collection='a/b')])
+    twice = await _bindings([_node('store_1'), _node('store_1', collection='a/b')])
+
+    assert [entry['id'] for entry in twice.bindings] == ['store_1']
+    assert alone.errors and all(error in twice.errors for error in alone.errors)
+
+
+@pytest.mark.asyncio
+async def test_a_second_component_of_the_same_id_never_writes_its_lookup_into_the_firsts_entry(stores, keyring):
+    # The first is bound; the second, under the same id, asks for a collection the connection
+    # does not list. Its error stands, but the one entry the answer keeps is the first's own
+    check = await _bindings([_node('store_1'), _node('store_1', collection='elsewhere')])
+
+    assert check.bindings == [_entry(status='bound', level='user', connection={'id': 'row-1', 'name': 'work'})]
+    assert any('needs additional access' in error['message'] for error in check.errors)
+
+
+@pytest.mark.asyncio
 async def test_a_node_refused_for_its_own_settings_or_rule_6_is_not_looked_up(stores, keyring, monkeypatch):
     check = await _bindings([_node('store_1', collection='a/b'), _node('store_2')])
     assert [(entry['id'], entry['status'], entry.get('reason')) for entry in check.bindings] == [
@@ -2340,3 +2450,51 @@ async def test_a_connection_whose_value_agrees_is_bound(matched, keyring):
 
     assert check.errors == []
     assert [entry['status'] for entry in check.bindings] == ['bound']
+
+
+# ==== Scope patterns: a node's buckets, and its connection's ===========================
+
+
+def _buckets_type():
+    from ai.egress.credential_types import parse_type
+
+    from ...egress.types_fixture import bearer
+
+    return parse_type(
+        'buckets',
+        bearer(
+            scoped=True, allow=[{'url': '^/c/($scopes)/.'}], objectPaths=['/c/{scope}/{object*}'], scopePatterns=True
+        ),
+    )
+
+
+def test_a_run_starts_with_a_bucket_its_connections_pattern_names_and_names_one_it_does_not():
+    ctype = _buckets_type()
+    scopes = NodeScopes((), ('logs-a', 'logs-*', 'other'))
+    assert needs_beyond(ctype, ['logs-*'], scopes) == ['other']
+    assert needs_beyond(ctype, ['*'], scopes) == []
+    # a node's pattern within another is not judged: only the same one or "*" covers it
+    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-b*',))) == ['logs-b*']
+
+
+def test_a_nodes_pattern_is_checked_where_its_type_takes_them_and_is_a_name_elsewhere():
+    taking = CredentialDecl('buckets', (ScopeField('bucket'),), None, False, (), True)
+    assert node_scopes(taking, {'bucket': ['logs-*', 'plain']}, 'store_1').targets == ('logs-*', 'plain')
+    with pytest.raises(TaskError) as refused:
+        node_scopes(taking, {'bucket': 'logs-[a'}, 'store_1')
+    assert 'bucket holds a pattern where a "[" opens a class it never closes' in str(refused.value)
+    # a type that takes none: "logs-[a" is the name it spells
+    plain = CredentialDecl('qdrant', (ScopeField('collection'),), None, False)
+    assert node_scopes(plain, {'collection': 'logs-[a'}, 'store_1').targets == ('logs-[a',)
+
+
+def test_a_declaration_carries_whether_its_type_takes_patterns():
+    from ai.egress.credential_types import CredentialTypes
+
+    service = {'credentials': {'type': 'buckets', 'scopes': [{'field': 'bucket'}]}, 'properties': []}
+    schema = {'properties': [{'name': 'bucket', 'path': 'bucket', 'type': 'string'}]}
+    # the type as the engine resolves it: a scopes field, so the node's bucket field may name one
+    scopes = {'name': 'scopes', 'path': 'scopes', 'type': 'array', 'item': {'name': 'bucket', 'type': 'string'}}
+    schemas = {'buckets': {'properties': [scopes]}}
+    decl = credential_decl(service, schema, CredentialTypes([_buckets_type()]), schemas=schemas)
+    assert decl.patterns is True

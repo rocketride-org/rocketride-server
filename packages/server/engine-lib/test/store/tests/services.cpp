@@ -962,13 +962,22 @@ TEST_CASE("store::Services::credentialTypes") {
 
         const auto &qdrant = (*types)["qdrant"];
         CHECK(qdrant["origin"] == "$url");
-        REQUIRE(qdrant["properties"].size() == 3u);
+        REQUIRE(qdrant["properties"].size() == 4u);
         CHECK(qdrant["properties"][0]["path"] == "url");
         CHECK(qdrant["properties"][1]["path"] == "apikey");
+        // A keyless Qdrant: its key is not required, and its placement is optional
+        CHECK(qdrant["properties"][1]["secret"] == true);
+        CHECK_FALSE(qdrant["properties"][1].isMember("required"));
+        CHECK(qdrant["auth"][0]["optional"] == true);
         CHECK(qdrant["properties"][2]["path"] == "scopes");
         CHECK(qdrant["properties"][2]["item"]["path"] == "scopes[].collection");
-        REQUIRE(qdrant["allow"].size() == 1u);
+        // A private CA, trusted beside the usual roots
+        CHECK(qdrant["properties"][3]["path"] == "caCertificate");
+        CHECK(qdrant["tls"] == R"js({ "ca": "$caCertificate" })js"_json);
+        REQUIRE(qdrant["allow"].size() == 2u);
         CHECK(qdrant["allow"][0]["url"] == "^/collections/($scopes)(/|$)");
+        // The server's version, at exactly GET /
+        CHECK(qdrant["allow"][1] == R"js({ "url": "^/$", "method": "GET" })js"_json);
 
         // Its body targets pass through as authored
         CHECK(qdrant["bodyTargets"] == R"js([
@@ -1165,11 +1174,21 @@ TEST_CASE("store::Services::credentialTypes") {
             CHECK_FALSE(type.isMember("deny"));
             CHECK_FALSE(type.isMember("usage"));
 
-            // The one shared API key field, secret and required
-            REQUIRE(type["properties"].size() == 1u);
+            // The one shared API key field, secret and required; reducto
+            // and twelvelabs also take a connection's own endpoint
+            // (customOrigin), a plain field
+            const bool custom = Text{tool.name} == "reducto" ||
+                                Text{tool.name} == "twelvelabs";
+            REQUIRE(type["properties"].size() == (custom ? 2u : 1u));
             CHECK(type["properties"][0]["path"] == "apikey");
             CHECK(type["properties"][0]["secret"] == true);
             CHECK(type["properties"][0]["required"] == true);
+            if (custom) {
+                CHECK(type["properties"][1]["path"] == "customEndpoint");
+                CHECK_FALSE(type["properties"][1].isMember("secret"));
+                CHECK(type["customOrigin"] == "$customEndpoint");
+            } else
+                CHECK_FALSE(type.isMember("customOrigin"));
         }
     }
 
@@ -1530,6 +1549,10 @@ TEST_CASE("store::Services::credentialTypes") {
              "has the transport grpc, which has no \"clientBase\""},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "usage": "openai" })js"_json,
              "has the transport grpc, which has no \"usage\" parser"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "scopePatterns": false })js"_json,
+             "has the transport grpc, which has no \"scopePatterns\""},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "scopeListing": "" })js"_json,
+             "has the transport grpc, which has no \"scopeListing\""},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"],
                     "bodyTargets": [{ "url": "^/c/", "method": "POST", "paths": ["/a"] }] })js"_json,
              "has the transport grpc, which has no \"bodyTargets\""},
@@ -2975,6 +2998,9 @@ TEST_CASE("store::Services::credentialTypes") {
              "has a \"tls\" verify, which only a type whose requests are "
              "signed may name: any other would send its secret to whoever "
              "answers"},
+            {R"js({"ca": "$url", "verify": "$url"})js"_json,
+             "has a \"tls\" whose ca and verify both read $url: a CA's text "
+             "and the verify switch are two fields"},
             {R"js({"ca": "$nope"})js"_json,
              "reads $nope, which is none of its fields"},
             {R"js({"ca": "$apikey"})js"_json,
@@ -2985,6 +3011,210 @@ TEST_CASE("store::Services::credentialTypes") {
             INFO(tls.toStyledString());
             auto type = ownType();
             type["tls"] = tls;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+    }
+
+    SECTION("a customOrigin member is checked in the proxy's words") {
+        // A connection's own origin. The proxy's CUSTOM_ORIGIN_TAKEN and
+        // CUSTOM_ORIGIN_REFUSED (test_credential_types.py) are the same lists,
+        // and its _custom_origin refuses each in these words. The fixture type
+        // is a plain one (url, apikey secret), with host in a group
+        const auto node = [](const json::Value &custom) {
+            auto type = ownType();
+            type["customOrigin"] = custom;
+            auto grouped = credentialNode(type);
+            grouped["propertyDefinitions"]["fx.host"] =
+                R"js({ "type": "string", "title": "Host" })js"_json;
+            grouped["propertyDefinitions"]["fx.more"] =
+                R"js({ "title": "More", "properties": ["fx.host"] })js"_json;
+            grouped["credentials"]["properties"].append("fx.more");
+            return grouped;
+        };
+        const std::vector<json::Value> taken{
+            R"js("$url")js"_json,
+        };
+        for (const auto &custom : taken) {
+            INFO(custom.toStyledString());
+            REQUIRE_NO_ERROR(resolveDefinition(node(custom)));
+        }
+
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js("url")js"_json,
+             "has a \"customOrigin\" that is not \"$field\""},
+            {R"js("$")js"_json,
+             "has a \"customOrigin\" that is not \"$field\""},
+            {R"js(7)js"_json, "has a \"customOrigin\" that is not \"$field\""},
+            {R"js("$nope")js"_json, "reads $nope, which is none of its fields"},
+            {R"js("$apikey")js"_json,
+             "has a \"customOrigin\" that reads $apikey, a field with "
+             "\"secret\": true - an origin is a plain field"},
+            // a connection's fields are kept by path: one in a group would
+            // never be read
+            {R"js("$host")js"_json,
+             "has a \"customOrigin\" that reads $host, which is not one "
+             "top-level field of the type"},
+        };
+        for (const auto &[custom, refusal] : refused) {
+            INFO(custom.toStyledString());
+            REQUIRE_ERROR(resolveDefinition(node(custom)), Ec::InvalidParam,
+                          refusal.c_str());
+        }
+    }
+
+    SECTION("a defaultPort member is checked in the proxy's words") {
+        // The port a connection's own URL goes to when it names none. The
+        // proxy's DEFAULT_PORT_TAKEN and DEFAULT_PORT_REFUSED
+        // (test_credential_types.py) are the same lists, and its _default_port
+        // refuses each in these words. The fixture type's origin is "$url".
+        // One port for every scheme, or an object of them by scheme
+        for (const auto &port :
+             {R"js(6333)js"_json, R"js(1)js"_json, R"js(65535)js"_json,
+              R"js({"http": 19530})js"_json, R"js({"https": 8443})js"_json,
+              R"js({"http": 19530, "https": 443})js"_json}) {
+            INFO(port.toStyledString());
+            auto type = ownType();
+            type["defaultPort"] = port;
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::string notAPort =
+            "has a \"defaultPort\" that is neither a port from 1 to 65535 nor "
+            "an object of them by scheme";
+        const std::string schemes =
+            "has a \"defaultPort\" whose schemes are not one or both of http "
+            "and https";
+        const std::string forHttp =
+            "has a \"defaultPort\" whose port for http is not one from 1 to "
+            "65535";
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js(0)js"_json, notAPort},
+            {R"js(65536)js"_json, notAPort},
+            {R"js(-1)js"_json, notAPort},
+            {R"js(6333.0)js"_json, notAPort},
+            {R"js("6333")js"_json, notAPort},
+            {R"js(true)js"_json, notAPort},
+            {R"js(null)js"_json, notAPort},
+            {R"js([6333])js"_json, notAPort},
+            {R"js({})js"_json, schemes},
+            {R"js({"ftp": 21})js"_json, schemes},
+            {R"js({"HTTP": 19530})js"_json, schemes},
+            {R"js({"http": 19530, "grpc": 1})js"_json, schemes},
+            {R"js({"http": 0})js"_json, forHttp},
+            {R"js({"http": "19530"})js"_json, forHttp},
+            {R"js({"http": 19530.0})js"_json, forHttp},
+            {R"js({"http": true})js"_json, forHttp},
+            {R"js({"http": null})js"_json, forHttp},
+            {R"js({"https": 70000})js"_json,
+             "has a \"defaultPort\" whose port for https is not one from 1 to "
+             "65535"},
+        };
+        for (const auto &[port, refusal] : refused) {
+            INFO(port.toStyledString());
+            auto type = ownType();
+            type["defaultPort"] = port;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+
+        // Only a type whose origin is a connection's field: a fixed origin
+        // names its own port
+        auto fixed = ownType();
+        fixed["origin"] = "https://api.example.com";
+        fixed["defaultPort"] = 6333;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(fixed)),
+                      Ec::InvalidParam,
+                      "has a \"defaultPort\", which only a type whose origin "
+                      "is a connection's field (\"$field\") takes");
+
+        // A login type's login lane resolves its own origin
+        auto database = loginType();
+        database["defaultPort"] = 5432;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(database)),
+                      Ec::InvalidParam,
+                      "has \"defaultPort\", which a login type (one with a "
+                      "\"protocol\") does not take");
+    }
+
+    SECTION("a scopePatterns member is checked in the proxy's words") {
+        // Whether a connection's targets may be patterns. The proxy's
+        // SCOPE_PATTERNS_TAKEN and SCOPE_PATTERNS_REFUSED
+        // (test_credential_types.py) are the same lists, each row's members set
+        // on the fixture type (url, apikey secret, scopes; its rule on
+        // ^/c/($scopes)), and its parse_type refuses each in these words
+        const std::vector<json::Value> taken{
+            R"js({"scopePatterns": true, "objectPaths": ["/c/{scope}/{object*}"]})js"_json,
+            R"js({"scopePatterns": false})js"_json,
+            R"js({"scopePatterns": false, "objectPaths": ["/c/{scope}/{object*}"]})js"_json,
+        };
+        for (const auto &members : taken) {
+            INFO(members.toStyledString());
+            auto type = ownType();
+            for (const auto &name : members.getMemberNames())
+                type[name] = members[name];
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js({"scopePatterns": "true"})js"_json,
+             "has a \"scopePatterns\" that is not true or false"},
+            {R"js({"scopePatterns": 1})js"_json,
+             "has a \"scopePatterns\" that is not true or false"},
+            {R"js({"scopePatterns": null})js"_json,
+             "has a \"scopePatterns\" that is not true or false"},
+            {R"js({"scopePatterns": true})js"_json,
+             "has \"scopePatterns\" but no \"objectPaths\": a pattern names "
+             "the scope an object path starts with"},
+        };
+        for (const auto &[members, refusal] : refused) {
+            INFO(members.toStyledString());
+            auto type = ownType();
+            for (const auto &name : members.getMemberNames())
+                type[name] = members[name];
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+    }
+
+    SECTION("a scopeListing member is checked in the proxy's words") {
+        // The account's listing the proxy filters to a connection's patterns.
+        // The proxy's SCOPE_LISTING_TAKEN and SCOPE_LISTING_REFUSED
+        // (test_credential_types.py) are the same lists, each row's members
+        // set on the fixture type, and its parse_type refuses each in these
+        // words
+        const std::vector<json::Value> taken{
+            R"js({"scopePatterns": true, "objectPaths": ["/c/{scope}/{object*}"], "scopeListing": "s3-list-buckets"})js"_json,
+            R"js({"scopePatterns": true, "objectPaths": ["/c/{scope}/{object*}"], "scopeListing": "azure-list-containers"})js"_json,
+            R"js({"scopeListing": ""})js"_json,
+        };
+        for (const auto &members : taken) {
+            INFO(members.toStyledString());
+            auto type = ownType();
+            for (const auto &name : members.getMemberNames())
+                type[name] = members[name];
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js({"scopePatterns": true, "objectPaths": ["/c/{scope}/{object*}"], "scopeListing": "gcs-list-buckets"})js"_json,
+             "has a \"scopeListing\" that names no listing the proxy filters "
+             "(s3-list-buckets or azure-list-containers)"},
+            {R"js({"scopePatterns": true, "objectPaths": ["/c/{scope}/{object*}"], "scopeListing": true})js"_json,
+             "has a \"scopeListing\" that names no listing the proxy filters "
+             "(s3-list-buckets or azure-list-containers)"},
+            {R"js({"scopeListing": "s3-list-buckets"})js"_json,
+             "has \"scopeListing\" but no \"scopePatterns\": a listing is "
+             "filtered to the connection's patterns"},
+            {R"js({"scopePatterns": false, "scopeListing": "s3-list-buckets"})js"_json,
+             "has \"scopeListing\" but no \"scopePatterns\": a listing is "
+             "filtered to the connection's patterns"},
+        };
+        for (const auto &[members, refusal] : refused) {
+            INFO(members.toStyledString());
+            auto type = ownType();
+            for (const auto &name : members.getMemberNames())
+                type[name] = members[name];
             REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
                           Ec::InvalidParam, refusal.c_str());
         }

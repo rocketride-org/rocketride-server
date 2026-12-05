@@ -925,3 +925,130 @@ async def test_an_open_whose_session_is_replaced_during_the_store_gate_starts_no
     assert (spies.checked, spies.started) == ([], [])
     assert control.dormant and control.db_approved == spies.approved
     assert engine_log == []
+
+
+# =============================================================================
+# R324: THE ANSWER GOES ONLY TO THE PRINCIPAL THAT SENT THE FRAME
+# =============================================================================
+
+
+def _signing_in_during(monkeypatch, conn, info, subcommand, error=None):
+    """The engine answers ``subcommand`` (or fails with ``error``) once a second `auth` installed ``info``."""
+    record = TaskEngine._send_data
+
+    async def send(self, request):
+        answer = await record(self, request)
+        if request['arguments'].get('subcommand') == subcommand:
+            conn._session_epoch = getattr(conn, '_session_epoch', 0) + 1
+            conn._account_info = info
+            if error is not None:
+                raise error
+        return answer
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+
+
+@pytest.mark.asyncio
+async def test_an_open_answered_after_another_person_signed_in_is_closed_and_its_pipe_id_never_sent(
+    catalog, engines, engine_log, monkeypatch
+):
+    """The open went through for the person who sent it; the next person learns no pipe id, and the pipe is
+    closed on its engine as the opener, its record retired and its binding ended: nothing is left open.
+    """
+    from ai.modules.task.types import SessionChanged
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    ended = []
+    monkeypatch.setattr(TaskEngine, 'end_binding', lambda self, correlation_id: ended.append(correlation_id))
+    _signing_in_during(monkeypatch, conn, _caller('user-b', org='org-2', developer_id='other'), 'open')
+
+    with pytest.raises(SessionChanged, match='the pipe was opened, so it was closed') as refused:
+        await _frame(conn, subcommand='open', object={'name': 'x'}, mimeType='text/plain')
+
+    assert 'pipeId' not in str(refused.value) and '1.1.7' not in str(refused.value)
+    opened, closed = engine_log
+    assert (opened['subcommand'], closed['subcommand'], closed['pipeId']) == ('open', 'close', 1)
+    assert closed['engine'] is opened['engine']
+    # The close is the opener's, under the open's request id
+    assert closed['_caller']['userId'] == 'user-a'
+    assert closed['_caller']['correlationId'] == opened['correlationId']
+    assert control.open_pipes == {}
+    assert ended == [opened['correlationId']]
+
+
+@pytest.mark.asyncio
+async def test_an_open_spanning_a_refresh_of_the_same_persons_session_keeps_its_pipe_and_answers(
+    catalog, engines, engine_log, monkeypatch
+):
+    """A token refresh leaves the person and their rights as they were: the pipe stays open and its id is sent."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    _signing_in_during(monkeypatch, conn, _caller(), 'open')
+
+    body = await _frame(conn, subcommand='open', object={'name': 'x'}, mimeType='text/plain')
+
+    assert body['pipeId'] == 1 and body['controlId'] == control.control_id
+    assert [entry['subcommand'] for entry in engine_log] == ['open']
+    assert 1 in control.open_pipes
+
+
+@pytest.mark.asyncio
+async def test_a_write_answered_after_another_person_signed_in_stands_and_sends_no_body(
+    catalog, engines, engine_log, monkeypatch
+):
+    """What the frame did stands (the bytes reached the pipe, which stays the opener's); the body does not go out."""
+    from ai.modules.task.types import SessionChanged
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    slot = await _opened(ts, conn)
+    _signing_in_during(monkeypatch, conn, _caller('user-b', org='org-2', developer_id='other'), 'write')
+
+    with pytest.raises(SessionChanged, match='its answer was not sent'):
+        await _frame(conn, subcommand='write', pipeId=slot, data=b'x')
+
+    assert [entry['subcommand'] for entry in engine_log] == ['open', 'write']
+    assert slot in control.open_pipes
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_that_narrows_the_keys_endpoints_is_a_change(catalog, engines, engine_log, monkeypatch):
+    """The same person on a key scoped to fewer addresses may not read what the wider key's frame returned."""
+    from ai.modules.task.types import SessionChanged
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    slot = await _opened(ts, conn)
+    _signing_in_during(monkeypatch, conn, _caller(endpoints=['acme.other.*']), 'write')
+
+    with pytest.raises(SessionChanged):
+        await _frame(conn, subcommand='write', pipeId=slot, data=b'x')
+
+
+@pytest.mark.asyncio
+async def test_an_engine_error_after_another_person_signed_in_is_not_passed_on(
+    catalog, engines, engine_log, monkeypatch
+):
+    """The engine's error speaks of the opener's pipe and data: the next person hears only that the session changed."""
+    from ai.modules.task.types import SessionChanged
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    slot = await _opened(ts, conn)
+    _signing_in_during(
+        monkeypatch,
+        conn,
+        _caller('user-b', org='org-2', developer_id='other'),
+        'write',
+        error=RuntimeError('invoice-2026.pdf failed in parse_1'),
+    )
+
+    with pytest.raises(SessionChanged) as refused:
+        await _frame(conn, subcommand='write', pipeId=slot, data=b'x')
+    assert 'invoice' not in str(refused.value)
