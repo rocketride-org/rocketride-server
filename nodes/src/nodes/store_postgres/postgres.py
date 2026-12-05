@@ -137,7 +137,19 @@ class Store(PgVectorStoreBase):
         # Reads must not hold transactions between calls. Serialize this
         # connection so SET LOCAL and its query cannot overlap another caller.
         self.client.autocommit = True
-        register_vector(self.client)
+        try:
+            register_vector(self.client)
+        except psycopg2.ProgrammingError as error:
+            # pgvector's own words when the extension is not installed in this database; anything else is raised as is
+            if 'vector type not found' not in str(error):
+                raise
+            self.client.close()
+            self.client = None
+            raise RuntimeError(
+                f'The pgvector extension is not installed in the database {self.database!r}, which this node needs: '
+                "the database's operator installs it there (CREATE EXTENSION vector), then the node works as it is. "
+                "The connection's Test in Agent Connections reports whether pgvector is installed."
+            ) from None
 
         return
 

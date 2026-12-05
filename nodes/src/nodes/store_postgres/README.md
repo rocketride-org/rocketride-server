@@ -54,8 +54,11 @@ Where the server is and who logs in belong to the node's connection; the node
 names only the database, which the connection must allow. The database is the
 node's scope, so it is configuration, never a per-call parameter. Use a
 dedicated database or role when you want the retrieval corpus to have separate
-ownership from other application tables. An error about the `vector` type
-means pgvector is not available in the selected database.
+ownership from other application tables. When pgvector is not installed in
+the selected database, the node stops at its start with an error naming the
+database: the database's operator installs it there (`CREATE EXTENSION
+vector`), and the connection's Test in Agent Connections reports whether
+pgvector is installed.
 
 ### Table
 

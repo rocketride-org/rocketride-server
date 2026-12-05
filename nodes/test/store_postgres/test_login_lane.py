@@ -181,6 +181,33 @@ def test_a_store_connects_through_db_connect_then_registers_the_vector_type(node
     assert not [name for name in ('host', 'port', 'user', 'password') if hasattr(store, name)]
 
 
+class _ProgrammingError(Exception):
+    """psycopg2.ProgrammingError, a real exception class for the stand-in driver."""
+
+
+def test_a_database_without_pgvector_is_named_with_the_fix_and_its_connection_closed(node):
+    postgres, _, _, psycopg2 = node
+    psycopg2.ProgrammingError = _ProgrammingError
+    postgres.register_vector.side_effect = _ProgrammingError('vector type not found in the database')
+    server = MagicMock(name='server')
+
+    with pytest.raises(RuntimeError) as refused:
+        postgres.Store(LOGICAL_TYPE, _settings(), {}, server)
+
+    message = str(refused.value)
+    assert "'sales'" in message and 'CREATE EXTENSION vector' in message and 'Agent Connections' in message
+    server.db_connect.return_value.close.assert_called_once_with()
+
+
+def test_another_driver_error_at_registration_is_raised_as_it_is(node):
+    postgres, _, _, psycopg2 = node
+    psycopg2.ProgrammingError = _ProgrammingError
+    postgres.register_vector.side_effect = _ProgrammingError('permission denied for table pg_type')
+
+    with pytest.raises(_ProgrammingError, match='permission denied'):
+        postgres.Store(LOGICAL_TYPE, _settings(), {}, MagicMock(name='server'))
+
+
 def test_through_the_real_gateway_psycopg2_gets_the_login_and_under_spawn_the_token(node):
     postgres, _, _, psycopg2 = node
     with gateway():
