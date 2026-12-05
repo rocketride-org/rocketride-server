@@ -562,6 +562,13 @@ interface LoginLifecycleOperation {
 	settled: boolean;
 	accepted: boolean;
 	onConnectedPublished: boolean;
+	/**
+	 * The caller's side of the connect: true once the SDK's own listeners are
+	 * done and the caller's onConnected is told (or would be, with none set).
+	 * onDisconnected is told only after it: a listener that ends the login
+	 * must not give the caller a disconnect with no connect before it.
+	 */
+	callerConnected: boolean;
 	onDisconnectedPublished: boolean;
 }
 
@@ -920,6 +927,7 @@ export class RocketRideClient extends DAPClient {
 			settled: false,
 			accepted: false,
 			onConnectedPublished: false,
+			callerConnected: false,
 			onDisconnectedPublished: false,
 		};
 	}
@@ -1043,6 +1051,7 @@ export class RocketRideClient extends DAPClient {
 			// a connection that is no longer the client's
 			this._assertCurrentOperation(operation);
 		}
+		operation.callerConnected = true;
 		if (this._callerOnConnected) {
 			try {
 				await this._callerOnConnected(connectionInfo);
@@ -1061,7 +1070,7 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	private _claimDisconnectedPublication(operation: LoginLifecycleOperation): boolean {
-		if (!this._isCurrentOperation(operation) || !operation.onConnectedPublished || operation.onDisconnectedPublished) return false;
+		if (!this._isCurrentOperation(operation) || !operation.callerConnected || operation.onDisconnectedPublished) return false;
 		operation.onDisconnectedPublished = true;
 		return true;
 	}

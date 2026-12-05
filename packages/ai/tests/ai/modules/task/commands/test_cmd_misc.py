@@ -548,19 +548,23 @@ async def test_on_rrext_validate_moves_a_stored_secret_into_secure_parameters():
     branch_secret = 'kb-1'
     unselected_secret = 'ku-1'
     root_secret = 'kr-1'
-    # chroma: a store whose key is its own config, under its cloud branch (qdrant's and milvus's are their connections')
+    # memory_persistent: a node whose secret is its own config, under its redis branch (the stores' keys,
+    # chroma's included, are their connections')
     pipeline = {
         'source': 'q1',
         'components': [
             {
                 'id': 'q1',
-                'provider': 'chroma',
-                'config': {'profile': 'cloud', 'cloud': {'host': 'api.trychroma.com', 'apikey': branch_secret}},
+                'provider': 'memory_persistent',
+                'config': {
+                    'backend': 'redis',
+                    'redis': {'redis_host': 'redis.example.com', 'redis_password': branch_secret},
+                },
             },
             {
                 'id': 'q2',
-                'provider': 'chroma',
-                'config': {'profile': 'local', 'local': {'host': 'localhost'}, 'cloud': {'apikey': unselected_secret}},
+                'provider': 'memory_persistent',
+                'config': {'backend': 'memory', 'redis': {'redis_password': unselected_secret}},
             },
             {'id': 'd1', 'provider': 'tool_deepl', 'config': {'apikey': root_secret, 'targetLang': 'DE'}},
         ],
@@ -575,12 +579,14 @@ async def test_on_rrext_validate_moves_a_stored_secret_into_secure_parameters():
         assert secret not in json.dumps(body), f'{secret} is in plaintext somewhere in the response'
 
     keyed, unselected, deepl = (c['config'] for c in body['pipeline']['components'])
-    assert 'apikey' not in keyed['cloud'], 'the branch secret must leave its stored position'
-    assert keyed['secureParameters']['secure'] == ['cloud.apikey'], 'registered and reported by its stored path'
+    assert 'redis_password' not in keyed['redis'], 'the branch secret must leave its stored position'
+    assert keyed['secureParameters']['secure'] == ['redis.redis_password'], 'registered and reported by its stored path'
     assert isinstance(keyed['secureParameters']['token'], str) and keyed['secureParameters']['token']
-    assert keyed['cloud']['host'] == 'api.trychroma.com', 'plain leaves stay where they are'
-    assert 'apikey' not in unselected['cloud'], 'a secret under the unselected branch block is a stored secret too'
-    assert unselected['secureParameters']['secure'] == ['cloud.apikey']
+    assert keyed['redis']['redis_host'] == 'redis.example.com', 'plain leaves stay where they are'
+    assert 'redis_password' not in unselected['redis'], (
+        'a secret under the unselected branch block is a stored secret too'
+    )
+    assert unselected['secureParameters']['secure'] == ['redis.redis_password']
     assert 'apikey' not in deepl, 'the root secret must leave its stored position'
     assert deepl['secureParameters']['secure'] == ['apikey']
     assert deepl['targetLang'] == 'DE'

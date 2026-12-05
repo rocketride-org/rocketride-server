@@ -328,6 +328,9 @@ class CredentialDecl:
         patterns: The type takes patterns (``scopePatterns``): a target the
             node's config names may be one (``logs-*``), checked as a
             pattern and not against ``rule``.
+        needs: What the node needs of its database (``needs``,
+            :data:`KNOWN_NEEDS`): a connection's Test run for the node fails
+            a database that lacks it.
     """
 
     type: str
@@ -337,6 +340,7 @@ class CredentialDecl:
     login: bool = field(default=False, compare=False)
     matches: Tuple[Tuple[str, str], ...] = ()
     patterns: bool = field(default=False, compare=False)
+    needs: Tuple[str, ...] = field(default=(), compare=False)
 
 
 def _short_name(value: Any, what: str) -> str:
@@ -583,7 +587,50 @@ def credential_decl(
     matches = _read_matches(block.get('matches'), kind, table.get(kind), resolved)
     ctype = table.get(kind)
     patterns = ctype is not None and ctype.scope_patterns
-    return CredentialDecl(kind, tuple(scopes), rule, login, matches, patterns)
+    needs = _read_needs(block.get('needs'), kind, ctype)
+    return CredentialDecl(kind, tuple(scopes), rule, login, matches, patterns, needs)
+
+
+#: What a node may declare it needs of its database, and the login protocol that can meet each.
+KNOWN_NEEDS = {'pgvector': 'postgres'}
+
+
+def _read_needs(raw: Any, kind: str, ctype: Any) -> Tuple[str, ...]:
+    """
+    A block's ``needs``: what the node needs of its database (``["pgvector"]``), which its connection's Test checks.
+
+    The engine checks the list's shape (services.cpp, checkCredentialsBlock);
+    whether the type can meet a need is the server's check, which sees the type.
+
+    Args:
+        raw: The block's ``needs`` as authored, or None.
+        kind: The credential type.
+        ctype: The type as the proxy serves it.
+
+    Returns:
+        The needs, in the block's order; none when absent.
+
+    Raises:
+        ValueError: Not a list of :data:`KNOWN_NEEDS`, each once; or a need
+            the type cannot meet (pgvector on a connection that is not postgres).
+    """
+    if raw is None:
+        return ()
+    if (
+        not isinstance(raw, list)
+        or not all(isinstance(need, str) and need in KNOWN_NEEDS for need in raw)
+        or len(set(raw)) != len(raw)
+    ):
+        raise ValueError(
+            f'"{CREDENTIALS_BLOCK}.needs" is a list of what the node needs of its database, each once: pgvector'
+        )
+    for need in raw:
+        protocol = KNOWN_NEEDS[need]
+        if getattr(ctype, 'protocol', None) != protocol:
+            raise ValueError(
+                f'"{CREDENTIALS_BLOCK}.needs" names {need}, which only a {protocol} connection has, not a {kind} one'
+            )
+    return tuple(raw)
 
 
 def _read_matches(raw: Any, kind: str, ctype: Any, resolved: Any) -> Tuple[Tuple[str, str], ...]:
@@ -1949,6 +1996,32 @@ def fill_state_key(pin: Any, account: AccountRef) -> Optional[str]:
     return None if missing else key
 
 
+async def connection_id_of(row_id: str) -> Optional[str]:
+    """
+    The id of the connection a node runs on, as its resolved value carries it (R377); None with no keyring able to say.
+
+    The keyring computes it (``KeyringBackend.connection_id``: an HMAC of the
+    row's id under a key derived from the keyring's own master key: the OSS
+    file keyring's ``credentials.key``, the hosted keyring's master key), so it
+    is the same across the row's edits and key rotations, different for two
+    rows holding one key, and tells a node nothing that reaches another
+    connection or org. It travels only in the node's own config entry
+    (``credential``), never in an event.
+
+    Args:
+        row_id: The keyring row the node runs on.
+
+    Returns:
+        32 hex digits, or None when no keyring runs or it offers no ids.
+    """
+    backend = keyring_backend()
+    method = getattr(backend, 'connection_id', None) if backend is not None else None
+    if method is None:
+        return None
+    # A file keyring reads its key file: off the event loop
+    return await asyncio.get_running_loop().run_in_executor(None, method, row_id)
+
+
 async def resolve_credentials(control: 'TaskControl', value_of: Optional[CredentialValue]) -> None:
     """
     Resolve every node with a credential: its keyring row, its scopes and the value its config carries (spec §5).
@@ -2094,6 +2167,16 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
             missing=missing,
             pipelineKey=key,
         )
+
+    # The connection each node runs on, by an id that is the row's alone and no secret (R377):
+    # a node keys its own state by it (db_hotdata's scratch database per connection). Asked
+    # once no node is missing, so a keyring that cannot say (a file keyring whose key cannot
+    # be read) never hides the refusal above; it fails the run on its own
+    for node_id, resolved in list(credentials.items()):
+        connection = await connection_id_of(resolved.account.row_id)
+        if connection is not None:
+            value = {**resolved.value, 'connection': connection}
+            credentials[node_id] = NodeCredential(resolved.account, resolved.scopes, value)
 
     # Step 8: every node's record at once, as a new dict. Each node's scopes
     # lie within what its connection allows (Step 6, ``needs_beyond``), the

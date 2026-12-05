@@ -59,6 +59,8 @@ only to read the names of a credential's secret fields (``rrext_credentials``
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import threading
 from dataclasses import dataclass, field
@@ -222,6 +224,25 @@ class KeyringBackend(Protocol):
 
         Raises:
             KeyError: No such row.
+        """
+        ...
+
+    def connection_id(self, row_id: str) -> str:
+        """
+        A stable, non-secret id of a row, a node is told it runs on (R377): its own state keyed by it.
+
+        An HMAC-SHA-256 of the row's id under a key derived from the backend's
+        own master key (never the master key itself, never the row's id): the
+        same for the row whatever its secret or fields become (a rotation, an
+        edit), different for two rows holding one key, and computable only by
+        a server holding the backend's key, so a node learns nothing from it
+        that reaches another connection or another org.
+
+        Args:
+            row_id: The row's id.
+
+        Returns:
+            32 lowercase hex digits.
         """
         ...
 
@@ -476,9 +497,9 @@ class KeyringAdmin(Protocol):
             secret: Every secret field of the credential as one JSON
                 object's text: the form :func:`secret_fields` reads, ``{}``
                 for a connection whose type's key is optional and left
-                empty. One field at most for now: the proxy places one key
-                per request, so a store refuses a secret with several rather
-                than keep one no request can use.
+                empty. It may hold several fields (a login's password and its
+                read-only user's, an S3 session token): the proxy reads every
+                one.
             origin: The upstream origin it names, or ``''``; the proxy reads
                 a type's origin field instead.
             fields: Its non-secret fields.
@@ -491,8 +512,8 @@ class KeyringAdmin(Protocol):
             The new row (its ``id`` at least).
 
         Raises:
-            ValueError: An argument is not well formed (a secret with several
-                fields included), or the name is taken.
+            ValueError: An argument is not well formed (a secret that is not
+                one JSON object's text, say), or the name is taken.
         """
         ...
 
@@ -668,6 +689,58 @@ def set_keyring_backend(backend: Optional[KeyringBackend]) -> None:
     global _backend
     with _lock:
         _backend = backend
+
+
+#: What a connection id's key is derived with from a backend's master key, so it is never that key.
+CONNECTION_ID_CONTEXT = b'rocketride egress connection id v1'
+
+
+def connection_id_from(master_key: bytes, row_id: str) -> str:
+    """
+    A row's connection id from a backend's master key (:meth:`KeyringBackend.connection_id`).
+
+    One function, so every backend computes the same form: the key is
+    derived (HMAC of :data:`CONNECTION_ID_CONTEXT` under the master key),
+    then the row's id is HMACed under it and the first 32 hex digits kept.
+
+    Args:
+        master_key: The backend's own secret key.
+        row_id: The row's id.
+
+    Returns:
+        32 lowercase hex digits.
+    """
+    return connection_id_with(connection_id_key(master_key), row_id)
+
+
+def connection_id_key(master_key: bytes) -> bytes:
+    """
+    The key connection ids are computed under, derived from a backend's master key (never that key itself).
+
+    A backend that keeps no key bytes after its start (the hosted keyring) derives it once there
+    and computes each id with :func:`connection_id_with`; :func:`connection_id_from` is the two together.
+
+    Args:
+        master_key: The backend's own secret key (or a key it keeps for ids alone, never rotated).
+
+    Returns:
+        32 bytes.
+    """
+    return hmac.new(master_key, CONNECTION_ID_CONTEXT, hashlib.sha256).digest()
+
+
+def connection_id_with(key: bytes, row_id: str) -> str:
+    """
+    A row's connection id under the key :func: derived.
+
+    Args:
+        key: The derived key.
+        row_id: The row's id.
+
+    Returns:
+        32 lowercase hex digits.
+    """
+    return hmac.new(key, row_id.encode('utf-8'), hashlib.sha256).hexdigest()[:32]
 
 
 def keyring_backend() -> Optional[KeyringBackend]:

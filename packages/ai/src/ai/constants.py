@@ -36,6 +36,22 @@ import sys
 # Every task's paths.base: <engine dir>/../data, which is /opt/data in the image.
 CONST_TASK_DATA_PATH = os.path.abspath(os.path.join(os.path.dirname(sys.executable), '..', 'data'))
 
+# The launch line (R293, R294): one JSON line the server writes to the
+# engine's stdin at spawn, carrying what the task file must not (the egress
+# token, a private engine's env values). Its JSON text, the newline not
+# counted, is at most this many bytes: a line over it refuses the start. An
+# env holds only the names the spec references (keys, prompts, PEM
+# certificates), so 1 MiB is far above a real one. The engine
+# (engLib/launch/launch.hpp) holds the same cap: a change to one is a change
+# to both.
+CONST_LAUNCH_LINE_MAX_BYTES = 1024 * 1024
+
+# How long an engine started with --launch-line waits for the line on its
+# stdin before it refuses to run. The server writes it right after spawn, so
+# only a server that never writes it is waited on this long. The engine
+# (engLib/launch/launch.hpp) holds the same value.
+CONST_LAUNCH_LINE_TIMEOUT_MS = 10_000
+
 # =============================================================================
 # Metrics Sampling and Reporting Intervals
 # =============================================================================
@@ -114,6 +130,11 @@ CONST_LOG_HISTORY_SECONDS_DEPLOY = 30 * 24 * 60 * 60  # 30 days
 # Status-event sampling: at most one apaevt_status_update is logged per this
 # many seconds (coarse post-hoc metrics without bloating the log).
 CONST_LOG_STATUS_SAMPLE_SECONDS = 5.0
+
+# Graceful stop: the total time the server spends completing live runs'
+# recordings (run-end, seal, upload) before it goes on stopping. A run not
+# ended in the bound is closed as interrupted by its stream's next open.
+CONST_LOG_STOP_SEAL_SECONDS = 10.0
 
 # rrext_log read paging defaults (callers may lower, never raise).
 CONST_LOG_READ_MAX_EVENTS = 2000

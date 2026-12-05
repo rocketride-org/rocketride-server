@@ -218,8 +218,11 @@ class TaskError(RuntimeError):
         ENV_CHANGED: ('names',),
         AUTH_REQUIRED: ('missing', 'pipelineKey', 'authUrl'),
         # The argument refused, by its NAME (``name``, ``scopes``, a node's id),
-        # never its value: a form shows the refusal at that field (R307)
-        INVALID_ARGUMENT: ('field',),
+        # never its value: a form shows the refusal at that field (R307). A
+        # refusal for something the account LACKS (not a malformed value)
+        # says what it requires: ``requires: 'developerId'`` is an
+        # organization with no developer id, offered the registration
+        INVALID_ARGUMENT: ('field', 'requires'),
     }
 
     def __init__(self, code: str, message: str, **fields: Any):
