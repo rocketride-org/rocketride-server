@@ -162,11 +162,18 @@ export const UNUSABLE_CAPTION = 'The connection chosen here can no longer be use
 export const SAVE_BEFORE_TEST_HINT = 'Save your changes first: Test checks the saved connection.';
 
 /**
- * The words the server's refusal of a moved key carries (`rrext_credentials`
- * `update`: "Changing <field> needs the key entered again: ..."), by which the
- * form tells that refusal from another `fields.<field>` one.
+ * The words of the form's own note on a key field when a sending field moves
+ * (the server's refusal begins with the same: "Changing <field> needs the key
+ * entered again: ..."). The refusal itself is told by its marker
+ * (`KEY_AGAIN_REQUIRES`), never by these words.
  */
 const KEY_AGAIN_WORDS = 'needs the key entered again';
+
+/**
+ * What the server's refusal of a moved key says it requires (`rrext_credentials`
+ * `update`, the wire's `requires` beside `field`; `DAPException.requires`).
+ */
+const KEY_AGAIN_REQUIRES = 'secretFields';
 
 /** The code of a refused argument (`TASK_INVALID_ARGUMENT`), which the key's refusal is. */
 const INVALID_ARGUMENT = 'TASK_INVALID_ARGUMENT';
@@ -896,17 +903,18 @@ export function keyAgainNotes(connection: IConnection, fields: ServiceProperty[]
 
 /**
  * The server's refusal of an update that moves a key without it, read from
- * what the update threw: a refused `fields.<field>` argument with the
- * server's words for it. The edit stays in the form; the field it names joins
- * the sending fields, so the form asks for the key.
+ * what the update threw: a refused `fields.<field>` argument that says it
+ * requires the secret fields (the wire's `requires`, never its words). The edit
+ * stays in the form; the field it names joins the sending fields, so the form
+ * asks for the key.
  *
  * @param error - What the update threw.
  * @returns The field and the sentence, or null for any other failure.
  */
 export function keyAgainRefusal(error: unknown): IKeyAgainRefusal | null {
 	if (!(error instanceof Error)) return null;
-	const { code, field } = error as Error & { code?: unknown; field?: unknown };
-	if (code !== INVALID_ARGUMENT || typeof field !== 'string' || !field.startsWith(FIELDS_PREFIX) || !error.message.includes(KEY_AGAIN_WORDS)) return null;
+	const { code, field, requires } = error as Error & { code?: unknown; field?: unknown; requires?: unknown };
+	if (code !== INVALID_ARGUMENT || requires !== KEY_AGAIN_REQUIRES || typeof field !== 'string' || !field.startsWith(FIELDS_PREFIX)) return null;
 	return { paths: [field.slice(FIELDS_PREFIX.length)], sentence: error.message };
 }
 

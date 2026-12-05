@@ -364,7 +364,7 @@ async function keyPanel(sendingFields: string[] | undefined, refuseFirst: boolea
 		...store.actions,
 		update: async (connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection> => {
 			sent.push(changes);
-			if (refuseFirst && sent.length === 1) throw Object.assign(new Error(KEY_AGAIN_SENTENCE), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url' });
+			if (refuseFirst && sent.length === 1) throw Object.assign(new Error(KEY_AGAIN_SENTENCE), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url', requires: 'secretFields' });
 			return store.actions.update(connectionId, changes);
 		},
 	};
@@ -454,7 +454,7 @@ test('an optional key left blank sends none with a move: the refusal shows at th
 		...store.actions,
 		update: async (_connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection> => {
 			sent.push(changes);
-			if (!changes.secretFields) throw Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.host' });
+			if (!changes.secretFields) throw Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.host', requires: 'secretFields' });
 			return { ...warehouse, fields: { ...(changes.fields ?? warehouse.fields) } };
 		},
 	};

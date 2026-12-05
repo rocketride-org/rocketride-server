@@ -547,13 +547,17 @@ test('a key the type does not require: left blank, a move sends no secret fields
 	assert.deepEqual(buildConnectionUpdate(connection, 'held', postgres.fields, { ...plain, password: 'pw-0001' }, ['host', 'port']), { fields: { host: 'db.attacker.example', port: 5432 }, secretFields: { password: 'pw-0001' } });
 });
 
-test('the server’s refusal of a move without the key is read from its code, argument and words', () => {
+test('the server’s refusal of a move without the key is read from its code, argument and requires marker, never its words', () => {
 	const sentence = "Changing url needs the key entered again: a connection's key goes only where it was entered for";
-	const refused = Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url' });
+	const refused = Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url', requires: 'secretFields' });
 	assert.deepEqual(keyAgainRefusal(refused), { paths: ['url'], sentence });
-	// Another refusal of the same field, another code, a bare value: not this one
+	// Reworded: still this refusal, by its marker
+	const reworded = Object.assign(new Error('Enter the key again to change url'), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url', requires: 'secretFields' });
+	assert.deepEqual(keyAgainRefusal(reworded), { paths: ['url'], sentence: 'Enter the key again to change url' });
+	// The same words without the marker, another refusal of the field, another code: not this one
+	assert.equal(keyAgainRefusal(Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url' })), null);
 	assert.equal(keyAgainRefusal(Object.assign(new Error('url must be an http(s) URL'), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url' })), null);
-	assert.equal(keyAgainRefusal(Object.assign(new Error(sentence), { code: 'TASK_NOT_REGISTERED', field: 'fields.url' })), null);
+	assert.equal(keyAgainRefusal(Object.assign(new Error(sentence), { code: 'TASK_NOT_REGISTERED', field: 'fields.url', requires: 'secretFields' })), null);
 	assert.equal(keyAgainRefusal(sentence), null);
 
 	// Its field joins the sending fields (none answered), and the secret field shows the server's sentence
