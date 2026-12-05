@@ -543,6 +543,49 @@ def store_pattern(address: str) -> str:
     return f'{host}:{port}' if port is not None and str(port) not in _DEFAULT_PORTS else host
 
 
+#: The domains S3's service endpoints sit under. A ``stateKey`` store pattern that is one of them as a suffix
+#: (``storeWhenEmpty``: the old node with no url reached AWS) holds only for a host :data:`_S3_SERVICE_ENDPOINT`
+#: names, never for any other host AWS serves.
+_AWS_SUFFIXES = frozenset({'.amazonaws.com', '.amazonaws.com.cn'})
+
+#: An S3 service endpoint's host, the only kind the old node's AWS default reached: ``s3``, ``s3-fips`` or
+#: ``s3-external-1``, optionally ``.dualstack``, then ``.<region>`` or the legacy ``-<region>`` (none for the global
+#: ``s3.amazonaws.com``), under amazonaws.com or amazonaws.com.cn; or an S3 interface endpoint (PrivateLink,
+#: ``bucket.vpce-<id>.s3.<region>.vpce.amazonaws.com``). A load balancer, an EC2 name, an access point or a bucket's
+#: own virtual host is none of these, whatever its first label says.
+_S3_SERVICE_ENDPOINT = re.compile(
+    r'(?:s3|s3-fips|s3-external-1)(?:\.dualstack)?(?:[.-][a-z]{2}(?:-[a-z]+)+-\d+)?\.amazonaws\.com(?:\.cn)?'
+    r'|bucket\.vpce-[a-z0-9-]+\.s3\.[a-z]{2}(?:-[a-z]+)+-\d+\.vpce\.amazonaws\.com(?:\.cn)?'
+)
+
+
+def store_holds(store: str, pattern: str) -> bool:
+    """
+    Whether a ``stateKey`` store pattern holds for a connection's store (:func:`store_pattern`).
+
+    A pattern holds for the store it names exactly. One that starts with ``.``
+    holds for a store under that domain, except AWS's own domains: there it
+    holds only for an S3 service endpoint (:data:`_S3_SERVICE_ENDPOINT`),
+    the one kind of host the old node's AWS default reached, so a host of
+    the caller's own naming under amazonaws.com (a load balancer called
+    ``s3-x``) keeps no old key.
+
+    Args:
+        store: The connection's store, ``host`` or ``host:port``.
+        pattern: One of the pin's store patterns.
+
+    Returns:
+        True when the pattern holds.
+    """
+    if not isinstance(pattern, str) or not pattern or not store:
+        return False
+    if store == pattern:
+        return True
+    if not pattern.startswith('.') or not store.endswith(pattern):
+        return False
+    return pattern not in _AWS_SUFFIXES or bool(_S3_SERVICE_ENDPOINT.fullmatch(store))
+
+
 def _run_filled(value: Any) -> bool:
     """
     Whether a stored value is text whose only braces are ``${ROCKETRIDE_*}`` references a run fills.
@@ -1582,9 +1625,10 @@ def pin_store(rule: Any, pin: Any) -> Optional[List[str]]:
     The store patterns a stored pin holds for, when the pin is exactly one this rule's conversion makes (O14/A9).
 
     A pin sits in the node's config, which a pipe's author can write. The
-    engine keys the node's delta state by it, in a key store every caller of
-    the server shares (``kvsfile://data/keystore.json``, keyed by the
-    node's type and this key), so a pin of the author's own making could name
+    key it fills is the endpoint's subkey: the authority of every object URL
+    the node makes and the service's ``key``. (The converted store nodes,
+    objstore and azure, declare no ``sync`` capability, so the engine opens
+    no key store under it.) A pin of the author's own making could name
     another store's key while matching the author's own connection. Only the
     conversion's own pins are taken: the key is parsed back through the
     rule's key template (each ``{path}`` a brace-free value, each

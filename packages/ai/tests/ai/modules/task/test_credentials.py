@@ -1451,12 +1451,75 @@ S3_STATE_RULE = {
 }
 
 
+@pytest.mark.parametrize(
+    'endpoint, holds',
+    [
+        # The S3 service endpoints the old node's default reached: regional, legacy dashed, dualstack, FIPS,
+        # us-east-1's global and external names, GovCloud, China, and an S3 interface endpoint (PrivateLink)
+        ('https://s3.amazonaws.com', True),
+        ('https://s3.us-east-1.amazonaws.com', True),
+        ('https://s3-us-west-2.amazonaws.com', True),
+        ('https://s3.dualstack.eu-west-1.amazonaws.com', True),
+        ('https://s3-fips.us-east-2.amazonaws.com', True),
+        ('https://s3-fips.dualstack.us-east-2.amazonaws.com', True),
+        ('https://s3-external-1.amazonaws.com', True),
+        ('https://s3.us-gov-west-1.amazonaws.com', True),
+        ('https://s3.cn-north-1.amazonaws.com.cn', True),
+        ('https://bucket.vpce-0a1b2c3d4e5f.s3.us-east-1.vpce.amazonaws.com', True),
+        # Any other host under amazonaws.com is not S3's service: a load balancer named s3-something in front of
+        # someone's own store, an EC2 name, an access point, a bucket's own virtual host, or S3 on another port
+        ('https://s3-x-123.us-east-1.elb.amazonaws.com', False),
+        ('https://s3.us-east-1.elb.amazonaws.com', False),
+        ('https://ec2-1-2-3-4.compute-1.amazonaws.com', False),
+        ('https://ap-123456789012.s3-accesspoint.us-east-1.amazonaws.com', False),
+        ('https://victim-bucket.s3.us-east-1.amazonaws.com', False),
+        ('https://s3.us-east-1.amazonaws.com:8443', False),
+    ],
+)
+def test_an_empty_url_pin_holds_only_for_an_s3_service_endpoint(monkeypatch, endpoint, holds):
+    """
+    The old node with no url reached S3's own service endpoint, so only one of those keeps its key (Status's review of 299).
+
+    The fallback's patterns are domain suffixes in the pin (so every pin already written still matches its rule),
+    but a suffix alone would take any host AWS serves: a load balancer named ``s3-x`` in front of the
+    caller's own store passes the signer's endpoint check and ``.amazonaws.com`` alike.
+    """
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_credentials import fill_state_key
+
+    monkeypatch.setattr(
+        task_credentials,
+        'load_credential_types',
+        lambda: {
+            's3': {
+                'properties': [
+                    {'name': 'endpoint', 'path': 'endpoint'},
+                    {'name': 'accessKeyId', 'path': 'accessKeyId'},
+                    {'name': 'secretAccessKey', 'path': 'secretAccessKey', 'secret': True},
+                ]
+            }
+        },
+    )
+    pin = {'key': '/{=accessKeyId}', 'store': ['.amazonaws.com', '.amazonaws.com.cn']}
+    row = AccountRef(
+        row_id='r',
+        scope='user',
+        provider='s3',
+        name='Store',
+        origin='',
+        fields={'endpoint': endpoint, 'accessKeyId': 'AKIAOLDKEY'},
+        scopes=(),
+    )
+    assert fill_state_key(pin, row, S3_STATE_RULE) == ('/AKIAOLDKEY' if holds else None)
+
+
 def test_a_pin_is_filled_only_when_it_is_one_the_conversion_makes(monkeypatch):
     """
     A hand-written pin cannot pick another store's key while reading its own.
 
-    The key store's entries are shared by every caller of the server, so the pin must be exactly what the node's own
-    rule makes from some old url, its store derived from that url.
+    The key names the node's object URLs and its service key, so the pin must be exactly what the node's own rule
+    makes from some old url, its store derived from that url.
     """
     from ai.egress.keyring import AccountRef
     from ai.modules.task import task_credentials

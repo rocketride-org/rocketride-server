@@ -1893,9 +1893,10 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     other than 80 or 443) of the origin the proxy sends its requests to (its
     endpoint field, else its saved origin:
     :func:`~ai.egress.task_identity.routed_origin`) matches one of the pin's
-    ``store`` patterns, exactly or as a ``.suffix``. A connection for another
-    store gets no key, so the node keys by its connection and scans in full
-    once, as a change of the old url did.
+    ``store`` patterns, exactly or as a ``.suffix``; on AWS's own domains a
+    suffix holds only for an S3 service endpoint (``task_convert.store_holds``).
+    A connection for another store gets no key, so the node keys by its
+    connection and scans in full once, as a change of the old url did.
 
     A ``{=field}`` placeholder is filled from the connection's fields. THE
     ONE EXCEPTION to "the engine never sees the connection": the S3 key held
@@ -1908,10 +1909,14 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
 
     The pin itself must be one the conversion makes (:func:`~.task_convert.converter_pin`
     against the node's own ``legacy.stateKey`` rule): it sits in the node's
-    config, which a pipe's author can write, and the key it fills names an
-    entry of the key store every caller of the server shares. A pin of the
-    author's own making (another store's key, store patterns wider than the
-    key's own store) gives no key, and a log line says so.
+    config, which a pipe's author can write, and the key it fills is the
+    endpoint's subkey: the authority of every object URL the node makes and
+    the service's ``key`` (``IServiceEndpoint::getConfig``). The converted
+    store nodes (objstore, azure) declare no ``sync`` capability, so the
+    engine never opens its key store under that subkey (endpoint.cpp, only
+    for SYNC endpoints): a key reaches no state another caller holds. A pin
+    of the author's own making (another store's key, store patterns wider
+    than the key's own store) still gives no key, and a log line says so.
 
     A pin with no ``store`` was kept from a ``${ROCKETRIDE_*}`` variable
     (``task_convert._Component.state_key_deferred``). It arrives filled by
@@ -1952,17 +1957,12 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     # requests (a connection saved with its endpoint in a field and no origin of its own included)
     from ai.egress.task_identity import routed_origin
 
-    from .task_convert import store_pattern
+    from .task_convert import store_holds, store_pattern
 
     ctype = credential_types().get(account.provider)
     routed = routed_origin(account, ctype) if ctype is not None else None
     store = store_pattern(routed if routed is not None else account.origin)
-    if not store or not any(
-        isinstance(pattern, str)
-        and pattern
-        and (store == pattern or (pattern.startswith('.') and store.endswith(pattern)))
-        for pattern in patterns
-    ):
+    if not store or not any(store_holds(store, pattern) for pattern in patterns):
         return None
 
     # Step 2: the connection's plain fields the key holds; a secret one never
