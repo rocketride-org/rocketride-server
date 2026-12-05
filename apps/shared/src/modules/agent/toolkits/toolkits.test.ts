@@ -719,6 +719,11 @@ test('rename refuses to move a file that holds a key in plain text, and a file h
 	// step: neither file was read this run, so the check reads the text itself
 	await assert.rejects(run(ws, 'rename', { oldPath: 'pipelines/a.pipe', newPath: 'apps/foo-ui/a.pipe' }), refused('pipelines/a.pipe', 'apps/foo-ui/a.pipe'));
 	await assert.rejects(run(ws, 'rename', { oldPath: 'deploy/prod.env', newPath: 'apps/foo-ui/src/prod.ts' }), refused('deploy/prod.env', 'apps/foo-ui/src/prod.ts'));
+	// step: a folder moves every file in it, so a key-holding file inside stops the folder's move
+	await assert.rejects(run(ws, 'rename', { oldPath: 'deploy', newPath: 'apps/foo-ui/src/deploy' }), {
+		name: 'RefusedError',
+		message: 'rename refused: deploy/prod.env (inside deploy) holds a key in plain text (a value hidden from you), and moving it would take the key to apps/foo-ui/src/deploy. Ask the user to move the key into Agent Connections and take it out of the file first.',
+	});
 	assert.deepEqual([ws.log, Object.fromEntries(ws.files)], [[], seed], 'nothing moved');
 	// the memory workspace models no moves, so reaching its rename is how a test sees the guard let the file through
 	await assert.rejects(run(ws, 'rename', { oldPath: 'pipelines/chat.pipe', newPath: 'pipelines/talk.pipe' }), /The memory workspace does not model moves\./);

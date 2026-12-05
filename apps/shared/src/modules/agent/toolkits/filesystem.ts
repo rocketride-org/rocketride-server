@@ -524,10 +524,32 @@ export class FilesystemTools extends AgentToolkit {
 	 * any unsaved changes were settled.
 	 */
 	private async refuseSecretMove(oldPath: string, newPath: string): Promise<void> {
-		if (oldPath === newPath || isReferencePath(oldPath) || (await this.vfs.stat(oldPath)) !== 'file') return;
-		const { content } = await this.vfs.readVersioned(oldPath);
-		if (!this.secrets.holds(oldPath, String(content))) return;
-		throw new RefusedError(`rename refused: ${oldPath} holds a key in plain text (a value hidden from you), and moving it would take the key to ${newPath}. Ask the user to move the key into Agent Connections and take it out of the file first.`);
+		if (oldPath === newPath || isReferencePath(oldPath)) return;
+		const type = await this.vfs.stat(oldPath);
+		// step: a folder moves every file in it, so any file under it that holds a key stops the move
+		const holder = type === 'file' ? ((await this.holdsSecret(oldPath)) ? oldPath : null) : type === 'dir' ? await this.secretFileUnder(oldPath) : null;
+		if (holder === null) return;
+		const where = holder === oldPath ? '' : ` (inside ${oldPath})`;
+		throw new RefusedError(`rename refused: ${holder}${where} holds a key in plain text (a value hidden from you), and moving it would take the key to ${newPath}. Ask the user to move the key into Agent Connections and take it out of the file first.`);
+	}
+
+	/** Whether a file's current text holds a hidden key. */
+	private async holdsSecret(path: string): Promise<boolean> {
+		const { content } = await this.vfs.readVersioned(path);
+		return this.secrets.holds(path, String(content));
+	}
+
+	/** The first file at or under a folder whose text holds a hidden key, or null. Skips the platform-owned build trees, as search does. */
+	private async secretFileUnder(dir: string): Promise<string | null> {
+		for (const entry of await this.vfs.list(dir)) {
+			const path = `${dir}/${entry.name}`;
+			if (entry.type === 'dir') {
+				if (SKIP_DIRS.has(entry.name)) continue;
+				const found = await this.secretFileUnder(path);
+				if (found !== null) return found;
+			} else if (await this.holdsSecret(path)) return path;
+		}
+		return null;
 	}
 
 	/** Refuses an edit or overwrite of a file the agent has not read this run. */
@@ -843,7 +865,7 @@ export class FilesystemTools extends AgentToolkit {
 	/**
 	 * rename: move within the tree; the backend enforces any structural
 	 * rules about what may move where. A `.env` file moves neither in nor
-	 * out, nor inside a folder, and a file holding a hidden key stays put.
+	 * out, nor inside a folder, and a file holding a hidden key, or a folder with one inside, stays put.
 	 */
 	private async rename(rawOld: unknown, rawNew: unknown): Promise<string> {
 		const oldPath = normalizePath(rawOld);
