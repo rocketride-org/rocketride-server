@@ -30,7 +30,9 @@
 // owns and no other host does:
 //
 //   - the Documents-store document: save / save-as (SaveFileDialog over the
-//     project VFS), dirty-run choreography, tab re-pointing after save-as;
+//     project VFS), dirty-run choreography, tab re-pointing after save-as. A
+//     save names the version the canvas loaded (canvasDocument.ts), so a
+//     pipeline that changed outside this editor offers Reload or Overwrite;
 //   - run settings resolution (the pipeline-builder settings) and the
 //     client.use/terminate/restart verbs;
 //   - the subscription prompt (shell:subscribe toward the shell's
@@ -62,7 +64,7 @@ import type { ViewState } from 'shared/tools/pipelines';
 import { displayName as projectDisplayName } from '../workspace/projectStore';
 import { packPipe } from './packBundle';
 import { ensurePipeReadme, scaffoldPipe } from './scaffoldPipe';
-import { createProjectVfs } from '../workspace/projectVfs';
+import { createProjectVfs, pipelineViewPath } from '../workspace/projectVfs';
 import { defaultStoreBlock } from 'rocketride';
 import type { PipelineTraceLevel } from 'rocketride';
 import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
@@ -70,6 +72,8 @@ import { besidePath, imageDataUri, isImageName } from 'shared/components/assets/
 import { MAX_README_IMAGE_BYTES } from 'shared/tools/appdev';
 import { ensureWorkspaceParents, getWorkspaceVfs, readWorkspaceBytes, writeWorkspaceBytes } from '../workspace/vfs/workspace';
 import { openWorkspaceFile } from '../workspace/vfs/openWorkspaceFile';
+import { RESTORED, useCanvasDocument, type CanvasDocs } from './canvasDocument';
+import { SaveDroppedError, StaleVersionError, StaleWriteError } from 'shared/modules/vfs/stagedFileSystem';
 import { downloadJson } from '../../utils/downloadFile';
 import { pickLocalFile } from '../../utils/pickLocalFile';
 
@@ -213,6 +217,8 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// save-as dialog): whether it started (runAction's promise)
 	const runSettleRef = useRef<((started: boolean) => void) | null>(null);
 	const [pipelineError, setPipelineError] = useState<string | null>(null);
+	// True when pipelineError is a save refused because the file changed outside this editor.
+	const [staleSave, setStaleSave] = useState(false);
 	// A Play the server refused because the live control runs with other
 	// environment values: the restart offer, with the source and the
 	// pipeline the restart would put on it
@@ -237,6 +243,19 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// Project-store VFS for the stock SaveFileDialog — the dialog loads its own
 	// folder tree and drives its own overwrite confirm through this adapter.
 	const projectVfs = useMemo(() => createProjectVfs(client), [client]);
+
+	// --- The canvas document: the loaded version and the overlay -------------
+
+	const viewPath = pipelineViewPath(uri);
+	// Only a saved, editable file has a version to check and changes the agent could hit.
+	const tracked = !isReadonly && !isNew;
+	// The latest pipeline, and this canvas's save (set below), for the document's registration.
+	const pipelineRef = useRef(pipeline);
+	pipelineRef.current = pipeline;
+	const saveRef = useRef<() => Promise<void>>(async () => undefined);
+	const canvasSave = useCallback(() => saveRef.current(), []);
+	// Shared with every split of this document.
+	const doc = useCanvasDocument(getWorkspaceVfs(), getDocs() as CanvasDocs, viewPath, uri, projectVfs, canvasSave, tracked);
 
 	// --- Viewport restore on view activation ----------------------------------
 
@@ -285,40 +304,64 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	 * @param project      - The pipeline configuration to save.
 	 * @param opts         - When `rethrow` is set, a save failure re-throws
 	 *   after surfacing the error (the save-and-publish path awaits the save,
-	 *   so a swallowed failure would publish an unsaved pipeline).
+	 *   so a swallowed failure would publish an unsaved pipeline). A save the
+	 *   user dropped meanwhile shows nothing (with `rethrow` it rejects with
+	 *   SaveDroppedError). `overwrite` saves over a newer pipeline (the stale
+	 *   dialog's Overwrite).
 	 */
 	const performSave = useCallback(
-		async (saveFilename: string, project: PipelineConfig, opts?: { rethrow?: boolean }) => {
+		async (saveFilename: string, project: PipelineConfig, opts?: { rethrow?: boolean; overwrite?: boolean }) => {
 			if (!client || !isConnected) {
+				// step: a caller that waits on the save (the close dialog's Save) must not take this for one that landed
 				if (opts?.rethrow) throw new Error('Not connected');
 				return;
 			}
 			try {
 				// A save stamps the store block when the file has none. The
-				// stamped content goes into the document BEFORE the first await:
-				// the Documents save writes the DOCUMENT's content to the same
-				// path before it marks the document clean, so both writes carry
-				// one value (updateContent lands synchronously; only its
-				// notification is deferred) — and an edit made while the write is
-				// in flight is never replaced by this older snapshot.
+				// stamped content goes into the document BEFORE the first await,
+				// so the document and the file carry one value, and an edit made
+				// while the write is in flight is never replaced by this older
+				// snapshot.
 				const stamped = stampStoreBlock(project);
 				if (stamped !== project) onContentChanged(stamped);
-				await projectVfs.write(saveFilename, stamped);
-				// Mark clean in Documents model
-				await getDocs()?.saveDocument(uri);
+				await doc.save(stamped, { overwrite: opts?.overwrite, filename: saveFilename });
+				setStaleSave(false);
 				window.dispatchEvent(new CustomEvent('project:saved', { detail: { projectId } }));
 				// The block this save stamped names a README: it exists from the start
 				if (stamped !== project) await writeStarterReadme(saveFilename, stamped);
 			} catch (err) {
+				// step: the user dropped this pipeline while the save waited: nothing to show, but it did not land
+				if (err instanceof SaveDroppedError) {
+					if (opts?.rethrow) throw err;
+					return;
+				}
 				console.error('[PipelineProvider] Save failed:', err);
 				// Surface the failure — a silent catch leaves the user believing
 				// the document was saved.
-				setPipelineError(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
+				const stale = err instanceof StaleWriteError;
+				const restored = err instanceof StaleVersionError && err.expected === RESTORED;
+				setStaleSave(stale);
+				setPipelineError(restored ? 'These unsaved changes were restored from before the page reloaded, so the stored pipeline may have changed since. Reload it to see the stored pipeline, or overwrite it with your version.' : stale ? 'This pipeline changed outside this editor since it was loaded. Reload it to see the change, or overwrite it with your version.' : `Save failed: ${err instanceof Error ? err.message : String(err)}`);
 				if (opts?.rethrow) throw err;
 			}
 		},
-		[client, isConnected, projectId, uri, projectVfs, onContentChanged, stampStoreBlock, writeStarterReadme]
+		[client, isConnected, projectId, doc, onContentChanged, stampStoreBlock, writeStarterReadme]
 	);
+
+	/** The stale dialog's Reload (see CanvasDocument.reloadStored); true when the stored pipeline was loaded. */
+	const reloadStored = useCallback(async (): Promise<boolean> => {
+		const reloaded = await doc.reloadStored();
+		if (reloaded) setStaleSave(false);
+		return reloaded;
+	}, [doc]);
+
+	// The document saves through the newest canvas, which shows a failure.
+	saveRef.current = () => performSave(filename, pipelineRef.current, { rethrow: true });
+
+	// The view hears each dirty flip: the agent reads the overlay.
+	useEffect(() => {
+		if (tracked) getWorkspaceVfs().notify();
+	}, [isDirty, tracked]);
 
 	// --- Pipeline run/stop/restart -------------------------------------------
 
@@ -554,9 +597,10 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			settleRun(false);
 			return;
 		}
+		// step: performSave shows its own failure; the run only follows a save that landed, so a save the
+		// user dropped meanwhile (it rejects with SaveDroppedError) runs nothing
 		performSave(filename, pipeline, { rethrow: true })
 			.then(() => executePipelineAction(run.action, run.source))
-			// performSave already surfaced the error; abort the run.
 			.then(settleRun, () => settleRun(false));
 	}, [pendingRun, isNew, filename, pipeline, client, isConnected, executePipelineAction, performSave, settleRun]);
 
@@ -759,11 +803,11 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			onViewStateChange: (viewState: ViewState) => onViewStateChangeProp?.({ ...viewState }),
 			onContentChanged,
 			save: handleSave,
-			// Cancel on the PACKAGE page: the Documents model re-reads the saved
-			// file into the document and marks it clean. A document never saved
-			// has no file to go back to.
-			...(isNew ? {} : { revert: () => getDocs()?.revertDocument(uri) }),
-			// The publish flow awaits the save; a failed save MUST abort it.
+			// Cancel on the PACKAGE page: the document reloads the saved file
+			// and is clean again, and saves still waiting their turn are dropped.
+			// A document never saved has no file to go back to.
+			...(isNew ? {} : { revert: async () => void (await doc.reloadStored(false)) }),
+			// The publish flow awaits the save; a failed or dropped save MUST abort it.
 			saveDocument: () => performSave(filename, pipeline, { rethrow: true }),
 			publish: handlePublish,
 			runAction,
@@ -786,7 +830,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			openFile: handleOpenFile,
 			exportDocument: handleExport,
 		}),
-		[documentTitle, fileStem, isDirty, isNew, isReadonly, initialViewState, onViewStateChangeProp, onContentChanged, handleSave, performSave, filename, pipeline, handlePublish, runAction, isSubscribed, promptSubscribe, handleOpenLink, handleOpenTool, handleCreateEndpointKey, handleRegisterDeveloper, handleNewPipelineIdentity, handleCreatePipeline, handleCancelNew, handleReadFile, handleReadImageDataUri, handleWriteFile, handleOpenFile, handleExport]
+		[documentTitle, fileStem, isDirty, isNew, isReadonly, doc, initialViewState, onViewStateChangeProp, onContentChanged, handleSave, performSave, filename, pipeline, handlePublish, runAction, isSubscribed, promptSubscribe, handleOpenLink, handleOpenTool, handleCreateEndpointKey, handleRegisterDeveloper, handleNewPipelineIdentity, handleCreatePipeline, handleCancelNew, handleReadFile, handleReadImageDataUri, handleWriteFile, handleOpenFile, handleExport]
 	);
 
 	// --- Render --------------------------------------------------------------
@@ -828,7 +872,28 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 					onCancel={() => setAuthOffer(null)}
 				/>
 			)}
-			{pipelineError && <ConfirmDialog title="Pipeline Error" message={pipelineError} confirmLabel="OK" onConfirm={() => setPipelineError(null)} onCancel={() => setPipelineError(null)} />}
+			{pipelineError && !staleSave && <ConfirmDialog title="Pipeline Error" message={pipelineError} confirmLabel="OK" onConfirm={() => setPipelineError(null)} onCancel={() => setPipelineError(null)} />}
+			{pipelineError && staleSave && (
+				<ConfirmDialog
+					title="Pipeline changed"
+					message={pipelineError}
+					confirmLabel="Reload"
+					secondaryLabel="Overwrite"
+					cancelLabel="Cancel"
+					onConfirm={() => {
+						setPipelineError(null);
+						// step: a reload that fails keeps the dialog, so Overwrite stays the only way past the change
+						void reloadStored().then((reloaded) => {
+							if (!reloaded) setPipelineError('This pipeline could not be loaded again: the stored file is gone, is not valid JSON, or could not be read. Overwrite saves your version over it.');
+						});
+					}}
+					onSecondary={() => {
+						setPipelineError(null);
+						void performSave(filename, pipeline, { overwrite: true });
+					}}
+					onCancel={() => setPipelineError(null)}
+				/>
+			)}
 		</div>
 	);
 };
