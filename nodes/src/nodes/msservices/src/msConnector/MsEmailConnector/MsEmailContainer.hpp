@@ -52,14 +52,14 @@ public:
         entry.reset();
         entry.operation("A");
         entry.isContainer(true);
-        if (value.has_field(U_STRING_T("displayName"))) {
-            entry.name(value[U_STRING_T("displayName")].as_string());
+        if (value.has_string_field(U_STRING_T("displayName"))) {
+            entry.name(graphText(value, "displayName"));
         } else
             return MONERR(warning, Ec::InvalidJson, "Value is not valid");
 
-        entry.uniqueName(value[U_STRING_T("id")].as_string());
+        entry.uniqueName(graphText(value, "id"));
 
-        Text parentId = Text(value[U_STRING_T("parentFolderId")].as_string());
+        Text parentId = Text(graphText(value, "parentFolderId"));
 
         entry.parentUniqueName(parentId);
         return entry;
@@ -89,22 +89,35 @@ public:
 
         for (auto values : msContainer.getValues()) {
             for (auto value : values) {
+                // Each entry an object, each member read only when it is of
+                // its own type (graphText): an odd member reads as empty,
+                // never a json exception, which would end the engine here
+                if (!value.is_object()) continue;
+                // A message, folder or removal is named by its Graph id: one
+                // whose id is missing, not a string or empty is reported and
+                // passed over (as getFolderEntry's caller passes over a
+                // folder it cannot read), never handed out under an empty id
+                // or a name two such messages would share
+                if (graphText(value, "id").empty()) {
+                    MONERR(warning, Ec::InvalidJson,
+                           "Microsoft Graph listed an Outlook item with no "
+                           "id; it is passed over");
+                    continue;
+                }
                 Entry entry;
                 entry.reset();
                 entry.operation("A");
                 Text parentIdvalue;
 
                 // Value has parentFolderId
-                if (value.has_field(U_STRING_T("parentFolderId"))) {
-                    Text tempParentId =
-                        value[U_STRING_T("parentFolderId")].as_string();
+                if (value.has_string_field(U_STRING_T("parentFolderId"))) {
+                    Text tempParentId = graphText(value, "parentFolderId");
                     // root entry name is changed to site id, so set site id as
                     // parentId for its children
                     if (tempParentId == rootEntry.uniqueName())
                         parentIdvalue = parentId;
                     else
-                        parentIdvalue =
-                            value[U_STRING_T("parentFolderId")].as_string();
+                        parentIdvalue = tempParentId;
                 } else
                     parentIdvalue = parentId;
 
@@ -113,13 +126,13 @@ public:
                 // Value is deleted
                 if (value.has_field(U_STRING_T("@removed"))) {
                     entry.isContainer(false);
-                    entry.uniqueName(value[U_STRING_T("id")].as_string());
+                    entry.uniqueName(graphText(value, "id"));
                     entry.operation("D");
                 }  // Folder entry
                 else if (value.has_field(U_STRING_T("childFolderCount"))) {
                     entry.isContainer(true);
-                    entry.name(value[U_STRING_T("displayName")].as_string());
-                    entry.uniqueName(value[U_STRING_T("id")].as_string());
+                    entry.name(graphText(value, "displayName"));
+                    entry.uniqueName(graphText(value, "id"));
 
                     // Got parent back, add the sync type
                     if (entry.uniqueName() == parentId)
@@ -128,7 +141,7 @@ public:
                     // Email entry
                     entry.isContainer(false);
 
-                    Text name(value[U_STRING_T("subject")].as_string());
+                    Text name(graphText(value, "subject"));
                     Text forbidden("*?><|/\\:\"");
                     for (TextChr &c : name) {
                         if (forbidden.contains(c)) {
@@ -137,7 +150,7 @@ public:
                     }
 
                     // set UUID as name
-                    Text emailId(value[U_STRING_T("id")].as_string());
+                    Text emailId(graphText(value, "id"));
                     entry.uniqueName(emailId);
 
                     // get crc32 to make the email display name unique
@@ -159,18 +172,17 @@ public:
                     // set the url so that it is picked by included logic
                     time_t createTime = convertFromGraphAPIDateTime(
                         utility::datetime::from_string(
-                            value[U_STRING_T("createdDateTime")].as_string(),
+                            graphText(value, "createdDateTime"),
                             utility::datetime::date_format::ISO_8601));
                     entry.createTime(createTime);
                     time_t modifyTime = convertFromGraphAPIDateTime(
                         utility::datetime::from_string(
-                            value[U_STRING_T("lastModifiedDateTime")]
-                                .as_string(),
+                            graphText(value, "lastModifiedDateTime"),
                             utility::datetime::date_format::ISO_8601));
                     entry.modifyTime(modifyTime);
                     time_t accessTime = convertFromGraphAPIDateTime(
                         utility::datetime::from_string(
-                            value[U_STRING_T("sentDateTime")].as_string(),
+                            graphText(value, "sentDateTime"),
                             utility::datetime::date_format::ISO_8601));
                     entry.accessTime(accessTime);
 
@@ -181,14 +193,21 @@ public:
                     size_t sizeEntry = 0;
                     if (value.has_array_field(
                             U_STRING_T("singleValueExtendedProperties"))) {
-                        for (auto fields :
-                             value[U_STRING_T("singleValueExtendedProperties")]
+                        for (const auto &fields :
+                             value
+                                 .at(U_STRING_T(
+                                     "singleValueExtendedProperties"))
                                  .as_array()) {
-                            if (Text(fields[U_STRING_T("id")].as_string()) ==
+                            if (Text(graphText(fields, "id")) ==
                                 PROPERTY_ID_FOR_SIZE) {
-                                // size comes as string
-                                sizeEntry = std::stoi(
-                                    fields[U_STRING_T("value")].as_string());
+                                // size comes as string; one that is not a
+                                // number reads as 0 (std::stoi throws)
+                                try {
+                                    sizeEntry =
+                                        std::stoi(graphText(fields, "value"));
+                                } catch (...) {
+                                    sizeEntry = 0;
+                                }
                                 break;
                             }
                         }

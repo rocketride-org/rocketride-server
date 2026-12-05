@@ -155,8 +155,10 @@ Error IFilterEndpoint::scanObjects(Path &path,
         }
     } else if (auto ccode = m_msEmailNode->getAllUsersEmailsAndFolders(
                    callback, setSyncTokenFn, getSyncTokenFn)) {
+        // The scan's error, as for one mailbox: the users could not be
+        // listed, or a mailbox's listing stopped part way
         LOGT("Failed to scan all users: {}", ccode);
-        return {};
+        return ccode;
     }
 
     return {};
