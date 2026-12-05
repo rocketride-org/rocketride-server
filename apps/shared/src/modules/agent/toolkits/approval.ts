@@ -40,14 +40,15 @@
  * own calls, not a security boundary: the app preview holds the user's token.
  */
 
-import type { RocketRideClient } from 'rocketride';
-import type { ChatAskAnswer, ChatAskCard, ChatAsking } from 'shell/src/components/chat/types';
+import { appSlugOf, type RocketRideClient } from 'rocketride';
+import type { ChatAskAnswer, ChatAskCard, ChatAsking } from 'shell';
 
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { grantsFrom, type ApprovalPrefs, type ApprovalSettings, type Grant } from '../host';
 import { RefusedError, type ToolAct } from '../tools';
 import type { RunRecord } from '../turn';
 import { brief, isJsonObject, requireClient, type ClientGetter } from './common';
+import { AGENT_ORIGIN } from './filesystem';
 import { readApps } from './inventory';
 import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
 
@@ -80,7 +81,7 @@ interface Names {
 	deployment(projectId: unknown, teamId: unknown): Promise<string>;
 	/** A schedule's next few runs, as dates, or '' when the server can't say. */
 	nextRuns(schedule: string): Promise<string>;
-	/** A pipeline run: `chat_1 (tk_3f1c09ab…)` from its status, or its token, project and source. */
+	/** A pipeline run: `chat_1 (=control/3f1c09ab…)` from its status, or its token, project and source. */
 	run(target: RunTarget): Promise<string>;
 }
 
@@ -103,10 +104,12 @@ interface AskRule {
 	readonly card: CardBuilder;
 	/** The grant that lets it run without a card. Only routine kinds have one. */
 	readonly grant?: Grant;
-	/** True for arguments that make the call free (deploy.add with no deployTo points no team at the version; send to a run this conversation started). */
-	readonly freeWhen?: (params: readonly unknown[], runs: RunOwnership | undefined) => boolean;
+	/** True for arguments that make the call free (deploy.add with no deployTo points no team at the version; send to a run this conversation started; use of a file the agent did not write). */
+	readonly freeWhen?: (params: readonly unknown[], runs: RunOwnership | undefined, vfs: IWorkspaceFileSystem | undefined) => boolean;
 	/** The pipeline run the call acts on. Auto or the grant lets it through only for a run this conversation started. */
 	readonly target?: (params: readonly unknown[]) => RunTarget;
+	/** Once the user approves the call, the same call (same params) runs without a card for the rest of the run's turn. */
+	readonly turnLong?: boolean;
 }
 
 /** How the list rates one name. */
@@ -235,7 +238,7 @@ function never(why: string): NeverRule {
 	return { tier: 'never', why };
 }
 
-function ask(card: CardBuilder, extra: Pick<AskRule, 'grant' | 'freeWhen' | 'target'> = {}): AskRule {
+function ask(card: CardBuilder, extra: Pick<AskRule, 'grant' | 'freeWhen' | 'target' | 'turnLong'> = {}): AskRule {
 	return { tier: 'ask', card, ...extra };
 }
 
@@ -258,7 +261,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	detach: never(CONNECTION),
 	_dapConnect: never(CONNECTION),
 	identify: never(CONNECTION),
-	setEnv: never("pass values as ${ROCKETRIDE_<NAME>} placeholders; setEnv changes the open app's client"),
+	setEnv: never("credentials come from Agent Connections (a node with a credentials block takes no key); setEnv changes the open app's client"),
 	getAccountInfo: never(ACCOUNT_DETAILS),
 	getApiKey: never('the client is already signed in as the user, so you never need the key'),
 	call: never(RAW),
@@ -289,10 +292,11 @@ const CLIENT_POLICY: ClientPolicy = {
 	validate: FREE,
 	convert: FREE,
 	interfaces: FREE,
-	// rocketride_client refuses a use, submit or restart with an inline pipeline, so they run only workspace files.
+	// rocketride_client refuses a use, submit or restart with an inline pipeline, so they run only workspace files or a deployed app's pipe.
+	// A use of a file the agent wrote or edited last asks (its act carries the filepath); any other use is free.
 	// A submit by name runs whatever the address resolves to: a card in Ask, refused in Auto.
 	// A submit of a file that lands on a live run this conversation did not start is rated as that send (Approvals.foreignSend)
-	use: FREE,
+	use: ask(async ([o]) => ({ title: `Run the pipeline ${field(o, 'filepath')}`, detail: 'Rocket wrote or edited this file; it runs as you and can call services and change your data.' }), { freeWhen: ([o], _runs, vfs) => !agentWrote(o, vfs) }),
 	submit: ask(async ([o], n) => ({ title: `Run the pipeline ${await n.run(submitRun([o]))}`, detail: isJsonObject(o) && o.data !== undefined ? `With ${quoted(o.data)}` : undefined }), {
 		target: submitRun,
 		freeWhen: ([o]) => !isJsonObject(o) || o.name === undefined,
@@ -381,9 +385,9 @@ const CLIENT_POLICY: ClientPolicy = {
 	'account.getEnvironmentKeys': FREE,
 	'account.deleteOrgPrecheck': FREE,
 	'account.getProfile': never(ACCOUNT_DETAILS),
-	'account.getEnv': never('use account.getEnvironmentKeys for the names, and ${ROCKETRIDE_<NAME>} placeholders in pipelines'),
+	'account.getEnv': never('use account.getEnvironmentKeys for the names; credentials come from Agent Connections (a node with a credentials block takes no key)'),
 	'account.createKey': never('ask the user to create API keys in their settings'),
-	'account.setDevTeam': ask(async ([teamId], n) => ({ title: `Make team ${await n.team(teamId)} your development team`, detail: 'Dev runs bill to it and use its environment, and the workspace reloads.' })),
+	'account.setDevTeam': ask(async ([teamId], n) => ({ title: `Make team ${await n.team(teamId)} your home team`, detail: 'It moves to the front of your team order: dev runs bill to it and use its environment, and the workspace reloads.' })),
 	'account.updateProfile': never(ACCOUNT),
 	'account.setDefaultOrg': never(ACCOUNT),
 	'account.deleteAccount': never(ACCOUNT),
@@ -456,7 +460,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'deploy.add': ask(deployToCard, { freeWhen: ([o]) => !isJsonObject(o) || o.deployTo === undefined }),
 	'deploy.addApp': FREE,
 	'deploy.createApp': FREE,
-	'deploy.addPipe': ask(async ([pipePath, o], n) => ({ title: `Deploy a new version of ${text(pipePath)} to team ${await n.team(isJsonObject(o) ? o.deployTo : undefined)}`, detail: 'That team runs this version from now on.' }), { freeWhen: ([, o]) => !isJsonObject(o) || o.deployTo === undefined }),
+	'deploy.addPipe': ask(async ([pipePath, o], n) => deployAndPublish(text(pipePath), isJsonObject(o) ? o.deployTo : undefined, n), { freeWhen: ([, o]) => !isJsonObject(o) || o.deployTo === undefined }),
 	'deploy.createPipe': FREE,
 	'deploy.verifyApp': FREE,
 	'deploy.list': FREE,
@@ -465,7 +469,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'deploy.artifact': FREE,
 	'deploy.history': FREE,
 	'deploy.preview': FREE,
-	'deploy.deploy': ask(async ([projectId, version, teamId], n) => ({ title: `Point team ${await n.team(teamId)} at v${text(version)} of ${await n.deployment(projectId, teamId)}`, detail: 'That team runs this version from now on.' })),
+	'deploy.deploy': ask(publishVersionCard),
 	'deploy.delete': ask(async ([projectId, version], n) => ({ title: `Delete v${text(version)} of ${await n.deployment(projectId, undefined)}`, detail: 'The version is gone from the server for good.' })),
 	'deploy.remove': ask(async ([projectId, teamId], n) => ({ title: `Remove ${await n.deployment(projectId, teamId)} from team ${await n.team(teamId)}`, detail: 'Its schedules stop and it no longer runs there.' })),
 	'deploy.enable': ask(async ([projectId, teamId], n) => ({ title: `Turn on ${await n.deployment(projectId, teamId)} for team ${await n.team(teamId)}` }), { grant: 'deploymentToggles' }),
@@ -493,6 +497,8 @@ const TOOL_LIST: Readonly<Record<string, Rule>> = {
 	delete_file: ask(async ([path]) => ({ title: `Delete ${text(path)}`, detail: "The turn's Undo can put it back." }), { grant: 'fileDeletes' }),
 	delete_folder: ask(async ([path]) => ({ title: `Delete the folder ${text(path)} and everything in it`, detail: 'There is no undo.' })),
 	deploy_app: ask(async ([appId], n) => ({ title: `Deploy ${await n.app(appId)} as a new version`, detail: 'The server builds it.' }), { grant: 'appDeploys' }),
+	// params are [appId] (appCheck.ts): the check rebuilds the agent-written app and mounts it; once approved, the same app checks free for the rest of the turn
+	check_app: ask(async ([appId], n) => ({ title: `Check ${await n.app(appId)}`, detail: "The app's code will run in a preview signed in as you, so it can run your pipelines and change your data." }), { turnLong: true }),
 	// params are [appId, ...action kinds] (appUse.ts actOf): a read (no kinds), or only waiting for text, changes nothing on the page, so it is free; a click, type, select or press asks
 	use_app: ask(async ([appId], n) => ({ title: `Use ${await n.app(appId)}`, detail: 'Rocket will click and type in its own copy of the app. Buttons run your real pipelines and can change your data.' }), {
 		grant: 'appUse',
@@ -512,9 +518,18 @@ function unlisted(name: string): AskRule {
  * @param acts - Whether a tool act may match (the approve step); the checked client only rates client methods.
  * @returns Its rule for these arguments; an ask whose arguments make it free is free.
  */
-function rate(name: string, params: readonly unknown[], acts: boolean, runs: RunOwnership | undefined): Rule {
+function rate(name: string, params: readonly unknown[], acts: boolean, runs: RunOwnership | undefined, vfs: IWorkspaceFileSystem | undefined): Rule {
 	const rule = listedRule(name, acts);
-	return rule !== FREE && rule.tier === 'ask' && rule.freeWhen?.(params, runs) ? FREE : rule;
+	return rule !== FREE && rule.tier === 'ask' && rule.freeWhen?.(params, runs, vfs) ? FREE : rule;
+}
+
+/**
+ * Whether use({ filepath }) names a pipeline file the agent wrote or edited last. Only the act carries
+ * the filepath (rocketrideClient.ts); the client call carries the pipeline read from it, so the
+ * checked client's backstop rates that call free and the approve step is where a use asks.
+ */
+function agentWrote(o: unknown, vfs: IWorkspaceFileSystem | undefined): boolean {
+	return isJsonObject(o) && typeof o.filepath === 'string' && vfs?.lastWriter(o.filepath) === AGENT_ORIGIN;
 }
 
 /** A call's rule as listed, before its arguments can make an ask free. */
@@ -537,10 +552,22 @@ async function publishCard([appId, version, target]: readonly unknown[], names: 
 	return { title: `Publish ${await names.app(appId)} v${text(version)} to ${to.words}`, detail: to.effect };
 }
 
-/** deploy.add({ pipeline, deployTo }) with deployTo: the new version goes live on that team. */
+/** deploy.add({ pipeline, deployTo }) with deployTo: the deploy creates a version, and the publish makes it available to deployTo's audience. */
 async function deployToCard([o]: readonly unknown[], names: Names): Promise<Card> {
 	const pipeline = isJsonObject(o) && isJsonObject(o.pipeline) && typeof o.pipeline.name === 'string' ? o.pipeline.name : 'the pipeline';
-	return { title: `Deploy a new version of ${pipeline} to team ${await names.team(isJsonObject(o) ? o.deployTo : undefined)}`, detail: 'That team runs this version from now on.' };
+	return deployAndPublish(pipeline, isJsonObject(o) ? o.deployTo : undefined, names);
+}
+
+/** deploy.deploy(projectId, version, target): the version already exists; publishing makes it available to the target's audience. */
+async function publishVersionCard([projectId, version, target]: readonly unknown[], names: Names): Promise<Card> {
+	const to = await audience(target, names);
+	return { title: `Publish v${text(version)} of ${await names.deployment(projectId, target)} to ${to.words}`, detail: `Publishing makes this version available to ${to.words} from now on.` };
+}
+
+/** A one-step deploy and publish (deploy.add, deploy.addPipe with deployTo): the deploy creates a version; publishing makes it available to the audience. */
+async function deployAndPublish(pipeline: string, deployTo: unknown, names: Names): Promise<Card> {
+	const to = await audience(deployTo, names);
+	return { title: `Deploy a new version of ${pipeline} and publish it to ${to.words}`, detail: `Deploying creates the version; publishing makes it available to ${to.words} from now on.` };
 }
 
 /**
@@ -596,9 +623,10 @@ function questionOf(o: unknown): string {
 	return questions.map((q) => field(q, 'text')).join(' ');
 }
 
-/** A run token cut short for a card: its prefix and first 8 characters. */
+/** A control id (`=control/<32 hex>`) cut short for a card: its prefix and first 8 characters. */
 function shortToken(token: string): string {
-	return token.length > 11 ? `${token.slice(0, 11)}…` : token;
+	const keep = (token.startsWith('=control/') ? '=control/'.length : 0) + 8;
+	return token.length > keep ? `${token.slice(0, keep)}…` : token;
 }
 
 /** A message as a quoted, short card detail. */
@@ -643,7 +671,9 @@ function cardNames(client: ClientGetter, vfs: IWorkspaceFileSystem, signal: Abor
 		app: (appId) =>
 			capped(
 				async () => {
-					const found = (await readApps(vfs, () => false)).find((app) => app.id === appId);
+					// a rail verb names the app by its registry id (`<developerId>.<slug>`), the manifest by its slug
+					const slug = typeof appId === 'string' ? appSlugOf(appId) : '';
+					const found = (await readApps(vfs, () => false)).find((app) => app.id === appId || (slug !== '' && appSlugOf(app.id) === slug));
 					return found?.name ? `${found.name} (${text(appId)})` : text(appId);
 				},
 				text(appId),
@@ -684,6 +714,8 @@ export class Approvals {
 
 	/** The passes of asked calls let through and still running, by `name(params)`. One pass is one call. */
 	private readonly passes = new Map<string, Set<object>>();
+	/** The `turnLong` calls the user approved in this run's turn, by `name(params)`: they run again without a card. */
+	private readonly approvedThisTurn = new Set<string>();
 	/** The checked view of each client object, so identity holds within a run. */
 	private readonly views = new WeakMap<object, object>();
 	private readonly names: Names;
@@ -710,6 +742,8 @@ export class Approvals {
 		const rule = await this.rated(act);
 		if (rule === FREE) return run;
 		if (rule.tier === 'never') throw new Error(blocked(act.name, rule.why));
+		// step: a turnLong call the user already approved in this turn runs again without a card
+		if (rule.turnLong && this.approvedThisTurn.has(passKey(act.name, act.params))) return this.withPass(act, run);
 		// step: Auto, or a grant, lets an ask through; on a pipeline run only when this conversation started it. Auto refuses any other run; a grant asks
 		const target = rule.target?.(act.params);
 		const own = (): RunRecord | undefined => (target ? this.o.runs?.owned(target) : undefined);
@@ -759,19 +793,18 @@ export class Approvals {
 		if (answer === 'deny') throw new Error(declined(card.title));
 		// a click that raced Stop runs nothing
 		if (answer === 'stopped' || this.o.signal.aborted) throw new Error(notAnswered(card.title));
+		if (rule.turnLong) this.approvedThisTurn.add(passKey(act.name, act.params));
 		// the user's own click runs as asked; an approval by Auto or the grant rechecks the run first
 		return this.withPass(act, viaSettings && target ? this.rechecked(act.name, target, viaSettings, run) : run);
 	}
 
 	/**
 	 * rate() for the approve step. A call that a matching run record made free
-	 * gets its listed ask back when the run's status no longer matches the
-	 * record (a canvas Restart, or a crashed run woken, gives the token a later
-	 * start), so Ask shows the card and Auto refuses. A live run the canvas
-	 * reuses keeps its start time, so no status read can tell it apart.
+	 * gets its listed ask back when the run's control is gone or the workspace
+	 * switched scope (RunLedger.recheck), so Ask shows the card and Auto refuses.
 	 */
 	private async rated(act: ToolAct): Promise<Rule> {
-		const rule = rate(act.name, act.params, true, this.o.runs);
+		const rule = rate(act.name, act.params, true, this.o.runs, this.o.vfs);
 		const listed = listedRule(act.name, true);
 		if (rule !== FREE || listed === FREE || listed.tier !== 'ask' || !listed.target) return rule;
 		return (await this.moved(listed.target(act.params))) === null ? rule : listed;
@@ -829,8 +862,8 @@ export class Approvals {
 
 	/**
 	 * Who started the run, for an Ask card, after the status read Auto's run
-	 * step makes: the engine gives a later run on the same project and source
-	 * the same token.
+	 * step makes: a control this conversation started that is gone, or seen
+	 * from another scope, is not confirmed.
 	 */
 	private async startedBy(target: RunTarget): Promise<string> {
 		if (!this.o.runs?.owned(target)) return 'This conversation did not start it.';
@@ -905,7 +938,7 @@ export class Approvals {
 	 * @throws blocked for a never method; afterStop for an ask method once the run is stopped; unannounced for an ask method with no pass.
 	 */
 	private check(name: string, params: readonly unknown[]): void {
-		const rule = rate(name, params, false, this.o.runs);
+		const rule = rate(name, params, false, this.o.runs, this.o.vfs);
 		if (rule === FREE) return;
 		if (rule.tier === 'never') throw new Error(blocked(name, rule.why));
 		if (this.o.signal.aborted) throw new Error(afterStop(name));

@@ -28,7 +28,7 @@ import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore }
 import type { CSSProperties } from 'react';
 import { Check, ChevronDown, TriangleAlert } from 'lucide-react';
 import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
-import { AnchoredPopup, Button, commonStyles, PopupRow, ToggleGroup, useLatest } from 'shell';
+import { AnchoredPopup, Button, commonStyles, InputField, PopupRow, ToggleGroup, useLatest } from 'shell';
 import type { AgentSession } from '../../modules/agent/agent';
 import type { ProviderId, ProviderOffer } from '../../modules/agent/model';
 import { CHOOSE_CONNECTIONS } from '../pipelines/authRequired';
@@ -66,7 +66,7 @@ const styles: Record<string, CSSProperties> = {
 	title: { ...commonStyles.textEllipsis, flex: 1, minWidth: 0 },
 	status: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--rr-text-secondary)' },
 	typed: { display: 'flex', gap: 6 },
-	input: { ...commonStyles.inputField, flex: 1, minWidth: 0 },
+	input: { flex: 1, minWidth: 0 },
 };
 
 // =============================================================================
@@ -207,7 +207,7 @@ const TypedModel: React.FC<{ initial: string; onPick: (name: string) => void }> 
 				use();
 			}}
 		>
-			<input style={styles.input} placeholder="Model name" aria-label="Model name" value={name} onChange={(event) => setName(event.target.value)} />
+			<InputField style={styles.input} placeholder="Model name" aria-label="Model name" value={name} onChange={(event) => setName(event.target.value)} />
 			<Button variant="ghost" small disabled={!typed} onClick={use}>
 				Use
 			</Button>

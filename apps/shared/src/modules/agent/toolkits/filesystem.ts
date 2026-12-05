@@ -31,7 +31,9 @@
  * a whole-workspace search. A mutation of a path the user holds dirty asks first;
  * an edit or overwrite needs a read this run. Each change goes into the run's Undo
  * record (./undo.ts); reads show `«secret:<id>»` markers that writes put back
- * (./secretMarkers.ts).
+ * (./secretMarkers.ts). No tool reads, writes, moves or deletes a `.env` file,
+ * since credentials live in Agent Connections, and a file holding a hidden key
+ * does not move.
  */
 
 import { sha256Hex } from '../../vfs/hash';
@@ -69,6 +71,17 @@ const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', '.git']);
 
 /** Extensions treated as text for search (everything else is skipped). */
 const TEXT_EXTENSIONS = new Set(['ts', 'tsx', 'js', 'jsx', 'json', 'pipe', 'md', 'txt', 'css', 'html', 'svg', 'py', 'yaml', 'yml', 'toml', 'env', 'sh', 'cmd', 'sql', 'csv']);
+
+/** Why every file tool refuses a `.env` file. */
+const ENV_REFUSAL = 'Credentials live in Agent Connections; the agent does not read or write .env files.';
+
+/** A `.env` file's name, in any case: `.env`, `.env.<anything>` (`.env.local`) or `.envrc`; not `.environment` or `.envoy.yaml`. */
+const ENV_FILE_NAME = /^\.env(?:\..*|rc)?$/i;
+
+/** Whether a canonical path names a `.env` file, by its last segment. */
+function isEnvFile(path: string): boolean {
+	return ENV_FILE_NAME.test(path.slice(path.lastIndexOf('/') + 1));
+}
 
 /** Printable characters the platform store refuses in paths (client-side mirror). */
 const INVALID_PRINTABLE_CHARS = /[*?<>|"]/;
@@ -476,6 +489,47 @@ export class FilesystemTools extends AgentToolkit {
 		return { choice, dirty };
 	}
 
+	/** Refuses a call that names a `.env` file. Nothing has changed yet, so it is a RefusedError. */
+	private refuseEnv(op: string, ...paths: string[]): void {
+		if (paths.some(isEnvFile)) throw new RefusedError(`${op} refused: ${ENV_REFUSAL}`);
+	}
+
+	/**
+	 * Refuses moving or deleting a folder that holds a `.env` file, which would move or delete that file too.
+	 * The walk skips the platform-owned build trees, as search does.
+	 */
+	private async refuseEnvUnder(op: string, dir: string): Promise<void> {
+		const found = await this.envFileUnder(dir);
+		if (found !== null) throw new RefusedError(`${op} refused: ${dir} holds ${found}. ${ENV_REFUSAL}`);
+	}
+
+	/** The first `.env` file at or under a folder, or null. */
+	private async envFileUnder(dir: string): Promise<string | null> {
+		for (const entry of await this.vfs.list(dir)) {
+			const path = `${dir}/${entry.name}`;
+			if (entry.type !== 'dir') {
+				if (isEnvFile(path)) return path;
+				continue;
+			}
+			if (SKIP_DIRS.has(entry.name)) continue;
+			const found = await this.envFileUnder(path);
+			if (found !== null) return found;
+		}
+		return null;
+	}
+
+	/**
+	 * Refuses moving a file whose text holds a hidden key: a marker goes back only into the file that holds
+	 * its value, and a move would take the key wherever the model chose. Reads the file as it is now, after
+	 * any unsaved changes were settled.
+	 */
+	private async refuseSecretMove(oldPath: string, newPath: string): Promise<void> {
+		if (oldPath === newPath || isReferencePath(oldPath) || (await this.vfs.stat(oldPath)) !== 'file') return;
+		const { content } = await this.vfs.readVersioned(oldPath);
+		if (!this.secrets.holds(oldPath, String(content))) return;
+		throw new RefusedError(`rename refused: ${oldPath} holds a key in plain text (a value hidden from you), and moving it would take the key to ${newPath}. Ask the user to move the key into Agent Connections and take it out of the file first.`);
+	}
+
 	/** Refuses an edit or overwrite of a file the agent has not read this run. */
 	private requireRead(path: string, op: string): { readVersion?: number; readHash: string } {
 		const seen = this.tracker.get(path);
@@ -564,7 +618,8 @@ export class FilesystemTools extends AgentToolkit {
 				await this.collectSearchFiles(path, out);
 			} else {
 				const ext = entry.name.includes('.') ? entry.name.slice(entry.name.lastIndexOf('.') + 1).toLowerCase() : '';
-				if (TEXT_EXTENSIONS.has(ext)) out.push(path);
+				// a .env file is never read, so a search passes over it
+				if (TEXT_EXTENSIONS.has(ext) && !isEnvFile(path)) out.push(path);
 			}
 		}
 	}
@@ -582,6 +637,7 @@ export class FilesystemTools extends AgentToolkit {
 	 */
 	private async readFile(rawPath: unknown, offset?: number, limit?: number): Promise<string> {
 		const path = normalizePath(rawPath);
+		this.refuseEnv('read_file', path);
 		// step: under unsaved typing, also the stored copy a delete is based on. Both reads start together, so no save lands between them
 		const dirty = this.vfs.isDirty(path);
 		const [read, stored] = await Promise.all([this.vfs.readVersioned(path), dirty ? this.vfs.readVersioned(path, { stored: true }).catch(() => null) : null]);
@@ -610,6 +666,7 @@ export class FilesystemTools extends AgentToolkit {
 	 */
 	private async writeFile(rawPath: unknown, content: string): Promise<string> {
 		const path = normalizePath(rawPath);
+		this.refuseEnv('write_file', path);
 		// step: a new file needs no read; replacing an existing one must start from what was read
 		let expect = this.vfs.version(path);
 		// stat forces no tree load, and asks the backend when the cache can't
@@ -648,6 +705,7 @@ export class FilesystemTools extends AgentToolkit {
 	 */
 	private async editFile(rawPath: unknown, oldString: string, newString: string, replaceAll: boolean): Promise<string> {
 		const path = normalizePath(rawPath);
+		this.refuseEnv('edit_file', path);
 		// step: a path the view refuses, such as the read-only .rocketride/, is refused before any anchor is matched
 		this.vfs.assertWritable?.(path);
 		if (!oldString) throw new Error('edit_file needs a non-empty oldString anchor.');
@@ -750,8 +808,10 @@ export class FilesystemTools extends AgentToolkit {
 		// step: bounded walk, then read through the cache; a file path searches that one file
 		const root = normalizePath(rawPath ?? '', true);
 		const files: string[] = [];
-		if (root && (await this.vfs.stat(root)) === 'file') files.push(root);
-		else await this.collectSearchFiles(root, files);
+		if (root && (await this.vfs.stat(root)) === 'file') {
+			this.refuseEnv('search_files', root);
+			files.push(root);
+		} else await this.collectSearchFiles(root, files);
 		const contents: Array<[file: string, content: string]> = [];
 		for (let i = 0; i < files.length; i += SEARCH_READ_BATCH) {
 			// step: one batched read per chunk — unreadable files come back omitted
@@ -782,15 +842,20 @@ export class FilesystemTools extends AgentToolkit {
 
 	/**
 	 * rename: move within the tree; the backend enforces any structural
-	 * rules about what may move where.
+	 * rules about what may move where. A `.env` file moves neither in nor
+	 * out, nor inside a folder, and a file holding a hidden key stays put.
 	 */
 	private async rename(rawOld: unknown, rawNew: unknown): Promise<string> {
 		const oldPath = normalizePath(rawOld);
 		const newPath = normalizePath(rawNew);
+		this.refuseEnv('rename', oldPath, newPath);
+		if ((await this.vfs.stat(oldPath)) === 'dir') await this.refuseEnvUnder('rename', oldPath);
 		// step: both ends — the target's dirty buffer would be overwritten too
 		const settled = await this.settleUnsaved([oldPath, newPath], 'rename', `move ${oldPath} to ${newPath}`);
 		// step: the user's text landed, so the move the agent planned is out of date
 		if (settled?.choice === 'save') throw new Error(`rename refused: the user saved their unsaved changes in ${listPaths(settled.dirty)} first, so the files changed since you planned the move. Read ${listPaths(settled.dirty)} again, then ask the user whether to move ${oldPath} to ${newPath}.`);
+		// step: checked on the text that would move, once unsaved changes are settled
+		await this.refuseSecretMove(oldPath, newPath);
 		const ends = await this.undoEnds(oldPath, newPath);
 		this.refuseDirty([oldPath, newPath], 'rename');
 		const from = { old: this.vfs.version(oldPath), new: this.vfs.version(newPath) };
@@ -846,12 +911,14 @@ export class FilesystemTools extends AgentToolkit {
 	 */
 	private async prepareDelete(rawPath: unknown, recursive: boolean): Promise<ToolStep> {
 		const path = normalizePath(rawPath);
+		this.refuseEnv('delete_file', path);
 		this.vfs.assertWritable?.(path);
 		const type = await this.vfs.stat(path);
 		if (type === null) throw new Error(`No such path: ${path}`);
 		if (type === 'dir' && !recursive) {
 			throw new Error(`${path} is a directory — pass recursive: true to delete it and its contents.`);
 		}
+		if (type === 'dir') await this.refuseEnvUnder('delete_file', path);
 		if (!this.canSettle([path])) this.refuseDirty([path], 'delete_file');
 		return {
 			act: { name: type === 'dir' ? 'delete_folder' : 'delete_file', params: [path] },

@@ -32,13 +32,10 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 
-import type { RocketRideClient } from 'rocketride';
-import type { ChatMessage } from 'shell';
-import type { ChatAskAnswer, ChatAskCard, ChatAsking } from 'shell/src/components/chat/types';
-
-import { CachedVfs } from 'shell/src/modules/explorer/CachedVfs';
-
-import { Question } from '../../../../../../packages/client-typescript/src/client/schema/Question';
+import { agentConnectionsSection, CONNECTIONS_LANDING_SECTION } from 'rocketride';
+import type { Question, RocketRideClient } from 'rocketride';
+import { CachedVfs } from 'shell';
+import type { ChatAskAnswer, ChatAskCard, ChatAsking, ChatMessage } from 'shell';
 import type { ConsoleRow, WatchStatus } from '../../../tools/appdev/types';
 import { sha256Hex } from '../../vfs/hash';
 import { isReferencePath } from '../../vfs/referenceTree';
@@ -57,8 +54,10 @@ import { AppCheckToolkit, reportVerdict, typesNote, type AppCheckOptions, type C
 import { Approvals } from './approval';
 import { AppToolkit } from './appTools';
 import { AppUseToolkit, USE_APP_TOOL } from './appUse';
+import { AskUserToolkit } from './askUser';
 import { isJsonObject, redactText, type ChoiceFn, type JsonObject } from './common';
-import { FilesystemTools } from './filesystem';
+import { AGENT_ORIGIN, FilesystemTools } from './filesystem';
+import { InventoryToolkit } from './inventory';
 import { validateNote, validateSaved } from './pipelineValidate';
 import { RocketRideClientToolkit, RunLedger } from './rocketrideClient';
 import { ShowViewToolkit } from './showView';
@@ -167,6 +166,12 @@ const ALPHA = { 'apps/a-ui/package.json': JSON.stringify({ name: 'x', appManifes
 
 /** A workspace pipeline the agent runs with use({ filepath: 'pipelines/chat.pipe' }). */
 const CHAT_PIPE = { 'pipelines/chat.pipe': JSON.stringify({ components: [] }) };
+
+/** A control id as the server mints one (`=control/` and 32 lowercase hex): `hex`, padded with zeros. */
+const controlId = (hex: string): string => `=control/${hex.padEnd(32, '0')}`;
+
+/** What the developer id read answers for an organization with one: ALPHA's app is then `dev7.a` on the rail. */
+const DEVELOPER = { developerId: 'dev7', stripeAccountId: null, stripeAccountStatus: 'none' };
 
 /** The daybook app; Monaco holds its one source file. */
 const DAYBOOK = { 'apps/daybook-ui/package.json': JSON.stringify({ appManifest: { id: 'daybook', name: 'Daybook' } }), 'apps/daybook-ui/src/App.tsx': 'export default function App() { return null; }' };
@@ -458,12 +463,17 @@ const row = (registryVersion: number, buildStatus = 'ok', state = 'private') => 
 
 test('publish_app and delete_file name their exact act, and only an approved one acts', async () => {
 	const publish = { app: 'a-ui', target: 'public' };
-	const { client, calls } = scriptedClient({ listDeployments: [row(4, 'ok', 'ready')], publishApp: { publish: {} } });
+	const { client, calls } = scriptedClient({ developerStatus: DEVELOPER, listDeployments: [row(4, 'ok', 'ready')], publishApp: { publish: {} } });
 	const free = new AppToolkit(() => client, hostFor(new MemoryWorkspace(ALPHA)));
 	const step = await toolOf(free, 'publish_app').tool.prepare(publish);
-	assert.deepEqual(step.act, { name: 'publishApp', params: ['acme.a', 4, '@public'] });
+	// the rail names the app by its registry id: the manifest's slug in the organization's developer namespace
+	assert.deepEqual(step.act, { name: 'publishApp', params: ['dev7.a', 4, '@public'] });
 	assert.deepEqual((await toolOf(free, 'publish_app').tool.prepare({ ...publish, app: 'apps/a-ui' })).act, step.act, 'the apps/<folder> spelling names the same app');
-	assert.deepEqual((await toolOf(free, 'publish_app').tool.prepare({ ...publish, target: 'team', team: 'Staging' })).act, { name: 'publishApp', params: ['acme.a', 4, '@Staging'] }, 'a team is @<name>, the spelling the server takes');
+	assert.deepEqual((await toolOf(free, 'publish_app').tool.prepare({ ...publish, target: 'team', team: 'Staging' })).act, { name: 'publishApp', params: ['dev7.a', 4, '@Staging'] }, 'a team is @<name>, the spelling the server takes');
+	assert.ok(
+		calls.filter(([method]) => method === 'listDeployments').every(([, params]) => params[0] === 'dev7.a'),
+		'the versions are listed under the registry id'
+	);
 
 	// through a run's approvals the publish reaches the client only by the checked view, so its act must match its call
 	const publishWith = (answer: ChatAskAnswer) => {
@@ -536,8 +546,6 @@ test('rocketride_client refuses every blocked method without reaching the client
 });
 
 test('rocketride_client chat takes the question as JSON: an object, string entries in questions, or a plain string', async () => {
-	// the test runner stubs 'rocketride' (scripts/stub-shell.cjs), so hand it the client's real Question
-	(createRequire(__filename)('rocketride') as Record<string, unknown>).Question = Question;
 	const text = 'Which plan includes SSO?';
 	const { client, calls } = scriptedClient({ chat: { answers: ['Enterprise'] } });
 	const tool = clientTool(client);
@@ -555,20 +563,29 @@ test('rocketride_client chat takes the question as JSON: an object, string entri
 	assert.equal(calls.length, 3, 'a question with no usable shape never reached the client');
 });
 
-test('rocketride_client results hide secrets but keep the run token', async () => {
+test('rocketride_client results hide secrets but keep a control id, the handle a run is reached by, wherever it rides as a token', async () => {
+	const used = controlId('a5ed0001');
+	const deployed = controlId('de910002');
+	const listed = controlId('11570003');
 	const { client } = scriptedClient({
-		// run tokens carry the engine's tk_ prefix, which redactText keeps (common.ts RUN_TOKEN_PREFIX)
-		use: { token: 'tk_run_0001', pipeline: { components: [{ id: 'llm_1', config: { apikey: 'sk-fake-not-a-real-key', api_key: '${ROCKETRIDE_OPENAI_KEY}' } }] } },
-		'deploy.run': { token: 'tk_run_0002', version: 3 },
-		getTasks: [{ token: 'tk-other-0003', name: 'Digest' }],
+		use: { token: used, pipeline: { components: [{ id: 'llm_1', config: { apikey: 'sk-fake-not-a-real-key', api_key: '${ROCKETRIDE_OPENAI_KEY}' } }] } },
+		'deploy.run': { token: deployed, version: 3 },
+		// a task row's token is a control id; a node's own token-named field holds a real secret
+		getTasks: [
+			{ token: listed, name: 'Digest' },
+			{ token: 'tk-other-0003', name: 'Webhook', config: { auth_token: 'canary-auth-token-0004' } },
+		],
 	});
 	const tool = toolOf(new RocketRideClientToolkit(() => client, new MemoryWorkspace(CHAT_PIPE)), 'rocketride_client');
-	const used = await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
-	assert.match(used, /tk_run_0001/, 'use hands out its run token');
-	assert.doesNotMatch(used, /sk-fake-not-a-real-key/);
-	assert.match(used, /\$\{ROCKETRIDE_OPENAI_KEY\}/, 'a placeholder names a key without holding it');
-	assert.match(await tool.execute({ method: 'deploy.run', params: ['p1', 'webhook_1', 't1'] }), /tk_run_0002/);
-	assert.doesNotMatch(await tool.execute({ method: 'getTasks' }), /tk-other-0003/, 'a token anywhere else stays hidden');
+	const shown = await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	assert.ok(shown.includes(used), 'use hands out its control id');
+	assert.doesNotMatch(shown, /sk-fake-not-a-real-key/);
+	assert.match(shown, /\$\{ROCKETRIDE_OPENAI_KEY\}/, 'a placeholder names a key without holding it');
+	assert.ok((await tool.execute({ method: 'deploy.run', params: ['p1', 'webhook_1', 't1'] })).includes(deployed));
+	const tasks = await tool.execute({ method: 'getTasks' });
+	assert.ok(tasks.includes(listed) && redactText(tasks).includes(listed), "a task row's control id stays readable, in the result and past the loop's text redaction");
+	assert.ok(!tasks.includes('tk-other-0003') && !tasks.includes('canary-auth-token-0004'), 'any other value under a token-named field stays hidden');
+	assert.equal(redactText('{"token": "tk_run_0001"}'), '{"token": "[redacted]"}', 'a tk_ value is no longer kept: only a control id is a handle');
 });
 
 test('rocketride_client returns a large result whole, as JSON, and cuts only a runaway one past 1,000,000 characters', async () => {
@@ -602,15 +619,16 @@ function markerIn(text: string): string {
 	return marker;
 }
 
-test('read_file and search_files put a marker, never the key, in the next question, for a .pipe and a .env, and the marker writes the real value back', async () => {
+test('read_file and search_files put a marker, never the key, in the next question, for a .pipe and a NAME=value file, and the marker writes the real value back', async () => {
 	// no key shape: only the field name says it is a secret
 	const pipeKey = 'canary-inline-4d1f9a';
 	const envKey = `sk-proj-canary-env-${'e'.repeat(24)}`;
-	const files = { 'pipelines/a.pipe': inlineKeyPipe(pipeKey), '.env': `DEBUG=1\nOPENAI_API_KEY=${envKey}\n` };
+	// a .env file is refused outright, so the NAME=value file here is one the tools read: deploy/prod.env
+	const files = { 'pipelines/a.pipe': inlineKeyPipe(pipeKey), 'deploy/prod.env': `DEBUG=1\nOPENAI_API_KEY=${envKey}\n` };
 	const calls: Array<[tool: string, args: Record<string, unknown>]> = [
 		['read_file', { path: 'pipelines/a.pipe' }],
 		['search_files', { pattern: 'apikey' }],
-		['read_file', { path: '.env' }],
+		['read_file', { path: 'deploy/prod.env' }],
 	];
 	for (const call of calls) {
 		const model = scriptedModel([plan(call), done('Read.')]);
@@ -651,20 +669,59 @@ test('a client result shows a key a file read hid as its marker, not [redacted],
 	assert.equal(JSON.parse(ws.files.get('pipelines/a.pipe') ?? '').components[1].config.apikey, key);
 });
 
-test('a marker read from .env is refused in app source and goes back only into .env', async () => {
+test('a marker read from a NAME=value file is refused in app source and goes back only into that file', async () => {
 	const key = `sk-proj-canary-env-${'e'.repeat(24)}`;
-	const ws = new MemoryWorkspace({ '.env': `OPENAI_API_KEY=${key}\n`, 'apps/foo-ui/src/api.ts': 'export const key = "";\n' });
-	const marker = markerIn(await run(ws, 'read_file', { path: '.env' }));
+	const ws = new MemoryWorkspace({ 'deploy/prod.env': `OPENAI_API_KEY=${key}\n`, 'apps/foo-ui/src/api.ts': 'export const key = "";\n' });
+	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/prod.env' }));
 	await run(ws, 'read_file', { path: 'apps/foo-ui/src/api.ts' });
 
-	const refused = { name: 'RefusedError', message: /\$\{ROCKETRIDE_/ };
+	const refused = { name: 'RefusedError', message: /A marker can only go back into a file that already holds its value\. Write no key here: tell the user to add it as a connection in Agent Connections and choose it for the node that needs it\./ };
 	await assert.rejects(run(ws, 'write_file', { path: 'apps/foo-ui/src/key.ts', content: `export const key = "${marker}";\n` }), refused);
 	await assert.rejects(run(ws, 'edit_file', { path: 'apps/foo-ui/src/api.ts', oldString: '""', newString: `"${marker}"` }), refused);
 	const holders = [...ws.files].filter(([, text]) => text.includes(key)).map(([path]) => path);
-	assert.deepEqual(holders, ['.env'], 'the key landed outside .env');
+	assert.deepEqual(holders, ['deploy/prod.env'], 'the key landed outside deploy/prod.env');
 
-	await run(ws, 'edit_file', { path: '.env', oldString: `OPENAI_API_KEY=${marker}`, newString: `OPENAI_KEY=${marker}` });
-	assert.equal(ws.files.get('.env'), `OPENAI_KEY=${key}\n`);
+	await run(ws, 'edit_file', { path: 'deploy/prod.env', oldString: `OPENAI_API_KEY=${marker}`, newString: `OPENAI_KEY=${marker}` });
+	assert.equal(ws.files.get('deploy/prod.env'), `OPENAI_KEY=${key}\n`);
+});
+
+test('no file tool reads, writes, edits, searches, moves or deletes a .env file, nor moves or deletes a folder holding one, and a workspace search passes over it', async () => {
+	const key = `sk-proj-canary-env-${'e'.repeat(24)}`;
+	const seed = { '.env': `OPENAI_API_KEY=${key}\n`, 'config/.env.local': 'DEBUG=1\n', 'notes.txt': 'OPENAI_API_KEY is set in the shell\n' };
+	const ws = new MemoryWorkspace(seed);
+	const why = 'Credentials live in Agent Connections; the agent does not read or write .env files.';
+	const refusals: Array<[tool: string, args: Record<string, unknown>, message: string]> = [
+		['read_file', { path: '.env' }, `read_file refused: ${why}`],
+		['read_file', { path: 'config/.ENV.local' }, `read_file refused: ${why}`],
+		['write_file', { path: '.env', content: 'DEBUG=0\n' }, `write_file refused: ${why}`],
+		['write_file', { path: 'apps/a-ui/.envrc', content: 'export DEBUG=0\n' }, `write_file refused: ${why}`],
+		['edit_file', { path: '.env', oldString: 'OPENAI', newString: 'AZURE' }, `edit_file refused: ${why}`],
+		['search_files', { pattern: 'OPENAI', path: '.env' }, `search_files refused: ${why}`],
+		['rename', { oldPath: '.env', newPath: 'env.txt' }, `rename refused: ${why}`],
+		['rename', { oldPath: 'notes.txt', newPath: 'config/.env' }, `rename refused: ${why}`],
+		['rename', { oldPath: 'config', newPath: 'settings' }, `rename refused: config holds config/.env.local. ${why}`],
+		['delete_file', { path: '.env' }, `delete_file refused: ${why}`],
+		['delete_file', { path: 'config', recursive: true }, `delete_file refused: config holds config/.env.local. ${why}`],
+	];
+	for (const [tool, args, message] of refusals) await assert.rejects(run(ws, tool, args), { name: 'RefusedError', message }, `${tool} ${JSON.stringify(args)}`);
+	assert.deepEqual(ws.log, [], 'nothing was written, moved or deleted');
+	assert.deepEqual(Object.fromEntries(ws.files), seed);
+	assert.equal(await run(ws, 'search_files', { pattern: 'OPENAI_API_KEY' }), '1 match(es):\nnotes.txt:1: OPENAI_API_KEY is set in the shell', 'the workspace search read no .env file');
+});
+
+test('rename refuses to move a file that holds a key in plain text, and a file holding none goes on to the move', async () => {
+	const seed = { 'pipelines/a.pipe': inlineKeyPipe('canary-inline-4d1f9a'), 'deploy/prod.env': `OPENAI_API_KEY=sk-proj-canary-env-${'e'.repeat(24)}\n`, ...CHAT_PIPE };
+	const ws = new MemoryWorkspace(seed);
+	const refused = (from: string, to: string): { name: string; message: string } => ({
+		name: 'RefusedError',
+		message: `rename refused: ${from} holds a key in plain text (a value hidden from you), and moving it would take the key to ${to}. Ask the user to move the key into Agent Connections and take it out of the file first.`,
+	});
+	// step: neither file was read this run, so the check reads the text itself
+	await assert.rejects(run(ws, 'rename', { oldPath: 'pipelines/a.pipe', newPath: 'apps/foo-ui/a.pipe' }), refused('pipelines/a.pipe', 'apps/foo-ui/a.pipe'));
+	await assert.rejects(run(ws, 'rename', { oldPath: 'deploy/prod.env', newPath: 'apps/foo-ui/src/prod.ts' }), refused('deploy/prod.env', 'apps/foo-ui/src/prod.ts'));
+	assert.deepEqual([ws.log, Object.fromEntries(ws.files)], [[], seed], 'nothing moved');
+	// the memory workspace models no moves, so reaching its rename is how a test sees the guard let the file through
+	await assert.rejects(run(ws, 'rename', { oldPath: 'pipelines/chat.pipe', newPath: 'pipelines/talk.pipe' }), /The memory workspace does not model moves\./);
 });
 
 /** A file store behind the shell's getClient (the runner's 'shell' stub, scripts/stub-shell.cjs), so AgentSession can save; `chat` and `use` record a model call. */
@@ -767,11 +824,12 @@ test('leak test: no canary reaches a question, a thinking chunk, an approval car
 		},
 		done(`Tidied. A model that echoes a key, like ${canaries.answer}, has it redacted.`),
 	]);
-	// the user writes again while the turn runs, and denies the schedule card; the chat then adds the card's status row
+	// the user writes again while the turn runs, denies the schedule card and approves the check card; the chat then adds each card's status row
 	const midRun = `Use this key for the model instead: ${canaries.midRun}`;
-	const asked = fakeAsk(['deny']);
+	const answers: ChatAskAnswer[] = ['deny', 'approve'];
+	const asked = fakeAsk([...answers]);
 	const chunks = await agentTurn(ws, model, { client, history, dev: devSession({ state: 'ok' }, `Request failed with ${canaries.consoleRow}`), queued: [midRun], ask: asked.ask });
-	const cardRows = asked.cards.map((card, i): ChatMessage => ({ id: 80 + i, sender: 'status', sseType: 'approval', text: `Denied: ${card.title}`, timestamp: '' }));
+	const cardRows = asked.cards.map((card, i): ChatMessage => ({ id: 80 + i, sender: 'status', sseType: 'approval', text: `${answers[i] === 'deny' ? 'Denied' : 'Approved'}: ${card.title}`, timestamp: '' }));
 
 	// the user pastes a key in a new chat, and the whole transcript is saved; the key starts past the title's 60-character cut, so a title cut first would keep part of it
 	const store = fakeStore();
@@ -797,7 +855,8 @@ test('leak test: no canary reaches a question, a thinking chunk, an approval car
 	// each way in was taken, so no canary is missing for want of a path
 	assert.equal(model.asked.length, 3, 'every planned wave ran');
 	assert.deepEqual(store.modelCalls, [], 'the pasted prompt never reached the model');
-	assert.equal(asked.cards.length, 1, 'the schedule card was shown');
+	assert.equal(asked.cards.length, 2, 'the schedule card and the check card were shown');
+	assert.equal(asked.cards[1].title, 'Check Daybook (daybook)', 'the approved check ran, so its console row was a way in');
 	assert.ok(seen.requests.includes('Use this key for the model instead: [redacted]'), 'the mid-run message reached the model');
 	assert.ok(seen.requests.includes('the store refused the read: postgres://admin:[redacted]@'), 'the model read the prepare error');
 	assert.match(seen.answer, /like \[redacted\], has it redacted/);
@@ -872,9 +931,40 @@ test('a pipeline save validates each source when the file picks none, one at a t
 	];
 	for (const [name, file, found, sources, note, services] of rows) {
 		const { client, calls } = engineClient((source) => ({ errors: found[source ?? 'none'] ?? [], warnings: [{ message: 'a warning is not an error' }] }), services);
-		assert.equal(await saveNote(file, client, calls), note, name);
+		// every source warns: a note after the errors, which never counts as one, labelled with its sources when more than one validated
+		const warned = sources.length > 1 ? `a warning is not an error (sources ${sources.join(', ')})` : 'a warning is not an error';
+		assert.equal(await saveNote(file, client, calls), `${note}\nvalidate notes (these do not fail the check):\n- ${warned}`, name);
 		assert.deepEqual(validateSources(calls), sources, `${name}: the sources validated`);
 	}
+});
+
+test('a save validate fails on a node with no usable connection, naming it and Agent Connections, leaves out the engine error that says the same, and carries warnings and conversion notes without failing', async () => {
+	const unboundSaid = 'llm_1 has no connection it may use';
+	const { client } = scriptedClient({
+		getServices: { services: CATALOG },
+		validate: {
+			errors: [{ id: 'llm_1', message: unboundSaid }, { id: 'llm_1', message: 'questions lane has no answer route' }],
+			warnings: [{ id: 'llm_1', message: 'model is deprecated' }],
+			conversion: [{ id: 'llm_1', message: 'apikey moved to the connection' }],
+			credentials: [
+				{ id: 'llm_1', provider: 'llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen', message: unboundSaid },
+				{ id: 'search_1', provider: 'search_exa', type: 'exa', status: 'insufficient', level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
+				{ id: 'search_2', provider: 'search_exa', type: 'exa', status: 'bound', level: 'user', connection: { id: 'c2', name: 'Exa mine' } },
+			],
+		},
+	});
+	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ components: TWO_SOURCES.slice(1) }) });
+	const validation = await validateSaved(() => client, ws, 'pipelines/p.pipe');
+	assert.deepEqual(validation, {
+		errors: ['llm_1: questions lane has no answer route', 'llm_1 (llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections', 'search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
+		notes: ['llm_1: model is deprecated', 'conversion: llm_1: apikey moved to the connection'],
+	});
+	assert.equal(
+		validateNote(validation, (t) => t),
+		'\n\nvalidate: 3 errors:\n- llm_1: questions lane has no answer route\n- llm_1 (llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections\n- search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated\n- conversion: llm_1: apikey moved to the connection'
+	);
+	// step: warnings and notes alone leave the save valid
+	assert.equal(validateNote({ errors: [], notes: ['llm_1: model is deprecated'] }, (t) => t), '\n\nvalidate: OK\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated');
 });
 
 test('a pipeline save that could not validate every source says which one, and never says OK', async () => {
@@ -935,13 +1025,31 @@ function checkApp(host: AgentHost, source: MarkerSource, { heard, lease, app = '
 test("deploy_app waits for the version it uploaded, not a teammate's newer one", async () => {
 	// the upload reply names v5; a teammate's v6 lands beside it and is built first
 	const listings = [[row(4)], [row(6, 'building'), row(5, 'queued'), row(4)], [row(6), row(5, 'building'), row(4)], [row(6), row(5), row(4)]];
-	const { client } = scriptedClient({ 'deploy.add': { artifact: { registryVersion: 5, buildStatus: 'queued' } }, listDeployments: () => (listings.length > 1 ? listings.shift() : listings[0]) });
+	const { client, calls } = scriptedClient({ developerStatus: DEVELOPER, 'deploy.add': { artifact: { registryVersion: 5, buildStatus: 'queued' } }, listDeployments: () => (listings.length > 1 ? listings.shift() : listings[0]) });
 	const tools = new AppToolkit(() => client, hostFor(new MemoryWorkspace(ALPHA)), { pollMs: 0, buildWaitMs: 50 });
 	assert.equal(await toolOf(tools, 'deploy_app').execute({ app: 'a-ui', message: 'Mine' }), 'Deployed v5; server build OK.');
+	const listed = calls.filter(([method]) => method === 'listDeployments').map(([, params]) => params[0]);
+	assert.ok(listed.length > 1 && listed.every((id) => id === 'dev7.a'), `the rail is read under the registry id: ${listed.join()}`);
+});
+
+test('deploy_app and publish_app refuse up front, before any card or upload, when the organization has no developer id', async () => {
+	const { client, calls } = scriptedClient({ developerStatus: { developerId: null, stripeAccountId: null, stripeAccountStatus: 'none' }, listDeployments: [row(4, 'ok', 'ready')], 'deploy.add': {}, publishApp: {} });
+	const asked = fakeAsk([]);
+	const approvals = approvalsFor(client, asked.ask);
+	const tools = new AppToolkit(approvals.client, hostFor(new MemoryWorkspace(ALPHA)), { pollMs: 0, buildWaitMs: 50 });
+	const noId = (verb: string): { message: string } => ({ message: `acme.a can't be ${verb}: the organization has no developer id yet, and an org admin must set one before any app can be deployed or published.` });
+	await assert.rejects(toolOf(tools, 'deploy_app', approvals).execute({ app: 'a-ui', message: 'Mine' }), noId('deployed'));
+	await assert.rejects(toolOf(tools, 'publish_app', approvals).execute({ app: 'a-ui', target: 'public' }), noId('published'));
+	assert.equal(asked.cards.length, 0, 'no card asked for a call that cannot run');
+	assert.deepEqual(
+		calls.map(([method]) => method),
+		['developerStatus', 'developerStatus'],
+		'only the developer id was read'
+	);
 });
 
 test('deploy_app asks the user first with its card, and a no packs and uploads nothing', async () => {
-	const { client, calls } = scriptedClient({ 'deploy.add': { artifact: { registryVersion: 5 } }, listDeployments: [row(5)] });
+	const { client, calls } = scriptedClient({ developerStatus: DEVELOPER, 'deploy.add': { artifact: { registryVersion: 5 } }, listDeployments: [row(5)] });
 	let packed = 0;
 	const asked = fakeAsk(['deny', 'approve']);
 	const approvals = approvalsFor(client, asked.ask);
@@ -949,7 +1057,11 @@ test('deploy_app asks the user first with its card, and a no packs and uploads n
 	const deploy = toolOf(new AppToolkit(approvals.client, host, { pollMs: 0, buildWaitMs: 50 }), 'deploy_app', approvals);
 
 	await assert.rejects(deploy.execute({ app: 'a-ui', message: 'Mine' }), /The user declined: Deploy Alpha \(acme\.a\) as a new version/);
-	assert.deepEqual([packed, calls], [0, []], 'a declined deploy packs nothing and reaches no client method');
+	assert.deepEqual(
+		[packed, calls.map(([method]) => method)],
+		[0, ['developerStatus']],
+		'a declined deploy packs nothing and reaches no client method past the developer id read'
+	);
 	assert.equal(await deploy.execute({ app: 'a-ui', message: 'Mine' }), 'Deployed v5; server build OK.');
 	const card = { title: 'Deploy Alpha (acme.a) as a new version', detail: 'The server builds it.' };
 	assert.deepEqual(
@@ -1044,12 +1156,39 @@ test('check_app builds an app with no open preview in one it leases and releases
 	assert.doesNotMatch(failed.text, /ask the user/i);
 });
 
+test("check_app asks before the app's code runs in a preview, once per app for the turn: the same app checks again with no card, another app asks, and a new turn asks again", async () => {
+	const ws = new MemoryWorkspace({ ...DAYBOOK, ...ALPHA });
+	const source = { modelUris: () => ['file:///daybook/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
+	const heard: CheckReport[] = [];
+	const toolkit = new AppCheckToolkit(hostFor(ws, { leasePreview: async () => lent(devSession()) }), async () => source, (_folder, report) => void heard.push(report), { build: { buildWaitMs: 1000, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 } });
+	const checkIn = (ask: (card: ChatAskCard) => ChatAsking): ReturnType<typeof toolOf> => toolOf(toolkit, 'check_app', new Approvals({ client: () => null, vfs: ws, ask, signal: new AbortController().signal }));
+	const asked = fakeAsk(['approve', 'deny']);
+	const check = checkIn(asked.ask);
+
+	assert.match(await check.execute({ app: 'daybook-ui' }), /^CHECK PASSED: daybook\n/);
+	assert.match(await check.execute({ app: 'apps/daybook-ui' }), /^CHECK PASSED: daybook\n/, 'the same app, by its other spelling, checks again with no card');
+	await assert.rejects(check.execute({ app: 'a-ui' }), /The user declined: Check Alpha \(acme\.a\)\./);
+	const detail = "The app's code will run in a preview signed in as you, so it can run your pipelines and change your data.";
+	assert.deepEqual(
+		asked.cards.map(({ title, detail: said }) => ({ title, detail: said })),
+		[
+			{ title: 'Check Daybook (daybook)', detail },
+			{ title: 'Check Alpha (acme.a)', detail },
+		]
+	);
+	assert.equal(heard.length, 2, 'the declined check ran nothing');
+
+	const next = fakeAsk(['deny']);
+	await assert.rejects(checkIn(next.ask).execute({ app: 'daybook-ui' }), /declined/);
+	assert.equal(next.cards.length, 1, "a new turn's approvals ask again");
+});
+
 /** A run the user started, live beside the conversation's own. */
-const OTHER = 'tk_other123456789';
+const OTHER = controlId('07e10001');
 const OTHER_RUN = { project_id: 'p9', source: 'webhook_1', startTime: 7, name: 'Daily digest' };
 
 /** The conversation's run: `use` starts it with this status. */
-const MINE = 'tk_mine0123456789';
+const MINE = controlId('5e1f0002');
 const MINE_RUN = { project_id: 'p1', source: 'chat_1', startTime: 1001, name: 'chat_1' };
 
 type RunStatus = typeof MINE_RUN;
@@ -1076,7 +1215,7 @@ function ownRunFixture({ grants = [], script = {}, runs = new Map([[OTHER, OTHER
 	return { runs, calls, asked, toolIn };
 }
 
-test("Auto stops the conversation's own run after a fresh status read, and refuses any other: one it did not start, a token now holding a later run, a gone status, another team", async () => {
+test("Auto stops the conversation's own run after a fresh status read, and refuses any other: one it did not start, a gone status, another team", async () => {
 	const runs = new Map([[OTHER, OTHER_RUN]]);
 	const { client, calls } = scriptedClient({
 		use: () => {
@@ -1095,9 +1234,6 @@ test("Auto stops the conversation's own run after a fresh status read, and refus
 	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 
 	await assert.rejects(tool.execute({ method: 'terminate', params: [OTHER] }), /did not start the pipeline run Daily digest .*Call ask_user/);
-	// step: another use of the same project and source after the old run ended: same token, later start
-	runs.set(MINE, { ...MINE_RUN, startTime: 99_999 });
-	await assert.rejects(tool.execute({ method: 'terminate', params: [MINE] }), (err: Error) => err.name === 'RefusedError' && /a different run holds its token now/.test(err.message));
 	runs.delete(MINE);
 	await assert.rejects(tool.execute({ method: 'terminate', params: [MINE] }), /its status could not be read/);
 	runs.set(MINE, MINE_RUN);
@@ -1140,26 +1276,43 @@ test('with runStops on in Ask mode, terminate stops its own run with no card aft
 	assert.ok(runs.has(OTHER), 'the other run was never stopped');
 });
 
-test('use, submit and restart take a pipeline only from a workspace file: an inline pipeline or an app pipe is refused, not asked, and never reaches the client', async () => {
-	const { client, calls } = scriptedClient({ use: { token: 'tk_run_0001', reused: true }, restart: undefined, submit: undefined });
+test("use and submit run a workspace file or a deployed app's pipe by its whole reference; an inline pipeline, an incomplete app reference and a restart given an app are refused, not asked, and never reach the client", async () => {
+	const token = controlId('a9910001');
+	const { client, calls } = scriptedClient({ use: { token, reused: true }, restart: undefined, submit: { answers: ['ok'] } });
 	const asked = fakeAsk([]);
 	const tool = clientTool(client, asked.ask, fakeSettings('ask'), new MemoryWorkspace(CHAT_PIPE));
+	const app = { appId: 'dev7.support', pipe: 'pipelines/chat.pipe', version: 3 };
 
 	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
-	await assert.rejects(tool.execute({ method: 'use', params: [{ pipeline: { components: [] } }] }), /"filepath"/);
-	await assert.rejects(tool.execute({ method: 'use', params: [{ app: { pipe: 'chat' } }] }), /in place of "app"/);
-	await assert.rejects(tool.execute({ method: 'submit', params: [{ app: { pipe: 'chat' }, data: 'hi' }] }), /in place of "app"/);
-	await assert.rejects(tool.execute({ method: 'restart', params: [{ token: 'tk_run_0001', projectId: 'p1', source: 'chat_1', pipeline: { components: [] } }] }), /"filepath"/);
+	await tool.execute({ method: 'use', params: [{ app }] });
+	await tool.execute({ method: 'submit', params: [{ app, data: 'hi' }] });
 	assert.deepEqual(
-		calls.map(([method]) => method),
-		['use'],
-		'only the file run reached the client'
+		calls.map(([method, params]) => [method, params[0]]),
+		[
+			['use', { pipeline: { components: [] } }],
+			['use', { app }],
+			['submit', { app, data: 'hi' }],
+		],
+		'the file run carries the saved pipeline; an app reference goes to the server as given'
 	);
+
+	const shape = '{"app": {"appId": "<developerId>.<slug>", "pipe": "pipelines/<name>.pipe", "version": <n>}}';
+	const refusals: Array<[method: string, options: Record<string, unknown>, message: string]> = [
+		['use', { pipeline: { components: [] } }, 'use runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "pipeline".'],
+		['restart', { token, projectId: 'p1', source: 'chat_1', pipeline: { components: [] } }, 'restart runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "pipeline".'],
+		['restart', { token, projectId: 'p1', source: 'chat_1', app }, 'restart can\'t take an app\'s pipe: terminate the run and use {"app": ...} again.'],
+		['use', { app: 'dev7.support' }, `Pass an app's pipe as ${shape}.`],
+		['use', { app: { pipe: 'chat' } }, `app.appId must be the app's registry id, <developerId>.<slug>; developerStatus gives the developer id. Pass ${shape}.`],
+		['submit', { app: { ...app, appId: 'support' }, data: 'hi' }, `app.appId must be the app's registry id, <developerId>.<slug>; developerStatus gives the developer id. Pass ${shape}.`],
+		['submit', { app: { appId: app.appId, version: 3 }, data: 'hi' }, `app.pipe must be the pipe's path in the app's deployed source, such as pipelines/summarize.pipe. Pass ${shape}.`],
+		['use', { app: { ...app, version: 0 } }, `app.version must be a deployed version of the app (listDeployments lists them). Pass ${shape}.`],
+	];
+	for (const [method, options, message] of refusals) await assert.rejects(tool.execute({ method, params: [options] }), { message }, `${method} ${JSON.stringify(options)}`);
+	assert.equal(calls.length, 3, 'no refused call reached the client');
 	assert.equal(asked.cards.length, 0);
 });
 
-test("send, chat and tool are free on the conversation's own run; on any other run Ask mode shows a card and Auto refuses", async () => {
-	(createRequire(__filename)('rocketride') as Record<string, unknown>).Question = Question;
+test("send, chat and tool are free on the conversation's own run, still so once its start time changes; on any other run Ask mode shows a card and Auto refuses", async () => {
 	const { runs, calls, asked, toolIn } = ownRunFixture({ script: { send: { answers: ['ok'] }, chat: { answers: ['ok'] }, tool: { ok: true } } });
 	const dataCalls = (token: string) => [
 		{ method: 'send', params: [token, 'hello'] },
@@ -1182,13 +1335,12 @@ test("send, chat and tool are free on the conversation's own run; on any other r
 	assert.equal(asked.cards.length, 3, 'Auto refused with no card');
 	assert.equal(reached(), 3, 'nothing reached the run it did not start');
 
-	// step: a canvas Restart of the same pipeline: same token, later start
+	// step: the engine restarted or woke the control, so its start time moved; a control id is never reused, so it is still the conversation's
 	runs.set(MINE, { ...MINE_RUN, startTime: 99_999 });
-	for (const call of dataCalls(MINE)) await assert.rejects(inAsk.execute(call), /declined/, call.method);
-	assert.equal(asked.cards.length, 6, 'a token now holding a later run gets a card');
-	assert.match(asked.cards[5].detail ?? '', /Not confirmed as this conversation's run: a different run holds its token now\./);
-	await assert.rejects(toolIn('auto').execute(dataCalls(MINE)[0]), /no longer the one this conversation started/);
-	assert.equal(reached(), 3, 'nothing reached the later run');
+	for (const call of dataCalls(MINE)) await inAsk.execute(call);
+	await toolIn('auto').execute(dataCalls(MINE)[0]);
+	assert.equal(asked.cards.length, 3, 'a changed start time asks nothing');
+	assert.equal(reached(), 7, 'every call reached its own run');
 });
 
 test('submit runs a workspace file like use and refuses an inline pipeline; a submit by name, or a tool address beside its own token, gets a card in Ask and is refused in Auto', async () => {
@@ -1217,7 +1369,7 @@ test('submit runs a workspace file like use and refuses an inline pipeline; a su
 });
 
 test("a submit of a workspace file is free when it starts a run or lands on the conversation's own; on a live run of that pipeline the conversation didn't start, Ask shows the send card and Auto refuses", async () => {
-	const USERS = 'tk_user0123456789';
+	const USERS = controlId('05e70003');
 	const live = new Map<string, RunStatus>();
 	const { calls, asked, toolIn } = ownRunFixture({
 		runs: live,
@@ -1244,10 +1396,95 @@ test("a submit of a workspace file is free when it starts a run or lands on the 
 	live.set(USERS, { project_id: 'p1', source: 'chat_1', startTime: 7, name: 'Support bot' });
 	await assert.rejects(inAsk.execute(submit), /declined/);
 	assert.equal(asked.cards.length, 1);
-	assert.match(asked.cards[0].title, /^Send data to the pipeline run Support bot \(tk_user0123…\)$/);
+	assert.match(asked.cards[0].title, /^Send data to the pipeline run Support bot \(=control\/05e70003…\)$/, 'the card cuts a control id to its prefix and first 8 characters');
 	assert.match(asked.cards[0].detail ?? '', /^"hello" This conversation did not start it\.$/);
 	await assert.rejects(toolIn('auto').execute(submit), /did not start the pipeline run Support bot .*whether to send data to it/);
 	assert.equal(reached(), 2, 'nothing reached the run it did not start');
+});
+
+test("a new control for a pipeline the conversation already ran stops the earlier one and drops its record; one already gone is dropped too, and one that won't stop and still answers keeps its record", async () => {
+	const [first, second, third, fourth] = ['f1570001', '5ec00002', '7a1d0003', 'f0a70004'].map(controlId);
+	const fresh = [first, second, third, fourth];
+	const runs = new Map<string, RunStatus>();
+	const engine = { stuck: false };
+	const { client, calls } = scriptedClient({
+		// each use of the edited file starts a new control for the same project and source
+		use: () => {
+			const token = fresh.shift() as string;
+			runs.set(token, MINE_RUN);
+			return { token, reused: false };
+		},
+		getTaskStatus: (token: string) => (runs.has(token) ? { ...runs.get(token), completed: false, state: 2 } : Promise.reject(new Error(`Task ${token} not found`))),
+		terminate: (token: string) => {
+			if (engine.stuck) throw new Error('the engine is busy');
+			runs.delete(token);
+		},
+	});
+	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
+	const tool = toolOf(new RocketRideClientToolkit(() => client, new MemoryWorkspace(CHAT_PIPE), undefined, ledger), 'rocketride_client');
+	const use = (): Promise<string> => tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	const stopped = (...tokens: string[]): string => `\nStopped this conversation's earlier run of the same pipeline (${tokens.join(', ')}); the new run replaces it, so use its token from now on.`;
+	const terminated = (): unknown[] => calls.filter(([method]) => method === 'terminate').map(([, [token]]) => token);
+
+	assert.doesNotMatch(await use(), /Stopped this conversation's earlier run/, 'the first run stops nothing');
+	assert.ok((await use()).endsWith(stopped(first)), 'the model is told the earlier run stopped');
+	assert.deepEqual([terminated(), ledger.records.map((r) => r.token)], [[first], [second]]);
+	assert.equal(ledger.owned({ token: first }), undefined);
+	assert.equal(runs.has(first), false, 'the earlier control is gone');
+
+	// step: the engine refuses to stop the earlier control, which still answers, so it stays recorded
+	engine.stuck = true;
+	assert.doesNotMatch(await use(), /Stopped this conversation's earlier run/);
+	assert.deepEqual(
+		ledger.records.map((r) => r.token),
+		[second, third]
+	);
+
+	// step: one of them has gone meanwhile: its refused terminate drops it; the other still answers and stays
+	runs.delete(second);
+	assert.ok((await use()).endsWith(stopped(second)));
+	assert.deepEqual(
+		ledger.records.map((r) => r.token),
+		[third, fourth]
+	);
+});
+
+test('use asks before it runs a pipeline file the agent wrote or edited last; a file anyone else wrote last runs free, and Auto lets it through', async () => {
+	const ws = new MemoryWorkspace(CHAT_PIPE);
+	const { client, calls } = scriptedClient({ use: { token: controlId('a5ed0001'), reused: true } });
+	const useIn = (ask: (card: ChatAskCard) => ChatAsking, mode: ApprovalPrefs['mode'] = 'ask'): Promise<string> => {
+		const approvals = new Approvals({ client: () => client, vfs: ws, ask, settings: fakeSettings(mode), signal: new AbortController().signal });
+		return toolOf(new RocketRideClientToolkit(approvals.client, ws), 'rocketride_client', approvals).execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	};
+	const asked = fakeAsk(['deny', 'approve']);
+	await useIn(asked.ask);
+	assert.equal(asked.cards.length, 0, 'a file nobody wrote this session runs free');
+
+	await ws.write('pipelines/chat.pipe', JSON.stringify({ components: [] }), AGENT_ORIGIN);
+	await assert.rejects(useIn(asked.ask), /The user declined: Run the pipeline pipelines\/chat\.pipe\./);
+	assert.equal(calls.length, 1, 'the declined use never reached the client');
+	await useIn(asked.ask);
+	assert.deepEqual(
+		asked.cards.map(({ title, detail }) => ({ title, detail })),
+		Array(2).fill({ title: 'Run the pipeline pipelines/chat.pipe', detail: 'Rocket wrote or edited this file; it runs as you and can call services and change your data.' })
+	);
+	const auto = fakeAsk([]);
+	await useIn(auto.ask, 'auto');
+	assert.deepEqual([auto.cards.length, calls.length], [0, 3], 'Auto shows no card');
+
+	// step: the user saved it from the editor, so the agent is no longer the last writer
+	await ws.write('pipelines/chat.pipe', JSON.stringify({ components: [] }), 'editor');
+	await useIn(asked.ask);
+	assert.deepEqual([asked.cards.length, calls.length], [2, 4], 'a file the user wrote last runs free');
+});
+
+test('list_workspace lists the pipelines at the top of pipelines/ and one folder down, where the New Pipeline form writes pipelines/<name>/<name>.pipe', async () => {
+	const ws = new MemoryWorkspace({ 'pipelines/top.pipe': '{}', 'pipelines/support/support.pipe': '{}', 'pipelines/support/notes.md': 'notes', 'pipelines/deep/one/deeper.pipe': '{}' });
+	const listed = JSON.parse(await toolOf(new InventoryToolkit(ws, () => false), 'list_workspace').execute({})) as { pipelines: unknown };
+	assert.deepEqual(listed.pipelines, [
+		{ path: 'pipelines/top.pipe', name: 'top.pipe' },
+		{ path: 'pipelines/support/support.pipe', name: 'support.pipe' },
+	]);
 });
 
 // =============================================================================
@@ -1537,4 +1774,31 @@ test('show_view hands the host the app or pipeline a path names, says what the u
 	// step: a host that could not show it says why, and the model carries on
 	const failing = toolOf(new ShowViewToolkit(ws, () => Promise.reject(new Error('the team changed before the view opened'))), 'show_view');
 	await assert.rejects(failing.execute({ path: 'apps/daybook-ui' }), /Couldn't show apps\/daybook-ui: the team changed before the view opened\. Carry on/);
+});
+
+// =============================================================================
+// ASK_USER — a question, or a connection a node needs, chosen in Agent Connections
+// =============================================================================
+
+test("ask_user kind connection names the node and opens the agent's own Agent Connections page when the list has it, else the landing; a missing node and the old variable kind are refused", async () => {
+	const { client } = scriptedClient({ 'credentials.agents': [{ key: 'dev:docBrain', name: 'docBrain', nodes: [] }] });
+	const offline = scriptedClient({ 'credentials.agents': () => Promise.reject(new Error('offline')) }).client;
+	const question = 'llm_openai_1 has no OpenAI connection it may use. Choose one, then press Continue.';
+	const ask = async (args: Record<string, unknown>, from: RocketRideClient = client) => {
+		const toolkit = new AskUserToolkit(() => from);
+		await toolOf(toolkit, 'ask_user').execute({ question, kind: 'connection', node: 'llm_openai_1', ...args });
+		const { id, ...request } = toolkit.request ?? assert.fail('ask_user kept no request');
+		assert.match(id, /^[0-9a-f]{8}$/);
+		return request;
+	};
+	const request = (section: string) => ({ kind: 'connection', question, node: 'llm_openai_1', section });
+
+	assert.deepEqual(await ask({ agent: 'dev:docBrain' }), request(agentConnectionsSection('dev:docBrain')), 'a listed agent opens its own page');
+	assert.deepEqual(await ask({ agent: 'dev:gone' }), request(CONNECTIONS_LANDING_SECTION), 'an agent the list does not have opens the landing');
+	assert.deepEqual(await ask({}), request(CONNECTIONS_LANDING_SECTION), 'no agent named opens the landing');
+	assert.deepEqual(await ask({ agent: 'dev:docBrain' }, offline), request(CONNECTIONS_LANDING_SECTION), 'a list that cannot be read opens the landing');
+
+	await assert.rejects(ask({ node: '' }), { message: 'For kind "connection", pass node: the id of the node that needs one, such as llm_openai_1 (at most 120 characters).' });
+	await assert.rejects(ask({ node: 'n'.repeat(121) }), { message: 'For kind "connection", pass node: the id of the node that needs one, such as llm_openai_1 (at most 120 characters).' });
+	await assert.rejects(ask({ kind: 'variable', variable: 'ROCKETRIDE_OPENAI_KEY' }), { message: 'kind must be "question" or "connection".' });
 });

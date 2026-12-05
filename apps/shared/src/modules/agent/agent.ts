@@ -37,10 +37,8 @@
  * chat through request.
  */
 
-import { getClient } from 'shell';
-import type { ChatMessage, TextResult } from 'shell';
-import { TurnController } from 'shell/src/components/chat/turns/turnController';
-import type { ChatCard, ChatCardAction, ChatTurn } from 'shell/src/components/chat/types';
+import { getClient, TurnController } from 'shell';
+import type { ChatCard, ChatCardAction, ChatMessage, ChatTurn, TextResult } from 'shell';
 import { provenAbsent } from '../vfs/staging';
 import { findAgentHost, getAgentHost } from './host';
 import { DEFAULT_MODEL, modelAmong, parseModelChoice, type ModelChoice, type Provider } from './model';
@@ -51,7 +49,7 @@ import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSes
 import type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 import { looksLikeCredential, messageOf, redactDeep, redactText } from './toolkits/common';
 import type { UndoOutcome, UndoRecord } from './toolkits/undo';
-import { choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, OPEN_CONNECTIONS, OPEN_VARIABLES, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
+import { choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, OPEN_CONNECTIONS, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
 
 export type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 export { AGENTS_DIR } from './sessions';
@@ -93,13 +91,16 @@ const TITLE_MAX = 60;
 /** The default title a session carries until its first request names it. */
 const UNTITLED = 'New session';
 
+/** Where a key the user pasted belongs: a connection, which the node that needs it uses, so no pipeline or file holds it. */
+const KEY_HOME = 'Add it as a connection in Agent Connections and choose that connection for the node that needs it.';
+
 function pastedKeyMessage(kind: string): string {
-	return `That message looks like it contains a key (${kind}). I did not send it to the model. Put it in Variables and refer to it as \${ROCKETRIDE_<NAME>}.`;
+	return `That message looks like it contains a key (${kind}). I did not send it to the model. ${KEY_HOME}`;
 }
 
-/** The note for a key sent while a turn runs; the chat renders markdown, so the placeholder sits in a code span. */
+/** The note for a key sent while a turn runs. */
 function removedKeyNote(kind: string): string {
-	return `I removed a key (${kind}) from your message, so it was not sent. Put it in Variables and refer to it as \`\${ROCKETRIDE_<NAME>}\`.`;
+	return `I removed a key (${kind}) from your message, so it was not sent. ${KEY_HOME}`;
 }
 
 function scopeName(scopeKey: string, name?: string): string {
@@ -129,12 +130,11 @@ const closing = new Map<string, Promise<void>>();
  */
 const open = new Map<string, { session: AgentSession | null; loading: Promise<AgentSession> }>();
 
-/** What a card press may do outside the session: open a file, open Variables or Settings, send a message, or add a note. */
+/** What a card press may do outside the session: open a file, open Settings, send a message, or add a note. */
 export interface CardActionHandlers {
 	/** Opens a workspace file in its editor. */
 	openFile(path: string): void;
-	openVariables(): void;
-	/** Opens Settings at a section: where the agent's connection is chosen. */
+	/** Opens Settings at a section: the Agent Connections page where a connection is chosen. */
 	openSettings(section: string): void;
 	/** Sends a message as the user, as the composer does. */
 	send(text: string): void;
@@ -500,9 +500,11 @@ export class AgentSession {
 	 * @param onStatus - The chat's live status sink (the hook's second `request` argument). With it, each `thinking` chunk goes to it as it arrives and is not returned; without it, every chunk is returned.
 	 * @param turn - The running chat turn (the hook's third `request` argument). The hook always passes it; it is optional only because the shell's v0 `request` type is frozen.
 	 * @returns One TextResult per agent output chunk that was not sent to the sink, and how the turn ended.
-	 * @throws When no turn is passed, when the conversation belongs to another scope than the host's, when the request looks like it holds a key, or when the model fails before the run gathered anything; the hook shows the message as an error row. Every turn that started still ends in `turns`.
+	 * @throws When the conversation's chat closed, when no turn is passed, when the conversation belongs to another scope than the host's, when the request looks like it holds a key, or when the model fails before the run gathered anything; the hook shows the message as an error row. Every turn that started still ends in `turns`.
 	 */
 	async execute(text: string, onStatus?: AgentCallback, turn?: ChatTurn): Promise<{ results: TextResult[]; turn: TurnResult }> {
+		// step: a closed conversation has let go of its chat and written its last rows, so a late request starts nothing
+		if (this.closed) throw new Error('Refused: the Agent tab closed.');
 		// queued turns can chain with no idle save between them, so this.messages may miss the turn before; the turn's history never does
 		if (!turn) throw new Error('AgentSession.execute runs inside a chat turn: pass the turn useChatMessages hands its request.');
 		// step: one terminal path: whatever happens below, the turn ends here once, refused, failed, stopped or answered, and reports its end
@@ -779,8 +781,8 @@ export class AgentSession {
 	}
 
 	/**
-	 * Handles a press on a turn's card: a file link opens the file, Open Variables opens Variables,
-	 * Choose connections opens Settings at the agent's connection, and a choice or Continue sends its
+	 * Handles a press on a turn's card: a file link opens the file, Choose connections opens Settings at
+	 * Agent Connections (the agent's own page, or their landing), and a choice or Continue sends its
 	 * text as the reply, once, to the open request only.
 	 *
 	 * @returns Whether the press did anything.
@@ -788,10 +790,6 @@ export class AgentSession {
 	cardAction(messageId: number, action: ChatCardAction, handlers: CardActionHandlers): boolean {
 		if (action.kind === 'file') {
 			handlers.openFile(action.path);
-			return true;
-		}
-		if (action.id === OPEN_VARIABLES) {
-			handlers.openVariables();
 			return true;
 		}
 		if (action.id === UNDO) return this.undoFrom(messageId, handlers);

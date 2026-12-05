@@ -33,7 +33,7 @@
  * binding serves only a `ready` version: submitted, then approved by an admin.
  */
 
-import type { RocketRideClient } from 'rocketride';
+import { appSlugOf, registryIdOf, type RocketRideClient } from 'rocketride';
 
 import { buildStateOf } from '../../../tools/appdev/servingStatus';
 import type { AgentHost } from '../host';
@@ -48,8 +48,8 @@ import { findApp, readApps, type AppEntry } from './inventory';
 /** One version on an app's rail, as the client returns it. */
 type Version = Awaited<ReturnType<RocketRideClient['listDeployments']>>[number];
 
-/** An app that has the id deploy and publish need. */
-type IdentifiedApp = AppEntry & { id: string };
+/** An app that has the ids deploy and publish need: its manifest id, and the registry id (`<developerId>.<slug>`) every rail verb takes. */
+type IdentifiedApp = AppEntry & { id: string; registryId: string };
 
 /** The audiences `publish_app` takes. */
 type Target = 'me' | 'team' | 'public';
@@ -84,7 +84,7 @@ const INSTRUCTIONS = `## Apps
 - The app's preview rebuilds from your saves, and the user may be watching it.
 - Make a new app with create_app, not by writing its files, because the scaffold sets up the manifest and the build.
 - Publish only when the user asks you to, because it puts the app in front of other people. publish_app asks the user first; if they say no, don't retry, ask what they want instead.
-- If deploy_app says the organization has no developer id, tell the user an org admin must claim one, because you can't.`;
+- If deploy_app or publish_app says the organization has no developer id, tell the user an org admin must set one, because you can't.`;
 
 /** What the model reads about `deploy_app`: when to use it, when not to, one example. */
 const DEPLOY_DESCRIPTION = `Upload the app as its next version and wait for the server build, then say whether the build is OK or return its errors.
@@ -123,10 +123,13 @@ Example: publish_app { "app": "daybook-ui", "target": "team", "team": "Staging" 
 // =============================================================================
 
 /**
- * The app a call names, with its manifest id; `verb` names the action in errors ("deployed").
- * @throws When `app` is missing, matches no app, or the app has no manifest id.
+ * The app a call names, with its manifest id and its registry id; `verb` names the action in errors ("deployed").
+ * The registry id is the manifest's slug in the organization's developer namespace, as the App Builder
+ * forms it (busHost.ts), with the developer id read from the server.
+ *
+ * @throws When `app` is missing, matches no app, the app has no manifest id, or the organization has no developer id.
  */
-async function appArg(host: AgentHost, args: Record<string, unknown>, verb: string): Promise<IdentifiedApp> {
+async function appArg(host: AgentHost, client: RocketRideClient, args: Record<string, unknown>, verb: string): Promise<IdentifiedApp> {
 	const ref = textArg(args, 'app');
 	if (!ref) throw new Error("app is required. Pass an app's folder name, id or name; list_workspace shows them.");
 	const app = findApp(await readApps(host.vfs, (id) => host.devSession(id) !== null), ref);
@@ -134,7 +137,9 @@ async function appArg(host: AgentHost, args: Record<string, unknown>, verb: stri
 		const why = app.error ? ` (${app.error})` : '';
 		throw new Error(`${app.folder} has no manifest id${why}, so it can't be ${verb}. Add appManifest.id to ${app.path}/package.json, then call the tool again.`);
 	}
-	return { ...app, id: app.id };
+	const registryId = registryIdOf(appSlugOf(app.id), (await client.developerStatus()).developerId);
+	if (!registryId) throw new Error(`${app.id} can't be ${verb}: the organization has no developer id yet, and an org admin must set one before any app can be deployed or published.`);
+	return { ...app, id: app.id, registryId };
 }
 
 function audienceWords(target: Target, team: string): string {
@@ -249,10 +254,10 @@ export class AppToolkit extends AgentToolkit {
 	 * @throws When an argument is wrong or no client is connected.
 	 */
 	private async prepareDeploy(args: Record<string, unknown>): Promise<ToolStep> {
-		const app = await appArg(this.host, args, 'deployed');
+		const client = requireClient(this.client);
+		const app = await appArg(this.host, client, args, 'deployed');
 		const message = textArg(args, 'message');
 		if (!message) throw new Error('message is required. Say in a few words what changed; the registry keeps it with the version.');
-		const client = requireClient(this.client);
 		return {
 			act: { name: 'deploy_app', params: [app.id] },
 			run: () => this.deploy(client, app, message),
@@ -267,12 +272,12 @@ export class AppToolkit extends AgentToolkit {
 	 */
 	private async deploy(client: RocketRideClient, app: IdentifiedApp, message: string): Promise<string> {
 		const data = await this.host.packApp(app.folder);
-		const before = newestFirst(await client.listDeployments(app.id))[0]?.registryVersion ?? 0;
+		const before = newestFirst(await client.listDeployments(app.registryId))[0]?.registryVersion ?? 0;
 		const reply = await client.deploy.add({ kind: 'app', data, comment: message });
 
 		// The version is registered now; a failure from here on must not read as a failed upload.
 		try {
-			return await this.waitForBuild(client, app.id, before, uploadedVersion(reply));
+			return await this.waitForBuild(client, app.registryId, before, uploadedVersion(reply));
 		} catch (err) {
 			throw new Error(`The new version of ${app.id} was uploaded, but reading its build failed: ${messageOf(err)}. Don't deploy again for this change; tell the user to check the version list in the app's Deploy view.`);
 		}
@@ -282,6 +287,8 @@ export class AppToolkit extends AgentToolkit {
 	 * Watches the version just uploaded until its build finishes or the wait runs out. A teammate's
 	 * deploy can land beside ours, so the version is fixed once: the one the upload's reply names,
 	 * else the first to appear above `before`.
+	 *
+	 * @param appId - The app's registry id (`<developerId>.<slug>`).
 	 */
 	private async waitForBuild(client: RocketRideClient, appId: string, before: number, uploaded: number | undefined): Promise<string> {
 		const deadline = Date.now() + this.buildWaitMs;
@@ -320,7 +327,6 @@ export class AppToolkit extends AgentToolkit {
 	 * @throws When an argument is wrong or the version cannot serve yet.
 	 */
 	private async preparePublish(args: Record<string, unknown>): Promise<ToolStep> {
-		const app = await appArg(this.host, args, 'published');
 		const target = textArg(args, 'target') as Target;
 		if (!TARGETS.includes(target)) throw new Error("target must be 'me', 'team' or 'public'.");
 		const team = textArg(args, 'team');
@@ -328,8 +334,9 @@ export class AppToolkit extends AgentToolkit {
 		const requested = numberArg(args, 'version', true);
 		if (requested !== undefined && requested < 1) throw new Error('version must be a whole number, 1 or more. Leave it out for the newest built version.');
 		const client = requireClient(this.client);
+		const app = await appArg(this.host, client, args, 'published');
 
-		const version = this.versionToPublish(app, await client.listDeployments(app.id), requested);
+		const version = this.versionToPublish(app, await client.listDeployments(app.registryId), requested);
 		const step = this.planFor(client, app, version, target, team);
 		return typeof step === 'string' ? { run: async () => step } : step;
 	}
@@ -371,9 +378,9 @@ export class AppToolkit extends AgentToolkit {
 	private planFor(client: RocketRideClient, app: IdentifiedApp, version: Version, target: Target, team: string): ToolStep | string {
 		const n = version.registryVersion;
 		const bind = (audience: string): ToolStep => ({
-			act: { name: 'publishApp', params: [app.id, n, audience] },
+			act: { name: 'publishApp', params: [app.registryId, n, audience] },
 			run: async () => {
-				await client.publishApp(app.id, n, audience);
+				await client.publishApp(app.registryId, n, audience);
 				return `Published v${n} to ${audienceWords(target, team)}.`;
 			},
 		});
@@ -384,9 +391,9 @@ export class AppToolkit extends AgentToolkit {
 		switch (version.state) {
 			case 'private':
 				return {
-					act: { name: 'submitApp', params: [app.id, n] },
+					act: { name: 'submitApp', params: [app.registryId, n] },
 					run: async () => {
-						await client.submitApp(app.id, n);
+						await client.submitApp(app.registryId, n);
 						return `Submitted v${n} for review; it goes public after an admin approves it.`;
 					},
 				};

@@ -65,11 +65,8 @@ const RUN_METHODS = new Set(['use', 'submit', 'restart']);
 /** The methods whose top-level `token` is the run token, kept readable. */
 const RUN_TOKEN_METHODS = new Set(['use', 'submit', 'deploy.run']);
 
-/** The engine's refusal of a second run of a pipeline that is still running. */
-const ALREADY_RUNNING = /already running/i;
-
-/** How to run an edited pipeline whose earlier run still holds it (the engine never applies a new pipeline to a running task). */
-const RERUN_GUIDANCE = 'Your edits are not in the running task. To run them, terminate that run (getTaskToken({ "projectId": ..., "source": ... }) gives its token) and call use again; if this conversation did not start it, ask the user first.';
+/** The methods that may run an app's own pipe by reference (`{ app: { appId, pipe, version } }`). */
+const APP_REF_METHODS = new Set(['use', 'submit']);
 
 /** The guide that documents every client method. */
 const GUIDE = '.rocketride/docs/ROCKETRIDE_typescript_API.md';
@@ -89,7 +86,7 @@ const INSTRUCTIONS = `## RocketRide client
 - Call any RocketRide client method with rocketride_client, named as .rocketride/docs/ROCKETRIDE_typescript_API.md names it, with its arguments in order in params, because that guide documents every method.
 - Skip the guide's install, environment and connect steps, because the client is already connected and signed in as the user.
 - Pass a workspace pipeline as {"filepath": "pipelines/<name>.pipe"}, because the tool reads it from the workspace, unsaved edits included.
-- account.getEnvironmentKeys() lists the names of the user's Variables, never their values. It can help you find a key they already set, or see which services they use.
+- Credentials come from Agent Connections: a node with a credentials block takes no key in the pipeline. When a node has no usable connection, ask the user to choose one with ask_user kind "connection", passing node (its component id, such as llm_openai_1) and, optionally, agent (the pipeline's agent key as credentials.agents() lists it).
 - Make file changes with the file tools, because they keep the editor in step and validate every .pipe save.`;
 
 /** What the model reads about `rocketride_client`: what to pass, what is refused, one example. */
@@ -98,6 +95,7 @@ const DESCRIPTION = `Call one RocketRide client method and return its result as 
 - method: the method as ROCKETRIDE_typescript_API.md names it, for example "validate", "use", "getTaskStatus", "deploy.add" or "log.read".
 - params: its arguments in order; leave it out when there are none.
 - For use, submit, restart, validate and deploy.add, pass a workspace pipeline as {"filepath": "pipelines/<name>.pipe"}.
+- For use and submit, a deployed app's own pipe runs by reference as {"app": {"appId": "<developerId>.<slug>", "pipe": "pipelines/<name>.pipe", "version": <n>}}.
 - Methods that hand out credentials, the raw call and request, and the fs* store methods are refused; the error says what to use instead.
 - Secret values in results show as [redacted], and long results are cut.
 
@@ -165,23 +163,27 @@ function paramsOf(raw: unknown): unknown[] {
 /**
  * Reads a workspace pipeline named by `filepath` and passes it as `pipeline`,
  * so the user's unsaved edits are what runs. A `use`, `submit` or `restart`
- * given an inline pipeline or an app's pipe is refused. For `deploy.add`, a pipe without a name or
- * project id is refused here, before the registry sees it.
+ * given an inline pipeline is refused; `use` and `submit` may name a deployed app's own pipe by
+ * reference (`{ app: { appId, pipe, version } }`), which the server loads from that version. For
+ * `deploy.add`, a pipe without a name or project id is refused here, before the registry sees it.
  *
- * @throws When the file cannot be read, a run is given an inline pipeline or an app's pipe, or `deploy.add`'s pipeline has no name or project id; the message says how to fix it.
+ * @returns The arguments as the client takes them, and the workspace path of the file read, when one was.
+ * @throws When the file cannot be read, a run is given an inline pipeline or an incomplete app reference, or `deploy.add`'s pipeline has no name or project id; the message says how to fix it.
  */
-async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspaceFileSystem): Promise<unknown[]> {
-	if (!PIPELINE_METHODS.has(method) || !isJsonObject(params[0])) return params;
+async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspaceFileSystem): Promise<{ params: unknown[]; path?: string }> {
+	if (!PIPELINE_METHODS.has(method) || !isJsonObject(params[0])) return { params };
 
 	let options: JsonObject = params[0];
+	let path: string | undefined;
 	const { filepath, ...rest } = options;
 	const inline = options.pipeline !== undefined && options.pipeline !== null;
-	// step: an app's pipe by reference is no workspace file either, so the user can't read what would run
-	const byApp = options.app !== undefined && options.app !== null;
-	if ((inline || byApp) && RUN_METHODS.has(method)) throw new Error(`${method} runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "${byApp ? 'app' : 'pipeline'}".`);
+	if (inline && RUN_METHODS.has(method)) throw new Error(`${method} runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "pipeline".`);
+	// step: an app's pipe by reference runs what a deployed version shipped, so it needs the whole reference
+	if (options.app !== undefined && options.app !== null && RUN_METHODS.has(method)) checkAppRef(method, options.app);
 	if (typeof filepath === 'string' && !inline) {
-		const { pipeline } = await pipelineArg({ path: filepath }, vfs);
-		options = { ...rest, pipeline };
+		const read = await pipelineArg({ path: filepath }, vfs);
+		options = { ...rest, pipeline: read.pipeline };
+		path = read.path;
 	}
 
 	if (method === 'deploy.add' && isJsonObject(options.pipeline) && (options.kind === undefined || options.kind === 'pipe')) {
@@ -191,7 +193,23 @@ async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspa
 		if (!name) throw new Error('The pipeline needs a name: the registry shows it on every deploy surface. Add "name" to the pipeline, then call deploy.add again.');
 		if (!projectId) throw new Error('The pipeline needs a project_id: it names the project the version belongs to. Add "project_id" to the pipeline, then call deploy.add again.');
 	}
-	return options === params[0] ? params : [options, ...params.slice(1)];
+	return { params: options === params[0] ? params : [options, ...params.slice(1)], path };
+}
+
+/**
+ * Checks an app pipe reference for `use` or `submit`: outside an app's own client the server needs all
+ * three of `appId` (the registry id), `pipe` and `version` (a deployed version it serves the user).
+ *
+ * @throws When the method can't take one (restart), or a field is missing; the message says what to pass.
+ */
+function checkAppRef(method: string, app: unknown): void {
+	if (!APP_REF_METHODS.has(method)) throw new Error(`${method} can't take an app's pipe: terminate the run and use {"app": ...} again.`);
+	const shape = '{"app": {"appId": "<developerId>.<slug>", "pipe": "pipelines/<name>.pipe", "version": <n>}}';
+	if (!isJsonObject(app)) throw new Error(`Pass an app's pipe as ${shape}.`);
+	const { appId, pipe, version } = app;
+	if (typeof appId !== 'string' || !appId.includes('.')) throw new Error(`app.appId must be the app's registry id, <developerId>.<slug>; developerStatus gives the developer id. Pass ${shape}.`);
+	if (typeof pipe !== 'string' || !pipe.trim()) throw new Error(`app.pipe must be the pipe's path in the app's deployed source, such as pipelines/summarize.pipe. Pass ${shape}.`);
+	if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) throw new Error(`app.version must be a deployed version of the app (listDeployments lists them). Pass ${shape}.`);
 }
 
 /**
@@ -320,20 +338,22 @@ export class RocketRideClientToolkit extends AgentToolkit {
 		const method = methodName(textArg(args, 'method'));
 		const given = paramsOf(args.params);
 		const { owner, fn } = resolveMethod(requireClient(this.client), method);
-		const params = await withPipelineFile(method, given, this.vfs);
+		const { params, path } = await withPipelineFile(method, given, this.vfs);
 		const clientParams = method === 'chat' ? chatParams(params) : params;
+		// step: a use's act names the file it read, so the approval list can ask when the agent wrote it; the client call carries the pipeline only
+		const actParams = method === 'use' && path !== undefined && isJsonObject(clientParams[0]) ? [{ ...clientParams[0], filepath: path }, ...clientParams.slice(1)] : clientParams;
 		return {
-			act: { name: method, params: clientParams },
+			act: { name: method, params: actParams },
 			run: async () => {
 				let result: unknown;
 				try {
 					result = await fn.apply(owner, clientParams);
 				} catch (err) {
-					const reason = messageOf(err);
-					throw new Error(`${method} failed: ${reason}.${method === 'use' && ALREADY_RUNNING.test(reason) ? ` ${RERUN_GUIDANCE}` : ''}`);
+					throw new Error(`${method} failed: ${messageOf(err)}.`);
 				}
-				await this.runs?.afterCall(method, params, result);
-				return resultText(method, result, this.hide);
+				const note = await this.runs?.afterCall(method, params, result);
+				const text = resultText(method, result, this.hide);
+				return note ? `${text}\n${note}` : text;
 			},
 		};
 	}
@@ -347,15 +367,16 @@ export class RocketRideClientToolkit extends AgentToolkit {
  * Says which runs this conversation started, so send, chat and tool reach them with no card, and
  * terminate and restart act on them without asking in Auto mode or with their grant on (approval.ts).
  * - A `use` the engine answers with `reused: false`, or a `submit` answered `resolved: '@spec'` and
- *   `converged: 'started'`, started a run; its status is read at once and recorded (token,
+ *   `converged: 'started'`, created a control; its status is read at once and recorded (control id,
  *   project_id, source, startTime, scope, conversation). A `deploy.run`, and a submit by name, is
- *   never recorded: a token and a later start time don't prove who started it.
- * - Before a send, chat or tool goes free, and right before an unasked terminate or restart, `recheck`
- *   reads the status again; start time, project_id, source and scope must match, since a canvas run of
- *   the same pipeline can take over the token.
- * Records live in the session file, so a reloaded conversation still owns its runs. The run can still
- * change between the recheck and the call, and a live run the canvas reuses keeps its start time;
- * both are known limits.
+ *   never recorded: its control may be anyone's.
+ * - Ownership is the control id alone: ids are random and never reused, while a control's startTime
+ *   changes when its engine restarts or wakes from idle. Before a send, chat or tool goes free, and
+ *   right before an unasked terminate or restart, `recheck` reads the status again: the control must
+ *   still answer, in the scope it started in.
+ * - An edited spec starts a NEW control (the old one lives until its idle ttl), so a fresh control for
+ *   a project and source this conversation already ran supersedes the earlier one, which is terminated.
+ * Records live in the session file, so a reloaded conversation still owns its runs.
  */
 
 // =============================================================================
@@ -434,52 +455,93 @@ export class RunLedger implements RunOwnership {
 	owned(target: RunTarget): RunRecord | undefined {
 		// a team's deployed run, or a run an address resolves to, is never one this conversation started with use
 		if (target.teamId || target.address) return undefined;
-		if (target.token) return this.records.find((r) => r.token === target.token);
-		if (target.projectId && target.source) return this.records.find((r) => r.projectId === target.projectId && r.source === target.source);
-		return undefined;
+		// the control id alone: a project and source can name another control (restart needs the id anyway)
+		return target.token ? this.records.find((r) => r.token === target.token) : undefined;
 	}
 
 	async recheck(record: RunRecord): Promise<string | null> {
 		if (this.o.currentScope() !== record.scopeKey) return 'the workspace switched to another team since it started';
-		let status: Awaited<ReturnType<RocketRideClient['getTaskStatus']>>;
 		try {
-			status = await this.status(record.token);
+			await this.status(record.token);
 		} catch (err) {
 			return `its status could not be read (${messageOf(err)})`;
 		}
-		if (status.startTime !== record.startTime) return 'a different run holds its token now';
-		if (status.project_id !== record.projectId || status.source !== record.source) return 'its project or source changed';
 		return null;
 	}
 
 	/**
-	 * Hears a rocketride_client call that worked: a fresh `use` or `submit` is recorded,
-	 * and a restart refreshes the record of the run it named.
+	 * Hears a rocketride_client call that worked: a fresh `use` or `submit` is recorded (and stops the
+	 * earlier control it supersedes), and a restart refreshes the record of the run it named.
+	 *
+	 * @returns A note for the model when an earlier run was stopped, else undefined.
 	 */
-	async afterCall(method: string, params: readonly unknown[], result: unknown): Promise<void> {
-		if (method === 'use' || method === 'submit') await this.recordStart(result);
-		else if (method === 'restart') {
+	async afterCall(method: string, params: readonly unknown[], result: unknown): Promise<string | undefined> {
+		if (method === 'use' || method === 'submit') return this.recordStart(result);
+		if (method === 'restart') {
 			const record = this.owned(restartTarget(params[0]));
 			if (record) await this.refresh(record);
 		}
+		return undefined;
 	}
 
-	/** Records a run that `use`, or a `submit` of a pipeline, started fresh, from a status read. */
-	private async recordStart(result: unknown): Promise<void> {
-		if (!isJsonObject(result) || typeof result.token !== 'string') return;
-		if (result.reused !== false && !(result.resolved === '@spec' && result.converged === 'started')) return;
+	/**
+	 * Records a control that `use`, or a `submit` of a pipeline, created, from a status read. An
+	 * earlier control this conversation started for the same project and source is superseded: the
+	 * engine never applies an edited spec to it, and it would live on until its idle ttl, so it is
+	 * terminated and its record dropped.
+	 *
+	 * @returns A note naming the runs stopped, or undefined.
+	 */
+	private async recordStart(result: unknown): Promise<string | undefined> {
+		if (!isJsonObject(result) || typeof result.token !== 'string') return undefined;
+		if (result.reused !== false && !(result.resolved === '@spec' && result.converged === 'started')) return undefined;
 		const { token } = result;
+		let record: RunRecord;
 		try {
 			const status = await this.status(token);
-			const record: RunRecord = { token, projectId: status.project_id, source: status.source, startTime: status.startTime, scopeKey: this.o.scopeKey, conversationId: this.o.conversationId };
-			// a token the engine reused for a new run replaces its old record
-			const at = this.records.findIndex((r) => r.token === token);
-			if (at >= 0) this.records.splice(at, 1);
-			this.records.push(record);
-			this.started.push(record);
+			record = { token, projectId: status.project_id, source: status.source, startTime: status.startTime, scopeKey: this.o.scopeKey, conversationId: this.o.conversationId };
 		} catch (err) {
-			console.log(`[agent] run ${token.slice(0, 11)}… started, but its status could not be read, so it is not recorded as this conversation's: ${messageOf(err)}`);
+			console.log(`[agent] run ${token} started, but its status could not be read, so it is not recorded as this conversation's: ${messageOf(err)}`);
+			return undefined;
 		}
+		const superseded = this.records.filter((r) => r.token !== token && r.projectId === record.projectId && r.source === record.source && r.scopeKey === record.scopeKey);
+		const at = this.records.findIndex((r) => r.token === token);
+		if (at >= 0) this.records.splice(at, 1);
+		this.records.push(record);
+		this.started.push(record);
+		const stopped = await this.terminateSuperseded(superseded);
+		return stopped.length ? `Stopped this conversation's earlier run of the same pipeline (${stopped.join(', ')}); the new run replaces it, so use its token from now on.` : undefined;
+	}
+
+	/**
+	 * Terminates earlier controls this conversation started and drops their records. One that is
+	 * already gone is dropped too; one that refuses for another reason keeps its record.
+	 *
+	 * @returns The control ids that are gone now.
+	 */
+	private async terminateSuperseded(old: RunRecord[]): Promise<string[]> {
+		const client = this.o.client();
+		if (!client || old.length === 0) return [];
+		const gone: string[] = [];
+		for (const record of old) {
+			try {
+				await client.terminate(record.token);
+			} catch (err) {
+				// step: a control that no longer answers is gone already; anything else leaves it recorded
+				const alive = await this.status(record.token).then(
+					() => true,
+					() => false
+				);
+				if (alive) {
+					console.log(`[agent] the superseded run ${record.token} could not be stopped: ${messageOf(err)}`);
+					continue;
+				}
+			}
+			const at = this.records.indexOf(record);
+			if (at >= 0) this.records.splice(at, 1);
+			gone.push(record.token);
+		}
+		return gone;
 	}
 
 	/** Refreshes a record after a restart; one whose status cannot be read stays as it was, and its recheck then fails. */
@@ -488,7 +550,7 @@ export class RunLedger implements RunOwnership {
 			const status = await this.status(record.token);
 			Object.assign(record, { projectId: status.project_id, source: status.source, startTime: status.startTime });
 		} catch (err) {
-			console.log(`[agent] run ${record.token.slice(0, 11)}… restarted, but its status could not be read: ${messageOf(err)}`);
+			console.log(`[agent] run ${record.token} restarted, but its status could not be read: ${messageOf(err)}`);
 		}
 	}
 

@@ -26,10 +26,12 @@
 
 /**
  * Saving a `.pipe` file returns what validate says, so the model fixes its own edit at once. A validate that
- * cannot run says why and never fails the save. Every save validates through `validatePipeline`.
+ * cannot run says why and never fails the save. Every save validates through `validatePipeline`. A node with
+ * no usable connection fails the check like an error, since the pipeline cannot run until the user chooses
+ * one; the engine's warnings and the old-format conversion's notes ride along without failing it.
  */
 
-import type { RocketRideClient, ServiceSummary } from 'rocketride';
+import type { CredentialBinding, RocketRideClient, ServiceSummary, ValidationResult } from 'rocketride';
 
 import { getSourceComponents, type PipelineComponent } from '../../../tools/pipelines/utils/parse';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
@@ -39,6 +41,9 @@ import { clip, isJsonObject, messageOf, pipelineArg, requireClient, type ClientG
 // =============================================================================
 // VALIDATE
 // =============================================================================
+
+/** What a cut list of notes says about the rest. */
+const NOTES_CLIP_HINT = 'the remaining notes were cut';
 
 /**
  * The ids of the pipeline's source components, in file order, by the rule the pipeline views use: the
@@ -55,6 +60,39 @@ function entryText(entry: { message: string; id?: string }): string {
 	return entry.id ? `${entry.id}: ${entry.message}` : entry.message;
 }
 
+/**
+ * A node validate found with no connection it may use, as an error line: unbound (none chosen or none
+ * usable) or insufficient (the chosen one lacks scopes the node needs). Null for a node that is bound or
+ * was not looked up.
+ */
+function credentialText(binding: CredentialBinding): string | null {
+	const node = `${binding.id} (${binding.provider})`;
+	if (binding.status === 'unbound') return `${node}: no connection it may use${binding.message ? ` (${binding.message})` : ''}; choose a connection in Agent Connections`;
+	if (binding.status === 'insufficient') {
+		const chosen = binding.connection ? `its connection ${binding.connection.name}` : 'its connection';
+		const missing = binding.missing?.length ? binding.missing.join(', ') : 'what it needs';
+		return `${node}: ${chosen} lacks ${missing}; choose a connection in Agent Connections`;
+	}
+	return null;
+}
+
+/**
+ * One validate result as lines. Errors come first, then a line per node with no usable connection; the
+ * engine also states each unbound node as an error, word for word, and that copy is left out. Notes are
+ * the warnings, then what the old-format conversion changed.
+ */
+function resultLines(result: ValidationResult): { errors: string[]; notes: string[] } {
+	const credentials = result.credentials ?? [];
+	const unbound = credentials.filter((c) => c.status === 'unbound');
+	const errors = result.errors.filter((e) => !unbound.some((c) => c.id === e.id && c.message === e.message)).map(entryText);
+	for (const binding of credentials) {
+		const line = credentialText(binding);
+		if (line) errors.push(line);
+	}
+	const notes = [...result.warnings.map(entryText), ...(result.conversion ?? []).map((e) => `conversion: ${entryText(e)}`)];
+	return { errors, notes };
+}
+
 /** Each distinct line once, in the order the sources first gave it, followed by the sources that gave it. */
 function bySource(found: Array<{ source: string; lines: string[] }>): string[] {
 	const sources = new Map<string, string[]>();
@@ -69,43 +107,46 @@ function bySource(found: Array<{ source: string; lines: string[] }>): string[] {
 }
 
 /**
- * Validates a pipeline against the engine's own rules. No errors means the pipeline is valid.
+ * Validates a pipeline against the engine's own rules. No errors means the pipeline is valid and every node
+ * that needs a connection has one it may use.
  *
  * The engine validates from one source and will not pick between two. A pipeline that names its source
  * validates once, as it would run. Otherwise each source validates in turn, one call at a time, and each line
  * names the sources it came from. A call that throws stops the validate, naming its source, so a validate
  * that did not check every source never reports clean.
  */
-async function validatePipeline(client: RocketRideClient, pipeline: JsonObject): Promise<{ errors: string[]; warnings: string[] }> {
+async function validatePipeline(client: RocketRideClient, pipeline: JsonObject): Promise<{ errors: string[]; notes: string[] }> {
 	const components = Array.isArray(pipeline.components) ? pipeline.components.filter(isJsonObject) : [];
 	const services = components.length > 0 ? ((await client.getServices()).services ?? {}) : {};
 
 	// The engine's reply also echoes the pipeline with its secure values
-	// encrypted. That echo is the model's own input, so it is not passed on.
+	// encrypted, and the converted pipeline. Both are the model's own input,
+	// so neither is passed on.
 	const sources = pipeline.source ? [] : sourceIds(components, services);
-	if (sources.length <= 1) {
-		const result = await client.validate(sources.length === 1 ? { pipeline, source: sources[0] } : { pipeline });
-		return { errors: result.errors.map(entryText), warnings: result.warnings.map(entryText) };
-	}
+	if (sources.length <= 1) return resultLines(await client.validate(sources.length === 1 ? { pipeline, source: sources[0] } : { pipeline }));
 
 	const errors: Array<{ source: string; lines: string[] }> = [];
-	const warnings: Array<{ source: string; lines: string[] }> = [];
+	const notes: Array<{ source: string; lines: string[] }> = [];
 	for (const source of sources) {
 		const result = await client.validate({ pipeline, source }).catch((err: unknown) => {
 			throw new Error(`for source ${source}: ${messageOf(err)}`);
 		});
-		errors.push({ source, lines: result.errors.map(entryText) });
-		warnings.push({ source, lines: result.warnings.map(entryText) });
+		const lines = resultLines(result);
+		errors.push({ source, lines: lines.errors });
+		notes.push({ source, lines: lines.notes });
 	}
-	return { errors: bySource(errors), warnings: bySource(warnings) };
+	return { errors: bySource(errors), notes: bySource(notes) };
 }
 
 // =============================================================================
 // VALIDATE ON SAVE — the note a save of a `.pipe` file appends
 // =============================================================================
 
-/** What the validate a save ran found: the errors (none means valid), or why it could not run. */
-export type SaveValidation = { errors: string[] } | { failed: string };
+/**
+ * What the validate a save ran found: the errors, nodes without a usable connection among them (none means
+ * valid), and the notes that never fail it (warnings, conversion); or why it could not run.
+ */
+export type SaveValidation = { errors: string[]; notes: string[] } | { failed: string };
 
 /**
  * Validates a saved pipeline file against the engine's own rules. Never throws.
@@ -113,8 +154,7 @@ export type SaveValidation = { errors: string[] } | { failed: string };
 export async function validateSaved(client: ClientGetter, vfs: IWorkspaceFileSystem, path: string): Promise<SaveValidation> {
 	try {
 		const { pipeline } = await pipelineArg({ path }, vfs);
-		const { errors } = await validatePipeline(requireClient(client), pipeline);
-		return { errors };
+		return await validatePipeline(requireClient(client), pipeline);
 	} catch (err) {
 		return { failed: messageOf(err) };
 	}
@@ -124,12 +164,12 @@ export async function validateSaved(client: ClientGetter, vfs: IWorkspaceFileSys
  * The validate note for a saved pipeline file.
  *
  * @param hide - Hides the values the run's file tools hid, before the cut.
- * @returns The text to append: `validate: OK`, the errors as lines, or why validate could not run.
+ * @returns The text to append: `validate: OK` or the errors as lines, then any notes; or why validate could not run.
  */
 export function validateNote(validation: SaveValidation, hide: (text: string) => string): string {
 	if ('failed' in validation) return `\n\nvalidate: could not run (${validation.failed})`;
-	const { errors } = validation;
-	if (errors.length === 0) return '\n\nvalidate: OK';
-	const lines = errors.map((e) => `- ${e}`).join('\n');
-	return `\n\nvalidate: ${errors.length} ${errors.length === 1 ? 'error' : 'errors'}:\n${clip(hide(lines), SAVE_CLIP_HINT, ERRORS_MAX_CHARS)}`;
+	const { errors, notes } = validation;
+	const said = errors.length === 0 ? '\n\nvalidate: OK' : `\n\nvalidate: ${errors.length} ${errors.length === 1 ? 'error' : 'errors'}:\n${clip(hide(errors.map((e) => `- ${e}`).join('\n')), SAVE_CLIP_HINT, ERRORS_MAX_CHARS)}`;
+	if (notes.length === 0) return said;
+	return `${said}\nvalidate notes (these do not fail the check):\n${clip(hide(notes.map((n) => `- ${n}`).join('\n')), NOTES_CLIP_HINT, ERRORS_MAX_CHARS)}`;
 }

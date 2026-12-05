@@ -13,7 +13,7 @@ while authoring in the workspace:
 .rocketride/schema/<provider>.json  # per-component detail: lanes, invoke, config schema
 .rocketride/docs/                   # these documentation files
 ./pipelines/                        # conventional home for your .pipe files
-.env                                # ROCKETRIDE_* variables (keys, hosts, collections)
+.env                                # this machine's client settings (ROCKETRIDE_URI, ROCKETRIDE_APIKEY); never pipeline keys
 ```
 
 **The catalog is the source of truth.** It is generated from the connected server and may list
@@ -54,7 +54,7 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 		{ "id": "response_1", "provider": "response_text", "config": { "laneName": "text" },
 		  "input": [{ "lane": "text", "from": "webhook_1" }] }
 	],
-	"project_id": "85be2a13-ad93-49ed-a1e1-4b0f763ca618",
+	"project_id": "echo",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
 	"version": 1
 }
@@ -65,7 +65,7 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 | Field | Required | Position | Rules |
 | --- | --- | --- | --- |
 | `components` | yes | FIRST | Array of pipeline component objects; every `id` unique |
-| `project_id` | yes | bottom | Literal, unique GUID per file. Never a variable |
+| `project_id` | yes | bottom | Literal short id, unique per file: one dot-free segment of letters, digits, `_` or `-`. Never a variable |
 | `viewport` | yes | bottom | Editor pan/zoom state; default `{ "x": 0, "y": 0, "zoom": 1 }` |
 | `version` | yes | bottom | Pipeline format version; write `1` |
 | `source` | optional | — | ID of the entry-point component; see Source Nodes |
@@ -74,8 +74,9 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 | `roots` | optional | — | Team or org storage places the run's owner must be able to reach for the run to start (see below); a node's `self.files` never reaches them |
 
 **`project_id`** is the permanent identity of the pipeline (runtime events and deploy history
-key on it): a literal GUID, unique per file, generated with `uuidgen` /
-`python -c "import uuid; print(uuid.uuid4())"` / `crypto.randomUUID()`. Never reuse one.
+key on it): a literal short id, unique per file, one dot-free segment of letters, digits, `_`
+or `-`, which also names the file (`pipelines/<id>/<id>.pipe`; `rocketride pipe new <id>`
+writes both). The deploying organization attaches its developer id. Never reuse one.
 
 > **Pitfall 3 — variable in `project_id`.** `"project_id": "${ROCKETRIDE_PROJECT_ID}"` is not
 > allowed: tooling reads `project_id` straight from the file without environment resolution.
@@ -412,9 +413,10 @@ server-side when the pipeline starts.
 1. **Only variables prefixed `ROCKETRIDE_` are substituted.** Any other `${VAR}` reference is
    replaced with `<REDACTED>` (anti-exfiltration guard) — it does NOT pass through.
 2. A `${ROCKETRIDE_*}` reference with no defined value stays as literal text.
-3. Values come from the merged environment: org/team/user secrets configured server-side, plus
-   the `ROCKETRIDE_*` variables the client forwards on `use()` (a local client reads them from
-   the workspace `.env`).
+3. Values come from the merged environment: org/team/user variables configured server-side, plus
+   the `ROCKETRIDE_*` variables the client was constructed with (its `env`, or `process.env` in
+   Node; the client does not load `.env` files). Keys are not variables: a node with a
+   `credentials` block takes its key from the connection chosen in Agent Connections.
 4. `project_id` never takes a variable (Pitfall 3).
 5. **A field a credential scope reads is a literal, never `${...}`.** A node that reaches a
    service through a connection names, in its `services.json` `credentials` block, the config
@@ -433,19 +435,12 @@ server-side when the pipeline starts.
    (`tool_masky`'s `apikey`, `tool_n8n`'s `apiKey`, `telegram`'s `botToken`) takes it as a
    `${ROCKETRIDE_*}` reference, never a literal.
 
-A local checkout supplies its values through `.env`:
-
-```env
-ROCKETRIDE_URI=http://localhost:54123   # auto-filled by the extension for self-hosted dev engines
-ROCKETRIDE_APIKEY=MYAPIKEY              # the key the client signs in with
-ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
-```
-
-Keep `.env` gitignored; mirror variable names with placeholders in `.env.example`. When a
-pipeline references `${ROCKETRIDE_*}` variables, make sure each one has a value in the same
-change so it can run immediately. In a local checkout, add them to `.env`. For server-side
-variables, `account.getEnvironmentKeys()` lists the names already set; ask the user to add any
-that are missing.
+When a pipeline references `${ROCKETRIDE_*}` variables, make sure each one has a value in the
+same change so it can run immediately: `account.getEnvironmentKeys()` lists the names already
+set server-side; ask the user to add any that are missing. Keys do not go in `.env` or any other
+file: a node with a `credentials` block takes its key from the connection chosen for it in
+Settings > Agent Connections (point 6), and validate's `credentials[]` says, per node, whether
+that connection is `bound`, `unbound` or `insufficient`.
 
 > **Pitfall 6 — wrong prefix.** `"instructions": ["${SUPPORT_PROMPT}"]` does not substitute (it
 > arrives as `<REDACTED>`). Name it `ROCKETRIDE_SUPPORT_PROMPT` and reference
@@ -1398,7 +1393,7 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
 
 - [ ] File named with `.pipe` extension
 - [ ] `components` is the FIRST field; `project_id`, `viewport`, `version` at the bottom
-- [ ] `project_id` is a fresh literal GUID (never a variable, never reused)
+- [ ] `project_id` is a fresh literal short id, one dot-free segment (never a variable, never reused)
 - [ ] Every component `id` unique; every `provider` exists in the catalog (`getServices()`)
 - [ ] Every component has a `config` object (even `{}`)
 - [ ] Source config has all of `hideForm`, `mode: "Source"`, `type` (a source with no `mode` in its schema is named in top-level `source`)
@@ -1411,8 +1406,9 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
       control roots, no merge back into the main flow; each branch ends in its own response node
 - [ ] Every config key is one the node's schema declares: no `"parameters": {}` stub, no
       `apikey` on a node that runs on a connection; `memory_internal` config is `{}`
-- [ ] Secrets via `${ROCKETRIDE_*}` only; every variable has a value (in a local checkout,
-      present in `.env` and named in `.env.example`)
+- [ ] No key in any config or file: every node with a `credentials` block has a connection
+      chosen in Settings > Agent Connections (validate's `credentials[]` reports it `bound`);
+      every `${ROCKETRIDE_*}` variable has a value set server-side
 - [ ] Ingestion-only pipelines end in a store; response nodes only where results return to the client
 - [ ] Media-lane smoke tests use CONTENT-BEARING fixtures — an image with
       visible text, audio with speech. A blank/1×1 file proves the branch
@@ -1454,7 +1450,7 @@ Runtime errors:
 | `KeyError: 'answers'` | Custom `laneName` changed the response key — read keys via `result_types` |
 | `Pipeline is already running` | `use()` while running — `use_existing=True`, `terminate()` first, or a distinct `token=` segment per instance |
 | `Component not found` / `Lane not supported` | Provider or lane not in the catalog — check spelling and `lanes` |
-| `Connection refused` / `Invalid API key` | External service down, or wrong variable values (server-side or `.env`) — check hosts, ports, `${ROCKETRIDE_*}` names |
+| `Connection refused` / `Invalid API key` | External service down, or wrong values — check hosts, ports and `${ROCKETRIDE_*}` names, and the connection chosen for the node in Agent Connections |
 
 ---
 

@@ -34,8 +34,7 @@
  * rates every tool act; the model's own calls never pass through it.
  */
 
-import type { ChatMessage } from 'shell';
-import type { ChatAskCard, ChatAsking } from 'shell/src/components/chat/types';
+import type { ChatAskCard, ChatAsking, ChatMessage } from 'shell';
 
 import { findAgentHost, type AgentHost } from './host';
 import type { ChatModel, KeyTrouble } from './model';
@@ -185,7 +184,8 @@ function validateSummary(v: SaveValidation): string {
  *   failed, errored or late check_app leaves it unchecked; a step that did not
  *   run counts as a pass.
  * - A changed pipeline must not have failed validate on its latest save (every
- *   save validates). Delete drops it; rename carries its result.
+ *   save validates; a node with no usable connection fails it). Delete drops
+ *   it; rename carries its result.
  * - Any other change needs nothing.
  * A change is any CHANGE_TOOLS call, even a failed one, since a write may land
  * before its error. Deleting an app folder drops its record; renaming moves it.
@@ -259,7 +259,7 @@ export class CheckRecord implements FinishRule {
 		const pipes = [...this.pipelines].filter(([, v]) => 'errors' in v && v.errors.length > 0).map(([path]) => path);
 		const parts: string[] = [];
 		if (apps.length > 0) parts.push(`call ${APP_CHECK_TOOL} on ${apps.length > 1 ? 'each of ' : ''}${apps.join(', ')} on its own, after your last change to it, and fix what it reports`);
-		if (pipes.length > 0) parts.push(`${pipes.join(', ')} failed validation on ${pipes.length > 1 ? 'their' : 'its'} last save: fix ${pipes.length > 1 ? 'them' : 'it'} and save again`);
+		if (pipes.length > 0) parts.push(`${pipes.join(', ')} failed validation on ${pipes.length > 1 ? 'their' : 'its'} last save: fix ${pipes.length > 1 ? 'them' : 'it'} and save again (for a node with no usable connection, ask the user with ask_user kind "connection")`);
 		return parts.length > 0 ? `Not finished: ${parts.join('; ')} before you finish.` : null;
 	}
 
@@ -451,8 +451,8 @@ function redactCard(card: ChatAskCard, shown: (text: string) => string): ChatAsk
 /**
  * A needs-you request with its question and choices passed through `hide`, so a
  * value the file tools hid shows as its marker on the card and in the session.
- * The kind, id and a Variable's name stay as they are: the card acts on them,
- * and a hidden value can be any word.
+ * The kind, id, node and Settings section stay as they are: the card acts on
+ * them, and a hidden value can be any word.
  */
 function hideRequest(request: NeedsInputRequest, hide: (text: string) => string): NeedsInputRequest {
 	return { ...request, question: hide(request.question), ...(request.choices ? { choices: request.choices.map((choice) => hide(choice)) } : {}) };

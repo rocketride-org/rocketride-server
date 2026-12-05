@@ -73,7 +73,7 @@ import { besidePath, imageDataUri, isImageName } from 'shared/components/assets/
 import { MAX_README_IMAGE_BYTES } from 'shared/tools/appdev';
 import { ensureWorkspaceParents, getWorkspaceVfs, readWorkspaceBytes, writeWorkspaceBytes } from '../workspace/vfs/workspace';
 import { openWorkspaceFile } from '../workspace/vfs/openWorkspaceFile';
-import { RESTORED, useCanvasDocument, type CanvasDocs } from './canvasDocument';
+import { RESTORED, registerUntitledSave, useCanvasDocument, type CanvasDocs } from './canvasDocument';
 import { SaveDroppedError, StaleVersionError, StaleWriteError } from 'shared/modules/vfs/stagedFileSystem';
 import { downloadJson } from '../../utils/downloadFile';
 import { pickLocalFile } from '../../utils/pickLocalFile';
@@ -510,6 +510,12 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 		}
 		performSave(filename, pipeline);
 	}, [isNew, filename, pipeline, performSave]);
+
+	// An untitled pipeline puts no editor on the view (tracked is false), so
+	// Ctrl+S reaches its Save As through this registration instead
+	const handleSaveRef = useRef(handleSave);
+	handleSaveRef.current = handleSave;
+	useEffect(() => (isNew && !isReadonly ? registerUntitledSave(uri, () => handleSaveRef.current()) : undefined), [isNew, isReadonly, uri]);
 
 	/** Exports the current pipeline as a downloaded .pipe file (SaaS-only). */
 	const handleExport = useCallback(() => {

@@ -46,8 +46,7 @@
  * except the path versions.
  */
 
-import type { IVirtualFileSystem, VfsEntry, VfsOverlay } from 'shell';
-import type { ChangeKind } from 'shell/src/workspace/workspaceFs';
+import type { ChangeKind, IVirtualFileSystem, VfsEntry, VfsOverlay } from 'shell';
 
 export type { IVirtualFileSystem, VfsEntry, VfsOverlay } from 'shell';
 

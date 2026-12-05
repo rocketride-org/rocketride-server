@@ -33,7 +33,7 @@
 import type { AppErrorRow, ConsoleRow, WatchStatus } from '../../../tools/appdev/types';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import type { AgentDevSession, AgentHost, PreviewApp, PreviewLease } from '../host';
-import { AgentTool, AgentToolkit } from '../tools';
+import { AgentTool, AgentToolkit, type ToolStep } from '../tools';
 import { brief, clip, messageOf } from './common';
 import { findApp, readApps } from './inventory';
 import type { AppEntry } from './inventory';
@@ -763,6 +763,8 @@ const INSTRUCTIONS = `## Checking apps
 /** What the model reads about the tool: when to use it, when not to, one example. */
 const DESCRIPTION = `Run the full check on an app and record what it saw: its TypeScript errors, then a rebuild in its Design preview with the build, runtime and console errors. The result lists every step that ran, its output, and whether it passed.
 
+The user is asked first, because the app's code runs in a preview signed in as them; once they approve, checking the same app again in this turn doesn't ask. If they say no, don't retry; ask what they want instead.
+
 It doesn't run the app's pipelines. You can test one with rocketride_client: start it with use on its .pipe file, give it a realistic input, read what comes back, then terminate it.
 
 Use it:
@@ -819,19 +821,29 @@ export class AppCheckToolkit extends AgentToolkit {
 	}
 
 	/**
-	 * Runs one check.
+	 * Gets one check ready: finds the app and names the act, so the approval list asks before the
+	 * agent-written app's code runs in a preview signed in as the user. Only reads.
 	 *
 	 * @param args - The model's arguments: the app, by folder, manifest id or name.
-	 * @returns The evidence, written for the model.
+	 * @returns The step: its act (`check_app` on the app's id, or its folder when it has none) and its run.
 	 * @throws When no app is named or none matches (the message names the apps that exist), or when the app's package.json cannot be read; the listener hears nothing then.
 	 */
-	private async run(args: Record<string, unknown>): Promise<string> {
+	private async prepare(args: Record<string, unknown>): Promise<ToolStep> {
 		// step: refuse a call that names no app, saying how to fix it
 		const ref = typeof args.app === 'string' ? args.app.trim() : '';
 		if (!ref) throw new Error('app is required: pass the app id or its folder under apps/ to check.');
 		const app = findApp(await readApps(this.host.vfs, (id) => this.host.devSession(id) !== null), ref);
+		const target = app.id ?? app.folder;
+		return { act: { name: APP_CHECK_TOOL, params: [target] }, run: () => this.run(app, target) };
+	}
 
-		const report: CheckReport = { target: app.id ?? app.folder, evidence: await checkApp(this.host, this.markers, app, this.opts) };
+	/**
+	 * Runs one check, once its act is let through.
+	 *
+	 * @returns The evidence, written for the model.
+	 */
+	private async run(app: AppEntry, target: string): Promise<string> {
+		const report: CheckReport = { target, evidence: await checkApp(this.host, this.markers, app, this.opts) };
 		this.onResult(app.folder, report);
 		return formatReport(report);
 	}
@@ -849,7 +861,7 @@ export class AppCheckToolkit extends AgentToolkit {
 					required: ['app'],
 					additionalProperties: false,
 				},
-				execute: (a) => this.run(a),
+				prepare: (a) => this.prepare(a),
 			}),
 		];
 	}

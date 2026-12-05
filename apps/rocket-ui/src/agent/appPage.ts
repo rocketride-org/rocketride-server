@@ -455,8 +455,18 @@ interface Terminator {
 	terminate(token: string): Promise<void>;
 }
 
-/** A client's use() as the recorder wraps it: the server's answer carries the run's token, and `reused` when it found a run someone else started. */
-type UseCall = (...args: unknown[]) => Promise<{ token?: unknown; reused?: unknown } | undefined>;
+/**
+ * A client's use() or submit() as the recorder wraps it: the server's answer carries the control id as `token`;
+ * use's `reused` is true when it found a control someone else started, and submit's `converged` is 'started'
+ * only when the call created its control.
+ */
+type StartCall = (...args: unknown[]) => Promise<{ token?: unknown; reused?: unknown; converged?: unknown } | undefined>;
+
+/** The client methods that start a pipeline, each with whether its answer says this call created the control. */
+const STARTS: ReadonlyArray<{ method: 'use' | 'submit'; created: (out: { reused?: unknown; converged?: unknown }) => boolean }> = [
+	{ method: 'use', created: (out) => out.reused !== true },
+	{ method: 'submit', created: (out) => out.converged === 'started' },
+];
 
 /**
  * The pipelines the app started in a hidden preview (use_app's page, or check_app's), stopped before the
@@ -465,10 +475,11 @@ type UseCall = (...args: unknown[]) => Promise<{ token?: unknown; reused?: unkno
  *
  * Recording: the preview shell shares its `rocketride` SDK module with the app through
  * `__rrShellDev.getShareScope()`, and its own connection builds its client from that same module.
- * Wrapping `RocketRideClient.prototype.use` there catches every client in that realm: the shell's, one it
- * makes again on reconnect, its bus proxy (a subclass that keeps `use`), and one the app makes itself.
- * A run the server marks `reused` (useExisting found it running) is someone else's, maybe the user's own
- * preview's, so it is not recorded. An app that bundles its own SDK copy isn't seen.
+ * Wrapping `RocketRideClient.prototype.use` and `.submit` there catches every client in that realm: the
+ * shell's, one it makes again on reconnect, its bus proxy (a subclass that keeps them), and one the app makes
+ * itself. A run the server marks `reused` (useExisting found it running), or a submit that landed on a control
+ * already up (`converged: 'none'`), is someone else's, maybe the user's own preview's, so it is not recorded.
+ * An app that bundles its own SDK copy isn't seen.
  *
  * Stopping: through the preview's own client first (same connection, so the server's task.control check
  * passes), then the builder's for any it couldn't stop (a page that left the app has no client).
@@ -479,18 +490,21 @@ export class RunRecorder {
 
 	/** Records from now on in the window's current realm. Safe to call again: a realm already wrapped is skipped. */
 	watch(win: Window): void {
-		const sdk = shareScope(win)?.rocketride as { RocketRideClient?: { prototype: { use?: UseCall } } } | undefined;
+		const sdk = shareScope(win)?.rocketride as { RocketRideClient?: { prototype: Partial<Record<'use' | 'submit', StartCall>> } } | undefined;
 		const proto = sdk?.RocketRideClient?.prototype;
-		const use = proto?.use;
-		if (!proto || typeof use !== 'function' || Object.hasOwn(proto, RECORDED)) return;
+		if (!proto || typeof proto.use !== 'function' || Object.hasOwn(proto, RECORDED)) return;
 		const tokens = this.tokens;
-		// step: the realm's own promise comes back, so the app awaits what it always did
-		proto.use = function (this: unknown, ...args: unknown[]) {
-			return use.apply(this, args).then((out) => {
-				if (typeof out?.token === 'string' && out.reused !== true) tokens.add(out.token);
-				return out;
-			});
-		};
+		for (const { method, created } of STARTS) {
+			const start = proto[method];
+			if (typeof start !== 'function') continue;
+			// step: the realm's own promise comes back, so the app awaits what it always did
+			proto[method] = function (this: unknown, ...args: unknown[]) {
+				return start.apply(this, args).then((out) => {
+					if (typeof out?.token === 'string' && created(out)) tokens.add(out.token);
+					return out;
+				});
+			};
+		}
 		Object.defineProperty(proto, RECORDED, { value: true });
 	}
 

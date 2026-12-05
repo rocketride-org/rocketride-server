@@ -414,7 +414,7 @@ function createWorkspaceBackend(scope: WorkspaceScope): IVirtualFileSystem {
 				// step: an empty folder, not a throw — the tree walk lists every
 				// folder in one pass, so a throw here would empty the whole
 				// workspace. A read retries the load and shows the error.
-				console.warn(`[workspace] ${err instanceof Error ? err.message : String(err)}`);
+				console.log(`[workspace] ${err instanceof Error ? err.message : String(err)}`);
 				return [];
 			}
 			return tree.list(parsed.rest);

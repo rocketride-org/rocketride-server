@@ -37,7 +37,7 @@
  */
 
 import type { StopReason } from 'rocketride';
-import type { ChatCard } from 'shell/src/components/chat/types';
+import type { ChatCard } from 'shell';
 
 import { CHOOSE_CONNECTIONS } from '../../tools/pipelines/authRequired';
 import type { ApprovalMode } from './host';
@@ -103,23 +103,21 @@ export interface TurnUsage {
 }
 
 /**
- * What a needs_input turn asks of the user. `question` and `variable` come
- * from ask_user; `connection` from a model whose agent has no usable
- * connection.
+ * What a needs_input turn asks of the user. `question` comes from ask_user;
+ * `connection` from ask_user for a pipeline node that needs one, or from a
+ * model whose agent has no usable connection.
  */
 export interface NeedsInputRequest {
 	/** A short id; the reply that answers it says "(answering request <id>)" to the model. */
 	id: string;
-	kind: 'question' | 'variable' | 'connection';
+	kind: 'question' | 'connection';
 	/** What the user is asked, as the turn's answer shows it. */
 	question: string;
 	/** For a question: the answers offered, each a button that sends it. */
 	choices?: string[];
-	/** For a variable: its name (ROCKETRIDE_...). */
-	variable?: string;
-	/** For a variable: whether its name is among the account's Variables when asked. Unset when that could not be read. */
-	variableSet?: boolean;
-	/** For a connection: the Settings section where the agent's connection is chosen. */
+	/** For a connection ask_user asked for: the node that needs one (its component id or service name). */
+	node?: string;
+	/** For a connection: the Settings section the button opens, an agent's Agent Connections page or their landing. */
 	section?: string;
 	/** The id of the turn whose user message answered it. Unset while it is open. */
 	answeredBy?: string;
@@ -134,7 +132,7 @@ export interface RunRecord {
 	token: string;
 	projectId: string;
 	source: string;
-	/** The engine's startTime for it (Unix seconds). A later run on the same token starts at another time. */
+	/** The engine's startTime when the run began (Unix seconds), for display only: it changes when the engine restarts, so ownership is the control id (`token`) alone. */
 	startTime: number;
 	/** The workspace scope it was started in ('' for the user's own files). */
 	scopeKey: string;
@@ -319,10 +317,10 @@ export function turnReport(report: AgentReport | undefined, turn: { turnId: stri
 			const full = { ...props, ...keys } as AgentEvents[typeof event];
 			const bad = Object.entries(props).find(([, value]) => !(typeof value === 'number' || typeof value === 'boolean' || (typeof value === 'string' && PLAIN_NAME.test(value))));
 			if (bad) {
-				console.warn(`[agent] dropped ${event}: ${bad[0]} is not a plain name`);
+				console.log(`[agent] dropped ${event}: ${bad[0]} is not a plain name`);
 				return;
 			}
-			console.info(`[agent] ${event} ${JSON.stringify(full)}`);
+			console.log(`[agent] ${event} ${JSON.stringify(full)}`);
 			report(event, full);
 		} catch {
 			// telemetry never breaks a turn
@@ -419,13 +417,10 @@ export class TurnError extends Error {
 // THE CARD
 // =============================================================================
 
-/** The button that opens the Variables overlay. */
-export const OPEN_VARIABLES = 'open-variables';
-
-/** The button that opens Settings where the agent's connection is chosen. */
+/** The button that opens Settings at Agent Connections, where a connection is chosen. */
 export const OPEN_CONNECTIONS = 'open-connections';
 
-/** The Continue button of a variable or connection request. */
+/** The Continue button of a connection request. */
 export const CONTINUE = 'continue';
 
 /** The text the Continue button sends. */
@@ -444,9 +439,9 @@ export function choiceAction(index: number): string {
  *
  * - done: "Done", the changed files and every check.
  * - failed and incomplete: "Not finished", the failing checks or the error.
- * - needs_input: "Needs you", with a button per choice, Open Variables and
- *   Continue for a variable, or Choose connections and Continue for a
- *   connection. An answered request's buttons are disabled.
+ * - needs_input: "Needs you", with a button per choice, or Choose
+ *   connections and Continue for a connection. An answered request's
+ *   buttons are disabled.
  * - stopped: "Stopped", the files changed so far.
  *
  * Files the turn left in place are links; deleted ones are lines.
@@ -513,11 +508,7 @@ function requestParts(request: NeedsInputRequest | undefined): Pick<ChatCard, 'l
 	switch (request.kind) {
 		case 'question':
 			return { actions: (request.choices ?? []).map((choice, i) => ({ id: choiceAction(i), label: choice, ...(disabled ? { disabled } : {}) })) };
-		case 'variable': {
-			const known = request.variableSet === undefined ? '' : request.variableSet ? ' is set in Variables' : ' is not set in Variables';
-			return { lines: [`${request.variable ?? 'A Variable'}${known}`], actions: [{ id: OPEN_VARIABLES, label: 'Open Variables' }, { id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };
-		}
 		case 'connection':
-			return { actions: [{ id: OPEN_CONNECTIONS, label: CHOOSE_CONNECTIONS }, { id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };
+			return { ...(request.node ? { lines: [`${request.node} needs a connection`] } : {}), actions: [{ id: OPEN_CONNECTIONS, label: CHOOSE_CONNECTIONS }, { id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };
 	}
 }

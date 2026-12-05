@@ -32,7 +32,7 @@
 // empty one. Pure: the bag is handed in, so node:test drives it.
 // =============================================================================
 
-import { BUILTIN_PIN_PREFIX, DEV_TOOL_PINS_KEY, hasDevToolPins, readDevToolPins } from 'shell/src/workspace/devToolPins';
+import { BUILTIN_PIN_PREFIX, DEV_TOOL_PINS_KEY, hasDevToolPins, readDevToolPins } from 'shell';
 
 /** One change to the strip: the list to store, given the list as it stands; null stores nothing. */
 export type PinsEdit = (list: readonly string[]) => string[] | null;

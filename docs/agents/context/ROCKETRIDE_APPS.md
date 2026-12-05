@@ -228,7 +228,7 @@ Two rules before anything else:
   ```typescript
   import { RocketRideClient } from 'rocketride';
 
-  const client = new RocketRideClient();          // reads .env
+  const client = new RocketRideClient();          // ROCKETRIDE_URI / ROCKETRIDE_APIKEY from process.env
   const created = await client.deploy.createApp('reports', {
   	template: 'Blank',
   	displayName: 'Reports',
@@ -1074,20 +1074,24 @@ connection manager).
 
 ## Embedding Pipelines
 
-Apps ship pipelines as data and run them through the shared client. A
-pipeline file is JSON with a `.pipe` extension. The scaffold's rsbuild
-config (the local dev server's build) and the server's deploy build both
-import it directly:
+Apps ship pipelines as `.pipe` files (JSON) in their source and run them
+through the shared client by reference: `use({ app: { pipe } })` names the
+file by its path from the app's folder, and the server loads it from the
+app's deployed version. The run is verifiably the app's, so it uses the
+connections chosen for the app in Agent Connections (agent key
+`app:<appId>/<project_id>`); see "Running an app's own pipe by reference" in
+`ROCKETRIDE_typescript_API.md`:
 
 ```typescript
-// The rsbuild config treats .pipe as JSON, and src/global.d.ts declares the
-// module type — both scaffolded for you.
 import { useEffect, useState } from 'react';
-import summarizer from './summarizer.pipe';
 import { useShellConnection } from 'shell';
 
-// Your app's client: the run carries your app's id (appId) without you passing it. The
-// client is null while the shell is still connecting, so the effect starts the run once
+// The app's own pipe, by its path from the app's folder.
+const SUMMARIZER = { pipe: 'pipelines/summarizer.pipe' };
+
+// Your app's client: the run carries your app's id (appId) and the version the shell
+// loaded without you passing them. The client is null while the shell is still
+// connecting, so the effect starts the run once
 // the connection is up (and again after a reconnect), and keeps the control id for the
 // calls that follow (send, pipe, terminate). Render the disconnected state meanwhile.
 // A start the server refuses lands in `error`: show it with a Retry that bumps `attempt`,
@@ -1102,7 +1106,7 @@ useEffect(() => {
 	let cancelled = false;
 	setError(null);
 	client
-		.use({ pipeline: summarizer, useExisting: true })
+		.use({ app: SUMMARIZER, useExisting: true })
 		.then((started) => {
 			if (!cancelled) setToken(started.token);
 		})
@@ -1114,6 +1118,11 @@ useEffect(() => {
 	};
 }, [client, isConnected, attempt]);
 ```
+
+Sending the pipeline itself (`use({ pipeline })` with the `.pipe` imported
+as JSON, which the scaffold's rsbuild config and `src/global.d.ts` allow)
+still runs, as a control of its own that a by-reference run never shares,
+but it is not verifiably the app's pipe.
 
 ### Your app id: `appId`
 
@@ -1161,11 +1170,12 @@ wins.
 - **One control per app.** A control started for your app is your app's alone:
   `useExisting` attaches to it only with the same `appId`, and `getTaskToken()`
   does not find it. Recover the control id after a reload by calling
-  `use({ pipeline, useExisting: true })` again through your app's client, which
-  returns the live control.
+  `use({ app: { pipe }, useExisting: true })` again through your app's client,
+  which returns the live control.
 
-The browser has no filesystem — always pass `pipeline:` (the imported
-object), never `filepath:` (Node-only). Read
+The browser has no filesystem — run your own pipes by reference
+(`app: { pipe }`) or pass `pipeline:` (the imported object), never
+`filepath:` (Node-only). Read
 `ROCKETRIDE_PIPELINES.md` and `ROCKETRIDE_COMPONENT_REFERENCE.md`
 before authoring the `.pipe` content itself, and
 `ROCKETRIDE_typescript_API.md` for the full client reference.
@@ -1192,10 +1202,12 @@ scaffold a custom node for a store app.
 
 ### Secrets and configuration
 
-Pipeline configs reference secrets as `${ROCKETRIDE_*}` placeholders.
-Substitution happens server-side when you call `use()` — the values come
-from the user's stored environment keys, so no secret ever ships inside
-your app bundle or `.pipe` file.
+No key ever ships inside your app bundle or `.pipe` file. A node with a
+`credentials` block takes its key from the connection chosen for it in
+Agent Connections; your app's pipe, run by reference, uses the app's
+connection choices. Other settings may use `${ROCKETRIDE_*}` placeholders,
+filled server-side when the pipe starts from the variables stored for the
+org, team or user.
 
 ### Token management
 
@@ -1208,19 +1220,19 @@ recover it after a reload as shown below. The task address
 stable identity. The spec's `project_id` is required.
 
 ```typescript
-// Start once, reuse: the same spec (project_id + configuration) returns the
-// same control id; useExisting attaches to the control already live for the
-// project_id whatever its configuration. An app passes its own appId on every
-// spec call (see "Pass your app id" above).
-const { token } = await client.use({ pipeline, useExisting: true, ttl: 900, appId });
+// Start once, reuse: your app's own pipe runs by reference, and your app's client
+// fills appId and the version the shell loaded (appId is refused beside app).
+// useExisting attaches to the by-reference control already live for the pipe.
+const app = { pipe: 'pipelines/summarizer.pipe' };
+const { token } = await client.use({ app, useExisting: true, ttl: 900 });
 
 // Recover the control id after a reload: the same call returns the live control.
 // (getTaskToken({ projectId, source }) finds a task started WITHOUT an appId only.)
-const again = await client.use({ pipeline, useExisting: true, ttl: 900, appId });
+const again = await client.use({ app, useExisting: true, ttl: 900 });
 
-// Pre-flight check, restart with a new config (the SAME control id), stop:
-await client.validate({ pipeline });
-await client.restart({ token, projectId, source: 'input', pipeline });
+// Pre-flight check and stop. restart() refuses a by-reference run (its pipeline is
+// the version's): terminate it and use({ app }) again.
+await client.validate({ app });
 await client.terminate(token);
 ```
 

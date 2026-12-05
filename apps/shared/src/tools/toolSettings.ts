@@ -44,9 +44,8 @@
 // VS Code resolves against the workspace folder.
 // =============================================================================
 
-import type { AppConfiguration, SettingSchema } from 'shell/src/components/workspace/types';
-import type { SettingsContribution } from 'shell/src/components/workspace/settingsContributions';
-import { BUILTIN_PIN_PREFIX } from 'shell/src/workspace/devToolPins';
+import type { AppConfiguration, SettingSchema, SettingsContribution } from 'shell';
+import { BUILTIN_PIN_PREFIX } from 'shell';
 import type { Grant } from '../modules/agent/grants';
 import { DEFAULT_MODEL_SETTING } from '../modules/agent/model';
 
