@@ -735,6 +735,33 @@ static Error listingCutShort(const Error &ccode) noexcept {
 
 //-----------------------------------------------------------------
 /// @details
+///		A request's URL as an error may name it: the value of each
+///		token= parameter (token, deltatoken, $deltatoken, $skiptoken) is
+///		replaced, since a delta token is the listing's state and a
+///		message is logged
+///	@param[in]	url
+///		The URL, absolute or relative
+//------------------------------------------------------------------
+static Text redactedUrl(TextView url) noexcept {
+    Text redacted;
+    size_t at = 0;
+    while (at < url.size()) {
+        const auto token = url.find("token=", at);
+        if (token == TextView::npos) {
+            redacted += url.substr(at);
+            break;
+        }
+        const auto value = token + sizeof("token=") - 1;
+        redacted += url.substr(at, value - at);
+        redacted += "<redacted>";
+        const auto end = url.find('&', value);
+        at = end == TextView::npos ? url.size() : end;
+    }
+    return redacted;
+}
+
+//-----------------------------------------------------------------
+/// @details
 ///		A listing's error when its next link names the page just read,
 ///		or it runs past MS_MAX_PAGES pages: it would never end
 //------------------------------------------------------------------
@@ -781,7 +808,8 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
         return MONERR(warning, Ec::Warning, "A Microsoft Graph listing failed:",
                       ccode.ccode().message());
     if (ccode.value().status_code() == web::http::status_codes::NotFound)
-        return MONERR(warning, Ec::NotFound, "Items not found", url);
+        return MONERR(warning, Ec::NotFound, "Items not found",
+                      redactedUrl(url));
 
     http_response response = ccode.value();
 
@@ -796,7 +824,7 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
     web::json::value responseValue = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    auto values = graphValues(responseValue, url);
+    auto values = graphValues(responseValue, redactedUrl(url));
     if (!values) return values.ccode();
     msContainer.pushValues(*values);
     // callback, then the page is done: left in the container, its entries
@@ -857,7 +885,7 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
             responseNextLink,
             [](http_response &res) { return res.extract_json(); });
 
-        auto nextLinkValues = graphValues(responseValue, url);
+        auto nextLinkValues = graphValues(responseValue, redactedUrl(url));
         if (!nextLinkValues) return listingCutShort(nextLinkValues.ccode());
         msContainer.pushValues(*nextLinkValues);
 
@@ -898,7 +926,8 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
     auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_WITH_DELTA,
                                      MS_MAX_RETRIES);
     if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Items not found", url);
+        return MONERR(warning, Ec::Warning, "Items not found",
+                      redactedUrl(url));
 
     http_response response = ccode.value();
     msContainer.setStatusCode(response.status_code());
@@ -909,7 +938,7 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
     web::json::value responseValue = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    auto values = graphValues(responseValue, url);
+    auto values = graphValues(responseValue, redactedUrl(url));
     if (!values) return values.ccode();
     msContainer.pushValues(*values);
     utility::string_t fetchedLink;
@@ -947,7 +976,7 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
             responseNextLink,
             [](http_response &res) { return res.extract_json(); });
 
-        auto nextLinkValues = graphValues(responseValue, url);
+        auto nextLinkValues = graphValues(responseValue, redactedUrl(url));
         if (!nextLinkValues) return listingCutShort(nextLinkValues.ccode());
         msContainer.pushValues(*nextLinkValues);
     }
@@ -991,7 +1020,7 @@ ErrorOr<MsContainer> MsNode::requestValue(const method &, Text url,
 
     web::json::value responseValue = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
-    if (auto ccode = graphObject(responseValue, url)) return ccode;
+    if (auto ccode = graphObject(responseValue, redactedUrl(url))) return ccode;
 
     // create array of 1, MsContainer works with array
     web::json::value values = web::json::value::array(1);
