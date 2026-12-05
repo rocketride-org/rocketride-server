@@ -315,10 +315,11 @@ def test_the_reviews_injection_binds_its_payload_as_one_value():
 
 
 def test_text_with_no_placeholder_is_sent_as_written_with_no_values():
-    # psycopg2 reads % only when it gets values: none are given, so a % stays one %
+    # psycopg2 reads % only when it gets values: none are given, so a % stays one %. The comment sits inside the
+    # statement: Statement.text runs from its first token to its last, so a trailing comment is never sent
     for dialect in ('postgresql', 'sqlite'):
-        assert driver_sql(parse_statement("SELECT '50%', ':x' /* %s */", dialect), None, dialect) == (
-            "SELECT '50%', ':x' /* %s */",
+        assert driver_sql(parse_statement("SELECT '50%' /* %s */, ':x'", dialect), None, dialect) == (
+            "SELECT '50%' /* %s */, ':x'",
             None,
         )
         assert driver_sql(parse_statement("SELECT '$1'", dialect), ['unused'], dialect) == ("SELECT '$1'", None)
