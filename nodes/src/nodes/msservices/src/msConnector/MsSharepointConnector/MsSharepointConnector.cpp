@@ -1030,11 +1030,11 @@ ErrorOr<Text> MsSharepointNode::getItemPath(const Text &siteId,
     if (parentIdObject.has_field(U_STRING_T("path"))) {
         Text tempUrl = parentIdObject[U_STRING_T("path")].as_string();
         auto pos = tempUrl.find(":");
-        // set the path as url, so that it is picked up by scan
-        if (pos == tempUrl.length() - 1)
-            return MONERR(warning, Ec::NotFound, "Items not found");
-        else
-            return tempUrl.substr(pos + 1);
+        // The folder's path in the drive, after "root:": empty for an item
+        // at the drive's root ("/drives/<id>/root:"), which is found, not
+        // "not found" (that read every root-level file as deleted)
+        if (pos == tempUrl.length() - 1) return Text{};
+        return tempUrl.substr(pos + 1);
     }
     return MONERR(warning, Ec::NotFound, "Items not found");
 }

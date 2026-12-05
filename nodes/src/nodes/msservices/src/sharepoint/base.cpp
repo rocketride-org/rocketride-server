@@ -434,13 +434,21 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     // Graph's answer that the item is not there: deleted
     if (pathDetails.hasCcode() || !pathDetails.hasValue()) return true;
 
-    Text pathValue = pathDetails.value();
-    // get sitename
-    Text siteName = object.url().path().at(0);
-    Text actualPath = siteName + pathValue + "/" + object.name();
+    // Where Graph has the item: the object's site and drive (its unique URL
+    // named the drive the lookup went to), the folder path in the drive
+    // ("" at the drive's root), its name. The object's path is site/drive/
+    // folders/name as the scan named it; the drive was missing here before,
+    // so no item ever matched and every one read as moved, i.e. deleted
+    const auto &urlPath = object.url().path();
+    if (urlPath.count() <= DRIVE_POS) return true;
+    Text objectPath;
+    for (size_t at = 0; at < urlPath.count(); ++at)
+        objectPath += at ? _ts("/", urlPath.at(at)) : Text{urlPath.at(at)};
+    Text actualPath = _ts(urlPath.at(0), "/", urlPath.at(DRIVE_POS),
+                          pathDetails.value(), "/", object.name());
 
     // return false in case of match
-    return !(0 == Utf8icmp(object.path(), actualPath));
+    return !(0 == Utf8icmp(objectPath, actualPath));
 }
 
 }  // namespace engine::store::filter::sharepoint

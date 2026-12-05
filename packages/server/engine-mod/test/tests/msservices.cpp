@@ -451,3 +451,56 @@ TEST_CASE(
 
     (*endpoint)->putPipe(*pipe);
 }
+
+TEST_CASE(
+    "sharepoint: a stat finds a file at its drive's root, and one in a "
+    "folder, where Graph has them") {
+    // Graph names a root-level item's parent "/drives/<id>/root:", which
+    // getItemPath answered "not found", so stat read every root-level file
+    // as deleted; and the path stat compared lacked the drive, so no file
+    // matched at all
+    using namespace msservices_test;
+    auto parent = std::make_shared<Text>();
+    test::StandInProxy graph{[parent](const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (isItemLookup(request))
+            return reply(200, _ts(R"({"parentReference": {"id": "p-1",
+                "driveId": "drive-1", "path": ")",
+                                  *parent, R"("}})"));
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+
+    SECTION("at the drive's root: present") {
+        *parent = "/drives/drive-1/root:";
+        auto entry = sharepointFile("Archive/Documents/a.txt");
+        auto deleted = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(deleted);
+        REQUIRE(!deleted.value());
+        REQUIRE(!entry.objectFailed());
+    }
+
+    SECTION("in a folder: present") {
+        *parent = "/drives/drive-1/root:/Reports/2026";
+        auto entry = sharepointFile("Archive/Documents/Reports/2026/a.txt");
+        auto deleted = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(deleted);
+        REQUIRE(!deleted.value());
+    }
+
+    SECTION("moved to another folder: deleted from where it was") {
+        *parent = "/drives/drive-1/root:/Elsewhere";
+        auto entry = sharepointFile("Archive/Documents/a.txt");
+        auto deleted = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(deleted);
+        REQUIRE(deleted.value());
+    }
+
+    (*endpoint)->putPipe(*pipe);
+}
