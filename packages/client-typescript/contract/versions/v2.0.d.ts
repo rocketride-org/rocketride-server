@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 2d090198cfd37342bbde2bad3fd865c72527e773
+// Source commit: 5a217b537aca33b3cdeb22299a9d0829626cfc5e
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -2290,6 +2290,8 @@ export interface PipeInterfaces {
     rung: "spec" | "me" | "team" | "org" | "public";
     /** The registry version that publication points at; null when your own `spec` control answered (it has none). */
     version: number | null;
+    /** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
+    name?: string;
     /** The answering team on the `team` rung. */
     teamId?: string;
     /** The map. */

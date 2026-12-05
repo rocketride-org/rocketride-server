@@ -5264,13 +5264,16 @@ class TaskServer(DAPBase):
             control: The registered control.
 
         Returns:
-            ``{project_id, source, controlId, runKind, eventTime}``, plus
-            ``teamId``, ``userId`` and ``audience`` where the control has them.
+            ``{project_id, source, address, rung, version?, pinned?,
+            controlId, runKind, eventTime}``, plus ``teamId``, ``userId``
+            and ``audience`` where the control has them.
         """
-        # Step 1: what names the run and when this was said
+        # Step 1: what names the run (its full address, rung and version:
+        # TaskControl.run_identity) and when this was said
         identity: Dict[str, Any] = {
             'project_id': control.project_id or '',
             'source': control.source or '',
+            **control.run_identity(),
             'controlId': control.key,
             'runKind': control.run_kind,
             'eventTime': time.time(),

@@ -37,7 +37,7 @@ import type { ComponentType } from 'react';
 import { useToolHost as useShellToolHost } from 'shell';
 import type { ToolHostServices, ExplorerFileAction } from 'shell';
 import type { AppListItem } from '../appdev/sidebarTypes';
-import type { ProjectEntry } from '../pipelines/sidebar/types';
+import type { ProjectEntry, TaskRunRef } from '../pipelines/sidebar/types';
 
 // The generic layer, re-exported so in-repo code keeps one import root.
 export { ToolHostProvider, createLoopbackPeer } from 'shell';
@@ -49,12 +49,14 @@ export interface BuiltinToolServices extends ToolHostServices {
 	manageFile?: (action: 'rename' | 'delete' | 'createFolder' | 'createFile', path: string, newName?: string) => void | Promise<void>;
 	/** Extra per-file actions for file trees (host-specific, e.g. Export). */
 	fileActions?: ExplorerFileAction[];
-	/** Runs/stops a pipeline source. */
-	pipelineAction?: (action: 'run' | 'stop', filePath: string, sourceId: string, projectId?: string) => void;
+	/** Runs/stops a pipeline source. `run` names the run a Stop acts on when
+	 *  the row is an ad-hoc one: project and source alone name the caller's
+	 *  own run of them (taskFold's controlIdOfRun). */
+	pipelineAction?: (action: 'run' | 'stop', filePath: string, sourceId: string, projectId?: string, run?: TaskRunRef) => void;
 	/** Starts the new-pipeline flow. */
 	newPipeline?: () => void;
-	/** Opens the status page for an ad-hoc (no local file) task. */
-	openUnknownTask?: (projectId: string, sourceId: string, displayName: string) => void;
+	/** Opens the status page for an ad-hoc (no local file) task: the run `run` names, when the row knows it. */
+	openUnknownTask?: (projectId: string, sourceId: string, displayName: string, run?: TaskRunRef) => void;
 	/** The focused document key for list highlights (host-tracked).
 	 *  TRANSITIONAL: duplicates DevToolProps.activeDocKey with weaker
 	 *  semantics — tools should migrate to the per-mount prop. */
