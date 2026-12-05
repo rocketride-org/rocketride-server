@@ -897,7 +897,7 @@ def test_clickhouse_a_value_that_joins_the_text_beside_it_is_refused():
         _run(conn, NEGATIVE_AFTER_MINUS, [-1])
     assert client.substituted and conn.sent == []
     _run(conn, "SELECT * FROM t WHERE x - $1 > 5 AND owner = 'me'", [-1])
-    assert conn.sent == [("SELECT * FROM t WHERE x - -1 > 5 AND owner = 'me'", None, SENT_AS_WRITTEN)]
+    assert conn.sent == [_sent(conn, "SELECT * FROM t WHERE x - -1 > 5 AND owner = 'me'")]
 
 
 def test_clickhouse_server_side_params_are_refused():
@@ -1151,7 +1151,7 @@ def test_clickhouse_with_clickhouse_drivers_own_escaping(sql, value, wire):
     """clickhouse-driver's escape_params fills the value in, and that text, its tokens checked, is sent."""
     conn, _client = _clickhouse_escape()
     _run(conn, sql, [value])
-    assert conn.sent == [(wire, None, SENT_AS_WRITTEN)]
+    assert conn.sent == [_sent(conn, wire)]
 
 
 def test_clickhouse_drivers_own_escaping_of_a_negative_after_a_minus_is_refused():
