@@ -69,6 +69,12 @@ export function showGate(showId: number, cb: (item: TaskShowItem) => void): (ite
  *
  * A snapshot is never a play's item.
  *
+ * KNOWN LIMIT: because a play's items carry no id, a play WITH a position
+ * cannot tell its own events from those an EARLIER PLAY still has in flight
+ * on the broker's side; they pass. No pane makes that call today (every
+ * play here is a resume, and a position is reached with show()). A caller
+ * that needs it must first give plays an id on the op, as shows have.
+ *
  * @param resumedShowId - The id of the show a positionless play resumes; null for a play with a position.
  * @param cb - The play callback: `{ event }` items.
  * @returns The channel handler.

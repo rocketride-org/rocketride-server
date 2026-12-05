@@ -59,6 +59,8 @@ class HarnessClient {
 	monitors: unknown[] = [];
 	/** Every log read asked of the server (chapters and segments), answered or not. */
 	reads = 0;
+	/** The same reads by name, in the order asked: `'chapters'`, or `'segment <id>'`. */
+	readLog: string[] = [];
 	/** What the NEXT log read waits for (see {@link stall}). */
 	private held: Promise<void> | null = null;
 
@@ -67,6 +69,7 @@ class HarnessClient {
 			// The answer is what the server held when it was ASKED: a stalled
 			// read that answers late still carries the older catalog
 			const reply = JSON.parse(JSON.stringify(this.timeline)) as LogChaptersResult;
+			this.readLog.push('chapters');
 			const held = this.hold();
 			if (held) await held;
 			if (this.unreachable) throw new Error('Not connected to server');
@@ -74,6 +77,7 @@ class HarnessClient {
 		},
 		segment: async (_stream: LogStreamRef, id: number, params?: { offset?: number }) => {
 			const text = this.segments.get(id) ?? '';
+			this.readLog.push(`segment ${id}`);
 			const held = this.hold();
 			if (held) await held;
 			if (this.unreachable) throw new Error('Not connected to server');
@@ -90,7 +94,11 @@ class HarnessClient {
 		return held;
 	}
 
+	/** While true the server refuses a subscription: the client hands the count back and throws, so nothing is registered. */
+	refuseMonitors = false;
+
 	addMonitor = async (key: unknown): Promise<void> => {
+		if (this.refuseMonitors) throw new Error('the subscription was refused');
 		this.monitors.push(key);
 	};
 
@@ -1097,15 +1105,25 @@ describe('LogEventStream disk first', () => {
 	it('a gap the disk does not fill either is crossed, once the disk was read after the arrival', async () => {
 		const client = recordedRun();
 		const { session, items } = open(client);
-		await session.show('live', 0, (item) => items.push(item));
+		// What the disk was asked between the arrival and its delivery
+		let mark = 0;
+		let asked: string[] = [];
+		await session.show('live', 0, (item) => {
+			if (item.event) asked = client.readLog.slice(mark);
+			items.push(item);
+		});
 		await settle();
-		const reads = client.reads;
+		mark = client.readLog.length;
 		// Seq 7 was given to an event sent to no one: neither the wire nor the disk has it
 		client.push('output', live(8, { output: 'past a seq nobody holds\n' }));
+		expect(seqsOf(items)).toEqual([]);
 		await settle();
 		expect(seqsOf(items)).toEqual([8]);
-		// The disk was asked: the catalog and the last segment, each read after the arrival
-		expect(client.reads - reads).toBeGreaterThanOrEqual(2);
+		// The last segment and the catalog, each read once AFTER the arrival, and only then was the gap crossed
+		expect(asked).toEqual(['segment 0', 'chapters']);
+		// Crossed, and live again: the very next arrival is delivered as it lands
+		client.push('output', live(9, { output: 'live again\n' }));
+		expect(seqsOf(items)).toEqual([8, 9]);
 		session.closeEventStream();
 	});
 
@@ -1125,7 +1143,8 @@ describe('LogEventStream disk first', () => {
 		await settle();
 		expect(seqsOf(items)).toEqual([8]);
 		expect(client.reads).toBe(reads);
-		await settle(1_200);
+		// A quarter of a second after the first one began
+		await settle(400);
 		expect(seqsOf(items)).toEqual([8, 10, 11]);
 		session.closeEventStream();
 	});
@@ -1141,6 +1160,79 @@ describe('LogEventStream disk first', () => {
 		client.reconnect();
 		await settle();
 		expect(seqsOf(items)).toEqual([7, 8]);
+		session.closeEventStream();
+	});
+
+	it('a live stream played at a speed above 0 delivers a catch-up at once, however long it sat idle', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 1, (item) => items.push(item));
+		await settle();
+		// The stream sits at the live edge with nothing arriving
+		await settle(600);
+		// Then 8 arrives across a gap (7 is on disk)
+		recordMore(client, 7);
+		client.push('output', live(8, { output: 'after a quiet spell\n' }));
+		await settle(150);
+		// The playback clock of a live stream is now: the event is not held back by the time the stream sat idle
+		expect(seqsOf(items)).toEqual([7, 8]);
+		session.closeEventStream();
+	});
+
+	it('a catalog stored while the loop walks is walked too: a gap is never crossed on a catalog the walk did not use', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+
+		// 9 arrives across a gap, and the catch-up's read of the last segment is slow
+		const release = client.stall();
+		client.push('output', live(9, { output: 'after the gap\n' }));
+		await settle();
+		// Meanwhile the recording rolled: 7, 8 and 9 are in a NEW segment, and
+		// another reader of this session (a bucket split does this) stores the
+		// catalog that lists it, asked after the arrival
+		client.segments.set(1, [KEYFRAME, ...[7, 8, 9].map((seq) => line('output', seq, seq - 1, { output: `rolled ${seq}\n` }))].join('\n') + '\n');
+		client.timeline.segments.push({ id: 1, seq: 7, startTime: BASE + 6, endTime: BASE + 8, chapterStart: false });
+		await (session as unknown as { refreshTimeline(force: boolean): Promise<void> }).refreshTimeline(true);
+		release();
+		await settle();
+		// The walk that was under way never saw the new segment; it is not taken as proof that nothing lies before 9
+		expect(seqsOf(items)).toEqual([7, 8, 9]);
+		session.closeEventStream();
+	});
+
+	it("a run's end is followed by one more read of the disk: the run-end marker is recorded after the last event sent", async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		// The task's end is the last event the server sends of a run
+		client.segments.set(0, client.segments.get(0)! + line('apaevt_task', 7, 6, { action: 'end' }) + '\n');
+		client.push('apaevt_task', live(7, { action: 'end' }));
+		expect(seqsOf(items)).toEqual([7]);
+		// The run-end marker is recorded after it and never sent: no arrival will ever reveal it
+		recordMore(client, 8);
+		await settle(1200);
+		expect(seqsOf(items)).toEqual([7, 8]);
+		session.closeEventStream();
+	});
+
+	it('two reads of one segment at once append what was recorded once', async () => {
+		const client = recordedRun();
+		const { session } = open(client);
+		await session.show('live', 0, () => undefined);
+		await settle();
+		const internals = session as unknown as { cache: Map<number, { events: { body: { logSeq: number } }[] }>; extendSegment(seg: unknown): Promise<void> };
+		const seg = internals.cache.get(0)!;
+		recordMore(client, 7);
+		// The first read is slow; a second caller asks for the same segment meanwhile
+		const release = client.stall();
+		const first = internals.extendSegment(seg);
+		const second = internals.extendSegment(seg);
+		release();
+		await Promise.all([first, second]);
+		expect(seg.events.map((event) => event.body.logSeq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
 		session.closeEventStream();
 	});
 
@@ -1164,6 +1256,19 @@ describe('LogEventStream disk first', () => {
 		session.closeEventStream();
 	});
 
+	it('an async callback that rejects is reported the same way, and delivery goes on', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show(BASE - 50, 0, async (item) => {
+			items.push(item);
+			if (item.event?.body.logSeq === 3) throw new Error('the async consumer failed');
+		});
+		await settle();
+		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
+		expect(client.debug.filter((message) => message.includes('the async consumer failed'))).toHaveLength(1);
+		session.closeEventStream();
+	});
+
 	// ---- the monitor registration ----
 
 	it("a second closeEventStream() releases nothing more: the monitor's count is another holder's", async () => {
@@ -1176,5 +1281,30 @@ describe('LogEventStream disk first', () => {
 		await settle();
 		expect(client.released).toEqual(client.monitors);
 		expect(client.connectListeners.size).toBe(0);
+	});
+
+	it('a monitor the server refused is never released: that count would be another holder of the key', async () => {
+		const client = recordedRun();
+		client.refuseMonitors = true;
+		const { session } = open(client);
+		await settle();
+		session.closeEventStream();
+		await settle();
+		expect(client.released).toEqual([]);
+	});
+
+	it('a monitor the server refused is asked for again by the next positioning, and released once it was taken', async () => {
+		const client = recordedRun();
+		client.refuseMonitors = true;
+		const { session } = open(client);
+		await settle();
+		expect(client.monitors).toHaveLength(0);
+		// The server takes it this time
+		client.refuseMonitors = false;
+		await session.seek('live');
+		expect(client.monitors).toHaveLength(1);
+		session.closeEventStream();
+		await settle();
+		expect(client.released).toEqual(client.monitors);
 	});
 });

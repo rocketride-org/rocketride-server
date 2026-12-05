@@ -371,7 +371,9 @@ class EventMixin(DAPClient):
         Hear every established connection of this client (the first, and each one after a drop), beside the caller's own ``on_connected``.
 
         For the SDK's own sessions: a ``LogEventStream`` reads the disk
-        again for whatever was recorded while the connection was down.
+        again for whatever was recorded while the connection was down. It
+        is a public method only because the session is a separate class and
+        has to call it; an application uses ``on_connected``.
 
         Args:
             listener: Called synchronously once the monitors are subscribed again.

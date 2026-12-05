@@ -107,11 +107,23 @@ _FLAT_OUT_BATCH = 250
 _SHOW_RETRY_S = 1.0
 
 # The least time, in seconds, between two catch-ups a gap in the wire's
-# sequence asks for (see _catch_up). The first gap after a hand-over is read
-# at once; a stream whose wire skips seqs all the time (an engine shared
-# with another control) then costs one disk read per interval, not one per
-# event.
-_CATCH_UP_S = 1.0
+# sequence asks for (see _catch_up).
+#
+# Why it exists: gaps are NORMAL on a healthy connection (the server records
+# the run-begin and run-end markers and never sends them; an event it routes
+# to no control still takes a seq; on an engine shared with another control
+# every event of that control is a gap here), and each catch-up is two round
+# trips (the catalog and the last segment). Unpaced, a stream whose wire
+# skips seqs all the time would make two requests per event. The first gap
+# is read at once; the next no sooner than this after it. A quarter of a
+# second: short enough that a live log does not visibly lag, long enough to
+# turn a burst of gaps into one read.
+_CATCH_UP_S = 0.25
+
+# How long, in seconds, after a run's end is delivered the disk is read once
+# more, for the run-end marker the server records after it and never sends
+# (see _arm_tail_read).
+_TAIL_READ_S = 1.0
 
 # Live-bucket split trigger (approx serialized bytes retained): crossing it
 # reloads the catalog and SPLITS the bucket — events provably covered by a
@@ -151,6 +163,9 @@ class _CachedSegment:
     # read asked after an event arrived holds everything recorded before
     # that event.
     checked_at: int = 0
+    # The read of this segment in flight, if any: a second caller awaits it
+    # instead of reading the same bytes and appending them twice.
+    extending: Optional['asyncio.Future'] = None
 
 
 class LogEventStream:
@@ -252,13 +267,19 @@ class LogEventStream:
       arrival to reveal the gap (none may come: the run may have ended);
     - the loop itself delivers a bucket event across a gap only when the
       catalog and the last segment were read AFTER that event arrived: a
-      read asked later holds everything recorded before it.
+      read asked later holds everything recorded before it. It judges that
+      on the catalog its own walk used, never on one stored meanwhile;
+    - a run's end is followed by one more read of the disk a moment later:
+      the run-end marker is recorded after the last event sent, so no
+      arrival would ever reveal it.
 
     A gap the disk does not fill either (a seq the server gave an event it
-    sent to no one) is then crossed. Catch-ups asked for by gaps are paced
-    (``_CATCH_UP_S``), so a wire that skips seqs constantly costs a disk
-    read per interval; arrivals wait in the bucket meanwhile and nothing is
-    lost.
+    sent to no one) is then crossed. The disk reads a gap asks for are paced
+    wherever the loop makes them (``_CATCH_UP_S``), so a wire that skips
+    seqs constantly costs a read per interval; arrivals wait in the bucket
+    meanwhile and nothing is lost. A stream that is live keeps its playback
+    clock at now through a catch-up, so a paced playback (speed above 0)
+    never holds a live event back by the time it sat idle.
 
     A CALLBACK THAT FAILS does not stop the stream: the failure is reported
     through the client's debug channel (``debug_message``) and delivery goes
@@ -368,6 +389,19 @@ class LogEventStream:
         # holds it, and the registration in flight.
         self._monitor_registered = False
         self._monitor_task: Optional[asyncio.Task] = None
+        self._release_task: Optional[asyncio.Task] = None
+        # Segments being fetched for the first time, by id: a second caller
+        # awaits the same fetch instead of making a second copy.
+        self._loading: Dict[int, 'asyncio.Future'] = {}
+        # A run's end was delivered, so its run-end marker is due: the
+        # server records that marker after the last event it sends and never
+        # sends it, so no arrival will ever reveal it. One delayed disk read
+        # fetches it (see _arm_tail_read).
+        self._tail_due = False
+        self._tail_task: Optional[asyncio.Task] = None
+        # Async callbacks in flight (see _deliver): held so none is collected
+        # before it finished.
+        self._callback_tasks: set = set()
         self._closed = False
 
         # THE transport generation (see OWNERSHIP in the class docstring):
@@ -493,10 +527,12 @@ class LogEventStream:
                 pass
 
         try:
-            asyncio.get_running_loop().create_task(release())
+            # Kept on the session: a task nothing refers to may be collected
+            # before it has run
+            self._release_task = asyncio.get_running_loop().create_task(release())
         except RuntimeError:
-            # No running loop (a sync close): the client's bookkeeping keeps
-            # the count until it disconnects
+            # No running loop (a sync close): nothing can be awaited here, so
+            # the client's bookkeeping keeps the count until it disconnects
             pass
 
     def _hear(self, message: Dict[str, Any]) -> None:
@@ -691,6 +727,7 @@ class LogEventStream:
         """
         self._stop_retry()
         self._stop_pump()
+        self._stop_tail_read()
         self._direct = False
         self._generation += 1
         return self._generation
@@ -733,12 +770,12 @@ class LogEventStream:
         # the watermark never falls below that segment's first seq minus
         # one: with no event of it at or before the position (a segment that
         # just rolled, a position before its first event) a watermark of 0
-        # would replay every earlier segment as "later events"
-        floor = 0
-        if seg is not None:
-            for span in (self._timeline or {}).get('segments', []):
-                if span.get('id') == seg.id and isinstance(span.get('seq'), int):
-                    floor = span['seq'] - 1
+        # would replay every earlier segment as "later events". The floor is
+        # the CATALOG's (the covering span), so it holds even when that
+        # segment could not be materialised (one that rolled and holds
+        # nothing yet)
+        first = (self._covering_span(base) or {}).get('seq')
+        floor = first - 1 if isinstance(first, int) else 0
         self._watermark = max(floor, self._last_seq_at_or_before(seg, float('inf') if live else base))
         return True
 
@@ -1161,8 +1198,12 @@ class LogEventStream:
         if (
             self._closed
             or not isinstance(body, dict)
+            # A seq is a whole number (the continuum counts events): anything
+            # else is not a continuum stamp, in either SDK
             or not isinstance(body.get('logSeq'), int)
+            or isinstance(body.get('logSeq'), bool)
             or not isinstance(body.get('eventTime'), (int, float))
+            or isinstance(body.get('eventTime'), bool)
             or not math.isfinite(body['eventTime'])
         ):
             return
@@ -1184,6 +1225,11 @@ class LogEventStream:
             if seq == self._watermark + 1:
                 self._watermark = seq
                 self._deliver(self._callback, {'event': msg})
+                # The callback may have taken the transport; when it did
+                # not, a run that just ended still owes its recorded-only
+                # marker
+                if self._direct:
+                    self._arm_tail_read(msg)
             else:
                 # DISK FIRST: the wire skipped a seq, so the disk may hold
                 # what it did not carry (events sent while the connection
@@ -1205,19 +1251,21 @@ class LogEventStream:
         """
         Hand one item to a consumer's callback, and survive it.
 
-        A callback that raises is the consumer's failure, not the stream's:
-        it is reported once through the client's debug channel
-        (``debug_message``), and delivery goes on with the next event. The
-        item counts as delivered: the watermark is already past it, so it is
-        neither lost to a stalled loop nor delivered twice.
+        A callback that raises (or an async one whose coroutine does) is the
+        consumer's failure, not the stream's: it is reported once through
+        the client's debug channel (``debug_message``), and delivery goes on
+        with the next event. The item counts as delivered: the watermark is
+        already past it, so it is neither lost to a stalled loop nor
+        delivered twice. An async callback is scheduled, not awaited: the
+        stream does not wait for a consumer.
 
         Args:
             cb: The consumer's callback.
             item: The item to hand it.
         """
-        try:
-            cb(item)
-        except Exception as error:
+
+        def report(error: BaseException) -> None:
+            """Tell the client's debug channel; the stream goes on."""
             text = f'LogEventStream: the callback failed on an item and delivery goes on: {error}'
             debug = getattr(self._client, 'debug_message', None)
             if callable(debug):
@@ -1225,38 +1273,96 @@ class LogEventStream:
             else:
                 print(text)
 
-    def _catch_up(self, reconnected: bool) -> None:
+        def settled(task: 'asyncio.Future') -> None:
+            """An async callback finished: a failure of it is reported, never left unretrieved."""
+            self._callback_tasks.discard(task)
+            if not task.cancelled() and task.exception() is not None:
+                report(task.exception())
+
+        try:
+            outcome = cb(item)
+            if asyncio.iscoroutine(outcome) or isinstance(outcome, asyncio.Future):
+                task = asyncio.ensure_future(outcome)
+                self._callback_tasks.add(task)
+                task.add_done_callback(settled)
+        except Exception as error:
+            report(error)
+
+    def _catch_up(self, fresh: bool) -> None:
         """
         Leave direct delivery and go back to the delivery loop (DISK FIRST).
 
         The loop reads the disk from the delivered watermark, delivers what
         it finds and what the bucket holds, in order, and hands over to
-        direct delivery again. Arrivals meanwhile wait in the bucket. A run
-        of gaps (each asks for a catch-up) is paced: the first is read at
-        once, the next no sooner than ``_CATCH_UP_S`` after it began, so a
-        stream whose wire skips seqs all the time costs one disk read a
-        second, not one per event.
+        direct delivery again. Arrivals meanwhile wait in the bucket. The
+        disk reads a gap asks for are paced wherever they are made, by the
+        loop itself (see ``_pace_gap_read``): the first at once, the next no
+        sooner than ``_CATCH_UP_S`` after it.
+
+        The stream is LIVE here, so the playback clock is now: a paced
+        playback (speed > 0) measures each event's wait from it. Left where
+        the hand-over put it, the first event after ten quiet minutes would
+        be held back ten minutes.
 
         Args:
-            reconnected: True when the connection came back: the catalog in
-                hand predates whatever was recorded meanwhile, so it is read
-                again, at once.
+            fresh: True when the catalog in hand cannot be trusted to list
+                what was recorded since (the connection came back; a run
+                just ended): it is read again.
         """
         if not self._direct or not self._playing or self._closed or self._callback is None:
             return
         self._direct = False
-        if reconnected:
+        self._base_pos = self.position()
+        if fresh:
             self._timeline_at = 0.0
         self._stop_pump()
-        wait = 0.0 if reconnected else max(0.0, self._caught_up_at + _CATCH_UP_S - time.time())
-        self._caught_up_at = time.time() + wait
+        self._stop_tail_read()
         try:
-            self._pump_task = asyncio.get_running_loop().create_task(self._pump(wait))
+            self._pump_task = asyncio.get_running_loop().create_task(self._pump())
         except RuntimeError:
             # No running loop (a sync caller fed the event): the stream stays
             # out of the direct state, and the next play() or show() reads
             # the disk
             self._playing = False
+
+    def _arm_tail_read(self, delivered: Optional[LogEvent] = None) -> None:
+        """
+        After a run's end was delivered: read the disk once more, a moment later.
+
+        The server records the run-end marker AFTER the last event it sends
+        (the task's end), and never sends the marker. No later arrival
+        reveals it, so without this a live stream would deliver it only with
+        the next run or the next reconnect. One read, ``_TAIL_READ_S`` after
+        the hand-over that follows the end; a marker not there yet is found
+        by whichever of those comes first, as before.
+
+        Args:
+            delivered: The event just delivered, when there is one (the pump
+                calls with none at its hand-over).
+        """
+        if delivered is not None and _is_run_end(delivered):
+            self._tail_due = True
+        if not self._tail_due or not self._direct or self._tail_task is not None:
+            return
+
+        async def read_later() -> None:
+            """Wait, then go back to the disk for the marker."""
+            await asyncio.sleep(_TAIL_READ_S)
+            self._tail_task = None
+            self._tail_due = False
+            self._catch_up(True)
+
+        try:
+            self._tail_task = asyncio.get_running_loop().create_task(read_later())
+        except RuntimeError:
+            # No running loop: the next play(), show() or arrival reads the disk
+            pass
+
+    def _stop_tail_read(self) -> None:
+        """Drop a pending tail read."""
+        task, self._tail_task = self._tail_task, None
+        if task is not None and not task.done() and task is not _current_task():
+            task.cancel()
 
     def close_event_stream(self) -> None:
         """Dispose the session (stops playback, clears caches). A second call does nothing."""
@@ -1317,7 +1423,7 @@ class LogEventStream:
     # PUMP (the delivery loop)
     # =========================================================================
 
-    async def _pump(self, wait: float = 0.0) -> None:
+    async def _pump(self) -> None:
         """
         Deliver events in order with speed pacing; pin or pause at the end.
 
@@ -1327,16 +1433,17 @@ class LogEventStream:
         skipped, nothing is delivered twice, and no second snapshot is sent.
         A replacement (a new show, play or seek) cancels this task; a pause
         or a close ends the loop.
-
-        Args:
-            wait: Seconds to wait before the first read (a paced catch-up).
         """
-        if wait > 0:
-            await asyncio.sleep(wait)
+        # A session built outside a running loop has never asked for its
+        # monitor, and a resume (play(None)) reaches no position that would.
+        # (One that was asked for and failed is the next positioning's.)
+        if self._monitor_task is None and not self._monitor_registered:
+            await self._ensure_monitor()
         delivered = 0
         while self._playing and not self._closed and self._callback is not None:
             try:
                 nxt = await self._next_event()
+                walked = self._timeline_stored
                 if nxt is None:
                     await self._refresh_timeline()
             except asyncio.CancelledError:
@@ -1358,6 +1465,11 @@ class LogEventStream:
                 # too: nothing recorded is left before now, so whatever
                 # comes next (a new run) is an arrival, delivered as it lands.
                 # (The timeline was refreshed with the read above.)
+                # That read (or another caller's meanwhile) stored a newer
+                # catalog than the one the walk used: it may list a segment
+                # the walk never saw. The walk goes on, over that catalog
+                if self._timeline_stored != walked:
+                    continue
                 if self._keep_watching or (self._timeline is not None and self._timeline.get('completed') is False):
                     # An arrival that landed in the bucket during the awaits
                     # above is delivered by the loop, in its turn and after
@@ -1366,15 +1478,19 @@ class LogEventStream:
                         continue
                     # THE hand-over: nothing is left to deliver, so from
                     # here an arrival that is the very next event goes
-                    # straight to the callback. No await separates the check
-                    # above from these lines, so no arrival falls into the
-                    # seam.
+                    # straight to the callback. No await separates the
+                    # checks above from these lines, so no arrival falls
+                    # into the seam.
                     self._pinned = True
                     self._base_pos = time.time()
                     self._direct = True
+                    # A run whose end the loop just delivered still owes its marker
+                    self._arm_tail_read()
                 else:
-                    self._playing = False
-                    self._pinned = False
+                    # A finished recording ran out: paused there, exactly as
+                    # pause() leaves a session (the TypeScript session calls
+                    # its pause() here too)
+                    self.pause()
                 return
 
             event_time = _time_of(nxt)
@@ -1393,6 +1509,8 @@ class LogEventStream:
 
             self._watermark = _seq_of(nxt)
             self._base_pos = max(self._base_pos, event_time)
+            if _is_run_end(nxt):
+                self._tail_due = True
             self._deliver(self._callback, {'event': nxt})
 
             # At speed 0, yield between batches so catch-up cannot starve
@@ -1413,22 +1531,35 @@ class LogEventStream:
            segment whose cached copy ran out is read again where it may hold
            more (see ``_may_hold_more``).
         2. The live bucket, last. Its next event is delivered at once when
-           it is the very next seq. Across a gap it is delivered only when
-           the catalog in hand was asked for after that event arrived (DISK
-           FIRST): otherwise the catalog is read again and the walk
-           repeated, so a segment recorded meanwhile is delivered before it.
+           it is the very next seq. Across a gap it is delivered only on the
+           evidence of THIS walk (DISK FIRST): the catalog the walk used was
+           asked for after that event arrived, no newer catalog was stored
+           while it walked, and the last segment was read after the event
+           arrived. Otherwise the stale part is read again and the walk
+           repeated, so whatever was recorded before the event is delivered
+           before it. Those reads are paced (see ``_pace_gap_read``).
 
         Returns:
             The event, or None when nothing is left on disk or in the bucket.
         """
+        # One pacing wait per call, however many reads the gap then takes
+        paced = False
         while True:
             await self._refresh_timeline()
+            # The catalog THIS walk uses: which answer it is, and when it was
+            # asked for. Another caller (a bucket split, a host's
+            # get_chapters) may store a newer one while the walk awaits; the
+            # gap below is judged against the one the walk actually used
+            walked = self._timeline_stored
+            walked_asked_at = self._catalog_asked_at
             spans = [span for span in (self._timeline or {}).get('segments', []) if span.get('id') is not None]
             start = 0
             for i, span in enumerate(spans):
                 first = span.get('seq')
                 if isinstance(first, int) and first <= self._watermark + 1:
                     start = i
+            # When the LAST segment was read (nothing to read: nothing to miss)
+            last_checked_at = float('inf')
             for i in range(start, len(spans)):
                 # A span whose segment is gone (trimmed) has nothing to deliver
                 seg = await self._ensure_segment(spans[i]['id'])
@@ -1436,9 +1567,15 @@ class LogEventStream:
                     continue
                 idx = _first_seq_above(seg.events, self._watermark)
                 next_first = spans[i + 1].get('seq') if i + 1 < len(spans) else None
-                if idx >= len(seg.events) and self._may_hold_more(seg, next_first):
+                more = self._may_hold_more(seg, next_first) if idx >= len(seg.events) else ''
+                if more:
+                    if more == 'gap' and not paced:
+                        paced = True
+                        await self._pace_gap_read()
                     await self._extend_segment(seg)
                     idx = _first_seq_above(seg.events, self._watermark)
+                if i == len(spans) - 1:
+                    last_checked_at = seg.checked_at
                 if idx < len(seg.events):
                     # Touch on serve: the segment being played must stay
                     # most-recently-used, never the LRU victim
@@ -1446,11 +1583,37 @@ class LogEventStream:
                     return seg.events[idx]
 
             tail, arrived_at = self._bucket_next()
-            if tail is None or _seq_of(tail) == self._watermark + 1:
+            if tail is not None and _seq_of(tail) == self._watermark + 1:
                 return tail
-            if self._catalog_asked_at > arrived_at:
+            # Nothing next in the bucket, or a gap before it. A newer catalog
+            # stored during the walk may list a segment this walk never saw:
+            # walk that one
+            if self._timeline_stored != walked:
+                continue
+            if tail is None:
+                return None
+            if walked_asked_at > arrived_at and last_checked_at > arrived_at:
                 return tail
-            await self._refresh_timeline(force=True)
+            if not paced:
+                paced = True
+                await self._pace_gap_read()
+            # The catalog predates the arrival: read it again. (When only
+            # the last segment does, the next walk reads it: _may_hold_more.)
+            if walked_asked_at <= arrived_at:
+                await self._refresh_timeline(force=True)
+
+    async def _pace_gap_read(self) -> None:
+        """
+        Wait out the pacing of the disk reads a gap asks for (see ``_CATCH_UP_S``).
+
+        A loop replaced while it waits is cancelled with its task, so there
+        is nothing to return (the TypeScript loop, which is not a task,
+        checks its epoch here instead).
+        """
+        wait = self._caught_up_at + _CATCH_UP_S - time.time()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        self._caught_up_at = time.time()
 
     def _bucket_next(self) -> 'tuple[Optional[LogEvent], int]':
         """The bucket's next undelivered event and the clock when it arrived, or ``(None, 0)``."""
@@ -1459,7 +1622,7 @@ class LogEventStream:
             return None, 0
         return self._live.events[idx], self._arrivals[idx] if idx < len(self._arrivals) else 0
 
-    def _may_hold_more(self, seg: _CachedSegment, next_first_seq: Optional[int]) -> bool:
+    def _may_hold_more(self, seg: _CachedSegment, next_first_seq: Optional[int]) -> str:
         """
         Whether the disk may hold more of a segment than its cached copy, which ran out.
 
@@ -1469,44 +1632,59 @@ class LogEventStream:
           catalog in hand arrived.
         - The LAST segment grows. With nothing waiting in the bucket it is
           read again every time (that read is how recorded events the wire
-          never carried are found). With a bucket event waiting, only what
-          was recorded BEFORE that event matters, and the server records an
-          event before it sends it: a read asked after it arrived has it all.
+          never carried are found). With the very next seq waiting in the
+          bucket nothing can lie between, and it is not read. With a bucket
+          event waiting across a gap, only what was recorded BEFORE that
+          event matters, and the server records an event before it sends
+          it: a read asked after it arrived has it all.
 
         Args:
             seg: The cached segment, with nothing left above the watermark.
             next_first_seq: The first seq of the span after it, when there is one.
 
         Returns:
-            True when the segment should be read again from where its copy ends.
+            ``''`` when the copy is complete; ``'grow'`` when it should be
+            read again from where it ends; ``'gap'`` when that read is asked
+            for by a gap in the arrivals (and is therefore paced).
         """
         if isinstance(next_first_seq, int):
             last_seq = _seq_of(seg.events[-1]) if seg.events else 0
-            return last_seq < next_first_seq - 1 and seg.checked_at < self._catalog_stored_at
+            return 'grow' if last_seq < next_first_seq - 1 and seg.checked_at < self._catalog_stored_at else ''
         tail, arrived_at = self._bucket_next()
-        return tail is None or seg.checked_at < arrived_at
+        if tail is None:
+            return 'grow'
+        if _seq_of(tail) == self._watermark + 1:
+            return ''
+        return 'gap' if seg.checked_at < arrived_at else ''
 
     # =========================================================================
     # SEGMENT MATERIALIZATION (internals — storage stays invisible)
     # =========================================================================
 
+    def _covering_span(self, pos: float) -> Optional[Dict[str, Any]]:
+        """
+        The catalog span that covers ``pos``: the last one that starts at or before it, the first one for a position before them all.
+
+        Args:
+            pos: Epoch seconds.
+
+        Returns:
+            The span, or None when the catalog in hand lists none.
+        """
+        spans = [span for span in (self._timeline or {}).get('segments', []) if span.get('id') is not None]
+        covering = spans[0] if spans else None
+        for span in spans:
+            if (span.get('startTime') or 0) <= pos:
+                covering = span
+        return covering
+
     async def _ensure_covering_segment(self, pos: float) -> Optional[_CachedSegment]:
         """Ensure the segment covering ``pos`` is cached; return it."""
         await self._refresh_timeline()
-        spans = (self._timeline or {}).get('segments', [])
-        covering_id: Optional[int] = None
-        # The covering segment is the last span starting at or before pos.
-        for span in spans:
-            span_id = span.get('id')
-            if span_id is None:
-                continue
-            if (span.get('startTime') or 0) <= pos:
-                covering_id = span_id
-        if covering_id is None and spans and spans[0].get('id') is not None:
-            covering_id = spans[0]['id']
-        if covering_id is None:
+        covering = self._covering_span(pos)
+        if covering is None:
             return None
-        return await self._ensure_segment(covering_id)
+        return await self._ensure_segment(covering['id'])
 
     def _touch(self, seg: _CachedSegment) -> None:
         """Move a segment to most-recently-used (dict order IS the LRU order)."""
@@ -1514,15 +1692,42 @@ class LogEventStream:
         self._cache[seg.id] = seg
 
     async def _ensure_segment(self, seg_id: int) -> Optional[_CachedSegment]:
-        """Fetch + decode one segment (all chunks) into the cache (LRU-capped)."""
+        """
+        Fetch + decode one segment (all chunks) into the cache (LRU-capped).
+
+        ONE fetch per segment at a time: two callers that both miss the
+        cache (the delivery loop and a ``get_trace``, a cancelled loop and
+        its replacement) await the same fetch and get the same object.
+        """
         cached = self._cache.get(seg_id)
         if cached is not None:
             self._touch(cached)
             return cached
+        fetching = self._loading.get(seg_id)
+        if fetching is None:
+            fetching = asyncio.ensure_future(self._fetch_segment(seg_id))
+            self._loading[seg_id] = fetching
+            fetching.add_done_callback(lambda task, seg_id=seg_id: self._fetched(seg_id, task))
+        # Shielded: a caller cancelled mid-fetch (a loop a transport call
+        # replaced) must not cancel the fetch another caller is awaiting
+        return await asyncio.shield(fetching)
+
+    def _fetched(self, seg_id: int, task: 'asyncio.Future') -> None:
+        """A first fetch finished: it is no longer in flight, and a failure nobody awaited is not left unretrieved."""
+        if self._loading.get(seg_id) is task:
+            del self._loading[seg_id]
+        if not task.cancelled():
+            task.exception()
+
+    async def _fetch_segment(self, seg_id: int) -> Optional[_CachedSegment]:
+        """The first fetch of a segment (see ``_ensure_segment``)."""
         seg = _CachedSegment(id=seg_id)
         await self._extend_segment(seg)
         if seg.keyframe is None and not seg.events and seg.final:
             return None
+        # Closed while it was fetched: nothing is cached for a dead session
+        if self._closed:
+            return seg
         self._cache[seg_id] = seg
         # LRU eviction: drop from the front of the dict until under the cap
         # (evicted segments re-materialize with one raw fetch).
@@ -1531,7 +1736,34 @@ class LogEventStream:
         return seg
 
     async def _extend_segment(self, seg: _CachedSegment) -> None:
-        """Continue fetching a segment from its stored offset (active growth)."""
+        """
+        Continue fetching a segment from its stored offset (active growth).
+
+        ONE read per segment at a time. Two reads from the same offset would
+        both append what they got: the events twice, out of order for the
+        seq-ordered search, and doubled console lines and traces. A caller
+        that finds a read in flight awaits THAT read; if it needed one asked
+        later (see ``checked_at``), its own check sends it round again.
+        """
+        reading = seg.extending
+        if reading is None:
+            reading = asyncio.ensure_future(self._read_segment(seg))
+            seg.extending = reading
+
+            def read_done(task: 'asyncio.Future', seg: _CachedSegment = seg) -> None:
+                """The read finished: none is in flight, and a failure nobody awaited is not left unretrieved."""
+                if seg.extending is task:
+                    seg.extending = None
+                if not task.cancelled():
+                    task.exception()
+
+            reading.add_done_callback(read_done)
+        # Shielded, as the first fetch is: one caller's cancellation is not
+        # the other's
+        await asyncio.shield(reading)
+
+    async def _read_segment(self, seg: _CachedSegment) -> None:
+        """One read of a segment from where its copy ends (see ``_extend_segment``)."""
         # The clock when this read is ASKED, kept only once it succeeded
         self._clock += 1
         asked_at = self._clock
@@ -1680,15 +1912,28 @@ class LogEventStream:
         self._retry_task = None
 
     def _stop_pump(self) -> None:
-        """Cancel the delivery task if one is running."""
-        if self._pump_task is not None and not self._pump_task.done():
-            self._pump_task.cancel()
-        self._pump_task = None
+        """Cancel the delivery task if one is running (the loop itself, pausing at the end of a recording, just returns)."""
+        task, self._pump_task = self._pump_task, None
+        if task is not None and not task.done() and task is not _current_task():
+            task.cancel()
 
     def _assert_open(self) -> None:
         """Reject use of a disposed session."""
         if self._closed:
             raise RuntimeError('LogEventStream is closed')
+
+
+def _current_task() -> Optional['asyncio.Task']:
+    """The task now running, or None outside a running loop (a sync caller)."""
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
+def _is_run_end(ev: LogEvent) -> bool:
+    """Whether an event is a task's end: the last event the server SENDS of a run (the run-end marker it records afterwards is never sent)."""
+    return ev.get('event') == 'apaevt_task' and (ev.get('body') or {}).get('action') == 'end'
 
 
 def _first_seq_above(events: List[LogEvent], after_seq: int) -> int:

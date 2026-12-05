@@ -2624,7 +2624,10 @@ export class RocketRideClient extends DAPClient {
 	 * Hear every completed login of this client (the first, and each one
 	 * after a dropped connection), beside the caller's own `onConnected`.
 	 * For the SDK's own sessions: a `LogEventStream` reads the disk again
-	 * for whatever was recorded while the connection was down.
+	 * for whatever was recorded while the connection was down. It is on
+	 * the client's public type (and so in the contract floors) only because
+	 * the session is a separate class and has to call it; an application
+	 * uses `onConnected`.
 	 *
 	 * @param listener - Called synchronously once the login is accepted and the monitors are subscribed again.
 	 * @returns A function that removes the listener.
