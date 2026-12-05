@@ -60,6 +60,91 @@ _REPEAT_PAUSE_SECONDS = 1.0
 _MAX_STALLS = 2
 
 
+def _exception_names(e: BaseException) -> tuple[list[str], list]:
+    """
+    The class names (lowercase, bases included) and HTTP statuses along an exception's cause chain.
+
+    The client wraps the real cause (a refused connection, a TLS failure, a
+    401) in its own start-up error, so the chain is read, not the top alone.
+
+    Args:
+        e: What the client raised.
+
+    Returns:
+        The names and the statuses found, in chain order.
+    """
+    names: list[str] = []
+    statuses: list = []
+    current, depth = e, 0
+    while current is not None and depth < 8:
+        names += [cls.__name__.lower() for cls in type(current).__mro__]
+        for attribute in ('status', 'status_code'):
+            # A client's status property can raise on an error that carries none
+            try:
+                statuses.append(getattr(current, attribute, None))
+            except Exception:
+                pass
+        current = current.__cause__ or current.__context__
+        depth += 1
+    return names, statuses
+
+
+def _first_use_reason(e: BaseException) -> str | None:
+    """
+    Classify a failed client start into one fixed reason, never the client's own text.
+
+    Args:
+        e: What the client raised.
+
+    Returns:
+        ``'refused the key'``, ``'TLS refused'``, ``'timed out'`` or
+        ``'unreachable'``; None when the failure is not about reaching
+        Weaviate or signing in, so the caller leaves it as it is.
+    """
+    names, statuses = _exception_names(e)
+
+    def named(*words: str) -> bool:
+        return any(word in name for name in names for word in words)
+
+    if 401 in statuses or 403 in statuses or named('authentic', 'unauthorized', 'forbidden'):
+        return 'refused the key'
+    if named('ssl', 'tls', 'certificate'):
+        return 'TLS refused'
+    if named('timeout'):
+        return 'timed out'
+    if named('connect', 'startup', 'unavailable', 'grpc'):
+        return 'unreachable'
+    return None
+
+
+def _first_use_message(profile: str, reason: str, e: BaseException) -> str:
+    """
+    The sentence a failed client start raises: the cause, and the node's field to fix.
+
+    Never the host, the key or the client's text: the chained exception
+    keeps those for the log.
+
+    Args:
+        profile: The host type, ``'cloud'`` or ``'local'``.
+        reason: What ``_first_use_reason`` returned.
+        e: What the client raised (a gRPC failure names the gRPC port).
+
+    Returns:
+        The message.
+    """
+    if reason == 'refused the key':
+        # The local branch has no key field: a server that wants one is the host type's matter
+        field = 'API key' if profile == 'cloud' else 'Type of Weaviate host'
+        return f"Weaviate: Weaviate refused the key: check the node's {field}"
+    if profile == 'cloud':
+        field = 'Host'
+    elif any('grpc' in name for name in _exception_names(e)[0]):
+        field = 'gRPC Port'
+    else:
+        field = 'Host and Port'
+    return f"Weaviate: could not reach Weaviate ({reason}): check the node's {field}"
+
+
 class Store(DocumentStoreBase):
     apikey: str | None = None
     node: str = 'weaviate'
@@ -118,6 +203,26 @@ class Store(DocumentStoreBase):
 
         self.similarity = self.similarityDict['cosine']
 
+        # Opening the client is the store's first call to Weaviate (the save
+        # no longer probes, R418): a failure is named here, never in the
+        # client's own words, which can carry the address
+        try:
+            self._connect(profile)
+        except Exception as e:
+            reason = _first_use_reason(e)
+            if reason is None:
+                raise
+            raise RuntimeError(_first_use_message(profile, reason, e)) from e
+
+        return
+
+    def _connect(self, profile: str) -> None:
+        """
+        Open the client for the node's host type; the client connects as it opens.
+
+        Args:
+            profile: The host type, ``'cloud'`` or ``'local'``.
+        """
         if profile == 'cloud':
             self.client = weaviate.connect_to_weaviate_cloud(
                 cluster_url=self.host,
@@ -146,8 +251,6 @@ class Store(DocumentStoreBase):
                         timeout=Timeout(init=30, query=60, insert=120)  # Values in seconds
                     ),
                 )
-
-        return
 
     def __del__(self):
         """

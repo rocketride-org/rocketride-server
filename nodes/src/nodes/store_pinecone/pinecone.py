@@ -40,8 +40,120 @@ from uuid import uuid4
 from pinecone.grpc import PineconeGRPC as Pinecone
 from pinecone import ServerlessSpec, PodSpec
 
+from rocketlib import debug, warning
+
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import CONTROL_OBJECT_ID, DocumentStoreBase
+
+
+def _index_field(index: Any, name: str, default: Any = None) -> Any:
+    """Read a field from an index description (``describe_index()`` or a ``list_indexes()`` entry).
+
+    The shape of those entries is not stable across the pinecone client. Older
+    releases yielded plain dicts; from v7 the description objects (``IndexModel``)
+    are returned instead, and they expose attributes but no ``.get()``. Calling
+    ``.get()`` on one raises ``'IndexModel' object has no attribute 'get'``.
+
+    requirements.txt pins no version, so which shape arrives depends on when the
+    dependency was resolved.
+
+    Args:
+        index: The description, a dict or a model object.
+        name: The field to read.
+        default: What a missing or None field reads as.
+
+    Returns:
+        The field's value; a nested model object comes back as a mapping.
+    """
+    if isinstance(index, dict):
+        return index.get(name, default)
+    value = getattr(index, name, None)
+    if value is None:
+        return default
+    # Nested descriptions (``spec``) are themselves model objects; hand back a
+    # mapping so callers can treat both shapes alike.
+    if not isinstance(value, (str, int, float, bool, dict, list)):
+        for converter in ('to_dict', 'model_dump', 'dict'):
+            method = getattr(value, converter, None)
+            if callable(method):
+                try:
+                    return method()
+                except Exception:
+                    continue
+        return {
+            key: getattr(value, key)
+            for key in dir(value)
+            if not key.startswith('_') and not callable(getattr(value, key, None))
+        }
+    return value
+
+
+def _is_serverless(index: Any) -> bool:
+    """Return True when an index description denotes a serverless index.
+
+    The value has to be read, not just the key. ``IndexSpec.to_dict()`` emits
+    every variant it knows about, unset ones included, so a pod-based index
+    describes itself as ``{'serverless': None, 'pod': {...}, 'byoc': None}``.
+    Testing for key membership therefore reports every pod-based index as
+    serverless and produces the opposite compatibility warning to the one the
+    user needs.
+
+    Args:
+        index: The index description.
+
+    Returns:
+        Whether the index is serverless.
+    """
+    spec = _index_field(index, 'spec', {}) or {}
+    if isinstance(spec, dict):
+        return bool(spec.get('serverless'))
+    return bool(getattr(spec, 'serverless', None))
+
+
+def _first_use_reason(e: BaseException) -> str | None:
+    """
+    Classify a failed call to Pinecone into one fixed reason, never the SDK's own text.
+
+    The exception, its ``reason`` and its cause chain are read: the client
+    wraps a refused connection or a TLS failure in a retry error whose
+    ``reason`` is the real cause.
+
+    Args:
+        e: What the SDK raised.
+
+    Returns:
+        ``'refused the key'``, ``'TLS refused'``, ``'timed out'`` or
+        ``'unreachable'``; None when the failure is not about reaching
+        Pinecone or signing in, so the caller leaves it as it is.
+    """
+    names: list[str] = []
+    statuses: list = []
+    current, depth = e, 0
+    while current is not None and depth < 8:
+        names += [cls.__name__.lower() for cls in type(current).__mro__]
+        for attribute in ('status', 'status_code'):
+            # A client's status property can raise on an error that carries none
+            try:
+                statuses.append(getattr(current, attribute, None))
+            except Exception:
+                pass
+        reason = getattr(current, 'reason', None)
+        current = reason if isinstance(reason, BaseException) else (current.__cause__ or current.__context__)
+        depth += 1
+
+    def named(*words: str) -> bool:
+        return any(word in name for name in names for word in words)
+
+    if 401 in statuses or 403 in statuses or named('unauthorized', 'forbidden', 'authentic'):
+        return 'refused the key'
+    if named('ssl', 'tls', 'certificate'):
+        return 'TLS refused'
+    if named('timeout'):
+        return 'timed out'
+    if named('connect', 'maxretry', 'protocolerror', 'unavailable'):
+        return 'unreachable'
+    return None
+
 
 """
 Note: a 'collection' as we know it is referred to as an index in pinecone
@@ -67,6 +179,8 @@ class Store(DocumentStoreBase):
     metric: str | None = None
     threshold_search: float = 0.0
     client = None
+    # Whether the existing index's type was compared with the node's, which is done once per store
+    _profile_checked: bool = False
 
     def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
         """
@@ -112,12 +226,65 @@ class Store(DocumentStoreBase):
 
     def _doesCollectionExist(self) -> bool:
         """
-        Check if the collection exists.
+        Check if the collection exists: the store's first call to Pinecone.
+
+        Every operation passes here first, so this is where a wrong key or an
+        unreachable service is named (the save no longer probes, R418), and
+        where an existing index of the other type than the node's is reported,
+        once per store.
+
+        Returns:
+            Whether the index exists.
+
+        Raises:
+            RuntimeError: Pinecone refused the key, or could not be reached;
+                the SDK's own error is chained for the log.
         """
         if self.client is None:
             return False
 
-        return self.client.has_index(self.collection)
+        try:
+            exists = self.client.has_index(self.collection)
+        except Exception as e:
+            reason = _first_use_reason(e)
+            if reason is None:
+                raise
+            if reason == 'refused the key':
+                raise RuntimeError("Pinecone: Pinecone refused the key: check the node's API key") from e
+            raise RuntimeError(
+                f"Pinecone: could not reach Pinecone ({reason}): check this server's network access to Pinecone"
+            ) from e
+
+        if exists and not self._profile_checked:
+            self._warn_profile_mismatch()
+        return exists
+
+    def _warn_profile_mismatch(self) -> None:
+        """
+        Warn, once per store, when the existing index is not of the type the node selects.
+
+        The store keeps using the index as it is (the type only shapes a new
+        index); the warning tells the user which type to select for it. The
+        check is advisory: a description Pinecone does not give skips it and
+        never fails the operation that asked whether the index exists.
+        """
+        self._profile_checked = True
+        try:
+            description = self.client.describe_index(self.collection)
+        except Exception as e:
+            debug(f'Pinecone: the index type was not compared ({type(e).__name__})')
+            return
+        serverless = _is_serverless(description)
+        if self.profile == 'serverless-dense' and not serverless:
+            warning(
+                f"Collection '{self.collection}' exists and is pod-based but you selected serverless mode. "
+                "Please select 'Pinecone Pod-Based Index' to use this collection"
+            )
+        elif self.profile == 'pod-based' and serverless:
+            warning(
+                f"Collection '{self.collection}' exists and is serverless but you selected pod-based mode. "
+                "Please select 'Pinecone Serverless Dense Index' to use this collection"
+            )
 
     def _createCollection(self, vectorSize: int) -> bool:
         """
