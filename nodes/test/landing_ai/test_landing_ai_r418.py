@@ -33,6 +33,8 @@ import pytest
 from rocketlib import GatewayError
 from rocketlib.config import ConfigError
 
+from ai.common.egress_chat import sanitize_provider_message
+
 _PKG_ROOT = Path(__file__).resolve().parents[2] / 'src' / 'nodes'  # nodes/src/nodes
 
 
@@ -330,9 +332,9 @@ def test_the_first_call_names_the_problem_and_logs_the_sdk_text(
     assert raised.value.__cause__ is failure
     assert 'landing.ai said' not in str(raised.value) and 'https://' not in str(raised.value)
     assert "the node's API key" not in str(raised.value) and "the node's Region" not in str(raised.value)
-    # The error line names the classification only; the SDK's text is in the debug log
+    # The error line names the classification only; the SDK's text is in the debug log, sanitized
     assert len(errors) == 1 and not any(str(failure) in line for line in errors)
-    assert any(str(failure) in line for line in debugs)
+    assert any(sanitize_provider_message(str(failure)) in line for line in debugs)
 
 
 _KEYISH = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'

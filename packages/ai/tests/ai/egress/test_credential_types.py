@@ -1577,9 +1577,11 @@ def test_a_single_line_secret_loses_the_whitespace_around_it_and_no_other_does()
 #: plain field (a CA's PEM, a flag, a region's id, a field no placement names) keeps its value.
 PLACED_PLAIN = {
     'hotdata.workspace': 'header',
+    'xtrace.orgId': 'header',
     'astra.url': 'origin',
     'azure_blob.endpoint': 'origin',
     'chroma.url': 'origin',
+    'cognee.url': 'origin',
     'dashscope.url': 'origin',
     'milvus.url': 'origin',
     'openai_compatible.url': 'origin',
@@ -1590,6 +1592,8 @@ PLACED_PLAIN = {
     'hydradb.customEndpoint': 'customOrigin',
     'reducto.customEndpoint': 'customOrigin',
     'twelvelabs.customEndpoint': 'customOrigin',
+    'llamaparse.customEndpoint': 'customOrigin',
+    'xtrace.customEndpoint': 'customOrigin',
     'gmi.deployment': 'host template',
     'pipedrive.company': 'host template',
     'azure_blob.account': 'sign',

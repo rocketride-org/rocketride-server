@@ -744,10 +744,12 @@ def test_llamaparse_builds_one_client_per_parse_configuration(llamaparse_node):
         0.05,
         'rr-egress',
     )
+    # check_for_updates off: the SDK would call PyPI around the node's connection
     assert second == {
         'verbose': False,
         'api_key': 'rr-egress',
         'base_url': _LLAMAPARSE_URL,
+        'check_for_updates': False,
         'parse_mode': 'parse_page_with_llm',
     }
 

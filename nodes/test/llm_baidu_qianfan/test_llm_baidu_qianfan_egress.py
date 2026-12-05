@@ -334,6 +334,10 @@ def test_an_international_connection_reaches_the_international_v1_api():
             fields = {'region': 'global'}
             return Grant(label.control_id, label.account, 'qianfan', international, {'apikey': key}, (), fields)
 
+        async def admits(self, engine, label):
+            # The cache asks it before every grant (R396): the tests' engine holds its label's control
+            return None
+
     async def upstream_client():
         return httpx.AsyncClient(transport=httpx.MockTransport(answer))
 

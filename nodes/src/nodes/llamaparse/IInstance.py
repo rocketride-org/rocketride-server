@@ -179,8 +179,15 @@ class IInstance(IInstanceBase):
         except Exception as e:
             debug(f'LlamaParse Instance: Error processing document: {sanitize_provider_message(str(e))}')
             if hasattr(self, '_current_object') and self._current_object:
-                # The fixed sentence and the error's words sanitized, never its raw text
-                self._current_object.completionCode(parse_failure(e))
+                # A refusal is the node's own sentence and is shown as it is (sanitizing it would read
+                # "the key: check ..." as a labelled key); anything else is the fixed sentence and the
+                # error's words sanitized, never its raw text
+                try:
+                    from .parser import LlamaParseRefused
+                except Exception:  # noqa: BLE001 - the parser never loaded, so nothing it raises is here
+                    LlamaParseRefused = ()
+                refused = isinstance(e, LlamaParseRefused) if LlamaParseRefused else False
+                self._current_object.completionCode(str(e) if refused else parse_failure(e))
 
         finally:
             # Clean up

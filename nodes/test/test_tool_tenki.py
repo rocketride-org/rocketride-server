@@ -786,7 +786,12 @@ def test_the_gateway_does_not_change_which_session_a_caller_keeps(monkeypatch, l
 def test_a_gateway_that_is_not_a_websocket_url_with_a_host_is_warned_about(monkeypatch, logs, gateway):
     told = _editor_warnings(monkeypatch, {'gateway_url': gateway})
     assert len(told) == 1 and told[0].startswith('tenki.gateway_url is not a sandbox gateway address'), told
-    assert gateway not in told[0]  # a URL can carry a credential; the sentence never repeats it
+    # A URL can carry a credential: the sentence is the fixed one, never repeating the value (a bare "wss://"
+    # is in the fixed sentence's own example, so the sentence is compared whole)
+    assert told[0] == (
+        'tenki.gateway_url is not a sandbox gateway address: it needs a wss:// (or ws://) URL with a host, '
+        'such as wss://sandbox-gateway.luxor.ai; leave it blank to derive it from tenki.base_url'
+    )
     # The pipeline still starts, passing the value as given, and logs the same sentence
     _, built = _started(monkeypatch, {'gateway_url': gateway})
     assert built[0]['gateway_url'] == gateway

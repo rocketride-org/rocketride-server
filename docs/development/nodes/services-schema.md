@@ -219,8 +219,9 @@ Change a type, or convert a node onto a new one, in one pass over:
    the type's own); `packages/ai/tests/rocketlib/test_credential_types.py`
    compares it with the engine.
 3. `packages/ai/tests/ai/egress/test_credential_types.py`: the exact sets (every
-   type, bytes-only, optional auth, regions, gRPC, token flows) and the per-type
-   tables (origin, placement, client base, allow rules).
+   type, bytes-only, optional auth, regions, gRPC, token flows), the per-type
+   tables (origin, placement, client base, allow rules) and `PLACED_PLAIN`
+   (every plain field a placement, origin or custom origin reads).
 4. `packages/ai/tests/ai/egress/test_rules.py`: each API-key type's allowed and
    refused calls, and the dot-segment cases.
 5. `packages/ai/tests/ai/egress/test_relay_api_key_types.py` (an allowed and a
@@ -239,7 +240,10 @@ Change a type, or convert a node onto a new one, in one pass over:
    `legacy`, no `env` on a moved field), `nodes/test/framework/pipeline.py`
    (its mock key goes), `nodes/test/test_c26_*_params.py` (no stored key),
    `examples/*.pipe` and `docs/agents/context/ROCKETRIDE_PIPELINES.md` (no key
-   or endpoint in a shown config).
+   or endpoint in a shown config). A test that borrows a shipped node for the
+   secret it holds (`grep -rn '"provider": "<node>"'` over the engine's and
+   `packages/ai`'s tests) needs another holder once the node converts: the
+   engine's `pipeline_config.cpp` uses a fixture service of its own for this.
 
 ## Full example
 

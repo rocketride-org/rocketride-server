@@ -255,7 +255,13 @@ def test_the_service_declares_a_llamaparse_credential_and_no_key():
     service = _parse_service_json(str(NODE / 'services.json'))
 
     assert service['credentials'] == {'type': 'llamaparse'}
-    assert 'api_key' not in json.dumps([service['properties'], service['propertyDefinitions']])
+    # No field holds a key (the Advanced block's description names api_key, as an option it refuses)
+    declared = {
+        *service['propertyDefinitions'],
+        *(p.get('name', '') for p in service['properties'] if isinstance(p, dict)),
+    }
+    declared |= {p for p in service['properties'] if isinstance(p, str)}
+    assert not [name for name in declared if name.split('.')[-1] == 'api_key']
     # No property reads an account variable any more
     assert all('env' not in definition for definition in service['propertyDefinitions'].values())
     # A pipe written with a key converts: the key is dropped, never refused
