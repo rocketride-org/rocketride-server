@@ -1058,6 +1058,36 @@ def host_labels(template: HostTemplate, value: Any) -> Optional[str]:
     return labels
 
 
+def login_port(value: Any) -> int:
+    """
+    A login connection's port as the login lane reads it, or 0 when it is no port.
+
+    The one reading of a login's port: the relay logs in to it, and a
+    connection's key guard compares it (``origins.KeyGuard``), so ``5432``,
+    ``"5432"`` and ``5432.0`` (a JSON number read as a float) are one port.
+    Text is read with its surrounding space taken off; a flag, a fraction,
+    anything else that is no whole number, or one outside 1 to 65535, is no port.
+
+    Args:
+        value: The port field's value: text or a number.
+
+    Returns:
+        The port, 1 to 65535; 0 for anything else.
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return 0
+    text = str(value).strip()
+    try:
+        port = int(text)
+    except ValueError:
+        try:
+            number = float(text)
+        except ValueError:
+            number = 0.0
+        port = int(number) if number.is_integer() else 0
+    return port if 1 <= port <= 65535 else 0
+
+
 def _pasted_labels(ctype: CredentialType, value: str) -> str:
     """
     What a person pasted into a host template's field, reduced to the labels it names.

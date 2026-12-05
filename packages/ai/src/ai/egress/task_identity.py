@@ -66,6 +66,7 @@ from .credential_types import (
     check_connection_origin,
     credential_types,
     host_labels,
+    login_port,
 )
 from .identity import EngineRef, Grant, Identity, IdentityError, ticket
 from .keyring import AccountRef, KeyringBackend, keyring_backend, secret_fields
@@ -640,15 +641,8 @@ def _login_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
     bracketed = host.startswith('[') and host.endswith(']')
     bare = host[1:-1] if bracketed else host
     # A number field may come back as 5432.0 (a JSON number read as a float): whole ones only
-    try:
-        port = int(port_text)
-    except ValueError:
-        try:
-            number = float(port_text)
-        except ValueError:
-            number = 0.0
-        port = int(number) if number.is_integer() else 0
-    if _BAD_HOST.search(bare) or not 1 <= port <= 65535:
+    port = login_port(port_text)
+    if _BAD_HOST.search(bare) or not port:
         raise IdentityError(403, 'bad_origin', f"The {ctype.name} connection's host and port are not an address")
     if bracketed or ':' in bare:
         try:

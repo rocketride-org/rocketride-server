@@ -64,11 +64,11 @@ from __future__ import annotations
 
 import logging
 import threading
-from dataclasses import dataclass
-from typing import Any, Dict, Mapping, Optional, Protocol, Sequence, Set, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence, Set, Tuple
 from urllib.parse import urlsplit
 
-from .credential_types import REGION_FIELD, CredentialType, Region, check_connection_origin, host_labels
+from .credential_types import REGION_FIELD, CredentialType, Region, check_connection_origin, host_labels, login_port
 
 _log = logging.getLogger(__name__)
 
@@ -404,11 +404,13 @@ class KeyGuard:
     Values are compared as the proxy reads them: a row's fields as list shows
     them (:func:`effective_fields`), and a value missing, None or blank text
     as the field's declared default, so a form sending a default the row
-    never stored moves nothing and states the same place. Where the row
-    sends its key after an update that writes fields is read from the row
-    the keyring will hold: those fields with the origin it was saved with
-    (:meth:`_after`), so a field left blank on a row saved with its own
-    origin reads that origin, not the default.
+    never stored moves nothing and states the same place. A login's port is
+    compared as the login lane reads it (:func:`login_port`): ``5432`` and
+    ``"5432"`` are one port, and one that is no port is compared as given.
+    Where the row sends its key after an update that writes fields is read
+    from the row the keyring will hold: those fields with the origin it was
+    saved with (:meth:`_after`), so a field left blank on a row saved with
+    its own origin reads that origin, not the default.
 
     Attributes:
         ctype: The row's credential type.
@@ -420,6 +422,11 @@ class KeyGuard:
         carries_key: Whether it carries a new key (``secretFields`` holding a field).
         stated: The destination it states, ``(name, value)``; None when it
             carries no key and clears none.
+        moved_at_write: The sending fields each check inside a keyring's
+            write found the update moves on the row it held then
+            (:meth:`check_destination`), the latest last: what the write
+            moved, for its receipt, whatever another write did since the
+            command's read.
     """
 
     ctype: CredentialType
@@ -429,6 +436,7 @@ class KeyGuard:
     writes_fields: bool = True
     carries_key: bool = False
     stated: Optional[Tuple[Tuple[str, Any], ...]] = None
+    moved_at_write: List[Tuple[str, ...]] = field(default_factory=list, init=False, compare=False, repr=False)
 
     def _value(self, fields: Mapping[str, Any], name: str) -> Any:
         """A field's value as the proxy reads it: its own, or its declared default when it holds none."""
@@ -436,6 +444,23 @@ class KeyGuard:
         if _blank(found):
             return dict(self.defaults).get(name)
         return found
+
+    def _compared(self, fields: Mapping[str, Any], name: str) -> Any:
+        """
+        A field's value as two places are compared by: :meth:`_value`, a login's port as the login lane reads it.
+
+        Args:
+            fields: The fields, as the proxy reads them.
+            name: The sending field.
+
+        Returns:
+            The value; a login's port as its number, or as given when it is no port.
+        """
+        value = self._value(fields, name)
+        login = self.ctype.login_origin
+        if login is not None and name in login.port.names:
+            return login_port(value) or value
+        return value
 
     def _after(self, row: SavedRow) -> Mapping[str, Any]:
         """
@@ -489,7 +514,7 @@ class KeyGuard:
             return ()
         held = effective_fields(row, self.ctype)
         after = self._after(row)
-        return tuple(name for name in self.sending if self._value(held, name) != self._value(after, name))
+        return tuple(name for name in self.sending if self._compared(held, name) != self._compared(after, name))
 
     def differs(self, row: SavedRow) -> Tuple[str, ...]:
         """
@@ -505,14 +530,15 @@ class KeyGuard:
             return ()
         after = self._after(row)
         stated = dict(self.stated)
-        return tuple(name for name in self.sending if self._value(stated, name) != self._value(after, name))
+        return tuple(name for name in self.sending if self._compared(stated, name) != self._compared(after, name))
 
     def check_destination(self, row: SavedRow) -> None:
         """
         Refuse the update, inside the keyring's write, when its stated destination is not where the row will send its key.
 
         Needs no secret: a keyring calls it on the row it holds, before
-        anything changes, for every update handed a guard.
+        anything changes, for every update handed a guard. What the update
+        moves on that row is kept (:attr:`moved_at_write`), for the receipt.
 
         Args:
             row: The row as the keyring holds it at the write.
@@ -520,6 +546,7 @@ class KeyGuard:
         Raises:
             KeyElsewhere: The destination differs. Nothing may be written.
         """
+        self.moved_at_write.append(self.moved(row))
         differing = self.differs(row)
         if differing:
             raise KeyElsewhere(differing)

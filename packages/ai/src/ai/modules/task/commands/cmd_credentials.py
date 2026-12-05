@@ -959,9 +959,12 @@ def _destination(kind: str, guard: KeyGuard, value: Any) -> Dict[str, Any]:
     it: lowercased and a trailing dot taken off (``host_labels``), never put
     through the paste rules, whose suffix strip would turn gmi's stored
     ``a.gmi-serving.com`` (host ``a.gmi-serving.com.gmi-serving.com``) into
-    ``a`` (host ``a.gmi-serving.com``). Only a URL there (``https://...``)
-    is a paste, reduced to the labels it names as an update's fields are.
-    Every other field is normalized as an update's fields are.
+    ``a`` (host ``a.gmi-serving.com``). A URL there (``https://...``) is a
+    paste, reduced to the labels it names as an update's fields are; so is
+    text with no scheme that cannot be labels a connection holds but is a
+    domain on the suffix (Pipedrive's ``beta.pipedrive.com``, one label
+    more than its ``company`` holds): it names one place only. Every other
+    field is normalized as an update's fields are.
 
     Args:
         kind: The credential type.
@@ -1002,6 +1005,12 @@ def _destination(kind: str, guard: KeyGuard, value: Any) -> Dict[str, Any]:
     if bare:
         # Labels no host has are kept as given: they match no connection, so the key is refused as going elsewhere
         canonical = host_labels(template, labels.strip())
+        if canonical is None:
+            # No labels a connection holds, so never a stale one: a domain on the suffix is read as its paste
+            try:
+                canonical = normalize_connection_fields(guard.ctype, {template.field: labels})[template.field]
+            except ConnectionFieldError:
+                canonical = None
         normalized[template.field] = canonical if canonical is not None else labels
     return normalized
 
@@ -2293,8 +2302,9 @@ class CredentialsCommands(DAPConn):
                     if not self._credentials_acts_for(caller):
                         raise PermissionError(NOT_YOURS_TO_CHANGE)
                 else:
-                    # A credential not active opens no secret here: its key is taken as held
-                    holds_key = True
+                    # A credential not active opens no secret here: whether it holds a key is the
+                    # keyring's to say, inside its write (key_guard), which refuses a move of one that does
+                    holds_key = False
                 if holds_key and moved:
                     raise _key_again(moved)
         if handed:
@@ -2321,7 +2331,11 @@ class CredentialsCommands(DAPConn):
 
         # Step 6: the receipt, as soon as the change stands (before anything
         # after it can fail): what was changed, by name, and what the
-        # connection now allows: this save's own scope changes, or the whole list it set
+        # connection now allows: this save's own scope changes, or the whole list it set.
+        # What it moved is what the keyring's write found it moves on the row it held then:
+        # another write since the read may have made the same move already
+        if guard is not None and guard.moved_at_write:
+            moved = guard.moved_at_write[-1]
         given = [name for name in _UPDATABLE if args.get(name) is not None]
         receipt: Dict[str, Any] = {
             'credentialId': row.id,

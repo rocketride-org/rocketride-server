@@ -1649,15 +1649,18 @@ class FileKeyringBackend:
                 command's read and this one slips past them. The old secret
                 is opened only for a fields update that moves a sending field
                 without a new key; a new key never opens it, so a rotation
-                still replaces a secret that does not open.
+                still replaces a secret that does not open. Never given with
+                ``origin``: the guard reads where the key goes with the
+                origin the account was saved with.
 
         Returns:
             The account as it is now, without its secret.
 
         Raises:
             CredentialsInvalid: An argument is not well formed, ``scopes`` and
-                ``scope_edit`` are both given, or the edit would hold more
-                than its limit (``field`` ``scopes``). Nothing is written.
+                ``scope_edit`` are both given, ``origin`` and ``key_guard``
+                are both given (``field`` ``origin``), or the edit would hold
+                more than its limit (``field`` ``scopes``). Nothing is written.
             KeyNotCarried: ``key_guard`` refuses the update: it moves where
                 the account's stored key goes, without the key. Nothing is written.
             KeyElsewhere: ``key_guard`` refuses the update: the destination
@@ -1682,6 +1685,11 @@ class FileKeyringBackend:
             secret = _check_secret(secret)
         # An edit's names checked as given scopes are, before the lock
         edit = _check_scope_edit(scope_edit, scopes)
+        # The guard reads the saved origin: a new one beside it would move the key past the check
+        if key_guard is not None and origin is not None:
+            raise CredentialsInvalid(
+                'origin', 'An update held to where its key goes keeps the origin it was saved with'
+            )
 
         def change(doc: _Doc) -> Tuple[_Doc, StoredAccount]:
             old = doc.by_id.get(row_id)

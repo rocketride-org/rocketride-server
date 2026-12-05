@@ -554,7 +554,9 @@ class KeyringAdmin(Protocol):
                 (``key_guard.check(row, bool(secret_fields(current)))``; the
                 destination alone, needing no secret,
                 ``key_guard.check_destination(row)``), before anything is
-                written.
+                written. Never given with ``origin``: the guard reads where
+                the key goes with the origin the row was saved with, so a
+                store refuses the two together (``ValueError``).
 
         Returns:
             The row as it is now.
@@ -562,9 +564,10 @@ class KeyringAdmin(Protocol):
         Raises:
             KeyError: No row of that org has this id.
             ValueError: An argument is not well formed, the new name is
-                taken, ``scopes`` and ``scope_edit`` are both given, or the
-                edit would hold more than its limit (with ``field``
-                ``scopes``), or ``key_guard`` refuses the update
+                taken, ``scopes`` and ``scope_edit`` are both given,
+                ``origin`` and ``key_guard`` are both given (with ``field``
+                ``origin``), or the edit would hold more than its limit (with
+                ``field`` ``scopes``), or ``key_guard`` refuses the update
                 (``origins.KeyNotCarried`` or ``origins.KeyElsewhere``, raised
                 as it came). Nothing is written.
         """
