@@ -27,9 +27,10 @@ the same loop runs from a terminal or CI.
   workspace root.
 - A developer id for your organization, on RocketRide Cloud. Every app id
   is `<developerId>.<name>`. Your organization claims its developer id
-  once: an org admin registers it on the page RocketRide opens with while
-  the organization has none (nothing else shows until it is set), or with
-  the npm CLI's
+  once: an org admin registers it on the page RocketRide shows while the
+  organization has none (connected, Rocket Builder and the extension's
+  tool views show only that page until it is set; Settings, sign-out and
+  organization switching stay available), or with the npm CLI's
   `rocketride app developer register <id>`, which talks to the deployment
   target named by `ROCKETRIDE_DEPLOY_URI` and `ROCKETRIDE_DEPLOY_APIKEY`
   (the pip CLI has no `app developer` verbs). The id is lowercase letters
@@ -58,9 +59,9 @@ command palette. The wizard asks for a name and a template (Blank or
 Dashboard) and scaffolds the app under `apps/<slug>-ui`. Always create apps
 this way; a hand-made folder fails later with symptoms far from the cause.
 On RocketRide Cloud your organization has its developer id before you get
-here: RocketRide opens on the page that registers it, and shows nothing else
-until an org admin has. The app's files carry only its slug, and the
-developer id is attached when you deploy.
+here: while connected, the App Builder shows the page that registers it in
+place of the wizard until an org admin has. The app's files carry only its
+slug, and the developer id is attached when you deploy.
 
 The `<name>.rrapp` file it creates holds only the app id. Opening it opens
 the App Builder; the app's identity lives in `package.json`.

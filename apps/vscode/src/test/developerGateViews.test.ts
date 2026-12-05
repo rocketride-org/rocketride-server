@@ -32,8 +32,13 @@ test('pipeline editor: the gate comes before the wait for the host and before th
 });
 
 test('App Builder: a blocked or loading account draws the gate, not the builder or the New App wizard', () => {
-	assert.equal(appBuilderViewOf(true), 'gate');
-	assert.equal(appBuilderViewOf(false), 'frame');
+	assert.equal(appBuilderViewOf(true, false), 'gate');
+	assert.equal(appBuilderViewOf(false, false), 'frame');
+	assert.equal(appBuilderViewOf(false, true), 'frame');
+});
+
+test('app builder: a gate after the frame was shown hides the frame instead of unmounting it (the preview credential survives)', () => {
+	assert.equal(appBuilderViewOf(true, true), 'gate-over-hidden-frame');
 });
 
 test('dev-tool panel: a blocked or loading account draws the gate, not the tool (opened by a command or restored)', () => {

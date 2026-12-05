@@ -162,10 +162,14 @@ same source and each gets its own rail, its own versions and its own
 publications; nothing in the file decides whose it is.
 
 Your organization claims its developer id once (an org admin, self-service:
-letters and underscores only). On RocketRide Cloud, Rocket Builder and the
-VS Code extension open on a page that asks for it, and show nothing else
-until it is set; a member sees which admins can set it. Deploy refuses with
-the same message if it is somehow reached without one. A manifest written under the old rule may still carry
+letters and underscores only). While connected to RocketRide Cloud with no
+developer id for the organization, Rocket Builder and the VS Code
+extension's tool views (the sidebar's tools, the pipeline editor, the App
+Builder, the dev tools) show a page that asks for it in place of their
+content; a member sees which admins can set it. Settings, sign-out and
+organization switching stay available, and offline use is not gated
+(nothing runs without the server). Deploy refuses with the same message if
+it is somehow reached without one. A manifest written under the old rule may still carry
 `<prefix>.<slug>`: everything up to and including the last dot is ignored
 as if it had never been written, and it is never stored or written back.
 
@@ -1924,9 +1928,11 @@ audiences at them.
 ### Register as a developer (once per organization)
 
 If your org has no developer id yet, Rocket Builder and the VS Code
-extension open on the developer-id page, and nothing else shows until it is
-set: an org admin claims a slug there (letters and underscores, e.g.
-`acme_labs`), and a member is told which admins can. Every app
+extension's tool views show the developer-id page in place of their content
+while connected to RocketRide Cloud (Settings, sign-out and organization
+switching stay available; offline use is not gated): an org admin claims a
+slug there (letters and underscores, e.g. `acme_labs`), and a member is
+told which admins can. Every app
 you deploy is registered as `<developerId>.<slug>` — the namespace
 guarantee: the name comes from your organization at deploy time, so nobody
 outside your org can ever deploy into it, and nothing in a file can claim

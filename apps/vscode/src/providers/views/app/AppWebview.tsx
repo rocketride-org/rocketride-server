@@ -66,6 +66,14 @@ const FEED_BACKLOG = 500;
 // =============================================================================
 
 const styles: Record<string, React.CSSProperties> = {
+	// The apps frame kept mounted under a later developer-id gate: no box of
+	// its own while shown, none at all while hidden
+	frameShown: {
+		display: 'contents',
+	},
+	frameHidden: {
+		display: 'none',
+	},
 	root: {
 		position: 'absolute',
 		inset: 0,
@@ -989,13 +997,25 @@ const APPS_CHANNEL = createToolChannel(createFrameBusPeer('apps', ConnectionMana
 const AppDocRoot: React.FC = () => {
 	React.useEffect(() => announceFramePresence('apps', ConnectionManager.getInstance()), []);
 	// The account loading, or no developer id (SaaS): the gate in place of
-	// the builder and the wizard; nothing deploys or publishes until it is set
+	// the builder and the wizard; nothing deploys or publishes until it is set.
+	// Once the frame has been shown, a later gate hides it instead of
+	// unmounting it (appBuilderViewOf): the builder holds the preview's
+	// one-shot session credential, which an unmount would lose
 	const developerGate = useDeveloperIdGate();
-	if (appBuilderViewOf(developerGate !== null) === 'gate') return developerGate;
+	const frameShownRef = useRef(false);
+	const view = appBuilderViewOf(developerGate !== null, frameShownRef.current);
+	if (view === 'frame') frameShownRef.current = true;
+	if (view === 'gate') return developerGate;
 	return (
-		<ToolHostProvider value={SERVICES}>
-			<AppsToolFrame channel={APPS_CHANNEL} docKey={STAMPED_APP_ID || 'newapp'} />
-		</ToolHostProvider>
+		<>
+			{view === 'gate-over-hidden-frame' ? developerGate : null}
+			{/* A layout box only (the shell has no show/hide container): display contents while shown, none while gated */}
+			<div style={view === 'frame' ? styles.frameShown : styles.frameHidden}>
+				<ToolHostProvider value={SERVICES}>
+					<AppsToolFrame channel={APPS_CHANNEL} docKey={STAMPED_APP_ID || 'newapp'} />
+				</ToolHostProvider>
+			</div>
+		</>
 	);
 };
 
