@@ -137,10 +137,13 @@ API_KEY_TOOLS = {'exa', 'tavily', 'crustdata', 'firecrawl', 'apify', 'reducto', 
 #: The database REST APIs converted since (R121): Hotdata, with a key and the workspace it works in.
 DATABASE_APIS = {'hotdata'}
 
+#: The API-key types of R290's group C, each with regions (and llamaparse a connection's own endpoint).
+REGION_TOOLS = {'deepl', 'landing_ai', 'llamaparse'}
+
 
 def test_the_engines_types_are_the_22_providers_those_added_since_the_login_types_and_the_tools_and_all_parse():
     types = fixture_types()
-    assert {t.name for t in types} == PORTED | ADDED | LOGIN_TYPES | API_KEY_TOOLS | DATABASE_APIS
+    assert {t.name for t in types} == PORTED | ADDED | LOGIN_TYPES | API_KEY_TOOLS | DATABASE_APIS | REGION_TOOLS
     assert {t.name for t in types if t.protocol} == LOGIN_TYPES
 
 
@@ -209,6 +212,7 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         *ADDED,
         *API_KEY_TOOLS,
         *DATABASE_APIS,
+        *REGION_TOOLS,
     }
 
 
@@ -1742,7 +1746,51 @@ def test_the_ported_providers_with_two_regions_default_to_their_former_origin():
     ]
     assert (types.get('zai').client_base, types.get('moonshot').client_base) == ('', '/v1')
     # every other type keeps its one origin
-    assert {t.name for t in types if t.regions} == {'qianfan', 'zai', 'moonshot', 'minimax'}
+    assert {t.name for t in types if t.regions} == {'qianfan', 'zai', 'moonshot', 'minimax', *REGION_TOOLS}
+
+
+@pytest.mark.parametrize(
+    'name, regions, value, custom, allow',
+    [
+        (
+            'deepl',
+            [('pro', 'https://api.deepl.com'), ('free', 'https://api-free.deepl.com')],
+            'DeepL-Auth-Key $apikey',
+            False,
+            [('^/v2/(translate|write/rephrase)$', {'POST'})],
+        ),
+        (
+            'landing_ai',
+            [('production', 'https://api.va.landing.ai'), ('eu', 'https://api.va.eu-west-1.landing.ai')],
+            'Bearer $apikey',
+            False,
+            [('^/v1/ade/(parse|extract)$', {'POST'})],
+        ),
+        (
+            'llamaparse',
+            [('na', 'https://api.cloud.llamaindex.ai'), ('eu', 'https://api.cloud.eu.llamaindex.ai')],
+            'Bearer $apikey',
+            True,
+            [
+                ('^/api/parsing/upload$', {'POST'}),
+                ('^/api/parsing/job/[^/]+$', {'GET'}),
+                ('^/api/parsing/job/[^/]+/result/(text|markdown|json|structured)$', {'GET'}),
+            ],
+        ),
+    ],
+)
+def test_each_group_c_type_loads_with_its_regions_header_and_rules(name, regions, value, custom, allow):
+    """R290 group C: one type per provider, its regions the provider's own hosts, the narrowest allow list."""
+    ctype = fixture_types().get(name)
+    assert [(r.id, r.origin) for r in ctype.regions] == regions
+    assert ctype.origin == '' and ctype.client_base == ''
+    (placement,) = ctype.auth
+    assert (placement.kind, placement.name, placement.value.text) == ('header', 'authorization', value)
+    # llamaparse alone takes a connection's own endpoint (a self-hosted LlamaCloud)
+    assert ctype.custom_origin_field == ('customEndpoint' if custom else '')
+    assert ctype.rules.enforced and ctype.rules.deny == ()
+    assert [(rule.url, set(rule.methods)) for rule in ctype.rules.allow] == allow
+    assert not ctype.scoped and not ctype.usage and ctype.signing is None and ctype.token_flow is None
 
 
 def test_the_region_field_the_engine_adds_is_a_plain_enum_of_the_ids_by_label():
