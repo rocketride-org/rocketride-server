@@ -731,7 +731,7 @@ def test_the_client_gets_the_stripped_key_the_public_endpoint_and_a_deadline(mon
 
 def test_an_unparseable_endpoint_stops_startup_naming_the_field_before_a_client_exists(monkeypatch, logs):
     # No retired-name check stands in the way; the gateway's derivation names the field, as the SDK would refuse it
-    with pytest.raises(Exception, match="base_url is not a valid URL: check the node's Base URL"):
+    with pytest.raises(Exception, match="base_url is not a valid URL: check the node's API URL"):
         _started(monkeypatch, {'base_url': 'https://[api.tenki.cloud'})
     assert not any('2027-01-01' in line for line in logs)
 
@@ -756,6 +756,46 @@ def test_the_gateway_is_the_one_the_sdk_derives_and_never_the_environments(monke
     monkeypatch.delenv('LUXORAI_SANDBOX_GATEWAY_URL')
     monkeypatch.delenv('TENKI_SANDBOX_GATEWAY_URL')
     assert transport.resolve_gateway_url(None, base_url) == gateway
+
+
+def test_a_configured_gateway_is_passed_as_given_stripped(monkeypatch, logs):
+    # The field is where LUXORAI_SANDBOX_GATEWAY_URL / TENKI_SANDBOX_GATEWAY_URL used to point; the node reads neither
+    monkeypatch.setenv('LUXORAI_SANDBOX_GATEWAY_URL', 'wss://elsewhere.example')
+    _, built = _started(monkeypatch, {'gateway_url': '  wss://gw.acme.example:8443/edge  '})
+    assert built[0]['gateway_url'] == 'wss://gw.acme.example:8443/edge'
+    assert not any('gateway_url' in line for line in logs)
+
+
+@pytest.mark.parametrize('blank', [None, '', '   '])
+def test_a_blank_gateway_is_derived_from_the_endpoint(monkeypatch, logs, blank):
+    cfg = {'base_url': 'https://api.luxor.example'} | ({} if blank is None else {'gateway_url': blank})
+    _, built = _started(monkeypatch, cfg)
+    assert built[0]['gateway_url'] == 'wss://sandbox-gateway.luxor.example'
+    assert not any('gateway_url' in line for line in logs)
+
+
+def test_the_gateway_does_not_change_which_session_a_caller_keeps(monkeypatch, logs):
+    # It changes where a session is reached, not which sessions the account holds
+    assert _started(monkeypatch)[0].area == _started(monkeypatch, {'gateway_url': 'wss://gw.acme.example'})[0].area
+
+
+@pytest.mark.parametrize(
+    'gateway',
+    ['https://gw.acme.example', 'gw.acme.example', 'wss://', 'wss://[gw.acme.example', 'wss://gw.acme.example:99999'],
+)
+def test_a_gateway_that_is_not_a_websocket_url_with_a_host_is_warned_about(monkeypatch, logs, gateway):
+    told = _editor_warnings(monkeypatch, {'gateway_url': gateway})
+    assert len(told) == 1 and told[0].startswith('tenki.gateway_url is not a sandbox gateway address'), told
+    assert gateway not in told[0]  # a URL can carry a credential; the sentence never repeats it
+    # The pipeline still starts, passing the value as given, and logs the same sentence
+    _, built = _started(monkeypatch, {'gateway_url': gateway})
+    assert built[0]['gateway_url'] == gateway
+    assert any(line == f'tool_tenki: {told[0]}' for line in logs), logs
+
+
+@pytest.mark.parametrize('gateway', ['wss://gw.acme.example', 'ws://localhost:9000', 'WSS://GW.Acme.Example/edge'])
+def test_the_editor_says_nothing_about_a_websocket_gateway(monkeypatch, gateway):
+    assert _editor_warnings(monkeypatch, {'gateway_url': gateway}) == []
 
 
 @pytest.mark.parametrize(
