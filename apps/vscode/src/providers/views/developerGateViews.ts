@@ -28,11 +28,8 @@ export type SidebarView = 'gate-with-footer' | 'chrome';
 /** The pipeline editor: the gate, nothing until the host's first state, or the editor. */
 export type PipelineEditorView = 'gate' | 'waiting' | 'editor';
 
-/**
- * The App Builder document: the gate, the apps frame (the builder or the New
- * App wizard), or the gate over the frame kept mounted and hidden.
- */
-export type AppBuilderView = 'gate' | 'frame' | 'gate-over-hidden-frame';
+/** The App Builder document: the gate, or the apps frame (the builder or the New App wizard). */
+export type AppBuilderView = 'gate' | 'frame';
 
 /** A dev-tool panel (Agent, Monitor, Node Designer, store tools): the gate, or the tool's own states. */
 export type DevToolView = 'gate' | 'tool';
@@ -67,21 +64,15 @@ export function pipelineEditorViewOf(gateShown: boolean, stateArrived: boolean):
 
 /**
  * The App Builder webview's view (the builder and the New App wizard alike).
- *
- * The frame never mounts behind the gate. Once it has been shown, a later
- * gate (a reconnect's loading moment, an organization with no id) hides it
- * instead of unmounting it: the builder holds the preview's one-shot
- * session credential, which the host retracts once taken and does not send
- * again, so an unmount would leave the preview signed out when the gate
- * opens. The builder's own identity-change invalidation still applies.
+ * The frame unmounts behind a later gate (its dialogs and popups go with
+ * it); the preview's session credentials it took are kept in the webview's
+ * memory for its next mount (AppWebview's takenSessionOf).
  *
  * @param gateShown - The gate answered with an element.
- * @param frameShownBefore - The frame has been shown in this webview before.
- * @returns The gate alone, the apps frame, or the gate over the hidden frame.
+ * @returns The gate, or the apps frame.
  */
-export function appBuilderViewOf(gateShown: boolean, frameShownBefore: boolean): AppBuilderView {
-	if (!gateShown) return 'frame';
-	return frameShownBefore ? 'gate-over-hidden-frame' : 'gate';
+export function appBuilderViewOf(gateShown: boolean): AppBuilderView {
+	return gateShown ? 'gate' : 'frame';
 }
 
 /**

@@ -40,7 +40,9 @@ import { base64ToBytes, bytesToBase64 } from 'shared/components/assets/assetsMod
 import { NewAppWizard } from 'shared/tools/appdev/views/new-app/NewAppWizard';
 import { createBusNewAppWizardHost } from 'shared/tools/appdev/views/new-app/newAppWizardBusHost';
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
+import { currentAccountOf } from 'shared/tools/pipelines/developerRequired';
 import { appBuilderViewOf } from '../developerGateViews';
+import { createTakenSessions, sessionIdentityOf } from './takenSessions';
 
 // =============================================================================
 // IDENTITY + WIRING
@@ -49,6 +51,10 @@ import { appBuilderViewOf } from '../developerGateViews';
 /** The panel's app id — stamped into the served HTML by the host, present
  *  before any script ran. */
 const STAMPED_APP_ID = document.body.dataset.rrApp ?? '';
+
+/** The preview session credentials this webview has taken, for the builder's
+ *  next mount after the developer-id gate unmounted it (takenSessions.ts). */
+const TAKEN_SESSIONS = createTakenSessions();
 
 // The staged sign-in resolves when the browser flow lands a session — give
 // it the host's own five-minute window plus slack.
@@ -66,14 +72,6 @@ const FEED_BACKLOG = 500;
 // =============================================================================
 
 const styles: Record<string, React.CSSProperties> = {
-	// The apps frame kept mounted under a later developer-id gate: no box of
-	// its own while shown, none at all while hidden
-	frameShown: {
-		display: 'contents',
-	},
-	frameHidden: {
-		display: 'none',
-	},
 	root: {
 		position: 'absolute',
 		inset: 0,
@@ -505,11 +503,13 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 	}, [previewLive, devEntry, watchStatus]);
 	// The extension's auth credential — handed to the preview shell so apps
 	// that require authentication render with a real signed-in session.
-	const [authToken, setAuthToken] = useState('');
+	// Seeded from the webview's memory: one taken before the developer-id
+	// gate unmounted this builder is not sent again (TAKEN_SESSIONS).
+	const [authToken, setAuthToken] = useState(() => TAKEN_SESSIONS.of(stampedAppId, sessionIdentityOf(currentAccountOf(cm))).authToken);
 	// The PREVIEW's own session — minted by host.preview.login's separate
 	// PKCE flow, never the window's credential. Its own slot: overwriting
 	// authToken would conflate the two principals this split exists for.
-	const [previewToken, setPreviewToken] = useState('');
+	const [previewToken, setPreviewToken] = useState(() => TAKEN_SESSIONS.of(stampedAppId, sessionIdentityOf(currentAccountOf(cm))).previewToken);
 	// Cache-buster-stripped dev entry — detects dev-server ORIGIN changes
 	// (watch restarts land on new ports; the old container is dead).
 	const prevDevEntryBaseRef = useRef('');
@@ -688,6 +688,9 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 				const session = snap as { token?: string; source?: 'window' | 'preview' } | undefined;
 				if (!session?.token) return;
 				cm.publish(`preview:app:${appId}:session`, undefined);
+				// Retracted, so never sent again: kept in the webview's memory
+				// for a mount after the developer-id gate (TAKEN_SESSIONS)
+				TAKEN_SESSIONS.take(appId, sessionIdentityOf(currentAccountOf(cm)), session.source === 'preview' ? 'preview' : 'window', session.token);
 				// TWO credentials ride this lane, routed by source: the
 				// WINDOW handoff (panel open — inherit-gated slot) and the
 				// PREVIEW's own sign-in (host.preview.login — delivered
@@ -804,6 +807,7 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 				// or the next devReady handshake would resurrect it and make
 				// sign-out impossible to test.
 				setPreviewToken('');
+				TAKEN_SESSIONS.dropPreview(stampedAppId, sessionIdentityOf(currentAccountOf(cm)));
 				pendingExplicitLoginRef.current = false;
 			} else if (data?.type === 'shell:devConsole' && data.text !== undefined) {
 				const row: ConsoleRow = { time: stamp(), level: data.level ?? 'log', text: `[preview] ${data.text}` };
@@ -998,24 +1002,14 @@ const AppDocRoot: React.FC = () => {
 	React.useEffect(() => announceFramePresence('apps', ConnectionManager.getInstance()), []);
 	// The account loading, or no developer id (SaaS): the gate in place of
 	// the builder and the wizard; nothing deploys or publishes until it is set.
-	// Once the frame has been shown, a later gate hides it instead of
-	// unmounting it (appBuilderViewOf): the builder holds the preview's
-	// one-shot session credential, which an unmount would lose
+	// The builder unmounts behind it; the preview's session credentials it
+	// took live on in this webview's memory (takenSessionOf) for its next mount
 	const developerGate = useDeveloperIdGate();
-	const frameShownRef = useRef(false);
-	const view = appBuilderViewOf(developerGate !== null, frameShownRef.current);
-	if (view === 'frame') frameShownRef.current = true;
-	if (view === 'gate') return developerGate;
+	if (appBuilderViewOf(developerGate !== null) === 'gate') return developerGate;
 	return (
-		<>
-			{view === 'gate-over-hidden-frame' ? developerGate : null}
-			{/* A layout box only (the shell has no show/hide container): display contents while shown, none while gated */}
-			<div style={view === 'frame' ? styles.frameShown : styles.frameHidden}>
-				<ToolHostProvider value={SERVICES}>
-					<AppsToolFrame channel={APPS_CHANNEL} docKey={STAMPED_APP_ID || 'newapp'} />
-				</ToolHostProvider>
-			</div>
-		</>
+		<ToolHostProvider value={SERVICES}>
+			<AppsToolFrame channel={APPS_CHANNEL} docKey={STAMPED_APP_ID || 'newapp'} />
+		</ToolHostProvider>
 	);
 };
 

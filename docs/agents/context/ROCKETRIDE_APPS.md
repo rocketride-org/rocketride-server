@@ -166,7 +166,8 @@ letters and underscores only). While connected to RocketRide Cloud with no
 developer id for the organization, Rocket Builder and the VS Code
 extension's tool views (the sidebar's tools, the pipeline editor, the App
 Builder, the dev tools) show a page that asks for it in place of their
-content; a member sees which admins can set it. Settings, sign-out and
+content; a member is told an org admin must set it, with the admins' names
+when the organization's member list can be read. Settings, sign-out and
 organization switching stay available, and offline use is not gated
 (nothing runs without the server). Deploy refuses with the same message if
 it is somehow reached without one. A manifest written under the old rule may still carry
@@ -1932,7 +1933,8 @@ extension's tool views show the developer-id page in place of their content
 while connected to RocketRide Cloud (Settings, sign-out and organization
 switching stay available; offline use is not gated): an org admin claims a
 slug there (letters and underscores, e.g. `acme_labs`), and a member is
-told which admins can. Every app
+told an org admin must, with the admins' names when the member list can be
+read. Every app
 you deploy is registered as `<developerId>.<slug>` — the namespace
 guarantee: the name comes from your organization at deploy time, so nobody
 outside your org can ever deploy into it, and nothing in a file can claim
