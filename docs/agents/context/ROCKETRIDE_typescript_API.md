@@ -129,9 +129,11 @@ const result = await client.use({ pipeline });
 
 ### Credentials and the two `.env` pairs
 
-The platform maintains the workspace `.env`; you never construct an auth
-flow. Two variable pairs may exist, one per editor-managed connection —
-build each client from the pair that matches the verb family:
+You never construct an auth flow. A client your host hands you already
+signed in is both the development and the deployment connection, so use it
+for every verb family. In a local checkout the platform maintains the
+workspace `.env`, and two variable pairs may exist, one per editor-managed
+connection — build each client from the pair that matches the verb family:
 
 ```typescript
 // Development server — run, validate, iterate (use/send/chat/monitors)
@@ -141,7 +143,7 @@ const dev = new RocketRideClient({
 });
 
 // Deployment target — deploy.*, schedules, publishApp/submitApp, build logs.
-// Its ABSENCE means no deploy target is configured: stop and ask the user;
+// Its ABSENCE means .env configures no deploy target: stop and ask the user;
 // never run lifecycle verbs against the development pair as a guess.
 if (!process.env.ROCKETRIDE_DEPLOY_URI) {
 	throw new Error('No deployment target configured - pick one in the editor.');
@@ -154,8 +156,8 @@ const deploy = new RocketRideClient({
 
 A cloud connection's credential is the same persistent key the editor
 connects with — usage is identical to a self-hosted key. On
-`AuthenticationException`: do not retry or invent a flow; the user
-reconnects (or signs in) in the editor, which rewrites `.env`. For headless
+`AuthenticationException`: do not retry or invent a flow; the user signs in
+again (in a local checkout, reconnecting in the editor rewrites `.env`). For headless
 automation (CI, external schedulers, daemons), mint a key in Account → Keys
 and store it in that system's secret store — never copy `.env` values into
 anything long-lived.
@@ -1064,7 +1066,7 @@ Only a source that drives itself takes a schedule or a run-now. A request source
 
 ## 10. Apps — Publish Automation
 
-The automation layer under the App Builder UI: the same scaffold, version rail, review flow, and audience bindings, scriptable. Scaffold a new app with `client.deploy.createApp(slug, { template, displayName, ... })` (Node.js) — the wizard's exact templates, written under `./apps/<slug>-ui`, platform packages vendored from this client's own server, workspace install included. The files carry the slug alone, exactly as the wizard and `rocketride app create` write them: the organization that deploys the app attaches its developer id. The `developerId` option of SDK 1.x is still accepted, deprecated and ignored. Deploy an app version with `client.deploy.addApp(appFolder, { comment, onProgress? })` (Node.js) — it packs the source exactly as the App Builder does (workspace-rooted layout, `appManifest.include` honored, gitignore + baseline filtering, the 50MB zipped / 512MB uncompressed caps) and ships it through the registry rail, narrating each step through `onProgress` when given; `client.deploy.add({ kind: 'app', data })` (section 9) remains the raw door when you packed the zip yourself. Pre-check everything first with `client.deploy.verifyApp(appFolder)` — a purely local dry run (no server call) returning `{ ok, checks: [{ id, ok, note }], fileCount, uncompressedBytes }` covering the manifest shape, id grammar, declared assets, include entries, and pack size. In CI the same ship is two commands: `rocketride app verify ./apps/reports-ui && rocketride app deploy ./apps/reports-ui --comment 'v1.4'` — both read the `ROCKETRIDE_DEPLOY_*` pair, and deploy refuses to run without a configured deployment target. The methods below manage the deployed versions. For building apps themselves, see ROCKETRIDE_APPS.md.
+The automation layer under the App Builder UI: the same scaffold, version rail, review flow, and audience bindings, scriptable. `createApp`, `addApp`, and `verifyApp` read and pack local files, so they run only in Node.js (a local checkout, a script, or CI); where your host provides its own scaffold and deploy tools, use those instead. Scaffold a new app with `client.deploy.createApp(slug, { template, displayName, ... })` (Node.js) — the wizard's exact templates, written under `./apps/<slug>-ui`, platform packages vendored from this client's own server, workspace install included. The files carry the slug alone, exactly as the wizard and `rocketride app create` write them: the organization that deploys the app attaches its developer id. The `developerId` option of SDK 1.x is still accepted, deprecated and ignored. Deploy an app version with `client.deploy.addApp(appFolder, { comment, onProgress? })` (Node.js) — it packs the source exactly as the App Builder does (workspace-rooted layout, `appManifest.include` honored, gitignore + baseline filtering, the 50MB zipped / 512MB uncompressed caps) and ships it through the registry rail, narrating each step through `onProgress` when given; `client.deploy.add({ kind: 'app', data })` (section 9) remains the raw door when you packed the zip yourself. Pre-check everything first with `client.deploy.verifyApp(appFolder)` — a purely local dry run (no server call) returning `{ ok, checks: [{ id, ok, note }], fileCount, uncompressedBytes }` covering the manifest shape, id grammar, declared assets, include entries, and pack size. In CI the same ship is two commands: `rocketride app verify ./apps/reports-ui && rocketride app deploy ./apps/reports-ui --comment 'v1.4'` — both read the `ROCKETRIDE_DEPLOY_*` pair, and deploy refuses to run without a configured deployment target. The methods below manage the deployed versions. For building apps themselves, see ROCKETRIDE_APPS.md.
 
 **Manifest check at deploy and publish.** The `appManifest` fields every caller's app entry carries (`name`, `description`, `icon`, `readme`, `categories`, `shells`, `mode`, `requiredPermissions`, `authenticated`, `public`, and `configuration`, read from `contributes.configuration` when the manifest has a `contributes` block) are held to their declared types, strictly: a list of strings is a JSON list of strings, a flag is `true` or `false`, and `mode` is `free`, `paywall` or `subscription`. A field set to `null` counts as left out. `deploy.addApp` / `deploy.add({ kind: 'app' })` is refused with `package.json appManifest cannot be deployed: appManifest.<field>: <why>; ...`, and `publishApp` of a version deployed before the check with `Version <n> of <appId> cannot be published: ...`, each naming every field that does not fit. A malformed entry already stored is left out of the sign-in of the users it reaches, with a server warning naming the app, instead of failing their sign-in: publish a corrected version.
 

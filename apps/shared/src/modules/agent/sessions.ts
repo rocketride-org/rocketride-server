@@ -45,6 +45,9 @@
 import { getClient } from 'shell';
 import type { ChatMessage, RocketRideClient } from 'shell';
 import { emitFsChange } from '../../utils/fsNotify';
+import { provenAbsent } from '../vfs/staging';
+import type { ModelChoice } from './model';
+import type { RunRecord, TurnRecord } from './turn';
 
 // =============================================================================
 // TYPES
@@ -93,9 +96,13 @@ interface CatalogLists {
 	groups: AgentSessionGroup[];
 }
 
-/** One stored conversation — the session file envelope. */
+/**
+ * One stored conversation — the session file envelope. Version 2 adds the
+ * turns and the runs the conversation started. A version 1 file loads with
+ * no turns and no runs, so it owns no run.
+ */
 export interface AgentSessionFile {
-	version: 1;
+	version: 1 | 2;
 	sessionId: string;
 	title: string;
 	date: number;
@@ -103,6 +110,14 @@ export interface AgentSessionFile {
 	contextRefs: string[];
 	/** The shell chat message shape verbatim — restore = initialMessages seed. */
 	messages: ChatMessage[];
+	/** The workspace scope the conversation runs in ('' = the user's own files); unset in files saved before scopes. */
+	scopeKey?: string;
+	/** Version 2: how each turn ended, linked to the row that closes it, oldest first. */
+	turns?: TurnRecord[];
+	/** Version 2: the pipeline runs the conversation started, which Auto may stop or restart. */
+	runsStarted?: RunRecord[];
+	/** The conversation's model; a file without one takes the last pick when it opens. */
+	model?: ModelChoice;
 	/** The group the session belongs to, when the host groups its sessions. */
 	group?: string;
 }
@@ -115,7 +130,7 @@ export interface AgentSessionFile {
 export const AGENTS_DIR = '.agents';
 
 /** GUID shape for session ids (crypto.randomUUID output). */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Characters forbidden in a controlling app id (store id rules). */
 const INVALID_APPID_CHARS = new Set(['/', '\\', '*', '?', '<', '>', '|', '"']);
@@ -223,19 +238,6 @@ function requireClient(): RocketRideClient {
 let catalogChain: Promise<void> = Promise.resolve();
 
 /**
- * Whether a store read failed because the file does not exist — the store
- * raises StorageError('File not found: …'), which reaches this side as the
- * error message. Only that case may be treated as "nothing stored yet";
- * transport drops and parse failures must surface instead.
- *
- * @param err - The error a store read rejected with.
- * @returns True when the path simply has no file.
- */
-export function isNotFound(err: unknown): boolean {
-	return err instanceof Error && /file not found/i.test(err.message);
-}
-
-/**
  * Reads the catalog; a missing file is an empty catalog. The PATH is the
  * caller's capture — updateCatalog queues its callback, and the controlling
  * app (the namespace) may switch before it runs; read and write must name
@@ -265,7 +267,7 @@ async function readCatalogLists(path: string): Promise<CatalogLists> {
 	} catch (err) {
 		// step: ONLY a genuinely absent catalog is empty — a transient read
 		// failure must not feed updateCatalog a bare list to rewrite with
-		if (isNotFound(err)) return { sessions: [], groups: [] };
+		if (provenAbsent(err)) return { sessions: [], groups: [] };
 		throw err;
 	}
 }
@@ -473,7 +475,7 @@ export async function deleteAgentGroup(groupId: string): Promise<void> {
 				try {
 					await requireClient().fsDelete(path);
 				} catch (err) {
-					if (!isNotFound(err)) throw err;
+					if (!provenAbsent(err)) throw err;
 				}
 				emitFsChange(path, 'agent');
 			});

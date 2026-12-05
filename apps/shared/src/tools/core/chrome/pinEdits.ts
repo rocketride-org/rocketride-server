@@ -32,6 +32,8 @@
 // empty one. Pure: the bag is handed in, so node:test drives it.
 // =============================================================================
 
+import { BUILTIN_PIN_PREFIX, DEV_TOOL_PINS_KEY, hasDevToolPins, readDevToolPins } from 'shell/src/workspace/devToolPins';
+
 /** One change to the strip: the list to store, given the list as it stands; null stores nothing. */
 export type PinsEdit = (list: readonly string[]) => string[] | null;
 
@@ -74,6 +76,25 @@ export function pinEdit(appId: string, builtins: readonly string[]): PinsEdit {
  */
 export function unpinEdit(appId: string): PinsEdit {
 	return (list) => list.filter((id) => id !== appId);
+}
+
+/**
+ * A one-time migration that puts a builtin back on a stored strip: a list stored while the builtin
+ * was off lacks it (shared/tools/agent/enabled.ts). It goes in before the first builtin. The bag's
+ * `marker` records the run even when nothing was missing, so a builtin removed later stays out.
+ *
+ * @param prefs - The strip's bag, loaded.
+ * @param pinId - The builtin's pin id.
+ * @param marker - The bag key that records the run.
+ * @returns The keys to write, or null once it has run.
+ */
+export function restorePinOnce(prefs: Record<string, unknown>, pinId: string, marker: string): Record<string, unknown> | null {
+	if (prefs[marker] === true) return null;
+	const list = readDevToolPins(prefs);
+	if (!hasDevToolPins(prefs) || list.includes(pinId)) return { [marker]: true };
+	const at = list.findIndex((id) => id.startsWith(BUILTIN_PIN_PREFIX));
+	const next = at < 0 ? [pinId, ...list] : [...list.slice(0, at), pinId, ...list.slice(at)];
+	return { [DEV_TOOL_PINS_KEY]: next, [marker]: true };
 }
 
 /**
