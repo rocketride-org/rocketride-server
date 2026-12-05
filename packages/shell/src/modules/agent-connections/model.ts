@@ -905,17 +905,21 @@ export function keyAgainNotes(connection: IConnection, fields: ServiceProperty[]
  * The server's refusal of an update that moves a key without it, read from
  * what the update threw: a refused `fields.<field>` argument that says it
  * requires the secret fields (the wire's `requires`, never its words). The edit
- * stays in the form; the field it names joins the sending fields, so the form
- * asks for the key.
+ * stays in the form; every field it names joins the sending fields, so the form
+ * asks for the key once: the wire's `fields` lists every moved field
+ * (`DAPException.fields`), and `field` the first, all a server before it sends.
  *
  * @param error - What the update threw.
- * @returns The field and the sentence, or null for any other failure.
+ * @returns The fields and the sentence, or null for any other failure.
  */
 export function keyAgainRefusal(error: unknown): IKeyAgainRefusal | null {
 	if (!(error instanceof Error)) return null;
-	const { code, field, requires } = error as Error & { code?: unknown; field?: unknown; requires?: unknown };
+	const { code, field, fields, requires } = error as Error & { code?: unknown; field?: unknown; fields?: unknown; requires?: unknown };
 	if (code !== INVALID_ARGUMENT || requires !== KEY_AGAIN_REQUIRES || typeof field !== 'string' || !field.startsWith(FIELDS_PREFIX)) return null;
-	return { paths: [field.slice(FIELDS_PREFIX.length)], sentence: error.message };
+	// Every moved field when the server names them all, else the one it names
+	const named = Array.isArray(fields) && fields.length > 0 ? fields : [field];
+	const paths = named.filter((name): name is string => typeof name === 'string' && name.startsWith(FIELDS_PREFIX)).map((name) => name.slice(FIELDS_PREFIX.length));
+	return { paths: paths.length > 0 ? paths : [field.slice(FIELDS_PREFIX.length)], sentence: error.message };
 }
 
 /**

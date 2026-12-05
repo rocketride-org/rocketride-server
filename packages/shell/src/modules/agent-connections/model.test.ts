@@ -551,6 +551,14 @@ test('the server’s refusal of a move without the key is read from its code, ar
 	const sentence = "Changing url needs the key entered again: a connection's key goes only where it was entered for";
 	const refused = Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url', requires: 'secretFields' });
 	assert.deepEqual(keyAgainRefusal(refused), { paths: ['url'], sentence });
+	// Several moved fields: every one the server names, in its order
+	const several = Object.assign(new Error(sentence), {
+		code: 'TASK_INVALID_ARGUMENT',
+		field: 'fields.url',
+		fields: ['fields.url', 'fields.region'],
+		requires: 'secretFields',
+	});
+	assert.deepEqual(keyAgainRefusal(several), { paths: ['url', 'region'], sentence });
 	// Reworded: still this refusal, by its marker
 	const reworded = Object.assign(new Error('Enter the key again to change url'), { code: 'TASK_INVALID_ARGUMENT', field: 'fields.url', requires: 'secretFields' });
 	assert.deepEqual(keyAgainRefusal(reworded), { paths: ['url'], sentence: 'Enter the key again to change url' });
