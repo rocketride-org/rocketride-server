@@ -237,6 +237,8 @@ class FakePostgres:
         self.cancels: List[Tuple[int, int]] = []
         self.passwords: List[str] = []
         self.gs2: List[str] = []
+        # Whether an MD5 proof came in: a flag only, never what it held
+        self.md5_proof = False
         self.after_switch: List[bytes] = []
         self.ssl_requests = 0
         self.tls_sessions = 0
@@ -363,6 +365,7 @@ class FakePostgres:
             writer.write(message(b'R', struct.pack('!i', 5) + salt))
             await writer.drain()
             _, body = await read_message(reader)
+            self.md5_proof = True
             inner = hashlib.md5((self.password + UPSTREAM_USER).encode()).hexdigest()
             expected = b'md5' + hashlib.md5(inner.encode() + salt).hexdigest().encode() + b'\x00'
             return self._check(writer, body == expected)
@@ -1034,8 +1037,8 @@ def test_a_connection_with_no_password_is_refused_by_the_lane_when_the_database_
             assert error_of(messages)['C'] == '28000'
             assert error_of(messages)['M'] == postgres.NO_PASSWORD
             assert postgres.NO_PASSWORD == 'The connection has no password and the database asked for one'
-            # Nothing answered the database's request: no cleartext password, no SCRAM first message
-            assert s.server.passwords == [] and s.server.gs2 == []
+            # Nothing answered the database's request: no cleartext password, no SCRAM first message, no MD5 proof
+            assert s.server.passwords == [] and s.server.gs2 == [] and not s.server.md5_proof
             # A refusal of the lane's own: a host list does not go on to its next host for it
             assert not postgres.try_next_host(LoginRefused('no_password', postgres.NO_PASSWORD))
             writer.close()
@@ -2368,13 +2371,15 @@ PRIMARY = {'in_hot_standby': 'off', 'default_transaction_read_only': 'off'}
 STANDBY = {'in_hot_standby': 'on', 'default_transaction_read_only': 'off'}
 
 
-async def _dead_port() -> int:
-    """A port nothing listens on."""
-    server = await asyncio.start_server(lambda r, w: None, '127.0.0.1', 0)
-    port = server.sockets[0].getsockname()[1]
-    server.close()
-    await server.wait_closed()
-    return port
+@contextlib.contextmanager
+def _dead_port():
+    """A port nothing listens on, held bound (never listening) until the block ends, so no listener can take it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            # Windows lets a socket that asks for SO_REUSEADDR bind a port another holds; this one refuses that
+            held.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        held.bind(('127.0.0.1', 0))
+        yield held.getsockname()[1]
 
 
 def test_a_host_that_does_not_answer_is_skipped_and_the_next_logs_in():
@@ -2384,11 +2389,12 @@ def test_a_host_that_does_not_answer_is_skipped_and_the_next_logs_in():
             async with stack(FakePostgres(), alternates=(second.port,)) as s:
                 # The first host the lane names is the stack's own server: stop it, so it does not answer
                 s.server.close()
-                s.lane.port = await _dead_port()
-                _, writer, messages = await node_login(s.port)
-                assert logged_in(messages)
-                assert second.startups and not s.server.startups
-                writer.close()
+                with _dead_port() as dead:
+                    s.lane.port = dead
+                    _, writer, messages = await node_login(s.port)
+                    assert logged_in(messages)
+                    assert second.startups and not s.server.startups
+                    writer.close()
         finally:
             second.close()
 
@@ -2495,20 +2501,22 @@ def test_prefer_standby_does_not_wait_on_a_dead_host_again_in_its_second_pass(mo
     # pass goes straight to the primary. Waiting on the dead host again would spend what is left of the budget
     async def scenario():
         primary = await FakePostgres(key=(2, 2), status=PRIMARY).start()
-        dead = await _dead_port()
-        dialled = _black_hole_dials(monkeypatch, dead)
-        try:
-            async with stack(alternates=(primary.port,), attrs='prefer-standby', login_timeout=1.8) as s:
-                s.server.close()
-                s.lane.port = dead
-                s.lane._connect_timeout = 1.0
-                _, writer, messages = await node_login(s.port)
-                assert logged_in(messages)
-                # The dead host dialled once, the primary once per pass
-                assert [port for port in dialled if port in (dead, primary.port)] == [dead, primary.port, primary.port]
-                writer.close()
-        finally:
-            primary.close()
+        # Held until the test ends: none of the stack's listeners can take the port the lane's dials black-hole
+        with _dead_port() as dead:
+            dialled = _black_hole_dials(monkeypatch, dead)
+            try:
+                async with stack(alternates=(primary.port,), attrs='prefer-standby', login_timeout=1.8) as s:
+                    s.server.close()
+                    s.lane.port = dead
+                    s.lane._connect_timeout = 1.0
+                    _, writer, messages = await node_login(s.port)
+                    assert logged_in(messages)
+                    # The dead host dialled once, the primary once per pass
+                    dials = [port for port in dialled if port in (dead, primary.port)]
+                    assert dials == [dead, primary.port, primary.port]
+                    writer.close()
+            finally:
+                primary.close()
 
     run(scenario())
 

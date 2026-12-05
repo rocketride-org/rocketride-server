@@ -46,6 +46,7 @@ import rocketlib
 from rocketlib import IJson
 from rocketlib.config import ConfigError, resolveConfig
 
+from ai.common.utils import post_with_retry
 from ai.egress.client import http_client
 from ai.egress.credential_types import CredentialTypes
 from ai.egress.http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
@@ -467,6 +468,44 @@ def test_a_303_on_the_connection_is_followed_as_a_get_without_the_body(monkeypat
     hop = proxy.requests[1]
     _through_the_proxy(hop, 'GET', '/query/result')
     assert hop.content == b'' and 'content-type' not in hop.headers
+
+
+@pytest.mark.parametrize('second', [303, 307], ids=['then 303', 'then 307'])
+@pytest.mark.parametrize('first', [303, 307], ids=['303', '307'])
+def test_each_hop_of_a_redirect_chain_carries_the_body_the_hop_before_it_sent(monkeypatch, sleeps, first, second):
+    """As requests: a 307 keeps the body of the request it answers, so a POST a 303 made a GET stays without it."""
+    proxy = _Proxy()
+    proxy.answers['/query'] = [(first, {'location': '/h/hydradb/query/next'}, b'')]
+    proxy.answers['/query/next'] = [(second, {'location': '/h/hydradb/query/result'}, b'')]
+    proxy.answers['/query/result'] = [(200, {}, {'results': [{'id': 3}]})]
+    tools = _tools(monkeypatch, proxy)
+
+    assert tools.recall_memory({'query': 'q'})['results'] == [{'id': 3}]
+    posted, *hops = proxy.requests
+    # The body, and the headers that describe it, last as long as every hop keeps the POST
+    assert len(hops) == 2
+    for hop, path, kept in zip(hops, ('/query/next', '/query/result'), (first == 307, first == second == 307)):
+        _through_the_proxy(hop, 'POST' if kept else 'GET', path)
+        if kept:
+            assert hop.content == posted.content and hop.headers['content-type'] == 'application/json'
+        else:
+            assert hop.content == b'' and 'content-type' not in hop.headers
+
+
+@pytest.mark.parametrize('defaults', [{'lang': 'en'}, {'cursor': '1'}], ids=['another key', 'the same key'])
+def test_a_followed_redirect_sends_its_locations_query_whatever_the_clients_default_params(sleeps, defaults):
+    """The Location's query exactly: a client's default params neither join it nor replace a value it sets."""
+    proxy = _Proxy()
+    proxy.answers['/query'] = [(303, {'location': '/h/hydradb/query/result?cursor=2'}, b'')]
+    proxy.answers['/query/result'] = [(200, {}, {'results': []})]
+    with http_client(egress_credential(_PROXY), transport=httpx.MockTransport(proxy)) as client:
+        client.params = defaults
+        post_with_retry('/query', json={'query': 'q'}, base_delay=0, client=client)
+
+    hop = proxy.requests[1]
+    # Still the client's own request: through the proxy with its hooks' label and token
+    _through_the_proxy(hop, 'GET', '/query/result')
+    assert hop.url.query == b'cursor=2'
 
 
 def test_a_start_without_a_connection_is_refused(monkeypatch):

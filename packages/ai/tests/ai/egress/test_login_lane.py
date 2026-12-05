@@ -1230,7 +1230,8 @@ async def test_a_login_cancelled_while_its_certificate_loads_still_removes_the_f
 
     def load(context, *args, **kwargs):
         loading.set()
-        release.wait(5)
+        # Held until the test has cancelled the login (the finally below releases it whatever happens)
+        release.wait()
         return real_load(context, *args, **kwargs)
 
     monkeypatch.setattr(lane_module.tempfile, 'mkdtemp', lambda *a, **k: made.append(real_mkdtemp(*a, **k)) or made[-1])
@@ -1239,12 +1240,16 @@ async def test_a_login_cancelled_while_its_certificate_loads_still_removes_the_f
     login = asyncio.ensure_future(
         _lane(_with_cert(cert, key)).authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
     )
-    await asyncio.get_running_loop().run_in_executor(None, loading.wait, 5)
-    login.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await login
-    # The worker finishes its load and removes what it wrote, the login long gone
-    release.set()
+    try:
+        # The load has started, and is still loading when the login is cancelled
+        assert await asyncio.get_running_loop().run_in_executor(None, loading.wait, 5)
+        login.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await login
+    finally:
+        # The worker finishes its load and removes what it wrote, the login long gone
+        release.set()
+        login.cancel()
     for _ in range(500):
         if made and not os.path.exists(made[0]):
             break

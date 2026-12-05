@@ -1983,34 +1983,35 @@ async def probe(
             continue
         where = _host_words(candidate)
         writer: Optional[asyncio.StreamWriter] = None
+        # Once the TCP connect is up, the socket is closed however the host's turn ends: a skip, a refusal, the
+        # statements' end, or the Test's own time cancelling the probe mid-login (which still propagates)
         try:
-            reader, writer = await lane.open(candidate)
-            # Everything after the TCP connect within the host's own bound, as a run's login
-            suits = await _within_host(
-                lane.host_bound(candidate), candidate, _probe_host(lane, reader, writer, candidate, wanted)
-            )
+            try:
+                reader, writer = await lane.open(candidate)
+                # Everything after the TCP connect within the host's own bound, as a run's login
+                suits = await _within_host(
+                    lane.host_bound(candidate), candidate, _probe_host(lane, reader, writer, candidate, wanted)
+                )
+            except (LoginRefused, _Fail, OSError, asyncio.IncompleteReadError) as error:
+                if single or not try_next_host(error):
+                    raise _probe_refusal(error) from None
+                tried.append((where, _probe_refusal(error).message))
+                skipped = True
+                if _host_gone(error):
+                    gone.add((candidate.host, candidate.port))
+                continue
             if not suits:
                 # It answered, but is not the server asked for
                 tried.append((where, f'is not a {wanted} server'))
-                writer.close()
                 continue
-        except (LoginRefused, _Fail, OSError, asyncio.IncompleteReadError) as error:
+            tried.append((where, None))
+            try:
+                return await _probe_statements(reader, writer, statements)
+            except (asyncio.IncompleteReadError, ConnectionError, OSError, _Fail):
+                raise LoginRefused('upstream_lost', 'The database closed the connection during the test') from None
+        finally:
             if writer is not None:
                 writer.close()
-            if single or not try_next_host(error):
-                raise _probe_refusal(error) from None
-            tried.append((where, _probe_refusal(error).message))
-            skipped = True
-            if _host_gone(error):
-                gone.add((candidate.host, candidate.port))
-            continue
-        tried.append((where, None))
-        try:
-            return await _probe_statements(reader, writer, statements)
-        except (asyncio.IncompleteReadError, ConnectionError, OSError, _Fail):
-            raise LoginRefused('upstream_lost', 'The database closed the connection during the test') from None
-        finally:
-            writer.close()
     if skipped and upstream.target_session_attrs == 'any':
         raise LoginRefused('upstream_unreachable', 'No host of the connection answers')
     raise LoginRefused(

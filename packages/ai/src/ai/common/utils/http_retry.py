@@ -14,7 +14,7 @@ types in place of requests' (see :func:`post_with_retry`).
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Optional, Union
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 import httpx
 import requests
@@ -114,15 +114,18 @@ def _redirect_target(client: httpx.Client, response: httpx.Response) -> Optional
 
 def _redirected(
     client: httpx.Client, method: str, status: int, target: httpx.URL, timeout: float, request: Dict[str, Any]
-) -> httpx.Request:
+) -> Tuple[httpx.Request, Dict[str, Any]]:
     """
     The request a redirect makes, as requests made it (``Session.rebuild_method``).
 
     A 303, and a 302 to anything but a HEAD, becomes a GET, and a 301 to a
-    POST does too; a 307 and a 308 keep the method and the body. Any other
-    redirect drops the body and the headers that describe it. The caller's
-    other headers go with it; the client's hooks add their own at send. The
-    query is the target's: the first request's ``params`` are not added again.
+    POST does too; a 307 and a 308 keep the method and the body the request
+    redirected had. Any other redirect drops the body and the headers that
+    describe it, for this hop and every one after it: a POST turned into a
+    GET by a 303 stays without its body through a 307 that follows. The
+    caller's other headers go with it; the client's auth and hooks add their
+    own at send. The query is the target's alone: neither the first request's
+    ``params`` nor the client's default ``params`` are added to it.
 
     Args:
         client: The client the request goes through.
@@ -130,10 +133,12 @@ def _redirected(
         status: The redirect's status.
         target: Where it goes (:func:`_redirect_target`).
         timeout: Each attempt's timeout, in seconds.
-        request: The first request's headers, body and query, as the caller gave them.
+        request: The headers and body of the request redirected: the
+            caller's for the first redirect, else what this returned for the
+            hop before.
 
     Returns:
-        The request to send.
+        The request to send, and its headers and body for the redirect after it.
     """
     if (status in (302, 303) and method != 'HEAD') or (status == 301 and method == 'POST'):
         method = 'GET'
@@ -143,7 +148,12 @@ def _redirected(
     else:
         body = {}
         headers = {name: value for name, value in headers.items() if name.lower() not in _BODY_HEADERS}
-    return client.build_request(method, target, headers=headers or None, timeout=timeout, **body)
+    hop: Dict[str, Any] = {'headers': headers or None, **body}
+    sent = client.build_request(method, target, timeout=timeout, **hop)
+    # build_request merges the client's default params into the URL, replacing the target's own query: put the
+    # target back exactly. The Host header it set stays right, the target being on the client's own origin
+    sent.url = target
+    return sent, hop
 
 
 def _send_httpx(
@@ -188,6 +198,8 @@ def _send_httpx(
         # whatever the client was built with: each target is judged here
         resp = client.request(method, url, timeout=timeout, follow_redirects=False, **request)
         hops = 0
+        # The headers and body of the request each redirect answers: the caller's, then each hop's own
+        carried: Dict[str, Any] = request
         while True:
             target = _redirect_target(client, resp)
             if target is None:
@@ -196,7 +208,7 @@ def _send_httpx(
             if hops == MAX_REDIRECTS:
                 raise httpx.TooManyRedirects(f'more than {MAX_REDIRECTS} redirects', request=resp.request)
             hops += 1
-            sent = _redirected(client, resp.request.method, resp.status_code, target, timeout, request)
+            sent, carried = _redirected(client, resp.request.method, resp.status_code, target, timeout, carried)
             resp = client.send(sent, follow_redirects=False)
         resp.raise_for_status()
         return resp

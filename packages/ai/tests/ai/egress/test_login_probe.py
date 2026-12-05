@@ -189,6 +189,45 @@ async def test_a_refused_postgres_login_is_named_in_the_lanes_words_never_the_da
     assert 'secret-user' not in refused.value.message
 
 
+async def test_a_postgres_probe_cancelled_while_its_host_stalls_mid_login_closes_its_socket():
+    """The Test's own time cancels a probe whose host took the connection and then said nothing: no socket is left."""
+    stalled = asyncio.Event()
+
+    async def stall(reader, writer):
+        try:
+            # The startup's length and protocol: the probe is past its connect and waits for the login's answer
+            await reader.readexactly(8)
+            stalled.set()
+            await reader.read()
+        except (asyncio.IncompleteReadError, ConnectionError, OSError):
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(stall, '127.0.0.1', 0)
+    port = server.sockets[0].getsockname()[1]
+    opened = []
+
+    async def open_(upstream):
+        reader, writer = await _open(upstream)
+        opened.append(writer)
+        return reader, writer
+
+    lane = SimpleNamespace(open=open_, derive=_derive, host_bound=_no_bound)
+    try:
+        login = asyncio.ensure_future(
+            postgres_login.probe(lane, _upstream('postgres', port, 'app', PASSWORD), [b'SELECT 1'])
+        )
+        await asyncio.wait_for(stalled.wait(), 5)
+        login.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await login
+        (writer,) = opened
+        assert writer.is_closing()
+    finally:
+        server.close()
+
+
 # (caching_sha2's full exchange over cleartext needs the server's RSA key: the lane's own tests cover it)
 @pytest.mark.parametrize('auth', ['fast', 'native'])
 async def test_the_mysql_probe_logs_in_as_a_run_does_and_runs_select_1(auth):

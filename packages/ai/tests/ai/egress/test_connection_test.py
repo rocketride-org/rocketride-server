@@ -553,3 +553,5 @@ def test_the_shipped_milvus_test_makes_one_connect_call_and_reads_its_status(key
     assert request == b'' and metadata['authorization'] == base64.b64encode(KEY.encode()).decode()
     (result,) = failed['results']
     assert failed['ok'] is False and result['ok'] is False
+    # Failed on Milvus's own status, decoded from a gRPC OK; never a call that broke off
+    assert result['code'] == 'status_field' and 'status code 5' in result['message']
