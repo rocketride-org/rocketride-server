@@ -1235,3 +1235,75 @@ TEST_CASE(
     REQUIRE(*signIns == 1);
     (*endpoint)->putPipe(*pipe);
 }
+
+TEST_CASE(
+    "outlook: a folder whose later page fails is the scan's error, and the "
+    "folders listed before it are still handed out",
+    "[review-308]") {
+    // Folder B's second page fails. Before 6de4935cb6 the listing kept B's
+    // first page and the scan succeeded; since, B's failure returned before
+    // any entry was handed out, so folder A's mail was dropped as well
+    using namespace msservices_test;
+    auto base = std::make_shared<Text>();
+    test::StandInProxy graph{[base](const test::StandInRequest &request) {
+        const Text user = "/v1.0/users/user%40contoso.com";
+        const auto message = [](TextView id, TextView subject,
+                                TextView folder) {
+            return _ts(R"({"id": ")", id, R"(", "subject": ")", subject,
+                       R"(", "parentFolderId": ")", folder, R"(",
+                "createdDateTime": "2026-01-01T00:00:00Z",
+                "lastModifiedDateTime": "2026-01-02T00:00:00Z",
+                "sentDateTime": "2026-01-01T00:00:00Z"})");
+        };
+        if (isSignIn(request)) return token();
+        if (request.path.ends_with("/mailBoxsettings/"))
+            return reply(200, R"({"timeZone": "UTC"})");
+        if (request.path == _ts(user, "/mailFolders"))
+            return reply(200, R"({"value": [{"id": "inbox-1",
+                "displayName": "Inbox", "parentFolderId": "root-1",
+                "childFolderCount": 0}]})");
+        if (request.path == _ts(user, "/mailFolders/root-1/messages/delta"))
+            return reply(
+                200,
+                _ts(R"({"value": [], "@odata.deltaLink": ")", *base, user,
+                    R"(/mailFolders/root-1/messages/delta?$deltatoken=t0"})"));
+        if (request.path == _ts(user, "/mailFolders/root-1/childFolders"))
+            return reply(200, R"({"value": [
+                {"id": "a-1", "displayName": "A", "parentFolderId": "root-1",
+                 "childFolderCount": 0},
+                {"id": "b-1", "displayName": "B", "parentFolderId": "root-1",
+                 "childFolderCount": 0}]})");
+        if (request.path == _ts(user, "/mailFolders/a-1/messages/delta"))
+            return reply(
+                200,
+                _ts(R"({"value": [)", message("msg-a", "From A", "a-1"),
+                    R"(], "@odata.deltaLink": ")", *base, user,
+                    R"(/mailFolders/a-1/messages/delta?$deltatoken=ta"})"));
+        if (request.path == _ts(user, "/mailFolders/b-1/messages/delta")) {
+            if (request.query.find("skiptoken=page2") != Text::npos)
+                return throttled();
+            return reply(
+                200,
+                _ts(R"({"value": [)", message("msg-b", "From B", "b-1"),
+                    R"(], "@odata.nextLink": ")", *base, user,
+                    R"(/mailFolders/b-1/messages/delta?$skiptoken=page2"})"));
+        }
+        return reply(404, R"({"error": {"code": "ErrorItemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    *base = graph.url();
+    StandInEndpoints endpoints{graph};
+
+    auto endpoint = outlookSource();
+    REQUIRE_NO_ERROR(endpoint);
+    std::vector<Text> names;
+    engine::store::Path path{"user@contoso.com"};
+    auto scanned = (*endpoint)->scanObjects(path, [&](Entry &entry) -> Error {
+        if (!entry.isContainer()) names.push_back(entry.name());
+        return {};
+    });
+    REQUIRE(scanned == Ec::ShortRead);
+    REQUIRE(std::any_of(names.begin(), names.end(), [](const Text &name) {
+        return TextView{name}.substr(0, 6) == "From A";
+    }));
+}

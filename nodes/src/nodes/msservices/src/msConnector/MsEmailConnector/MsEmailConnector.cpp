@@ -335,6 +335,16 @@ Error MsEmailNode::getEmailsAndFolders(
                     entries.splice(entries.end(), emailEntries);
                 setSyncToken(folderId, emailValues.syncToken());
             } else {
+                // This folder's listing failed (since 6de4935cb6 a page
+                // after its first failing is an error too, where the
+                // folder's first pages were kept before): the folders
+                // listed before it are still handed to the scan, as they
+                // were, then the failure is the scan's error
+                entries.push_front(rootEntry);
+                while (!entries.empty()) {
+                    callback(entries.front());
+                    entries.pop_front();
+                }
                 return email.ccode();
             }
         }
