@@ -607,3 +607,82 @@ TEST_CASE(
         }
     }
 }
+
+TEST_CASE(
+    "sharepoint: stat of a file named as the scan names it, which Graph has "
+    "where it was, is present",
+    "[stat-proof]") {
+    // The shape a scan gives a SharePoint object (7da03bfc77):
+    //  - getSiteEntry: the site's entry is named its displayName, its
+    //    uniqueName the site id, no parent (the stack's root);
+    //  - getDriveInfo: the drive's entry is named the drive's name, its
+    //    uniqueName the drive id, its parentUniqueName the site id;
+    //  - getEntries: an item's parentUniqueName is its parentReference.id, or
+    //    the drive's id when that is the drive's root item; its name is its
+    //    name and its uniqueName its id;
+    //  - SyncEntryStack::push / path(): the object's path is the stacked
+    //    entries' names, site/drive/folders/name; its unique URL the stacked
+    //    uniqueNames, under the protocol's root;
+    //  - Pipeline.cpp ScanDirect::addScanObject: url = toUrl(protocol, path).
+    using namespace msservices_test;
+    auto parent = std::make_shared<Text>();
+    test::StandInProxy graph{[parent](const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        // getItemPath's lookup: GET sites/<site>/drives/<drive>/items/<id>
+        if (request.method == "GET" &&
+            request.path == "/v1.0/sites/site-2/drives/drive-1/items/item-1")
+            return reply(200, _ts(R"({"parentReference": {"driveId":
+                "drive-1", "id": "folder-1", "path": ")",
+                                  *parent, R"("}})"));
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+
+    // The site Archive (site-2), its drive Documents (drive-1)
+    const auto scanned = [](TextView path, std::vector<Text> uniques) {
+        Url url;
+        REQUIRE_NO_ERROR(
+            Url::toUrl("ms-sharepointcpp"_itv, engine::store::Path{path}, url));
+        Url unique;
+        REQUIRE_NO_ERROR(Url::toUrl("ms-sharepointcpp"_itv, "", unique));
+        for (const auto &id : uniques) unique = unique / id;
+        Entry entry(url);
+        entry.objectId("obj1");
+        entry.version(1);
+        entry.name(url.fileName());
+        entry.uniqueName(uniques.back());
+        entry.uniqueUrl(unique);
+        entry.size(5);
+        return entry;
+    };
+
+    SECTION("a.txt in the folder Folder") {
+        *parent = "/drives/drive-1/root:/Folder";
+        auto entry = scanned("Archive/Documents/Folder/a.txt",
+                             {"site-2", "drive-1", "folder-1", "item-1"});
+        auto deleted = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(deleted);
+        INFO("path " << entry.path().c_str() << ", stat answered deleted="
+                     << (deleted.value() ? "true" : "false"));
+        REQUIRE(!deleted.value());
+    }
+
+    SECTION("a.txt at the drive's root") {
+        *parent = "/drives/drive-1/root:";
+        auto entry =
+            scanned("Archive/Documents/a.txt", {"site-2", "drive-1", "item-1"});
+        auto deleted = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(deleted);
+        INFO("path " << entry.path().c_str() << ", stat answered deleted="
+                     << (deleted.value() ? "true" : "false"));
+        REQUIRE(!deleted.value());
+    }
+
+    (*endpoint)->putPipe(*pipe);
+}
