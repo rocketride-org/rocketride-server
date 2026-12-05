@@ -212,8 +212,26 @@ def test_stdin_closed_before_the_line_refuses_the_run_at_once(tmp_path):
             b'{"v":1,"env":{"ROCKETRIDE_A":"' + MARKER.encode('ascii') + b'x' * (1024 * 1024) + b'"}}\n',
             'the launch line is over its cap of 1048576 bytes',
         ),
+        # The whole line is one JSON value: a token or a comment after it is no valid line
+        (
+            f'{{"v":1,"env":{{"ROCKETRIDE_A":"{MARKER}"}}}}garbage\n'.encode('ascii'),
+            'the launch line is not valid JSON',
+        ),
+        (
+            f'{{"v":1,"env":{{"ROCKETRIDE_A":"{MARKER}"}}}} /* x */\n'.encode('ascii'),
+            'the launch line is not valid JSON',
+        ),
     ],
-    ids=['not-json', 'not-object', 'unknown-version', 'env-not-strings', 'data-after', 'over-cap'],
+    ids=[
+        'not-json',
+        'not-object',
+        'unknown-version',
+        'env-not-strings',
+        'data-after',
+        'over-cap',
+        'token-after-value',
+        'comment-after-value',
+    ],
 )
 def test_a_line_that_comes_wrong_refuses_the_run_naming_the_cause_and_never_a_value(tmp_path, line, cause):
     """Each malformed line is refused on the exit frame; no byte of it reaches the output.
@@ -223,6 +241,18 @@ def test_a_line_that_comes_wrong_refuses_the_run_naming_the_cause_and_never_a_va
     lines, _ = _run(tmp_path, RAN, line)
 
     _assert_refused(lines, cause)
+
+
+def test_a_valid_line_with_whitespace_after_its_value_runs(tmp_path):
+    """Spaces and a tab after the value, then CRLF: still one JSON value, so the line is taken and the script runs.
+
+    The pair of ``token-after-value``: only non-whitespace after the value is refused.
+    """
+    lines, _ = _run(tmp_path, RAN, LINE[:-1] + b' \t \r\n')
+
+    assert 'SCRIPT RAN' in lines, lines
+    assert 'launch line' not in _exit_frame(lines)
+    assert not any(MARKER in line or TOKEN in line for line in lines)
 
 
 def test_data_after_a_line_that_fills_the_first_read_exactly_is_refused(tmp_path):

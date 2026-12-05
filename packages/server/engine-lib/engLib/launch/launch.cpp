@@ -392,16 +392,24 @@ Error read() noexcept {
                 Ec::InvalidParam,
                 _ts("the launch line is over its cap of ", MaxBytes, " bytes"));
 
-        // Step 2: parsed with the reader alone: json::parse logs what it
+        // Step 2: parsed with a reader alone: json::parse logs what it
         // parsed, and the reader's messages can quote the text, so neither
-        // is used. A line may end in CR (a CRLF writer)
+        // is used (no error text is asked for). The whole line is one JSON
+        // value: anything but whitespace after it, a comment included, is
+        // refused (failIfExtra; the old Reader stopped at the value's end).
+        // A line may end in CR (a CRLF writer)
         size_t end = length;
         if (end && text[end - 1] == '\r') --end;
         json::Value parsed;
         bool parsedOk = false;
         try {
-            json::Reader reader;
-            parsedOk = reader.parse(text, text + end, parsed, false);
+            json::CharReaderBuilder builder;
+            builder["collectComments"] = false;
+            builder["allowComments"] = false;
+            builder["failIfExtra"] = true;
+            const std::unique_ptr<json::CharReader> reader{
+                builder.newCharReader()};
+            parsedOk = reader->parse(text, text + end, &parsed, nullptr);
         } catch (...) {
             parsedOk = false;
         }
