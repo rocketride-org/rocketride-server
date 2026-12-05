@@ -153,6 +153,7 @@ from ai.egress.credential_types import (
     ConnectionFieldError,
     credential_types,
     custom_origin_problem,
+    host_labels,
     load_credential_types,
     normalize_connection_fields,
     scope_pattern_refusal,
@@ -205,6 +206,9 @@ _TESTING: Set[str] = set()
 
 #: A target no single name stands for (a pattern, or every target): its Test is the type's listing.
 _PATTERN = re.compile(r'[*?[]')
+
+#: A destination's host template field stated as a URL (a paste), not as the labels sendingTo reports.
+_URL_FORM = re.compile(r'^https?://', re.IGNORECASE)
 
 #: The one refusal for a credential the caller may not use: gone, disabled,
 #: another org's, another person's or another team's are not told apart.
@@ -941,7 +945,7 @@ def _key_guard(
     )
 
 
-def _destination(kind: str, guard: KeyGuard, value: Any, held: Mapping[str, Any]) -> Dict[str, Any]:
+def _destination(kind: str, guard: KeyGuard, value: Any) -> Dict[str, Any]:
     """
     Where an update carrying a key, or clearing it, says the key goes: its ``destination``, checked for shape.
 
@@ -949,14 +953,20 @@ def _destination(kind: str, guard: KeyGuard, value: Any, held: Mapping[str, Any]
     them: a declared default filled, a blank left out); a field left out is
     read as its default, as the proxy reads one.
 
+    Each value is read the same way whatever the connection holds now, so a
+    stale one can never be read into the current one. A host template's
+    field stated as labels is canonical, as ``sendingTo`` and list report
+    it: lowercased and a trailing dot taken off (``host_labels``), never put
+    through the paste rules, whose suffix strip would turn gmi's stored
+    ``a.gmi-serving.com`` (host ``a.gmi-serving.com.gmi-serving.com``) into
+    ``a`` (host ``a.gmi-serving.com``). Only a URL there (``https://...``)
+    is a paste, reduced to the labels it names as an update's fields are.
+    Every other field is normalized as an update's fields are.
+
     Args:
         kind: The credential type.
         guard: Its guard (:func:`_key_guard`): which fields are sending ones.
         value: The request's ``destination``.
-        held: The fields the connection holds, as list shows them: a value
-            stated exactly as held is kept as it is; any other is normalized
-            as an update's fields are (a pasted host template's URL to its
-            labels), so it is compared as it would be stored.
 
     Returns:
         The destination, by field, normalized.
@@ -979,14 +989,21 @@ def _destination(kind: str, guard: KeyGuard, value: Any, held: Mapping[str, Any]
             f'which are {", ".join(guard.sending)}',
         )
     stated = dict(value)
-    unchanged = {name for name, given in stated.items() if name in held and held[name] == given}
+    # A host template's labels, stated without a scheme: canonical, never the paste rules
+    template = guard.ctype.host_template
+    labels = stated.get(template.field) if template is not None else None
+    bare = isinstance(labels, str) and bool(labels.strip()) and not _URL_FORM.match(labels.strip())
     try:
         normalized = normalize_connection_fields(
-            guard.ctype, {name: given for name, given in stated.items() if name not in unchanged}
+            guard.ctype, {name: given for name, given in stated.items() if not (bare and name == template.field)}
         )
     except ConnectionFieldError as error:
         raise _refuse(f'destination.{error.field}', str(error)) from None
-    return {name: stated[name] if name in unchanged else normalized[name] for name in stated}
+    if bare:
+        # Labels no host has are kept as given: they match no connection, so the key is refused as going elsewhere
+        canonical = host_labels(template, labels.strip())
+        normalized[template.field] = canonical if canonical is not None else labels
+    return normalized
 
 
 def _key_elsewhere(differing: Sequence[str]) -> TaskError:
@@ -2255,7 +2272,7 @@ class CredentialsCommands(DAPConn):
         guard = _key_guard(row.provider, normalized or {}, writes_fields=normalized is not None)
         handed = False
         if guard is not None and secrets is not None:
-            stated = _destination(row.provider, guard, args.get('destination'), held)
+            stated = _destination(row.provider, guard, args.get('destination'))
             guard = replace(
                 guard,
                 carries_key=bool(secrets),

@@ -38,6 +38,7 @@ with a fake keyring, then once with the OSS file keyring.
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import json
 from datetime import datetime, timedelta, timezone
@@ -49,7 +50,8 @@ import pytest
 from ai.account import account
 from ai.account.models import AccountInfo
 from ai.egress.credential_types import CredentialTypes, credential_types, sending_fields
-from ai.egress.credentials_file import FileKeyringBackend
+from ai.egress import credentials_file
+from ai.egress.credentials_file import CredentialsFileError, FileKeyringBackend
 from ai.egress.http_relay import render_auth
 from ai.egress.keyring import AccountRef, KeyringAdmin, ScopeEdit, keyring_backend, secret_fields, set_keyring_backend
 from ai.egress.rules import target_refusal
@@ -3531,6 +3533,55 @@ async def test_the_file_keyring_refuses_a_guarded_move_of_a_row_holding_a_key_an
     assert file_keyring.get(keyless['id']).fields == {'url': 'https://q2.example.com'}
 
 
+def _tamper(ring: FileKeyringBackend, row_id: str) -> None:
+    """Flip one bit of a row's sealed secret on disk, as a damaged file would hold it: it no longer opens."""
+    with open(ring.path, encoding='utf-8') as f:
+        content = json.load(f)
+    [entry] = [entry for entry in content['accounts'] if entry['id'] == row_id]
+    sealed = bytearray(base64.b64decode(entry['ciphertext']))
+    sealed[0] ^= 0x01
+    entry['ciphertext'] = base64.b64encode(bytes(sealed)).decode()
+    with open(ring.path + '.edit', 'w', encoding='utf-8') as f:
+        json.dump(content, f)
+    credentials_file._replace(ring.path + '.edit', ring.path)
+
+
+@pytest.mark.asyncio
+async def test_the_file_keyring_takes_a_new_key_for_a_secret_that_does_not_open(file_keyring):
+    # CodeRabbit #3745: a new key replaces the old whole, so the guarded write never opens the old seal, and a
+    # rotation still repairs a row whose sealed secret no longer opens
+    created = await _call(_conn(), 'create', **_create_args())
+    _tamper(file_keyring, created['id'])
+    with pytest.raises(CredentialsFileError):
+        file_keyring.secret(created['id'])
+
+    body = await _call(
+        _conn(),
+        'update',
+        credentialId=created['id'],
+        secretFields={'apikey': ROTATED},
+        destination={'url': 'https://q.example.com'},
+    )
+
+    assert body['sendingTo'] == {'url': 'https://q.example.com'}
+    assert secret_fields(file_keyring.secret(created['id'])) == {'apikey': ROTATED}
+
+
+@pytest.mark.asyncio
+async def test_the_file_keyring_still_opens_the_old_secret_for_a_move_without_a_key(file_keyring):
+    # The pair: a move without a new key turns on whether the row holds one, so the old seal is opened, and one
+    # that does not open refuses the write (naming the file, never a key); nothing changes
+    created = await _call(_conn(), 'create', **_create_args())
+    _tamper(file_keyring, created['id'])
+    guard = cmd_credentials._key_guard('qdrant', {'url': 'https://attacker.example'})
+
+    with pytest.raises(CredentialsFileError) as refused:
+        file_keyring.update(created['id'], org_id=ORG, fields={'url': 'https://attacker.example'}, key_guard=guard)
+
+    assert file_keyring.path in str(refused.value) and APIKEY not in str(refused.value)
+    assert file_keyring.get(created['id']).fields == {'url': 'https://q.example.com'}
+
+
 # ==== A key states where it goes (plant and wait, round 2) ===========================
 
 #: Where the fixture's 'own' connection sends its key, as the owner's form shows it.
@@ -3743,6 +3794,92 @@ async def test_a_keyless_connection_moves_without_any_key_or_destination(keyring
     keyring.secrets['own'] = '{}'
     await _call(_conn(), 'update', credentialId='own', fields={'url': 'https://q2.example.com'})
     assert keyring.rows['own'].fields == {'url': 'https://q2.example.com'}
+
+
+#: Qianfan's International region, the origin a row saved before regions may hold.
+QIANFAN_GLOBAL = 'https://api.baiduqianfan.ai/v1'
+
+
+def _legacy_qianfan(keyring, fields: Dict[str, Any]) -> None:
+    """Give the fake keyring the caller's Qianfan row saved with the International origin, holding those fields."""
+    keyring.add('legacy-qianfan', ORG, 'user', USER, provider='qianfan')
+    keyring.rows['legacy-qianfan'] = dataclasses.replace(
+        keyring.rows['legacy-qianfan'], origin=QIANFAN_GLOBAL, fields=dict(fields)
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_key_carried_with_fields_leaving_the_region_blank_states_the_region_the_saved_origin_keeps(keyring):
+    # CodeRabbit #3745: an update writing fields keeps the row's saved origin, so a region left blank still reads
+    # International there. China (the first region, the field's default) stated, or nothing stated, is refused
+    _legacy_qianfan(keyring, {})
+    for stated in ({'region': 'china'}, {}):
+        with pytest.raises(TaskError) as refused:
+            await _call(
+                _conn(),
+                'update',
+                credentialId='legacy-qianfan',
+                fields={},
+                secretFields={'apikey': ROTATED},
+                destination=stated,
+            )
+        assert (refused.value.field, refused.value.wire_fields()['requires']) == ('destination.region', 'destination')
+    assert 'legacy-qianfan' not in keyring.secrets
+
+    # The pair: the region the key will really go to, stated, passes, and the answer says the same place
+    body = await _call(
+        _conn(),
+        'update',
+        credentialId='legacy-qianfan',
+        fields={},
+        secretFields={'apikey': ROTATED},
+        destination={'region': 'global'},
+    )
+    assert body['sendingTo'] == {'region': 'global'}
+    assert await _reaches(keyring, 'legacy-qianfan', 'qianfan') == QIANFAN_GLOBAL
+
+
+@pytest.mark.asyncio
+async def test_a_fields_update_blanking_a_region_reads_the_saved_origin_for_where_the_key_goes(keyring):
+    # The no-key rule reads the row the keyring will hold too: an explicit china, blanked, falls back to the saved
+    # International origin, so the key would move without being entered again: refused
+    _legacy_qianfan(keyring, {'region': 'china'})
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='legacy-qianfan', fields={})
+    assert (refused.value.field, refused.value.wire_fields()['requires']) == ('fields.region', 'secretFields')
+    assert keyring.updated == [] and keyring.rows['legacy-qianfan'].fields == {'region': 'china'}
+
+    # The pair: a row already reading the saved origin's region keeps it, blank or stated: nothing moves
+    keyring.rows['legacy-qianfan'] = dataclasses.replace(keyring.rows['legacy-qianfan'], fields={})
+    await _call(_conn(), 'update', credentialId='legacy-qianfan', fields={})
+    await _call(_conn(), 'update', credentialId='legacy-qianfan', fields={'region': 'global'})
+    assert [written['row_id'] for written in keyring.updated] == ['legacy-qianfan', 'legacy-qianfan']
+    assert await _reaches(keyring, 'legacy-qianfan', 'qianfan') == QIANFAN_GLOBAL
+
+
+@pytest.mark.asyncio
+async def test_a_stale_gmi_label_ending_with_the_suffix_is_never_read_as_the_label_the_row_holds_now(keyring):
+    # CodeRabbit #3745: the owner's form showed a.gmi-serving.com (host a.gmi-serving.com.gmi-serving.com); a
+    # member moved the connection to a (host a.gmi-serving.com). A destination's labels read the same whatever the
+    # row holds, never stripped of the suffix again, so the owner's key stated as the owner saw it is refused
+    _held(keyring, 'own-gmi', 'gmi', {'deployment': 'a'})
+    with pytest.raises(TaskError) as refused:
+        await _call(
+            _conn(),
+            'update',
+            credentialId='own-gmi',
+            secretFields={'apikey': ROTATED},
+            destination={'deployment': 'a.gmi-serving.com'},
+        )
+    assert refused.value.field == 'destination.deployment' and 'own-gmi' not in keyring.secrets
+
+    # The pair: where it points now, stated as its labels (any case) or as the URL it is, passes
+    for where in ({'deployment': 'a'}, {'deployment': 'A.'}, {'deployment': 'https://a.gmi-serving.com/v1'}):
+        body = await _call(
+            _conn(), 'update', credentialId='own-gmi', secretFields={'apikey': ROTATED}, destination=where
+        )
+        assert body['sendingTo']['deployment'] == 'a'
+    assert await _reaches(keyring, 'own-gmi', 'gmi') == 'https://a.gmi-serving.com'
 
 
 # =============================================================================

@@ -1646,7 +1646,10 @@ class FileKeyringBackend:
                 cleared goes where its stated destination says. Checked
                 inside this write, against the account's fields and sealed
                 secret as the file holds them then, so no write between the
-                command's read and this one slips past them.
+                command's read and this one slips past them. The old secret
+                is opened only for a fields update that moves a sending field
+                without a new key; a new key never opens it, so a rotation
+                still replaces a secret that does not open.
 
         Returns:
             The account as it is now, without its secret.
@@ -1685,9 +1688,14 @@ class FileKeyringBackend:
             if old is None or old['org_id'] != org_id:
                 raise AccountNotFound(f'No account has the id {row_id!r}')
             if key_guard is not None:
-                # T1, against what the file holds now: its fields and whether its sealed secret holds a key
-                held = self._open(self._master_key(doc, create=False), old)
-                key_guard.check(_stored(old), bool(secret_fields(held)))
+                # T1, against what the file holds now: its fields, and whether its sealed secret holds a
+                # key only where that decides (a move without a new key). A new key replaces the old
+                # whole, so its old seal is never opened: a rotation still repairs one that does not open
+                stored = _stored(old)
+                holds_key = False
+                if not key_guard.carries_key and key_guard.moved(stored):
+                    holds_key = bool(secret_fields(self._open(self._master_key(doc, create=False), old)))
+                key_guard.check(stored, holds_key)
             row = copy.deepcopy(old)
             row.update(changes)
             if edit is not None:

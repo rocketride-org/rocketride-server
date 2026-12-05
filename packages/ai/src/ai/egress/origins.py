@@ -361,6 +361,22 @@ class KeyElsewhere(ValueError):
 
 
 @dataclass(frozen=True)
+class _Written:
+    """
+    A row as a keyring will hold it after an update that writes fields: those fields, and the origin it keeps.
+
+    Attributes:
+        row_id: The row's id (named in the once-only log of a saved origin two regions match equally).
+        origin: The origin the row was saved with, which an update keeps.
+        fields: The fields the update writes.
+    """
+
+    row_id: str
+    origin: str
+    fields: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
 class KeyGuard:
     """
     The rules a connection's key is held to, checked against the row a keyring holds AT its write.
@@ -388,7 +404,11 @@ class KeyGuard:
     Values are compared as the proxy reads them: a row's fields as list shows
     them (:func:`effective_fields`), and a value missing, None or blank text
     as the field's declared default, so a form sending a default the row
-    never stored moves nothing and states the same place.
+    never stored moves nothing and states the same place. Where the row
+    sends its key after an update that writes fields is read from the row
+    the keyring will hold: those fields with the origin it was saved with
+    (:meth:`_after`), so a field left blank on a row saved with its own
+    origin reads that origin, not the default.
 
     Attributes:
         ctype: The row's credential type.
@@ -416,6 +436,29 @@ class KeyGuard:
         if _blank(found):
             return dict(self.defaults).get(name)
         return found
+
+    def _after(self, row: SavedRow) -> Mapping[str, Any]:
+        """
+        A row's fields as the proxy will read them once this update is written.
+
+        An update that writes fields replaces the row's whole, and keeps the
+        origin the row was saved with (an update never sets one): so a field
+        the update leaves blank reads that saved origin's region, labels or
+        URL, as :func:`effective_fields` reads the row the keyring will hold,
+        never the field's declared default while the saved origin says
+        otherwise. A value the update writes wins; with neither, the
+        declared default (:meth:`_value`).
+
+        Args:
+            row: The row, as the keyring holds it.
+
+        Returns:
+            Its fields as the proxy will read them.
+        """
+        if not self.writes_fields:
+            return effective_fields(row, self.ctype)
+        row_id = str(getattr(row, 'row_id', None) or getattr(row, 'id', '') or '')
+        return effective_fields(_Written(row_id, _saved_origin(row), dict(self.stored)), self.ctype)
 
     def values(self, row: SavedRow) -> Dict[str, Any]:
         """
@@ -445,8 +488,8 @@ class KeyGuard:
         if not self.writes_fields:
             return ()
         held = effective_fields(row, self.ctype)
-        stored = dict(self.stored)
-        return tuple(name for name in self.sending if self._value(held, name) != self._value(stored, name))
+        after = self._after(row)
+        return tuple(name for name in self.sending if self._value(held, name) != self._value(after, name))
 
     def differs(self, row: SavedRow) -> Tuple[str, ...]:
         """
@@ -460,7 +503,7 @@ class KeyGuard:
         """
         if self.stated is None:
             return ()
-        after = dict(self.stored) if self.writes_fields else effective_fields(row, self.ctype)
+        after = self._after(row)
         stated = dict(self.stated)
         return tuple(name for name in self.sending if self._value(stated, name) != self._value(after, name))
 
