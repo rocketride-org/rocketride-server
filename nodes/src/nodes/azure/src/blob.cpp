@@ -228,7 +228,8 @@ static ErrorOr<PemBundle> pemCertificates(TextView path) noexcept {
 /// @details
 ///		The Blob client's options for the proxy: the egress headers on
 ///		every request, every proxy off (so libcurl ignores the engine's
-///		HTTPS_PROXY, which points at the CONNECT listener), TLS
+///		HTTPS_PROXY: the server's own proxy, inherited, until E8 (R77)
+///		points it at the CONNECT listener), TLS
 ///		verification on (the SDK's default, never turned off) with the
 ///		proxy's CA under k8s, and a retry policy that never retries the
 ///		proxy's 400 or 403 refusal

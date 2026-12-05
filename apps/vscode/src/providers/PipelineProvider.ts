@@ -38,7 +38,9 @@ import { getLogger } from '../shared/util/output';
 // into the extension-host compile; parse.ts is pure.
 import { parsePipelineContent } from 'shared/tools/pipelines/utils/parse';
 import { mintEndpointKey } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
-import { openToolDocKey, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
+import { openToolDocKey, openToolTitle, pipelineNameOfText } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
+import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
+import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import { isSubscribed } from '../shared/util/subscriptionGate';
 import { isDeployRunBody } from 'shared/tools/pipelines/runKind';
 import { handleMissingEnvVars } from '../shared/util/envVarCheck';
@@ -73,7 +75,8 @@ import type { PipelineHostOpMap, PipelineLoadPayload } from 'shared/ops/pipeline
 const UNTITLED_BACKUP_PREFIX = 'rocketride.untitledBackup:';
 
 /**
- * Parses a readonly live-task doc (`task:<projectId>.<sourceId>`), else null.
+ * Parses a readonly live-task doc (`task:<projectId>.<sourceId>`, with or
+ * without the `#<controlId>` of the one run it shows), else null.
  *
  * Splits on the LAST dot: the source is one dot-free component id, so the
  * segment after the last dot is exactly the source and everything before it
@@ -81,7 +84,8 @@ const UNTITLED_BACKUP_PREFIX = 'rocketride.untitledBackup:';
  */
 function parseTaskDoc(doc: string): { projectId: string; sourceId: string } | null {
 	if (!doc.startsWith('task:')) return null;
-	const rest = doc.slice('task:'.length);
+	// A viewer opened on one control carries `#<controlId>` after its task (see openTaskStatus)
+	const rest = doc.slice('task:'.length).split('#')[0];
 	const dot = rest.lastIndexOf('.');
 	if (dot <= 0 || dot === rest.length - 1) return null;
 	return { projectId: rest.slice(0, dot), sourceId: rest.slice(dot + 1) };
@@ -155,8 +159,10 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	private connectionManager = ConnectionManager.getInstance();
 	private logger = getLogger();
 	private savesForRun: Set<string> = new Set();
-	/** Readonly live-task viewer panels (doc = task:<projectId>.<sourceId>). */
+	/** Readonly live-task viewer panels (doc = task:<projectId>.<sourceId>, or task:<address> for a run its opener named by address; `#<controlId>` follows when the opener named the control, so each run has its own viewer). */
 	private taskPanels: Map<string, vscode.WebviewPanel> = new Map();
+	/** The run each readonly viewer shows, as its opener named it (same keys as taskPanels). */
+	private taskRuns: Map<string, { projectId: string; sourceId: string; run?: TaskRunRef }> = new Map();
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
@@ -450,12 +456,18 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			'host.pipeline.run': (p) => this.runFromRealm(stateFor(p.doc), p.action, p.source),
 			'host.pipeline.stop': async (p) => {
 				// The readonly live-task viewer stops through the task registry
-				// (it has no document).
-				const task = parseTaskDoc(p.doc);
+				// (it has no document). It ends the run its opener named: the
+				// viewer's own source by that run's control id; another source of
+				// the same pipeline is the same address with that source, which
+				// has no control id here, so it is not looked up by project and
+				// source (that would select the caller's own run: controlIdOfRun)
+				const task = this.taskOf(p.doc);
 				if (task) {
 					const client = this.connectionManager.getClient();
 					if (!client) throw new Error('Not connected to server');
-					const token = await client.getTaskToken({ projectId: task.projectId, source: p.source });
+					const sibling = task.run?.address ? { address: task.run.address.replace(/[^.]+$/, p.source) } : undefined;
+					const run = p.source === task.sourceId ? task.run : sibling;
+					const token = await controlIdOfRun((pid, source) => client.getTaskToken({ projectId: pid, source }), task.projectId, p.source, run);
 					if (token) await client.terminate(token);
 					return;
 				}
@@ -504,7 +516,13 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			// opened BESIDE the pipeline so the canvas stays in view (W2); an
 			// open panel is revealed where it is.
 			'host.pipeline.openTool': async (p) => {
-				await vscode.commands.executeCommand('rocketride.devtool.open', p.appId, openToolDocKey(p.address, p.nodeId), openToolTitle(p.address, p.nodeId), true);
+				// The tab names the pipeline by its own `name`, read from the
+				// document the button was pressed in. The address stays the
+				// title when no editor holds that document any more, or the
+				// pipeline has no name.
+				const editorState = p.doc ? this.findLiveEditorState(p.doc) : undefined;
+				const pipeName = editorState ? pipelineNameOfText(editorState.document.getText()) : undefined;
+				await vscode.commands.executeCommand('rocketride.devtool.open', p.appId, openToolDocKey(p.address, p.nodeId), openToolTitle(p.address, p.nodeId, pipeName), true);
 			},
 			// The endpoint modal's Create API key: the webview holds no client,
 			// so the extension mints on its behalf with the shared minter (one
@@ -716,16 +734,17 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	/**
 	 * The document's full boot state (host.pipeline.load). Task docs
 	 * (`task:<projectId>.<sourceId>`) answer the READONLY live-task viewer:
-	 * the pipeline comes off the running task, falling back to a synthesized
-	 * single-node project so the page always renders something.
+	 * the pipeline comes off the running task (the one its opener named),
+	 * falling back to a synthesized single-node project so the page always
+	 * renders something.
 	 */
 	private async loadForRealm(doc: string): Promise<PipelineLoadPayload> {
-		const task = parseTaskDoc(doc);
+		const task = this.taskOf(doc);
 		if (task) {
 			const client = this.connectionManager.getClient();
 			let project: unknown;
 			try {
-				const token = client ? await client.getTaskToken({ projectId: task.projectId, source: task.sourceId }) : undefined;
+				const token = client ? await controlIdOfRun((pid, source) => client.getTaskToken({ projectId: pid, source }), task.projectId, task.sourceId, task.run) : undefined;
 				project = token ? await client!.getTaskPipeline(token) : undefined;
 			} catch {
 				project = undefined;
@@ -846,9 +865,22 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	 * with no local .pipe file — the same pipeline page served with a
 	 * `task:` doc (the StatusProvider replacement: one panel per task,
 	 * stop-only, no persistence).
+	 *
+	 * @param projectId - The task's project id.
+	 * @param sourceId - The task's source component id.
+	 * @param run - The run the opener's row names (its control id, its address), when it knows it. Two runs of one project and source (two developers' pipelines) are then two viewers, each on its own run.
 	 */
-	public openTaskStatus(projectId: string, sourceId: string): void {
-		const doc = `task:${projectId}.${sourceId}`;
+	public openTaskStatus(projectId: string, sourceId: string, run?: TaskRunRef): void {
+		// One viewer per RUN: two controls at one address (the Builder's Play
+		// and an app's run of the same pipeline) are two viewers, each
+		// loading and stopping its own. Keyed by the address alone, the
+		// second Open would reveal the first run's panel and point its Stop
+		// at the second run. A run the opener names by no control id keeps
+		// the key of its task, and opening the same control again reveals
+		// its panel.
+		const doc = `task:${run?.address ?? `${projectId}.${sourceId}`}${run?.controlId ? `#${run.controlId}` : ''}`;
+		// The run this viewer shows, kept for its load and its Stop
+		this.taskRuns.set(doc, { projectId, sourceId, ...(run ? { run } : {}) });
 		const existing = this.taskPanels.get(doc);
 		if (existing) {
 			existing.reveal(vscode.ViewColumn.One);
@@ -865,7 +897,18 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 		panel.onDidDispose(() => {
 			detachRealm();
 			this.taskPanels.delete(doc);
+			this.taskRuns.delete(doc);
 		});
+	}
+
+	/**
+	 * The task a readonly viewer shows.
+	 *
+	 * @param doc - A document key.
+	 * @returns The task as its opener named it; for a viewer with no opener on record, what its `task:` key says; null for any other document.
+	 */
+	private taskOf(doc: string): { projectId: string; sourceId: string; run?: TaskRunRef } | null {
+		return this.taskRuns.get(doc) ?? parseTaskDoc(doc);
 	}
 
 	private findLiveEditorState(docKey: string): EditorState | undefined {

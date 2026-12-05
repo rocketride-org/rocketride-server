@@ -378,7 +378,11 @@ ErrorOr<Credential> credential(const json::Value &value,
     for (auto at = url.find(LabelPlaceholder); at != Text::npos;
          at = url.find(LabelPlaceholder, at + label.size()))
         url.replace(at, sizeof(LabelPlaceholder) - 1, label);
-    return Credential{_mv(url), _mv(label)};
+    // The connection it runs on (R377): a node's own state is keyed by it
+    Text connection;
+    if (value.isMember("connection") && value["connection"].isString())
+        connection = value["connection"].asString();
+    return Credential{_mv(url), _mv(label), _mv(connection)};
 }
 
 //-------------------------------------------------------------------------
@@ -421,7 +425,8 @@ ErrorOr<NodeCredential> nodeCredential(const store::IServiceConfig &config,
                      "section carries none");
 
     return NodeCredential{_mv(credential->url), _mv(credential->label),
-                          proxy->token, proxy->ca, proxy->scheme()};
+                          proxy->token,           proxy->ca,
+                          proxy->scheme(),        _mv(credential->connection)};
 }
 
 //-------------------------------------------------------------------------

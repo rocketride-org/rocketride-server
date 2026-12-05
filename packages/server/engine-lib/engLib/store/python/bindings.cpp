@@ -809,6 +809,22 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
+    ///		Returns the egress section of the launch line this engine
+    ///		read from its stdin at start-up (R294): the proxy's
+    ///		addresses and this launch's token, held in memory, never
+    ///		on disk. None when the engine was started without a launch
+    ///		line or its line carries no section. The Python data server
+    ///		builds its gateway from it (data_server.node_gateway); the
+    ///		task file holds the addresses alone
+    ///------------------------------------------------------------
+    engLib.PYBIND_FUNCTION(launchEgress, []() -> py::object {
+        auto section = engine::launch::egress();
+        if (!section.isObject()) return py::none();
+        return pyjson::jsonToDict(section);
+    });
+
+    //-------------------------------------------------------------
+    /// @details
     ///		Releases the IGlobals of one global key on every node of
     ///		this engine: a slot no binding holds ends now, a held one
     ///		at its last binding's release. The data channel calls this
@@ -1581,7 +1597,12 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // The pipe to give back: a handle getPipe() returned, while
                 // its binding lasts (given back once, its slot may already
                 // serve another caller, whose binding this would end), or a
-                // raw pipe
+                // raw pipe. Both refusals below are a RuntimeError, as a
+                // stale handle's are (BoundState::fail), so one except
+                // clause catches every use of a binding that has ended (R367)
+                static constexpr const char *putBackAlready =
+                    "putPipe: this pipe was already put back; its slot may "
+                    "be serving another call";
                 ServicePipe pipe;
                 uint64_t generation = 0;
                 if (py::isinstance<BoundInstance>(pipeObject)) {
@@ -1589,9 +1610,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                         pipeObject.cast<const BoundInstance &>();
                     auto instance = bound.state->instance.lock();
                     if (!bound.state->live(instance.get()))
-                        throw APERR(Ec::InvalidCommand,
-                                    "putPipe: this pipe was already put back; "
-                                    "its slot may be serving another call");
+                        throw std::runtime_error(putBackAlready);
                     pipe = instance->pipe;
                     generation = bound.state->generation;
                 } else if (py::isinstance<IServiceFilterInstance>(pipeObject)) {
@@ -1616,9 +1635,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                     if (claimed == generation ||
                         !pipe->putGeneration.compare_exchange_strong(
                             claimed, generation))
-                        throw APERR(Ec::InvalidCommand,
-                                    "putPipe: this pipe was already put back; "
-                                    "its slot may be serving another call");
+                        throw std::runtime_error(putBackAlready);
                 }
 
                 // Return the pipe to the endpoint for reuse, letting others

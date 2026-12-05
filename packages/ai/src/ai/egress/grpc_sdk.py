@@ -51,7 +51,8 @@ where it takes one.
 
 Every channel takes :func:`grpc_channel_options`: grpcio follows
 ``grpc_proxy``, ``https_proxy`` and ``http_proxy`` from the environment by
-default, and the engine's ``HTTPS_PROXY`` names the CONNECT listener, so a
+default, and an engine's ``HTTPS_PROXY`` may name a proxy (the server's own,
+inherited, today; the CONNECT listener once E8, R77, points it there), so a
 channel without ``grpc.enable_http_proxy = 0`` would tunnel past the gRPC
 listener with no key.
 

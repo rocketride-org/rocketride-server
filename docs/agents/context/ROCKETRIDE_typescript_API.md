@@ -129,9 +129,11 @@ const result = await client.use({ pipeline });
 
 ### Credentials and the two `.env` pairs
 
-The platform maintains the workspace `.env`; you never construct an auth
-flow. Two variable pairs may exist, one per editor-managed connection —
-build each client from the pair that matches the verb family:
+You never construct an auth flow. A client your host hands you already
+signed in is both the development and the deployment connection, so use it
+for every verb family. In a local checkout the platform maintains the
+workspace `.env`, and two variable pairs may exist, one per editor-managed
+connection — build each client from the pair that matches the verb family:
 
 ```typescript
 // Development server — run, validate, iterate (use/send/chat/monitors)
@@ -141,7 +143,7 @@ const dev = new RocketRideClient({
 });
 
 // Deployment target — deploy.*, schedules, publishApp/submitApp, build logs.
-// Its ABSENCE means no deploy target is configured: stop and ask the user;
+// Its ABSENCE means .env configures no deploy target: stop and ask the user;
 // never run lifecycle verbs against the development pair as a guess.
 if (!process.env.ROCKETRIDE_DEPLOY_URI) {
 	throw new Error('No deployment target configured - pick one in the editor.');
@@ -154,8 +156,8 @@ const deploy = new RocketRideClient({
 
 A cloud connection's credential is the same persistent key the editor
 connects with — usage is identical to a self-hosted key. On
-`AuthenticationException`: do not retry or invent a flow; the user
-reconnects (or signs in) in the editor, which rewrites `.env`. For headless
+`AuthenticationException`: do not retry or invent a flow; the user signs in
+again (in a local checkout, reconnecting in the editor rewrites `.env`). For headless
 automation (CI, external schedulers, daemons), mint a key in Account → Keys
 and store it in that system's secret store — never copy `.env` values into
 anything long-lived.
@@ -338,15 +340,21 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 `use({ app })`, `submit({ app })` and `validate({ app })` name one of the app's deployed `.pipe` files instead of sending a pipeline. The server loads it itself, so the run is verifiably the app's: it uses the connections your organization chose for the app (Agent Connections lists it under the agent key `app:<appId>/<project_id>`, the same on every version of the app), and a body-sent run of the same app never shares its control.
 
 ```typescript
-// In an app on the shell: pass only the pipe. The app's client fills appId and the
-// registry version the shell loaded, so the pipe always matches the UI that is running
+// In an app on the shell loaded from a deployed version: pass only the pipe. The app's
+// client fills appId and the registry version the shell loaded, so the pipe always
+// matches the UI that is running
 const { client } = useShellConnection();
 const started = await client!.use({ app: { pipe: 'pipelines/summarize.pipe' }, useExisting: true });
 const answer = await client!.submit({ app: { pipe: 'pipelines/summarize.pipe' }, data: 'Summarize this' });
 
+// In a dev preview (App Builder): the app names a deployed version itself
+await client!.use({ app: { pipe: 'pipelines/summarize.pipe', version: 7 } });
+
 // Anywhere else (a Node script, getClient()): pass all three
 await client.use({ app: { appId: 'acme.brandy', pipe: 'pipelines/summarize.pipe', version: 7 } });
 ```
+
+- **Dev previews.** The server serves an app's pipes by reference only from a deployed version, and holds no dev state: a dev preview's code (App Builder, an `rrdev` page) came from no registry version, so its client has no version to fill and refuses `app` without one, before any request. To run by reference from a preview, the app's code passes `app.version` itself: a deployed version the server serves you (its pipe is that version's, not your workspace's edits). A preview by an organization with no developer id loads as `local.<slug>`: it has no registry name (nothing it could have deployed), so it runs its pipes by body only (`use({ pipeline })`).
 
 - `pipe` is the file's path in the app's deployed source: from the app's own folder (`pipelines/summarize.pipe`), or, for a file an `appManifest.include` brings in from outside it, its path from the workspace root the app was packed from.
 - `version` must be a version the server serves you right now (the same check that decides whether the app's bundle loads for you; a subscription app's version needs the subscription). Anything else is refused with one message for a version that is not served to you and one that does not exist.
@@ -879,7 +887,9 @@ await stream.show('live', 0, (item) => {       // or an epoch-seconds number
 - A read that fails after the snapshot (the connection dropped) is made again every second from the last event delivered; there is no second snapshot.
 - **The last transport call wins.** `seek`, `show`, `play` (with or without a position), `pause` and `closeEventStream` each take the session's one generation when called; whatever an earlier call still has in flight (a position being read, a show before its snapshot, a pending retry) stops, so a late server answer never positions, snapshots or starts anything. `seek(pos)`, `show(pos)` and `play(pos)` stop the current delivery at once and keep what arrives for the delivery that follows; after a bare `seek` nothing is delivered until the next `play()`/`show()`. `play(undefined, speed, cb)` keeps the position and restarts delivery with the new callback, so after a `pause()` it resumes a shown stream.
 - **Events arrive in order, once each.** A live event is handed to the callback as it lands only when delivery has caught up with the recording. While the session is still reading (a position, the history, a read being made again after a failure), a live event waits and is delivered in its turn, after everything recorded before it.
-- The session takes its own stream's live events from the client, so you route nothing in. `ingestLive(event)` is only for a host whose transport cannot hand the session the client's events; duplicates are dropped.
+- **The log is the record; the connection is a faster copy of part of it.** Once live, an event is handed over as it lands only when it is the very next one. When the connection skipped something (it dropped for a while; the server only records the run-begin and run-end markers and never sends them), the session reads the log first and delivers what was missed, then the arrival. A connection that comes back does the same without waiting for an event to reveal the gap, so the end of a run that finished while you were disconnected still arrives. When gaps keep coming, the session starts at most four such catch-ups a second (each reads the end of the log and, when it has to, the catalog) and holds the arrivals meanwhile; nothing is lost. A run's end is followed by one more read of the log about a second later, so the run-end marker (recorded after the last event sent) arrives on a live stream too.
+- **A callback that throws does not stop the stream.** The item counts as delivered, the failure is reported through the client's debug output (`onDebugMessage`), and delivery continues with the next event. The same holds for a callback that returns a promise that rejects.
+- The session takes its own stream's live events from the client, so you route nothing in. `ingestLive(event)` is only for a host whose transport cannot hand the session the client's events; duplicates are dropped, and so is an event whose stamps (project, source, run kind, audience, version) say it belongs to another stream. `closeEventStream()` may be called more than once.
 
 ---
 
@@ -1064,7 +1074,7 @@ Only a source that drives itself takes a schedule or a run-now. A request source
 
 ## 10. Apps — Publish Automation
 
-The automation layer under the App Builder UI: the same scaffold, version rail, review flow, and audience bindings, scriptable. Scaffold a new app with `client.deploy.createApp(slug, { template, displayName, ... })` (Node.js) — the wizard's exact templates, written under `./apps/<slug>-ui`, platform packages vendored from this client's own server, workspace install included. The files carry the slug alone, exactly as the wizard and `rocketride app create` write them: the organization that deploys the app attaches its developer id. The `developerId` option of SDK 1.x is still accepted, deprecated and ignored. Deploy an app version with `client.deploy.addApp(appFolder, { comment, onProgress? })` (Node.js) — it packs the source exactly as the App Builder does (workspace-rooted layout, `appManifest.include` honored, gitignore + baseline filtering, the 50MB zipped / 512MB uncompressed caps) and ships it through the registry rail, narrating each step through `onProgress` when given; `client.deploy.add({ kind: 'app', data })` (section 9) remains the raw door when you packed the zip yourself. Pre-check everything first with `client.deploy.verifyApp(appFolder)` — a purely local dry run (no server call) returning `{ ok, checks: [{ id, ok, note }], fileCount, uncompressedBytes }` covering the manifest shape, id grammar, declared assets, include entries, and pack size. In CI the same ship is two commands: `rocketride app verify ./apps/reports-ui && rocketride app deploy ./apps/reports-ui --comment 'v1.4'` — both read the `ROCKETRIDE_DEPLOY_*` pair, and deploy refuses to run without a configured deployment target. The methods below manage the deployed versions. For building apps themselves, see ROCKETRIDE_APPS.md.
+The automation layer under the App Builder UI: the same scaffold, version rail, review flow, and audience bindings, scriptable. `createApp`, `addApp`, and `verifyApp` read and pack local files, so they run only in Node.js (a local checkout, a script, or CI); where your host provides its own scaffold and deploy tools, use those instead. Scaffold a new app with `client.deploy.createApp(slug, { template, displayName, ... })` (Node.js) — the wizard's exact templates, written under `./apps/<slug>-ui`, platform packages vendored from this client's own server, workspace install included. The files carry the slug alone, exactly as the wizard and `rocketride app create` write them: the organization that deploys the app attaches its developer id. The `developerId` option of SDK 1.x is still accepted, deprecated and ignored. Deploy an app version with `client.deploy.addApp(appFolder, { comment, onProgress? })` (Node.js) — it packs the source exactly as the App Builder does (workspace-rooted layout, `appManifest.include` honored, gitignore + baseline filtering, the 50MB zipped / 512MB uncompressed caps) and ships it through the registry rail, narrating each step through `onProgress` when given; `client.deploy.add({ kind: 'app', data })` (section 9) remains the raw door when you packed the zip yourself. Pre-check everything first with `client.deploy.verifyApp(appFolder)` — a purely local dry run (no server call) returning `{ ok, checks: [{ id, ok, note }], fileCount, uncompressedBytes }` covering the manifest shape, id grammar, declared assets, include entries, and pack size. In CI the same ship is two commands: `rocketride app verify ./apps/reports-ui && rocketride app deploy ./apps/reports-ui --comment 'v1.4'` — both read the `ROCKETRIDE_DEPLOY_*` pair, and deploy refuses to run without a configured deployment target. The methods below manage the deployed versions. For building apps themselves, see ROCKETRIDE_APPS.md.
 
 **Manifest check at deploy and publish.** The `appManifest` fields every caller's app entry carries (`name`, `description`, `icon`, `readme`, `categories`, `shells`, `mode`, `requiredPermissions`, `authenticated`, `public`, and `configuration`, read from `contributes.configuration` when the manifest has a `contributes` block) are held to their declared types, strictly: a list of strings is a JSON list of strings, a flag is `true` or `false`, and `mode` is `free`, `paywall` or `subscription`. A field set to `null` counts as left out. `deploy.addApp` / `deploy.add({ kind: 'app' })` is refused with `package.json appManifest cannot be deployed: appManifest.<field>: <why>; ...`, and `publishApp` of a version deployed before the check with `Version <n> of <appId> cannot be published: ...`, each naming every field that does not fit. A malformed entry already stored is left out of the sign-in of the users it reaches, with a server warning naming the app, instead of failing their sign-in: publish a corrected version.
 

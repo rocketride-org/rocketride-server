@@ -125,6 +125,7 @@ from ai.account.store import Store
 from .task_conn import TaskConn
 from .trace_owner import TraceOwners
 from . import store_gate
+from .run_log import end_live_runs
 from .task_control import (
     OWNER_KINDS,
     RESOLVE_ATTACH,
@@ -1150,8 +1151,37 @@ class TaskServer(DAPBase):
 
         return popped
 
-    async def shutdown(self) -> None:
-        """Cancel all background tasks, pending listener restarts and IGlobal releases included, then stop the egress proxy."""
+    def stop_listener_restarts(self) -> None:
+        """
+        Schedule no more automatic listener restarts, and cancel the pending ones (the stop begins).
+
+        A restart that landed after the stop's seal took its snapshot would
+        open a run-log writer no seal covers: its unsealed tail would be
+        swept at the next start. Called before every seal of a stop.
+        """
+        self._restarts_stopped = True
+        for task in list(getattr(self, '_restart_tasks', ())):
+            if not task.done():
+                task.cancel()
+
+    async def shutdown(self, seal_deadline: Optional[float] = None) -> None:
+        """
+        Complete the live runs' recordings, cancel all background tasks (pending listener restarts and IGlobal releases included), then stop the egress proxy.
+
+        Args:
+            seal_deadline: The loop time by which the recordings must be done,
+                shared with an earlier seal of the same stop (the lifespan
+                hook's); None gives the seal its own bound.
+        """
+        # No restart may open a writer behind the seal
+        self.stop_listener_restarts()
+        # First, while the store is still served: a run in flight keeps its
+        # recording when the server is stopped properly (bounded; see
+        # end_live_runs). A failure here never stops the shutdown
+        try:
+            await end_live_runs(deadline=seal_deadline)
+        except Exception as e:
+            debug(f'Run-log close at shutdown failed: {e}')
         bg_tasks = (
             getattr(self, '_bg_tasks', [])
             + list(getattr(self, '_restart_tasks', ()))
@@ -3523,6 +3553,9 @@ class TaskServer(DAPBase):
         Args:
             engine: The crashed engine (still held by its dormant controls).
         """
+        # The server is stopping: nothing restarts behind the seal (stop_listener_restarts)
+        if getattr(self, '_restarts_stopped', False):
+            return
         delay = self._listener_restart_delay(engine.engine_key)
         if delay is None:
             # TODO(C.9): route this to the OPS stream and the owner's run log
@@ -4392,6 +4425,10 @@ class TaskServer(DAPBase):
                 TaskError.INVALID_ARGUMENT,
                 developer_id_required('Running a pipeline'),
                 field='developerId',
+                # What the account lacks, not a malformed value: a malformed
+                # developer segment is refused with the same code and field
+                # (address.validate_segment), and must not read as this
+                requires='developerId',
             )
         control.developer_id = developer_id
         # The app the run is started for: a dev run's only. A published rung
@@ -5289,13 +5326,16 @@ class TaskServer(DAPBase):
             control: The registered control.
 
         Returns:
-            ``{project_id, source, controlId, runKind, eventTime}``, plus
-            ``teamId``, ``userId`` and ``audience`` where the control has them.
+            ``{project_id, source, address, rung, version?, pinned?,
+            controlId, runKind, eventTime}``, plus ``teamId``, ``userId``
+            and ``audience`` where the control has them.
         """
-        # Step 1: what names the run and when this was said
+        # Step 1: what names the run (its full address, rung and version:
+        # TaskControl.run_identity) and when this was said
         identity: Dict[str, Any] = {
             'project_id': control.project_id or '',
             'source': control.source or '',
+            **control.run_identity(),
             'controlId': control.key,
             'runKind': control.run_kind,
             'eventTime': time.time(),

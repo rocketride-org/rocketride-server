@@ -747,6 +747,7 @@ async def test_on_rrext_get_tasks_filters_to_caller_and_running_only():
             owner_id=owner_id,
             owner=f'={owner_kind}/{owner_id}',
             pinned_version=None,
+            run_identity=lambda: {'address': token, 'rung': 'team' if run_kind == 'deploy' else 'spec'},
             audience=f'=team/{team_id}' if run_kind == 'deploy' else '',
             source='src',
             pipeline={'name': 'my-pipeline', 'description': 'desc'},
@@ -807,6 +808,7 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
         owner_id='user-1',
         owner='=user/user-1',
         pinned_version=None,
+        run_identity=lambda: {'address': 'acme.pipe.1', 'rung': 'spec'},
         audience='',
         source='my-source',
         pipeline=None,
@@ -839,7 +841,7 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
 _ORG = {'id': 'org-1', 'permissions': [], 'teams': [{'id': 'team-1', 'permissions': ['task.monitor']}]}
 
 
-def _published_control(publisher_org):
+def _published_control(publisher_org, *, version=None, pinned=False):
     """A running control of the caller's, serving through a publication of ``publisher_org`` (None: the caller's spec)."""
     from rocketride import TASK_STATE
 
@@ -849,6 +851,12 @@ def _published_control(publisher_org):
     deployment = (
         None if publisher_org is None else DeploymentRef(org_id=publisher_org, team_id='@public', project_id='docBrain')
     )
+    # Where the run lives, as TaskControl.run_identity tells it (test_run_identity.py pins the real one)
+    identity = {'address': 'acme.docBrain.webhook_1', 'rung': 'public' if deployment else 'spec'}
+    if deployment and version is not None:
+        identity['version'] = version
+        if pinned:
+            identity['pinned'] = True
     return SimpleNamespace(
         address='acme.docBrain.webhook_1',
         control_id=CONTROL_ID,
@@ -858,7 +866,8 @@ def _published_control(publisher_org):
         owner_kind='user',
         owner_id='user-1',
         owner='=user/user-1',
-        pinned_version=None,
+        pinned_version=version if pinned else None,
+        run_identity=lambda: identity,
         audience='@public' if deployment else '',
         source='webhook_1',
         pipeline={'name': 'Doc brain', 'components': [{'id': 'webhook_1', 'provider': 'webhook'}]},
@@ -899,6 +908,29 @@ async def test_the_task_list_withholds_the_source_of_another_orgs_published_pipe
 
     assert [row['pipeline'] is not None for row in rows] == [True, False]
     assert rows[1]['name'] == 'Doc brain' and rows[1]['address'] == 'acme.docBrain.webhook_1'
+
+
+@pytest.mark.asyncio
+async def test_the_task_list_tells_a_runs_rung_version_and_pin_as_its_events_do():
+    """One meaning in every list: ``version`` is the version SERVED, and ``pinned`` says the caller pinned it."""
+    server = MagicMock()
+    server._task_control = {
+        'spec': _published_control(None),
+        'published': _published_control('org-1', version=3),
+        'pinned': _published_control('org-1', version=3, pinned=True),
+    }
+    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=_ORG), server=server)
+
+    rows = (await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks']
+
+    # A spec run serves no version; a publication's run names the one it
+    # serves; only a `:N` run is pinned (and only its version opens a pinned
+    # run's own monitor key and log stream)
+    assert [(row['rung'], row['version'], row['pinned']) for row in rows] == [
+        ('spec', None, False),
+        ('public', 3, False),
+        ('public', 3, True),
+    ]
 
 
 # ---------------------------------------------------------------------------

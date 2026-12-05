@@ -30,6 +30,12 @@
 # serving path server builds use) plus ONE public publish binding (a pure
 # pointer). Once an app has rail rows, apps.json loses authority for it.
 #
+# A seeded version also records its PIPES (R303), the way a deploy does:
+# the app build copies each app's *.pipe files into the folder BESIDE its
+# bundle (static/apps/<app_id>.source/, never served), and the seed lists
+# them as metadata.pipes and writes their bytes into the version's source/
+# tree, so the app can run its own pipes by reference.
+#
 # Everything here runs through the account's UPPER-LEVEL deploy/publish
 # functions (deployments_versions / deployments_publish / publish_get /
 # publish_set), so the SAME code seeds the SaaS DB edition and the OSS
@@ -47,7 +53,7 @@ import json
 import os
 import sys
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from rocketlib import debug
 
@@ -66,6 +72,15 @@ SYSTEM_ACTOR = {'userId': None, 'display': 'Platform', 'email': ''}
 
 # The public audience every seed binds to (the store rung).
 PUBLIC_AUDIENCE = {'type': 'public', 'id': ''}
+
+# The suffix of the folder beside an app's bundle that holds its pipes
+# (scripts/lib/registerApp.js writes it): static/apps/<app_id>.source/.
+SOURCE_SUFFIX = '.source'
+
+# How a pipe's path enters the bundle digest. A bundle file's relative path
+# never starts with '..', so a pipe never digests the same as a bundle file
+# of the same name.
+_SOURCE_DIGEST_PREFIX = '../source/'
 
 
 # =============================================================================
@@ -127,13 +142,117 @@ def _local_bundle_root(app_id: str) -> str:
     return os.path.join(os.path.dirname(sys.executable), 'static', 'apps', app_id)
 
 
+def _local_source_root(app_id: str) -> str:
+    """
+    Where the app build puts an app's pipes: ``<engine_dir>/static/apps/<app_id>.source/`` (R303).
+
+    BESIDE the bundle folder, never inside it: the bundle folder is what the
+    seed copies into the version's servable ``dist/``, and a pipe is source,
+    not something served. Derived from ``_local_bundle_root`` so the two
+    folders always sit side by side.
+
+    Args:
+        app_id: The app's registry name.
+
+    Returns:
+        The folder's path.
+    """
+    return _local_bundle_root(app_id) + SOURCE_SUFFIX
+
+
+def _tree_files(root: str) -> List[Tuple[str, str]]:
+    """
+    Every file under a folder, walked in sorted order, so every pod walks one build the same way.
+
+    Args:
+        root: The folder.
+
+    Returns:
+        ``[(path relative to root with '/' separators, absolute path)]``.
+
+    Raises:
+        OSError: When a directory under ``root`` cannot be listed. ``os.walk``
+            skips such a directory unless told otherwise, which would digest or
+            record only the readable part of the tree.
+    """
+
+    def unreadable_dir(exc: OSError) -> None:
+        raise exc
+
+    found: List[Tuple[str, str]] = []
+    for dirpath, dirs, files in os.walk(root, onerror=unreadable_dir):
+        dirs.sort()
+        for filename in sorted(files):
+            abs_path = os.path.join(dirpath, filename)
+            found.append((os.path.relpath(abs_path, root).replace(os.sep, '/'), abs_path))
+    return found
+
+
+def local_source_files(app_id: str) -> List[Tuple[str, bytes]]:
+    """
+    The files of an app's source folder (``_local_source_root``), at their app-relative paths (R303).
+
+    Read once per seed: the records ``seed_app`` lists and the bytes it
+    writes into the version's ``source/`` tree are the same bytes.
+
+    Args:
+        app_id: The app's registry name.
+
+    Returns:
+        ``[(app-relative path, bytes)]`` in sorted order; ``[]`` when the app
+        ships no pipes (no folder).
+
+    Raises:
+        OSError: When the folder or one of its files cannot be read: a seed
+            must not record a pipe list that misses a pipe the app ships.
+    """
+    root = _local_source_root(app_id)
+    if not os.path.isdir(root):
+        return []
+    files: List[Tuple[str, bytes]] = []
+    for rel, abs_path in _tree_files(root):
+        with open(abs_path, 'rb') as handle:
+            files.append((rel, handle.read()))
+    return files
+
+
+def seed_pipes(source_files: List[Tuple[str, bytes]]) -> List[Dict[str, Any]]:
+    """
+    A seeded version's ``metadata.pipes``, from its source folder's files (R303).
+
+    Each ``*.pipe`` file is recorded by ``app_deploy.pipe_record``, the ONE
+    rule a deploy records its zip's pipes by, so a seeded pipe resolves by
+    reference exactly as a deployed one does.
+
+    Args:
+        source_files: ``local_source_files``'s ``[(app-relative path, bytes)]``.
+
+    Returns:
+        ``[{path, projectId, sha256}]``; ``[]`` for an app that ships no runnable pipe.
+    """
+    from ai.account.app_deploy import PIPE_SUFFIX, pipe_record
+
+    pipes: List[Dict[str, Any]] = []
+    for rel, raw in source_files:
+        if not rel.lower().endswith(PIPE_SUFFIX):
+            continue
+        record = pipe_record(rel, raw)
+        if record is not None:
+            pipes.append(record)
+    return pipes
+
+
 def bundle_digest(app_id: str) -> Optional[str]:
     """sha256 of an app's built bundle in the local static tree, or None when there is none.
 
     Covers each file's path relative to the bundle root and its bytes, walked
     in sorted order, so the same build gives the same digest on every pod and
-    a changed, added, removed or renamed file changes it. Seeded rows record
-    it as ``metadata.build.bundleSha256``; ``bundle_changed`` compares against it.
+    a changed, added, removed or renamed file changes it. The app's source
+    folder (``_local_source_root``, its pipes) is covered too, after the
+    bundle, so a change to a pipe alone reseeds the app (R303); an app that
+    ships no pipes digests exactly as it did before the folder existed.
+    Seeded rows record it as ``metadata.build.bundleSha256``;
+    ``bundle_changed`` compares against it.
 
     None means "no digest": no directory, an empty one (the copy would find no
     files and fail the seed), or a file or directory that can't be read. Callers
@@ -146,21 +265,19 @@ def bundle_digest(app_id: str) -> Optional[str]:
     digest = hashlib.sha256()
     found = False
 
-    def unreadable_dir(exc: OSError) -> None:
-        # os.walk skips a directory it can't list unless told otherwise, which
-        # would digest only the readable part of the bundle.
-        raise exc
-
     try:
-        for dirpath, dirs, files in os.walk(root, onerror=unreadable_dir):
-            dirs.sort()
-            for filename in sorted(files):
-                abs_path = os.path.join(dirpath, filename)
-                rel = os.path.relpath(abs_path, root).replace(os.sep, '/')
+        for rel, abs_path in _tree_files(root):
+            with open(abs_path, 'rb') as handle:
+                content = hashlib.sha256(handle.read()).digest()
+            digest.update(rel.encode('utf-8') + b'\0' + content)
+            found = True
+        # Pipes alone are nothing to serve: without a bundle there is no digest
+        source_root = _local_source_root(app_id)
+        if found and os.path.isdir(source_root):
+            for rel, abs_path in _tree_files(source_root):
                 with open(abs_path, 'rb') as handle:
                     content = hashlib.sha256(handle.read()).digest()
-                digest.update(rel.encode('utf-8') + b'\0' + content)
-                found = True
+                digest.update(f'{_SOURCE_DIGEST_PREFIX}{rel}'.encode('utf-8') + b'\0' + content)
     except OSError as exc:
         debug(f'[seed_apps] {app_id}: bundle digest unavailable: {exc}')
         return None
@@ -206,6 +323,27 @@ def _manifest_for_compare(manifest: Any) -> Dict[str, Any]:
     return {k: v for k, v in manifest.items() if k != 'entry'}
 
 
+def manifest_changed(metadata: Any, entry: Dict[str, Any]) -> bool:
+    """
+    Whether a seeded row's stored manifest differs from the app's apps.json entry.
+
+    The build writes the app's latest manifest into apps.json (its name,
+    ``mode``, ``billing`` and the rest), and none of that is in the bundle
+    tree the digest covers: an app turned free, repriced or renamed changes
+    no bundle file. Every change trigger therefore asks this beside the
+    digest.
+
+    Args:
+        metadata: The row's ``metadata`` (its ``manifest`` is what was seeded).
+        entry: The app's apps.json entry (the current manifest).
+
+    Returns:
+        True when the comparable fields differ.
+    """
+    stored = metadata.get('manifest') if isinstance(metadata, dict) else None
+    return _manifest_for_compare(stored) != _manifest_for_compare(entry)
+
+
 def seed_is_current(entry: Dict[str, Any], latest_row: Dict[str, Any]) -> bool:
     """Whether the latest rail row still matches the local build output.
 
@@ -229,7 +367,7 @@ def seed_is_current(entry: Dict[str, Any], latest_row: Dict[str, Any]) -> bool:
     if local is None:
         return True
     metadata = latest_row.get('metadata') if isinstance(latest_row.get('metadata'), dict) else {}
-    if _manifest_for_compare(metadata.get('manifest')) != _manifest_for_compare(entry):
+    if manifest_changed(metadata, entry):
         return False
     build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
     return str(build.get('bundleSha256') or '') == local
@@ -281,6 +419,38 @@ async def copy_bundle_to_store(app_id: str, artifact_path: str) -> int:
     return count
 
 
+async def copy_source_to_store(app_id: str, artifact_path: str, source_files: List[Tuple[str, bytes]]) -> int:
+    """
+    Write an app's source folder INTO the file store, at the version's ``source/`` tree (R303).
+
+    The same place a deploy unpacks its zip, ``<content_dir>/source/<path>``,
+    which is where ``app_pipe.resolve_app_pipe`` reads a pipe by reference
+    and checks it against the version's ``metadata.pipes``. ``source/`` lies
+    outside the ``dist/`` serving tree, so no serving route reaches it.
+
+    Args:
+        app_id: The app's registry name (for the log line).
+        artifact_path: The registry version's artifact path.
+        source_files: ``local_source_files``'s ``[(app-relative path, bytes)]``.
+
+    Returns:
+        The file count written (0 when the app ships no pipes or the row has no artifact path).
+    """
+    # Nothing to write: return before touching the store
+    if not source_files or not artifact_path:
+        return 0
+
+    from ai.account.deployment_backend import artifact_content_dir
+    from ai.account.store import Store
+
+    dest_root = f'{artifact_content_dir(artifact_path)}/source'
+    store = Store.instance()._store
+    for rel, data in source_files:
+        await store.write_bytes(f'{dest_root}/{rel}', data)
+    debug(f'[seed_apps] copied {len(source_files)} source file(s) for {app_id} -> {dest_root}')
+    return len(source_files)
+
+
 async def seed_app(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict[str, Any]) -> Dict[str, Any]:
     """
     Mint one apps.json entry as a fresh, pre-approved rail version.
@@ -293,6 +463,20 @@ async def seed_app(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict
     path retries the copy on a later run. Binding
     the version to an audience is deliberately the CALLER's job — each
     edition records visibility its own way.
+
+    The version records its pipes as a deploy does (R303): the app's source
+    folder (``static/apps/<app_id>.source/``) is read once, listed as
+    ``metadata.pipes`` through ``app_deploy.pipe_record`` and written into
+    the version's ``source/`` tree, so ``resolve_app_pipe`` loads a seeded
+    app's pipe by reference. Whoever the public binding serves the app to
+    may run that app's ``rocketride.*`` pipes by reference, charged to the
+    caller (Status's ruling; no gate beyond the serving verdict).
+
+    Rollout: versions seeded before R303 carry no ``metadata.pipes``, so
+    their pipes stay refused by reference until one ``saas:seed --reseed``
+    (OSS: the next engine start). The bundle digest now covers the source
+    folder, so every app that ships a pipe reads as changed and gains a
+    version that records them.
 
     Args:
         account: The active Account (either edition).
@@ -317,6 +501,12 @@ async def seed_app(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict
     digest = bundle_digest(app_id)
     if digest:
         build['bundleSha256'] = digest
+    # The app's pipes, read ONCE (R303): the records published below and the
+    # bytes written into source/ after it are the same bytes, so the digest a
+    # by-reference run checks always matches what was written. An unreadable
+    # folder raises here, before any row is minted: a version must not record
+    # a pipe list that misses a pipe the app ships.
+    source_files = local_source_files(app_id)
     registered = await account.deployments_publish(
         org_id,
         app_id,
@@ -326,11 +516,13 @@ async def seed_app(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict
         # build.status 'ok': the seed's dist/ is populated by the copy below
         # from an already-built static tree, so seeded versions pass the SAME
         # built gate server builds do (no special-casing anywhere downstream).
-        metadata={'manifest': manifest, 'build': build},
+        metadata={'manifest': manifest, 'build': build, 'pipes': seed_pipes(source_files)},
         state='ready',
     )
+    artifact_path = str(registered.get('artifactPath') or '')
     try:
-        copied = await copy_bundle_to_store(app_id, str(registered.get('artifactPath') or ''))
+        copied = await copy_bundle_to_store(app_id, artifact_path)
+        await copy_source_to_store(app_id, artifact_path, source_files)
     except Exception as exc:
         # A copy that dies partway leaves a HALF-written dist/, which is as
         # unservable as an empty one — the row must never keep the 'ok' it was
@@ -400,13 +592,15 @@ def public_serves_user_deploy(rows: List[Dict[str, Any]], public: Optional[Dict[
 
 
 async def bundle_changed(account: Any, org_id: str, entry: Dict[str, Any]) -> bool:
-    """Whether this pod's built bundle differs from the one the app was last seeded with.
+    """Whether this pod's build of the app differs from the one it was last seeded with.
 
     The policy behind an orchestrator's changed-only re-seed: force an app
     only when its build changed, so an unchanged app does not gain a version
-    on every deploy. Compares the local bundle digest with ``bundleSha256``
-    on the newest SEED row; user deploys of the same id are not seeds and
-    are ignored. A seed row without a digest counts as changed: either it
+    on every deploy. The build is the bundle tree AND the manifest it wrote
+    into apps.json: the newest SEED row's stored manifest is compared with
+    the entry (``manifest_changed``: an app turned free or repriced changes
+    no bundle file), then the local bundle digest with its ``bundleSha256``.
+    User deploys of the same id are not seeds and are ignored. A seed row without a digest counts as changed: either it
     predates the field (one re-seed records a digest), or its build failed
     and was stamped without one, so the next deploy retries the seed.
 
@@ -431,6 +625,8 @@ async def bundle_changed(account: Any, org_id: str, entry: Dict[str, Any]) -> bo
     if public_serves_user_deploy(rows, public):
         return False
     metadata = seeds[0].get('metadata') if isinstance(seeds[0].get('metadata'), dict) else {}
+    if manifest_changed(metadata, entry):
+        return True
     build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
     return build.get('bundleSha256') != local
 
@@ -533,13 +729,27 @@ async def seed_manifest_app(
                     if str(row.get('comment') or '') != SEED_COMMENT:
                         continue
                     try:
-                        if await copy_bundle_to_store(app_id, str(row.get('artifactPath') or '')) > 0:
+                        artifact_path = str(row.get('artifactPath') or '')
+                        if await copy_bundle_to_store(app_id, artifact_path) > 0:
+                            # The source folder rides along (R303). The row's
+                            # pipes were listed when it was minted: a pipe
+                            # whose bytes changed since fails its digest at
+                            # run time and is refused, never run.
+                            source_files = local_source_files(app_id)
+                            await copy_source_to_store(app_id, artifact_path, source_files)
                             # The retried copy serves the CURRENT local tree,
                             # so the heal stamp carries its digest — the
-                            # change baseline.
+                            # change baseline. Not when the row's pipes are
+                            # not the folder's (listed from an older tree, or
+                            # before seeds recorded pipes): no digest reads
+                            # as changed, so the next changed-only reseed
+                            # mints a version that records them. A row with
+                            # no list and an app with no pipes agree: neither
+                            # has a pipe to run.
                             stamp = {'status': 'ok', 'seeded': True, 'endedAt': time.time()}
                             digest = bundle_digest(app_id)
-                            if digest:
+                            metadata = row.get('metadata') if isinstance(row.get('metadata'), dict) else {}
+                            if digest and (metadata.get('pipes') or []) == seed_pipes(source_files):
                                 stamp['bundleSha256'] = digest
                             await account.deployments_set_build(org_id, app_id, int(row.get('version', 0)), stamp)
                             row.setdefault('metadata', {})['build'] = stamp

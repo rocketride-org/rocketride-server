@@ -47,7 +47,7 @@ import type { TaskLifecycleEvent } from './sidebar/taskFold';
 import type { TaskStatus, ViewState } from './types';
 import { PIPELINE_PARTITION } from './types';
 import type { TaskEventMessage, TaskEventSession, TaskTimeline } from './panels/development/hooks/useTaskEvents';
-import { showGate } from './panels/development/hooks/showRelay';
+import { playGate, showGate } from './panels/development/hooks/showRelay';
 import { DeploymentRecordPanel, TeamDeploymentRecordPanel } from './panels/deploy';
 import type { DeploySnapshot } from './panels/deploy';
 import { sourceKindIn } from './panels/deploy/sourceKind';
@@ -118,7 +118,9 @@ export interface IPipelineEditorHost {
 	revert?(): void | Promise<void>;
 	/** Awaited save for the publish flow — MUST reject on failure so a
 	 *  failed save aborts the publish (a host whose publish path saves
-	 *  internally resolves immediately). */
+	 *  internally resolves immediately). A save the user dropped while it
+	 *  waited its turn rejects with SaveDroppedError: the publish stops, and
+	 *  the panel shows no failure for it. */
 	saveDocument(): Promise<void>;
 	/** Publishes the SAVED document to the registry. */
 	publish(comment: string, deployTo?: string): Promise<void>;
@@ -661,15 +663,22 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				const showId = ++shows;
 				offEvents?.();
 				offEvents = cm.handle(`log.event.${sessionId}`, showGate(showId, cb));
-				// Resolves once the position is reached and delivery started
-				return cm.request('client.log.streamShow', { sessionId, pos, speed, showId } as never, { timeoutMs: REQUEST_TIMEOUT_MS }) as Promise<void>;
+				// Resolves once the position is reached and delivery started,
+				// however long the server takes: this request has no deadline of
+				// its own. Rejected by a short one while the show was still
+				// reaching, the caller would resume (a positionless play), which
+				// takes the transport from the show and delivers from the
+				// position before it into a fold the show had cleared.
+				return cm.request('client.log.streamShow', { sessionId, pos, speed, showId } as never, { timeoutMs: 0x7fffffff }) as Promise<void>;
 			},
 			seek: (pos) => call<void>('seek', [pos]),
 			getStatus: () => call<Record<string, unknown> | null>('getStatus', []),
 			getTrace: (traceId) => call<{ events: TaskEventMessage[] }>('getTrace', [traceId]),
 			play: (pos, speed, cb) => {
+				// A resume takes what the show it resumes still has in flight; a
+				// play with a position takes only its own events (playGate)
 				offEvents?.();
-				offEvents = cm.handle(`log.event.${sessionId}`, (item) => cb(item as { event: TaskEventMessage }));
+				offEvents = cm.handle(`log.event.${sessionId}`, playGate(pos === undefined && shows > 0 ? shows : null, cb));
 				// LONG-LIVED by contract: the promise resolves at STREAM
 				// COMPLETION — give it the maximum timer budget.
 				return cm.request('client.log.streamPlay', { sessionId, pos: pos === undefined ? null : pos, speed } as never, { timeoutMs: 0x7fffffff }) as Promise<void>;

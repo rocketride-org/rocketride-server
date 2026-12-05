@@ -55,23 +55,35 @@ rules, a connect query whose decoded name or value holds a control character
 is refused before any rule is tried (``bad_query``). A refusal on the
 handshake rejects it (1008, which the engine sees as a 403) before the
 engine's socket is accepted and before anything reaches the provider. A frame type's
-handshake has no grant yet, so a rule naming ``$scopes`` is left out there;
-each grant a frame resolves checks the connect URL again with its targets
-before its key is written, and a refusal then closes the socket (1008) with
-that frame unsent.
+handshake has no grant yet, so a deny rule naming ``$scopes`` is left out
+there, and an allow rule naming it lets through any connect URL of its shape,
+``$scopes`` standing for any one-segment name, beside the plain allow rules
+(:func:`_handshake_type`); each grant a frame resolves checks the
+connect URL again with its targets against every rule before its key is
+written, and a refusal then closes the socket (1008) with that frame unsent.
+
+Once the provider answers the handshake, nothing the socket keeps open holds
+a key written into it: the connect URL and headers that httpx and httpcore
+keep with the upgraded response are left without the query, the url
+placement's prefix and the header placements (:func:`_connect_upstream`).
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+import secrets
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote, urlencode, parse_qsl, urlsplit
 
 import anyio
+import httpcore
 import httpx
 from fastapi import FastAPI, WebSocket
-from httpx_ws import WebSocketDisconnect, WebSocketNetworkError, aconnect_ws
+from httpx_ws import AsyncWebSocketSession, WebSocketDisconnect, WebSocketNetworkError, WebSocketUpgradeError
 from wsproto.events import BytesMessage, CloseConnection, TextMessage
 from wsproto.utilities import LocalProtocolError
 
@@ -88,6 +100,7 @@ from .http_relay import (
 )
 from .identity import EngineRef, Grant, Identity, IdentityError
 from .label import BINDING_HEADER, LabelError, parse_binding, parse_label
+from .rules import ANY_TARGETS, SCOPES, RuleSet
 
 _log = logging.getLogger(__name__)
 
@@ -471,8 +484,14 @@ def install_websocket_relay(
             """
             check_request(provider, targets, 'GET', node_path, sent, query)
 
+        # A frame type's handshake has no grant, so a deny rule naming $scopes
+        # is left out, and an allow rule naming it is judged by its shape
+        # beside the plain ones (R185); the frames' check is the type's whole rule set
         try:
-            check_connect(grant.targets if grant else ())
+            if grant is not None:
+                check_connect(grant.targets)
+            else:
+                check_request(_handshake_type(provider), (), 'GET', node_path, sent, query)
         except Refused as refused:
             await websocket.close(code=POLICY_VIOLATION, reason=refused.code)
             return
@@ -499,11 +518,19 @@ def install_websocket_relay(
         # the bytes the engine sent: the server read them as latin-1, and httpx
         # writes a str value in ASCII, failing on any byte above 0x7f. The
         # connection's credential is ASCII already (render_auth), so nothing
-        # here fails to encode
+        # here fails to encode. What outlives the handshake holds the connect
+        # URL without its query or url prefix, and no header placement
         wire = httpx.Headers([(name.encode('latin-1'), value.encode('latin-1')) for name, value in headers])
         registration: Optional[int] = None
         try:
-            async with aconnect_ws(url, client, headers=wire, subprotocols=subprotocols or None) as upstream:
+            async with _connect_upstream(
+                client,
+                url,
+                wire,
+                subprotocols,
+                shown=f'{_ws_origin(origin)}{node_path}',
+                forget=[placement.name for placement in provider.placements('header')],
+            ) as upstream:
                 # Step 7b: a handshake key's socket is registered before it is
                 # accepted, so a cut closes it from here on; one cut while the
                 # provider's socket opened is refused (a 403 to the engine)
@@ -519,13 +546,10 @@ def install_websocket_relay(
                 if not provider.frames:
                     # Step 8: a handshake placement's key is spent once the
                     # socket is open: nothing more is checked or sent with it,
-                    # so this frame lets go of everything that holds it, and
-                    # the handshake's headers that httpx-ws keeps for the
-                    # socket's life (the same Headers object, and the request
-                    # its response holds) lose the type's header slots. A key
-                    # in a query or url placement stays in httpx-ws's own copy
-                    # of the connect URL until the socket closes
-                    _forget_handshake_headers(provider, wire, upstream)
+                    # so this frame lets go of everything that holds it. The
+                    # requests httpx and httpcore keep for the socket's life
+                    # were left keyless as the handshake was answered
+                    # (_connect_upstream)
                     del grant, rendered, headers, sent, query, pairs, url, wire, path_prefix
                     frame_check = check_connect = None
                 await _pump(websocket, upstream, provider, engine, identity, frame_check, revoked)
@@ -550,32 +574,150 @@ def install_websocket_relay(
                 cuts.untrack(registration)
 
 
-def _forget_handshake_headers(provider: CredentialType, wire: httpx.Headers, upstream: Any) -> None:
+def _handshake_type(provider: CredentialType) -> CredentialType:
     """
-    Take the type's header slots out of the upstream handshake's headers that outlive the handshake.
+    The type a frame type's handshake is judged as: an allow rule naming ``$scopes`` judged by its shape alone.
 
-    httpx-ws keeps the Headers object it was given (a local of its connect
-    generator) and the response, whose request holds a copy, for as long as
-    the socket is open. Neither is read again once the socket is open.
+    A frame type's handshake has no grant, so a rule naming ``$scopes`` has
+    no target to stand for and is left out. Left out of the allow list, it
+    refused every connect URL of a type whose allow rules all name them
+    (R185), and every URL of a mixed list that only it lets through. Before
+    a grant is known such a rule can refuse only what it lets through for
+    no grant at all, so at the handshake ``$scopes`` stands for any text in
+    one segment (:data:`ANY_TARGETS`): ``^/open/($scopes)(/|$)`` lets any
+    ``/open/<name>`` through and nothing else, and the type's plain allow
+    rules, its deny rules, its path and its query are judged as ever. A deny
+    rule naming ``$scopes`` stays left out: it would refuse what a grant may
+    allow. Each frame's grant checks the whole rule set again, with its
+    targets, before its key is written (:func:`_substitute`).
 
     Args:
-        provider: The credential type, whose header placements hold the key.
-        wire: The headers the handshake was sent with.
-        upstream: The provider's socket (httpx-ws), whose ``response`` holds the request.
+        provider: The credential type.
+
+    Returns:
+        ``provider`` itself, unless it is a frame type whose allow list names
+        ``$scopes``: then the same type with ``$scopes`` in those allow rules
+        standing for any one-segment text.
     """
-    names = [placement.name for placement in provider.placements('header')]
-    held = [wire]
-    response = getattr(upstream, 'response', None)
-    if response is not None:
-        try:
-            held.append(response.request.headers)
-        except RuntimeError:
-            # a response built with no request holds no copy
-            pass
-    for headers in held:
-        for name in names:
-            if name in headers:
-                del headers[name]
+    rules = provider.rules
+    if not provider.frames or rules.allow is None or not any(rule.url and SCOPES in rule.url for rule in rules.allow):
+        return provider
+    allow = tuple(
+        replace(rule, url=rule.url.replace(SCOPES, ANY_TARGETS)) if rule.url and SCOPES in rule.url else rule
+        for rule in rules.allow
+    )
+    return replace(provider, rules=RuleSet(allow, rules.deny, rules.scoped, rules.patterns))
+
+
+@asynccontextmanager
+async def _connect_upstream(
+    client: httpx.AsyncClient,
+    url: str,
+    headers: httpx.Headers,
+    subprotocols: Sequence[str],
+    *,
+    shown: str,
+    forget: Sequence[str],
+) -> AsyncIterator[AsyncWebSocketSession]:
+    """
+    Open the provider's socket as httpx-ws's ``aconnect_ws`` does, keeping no copy of the key once it is sent (R287).
+
+    The request is the one ``aconnect_ws`` (httpx-ws 0.10) sends: a ``GET``
+    on the client, streamed, with the WebSocket handshake's own headers
+    written over the given ones; the session is its default
+    ``AsyncWebSocketSession`` with its defaults, closed with the response.
+    An answer other than 101 raises ``WebSocketUpgradeError`` with the
+    response, and the client's own errors pass through, as there. What
+    differs is what outlives the handshake: ``aconnect_ws`` keeps the
+    connect URL and the headers in its generators' frames, and httpx and
+    httpcore keep the request, URL and headers, for as long as the upgraded
+    response is open, which is the socket's life. A key in a query or url
+    placement lives in that URL, one in a header placement in those headers.
+    Here this frame lets go of both once the request is sent, and each kept
+    request is left holding ``shown`` and no header in ``forget``. httpcore's
+    request is the one its ``trace`` extension names as it sends the headers.
+    The context manager the caller's ``async with`` holds keeps this call's
+    arguments only until it is entered: ``contextlib``'s
+    ``_AsyncGeneratorContextManager.__aenter__`` deletes them first (Python
+    3.10 and later), and the caller drops its own URL and headers once a
+    handshake key's socket is open.
+
+    Args:
+        client: The HTTP/1.1 upstream client.
+        url: The connect URL, which may hold the key.
+        headers: The upstream handshake's headers, which may hold the key;
+            the handshake's own are written over them, as ``aconnect_ws`` writes them.
+        subprotocols: The subprotocols offered; none sends no ``sec-websocket-protocol``.
+        shown: The connect URL without a key: what the kept requests are left holding.
+        forget: The type's header placements, taken out of the kept requests.
+
+    Yields:
+        The provider's socket.
+
+    Raises:
+        WebSocketUpgradeError: The provider answered with anything but 101.
+    """
+    kept: List[httpcore.Request] = []
+
+    async def trace(event: str, info: Dict[str, Any]) -> None:
+        # httpcore hands over the request it keeps while the response is open
+        held = info.get('request')
+        if isinstance(held, httpcore.Request) and all(held is not seen for seen in kept):
+            kept.append(held)
+
+    # Step 1: the handshake's own headers over the given ones, as httpx-ws
+    # writes them (its _get_headers), then the request, sent streamed
+    handshake = {
+        'connection': 'upgrade',
+        'upgrade': 'websocket',
+        'sec-websocket-key': base64.b64encode(secrets.token_bytes(16)).decode('utf-8'),
+        'sec-websocket-version': '13',
+    }
+    if subprotocols:
+        handshake['sec-websocket-protocol'] = ', '.join(subprotocols)
+    headers.update(handshake)
+    request = client.build_request('GET', url, headers=headers, extensions={'trace': trace})
+    del url, headers
+    response = await client.send(request, stream=True)
+    del request
+    try:
+        # Step 2: the key is on the wire; what stays open with the socket holds none of it
+        _forget_request(response, kept, shown, forget)
+        kept.clear()
+        if response.status_code != 101:
+            raise WebSocketUpgradeError(response)
+        async with AsyncWebSocketSession(response.extensions['network_stream'], response=response) as session:
+            yield session
+    finally:
+        await response.aclose()
+
+
+def _forget_request(
+    response: httpx.Response, kept: Sequence[httpcore.Request], shown: str, forget: Sequence[str]
+) -> None:
+    """
+    Leave the handshake's requests that outlive it holding a keyless URL and no header placement.
+
+    httpx's request is the response's own; httpcore's is held by its pool
+    and its connection's response stream until the response closes. Neither
+    is sent again; httpcore reads only its scheme, host and port, which stay.
+
+    Args:
+        response: The handshake's response, whose ``request`` is httpx's.
+        kept: httpcore's requests for it.
+        shown: The connect URL without a key.
+        forget: The header names to take out.
+    """
+    names = {name.lower() for name in forget}
+    keyless = httpx.URL(shown)
+    request = response.request
+    request.url = keyless
+    for name in names:
+        if name in request.headers:
+            del request.headers[name]
+    for held in kept:
+        held.url = httpcore.URL(scheme=held.url.scheme, host=held.url.host, port=held.url.port, target=keyless.raw_path)
+        held.headers = [(name, value) for name, value in held.headers if name.decode('latin-1').lower() not in names]
 
 
 async def _close_quietly(websocket: WebSocket, code: int, reason: str) -> None:

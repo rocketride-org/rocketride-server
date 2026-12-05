@@ -390,9 +390,14 @@ def task_file_path(argv: Sequence[str]) -> Optional[str]:
 
 def node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway']:
     """
-    This engine's egress proxy, from the ``egress`` section of its task file (egress proxy plan §2).
+    This engine's egress proxy, from the ``egress`` section of its launch line, else of its task file (egress proxy plan §2).
 
-    The file is read here because nothing else has it yet: ``rocketlib.getTask()``
+    The server's launch puts the section, this launch's token included, on
+    the launch line the engine read from its stdin at start-up (R294), and
+    the engine hands it over in memory (``engLib.launchEgress()``): the task
+    file holds the addresses only. The file is read only for a task without
+    a launch line (an engine started by hand with a task file of its own).
+    It is read here because nothing else has it yet: ``rocketlib.getTask()``
     answers only on the engine's main task thread inside the task's window,
     which opens when ``processArguments`` runs, after this server started.
     Only the section is kept; the rest of the file is dropped at return.
@@ -401,25 +406,38 @@ def node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway'
         argv: The command line; ``sys.argv`` when None.
 
     Returns:
-        The gateway, or None when there is no readable task file, it names no
-        proxy (the proxy is off, or this runtime is not wired to it yet), or
-        its section is not usable (warned). Without one, ``self.server``
-        raises ``GatewayError``: a node fails closed, never around the proxy.
+        The gateway, or None when there is no launch line's section and no
+        readable task file, the file names no proxy (the proxy is off, or this
+        runtime is not wired to it yet), the file says a launch line is due
+        (its section is the line's alone), or the section is not usable
+        (warned). Without one, ``self.server`` raises ``GatewayError``: a
+        node fails closed, never around the proxy.
     """
-    # Step 1: the task file, if this process was started with one
-    path = task_file_path(sys.argv if argv is None else argv)
-    if path is None:
-        return None
-    try:
-        with open(path, 'r', encoding='utf-8') as f:
-            task = json.load(f)
-    except (OSError, ValueError) as e:
-        debug(f'egress: no task file to read the proxy from ({type(e).__name__})')
-        return None
-    if not isinstance(task, dict) or task.get('egress') is None:
-        return None
+    # Step 1: the launch line's section, held by the engine in memory
+    section = engLib.launchEgress()
+    if section is not None:
+        task: Any = {'egress': section}
+    else:
+        # Step 2: no line: the task file, if this process was started with one
+        path = task_file_path(sys.argv if argv is None else argv)
+        if path is None:
+            return None
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                task = json.load(f)
+        except (OSError, ValueError) as e:
+            debug(f'egress: no task file to read the proxy from ({type(e).__name__})')
+            return None
+        if not isinstance(task, dict) or task.get('egress') is None:
+            return None
 
-    # Step 2: the gateway; imported only now, so an engine with no proxy never
+        # A task whose secrets ride a launch line has no token in its file:
+        # the engine holds no line for it, and refuses the task when it loads
+        if task.get('launchLine') is not None:
+            debug('egress: the task file expects a launch line this engine does not hold; no proxy')
+            return None
+
+    # Step 3: the gateway; imported only now, so an engine with no proxy never
     # loads the egress client and its dependencies
     from ai.egress.client import EgressConfigError, NodeGateway, set_binding_source
 
@@ -427,7 +445,7 @@ def node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway'
         gateway = NodeGateway.from_task(task)
     except EgressConfigError as e:
         # The messages name a field or a listener, never the token
-        warning(f'egress: the task file names a proxy this engine cannot use: {e}')
+        warning(f'egress: the engine names a proxy it cannot use: {e}')
         return None
 
     # Step 3: every request to the proxy names the binding of the request

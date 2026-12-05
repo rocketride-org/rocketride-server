@@ -829,6 +829,66 @@ def test_a_provider_flooding_empty_data_frames_loses_its_connection_and_the_call
         listener.close()
 
 
+def test_a_provider_lost_after_its_answer_began_ends_the_call_unavailable_as_a_direct_channel_would(stack):
+    """
+    The pymilvus question: the provider sends its response headers and then its connection ends.
+
+    A direct grpcio channel reports that UNAVAILABLE (its transport closed under the call), which
+    pymilvus's retry decorator retries; the relay ends the call with trailers of UNAVAILABLE, never a
+    reset with CANCEL, which grpcio reads as CANCELLED and no SDK retries.
+    """
+    listener = socket.create_server(('127.0.0.1', 0))
+
+    def serve():
+        raw, _ = listener.accept()
+        conn = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False, header_encoding=None))
+        conn.initiate_connection()
+        raw.sendall(conn.data_to_send())
+        raw.settimeout(10)
+        try:
+            while True:
+                data = raw.recv(65536)
+                if not data:
+                    return
+                events = conn.receive_data(data)
+                raw.sendall(conn.data_to_send())
+                if any(isinstance(event, h2.events.RequestReceived) for event in events):
+                    stream_id = next(e.stream_id for e in events if isinstance(e, h2.events.RequestReceived))
+                    # a marker in its initial metadata: the client seeing it proves the answer began through the relay
+                    conn.send_headers(
+                        stream_id,
+                        [(b':status', b'200'), (b'content-type', b'application/grpc'), (b'x-answer', b'began')],
+                    )
+                    raw.sendall(conn.data_to_send())
+                    # The answer began; then the connection is gone, with no trailers. It ends with a FIN,
+                    # and what the relay still sends is read until it hangs up: a close with the request's
+                    # DATA unread can reset the socket and drop the headers before the relay reads them
+                    raw.shutdown(socket.SHUT_WR)
+                    while raw.recv(65536):
+                        pass
+                    return
+        except OSError:
+            return
+        finally:
+            raw.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    port = listener.getsockname()[1]
+    relay = GrpcRelay(identity=_Identity(f'http://127.0.0.1:{port}'), types=_types(), allow_private=True)
+    relay_port = stack['core'].add_tcp_listener('grpc-lost-after-answer', relay.handle, '127.0.0.1').port
+    try:
+        with _channel(relay_port) as channel:
+            with pytest.raises(grpc.RpcError) as ended:
+                _unary(channel, '/pkg.Echo/Unary', timeout=20)
+        assert ended.value.code() == grpc.StatusCode.UNAVAILABLE
+        assert 'closed the connection' in ended.value.details()
+        # the after-the-answer branch, never the before-headers one (the same code and words, as a
+        # trailers-only refusal with no initial metadata): the provider's headers reached the client
+        assert dict(ended.value.initial_metadata() or ()).get('x-answer') == 'began'
+    finally:
+        listener.close()
+
+
 def test_a_header_list_past_the_limit_ends_the_connection(stack):
     sock, conn = _raw(stack['port'])
     with sock:

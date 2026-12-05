@@ -181,15 +181,16 @@ never collides with a served one.
 
 Two rules before anything else:
 
-- **pnpm is required — not npm.** The entire app toolchain (the wizard's
-  dependency install, the dev loop's watch reinstalls, the workspace
-  linking of the vendored `shell` package) runs `pnpm`. Make sure it is
+- **In a local checkout, pnpm is required — not npm.** The local app
+  toolchain (the wizard's dependency install, the dev loop's watch
+  reinstalls, the workspace linking of the vendored `shell` package) runs
+  `pnpm`. Make sure it is
   installed and on PATH (`npm install -g pnpm` once) before creating or
   building an app; running `npm install` in an app folder is never
   correct and can corrupt the workspace layout.
 - **Both platform packages are server-vendored — never registry
-  versions.** The platform downloads the connected server's own `shell`
-  and `rocketride` packages into `.rocketride/shell/` and
+  versions.** In a local checkout the platform downloads the connected
+  server's own `shell` and `rocketride` packages into `.rocketride/shell/` and
   `.rocketride/client/`, and apps pin them by `file:` spec. The npm
   registry's `rocketride` can lag the server badly; never replace either
   pin with a registry install. The server build enforces the same rule on
@@ -203,13 +204,14 @@ Two rules before anything else:
   and the vendored platform-package pins.
   Hand-rolled app folders fail in ways whose symptoms (blank preview,
   frozen HMR, share-negotiation errors) appear far from the cause.
-  Two front doors render the identical templates: the App Builder's New
-  App wizard (humans), and `client.deploy.createApp` (agents and
-  scripts). A `rocketride app create` CLI form also exists for CI
-  pipelines — but as an agent, prefer the API for everything.
+  Every front door renders the identical templates: the App Builder's New
+  App wizard (humans), `client.deploy.createApp` (Node.js agents and
+  scripts), a `rocketride app create` CLI form for CI pipelines, and any
+  scaffold tool your agent host provides. As an agent, use your host's
+  scaffold tool when it has one, and the API otherwise.
 
-  **Agent bootstrap — the platform pre-stages everything you need.** In
-  any workspace the extension has opened, `.rocketride/client/
+  **Agent bootstrap in a local checkout — the platform pre-stages
+  everything you need.** In any workspace the extension has opened, `.rocketride/client/
   rocketride.tgz` and `.rocketride/shell/shell.tgz` are vendored at boot
   (server-matched when connected, packaged fallbacks offline). Install
   the client from the local tarball — never from the npm registry, which
@@ -252,9 +254,9 @@ DocSplitLayout + DocTabs).
 
 The wizard assembles the app id from your organization's developer id plus
 the slug, validates it, and writes the app folder under `./apps` in your
-workspace. Dependencies install automatically through one shared
-`pnpm install` at the workspace root — all apps are workspace members
-sharing one `node_modules`.
+workspace. In a local checkout, dependencies install automatically through
+one shared `pnpm install` at the workspace root — all apps are workspace
+members sharing one `node_modules`.
 
 ### The scaffolded files
 
@@ -1073,8 +1075,9 @@ connection manager).
 ## Embedding Pipelines
 
 Apps ship pipelines as data and run them through the shared client. A
-pipeline file is JSON with a `.pipe` extension; the scaffold configures your
-build to import it directly:
+pipeline file is JSON with a `.pipe` extension. The scaffold's rsbuild
+config (the local dev server's build) and the server's deploy build both
+import it directly:
 
 ```typescript
 // The rsbuild config treats .pipe as JSON, and src/global.d.ts declares the
@@ -1161,8 +1164,33 @@ wins.
   `use({ pipeline, useExisting: true })` again through your app's client, which
   returns the live control.
 
-The browser has no filesystem — always pass `pipeline:` (the imported
-object), never `filepath:` (Node-only). Read
+### Your app's own pipe, by reference: `app`
+
+Instead of sending the imported pipeline, your app can name one of its
+deployed `.pipe` files: `use({ app: { pipe: 'pipelines/summarize.pipe' } })`
+(also `submit` and `validate`). The server loads the pipe from a deployed
+version of your app that it serves the user, so the run uses the connections
+the user's organization chose for your app. In an app loaded from a deployed
+version, your app's client fills `appId` and the version the shell loaded.
+The full rules are in `ROCKETRIDE_typescript_API.md` ("Running an app's own
+pipe by reference").
+
+- **In a dev preview, name the version yourself.** The server serves pipes
+  by reference only from deployed versions and holds no dev state. A dev
+  preview (App Builder, an `rrdev` page) runs code from no registry version,
+  so your app's client has no version to fill and refuses `app` without one,
+  before any request. To try a by-reference run from a preview, pass a
+  deployed version the server serves you:
+  `use({ app: { pipe: 'pipelines/summarize.pipe', version: 7 } })`. The pipe
+  that runs is that version's, not your workspace's edits; to run your
+  edits, send the pipeline (`use({ pipeline })`).
+- **A `local.<slug>` preview runs by body only.** A preview by an
+  organization with no developer id has no registry name, so it has no
+  deployed app to name: run its pipes with `use({ pipeline })`.
+
+The browser has no filesystem: a run that sends its pipeline's body passes
+`pipeline:` (the imported object), never `filepath:` (Node-only). A run
+by reference passes `app:` instead, as above. Read
 `ROCKETRIDE_PIPELINES.md` and `ROCKETRIDE_COMPONENT_REFERENCE.md`
 before authoring the `.pipe` content itself, and
 `ROCKETRIDE_typescript_API.md` for the full client reference.
@@ -1448,8 +1476,11 @@ fixed closing time because pipeline data requests extend it. The pieces:
 - **Identity without drift** — import the `.pipe` for its `project_id` (the
   scaffold's build treats `.pipe` as JSON) and address the service as
   `{ projectId, source, teamId }`. The import is identity only — the app
-  never calls `use()` on it. Listing the pipeline folder under
-  `appManifest.include` packs the definition with the app as provenance.
+  never calls `use()` on it. A Node SDK deploy (`addApp`) packs the
+  pipeline folder with the app as provenance when `appManifest.include`
+  lists it. The App Builder's deploy packs only the app folder and skips
+  `include`; there, keep the `project_id` as a constant in a `.ts` module
+  inside the app folder.
 - **Store the team NAME in settings, resolve the id at runtime** — names
   are portable across environments; a team GUID baked into a settings
   default dies on any other server. Resolve through the identity payload:
@@ -2115,7 +2146,7 @@ configs — are also re-exported type-only from `'shell'`, so
 `useSubscriptions()`, `useWorkspace()`, `usePrefs()`, `useShellEvent()`,
 `useAppComponent()`, `usePolling()`, `useDebouncedValue()`,
 `useAnnouncements()`, `useClickOutside()`, `useFixedPopupPosition()`,
-`useSidebarCollapsed()`, `useDashboardData()`, `useIframeBridge()`
+`useSidebarCollapsed()`, `useIframeBridge()`
 
 ### Client access & events
 
@@ -2141,7 +2172,7 @@ configs — are also re-exported type-only from `'shell'`, so
 `createActionsColumn`, `autoFormatter`, `badgeEl`, `buttonEl`, `avatarEl`,
 `monoEl`, `mutedEl`, `matchesSearch`, `formatDateValue`), `ChatView`,
 `MessageList`, `MarkdownRenderer`, `useChatMessages`, `ConnectionCard`,
-`ConnectionCardAdd`, `ConnectionManagerView`, `MonitorView`, `AccountView`,
+`ConnectionCardAdd`, `ConnectionManagerView`, `AccountView`,
 `EnvironmentView`, `CheckoutModal`, `PlanPicker`, `UpgradeModal`
 
 ### Styling, formatting, icons
