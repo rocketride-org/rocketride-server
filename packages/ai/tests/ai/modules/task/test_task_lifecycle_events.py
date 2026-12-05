@@ -918,7 +918,15 @@ async def test_a_traces_identity_in_the_analytics_is_the_seq_its_begin_was_deliv
         return writer
 
     engine._run_log_for = run_log_for
-    ts.broadcast_task_event = AsyncMock()
+    # What the analytics hold when the flow is first broadcast: a send that
+    # stalls there must not let a status go out without this trace
+    seen_at_broadcast = []
+
+    async def broadcast(**kwargs):
+        seen_at_broadcast.append(dict(engine._an_open_by_pipe.get(7) or {}))
+
+    ts.broadcast_task_event = AsyncMock(side_effect=broadcast)
+    engine._status_updated = False
 
     await engine.on_event(
         {
@@ -931,6 +939,8 @@ async def test_a_traces_identity_in_the_analytics_is_the_seq_its_begin_was_deliv
     flows = [event for event in writer.appended if event.get('event') == 'apaevt_flow']
     assert [event['body']['logSeq'] for event in flows] == [5001]
     assert engine._an_open_by_pipe[7]['beginSeq'] == 5001
+    assert seen_at_broadcast and seen_at_broadcast[0].get('beginSeq') == 5001
+    assert engine._status_updated is True
 
 
 @pytest.mark.asyncio
@@ -978,7 +988,7 @@ async def test_a_server_stop_completes_the_live_runs_recordings_first_and_goes_o
     ts = _server()
     order = []
 
-    async def end_runs():
+    async def end_runs(**kwargs):
         """The run-log close, failing as a store that is already gone would."""
         order.append('runs')
         raise RuntimeError('the store is gone')

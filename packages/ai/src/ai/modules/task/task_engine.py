@@ -2621,6 +2621,11 @@ class TaskEngine(DAPBase):
         # Block new operations (e.g. data requests) during teardown
         self._is_terminating = True
 
+        # This run's end is on its way: a server stop that finds its writers
+        # now lets this teardown write its own outcome (end_live_runs)
+        for writer in list(self._run_logs.values()):
+            writer.mark_ending()
+
         # What the run was before it ended decides what it becomes: a crash
         # after RUNNING leaves holders dormant, an end before it is a start
         # failure (plan 7.2)
@@ -3185,6 +3190,7 @@ class TaskEngine(DAPBase):
         self,
         type: EVENT_TYPE,
         message: Dict[str, Any] = None,
+        numbered: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         """
         Deliver one engine event to the controls it belongs to (plan 7.5), or to the ops stream.
@@ -3199,6 +3205,10 @@ class TaskEngine(DAPBase):
         Args:
             type: Event category for routing.
             message: Event payload.
+            numbered: Called with the body once its continuum seq is final
+                (it may be numbered again here, Step 4) and before anything
+                is broadcast: a caller's state that names the seq (the trace
+                analytics) is then current before any send can suspend.
         """
         # Step 1: the identity every task-scoped body carries (project_id +
         # source, the run classification) so clients filter uniformly by body
@@ -3227,6 +3237,8 @@ class TaskEngine(DAPBase):
         targets = self._route(type, event_name, body if isinstance(body, dict) else {})
         if not targets:
             self.stamp_log_event(message)
+            if numbered is not None and isinstance(body, dict):
+                numbered(body)
             await self._emit_ops(event_name, body)
             return
 
@@ -3256,6 +3268,9 @@ class TaskEngine(DAPBase):
         if isinstance(body, dict) and isinstance(body.get('logSeq'), int) and body['logSeq'] <= recorded_through:
             del body['logSeq']
         self.stamp_log_event(message)
+        # The caller's step that needs the FINAL seq, before anything below awaits
+        if numbered is not None and isinstance(body, dict):
+            numbered(body)
 
         # Step 5: one copy per receiving control, carrying its controlId (the
         # control's key string, ALB seam 3) and ITS identity, appended to THAT
@@ -4030,14 +4045,23 @@ class TaskEngine(DAPBase):
             # Build the derived flow event; build_event assigns its continuum
             # seq. It inherits the source trace message's time.
             flow = self.build_event('apaevt_flow', body=body, event_time=(message.get('body') or {}).get('eventTime'))
+
+            def fold(numbered: Dict[str, Any]) -> None:
+                """
+                Accumulate run analytics from the flow as it is DELIVERED.
+
+                Called once its seq is final and before any broadcast awaits:
+                for 'begin' the logSeq recorded and sent is the trace's
+                permanent identity (slowestDocs[].beginSeq names that seq),
+                and a stalled send can no longer let a status go out without
+                this trace. The status is marked dirty after the fold.
+                """
+                self._accumulate_analytics(operation, pipe_id, component_name, pipes, numbered)
+                self._status_updated = True
+
             # Forward off the event: its delivery may number it again
-            # (_forward_task_event, Step 4)
-            await self._forward_task_event(EVENT_TYPE.FLOW, flow)
-            # Accumulate run analytics from the derived flow as it was
-            # DELIVERED: its body carries the stamped eventTime, and for
-            # 'begin' the logSeq that was recorded and sent, the trace's
-            # permanent identity (slowestDocs[].beginSeq names that seq)
-            self._accumulate_analytics(operation, pipe_id, component_name, pipes, flow['body'])
+            # (_forward_task_event, Step 4), and folds it then
+            await self._forward_task_event(EVENT_TYPE.FLOW, flow, numbered=fold)
         # Handle real-time node-to-UI SSE messages (pass-through, no status tracking)
         elif event_type == 'apaevt_sse':
             await self._forward_task_event(EVENT_TYPE.SSE, message)

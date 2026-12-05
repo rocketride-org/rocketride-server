@@ -11,7 +11,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { developerOffer, developerOfferOf, developerStateOf, isDeveloperRequiredRefusal, lacksDeveloperId, REGISTER_DEVELOPER_ID } from './developerRequired';
+import { developerOffer, developerOfferOf, developerStateOf, isDeveloperRequiredRefusal, lacksDeveloperId, noteRegistered, REGISTER_DEVELOPER_ID } from './developerRequired';
+
+test('noteRegistered: an id just registered is the organization\'s before the account push arrives, and only that organization\'s', () => {
+	const stale = { organization: { id: 'org-registered', developerId: '', permissions: ['org.admin'] } };
+	assert.equal(developerStateOf(stale).developerId, '');
+	noteRegistered(stale, 'acme_labs');
+	// The snapshot still says none: the registration answers for it
+	assert.equal(developerStateOf(stale).developerId, 'acme_labs');
+	// Another organization is not given it
+	assert.equal(developerStateOf({ organization: { id: 'org-other', developerId: '', permissions: [] } }).developerId, '');
+	// The push, when it comes, is what is read
+	assert.equal(developerStateOf({ organization: { id: 'org-registered', developerId: 'acme_labs', permissions: [] } }).developerId, 'acme_labs');
+});
 
 test('developerStateOf: an organization that reports an empty id has NONE, and its admin may register; no organization is unknown', () => {
 	assert.deepEqual(developerStateOf({ organization: { developerId: '', permissions: ['org.admin'] } }), { developerId: '', canRegister: true });

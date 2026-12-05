@@ -308,6 +308,14 @@ def test_s3_is_no_such_key_error_recognises_class_name():
 
 
 @pytest.mark.asyncio
+async def test_azure_write_bytes_uploads_the_bytes_unchanged(azure_store, azure_mocks):
+    """Bytes from 0x80 up are uploaded as they are, never re-encoded as UTF-8 text."""
+    _, mock_blob = azure_mocks
+    await azure_store.write_bytes('seg/0.jsonl', b'\xff\x00\x80ok')
+    mock_blob.upload_blob.assert_called_once_with(b'\xff\x00\x80ok', overwrite=True)
+
+
+@pytest.mark.asyncio
 async def test_azure_read_file_with_metadata_returns_etag(azure_store, azure_mocks):
     """download_blob().readall() gives content; get_blob_properties().etag gives the version."""
     _, mock_blob = azure_mocks

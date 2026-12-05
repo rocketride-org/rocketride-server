@@ -3243,6 +3243,20 @@ async def test_a_crashed_listener_restarts_with_backoff_up_to_the_hourly_cap(cat
 
 
 @pytest.mark.asyncio
+async def test_a_stopping_server_restarts_no_crashed_listener(catalog, engines, restarts):
+    """Once the stop begins no listener restarts behind its seal: the crash leaves the holders dormant."""
+    ts = _server()
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0)
+
+    ts.stop_listener_restarts()
+    await _crash(listener.task)
+    await _settle(ts)
+
+    assert listener.dormant and listener.engine_state == 'stopped'
+    assert restarts.slept == [] and not ts._restart_tasks
+
+
+@pytest.mark.asyncio
 async def test_a_crashed_request_response_engine_waits_for_a_request(catalog, engines, restarts):
     """No ttl-0 holder: the crash leaves the holders dormant and nothing restarts on its own."""
     ts = _server()

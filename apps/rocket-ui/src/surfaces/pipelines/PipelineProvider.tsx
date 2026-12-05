@@ -58,7 +58,7 @@ import type { IAuthOffer } from 'shared/tools/pipelines/authRequired';
 import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
 import { openToolDocKey, openToolDocument, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import { play } from 'shared/tools/pipelines/playClient';
-import { developerStateOf } from 'shared/tools/pipelines/developerRequired';
+import { developerStateOf, noteRegistered } from 'shared/tools/pipelines/developerRequired';
 import type { IDeveloperOffer } from 'shared/tools/pipelines/developerRequired';
 import { DeveloperRequiredDialog } from 'shared/tools/pipelines/components/DeveloperRequiredDialog';
 import { assertExternalUrl } from 'shared/ops/hostOps';
@@ -712,7 +712,10 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 		async (developerId: string): Promise<string> => {
 			if (!client || !isConnected) throw new Error('Not connected to server');
 			const res = await client.registerDeveloper(developerId);
-			return typeof res.developerId === 'string' ? res.developerId : developerId;
+			const registered = typeof res.developerId === 'string' ? res.developerId : developerId;
+			// Play reads it before the account push arrives (noteRegistered)
+			noteRegistered(client.getAccountInfo(), registered);
+			return registered;
 		},
 		[client, isConnected]
 	);

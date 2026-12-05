@@ -90,7 +90,29 @@ export function lacksDeveloperId(developerId: string | null | undefined): boolea
 /** The part of a connection's account a Play reads (the SDK's account info satisfies it). */
 export interface IPlayAccount {
 	/** The signed-in organization; absent when the account names none. */
-	organization?: { developerId?: string | null; permissions?: readonly string[] } | null;
+	organization?: { id?: string; developerId?: string | null; permissions?: readonly string[] } | null;
+}
+
+/**
+ * The developer ids registered in this page, by organization.
+ *
+ * Registering does not change the account snapshot a Play reads: that
+ * waits for the server's account push. Until it arrives the snapshot still
+ * says the organization has none, and Play would offer the registration
+ * again for an id just claimed. What the server answered is kept here, and
+ * read where the snapshot says none (developerStateOf).
+ */
+const registeredIds = new Map<string, string>();
+
+/**
+ * Remember an id the server has just registered for an organization.
+ *
+ * @param account - The account the registration was made under (its organization's id keys the memory).
+ * @param developerId - The id as the server registered it.
+ */
+export function noteRegistered(account: IPlayAccount | null | undefined, developerId: string): void {
+	const organizationId = account?.organization?.id;
+	if (organizationId && developerId) registeredIds.set(organizationId, developerId);
 }
 
 /**
@@ -111,7 +133,9 @@ export function developerStateOf(account: IPlayAccount | null | undefined): { de
 	const canRegister = (organization.permissions ?? []).includes('org.admin');
 	// The key absent: the server did not say, and the server decides
 	if (!('developerId' in organization)) return { developerId: undefined, canRegister };
-	return { developerId: organization.developerId || '', canRegister };
+	// None in the snapshot, but registered here since: the push has not caught up yet
+	const registered = organization.id ? registeredIds.get(organization.id) : undefined;
+	return { developerId: organization.developerId || registered || '', canRegister };
 }
 
 /**

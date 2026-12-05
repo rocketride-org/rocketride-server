@@ -331,12 +331,43 @@ class FilesystemStore(IStore):
             raise StorageError(f'Failed to stat file {filename}: {e}') from e
 
     async def write_bytes(self, filename: str, data: bytes) -> None:
-        """Write binary data to file."""
+        """
+        Write binary data to file, whole or not at all.
+
+        The bytes go to a temporary file beside the target, which then takes
+        the target's name in one step (``os.replace``), all of it in one
+        blocking unit off the loop. A write that fails, or whose caller is
+        cancelled meanwhile (a bounded stop), leaves the previous content in
+        place: a reader sees the old file or the whole new one, never a
+        truncated one. The callers that need this are ``FileStore.put_bytes``
+        and ``put_json``.
+
+        Args:
+            filename: Relative path to the file.
+            data: The file's whole content.
+
+        Raises:
+            StorageError: If the write fails.
+        """
+
+        def replace(target: Path) -> None:
+            """Write the bytes aside, then give them the target's name: one blocking unit."""
+            target.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, temporary = tempfile.mkstemp(dir=str(target.parent), prefix=_CREATE_PREFIX, suffix='.new')
+            try:
+                with os.fdopen(descriptor, 'wb') as f:
+                    f.write(data)
+                os.replace(temporary, str(target))
+                temporary = None
+            finally:
+                if temporary is not None:
+                    try:
+                        os.unlink(temporary)
+                    except FileNotFoundError:
+                        pass
+
         try:
-            full_path = self._get_full_path(filename)
-            full_path.parent.mkdir(parents=True, exist_ok=True)
-            async with aiofiles.open(full_path, 'wb') as f:
-                await f.write(data)
+            await asyncio.to_thread(replace, self._get_full_path(filename))
         except Exception as e:
             raise StorageError(f'Failed to write file {filename}: {e}') from e
 

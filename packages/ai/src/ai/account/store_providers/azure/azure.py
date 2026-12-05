@@ -61,6 +61,37 @@ class AzureBlobStore(IStore):
         retry=retry_if_exception_type((ConnectionError, TimeoutError)),
         reraise=True,
     )
+    async def write_bytes(self, filename: str, data: bytes) -> None:
+        """
+        Write bytes to Azure Blob unchanged, with retry logic.
+
+        The base class's ``write_bytes`` goes through ``write_file`` as
+        Latin-1 text, which this store uploads as UTF-8: every byte from 0x80
+        up became two in the blob. Bytes are uploaded as they are, in one
+        request (``FileStore.put_bytes``'s whole-or-nothing write).
+
+        Retries with exponential backoff on connection or timeout errors.
+        """
+        try:
+            client = self._get_client()
+            blob_client = client.get_blob_client(
+                container=self._container,
+                blob=self._get_blob_name(filename),
+            )
+            await asyncio.to_thread(blob_client.upload_blob, bytes(data), overwrite=True)
+
+        except (ConnectionError, TimeoutError):
+            # Let these bubble up for retry
+            raise
+        except Exception as e:
+            raise StorageError(f'Failed to write file {filename} to Azure: {e}') from e
+
+    @retry(
+        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
+        wait=wait_exponential(multiplier=1, min=1),
+        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
+        reraise=True,
+    )
     async def write_file(self, filename: str, data: str) -> None:
         """
         Write data to Azure Blob with retry logic.

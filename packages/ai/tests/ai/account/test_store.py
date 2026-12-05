@@ -428,6 +428,25 @@ class TestFilesystemStore(BaseStoreTest):
         shutil.rmtree(f'\\\\?\\{deep_root}' if os.name == 'nt' else str(deep_root), ignore_errors=True)
 
     @pytest.mark.asyncio
+    async def test_write_bytes_replaces_the_file_whole_or_not_at_all(self, store, temp_dir, monkeypatch):
+        """A one-shot write that fails before it lands leaves the previous content, and no temporary file."""
+        await store.write_bytes('doc/catalog.json', b'{"v": 1}')
+
+        def refused(*args, **kwargs):
+            raise OSError('the disk refused the rename')
+
+        monkeypatch.setattr(os, 'replace', refused)
+        with pytest.raises(StorageError):
+            await store.write_bytes('doc/catalog.json', b'{"v": 2, "and": "more"}')
+        monkeypatch.undo()
+
+        assert await store.read_bytes('doc/catalog.json') == b'{"v": 1}'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+        # And a write that lands replaces it whole
+        await store.write_bytes('doc/catalog.json', b'{"v": 3}')
+        assert await store.read_bytes('doc/catalog.json') == b'{"v": 3}'
+
+    @pytest.mark.asyncio
     async def test_racing_creates_store_exactly_one_whole_file(self, store, temp_dir):
         """Creates racing on threads for one path: the kernel lets exactly one store its bytes, whole, and none leaves a temporary file."""
         # 1. Eight creates at once, each with its own bytes, on the loop's worker threads

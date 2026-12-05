@@ -49,7 +49,7 @@ import { BxExport, useSidebarCollapsed, useSidebarActiveView } from 'shell';
 import type { ProjectEntry, TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
 import { play } from 'shared/tools/pipelines/playClient';
-import { developerStateOf } from 'shared/tools/pipelines/developerRequired';
+import { developerStateOf, noteRegistered } from 'shared/tools/pipelines/developerRequired';
 import type { IDeveloperOffer } from 'shared/tools/pipelines/developerRequired';
 import { DeveloperRequiredDialog } from 'shared/tools/pipelines/components/DeveloperRequiredDialog';
 import { getSourceComponents } from 'shared/tools/pipelines/utils/parse';
@@ -434,7 +434,10 @@ const SidebarProvider: React.FC = () => {
 		async (developerId: string): Promise<string> => {
 			if (!client || !isConnected) throw new Error('Not connected to server');
 			const res = await client.registerDeveloper(developerId);
-			return typeof res.developerId === 'string' ? res.developerId : developerId;
+			const registered = typeof res.developerId === 'string' ? res.developerId : developerId;
+			// Play reads it before the account push arrives (noteRegistered)
+			noteRegistered(client.getAccountInfo(), registered);
+			return registered;
 		},
 		[client, isConnected]
 	);
