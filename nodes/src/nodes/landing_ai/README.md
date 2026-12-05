@@ -30,18 +30,16 @@ you only need readable document text and tables.
 ## Configuration
 
 Both services have one default profile. Configure the service that is placed
-on the canvas: Parse needs a key and, normally, its default model and region;
-Extract additionally needs an uploaded schema. The services look up a nested
-`default` configuration when one is present.
+on the canvas: Parse needs only its default model; Extract needs an uploaded
+schema. Neither holds a key or a region: both are the node's Landing.ai
+connection's (see Authentication). The services look up a nested `default`
+configuration when one is present.
 
 ### Landing.ai Parse
 
 **Model** controls the value sent to ADE's `parse` call; its default is
 `dpt-2-latest`, the only value offered by this node. Keep that default unless
-the node's configuration is extended with another supported ADE model. The
-**Region** defaults to `production`; select `eu` when the EU deployment is
-required. Any other configured region is silently reset to `production` by
-the parser, so use one of the two offered values.
+the node's configuration is extended with another supported ADE model.
 
 ### Landing.ai Extract
 
@@ -53,28 +51,45 @@ reported during validation as a warning and fails when extraction runs.
 
 **Strict** defaults to off. Leave it off when a partial extraction is useful;
 enable it when a document that does not satisfy the schema must fail instead
-of yielding a partial result. **Region** has the same `production`/`eu`
-behavior as Parse and is likewise normalized to `production` for any other
-value.
+of yielding a partial result.
 
 ## Authentication
 
-Set each service's **API Key** to a Landing.ai ADE key; the field is required.
+Neither service has an API key field or holds a key. Both declare the one
+`landing_ai` credential, so the key is the one held by an **Agent
+Connections** connection of the Landing.ai type: add one in Settings → Agent
+Connections with your Landing.ai ADE key and its **region** (US, production,
+`https://api.va.landing.ai`; or EU, eu-west-1,
+`https://api.va.eu-west-1.landing.ai`, for EU data residency), then choose it
+for the node (for yourself, your team or the workspace). The node's ADE client
+reaches Landing.ai through the egress proxy, which writes the connection's key
+into each request and sends it to the connection's region; the client carries
+only a placeholder key. A Landing.ai connection reaches only ADE's parse and
+extract calls.
+
+A pipe saved with the old **API Key** and **Region** fields converts: the key
+is dropped (it is not carried into a connection; choose one), and a stored
+region is named in a warning ("this pipe used Landing.ai region eu ...: choose
+a Landing.ai connection of the eu region in Settings > Agent Connections").
+
 Saving the node checks only its settings (and Extract's uploaded schema) and
-never calls Landing.ai. A key of spaces is warned of when the node is saved,
-and a node whose key is blank does not start, both as "Landing.ai Parse: no
-API key: set the node's API key." (Extract likewise). A key ADE refuses shows
-on the first parse or extract as "Landing.ai Parse: Landing.ai refused the
-key: check the node's API key" (on a 403, followed by ADE's own reason in
-parentheses, sanitized: a plan, a region or a suspended account), and a host it cannot reach as "Landing.ai
-Parse: could not reach Landing.ai (unreachable): check the node's Region" (or
-"timed out", "TLS refused"). Any other answer is named by its status: a rate
-limit as "Landing.ai Parse: Landing.ai is limiting requests (rate limit): ..."
-with ADE's words, another 4xx as "Landing.ai Parse: Landing.ai answered with an
-error (HTTP 422): ..." with ADE's words (one line, at most 300 characters, no
-URL or key), and a 5xx with "the run log holds its message". ADE's whole
-message is in the debug log; the error log line names only the
-classification.
+never calls Landing.ai. A node with no connection does not start. A call the
+egress proxy refuses fails with the proxy's own sentence, after the node's
+title ("Landing.ai Parse: " and the proxy's words). A key ADE refuses shows on
+the first parse or extract as "Landing.ai Parse: Landing.ai refused the key:
+check the connection chosen for this node in Agent Connections" (on a 403,
+followed by ADE's own reason in parentheses, sanitized: a plan, a region or a
+suspended account), and a Landing.ai it cannot reach as "Landing.ai Parse:
+could not reach Landing.ai (unreachable): check the connection chosen for this
+node in Agent Connections" (or "timed out", or "TLS refused"). Any other answer
+is named by its status: a rate limit as "Landing.ai Parse: Landing.ai is
+limiting requests (rate limit): ..." with ADE's words, or "try again later"
+when it gave none; another 4xx as "Landing.ai Parse: Landing.ai answered with
+an error (HTTP 422): ..." with ADE's words (one line, at most 300 characters,
+no URL, host or key), or "the run log holds its message" when it gave none;
+and a 5xx with "the run log holds its message". Extract's sentences start with
+"Landing.ai Extract". ADE's whole message is in the debug log; the error log
+line names only the classification.
 
 ## Notes
 
@@ -82,8 +97,8 @@ classification.
 
 Parse skips the ADE call entirely when neither its `text` nor `table` output
 has a listener. With an empty document it returns empty text and no tables; an
-ADE request failure is logged and re-raised (an ADE answer or connection
-failure as the sentences under Authentication). Extract joins all received text
+ADE request failure is logged and re-raised (a proxy refusal, an ADE answer or
+a connection failure as the sentences under Authentication). Extract joins all received text
 with blank lines. Empty input produces an empty extraction, while an invalid
 schema or ADE failure is logged and re-raised. If the upstream response includes extraction warnings, the node
 logs them but returns the response extraction.

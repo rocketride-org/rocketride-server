@@ -25,37 +25,29 @@
 Landing.ai Parse save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``: the API key is required, model and region are
-enums), then the one check that needs no provider: the key is not only
-spaces (the schema refuses an empty one, not a blank one). Nothing here calls
-ADE or installs anything: a key ADE refuses is reported when the pipeline
-first parses.
+resolver (``self.config``: the model is an enum), and that is the whole check.
+The node holds no key and no region: both are the ``landing_ai`` connection's,
+and a connection's key is tested in Agent Connections. Nothing here calls ADE
+or installs anything: a key ADE refuses is reported when the pipeline first
+parses.
 """
 
-from rocketlib import IValidatorBase, warning
-
-from ..landing_ai_base import no_api_key_sentence, resolve_api_key
+from rocketlib import IValidatorBase
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the blank-key check (warn-only); no provider call."""
+    """Schema check through the resolver; no provider call."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, that the API key is not blank.
+        Validate the stored config against the schema.
 
         Args:
-            syntaxOnly (bool): True checks the shape only.
+            syntaxOnly (bool): True checks the shape only; this node has no other check.
 
         Raises:
             ConfigError: The stored configuration does not fit the schema.
         """
         # The schema check: a config that does not fit raises ConfigError here.
-        # syntaxOnly asks for that check alone
-        config = self.config
-        if syntaxOnly:
-            return
-
-        # A key of spaces passes the schema; the start refuses it with the same sentence
-        if not resolve_api_key(config):
-            warning(no_api_key_sentence('Landing.ai Parse'))
+        # Every check this node has needs no provider, so syntaxOnly changes nothing
+        self.config

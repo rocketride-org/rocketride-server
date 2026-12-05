@@ -20,17 +20,10 @@
 	//
 	// Optional:
 	//		Local property definitions. Every leaf is shared and stored flat; the
-	//		API key arrives through the node config (no process-environment fallback).
+	//		key and the region are the node's connection's (see "credentials"),
+	//		never its config's.
 	//
 	"propertyDefinitions": {
-		"landing_ai_parse.api_key": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Your Landing.ai ADE API key.",
-			"secret": true,
-			"env": "ROCKETRIDE_LANDING_AI_APIKEY",
-			"required": true
-		},
 		"landing_ai_parse.model": {
 			"type": "string",
 			"title": "Model",
@@ -41,23 +34,23 @@
 			],
 			"param": true,
 			"tool": false
-		},
-		"landing_ai_parse.region": {
-			"type": "string",
-			"title": "Region",
-			"description": "Which Landing.ai deployment to call. Use EU for the eu-west-1 data-residency endpoint.",
-			"default": "production",
-			"enum": [
-				["production", "US (production)"],
-				["eu", "EU (eu-west-1)"]
-			]
 		}
 	},
 	//
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": ["landing_ai_parse.api_key", "landing_ai_parse.model", "landing_ai_parse.region"],
+	"properties": ["landing_ai_parse.model"],
+	//
+	// Optional:
+	//		The connection this node reaches Landing.ai with: a keyring connection
+	//		of the shared "landing_ai" type (core/services.credentials.json), which
+	//		holds the API key and the region (US production or EU eu-west-1). The
+	//		node's config names none and holds no key: each level (a person, a
+	//		team, the workspace) chooses a connection for the node, and the egress
+	//		proxy writes its key into each request.
+	//
+	"credentials": { "type": "landing_ai" },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
@@ -67,6 +60,15 @@
 				"region": "production"
 			}
 		},
-		"dropped": []
+		// The key is not carried into a connection (the accepted loss: the person
+		// chooses one); the region is the connection's now
+		"dropped": ["api_key", "region"],
+		// The region a pipe used is named, so its connection is picked for it
+		"warn": [
+			{
+				"key": "region",
+				"message": "this pipe used Landing.ai region {value} (production: US, eu: EU eu-west-1): choose a Landing.ai connection of the {value} region in Settings > Agent Connections"
+			}
+		]
 	}
 }
