@@ -1251,7 +1251,7 @@ def test_an_api_key_tool_type_refuses_a_path_or_method_it_does_not_list(name, me
         ('v0', POST, '/v1/chats/../messages'),
         ('bland', GET, '/v1/calls/..'),
         ('apify', GET, '/v2/actors/%2e%2e'),
-        ('twelvelabs', GET, '/v1.3/tasks/.'),
+        ('twelvelabs', GET, '/v1.3/assets/.'),
     ],
 )
 def test_an_api_key_tool_path_with_a_dot_segment_is_refused_before_any_rule(name, method, path):

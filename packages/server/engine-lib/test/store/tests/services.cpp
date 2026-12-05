@@ -1151,9 +1151,10 @@ TEST_CASE("store::Services::credentialTypes") {
              R"js([{ "url": "^/(upload|parse)$", "method": "POST" }])js"_json},
             {"twelvelabs", "https://api.twelvelabs.io", "x-api-key", "$apikey",
              "/v1.3",
-             R"js([{ "url": "^/v1\\.3/(indexes|tasks|analyze)$", "method": "POST" },
-                   { "url": "^/v1\\.3/tasks/[^/]+$", "method": "GET" },
-                   { "url": "^/v1\\.3/indexes/[^/]+$", "method": "DELETE" }])js"_json},
+             // The asset calls of the node's port to the assets API (R305): no index or task call
+             R"js([{ "url": "^/v1\\.3/(assets|analyze)$", "method": "POST" },
+                   { "url": "^/v1\\.3/assets/[^/]+$", "method": "GET" },
+                   { "url": "^/v1\\.3/assets/[^/]+$", "method": "DELETE" }])js"_json},
             // The raw key, with no Bearer: what Bland's API takes
             {"bland", "https://api.bland.ai", "authorization", "$apikey", "/v1",
              R"js([{ "url": "^/v1/calls$", "method": "POST" },
