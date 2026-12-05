@@ -45,16 +45,20 @@
 	// Optional:
 	//		Description of this node shown in the pipeline builder.
 	//
-	"description": "Exposes DeepL translation and AI rephrasing as agent tools. Translates text into a target language or rewrites it in a chosen style or tone via the DeepL API, returning the result plus the detected source language.",
+	"description": [
+		"Exposes DeepL translation and AI rephrasing as agent tools. Translates text into a target language or rewrites it in a chosen style or tone via the DeepL API, returning the result plus the detected source language.",
+		"The API key is the node's DeepL connection's (Agent Connections), which the egress proxy writes into each request. The connection's region picks the API: Pro (api.deepl.com) or Free (api-free.deepl.com); a DeepL API Free key, ending :fx, needs a connection of the Free region."
+	],
 	"lanes": {},
 	//
-	//	Test configuration for automated node testing.
-	//	"apikey" is intentionally a placeholder injected by the test framework
-	//	(see _LLM_MOCK_CREDENTIALS in nodes/test/framework/pipeline.py) so
-	//	beginGlobal succeeds; config validation is tested here, not live calls.
+	//	Test configuration for automated node testing. "connection" is the
+	//	connection the test adds to the keyring and chooses for the node: its
+	//	fields and secret fields, as rrext_credentials create takes them.
 	//
 	"test": {
 		"profiles": ["default"],
+		// A dummy key: the case only starts the node, it sends no translation
+		"connection": { "fields": { "region": "pro" }, "secretFields": { "apikey": "mock-deepl-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": [],
 		"cases": [
 			{
@@ -65,19 +69,10 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. These define the config properties exposed in the UI.
-	//		"secret: true" properties are encrypted at rest and masked in the UI; "env" names
-	//		the account variable that supplies the value, so an agent can wire it without
-	//		ever handling the secret itself.
+	//		Local property definitions: the translation defaults, each call's. The
+	//		key is the node's connection's (see "credentials"), never its config's.
 	//
 	"propertyDefinitions": {
-		"apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "DeepL API key (from https://www.deepl.com/pro-api). A key ending in :fx is a Free-tier key and is routed to api-free.deepl.com automatically.",
-			"secret": true,
-			"env": "ROCKETRIDE_DEEPL_APIKEY"
-		},
 		"targetLang": {
 			"param": true,
 			"type": "string",
@@ -117,19 +112,37 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order.
 	//
-	"properties": ["type", "apikey", "targetLang", "formality", "modelType"],
+	"properties": ["type", "targetLang", "formality", "modelType"],
+	//
+	// Optional:
+	//		The connection this node reaches DeepL with: a keyring connection of
+	//		the shared "deepl" type (core/services.credentials.json), which holds
+	//		the API key and the region (Pro: api.deepl.com, Free:
+	//		api-free.deepl.com). The node's config names none and holds no key,
+	//		and the node no longer picks the host from the key: each level (a
+	//		person, a team, the workspace) chooses a connection for the node, and
+	//		the egress proxy writes its key into each request to its region.
+	//
+	"credentials": { "type": "deepl" },
+	//
+	// Optional:
+	//		A pipe saved with a key converts: the key is dropped with a warning
+	//		(a person chooses a connection for the node). No warn rule names a
+	//		Free key: a legacy.warn message names the stored value, and that
+	//		value is the key itself; the first call names a Free key on a Pro
+	//		connection instead (IInstance.WRONG_REGION).
+	//
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
 				"title": "DeepL",
-				"apikey": "",
 				"targetLang": "EN-US",
 				"formality": "default",
 				"modelType": ""
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }

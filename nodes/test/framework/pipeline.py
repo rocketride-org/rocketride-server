@@ -121,7 +121,6 @@ _LLM_MOCK_CREDENTIALS = {
     'llm_bedrock': {'accessKey': 'mock-access-key', 'secretKey': 'mock-secret-key', 'region': 'us-east-1'},
     'llm_vision_ollama': {'apikey': 'sk-mock-placeholder-for-tests'},
     'tool_daytona': {'apikey': 'mock-daytona-placeholder-for-tests'},
-    'tool_deepl': {'apikey': 'mock-deepl-placeholder-for-tests'},
     'tool_slack': {'token': 'xoxb-mock-placeholder-for-tests'},
     'tool_notion': {'apikey': 'secret_mock-notion-placeholder-for-tests'},
     'tool_tenki': {'apikey': 'lx_mock-tenki-placeholder-for-tests'},

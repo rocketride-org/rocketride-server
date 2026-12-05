@@ -136,7 +136,7 @@ Each entry is one of:
 - **`type: "upload"`** — a file upload; `"options": {"accept": "..."}`
   restricts the accepted file type.
 - **`env`** — names the account variable that supplies the value, e.g.
-  `"env": "ROCKETRIDE_DEEPL_APIKEY"`. Independent of `secret`: it is what lets
+  `"env": "ROCKETRIDE_NOTION_APIKEY"`. Independent of `secret`: it is what lets
   an agent wire the node up without handling the value itself. Set it on the
   node's own definition (a shared one describes the field's shape, the
   variable is per-node): `{"base": "vector.apikey", "env": "ROCKETRIDE_QDRANT_APIKEY"}`.
@@ -195,7 +195,7 @@ and the converter are removed together once no old-format pipeline remains.
 
 ## Full example
 
-`nodes/src/nodes/tool_deepl/services.json` is a small complete example:
+`nodes/src/nodes/tool_notion/services.json` is a small complete example:
 metadata + a local `propertyDefinitions` block + a flat `properties` list,
 including a `secret` field wired to an account variable through `env`.
 

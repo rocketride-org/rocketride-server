@@ -29,7 +29,7 @@ The registered prefix is `deepl`, so the agent sees `deepl.deepl_translate` and 
 
 ## Configuration
 
-Set the API key, then configure the values that should be used when a translation call omits them. A valid tool-call argument takes precedence over a configured default.
+Choose a DeepL connection for the node, then configure the values that should be used when a translation call omits them. A valid tool-call argument takes precedence over a configured default.
 
 ### Default Target Language
 
@@ -45,13 +45,31 @@ This optional translation fallback defaults to empty, which omits it and lets th
 
 ## Authentication
 
-Provide **API Key** in the node config, normally as a `${ROCKETRIDE_DEEPL_APIKEY}` reference to an account variable, which is resolved when the task starts (or restarts). The node fails startup if it is empty. Keys ending in `:fx` use the free API host; other keys use the standard API host. The key is sent in the authorization header and is not included in returned request errors.
+The node has no `apikey` field and holds no key. Its service declares a `deepl`
+credential, so the key is the one held by an **Agent Connections** connection of the
+DeepL type: add one in Settings → Agent Connections with your DeepL API key and the
+region of your plan, then choose it for the node (for yourself, your team or the
+workspace). The region picks the API: **Pro** (`api.deepl.com`, the default) or
+**Free** (`api-free.deepl.com`). A DeepL API Free key ends in `:fx` and needs a
+connection of the Free region; the node no longer picks the host from the key. The
+node reaches DeepL through the egress proxy, which writes the connection's key into the
+`Authorization` header (`DeepL-Auth-Key <key>`) of each call; the node's requests carry
+no key, and `ROCKETRIDE_DEEPL_APIKEY` is not read. A pipeline started with no connection
+chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
+connection chosen"). A pipe saved before connections existed still opens: the `apikey`
+it stored is dropped when it is converted, and a person chooses a connection.
 
 ## Notes
 
 ### Request and error handling
 
-Invalid text batches are rejected before an HTTP request. The node sends requests through the shared retrying POST helper and returns a structured failure for request errors or unexpected response bodies. It provides specific safe messages for quota exhaustion, authentication failure, and rate limiting.
+Invalid text batches are rejected before an HTTP request. The node sends requests through the shared retrying POST helper (30-second timeout per attempt; timeouts, connection errors, 429 and 5xx responses are retried, four attempts in all, with exponential waits; a redirect is not followed) and returns a structured failure for request errors or unexpected response bodies. The failures name what is wrong and where to fix it, never the key or a host:
+
+- a key DeepL refuses (401 or 403): `DeepL: DeepL refused the key: check the connection chosen for this node in Agent Connections`;
+- a key of the other plan than the connection's region (DeepL's 403 "Wrong endpoint"): the same sentence, followed by `(a DeepL API Free key, ending :fx, needs a connection of the Free region)`;
+- DeepL out of reach: `DeepL: could not reach DeepL (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`;
+- a request the egress proxy refuses itself: `DeepL request refused by the egress proxy: <reason>`, the proxy's own sentence;
+- quota exhaustion (456) and rate limiting (429) keep their own messages, and any other status names DeepL's own message (such as a formality the target language does not take).
 
 ## Upstream docs
 
@@ -64,14 +82,13 @@ Invalid text batches are rejected before an HTTP request. The node sends request
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_deepl.apikey` | `string` | **API Key**<br/>DeepL API key (from https://www.deepl.com/pro-api). A key ending in :fx is a Free-tier key and is routed to api-free.deepl.com automatically. | `""` |
 | `tool_deepl.formality` | `string` | **Formality**<br/>Default formality for translation. Only honored by a subset of target languages; DeepL returns an error for unsupported ones, which the node surfaces. | `"default"` |
 | `tool_deepl.modelType` | `string` | **Model Type**<br/>Translation model to request. Empty lets DeepL choose its default. quality_optimized favors quality, latency_optimized favors speed, prefer_quality_optimized uses quality where available and otherwise falls back. | `""` |
 | `tool_deepl.targetLang` | `string` | **Default Target Language**<br/>Default target language for translation when the agent does not supply one. Regional variants are allowed (e.g. EN-US, EN-GB, PT-BR, PT-PT, ZH-HANS, ZH-HANT). | `"EN-US"` |
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 
