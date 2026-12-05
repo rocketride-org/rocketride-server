@@ -27,7 +27,7 @@ from typing import Any, Dict, Optional
 
 from rocketlib import debug, warning, error
 
-from ..landing_ai_base import build_client, load_schema_from_data_url, resolve_api_key
+from ..landing_ai_base import build_client, first_use_sentence, load_schema_from_data_url, resolve_api_key
 
 
 class Extractor:
@@ -70,6 +70,12 @@ class Extractor:
 
         Returns:
             The extracted data, or ``{}`` when there was nothing to extract.
+
+        Raises:
+            ValueError: The uploaded schema is unusable, or ADE refused the key or
+                could not be reached (one sentence naming the field to fix; the
+                SDK's error is its cause).
+            Exception: Any other failure, as the SDK raised it.
         """
         if self._schema_error:
             raise ValueError(f'Landing.ai Extract: {self._schema_error}')
@@ -89,6 +95,11 @@ class Extractor:
         except Exception as e:  # noqa: BLE001 — log, then re-raise so the failure isn't silently empty
             error(f'Landing.ai Extract: extraction failed: {e}')
             debug(f'Landing.ai Extract: traceback: {traceback.format_exc()}')
+            # A refused key or an unreachable host is said in one sentence that
+            # names the field; the SDK's text stays in the log and on the cause
+            sentence = first_use_sentence('Landing.ai Extract', e)
+            if sentence is not None:
+                raise ValueError(sentence) from e
             raise
 
     def _map_response(self, response: Any) -> Any:

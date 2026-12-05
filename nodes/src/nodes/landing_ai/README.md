@@ -59,22 +59,25 @@ value.
 
 ## Authentication
 
-Set each service's **API Key** to a Landing.ai ADE key, normally as a
-`${ROCKETRIDE_LANDING_AI_APIKEY}` reference to an account variable; the field
-is required and there is no process-environment fallback. Save-time credential
-checks make a small read-only `parse_jobs.list` call and report problems as
-warnings; they do not block editing the pipeline.
+Set each service's **API Key** to a Landing.ai ADE key; the field is required.
+Saving the node checks only its settings (and Extract's uploaded schema) and
+never calls Landing.ai. A node whose key is blank does not start: "Landing.ai
+Parse: no API key: set the node's API key." (Extract likewise). A key ADE
+refuses shows on the first parse or extract as "Landing.ai Parse: Landing.ai
+refused the key: check the node's API key", and a host it cannot reach as
+"Landing.ai Parse: could not reach Landing.ai (unreachable): check the node's
+Region" (or "timed out"); ADE's own message is in the job log.
 
 ## Notes
 
 ### Processing and failure behavior
 
 Parse skips the ADE call entirely when neither its `text` nor `table` output
-has a listener. With an API key missing or an empty document, it returns empty
-text and no tables; an ADE request failure is logged and re-raised. Extract
-joins all received text with blank lines. Empty input or a missing key produces
-an empty extraction, while an invalid schema or ADE failure is logged and
-re-raised. If the upstream response includes extraction warnings, the node
+has a listener. With an empty document it returns empty text and no tables; an
+ADE request failure is logged and re-raised (a refused key or an unreachable
+host as the sentences under Authentication). Extract joins all received text
+with blank lines. Empty input produces an empty extraction, while an invalid
+schema or ADE failure is logged and re-raised. If the upstream response includes extraction warnings, the node
 logs them but returns the response extraction.
 
 ### Extract document output

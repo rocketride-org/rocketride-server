@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from ai.common.utils import guess_filename
 from rocketlib import debug, warning, error
 
-from ..landing_ai_base import build_client, resolve_api_key
+from ..landing_ai_base import build_client, first_use_sentence, resolve_api_key
 
 
 class Parser:
@@ -61,6 +61,11 @@ class Parser:
 
         Returns:
             The Markdown text and the Markdown of every table chunk.
+
+        Raises:
+            ValueError: ADE refused the key or could not be reached (one sentence
+                naming the field to fix; the SDK's error is its cause).
+            Exception: Any other failure, as the SDK raised it.
         """
         if not self._api_key:
             error('Landing.ai Parse: no API key configured')
@@ -81,6 +86,11 @@ class Parser:
         except Exception as e:  # noqa: BLE001 — log, then re-raise so the failure isn't silently empty
             error(f'Landing.ai Parse: error parsing document: {e}')
             debug(f'Landing.ai Parse: traceback: {traceback.format_exc()}')
+            # A refused key or an unreachable host is said in one sentence that
+            # names the field; the SDK's text stays in the log and on the cause
+            sentence = first_use_sentence('Landing.ai Parse', e)
+            if sentence is not None:
+                raise ValueError(sentence) from e
             raise
 
     def _map_response(self, response: Any) -> Tuple[str, List[str]]:

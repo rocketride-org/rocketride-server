@@ -60,20 +60,65 @@ def build_client(api_key: Optional[str], environment: Optional[str] = None):
     return LandingAIADE(**kwargs)
 
 
-def validate_credentials(config: Dict[str, Any]) -> Optional[str]:
-    """Validate the ADE key with a cheap read-only call.
+def require_api_key(config: Dict[str, Any], title: str) -> str:
+    """Return the config api_key, or refuse a node that has none before any client is built.
 
-    Returns a human-readable problem message (for ``warning``), or None if the
-    credentials work. ``parse_jobs.list`` is read-only, so it consumes no credits.
+    The schema refuses an empty key; this catches the one it lets through (only
+    whitespace), so the SDK constructor is never handed a blank key.
+
+    Args:
+        config: The node's resolved config.
+        title: The node's title, which starts the message.
+
+    Returns:
+        str: The key, stripped.
+
+    Raises:
+        ValueError: The key is blank.
     """
     api_key = resolve_api_key(config)
     if not api_key:
-        return 'no API key configured (set it on the node or via ROCKETRIDE_LANDING_AI_APIKEY)'
+        raise ValueError(f"{title}: no API key: set the node's API key.")
+    return api_key
+
+
+def first_use_sentence(title: str, error: BaseException) -> Optional[str]:
+    """Classify a failed ADE call into the one sentence the person is shown, or None.
+
+    Save time no longer calls ADE, so the first parse or extract is where a key
+    ADE refuses or a host it cannot reach shows. The classification is fixed and
+    names the node's field to fix; the SDK's own text stays in the job log and on
+    the raised error's cause. The SDK's error classes are looked up by name, so a
+    release that lacks one classifies nothing under it rather than failing.
+
+    Args:
+        title: The node's title, which starts the sentence.
+        error: What the ADE call raised.
+
+    Returns:
+        Optional[str]: The sentence, or None when the error is none of these cases.
+    """
     try:
-        client = build_client(api_key, config.get('region') or 'production')
-        client.parse_jobs.list(page=0, page_size=1)
-    except Exception as e:  # noqa: BLE001 — reported as a warning, never raised
-        return str(e)
+        import landingai_ade
+    except ImportError:
+        return None
+
+    def sdk_class(name: str) -> Optional[type]:
+        found = getattr(landingai_ade, name, None)
+        return found if isinstance(found, type) and issubclass(found, BaseException) else None
+
+    # 401 (unknown key) and 403 (a key without the right to call) both mean the key
+    refused = tuple(c for c in (sdk_class('AuthenticationError'), sdk_class('PermissionDeniedError')) if c)
+    timeout = sdk_class('APITimeoutError')
+    connection = sdk_class('APIConnectionError')
+
+    if refused and isinstance(error, refused):
+        return f"{title}: Landing.ai refused the key: check the node's API key"
+    # The timeout class is a connection error too, so it is tested first
+    if timeout is not None and isinstance(error, timeout):
+        return f"{title}: could not reach Landing.ai (timed out): check the node's Region"
+    if connection is not None and isinstance(error, connection):
+        return f"{title}: could not reach Landing.ai (unreachable): check the node's Region"
     return None
 
 
