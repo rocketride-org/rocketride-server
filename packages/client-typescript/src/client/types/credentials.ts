@@ -239,6 +239,8 @@ export interface AgentNode {
 	scopes: string[];
 	/** The choices made for it. */
 	choices: NodeChoices;
+	/** The node's component (`store_postgres`), when the server records it: what a Test for the node checks it needs. */
+	provider?: string;
 }
 
 /** An agent (a pipeline) with the nodes that need a connection (`agents`). */

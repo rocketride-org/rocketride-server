@@ -149,6 +149,18 @@ test('the caller, the types and the agents are the server’s answers', async ()
 	assert.deepEqual(await api.listAgents(), [{ key: 'dev:docBrain', name: 'Doc brain', nodes: [{ nodeId: 'qdrant_1', title: 'Knowledge base', type: 'qdrant', scopes: ['docs'], choices: { teams: { dev: 'k1' } } }] }]);
 });
 
+test('a node’s recorded component reaches the panel, so its Test checks what the node needs', async () => {
+	// Failing first: the adapter dropped `provider`, so NodePanel's Test never sent `node`. The pair: a node the
+	// server records no component for has none (above), and the panel keeps its "Run the agent once" hint
+	const recorded: AgentConnections[] = [{ ...AGENTS[0], nodes: [{ ...AGENTS[0].nodes[0], provider: 'store_qdrant' }] }];
+	const { client } = fakeClient({ agents: async () => recorded });
+	const [agent] = await sdkAgentConnectionsApi(client).listAgents();
+	assert.equal(agent.nodes[0].provider, 'store_qdrant');
+	const { client: blank } = fakeClient({ agents: async () => [{ ...AGENTS[0], nodes: [{ ...AGENTS[0].nodes[0], provider: '' }] }] });
+	const [unrecorded] = await sdkAgentConnectionsApi(blank).listAgents();
+	assert.equal('provider' in unrecorded.nodes[0], false);
+});
+
 test('a keyring record is a connection: its own team’s, what it allows, its use count; the rest blank', async () => {
 	const [connection] = await sdkAgentConnectionsApi(fakeClient().client).listConnections();
 	// The team is the one the record names, not the caller's home team

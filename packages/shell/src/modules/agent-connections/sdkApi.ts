@@ -167,7 +167,15 @@ export function agentsFromServer(agents: readonly AgentConnections[]): IAgent[] 
 	return agents.map((agent) => ({
 		key: agent.key,
 		name: agent.name,
-		nodes: agent.nodes.map((node) => ({ nodeId: node.nodeId, title: node.title, type: node.type, scopes: [...(node.scopes ?? [])], choices: choicesFromServer(node.choices) })),
+		// The node's component only when the server records one: a Test for the node then checks what it needs
+		nodes: agent.nodes.map((node) => ({
+			nodeId: node.nodeId,
+			title: node.title,
+			type: node.type,
+			scopes: [...(node.scopes ?? [])],
+			choices: choicesFromServer(node.choices),
+			...(node.provider ? { provider: node.provider } : {}),
+		})),
 	}));
 }
 
