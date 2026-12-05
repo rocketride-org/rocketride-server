@@ -1158,7 +1158,7 @@ The person's keyring, as Settings > Agent Connections uses it; no call ever retu
 
 An `update` that sends `secretFields` (a new key, or `{}` to clear one) must also send `destination`: the connection's sending fields as you read them, `{ field: value }`. The server refuses the key when the connection will send it anywhere else after this update, so a member who moved the connection after you read it never receives your key. When the same update writes `fields`, `destination` is the sending fields among those new `fields`. A type with no sending fields (`sendingFields` empty) needs none; `{}` is accepted there.
 
-A script must read the connection, take its sending fields (named by `types()`, valued by `list()`), check they point where it means the key to go, and send them back as `destination`. Echoing them unchecked states whatever someone else last set.
+A script must read the connection, take its sending fields (named by `types()`, valued by `list()`), check they point where it means the key to go, and send them back as `destination`. Echoing them unchecked states whatever someone else last set: a script that reads the connection and sends its fields back unchecked gets no protection from this rule. Check the address before you send a key, as the example below does.
 
 ```typescript
 import { CommandException } from 'rocketride';
