@@ -59,6 +59,48 @@ const WRITE_MAX_BYTES = 4 * 1024 * 1024;
 /** The writer identity every agent mutation carries, so the host can tell agent changes from the user's. */
 export const AGENT_ORIGIN = 'agent';
 
+/**
+ * What the agent made or took away in a workspace view's life (the session), beyond what the view's last
+ * writers show: an app folder create_app scaffolded (its files carry the scaffold's origin, not the
+ * agent's; approval.ts marks it when the act is let through), and a path the agent deleted or moved away
+ * (gone from the listing, so no listing finds its last writer; marked here). The approvals read it
+ * (approval.ts agentTouched), so a grant never covers running the code under such a folder.
+ */
+const agentMarks = new WeakMap<IWorkspaceFileSystem, Set<string>>();
+
+/** A workspace path spelled one way for the marks: `/` separators, no slash at either end. */
+function markPath(path: string): string {
+	return path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
+/**
+ * Marks a path the agent made or took away, for the rest of the view's life.
+ *
+ * @param vfs - The workspace view the agent works in (the run's host.vfs).
+ * @param path - The workspace path: an app folder create_app made, or a path deleted or moved away.
+ */
+export function markAgentPath(vfs: IWorkspaceFileSystem, path: string): void {
+	const p = markPath(path);
+	if (!p) return;
+	const marks = agentMarks.get(vfs) ?? new Set<string>();
+	agentMarks.set(vfs, marks.add(p));
+}
+
+/**
+ * Whether the agent made or took away anything at, under or above a folder (markAgentPath): a delete of the
+ * folder's parent takes the folder with it.
+ */
+export function agentMarkedUnder(vfs: IWorkspaceFileSystem, folder: string): boolean {
+	const root = markPath(folder);
+	const marks = agentMarks.get(vfs);
+	if (!root || !marks) return false;
+	for (const p of marks) if (p === root || p.startsWith(`${root}/`) || root.startsWith(`${p}/`)) return true;
+	return false;
+}
+
+/** Lists one folder as the store holds it, skipping nothing (AgentHost.listStored). */
+export type StoredLister = (dir: string) => Promise<Array<{ name: string; type: 'file' | 'dir' }>>;
+
 /** search_files: most files visited per search. */
 const SEARCH_MAX_FILES = 2000;
 /** search_files: per-file content ceiling (longer content is skipped). */
@@ -438,19 +480,25 @@ export class FilesystemTools extends AgentToolkit {
 
 	private readonly unsaved?: UnsavedOptions;
 
+	/** The store's own listing, which skips no folder; absent, the folder checks see only what the view lists (folderFiles). */
+	private readonly listStored?: StoredLister;
+
 	/**
 	 * @param vfs - The host's workspace view: the SAME instance its editors register
 	 *   overlays on, so agent reads see unsaved buffers and the dirty guard protects them.
 	 * @param afterSave - Called with the canonical path after each save that worked;
 	 *   its text is appended to the tool result.
 	 * @param unsaved - How to ask about unsaved changes; without it a dirty path is refused.
+	 * @param listStored - The host's listing of the store that skips no folder (AgentHost.listStored), for the
+	 *   `.env` check of a folder move or delete inside the build trees the view does not list.
 	 */
-	constructor(vfs: IWorkspaceFileSystem, afterSave?: (path: string) => Promise<string>, unsaved?: UnsavedOptions) {
+	constructor(vfs: IWorkspaceFileSystem, afterSave?: (path: string) => Promise<string>, unsaved?: UnsavedOptions, listStored?: StoredLister) {
 		super();
 		this.vfs = vfs;
 		this.undo = new UndoRecord(vfs);
 		this.afterSave = afterSave;
 		this.unsaved = unsaved;
+		this.listStored = listStored;
 	}
 
 	// ── Internals ────────────────────────────────────────────────────────
@@ -513,14 +561,24 @@ export class FilesystemTools extends AgentToolkit {
 	/**
 	 * The files a move or delete of a folder takes along, refused when one is a `.env` file. The name decides,
 	 * so nothing is read, and no folder is skipped: a `.env` file inside node_modules moves with it too.
+	 * The workspace view does not list inside the build trees (node_modules, dist, build, .git: the app's
+	 * CachedVfs never walks them), so from such a folder down the walk lists the store itself
+	 * (AgentHost.listStored). A host without that listing leaves the check blind inside those trees: a
+	 * `.env` file there is not seen and moves or goes with its folder.
 	 *
 	 * @returns Every file at or under the folder.
-	 * @throws RefusedError when a file is a `.env` file, or the folder is too large or too deep to check.
+	 * @throws RefusedError when a file is a `.env` file, the folder is too large or too deep to check, or a
+	 *   folder in it could not be listed.
 	 */
 	private async folderToCheck(op: 'rename' | 'delete_file', dir: string): Promise<string[]> {
-		const files = await this.folderFiles(dir);
 		const checks = op === 'rename' ? '.env files and keys' : '.env files';
 		const instead = op === 'rename' ? 'Move' : 'Delete';
+		let files: string[] | null;
+		try {
+			files = await this.folderFiles(dir);
+		} catch (err) {
+			throw new RefusedError(`${op} refused: ${dir} could not be listed in full to check for ${checks} (${err instanceof Error ? err.message : String(err)}). ${instead} its files individually instead.`);
+		}
 		if (files === null) throw new RefusedError(`${op} refused: ${dir} is too large to check for ${checks} (more than ${FOLDER_CHECK_MAX_ENTRIES} entries, or folders nested more than ${FOLDER_CHECK_MAX_DEPTH} deep). ${instead} its files individually instead.`);
 		const env = files.find(isEnvFile);
 		if (env !== undefined) throw new RefusedError(`${op} refused: ${dir} holds ${env}. ${ENV_REFUSAL}`);
@@ -529,25 +587,30 @@ export class FilesystemTools extends AgentToolkit {
 
 	/**
 	 * Every file at or under a folder, with no folder skipped, within FOLDER_CHECK_MAX_ENTRIES entries and
-	 * FOLDER_CHECK_MAX_DEPTH levels.
+	 * FOLDER_CHECK_MAX_DEPTH levels. From a build tree (SKIP_DIRS) down, which the view lists as empty, it
+	 * lists the store (listStored) when the host gives that listing; without it those trees read as empty.
 	 *
 	 * @returns The files' paths, or null when the folder is over either cap.
+	 * @throws When the store could not list a folder inside a build tree.
 	 */
 	private async folderFiles(dir: string): Promise<string[] | null> {
 		const files: string[] = [];
 		let entries = 0;
-		const walk = async (folder: string, depth: number): Promise<boolean> => {
+		const stored = this.listStored;
+		const list = (folder: string, inBuildTree: boolean): Promise<Array<{ name: string; type: 'file' | 'dir' }>> => (inBuildTree && stored ? stored(folder) : this.vfs.list(folder));
+		const walk = async (folder: string, depth: number, inBuildTree: boolean): Promise<boolean> => {
 			if (depth > FOLDER_CHECK_MAX_DEPTH) return false;
-			for (const entry of await this.vfs.list(folder)) {
+			for (const entry of await list(folder, inBuildTree)) {
 				entries += 1;
 				if (entries > FOLDER_CHECK_MAX_ENTRIES) return false;
 				const path = `${folder}/${entry.name}`;
 				if (entry.type !== 'dir') files.push(path);
-				else if (!(await walk(path, depth + 1))) return false;
+				else if (!(await walk(path, depth + 1, inBuildTree || SKIP_DIRS.has(entry.name)))) return false;
 			}
 			return true;
 		};
-		return (await walk(dir, 0)) ? files : null;
+		// step: a folder named inside a build tree is not listed by the view either
+		return (await walk(dir, 0, dir.split('/').some((segment) => SKIP_DIRS.has(segment)))) ? files : null;
 	}
 
 	/**
@@ -932,6 +995,8 @@ export class FilesystemTools extends AgentToolkit {
 		this.refuseDirty([oldPath, newPath], 'rename');
 		const from = { old: this.vfs.version(oldPath), new: this.vfs.version(newPath) };
 		const moving = this.vfs.rename(oldPath, newPath, AGENT_ORIGIN);
+		// step: the old path is gone from the listing, so the approvals learn of the move here (agentMarkedUnder); marked at the call, as the view counts it
+		markAgentPath(this.vfs, oldPath);
 		const left = { old: this.vfs.version(oldPath), new: this.vfs.version(newPath) };
 		try {
 			await moving;
@@ -1017,6 +1082,8 @@ export class FilesystemTools extends AgentToolkit {
 		const held = type === 'dir' ? this.vfs.listEntries().flatMap((entry) => (entry.type === 'file' && entry.path.startsWith(`${path}/`) ? [entry.path] : [])) : [];
 		const from = this.vfs.version(path);
 		const deleting = this.vfs.delete(path, AGENT_ORIGIN, this.tracker.get(path)?.storedHash);
+		// step: a deleted path is gone from the listing, so the approvals learn of the delete here (agentMarkedUnder); marked at the call, as the view counts it
+		markAgentPath(this.vfs, path);
 		const mine = this.vfs.version(path);
 		try {
 			await deleting;

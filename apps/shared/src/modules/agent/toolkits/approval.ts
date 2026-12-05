@@ -51,7 +51,7 @@ import { grantsFrom, type ApprovalPrefs, type ApprovalSettings, type Grant } fro
 import { RefusedError, type ToolAct } from '../tools';
 import type { RunRecord } from '../turn';
 import { brief, isJsonObject, messageOf, requireClient, type ClientGetter } from './common';
-import { AGENT_ORIGIN } from './filesystem';
+import { AGENT_ORIGIN, agentMarkedUnder, markAgentPath } from './filesystem';
 import { readApps } from './inventory';
 import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
 
@@ -165,8 +165,17 @@ const ALWAYS_LABELS: Readonly<Record<Grant, string>> = {
 /** The act that runs an app's code in a preview signed in as the user (Approvals.bootApproved). No tool names it; its params are [appId, folder]. */
 const BOOT_ACT = 'boot_app';
 
-/** The tools whose act boots an app's code under the user's token; their params start [appId, folder] (appCheck.ts, appUse.ts). */
-const BOOT_TOOLS = new Set(['check_app', 'use_app']);
+/** The tools whose act boots an app's code under the user's token; their params start [appId, folder] (appCheck.ts, appUse.ts, showView.ts). */
+const BOOT_TOOLS = new Set(['check_app', 'use_app', 'show_view']);
+
+/**
+ * The boot tools that open the user's own App Builder (show_view): the user's own code runs there as it
+ * does whenever they open it, so the boot asks only when the folder's code is the agent's (agentMade).
+ */
+const OPENS_USER_VIEW = new Set(['show_view']);
+
+/** The tool act that scaffolds an app; one the approvals let through marks its folder as the agent's (markAgentPath). Its params are [folder path]. */
+const CREATE_APP = 'create_app';
 
 /** The client methods that run a pipeline: from a workspace file (the act carries it as `filepath`, rocketrideClient.ts) or an app's pipe by reference (`{ app }`). */
 const PIPELINE_RUNS = new Set(['use', 'submit', 'restart']);
@@ -518,6 +527,10 @@ const TOOL_LIST: Readonly<Record<string, Rule>> = {
 	[BOOT_ACT]: ask(async ([appId, folder], n) => ({ title: `Run ${await n.app(appId)}'s code in a preview signed in as you`, detail: `The code in ${text(folder)} can run your pipelines, read your files and change your data.` }), { grant: 'appUse' }),
 	// params are [appId, folder] (appCheck.ts): the boot approval above is its only card
 	check_app: FREE,
+	// params are [appId, folder] (showView.ts): the user's own builder; the boot approval above asks only for code the agent wrote or made (OPENS_USER_VIEW)
+	show_view: FREE,
+	// params are [folder path] (appTools.ts): free; letting it through marks the folder as the agent's (Approvals.approve)
+	[CREATE_APP]: FREE,
 	// params are [appId, folder, ...action kinds] (appUse.ts actOf), after the boot approval above: a read (no kinds), or only waiting for text, changes nothing on the page, so it is free; a click, type, select or press asks
 	use_app: ask(async ([appId], n) => ({ title: `Use ${await n.app(appId)}`, detail: 'Rocket will click and type in its own copy of the app. Buttons run your real pipelines and can change your data.' }), {
 		grant: 'appUse',
@@ -608,9 +621,13 @@ function pathsUnder(vfs: IWorkspaceFileSystem, folder: string): string[] {
 	return [root, ...vfs.listEntries().map((entry) => normPath(entry.path)).filter((path) => path.startsWith(`${root}/`))];
 }
 
-/** Whether the agent changed anything under a folder last: a write, edit, rename or delete (lastWriter covers a renamed or deleted folder above a path). */
+/**
+ * Whether the folder's code is the agent's: it changed a listed path under the folder last (a write, edit,
+ * new folder, or a move into it; lastWriter covers a renamed folder above a path), or it scaffolded the
+ * folder, deleted or moved away something under it (agentMarkedUnder: a deleted path is no longer listed).
+ */
 function agentTouched(vfs: IWorkspaceFileSystem, folder: string): boolean {
-	return pathsUnder(vfs, folder).some((path) => vfs.lastWriter(path) === AGENT_ORIGIN);
+	return agentMarkedUnder(vfs, folder) || pathsUnder(vfs, folder).some((path) => vfs.lastWriter(path) === AGENT_ORIGIN);
 }
 
 /** A folder's fingerprint when its code was let run: each listed path's version. */
@@ -858,11 +875,35 @@ export class Approvals {
 		await this.bootApproved(act);
 		const go = await this.decide(act, run);
 		// step: a deploy the agent makes marks the app as its own, so no grant covers running its code later in the session
-		if (act.name !== DEPLOY_APP) return go;
-		return () => {
-			this.noteDeployed(act.params[0]);
-			return go();
-		};
+		if (act.name === DEPLOY_APP) {
+			return () => {
+				this.noteDeployed(act.params[0]);
+				return go();
+			};
+		}
+		// step: so does an app it scaffolds: the scaffold writes as 'scaffold', not as the agent, so no last writer shows it
+		if (act.name === CREATE_APP) {
+			return () => {
+				if (typeof act.params[0] === 'string') markAgentPath(this.o.vfs, act.params[0]);
+				return go();
+			};
+		}
+		return go;
+	}
+
+	/**
+	 * The boot approval again, right before a preview builds the app's current files (check_app's rebuild,
+	 * use_app's catch-up, and before either boots a preview): an agent change under the folder since the
+	 * approval (a write planned beside the call in the same step, or one landing while it ran) asks again,
+	 * and a no stops the build.
+	 *
+	 * @param tool - The tool that builds (check_app, use_app), whose boot rule applies.
+	 * @param appId - The app's manifest id, for the card.
+	 * @param folder - The app folder's workspace path (apps/<folder>).
+	 * @throws The refusal approve() throws for the boot: declined, not answered, or no chat to ask in.
+	 */
+	confirmBoot(tool: string, appId: string, folder: string): Promise<void> {
+		return this.bootApproved({ name: tool, params: [appId, folder] });
 	}
 
 	/**
@@ -949,21 +990,28 @@ export class Approvals {
 	}
 
 	/**
-	 * The boot approval of check_app and use_app (BOOT_TOOLS): their act's params start [appId, folder],
-	 * and the app's code runs in a preview signed in as the user, whatever the actions. One approval of
-	 * the BOOT_ACT holds for the folder for the rest of the turn, until the agent writes, edits, renames
-	 * or deletes anything under it (agentChangedSince); then the next call asks again. The stamp is taken
-	 * before the card, so a change while it waits asks again next time too.
+	 * The boot approval of check_app, use_app and show_view (BOOT_TOOLS): their act's params start
+	 * [appId, folder], and the app's code runs in a preview signed in as the user, whatever the actions.
+	 * show_view opens the user's own builder, so it asks only for code the agent wrote or made
+	 * (OPENS_USER_VIEW, agentMade). One approval of the BOOT_ACT holds for the folder for the rest of the
+	 * turn, until the agent writes, edits, renames or deletes anything under it (agentChangedSince); then
+	 * the next call asks again. The stamp is taken before the card, so a change while it waits asks again
+	 * next time too.
 	 *
 	 * @throws The refusal approve() throws for the boot: declined, not answered, or no chat to ask in.
 	 */
-	private bootApproved(act: ToolAct): Promise<void> {
-		if (!BOOT_TOOLS.has(act.name)) return Promise.resolve();
+	private async bootApproved(act: ToolAct): Promise<void> {
+		if (!BOOT_TOOLS.has(act.name)) return;
 		const [appId, folder] = act.params;
-		if (typeof folder !== 'string' || !normPath(folder)) return Promise.reject(new Error(`${act.name} names no app folder, so it can't ask to run the app's code.`));
+		if (typeof folder !== 'string' || !normPath(folder)) throw new Error(`${act.name} names no app folder, so it can't ask to run the app's code.`);
 		const key = normPath(folder);
 		const held = this.booted.get(key);
-		if (held && !agentChangedSince(this.o.vfs, key, held)) return Promise.resolve();
+		if (held && !agentChangedSince(this.o.vfs, key, held)) return;
+		// step: the user's own builder runs their own code as it always does; only the agent's code asks there
+		if (OPENS_USER_VIEW.has(act.name) && !(await this.agentMade({ name: BOOT_ACT, params: [appId, key] }))) return;
+		// step: the check above may have waited; an approval that landed meanwhile still holds
+		const now = this.booted.get(key);
+		if (now && !agentChangedSince(this.o.vfs, key, now)) return;
 		this.booted.delete(key);
 		const waiting = this.booting.get(key);
 		if (waiting) return waiting;

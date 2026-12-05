@@ -172,7 +172,7 @@ function uploadedVersion(reply: unknown): number | undefined {
 // TOOLKIT
 // =============================================================================
 
-/** The app toolkit: create is free, and deploying and publishing name their act for the approval list. */
+/** The app toolkit: create, deploy and publish each name their act for the approval list (create's is free, and marks the app as the agent's). */
 export class AppToolkit extends AgentToolkit {
 	readonly name = 'apps';
 	readonly instructions = INSTRUCTIONS;
@@ -212,12 +212,14 @@ export class AppToolkit extends AgentToolkit {
 	}
 
 	/**
-	 * Scaffolds a new app. Free.
+	 * create_app, made ready: checks the arguments and names the act. Free by the approval list, but
+	 * letting the act through marks the new folder as the agent's, so no grant covers running its code
+	 * (approval.ts). The scaffold refuses a display name outside its safe set (rocketride/app-scaffold).
 	 *
-	 * @returns The new app's id and folder.
-	 * @throws When a name is wrong, the folder is taken, or the scaffold fails.
+	 * @returns The step: its act (`create_app` on `[apps/<appName>-ui]`, the folder the scaffold writes) and its run.
+	 * @throws When a name is wrong or the folder is taken.
 	 */
-	private async create(args: Record<string, unknown>): Promise<string> {
+	private async prepareCreate(args: Record<string, unknown>): Promise<ToolStep> {
 		const appName = textArg(args, 'appName');
 		if (!appName) throw new Error("appName is required. Give a short lowercase name such as 'daybook'; the app's folder is named after it.");
 		if (!APP_NAME_RE.test(appName)) {
@@ -230,7 +232,16 @@ export class AppToolkit extends AgentToolkit {
 
 		const path = `apps/${appName}-ui`;
 		if ((await this.host.vfs.stat(path)) !== null) throw new Error(`${path} already exists. Pick another appName, or edit that app instead.`);
+		return { act: { name: 'create_app', params: [path] }, run: () => this.create(appName, displayName, template) };
+	}
 
+	/**
+	 * Scaffolds a new app, once its act is let through.
+	 *
+	 * @returns The new app's id and folder.
+	 * @throws When the scaffold fails (a display name it refuses included).
+	 */
+	private async create(appName: string, displayName: string, template: string): Promise<string> {
 		this.onScaffold?.();
 		let folder = `${appName}-ui`;
 		try {
@@ -415,13 +426,13 @@ export class AppToolkit extends AgentToolkit {
 					type: 'object',
 					properties: {
 						appName: { type: 'string', pattern: APP_NAME_RE.source, description: "Short name: a lowercase letter, then letters, digits, '-' or '_' (for example daybook). The folder becomes <appName>-ui" },
-						displayName: { type: 'string', description: "The name people see (for example 'Daybook')" },
+						displayName: { type: 'string', description: "The name people see (for example 'Daybook'): 1 to 80 letters, digits, spaces and - _ . ' ( ) & ," },
 						template: { type: 'string', enum: [...TEMPLATES], description: 'Starting point (default Blank)' },
 					},
 					required: ['appName', 'displayName'],
 					additionalProperties: false,
 				},
-				execute: (args) => this.create(args),
+				prepare: (args) => this.prepareCreate(args),
 			}),
 			new AgentTool({
 				name: 'deploy_app',

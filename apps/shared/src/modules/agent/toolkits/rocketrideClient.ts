@@ -183,9 +183,11 @@ async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspa
 	// step: an app's pipe by reference runs what a deployed version shipped, so it needs the whole reference
 	if (options.app !== undefined && options.app !== null && RUN_METHODS.has(method)) checkAppRef(method, options.app);
 	if (typeof filepath === 'string' && !inline) {
+		// step: spelled as the read below spells it (pipelineArg trims), so the check sees the file that is read
+		const given = filepath.trim();
 		// step: a .env file is never read, whatever the method, as the file tools refuse it
-		if (isEnvFile(filepath)) throw new RefusedError(`${method} refused: ${ENV_REFUSAL}`);
-		const read = await pipelineArg({ path: filepath }, vfs);
+		if (isEnvFile(given)) throw new RefusedError(`${method} refused: ${ENV_REFUSAL}`);
+		const read = await pipelineArg({ path: given }, vfs);
 		options = { ...rest, pipeline: read.pipeline };
 		path = read.path;
 	}
@@ -500,8 +502,10 @@ export class RunLedger implements RunOwnership {
 	 * Records a control that `use`, or a `submit` of a pipeline, created, from a status read. An
 	 * earlier control this conversation started in an EARLIER turn for the same project and source is
 	 * superseded: the engine never applies an edited spec to it, and it would live on until its idle
-	 * ttl, so it is terminated through the approvals and its record dropped. A control started in this
-	 * turn is never superseded: two runs of edited copies in one turn must not stop each other.
+	 * ttl, so it is terminated through the approvals and its record dropped. In Auto, or with the runStops
+	 * grant, that happens with no card even when the user has attached to the earlier run since; the note
+	 * and the grant's description say so. A control started in this turn is never superseded: two runs of
+	 * edited copies in one turn must not stop each other.
 	 *
 	 * @returns A note naming the runs stopped, and those left up, or undefined.
 	 */
@@ -525,7 +529,7 @@ export class RunLedger implements RunOwnership {
 		this.started.push(record);
 		const { gone, kept } = await this.terminateSuperseded(superseded);
 		const notes: string[] = [];
-		if (gone.length) notes.push(`Stopped this conversation's earlier run of the same pipeline (${gone.join(', ')}); the new run replaces it, so use its token from now on.`);
+		if (gone.length) notes.push(`Stopped this conversation's earlier run of the same pipeline (${gone.join(', ')}), even if the user had attached to it since; the new run replaces it, so use its token from now on.`);
 		if (kept.length) notes.push(`This conversation's earlier run of the same pipeline is still up (${kept.join(', ')}); the new run replaces it, so stop the old one with terminate when you no longer need it.`);
 		return notes.length ? notes.join(' ') : undefined;
 	}

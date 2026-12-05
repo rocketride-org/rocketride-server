@@ -57,7 +57,7 @@ import { getWorkspaceVfs } from '../workspace/vfs/workspace';
 import type { StoredApp } from './session/appStore';
 import { createWebAppBuilderHost } from './session/webHost';
 import { createDevPreviewPage } from './session/devPreviewPage';
-import { WebDevSession } from './session/devSession';
+import { isAgentOpenedBuilder, WebDevSession } from './session/devSession';
 import { answerPreviewMessage } from './session/previewHandshake';
 import { appPrefsStore } from '../devtools/devToolPins';
 
@@ -186,7 +186,10 @@ const AppBuilderProvider: React.FC<{
 	const [session, setSession] = useState<WebDevSession | null>(null);
 	useEffect(() => {
 		if (!client || !storedFolder || storedName === undefined) return;
-		const next = new WebDevSession(client, appId, storedFolder, storedName);
+		// step: a builder the agent opened (show_view) adopts no change on its own while its document stays
+		// open: the agent's later edits reach its preview only through an approved check. One the user opened
+		// keeps the default and re-renders on every save
+		const next = new WebDevSession(client, appId, storedFolder, storedName, { adoptExternalChanges: !isAgentOpenedBuilder(appId) });
 		setSession(next);
 		void next.open();
 		return () => {

@@ -135,7 +135,7 @@ class HostedPage implements AppPage {
 		return this.hidden.session;
 	}
 
-	async use(actions: readonly PageAction[], signal: AbortSignal): Promise<PageUse> {
+	async use(actions: readonly PageAction[], signal: AbortSignal, confirm?: () => Promise<void>): Promise<PageUse> {
 		const release = await this.lock.acquire(signal);
 		// step: a call that runs out of time waiting for the page still ends as a result
 		if (!release) return { outcomes: actions.map(() => NOT_RUN), outline: [], problems: [{ kind: 'not_ready', text: PAGE_TEXT.busy }] };
@@ -149,8 +149,9 @@ class HostedPage implements AppPage {
 			this.watch.touch();
 			const feed = ProblemFeed.start(this.session);
 			try {
-				// step: the preview adopts no edit on its own (bootHiddenPreview), so this approved use is what builds the latest one
-				await this.session.catchUp();
+				// step: the preview adopts no edit on its own (bootHiddenPreview), so this approved use is what builds the latest
+				// one, after the boot approval again (confirm) once the changes being read in are in; a no throws, nothing built
+				await this.session.catchUp({ confirm });
 				const before = await this.ready(win, signal);
 				const problems = [...before.problems];
 				// step: a failed build leaves a stale or broken page, so nothing is acted on

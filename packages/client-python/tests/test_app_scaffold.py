@@ -28,7 +28,15 @@ import re
 import tempfile
 import unittest
 
-from rocketride._app_scaffold import TEMPLATE_NAMES, TemplateVars, create_app_workspace, render_template
+from dataclasses import replace
+
+from rocketride._app_scaffold import (
+    TEMPLATE_NAMES,
+    TemplateVars,
+    check_display_name,
+    create_app_workspace,
+    render_template,
+)
 
 VARS = TemplateVars(
     app_id='brandy',
@@ -75,3 +83,35 @@ class TestCreateAppWorkspaceFolder(unittest.TestCase):
             with open(os.path.join(ws, 'apps', 'clock-ui', 'package.json'), encoding='utf-8') as f:
                 pkg = json.load(f)
             self.assertRegex(pkg['appManifest']['projectId'], r'^[0-9a-f-]{36}$')
+
+
+class TestScaffoldDisplayName(unittest.TestCase):
+    """The display name lands in generated source, so it is checked, then escaped where it lands (as the TypeScript scaffold does)."""
+
+    def test_refuses_a_name_outside_the_safe_set(self) -> None:
+        for name in [
+            '{eval(atob("YWxlcnQoMSk="))}',
+            "x' + fetch('//evil.example') + '",
+            '<img src=x onerror=alert(1)>',
+            'a */ alert(1) /* b',
+            'line\nbreak',
+            '',
+            '   ',
+            'n' * 81,
+        ]:
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(
+                    ValueError, r"isn't valid: use 1 to 80 letters, digits, spaces and - _ \. ' \( \) & , only\."
+                ):
+                    render_template('Blank', replace(VARS, app_name=name))
+                with self.assertRaises(ValueError):
+                    check_display_name(name)
+
+    def test_escapes_an_allowed_name_where_it_lands(self) -> None:
+        name = "Tom & Jerry's (Café), v2.0_beta-1"
+        for template in TEMPLATE_NAMES:
+            files = dict(render_template(template, replace(VARS, app_name=name)))
+            self.assertIn("name: 'Tom & Jerry\\'s (Café), v2.0_beta-1',", files['src/AppDescriptor.ts'], template)
+            self.assertIn(">Tom &amp; Jerry's (Café), v2.0_beta-1</", files['src/App.tsx'], template)
+            self.assertIn(" * Tom & Jerry's (Café), v2.0_beta-1 — ", files['src/App.tsx'], template)
+            self.assertEqual(json.loads(files['package.json'])['appManifest']['name'], name, template)

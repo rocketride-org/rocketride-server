@@ -168,6 +168,16 @@ export interface AppUseOptions {
 	readonly hide: (text: string) => string;
 	/** The call's own limit in milliseconds (120 s); tests pass a short one. */
 	readonly callLimitMs?: number;
+	/**
+	 * The boot approval again (Approvals.confirmBoot), right before the page builds the app's current files:
+	 * before a page boots (it builds the files as it boots), and inside the page's catch-up once the changes
+	 * being read in are in. An agent change under the folder since the approval asks again; a no stops the
+	 * call before anything runs. Absent: nothing is asked again.
+	 *
+	 * @param appId - The app's manifest id.
+	 * @param folder - The app folder's workspace path (apps/<folder>).
+	 */
+	readonly confirmBuild?: (appId: string, folder: string) => Promise<void>;
 }
 
 /**
@@ -209,8 +219,10 @@ export class AppUseToolkit extends AgentToolkit {
 	 * agent goes on using.
 	 */
 	readonly leaseForCheck = async (app: PreviewApp, signal?: AbortSignal): Promise<PreviewLease> => {
-		// step: devSession lists only the user's own previews, never an agent's page
-		if (this.host.devSession(app.id)?.previewAttached) return this.host.leasePreview(app, signal);
+		// step: devSession lists only the user's own previews, never an agent's page. It finds them by manifest
+		// id, which two folders may share, so only the user's preview of this very folder is lent
+		const users = this.host.devSession(app.id);
+		if (users?.previewAttached && (users.folder === undefined || users.folder === app.folder)) return this.host.leasePreview(app, signal);
 		const opening = this.pages.get(app.folder);
 		const page = opening ? await opening.catch(() => null) : null;
 		if (page) {
@@ -278,13 +290,18 @@ export class AppUseToolkit extends AgentToolkit {
 	 * runs anything, so the call drops it and opens a fresh copy, once, within the same deadline.
 	 */
 	private async usePage(app: PreviewApp, actions: readonly PageAction[], open: NonNullable<AgentHost['openAppPage']>, signal: AbortSignal): Promise<PageUse> {
+		// step: the boot approval again right before a build of the files: a page boots by building them, and a use catches up first
+		const given = this.opts.confirmBuild;
+		const confirm = given ? (): Promise<void> => given(app.id, `apps/${app.folder}`) : undefined;
+		await confirm?.();
 		const opening = this.pageOf(app, open);
 		try {
-			return await (await opening).use(actions, signal);
+			return await (await opening).use(actions, signal, confirm);
 		} catch (err) {
 			if (!(err instanceof PageGoneError)) throw err;
 			this.forget(app.folder, opening);
-			return (await this.pageOf(app, open)).use(actions, signal);
+			await confirm?.();
+			return (await this.pageOf(app, open)).use(actions, signal, confirm);
 		}
 	}
 

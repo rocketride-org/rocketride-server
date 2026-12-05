@@ -44,13 +44,21 @@ import type { AgentReport } from './turn';
 /** A running dev session for one app: rebuilds and live console, error and build feeds. */
 export interface AgentDevSession {
 	readonly appId: string;
+	/**
+	 * The app's folder under apps/ the session builds (two folders may share a manifest id). Hosts set it;
+	 * a session without one is taken as the folder asked for.
+	 */
+	readonly folder?: string;
 	/** Whether a preview is attached, so console and errors are live. */
 	readonly previewAttached: boolean;
 	/**
 	 * Asks for a rebuild. Resolves early when a build is already running (the
 	 * rebuild only queues), so callers must watch subscribeWatch for the result.
+	 *
+	 * @param confirm - Called once the file changes being read in are in, right before the build reads
+	 *   the files; a rejection stops the rebuild and rejects with it (check_app's boot approval again).
 	 */
-	rebuild(): Promise<void>;
+	rebuild(confirm?: () => Promise<void>): Promise<void>;
 	/**
 	 * Listens to the preview's console output.
 	 *
@@ -184,9 +192,11 @@ export interface AppPage {
 	 *
 	 * @param signal - The call's own deadline. When it aborts, the action under way fails ("ran out of
 	 *   time"), the rest are not run, and the page is still read, so the call ends as a result.
+	 * @param confirm - Called right before the page builds the app's latest files, once the changes being
+	 *   read in are in (use_app's boot approval again); a rejection rejects the use, and nothing is built or run.
 	 * @throws PageGoneError once the page has closed (its turn ended) or left the app; a fresh copy needs a new openAppPage.
 	 */
-	use(actions: readonly PageAction[], signal: AbortSignal): Promise<PageUse>;
+	use(actions: readonly PageAction[], signal: AbortSignal, confirm?: () => Promise<void>): Promise<PageUse>;
 	/**
 	 * Lends the page's preview to one check (check_app), after any use under way; no use starts until
 	 * release(). The check rebuilds the app, so refs from before it may be gone.
@@ -245,6 +255,15 @@ export interface AgentHost {
 	 */
 	scaffoldApp(req: { appName: string; displayName: string; template?: 'Blank' | 'Dashboard' }): Promise<{ appId: string; folder: string }>;
 	/**
+	 * Lists one folder of the workspace as the store holds it, skipping nothing: inside node_modules, dist,
+	 * build and .git too, which `vfs` does not list. The file tools' `.env` check of a folder move or delete
+	 * uses it there. Hosts whose view lists every folder leave it out.
+	 *
+	 * @param dir - A workspace path.
+	 * @throws When the store cannot list it.
+	 */
+	listStored?(dir: string): Promise<Array<{ name: string; type: 'file' | 'dir' }>>;
+	/**
 	 * Packs an app folder into a deployable bundle.
 	 *
 	 * @param folder - The app's bare folder name under apps/ (e.g. 'daybook-ui').
@@ -288,6 +307,10 @@ export interface AgentHost {
 	 *   it is the only one; a view that sits only in the chat's own group moves out to that group;
 	 * - then the chat is shown in its group and that group is the active one again.
 	 * An app's builder is switched to Design first; an open builder follows. It never closes anything.
+	 * A builder this opens runs the app's code signed in as the user, so it takes in no later change of the
+	 * agent's on its own, only through an approved check (check_app's catch-up), and the call resolves once
+	 * its first build settled (a bounded wait), so an edit ordered after it lands after that build. A builder
+	 * the user already had open is left as it is.
 	 * A split draws the chat's group again; the turn goes on (onChatClosed tells that from a close).
 	 * Hosts without editors leave it out, and the run offers no show_view.
 	 *

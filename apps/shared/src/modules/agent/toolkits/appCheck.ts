@@ -474,6 +474,16 @@ export interface AppCheckOptions {
 	 * of the app. Absent: the host's leasePreview.
 	 */
 	lease?: (app: PreviewApp, signal?: AbortSignal) => Promise<PreviewLease>;
+	/**
+	 * The boot approval again (Approvals.confirmBoot), right before a preview builds the app's current files:
+	 * before a preview is leased (a hidden one builds as it boots), and inside the rebuild once the changes
+	 * being read in are in. An agent change under the folder since the approval asks again; a no stops the
+	 * build. Absent: nothing is asked again (a check outside a run).
+	 *
+	 * @param appId - The app's manifest id.
+	 * @param folder - The app folder's workspace path (apps/<folder>).
+	 */
+	confirmBuild?: (appId: string, folder: string) => Promise<void>;
 }
 
 // =============================================================================
@@ -538,11 +548,15 @@ async function checkApp(host: AgentHost, markers: () => Promise<MarkerSource | n
 
 	const hide = opts.hide ?? ((text: string) => text);
 	const files = await typeScriptFiles(host.vfs, app.path);
+	// step: the boot approval again before a preview is leased, since a hidden one builds the files as it boots
+	const appId = app.id;
+	const confirm = opts.confirmBuild ? (): Promise<void> => opts.confirmBuild?.(appId, app.path) ?? Promise.resolve() : undefined;
+	await confirm?.();
 	const lease = await (opts.lease ?? ((a, s) => host.leasePreview(a, s)))({ id: app.id, folder: app.folder, name: app.name ?? app.folder }, opts.signal);
 	try {
 		// step: the lease's session has loaded the app's files as models, which the types step reads
 		const types = await typesStep(app, markers, { ...opts.types, signal: opts.signal }, files, hide);
-		const build = lease.ok ? await appBuildEvidence(lease.session, { ...opts.build, signal: opts.signal }, hide) : [notRun('build', BUILD_RAN, previewFailedOutput(hide(lease.why)), `build not checked: ${brief(hide(lease.why))}`)];
+		const build = lease.ok ? await appBuildEvidence(lease.session, { ...opts.build, signal: opts.signal, confirm }, hide) : [notRun('build', BUILD_RAN, previewFailedOutput(hide(lease.why)), `build not checked: ${brief(hide(lease.why))}`)];
 		return [types, ...build];
 	} finally {
 		if (lease.ok) lease.release();
@@ -604,6 +618,8 @@ interface AppBuildOptions {
 	runtimeGraceMs?: number;
 	/** Aborted when the user stops the run: the build wait ends at once. */
 	signal?: AbortSignal;
+	/** The boot approval again, which the session's rebuild calls right before it reads the files (AppCheckOptions.confirmBuild). */
+	confirm?: () => Promise<void>;
 }
 
 /** How the wait for the build ended. */
@@ -702,7 +718,7 @@ async function appBuildEvidence(session: AgentDevSession, opts: AppBuildOptions,
 			replaying = false;
 			// step: its promise is no signal, because a rebuild that only queues resolves at once
 			Promise.resolve()
-				.then(() => session.rebuild())
+				.then(() => session.rebuild(opts.confirm))
 				.catch((err: unknown) => resolve({ kind: 'unstarted', message: messageOf(err) }));
 		});
 

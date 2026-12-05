@@ -114,11 +114,16 @@ export async function showBeside(docs: PlacingDocs, view: UserView, conversation
  */
 function viewDoc(docs: PlacingDocs, view: UserView): ViewDoc {
 	if (view.kind === 'app') {
-		const uri = `tool:apps/${view.app.id}`;
+		const uri = builderUri(view.app.id);
 		return { uri, open: async (groupId) => docs.openStaticDocument(uri, view.app.name, undefined, groupId) };
 	}
 	const uri = view.path.slice('pipelines/'.length);
 	return { uri, open: (groupId) => docs.openDocument(uri, groupId) };
+}
+
+/** The document uri of an app's App Builder, as the apps tool and the New App wizard open it. */
+export function builderUri(appId: string): string {
+	return `tool:apps/${appId}`;
 }
 
 /** Every editor of a document, in group order. */

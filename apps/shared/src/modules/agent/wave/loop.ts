@@ -105,6 +105,13 @@ export interface LoopOptions {
 	 * clock stopped, so the user's think time never counts against a limit.
 	 */
 	approve: (act: ToolAct, run: () => Promise<string>) => Promise<() => Promise<string>>;
+	/**
+	 * The folder under apps/ of the app a check_app, deploy_app or publish_app call names by manifest id or
+	 * name, the way those tools find it; null when none matches. With it such a call orders against the
+	 * calls on that folder in its wave, as one naming the folder does (APP_REF_TOOLS). Absent: it orders
+	 * against nothing.
+	 */
+	appFolder?: (ref: string) => Promise<string | null>;
 	/** The values the file tools hid this run; any other result that quotes one shows its marker. */
 	secrets?: SecretMarkers;
 	/** Notes for the model each wave (files someone else changed), after what came of the last reply. */
@@ -386,7 +393,7 @@ function writePaths(call: ToolCall): string[] {
 			return typeof args.appName === 'string' ? cleanPath(`apps/${args.appName}-ui`) : [];
 		// use_app refuses anything but the app's folder, bare or as apps/<folder>, so its key always matches.
 		// check_app, deploy_app and publish_app also take a manifest id or a name; that key (apps/local.daybook)
-		// holds no real path, so such a call orders against nothing
+		// holds no real path, so runWave resolves it to the folder first when the run can (heldPaths)
 		case 'use_app':
 		case 'check_app':
 		case 'deploy_app':
@@ -398,6 +405,22 @@ function writePaths(call: ToolCall): string[] {
 		default:
 			return [];
 	}
+}
+
+/** The tools that may name an app by manifest id or name as well as by folder (writePaths). */
+const APP_REF_TOOLS: ReadonlySet<string> = new Set(['check_app', 'deploy_app', 'publish_app']);
+
+/**
+ * writePaths, with an app named by manifest id or name resolved to its folder (`appFolder`), so a
+ * check_app {"app": "<id>"} beside an edit under that app runs in planned order like one naming the
+ * folder. A ref that resolves to nothing keeps its own key, which orders against nothing.
+ */
+async function heldPaths(call: ToolCall, appFolder: (ref: string) => Promise<string | null>): Promise<string[]> {
+	const paths = writePaths(call);
+	const ref = call.args.app;
+	if (!APP_REF_TOOLS.has(call.tool) || typeof ref !== 'string' || !ref.trim()) return paths;
+	const folder = await appFolder(ref).catch(() => null);
+	return folder ? cleanPath(`apps/${folder}`) : paths;
 }
 
 /**
@@ -588,8 +611,10 @@ function trackLate(late: Map<Promise<unknown>, LateCall>, call: ToolCall, runnin
  * writes a file it reads or writes: it would land under that change, or read the file before the
  * change lands. A failed prepare or refused act holds nothing back.
  */
-async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (tool: string) => number; late: Map<Promise<unknown>, LateCall>; signal: AbortSignal; userTime?: UserTime }): Promise<CallOutcome[]> {
-	const held = calls.map(writePaths);
+async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (tool: string) => number; late: Map<Promise<unknown>, LateCall>; signal: AbortSignal; userTime?: UserTime; appFolder?: LoopOptions['appFolder'] }): Promise<CallOutcome[]> {
+	// step: every key is known before any call starts, so the order is the plan's; with no resolver, at once
+	const { appFolder } = opts;
+	const held = appFolder ? await Promise.all(calls.map((call) => heldPaths(call, appFolder))) : calls.map(writePaths);
 	const touched = calls.map((call, i) => [...readPaths(call), ...held[i]]);
 	const outcomes: Promise<CallOutcome>[] = [];
 	// the timed-out call each held-back call waits for, by index; set before that call's outcome settles
@@ -697,7 +722,7 @@ class WaveRun {
 
 		const runnable = prepared.flatMap((p) => ('args' in p ? [{ tool: p.call.tool, args: p.args }] : []));
 		const steps: CallSteps = { prepare: (call) => this.prepare(call), approve: this.o.approve };
-		const outcomes = (await runWave(runnable, steps, { timeoutMs: (tool) => this.limit(tool), late: this.late, signal: this.o.signal, userTime: this.o.userTime })).map((outcome) => redactOutcome(outcome, this.o.secrets));
+		const outcomes = (await runWave(runnable, steps, { timeoutMs: (tool) => this.limit(tool), late: this.late, signal: this.o.signal, userTime: this.o.userTime, appFolder: this.o.appFolder })).map((outcome) => redactOutcome(outcome, this.o.secrets));
 
 		let next = 0;
 		const ran: RanCall[] = [];

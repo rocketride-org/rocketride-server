@@ -94,7 +94,7 @@ const GRANT_SETTINGS: Readonly<Record<Grant, { readonly key: string; readonly or
 	runStops: {
 		key: 'rocketride.pipeBuilder.agentAllowRunStops',
 		order: 16,
-		description: 'Let the agent stop pipeline runs its chat started without asking. Always allow on a card turns this on. Stopping any other run always asks.',
+		description: 'Let the agent stop pipeline runs its chat started without asking, including one it started in an earlier turn and replaces with a new run of the same pipeline, even if you have attached to that run since. Always allow on a card turns this on. Stopping any other run always asks.',
 	},
 	runRestarts: {
 		key: 'rocketride.pipeBuilder.agentAllowRunRestarts',

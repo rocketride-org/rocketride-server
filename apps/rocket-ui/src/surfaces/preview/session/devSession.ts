@@ -176,16 +176,51 @@ const sessions = new Set<WebDevSession>();
  * The open session for an app in one workspace, preferring one with a preview attached.
  *
  * @param view - The workspace's view; a session another team's workspace opened is skipped, even for the same app id.
- * @returns The session, or null when no session for the app is open in that workspace.
+ * @param folder - The app's folder under apps/, when the caller needs that folder's session: two folders may share a manifest id.
+ * @returns The session, or null when no session for the app (and folder) is open in that workspace.
  */
-export function findDevSession(appId: string, view: Workspace['view']): WebDevSession | null {
+export function findDevSession(appId: string, view: Workspace['view'], folder?: string): WebDevSession | null {
 	let first: WebDevSession | null = null;
 	for (const session of sessions) {
-		if (session.appId !== appId || session.workspaceView !== view) continue;
+		if (session.appId !== appId || session.workspaceView !== view || (folder !== undefined && session.folder !== folder)) continue;
 		if (session.previewAttached) return session;
 		first ??= session;
 	}
 	return first;
+}
+
+// =============================================================================
+// BUILDERS THE AGENT OPENED
+// =============================================================================
+// The App Builder documents the agent's show_view opened (agentHost.ts), by app id, while the document
+// stays open. Their sessions run with adoptExternalChanges false (AppBuilderProvider), so the agent's later
+// edits reach that preview only through an approved catch-up (check_app), never on their own. A builder the
+// user opened themselves is not here and keeps the default.
+
+/** The app ids of the builder documents the agent opened, each with how many openings hold it. */
+const agentOpenedBuilders = new Map<string, number>();
+
+/**
+ * Holds an app's builder as one the agent opened, until the returned release is called (its document closed).
+ *
+ * @param appId - The app's manifest id, as the builder document names it.
+ * @returns Releases this hold; safe to call more than once.
+ */
+export function holdAgentOpenedBuilder(appId: string): () => void {
+	agentOpenedBuilders.set(appId, (agentOpenedBuilders.get(appId) ?? 0) + 1);
+	let held = true;
+	return () => {
+		if (!held) return;
+		held = false;
+		const left = (agentOpenedBuilders.get(appId) ?? 1) - 1;
+		if (left > 0) agentOpenedBuilders.set(appId, left);
+		else agentOpenedBuilders.delete(appId);
+	};
+}
+
+/** Whether the agent opened the app's builder document and it is still open (holdAgentOpenedBuilder). */
+export function isAgentOpenedBuilder(appId: string): boolean {
+	return agentOpenedBuilders.has(appId);
 }
 
 // =============================================================================
@@ -281,7 +316,8 @@ export class WebDevSession {
 
 	/** The app this session serves (findDevSession looks sessions up by it). */
 	public readonly appId: string;
-	private readonly folder: string;
+	/** The app's folder under apps/ (two folders may share a manifest id, so the agent matches on this too). */
+	public readonly folder: string;
 	private readonly appName: string;
 	private readonly moduleId: string;
 	/** The workspace the session opened in; reads and lock writes that end after a team switch stay in it. */
@@ -324,6 +360,17 @@ export class WebDevSession {
 	private readonly adoptsOnItsOwn: boolean;
 	/** A session that does not re-render on its own adopted a change the preview does not show yet; the next build clears it. */
 	private unbuilt = false;
+	/**
+	 * On a session that does not re-render on its own: what its last build from the models read (each
+	 * module's emitted, uninstrumented source, and the dependencies it linked against). Those builds run
+	 * only as an approved boot or catch-up, so this is the last approved code; a reload of the preview
+	 * links it again (attachPreview), never newer files.
+	 */
+	private approvedBuild: { readonly sources: ReadonlyMap<string, LinkModule>; readonly deps: DependencySet } | null = null;
+	/** How many builds read the models; a re-attach after the first relinks approvedBuild instead. */
+	private modelBuilds = 0;
+	/** Set by a re-attach on a session that does not re-render on its own: the next build links approvedBuild. A catch-up clears it. */
+	private relinkApproved = false;
 	/** Links injected into the preview. */
 	private linked = 0;
 	/** The newest link whose loader the shell has called and whose import has finished. */
@@ -362,8 +409,10 @@ export class WebDevSession {
 	 *   only ever returns the user's own. `adoptExternalChanges` (default true): whether a file change
 	 *   written elsewhere (an editor tab, the agent, the Store pane) re-renders the preview on its own. The
 	 *   change is always read into the models; false only holds back the hot swap and the rebuild, so the
-	 *   preview keeps running the code it was approved with until catchUp() or rebuild() is called. The
-	 *   agent's hidden preview passes false; the user's own preview keeps the default.
+	 *   preview keeps running the code it was approved with until catchUp() is called, a reload of the
+	 *   preview included (attachPreview links the last approved build again). The agent's hidden preview
+	 *   passes false, and so does a builder the agent opened (isAgentOpenedBuilder); the user's own
+	 *   preview keeps the default.
 	 */
 	constructor(client: RocketRideClient, appId: string, folder: string, appName: string, opts: { hidden?: boolean; adoptExternalChanges?: boolean } = {}) {
 		this.appId = appId;
@@ -467,7 +516,12 @@ export class WebDevSession {
 
 	/**
 	 * Adopts a preview realm (the iframe, or the debug tab) as the injection
-	 * target: attaches the refresh runtime and runs the first build.
+	 * target: attaches the refresh runtime and runs the first build. Each
+	 * reload of the preview attaches again. On a session that does not
+	 * re-render on its own, a build has already read the models after the
+	 * first attach, so a later attach links that last approved build
+	 * (approvedBuild) again: app code that reloads its page never runs files
+	 * changed since the approval.
 	 *
 	 * @param win - The same-origin preview window.
 	 */
@@ -489,7 +543,9 @@ export class WebDevSession {
 			this.refresh = null;
 			this.pushConsole('warn', `[hmr] Fast Refresh unavailable — falling back to remounts: ${err instanceof Error ? err.message : String(err)}`);
 		}
-		await this.rebuild();
+		// step: a reload of a session that does not re-render on its own links the last approved build again
+		if (!this.adoptsOnItsOwn && this.modelBuilds > 0) this.relinkApproved = true;
+		await this.queueBuild();
 	}
 
 	/** Whether a preview realm is attached to a live session, so builds inject and the console and errors feeds are live. */
@@ -704,11 +760,18 @@ export class WebDevSession {
 	 * with `force`. settled() waits for that rebuild. On a session that re-renders on its own it is a plain
 	 * rebuild() when forced, and nothing otherwise.
 	 *
-	 * @param opts - `force`: rebuild even when nothing changed (check_app's rebuild).
+	 * @param opts - `force`: rebuild even when nothing changed (check_app's rebuild). `confirm`: called
+	 *   once the changes being read in are in, right before the rebuild reads the models (the agent's boot
+	 *   approval again); a rejection builds nothing and rejects with it. A change read in while it waited
+	 *   (a card) is confirmed again.
 	 */
-	async catchUp(opts: { force?: boolean } = {}): Promise<void> {
+	async catchUp(opts: { force?: boolean; confirm?: () => Promise<void> } = {}): Promise<void> {
+		for (;;) {
+			while (this.adoptions.size > 0) await Promise.allSettled([...this.adoptions]);
+			await opts.confirm?.();
+			if (this.adoptions.size === 0) break;
+		}
 		if (this.adoptsOnItsOwn) return opts.force ? this.rebuild() : undefined;
-		while (this.adoptions.size > 0) await Promise.allSettled([...this.adoptions]);
 		// step: not awaited, so a long build is waited for in settled(), under its caller's limit and signal
 		if (!this.disposed && (opts.force || this.unbuilt)) void this.rebuild();
 	}
@@ -810,8 +873,14 @@ export class WebDevSession {
 		else this.unbuilt = true;
 	}
 
-	/** Queues/coalesces a full rebuild. */
+	/** Queues/coalesces a full rebuild from the models as they stand; a relink a reload asked for is dropped, since this build supersedes it. */
 	async rebuild(): Promise<void> {
+		this.relinkApproved = false;
+		return this.queueBuild();
+	}
+
+	/** Queues/coalesces a full build: a relink of the approved build when a reload asked for one (relinkApproved), else from the models. */
+	private async queueBuild(): Promise<void> {
 		if (this.building) {
 			this.buildQueued = true;
 			return;
@@ -855,7 +924,26 @@ export class WebDevSession {
 		return entry;
 	}
 
-	/** One full build: emit changed -> instrument -> link -> inject. */
+	/**
+	 * Every module a build links, read from the models as they stand: each source module emitted (not yet
+	 * instrumented), css verbatim, and a .pipe (JSON) as its default export, as deployed builds do.
+	 */
+	private async readSources(): Promise<Map<string, LinkModule>> {
+		const sources = new Map<string, LinkModule>();
+		for (const [path, model] of this.models) {
+			if (/\.(ts|tsx)$/.test(path) && !path.endsWith('.d.ts')) {
+				const emitted = await this.emitOne(path);
+				if (emitted) sources.set(path, emitted);
+			} else if (path.endsWith('.css')) {
+				sources.set(path, { js: model.getValue() });
+			} else if (path.endsWith('.pipe')) {
+				sources.set(path, { js: `export default ${model.getValue()};` });
+			}
+		}
+		return sources;
+	}
+
+	/** One full build: emit changed -> instrument -> link -> inject; or, on a reload of a session that does not re-render on its own, the last approved build linked again. */
 	private async buildOnce(): Promise<void> {
 		const monaco = this.monaco;
 		const win = this.previewWindow;
@@ -882,39 +970,47 @@ export class WebDevSession {
 		if (filled.length > 0) {
 			this.pushConsole('warn', `[link] preview shell serves a v${(api as { version?: number }).version ?? 1} dev scope — using builder-local ${filled.join(', ')} (hard-reload the preview to pick up the current shell)`);
 		}
+		// step: a reload of a session that does not re-render on its own links the last approved build, not the models
+		const relink = this.relinkApproved;
+		this.relinkApproved = false;
+		const approved = this.approvedBuild;
+		if (relink && !approved) {
+			this.setWatch({ state: 'error', reason: 'The preview reloaded before any approved build of the app linked, so nothing is shown until the next approved check or use builds it.' });
+			return;
+		}
 		const started = performance.now();
-		// step: this build reads the models as they stand, so a change adopted from here on is owed again
-		this.unbuilt = false;
+		// step: a build from the models reads them as they stand, so a change adopted from here on is owed again
+		if (!relink) {
+			this.unbuilt = false;
+			this.modelBuilds++;
+		}
 		this.setWatch({ state: 'building' });
 
 		try {
-			// step: settle dependencies once per package.json state — and
-			// refresh the registration meta from the SAME fresh read: in dev
-			// the workspace manifest is the truth for name/icon/settings too
-			if (!this.deps) {
-				const pkg = await readAppPackage(this.folder, this.workspace.view).catch(() => ({}));
-				this.deps = await prepareDependencies(this.folder, this.scopeKey, pkg, scope, this.workspace.view);
-				for (const problem of this.deps.problems) this.pushError(`[deps] ${problem}`);
-				await this.refreshRegistrationMeta(pkg as Record<string, unknown>);
+			let deps: DependencySet;
+			let sources: ReadonlyMap<string, LinkModule>;
+			if (relink && approved) {
+				({ deps, sources } = approved);
+			} else {
+				// step: settle dependencies once per package.json state — and
+				// refresh the registration meta from the SAME fresh read: in dev
+				// the workspace manifest is the truth for name/icon/settings too
+				if (!this.deps) {
+					const pkg = await readAppPackage(this.folder, this.workspace.view).catch(() => ({}));
+					this.deps = await prepareDependencies(this.folder, this.scopeKey, pkg, scope, this.workspace.view);
+					for (const problem of this.deps.problems) this.pushError(`[deps] ${problem}`);
+					await this.refreshRegistrationMeta(pkg as Record<string, unknown>);
+				}
+				deps = this.deps;
+				sources = await this.readSources();
+				// step: on a session that does not re-render on its own this build is an approved one; a reload links it again
+				if (!this.adoptsOnItsOwn) this.approvedBuild = { sources, deps };
 			}
 
-			// step: emit + instrument every source module; css rides verbatim; a
-			// .pipe is JSON, linked as its default export as deployed builds do
+			// step: instrument every .tsx module for Fast Refresh in this realm; the rest link as read
 			const linkInputs = new Map<string, LinkModule>();
-			for (const [path, model] of this.models) {
-				if (/\.(ts|tsx)$/.test(path) && !path.endsWith('.d.ts')) {
-					const emitted = await this.emitOne(path);
-					if (!emitted) continue;
-					if (this.refresh && path.endsWith('.tsx')) {
-						linkInputs.set(path, this.refresh.instrument(emitted.js, path, emitted.map, this.sessionId));
-					} else {
-						linkInputs.set(path, emitted);
-					}
-				} else if (path.endsWith('.css')) {
-					linkInputs.set(path, { js: model.getValue() });
-				} else if (path.endsWith('.pipe')) {
-					linkInputs.set(path, { js: `export default ${model.getValue()};` });
-				}
+			for (const [path, source] of sources) {
+				linkInputs.set(path, this.refresh && path.endsWith('.tsx') ? this.refresh.instrument(source.js, path, source.map, this.sessionId) : source);
 			}
 			if (!linkInputs.has(ENTRY_PATH)) {
 				this.setWatch({ state: 'error', reason: `The app has no ${ENTRY_PATH} — the design loop links from the descriptor root.` });
@@ -928,9 +1024,10 @@ export class WebDevSession {
 				entryPath: ENTRY_PATH,
 				scope,
 				cssDocument: win.document,
-				resolveDependency: this.deps.resolve,
+				resolveDependency: deps.resolve,
 			});
-			this.applyMarkers(result);
+			// step: a relink's diagnostics belong to the approved files, not the models the editor shows
+			if (!relink) this.applyMarkers(result);
 			if (result.errors.length > 0 || !result.entryUrl) {
 				revokeLink(result.blobUrls);
 				const reason = result.errors[0]?.message ?? 'Link failed.';

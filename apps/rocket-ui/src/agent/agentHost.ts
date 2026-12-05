@@ -29,9 +29,9 @@
  * here and installs it right after the workspace is created.
  */
 
-import { scopedPrefs, type PrefsStore, type RocketRideClient } from 'shell';
+import { scopedPrefs, type Documents, type PrefsStore, type RocketRideClient } from 'shell';
 import { DEFAULT_MODEL, modelSetting, parseModelChoice, type ModelChoice } from 'shared/modules/agent/model';
-import { GRANTS, grantsFrom, type AgentDevSession, type AgentHost, type ApprovalControls, type ApprovalPrefs, type ApprovalSettings } from 'shared/modules/agent/host';
+import { GRANTS, grantsFrom, type AgentDevSession, type AgentHost, type ApprovalControls, type ApprovalPrefs, type ApprovalSettings, type PreviewApp } from 'shared/modules/agent/host';
 import { messageOf } from 'shared/modules/agent/toolkits/common';
 import type { AgentReport } from 'shared/modules/agent/turn';
 import type { AppBuilderStage, FrameOptions } from 'shared/tools/appdev';
@@ -40,14 +40,14 @@ import { AGENT_MODEL_KEY, APPROVAL_SETTING_KEYS } from 'shared/tools/toolSetting
 import { getDocs } from '../docs';
 import { appPrefsStore } from '../surfaces/devtools/devToolPins';
 import { scaffoldApp } from '../surfaces/preview/session/appStore';
-import { findDevSession, type WebDevSession } from '../surfaces/preview/session/devSession';
+import { findDevSession, holdAgentOpenedBuilder, type WebDevSession } from '../surfaces/preview/session/devSession';
 import { packAppSource } from '../surfaces/preview/session/pack';
 import { openWorkspaceFile } from '../surfaces/workspace/vfs/openWorkspaceFile';
-import { getWorkspace, type Workspace } from '../surfaces/workspace/vfs/workspace';
+import { getWorkspace, listStoredDir, type Workspace } from '../surfaces/workspace/vfs/workspace';
 import { openAppPage, RunRecorder, STOP_RUNS_LIMIT_MS } from './appPage';
 import { editorControl } from './editorControls';
 import { bootHiddenPreview } from './hiddenPreview';
-import { showBeside } from './userView';
+import { builderUri, showBeside } from './userView';
 import { watchPlace } from './watch';
 
 // =============================================================================
@@ -67,6 +67,66 @@ function builderPrefs(appId: string): PrefsStore {
 }
 
 // =============================================================================
+// BUILDERS THE AGENT OPENS (show_view)
+// =============================================================================
+
+/** The longest show_view waits for a builder it opened to finish its first build, in milliseconds. */
+const FIRST_BUILD_LIMIT_MS = 30_000;
+
+/** How often show_view looks for the session of a builder it opened, in milliseconds. */
+const SESSION_POLL_MS = 100;
+
+/**
+ * Holds an app's builder as one the agent opened (holdAgentOpenedBuilder) from before its document opens
+ * until the document closes, or the editor area goes. Call settle() once the open is done: a document that
+ * did not open lets the hold go at once.
+ */
+function holdUntilClosed(docs: Documents, appId: string): { settle(): void } {
+	const uri = builderUri(appId);
+	const release = holdAgentOpenedBuilder(appId);
+	let opened = false;
+	let stop = (): void => undefined;
+	const check = (): void => {
+		const open = docs.destroyed !== true && docs.getState().documents[uri] !== undefined;
+		if (open) {
+			opened = true;
+			return;
+		}
+		if (!opened && docs.destroyed !== true) return;
+		stop();
+		release();
+	};
+	stop = docs.subscribe(check);
+	return {
+		settle: () => {
+			check();
+			// step: the open is done; a document that is not there now never opened
+			if (!opened) {
+				stop();
+				release();
+			}
+		},
+	};
+}
+
+/**
+ * Waits, at most `limitMs`, until the builder show_view opened for an app has attached its preview and
+ * settled its first build. That build reads the files as they stood when the builder opened, so an edit
+ * the agent planned after show_view in the same step lands after it, and the builder holds it back.
+ */
+async function firstBuild(app: PreviewApp, ws: Workspace, limitMs: number): Promise<void> {
+	const deadline = Date.now() + limitMs;
+	while (Date.now() < deadline) {
+		const session = findDevSession(app.id, ws.view, app.folder);
+		if (session?.previewAttached) {
+			await session.settled({ limitMs: Math.max(1, deadline - Date.now()) });
+			return;
+		}
+		await new Promise((resolve) => setTimeout(resolve, SESSION_POLL_MS));
+	}
+}
+
+// =============================================================================
 // DEV SESSIONS
 // =============================================================================
 
@@ -74,11 +134,13 @@ function builderPrefs(appId: string): PrefsStore {
 export function agentDevSession(session: WebDevSession): AgentDevSession {
 	return {
 		appId: session.appId,
+		folder: session.folder,
 		get previewAttached() {
 			return session.previewAttached;
 		},
-		// step: a hidden preview adopts no change on its own, so the check's rebuild first waits for the changes being read in
-		rebuild: () => session.catchUp({ force: true }),
+		// step: a hidden preview adopts no change on its own, so the check's rebuild first waits for the changes
+		// being read in, and asks the boot approval again (confirm) right before it reads them
+		rebuild: (confirm) => session.catchUp({ force: true, confirm }),
 		subscribeConsole: (l) => session.subscribeConsole(l),
 		subscribeErrors: (l) => session.subscribeErrors(l),
 		subscribeWatch: (l) => session.subscribeWatch(l),
@@ -199,6 +261,8 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 				},
 				ws
 			),
+		// step: the store's own listing, inside the build trees the view does not walk, for the file tools' .env check
+		listStored: (dir) => listStoredDir(ws, dir),
 		packApp: (folder) => packAppSource(client, folder, ws),
 		devSession: (appId) => {
 			if (!current()) return null;
@@ -208,7 +272,8 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		// step: the user's attached preview when there is one, else a hidden one that lives only for the check
 		leasePreview: async (app, signal) => {
 			if (!current()) return { ok: false, why: 'the team changed while the check was starting' };
-			const open = findDevSession(app.id, ws.view);
+			// step: by folder too: two folders may share a manifest id, and the check must build the folder it names
+			const open = findDevSession(app.id, ws.view, app.folder);
 			if (open?.previewAttached) return { ok: true, session: agentDevSession(open), release: () => {} };
 			try {
 				const runs = new RunRecorder();
@@ -226,12 +291,22 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		watchFor: (conversationId) => watchPlace({ kind: 'chat', conversationId }),
 		// step: the user's own builder or canvas beside this turn's chat, in this host's team only. A builder
 		// goes to Design first through its stage pref: one opening reads it, an open one follows it live
+		// A builder the agent opens holds back the agent's later edits (holdAgentOpenedBuilder: its session runs
+		// with adoptExternalChanges false), and the call returns once its first build settled, so an edit planned
+		// after it in the same step is held back too. A builder the user already had open is left as it is.
 		showView: async (view, { conversationId }) => {
 			if (!current()) throw new Error('the team changed before the view opened');
 			const docs = getDocs();
 			if (!docs) throw new Error('the editor area is not open');
-			if (view.kind === 'app') builderPrefs(view.app.id).set(STAGE_PREF_KEY, 'design' satisfies AppBuilderStage);
-			await showBeside(docs, view, conversationId);
+			if (view.kind !== 'app') return showBeside(docs, view, conversationId);
+			builderPrefs(view.app.id).set(STAGE_PREF_KEY, 'design' satisfies AppBuilderStage);
+			const opening = docs.getState().documents[builderUri(view.app.id)] ? null : holdUntilClosed(docs, view.app.id);
+			try {
+				await showBeside(docs, view, conversationId);
+			} finally {
+				opening?.settle();
+			}
+			if (opening) await firstBuild(view.app, ws, FIRST_BUILD_LIMIT_MS);
 		},
 		// step: a conversation's chat is gone when its last tab closes or this team's editor area goes. A tab a
 		// layout change draws again keeps its document in Documents, so that is no close (the canvas tells the

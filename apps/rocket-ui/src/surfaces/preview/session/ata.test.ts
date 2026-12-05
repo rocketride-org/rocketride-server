@@ -23,8 +23,11 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { RocketRideClient } from 'shell';
 import type { TypescriptSetupHandle } from 'shared/components/monaco';
+import type { Workspace } from '../../workspace/vfs/workspace';
 import { createAtaEngine } from './ata';
+import { packAppSource } from './pack';
 
 /** Type files in the fake `heavy` package, more than one session may fetch. */
 const HEAVY_FILES = 3000;
@@ -93,4 +96,51 @@ test('stops a heavy package at 1,000 requests and reports it once', { timeout: 2
 	assert.equal(requests.length, 1000);
 	assert.equal(problems.length, 1);
 	assert.match(problems[0], /^\[types\] /);
+});
+
+// =============================================================================
+// THE DEPLOY PACK (pack.ts) — one test file per folder, so its cases live here
+// =============================================================================
+
+/** A workspace whose view lists `entries` by folder and has nothing staged, and a client that serves every file it is asked for. */
+function packWorkspace(entries: Record<string, Array<{ name: string; type: 'file' | 'dir' }>>): { ws: Workspace; client: RocketRideClient; listed: string[]; read: string[] } {
+	const listed: string[] = [];
+	const read: string[] = [];
+	const view = {
+		list: async (dir: string) => {
+			listed.push(dir);
+			return entries[dir] ?? [];
+		},
+		changedPaths: () => new Map(),
+	};
+	const client = {
+		fsReadMany: async (paths: string[]) => {
+			read.push(...paths);
+			return paths.map(() => ({ ok: true, data: new TextEncoder().encode('{}') }));
+		},
+	};
+	return { ws: { view, scope: { kind: 'user' }, scopeKey: '' } as unknown as Workspace, client: client as unknown as RocketRideClient, listed, read };
+}
+
+test('the deploy pack stops at a .env file in the app folder, naming it, before it reads anything; it packs a .env.example, and never walks the build trees', async () => {
+	const app = (config: string[]) => ({
+		'apps/x-ui': [
+			{ name: 'package.json', type: 'file' as const },
+			{ name: 'config', type: 'dir' as const },
+			{ name: 'node_modules', type: 'dir' as const },
+		],
+		'apps/x-ui/config': config.map((name) => ({ name, type: 'file' as const })),
+		'apps/x-ui/node_modules': [{ name: '.env', type: 'file' as const }],
+	});
+
+	const refused = packWorkspace(app(['.env.example', '.env.production']));
+	await assert.rejects(packAppSource(refused.client, 'x-ui', refused.ws), {
+		message: 'apps/x-ui/config/.env.production is a .env file: deploys never include .env files. Credentials live in Agent Connections; remove the file from the app folder.',
+	});
+	assert.deepEqual(refused.read, [], 'nothing was read');
+
+	const packed = packWorkspace(app(['.env.example']));
+	assert.ok((await packAppSource(packed.client, 'x-ui', packed.ws)).byteLength > 0, 'a template with no secrets packs');
+	assert.equal(packed.read.length, 2, 'package.json and config/.env.example');
+	assert.ok(!packed.listed.includes('apps/x-ui/node_modules'), 'the build trees are never walked');
 });

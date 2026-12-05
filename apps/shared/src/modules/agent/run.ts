@@ -43,7 +43,7 @@ import { APP_CHECK_TOOL, AppCheckToolkit, monacoMarkerSource, reportPassed, type
 import type { CheckReport, MarkerSource } from './toolkits/appCheck';
 import { Approvals } from './toolkits/approval';
 import { AppToolkit, DEPLOY_APP_TIMEOUT_MS } from './toolkits/appTools';
-import { AppUseToolkit } from './toolkits/appUse';
+import { AppUseToolkit, USE_APP_TOOL } from './toolkits/appUse';
 import { AskUserToolkit } from './toolkits/askUser';
 import { redactDeep, redactText, requireClient, shellChoice, type ChoiceFn, type ClientGetter } from './toolkits/common';
 import { FilesystemTools, normalizePath, type FileTracker } from './toolkits/filesystem';
@@ -496,13 +496,14 @@ export async function runAgent(request: string, callback: (type: string, content
 	const markers = deps.markers ?? editorMarkers;
 
 	// step: the record of check results, which is also the loop's finish rule; it names an app the way check_app does
-	const checks = new CheckRecord(async (ref) => {
+	const appFolderOf = async (ref: string): Promise<string | null> => {
 		try {
 			return findApp(await readApps(host.vfs, () => false), ref.trim()).folder;
 		} catch {
 			return null;
 		}
-	});
+	};
+	const checks = new CheckRecord(appFolderOf);
 
 	// step: the workspace; every save that works returns the types of an app's TypeScript file
 	// or the validate of a pipeline, and the validate is recorded for the finish rule
@@ -539,13 +540,15 @@ export async function runAgent(request: string, callback: (type: string, content
 	options.signal.addEventListener('abort', endOnStop, { once: true });
 	if (options.signal.aborted) runEnded.abort();
 	const askUnsaved: ChoiceFn = (title, message) => userTime.during(choose(title, message, runEnded.signal));
-	const files = new FilesystemTools(vfs, afterSave, editor ? { choose: askUnsaved, editor } : undefined);
+	// step: the store's own listing, so a folder move or delete sees a .env file inside the build trees the view does not list
+	const files = new FilesystemTools(vfs, afterSave, editor ? { choose: askUnsaved, editor } : undefined, host.listStored?.bind(host));
 	// step: a toolkit cuts a long text before the loop sees it, and a cut value no longer matches,
 	// so each one, and the save hook above, hides the values the file tools hid before it cuts
 	const hide = (text: string): string => files.secrets.hideKnown(text);
 	// step: use_app's pages live for this turn: each closes when runEnded aborts (finish, Stop, or the
 	// chat closing: its last tab, or a team switch), so the finally below closes them all
-	const appUse = new AppUseToolkit(host, { ended: runEnded.signal, conversationId: options.conversationId ?? '', hide });
+	// step: a page asks the folder's boot approval again right before it builds, so a change that landed after the approval asks again
+	const appUse = new AppUseToolkit(host, { ended: runEnded.signal, conversationId: options.conversationId ?? '', hide, confirmBuild: (appId, folder) => approvals.confirmBoot(USE_APP_TOOL, appId, folder) });
 	const askUser = new AskUserToolkit(approvals.client);
 	// step: show_view only where the host has an editor area, each view beside this turn's chat
 	const showView = host.showView?.bind(host);
@@ -555,8 +558,9 @@ export async function runAgent(request: string, callback: (type: string, content
 		new RocketRideClientToolkit(approvals.client, vfs, hide, ledger),
 		// a scaffold writes files the Undo record does not hold, so a turn that creates an app cannot be undone
 		new AppToolkit(approvals.client, host, { signal: options.signal, hide, created: (path) => files.tracker.created(path), onScaffold: () => files.undo.unavailable('this turn created an app') }),
-		// a check borrows this turn's use_app page of the app when the user has no preview open
-		new AppCheckToolkit(host, markers, (folder, report) => checks.appChecked(folder, report), { signal: options.signal, hide, lease: appUse.leaseForCheck }),
+		// a check borrows this turn's use_app page of the app when the user has no preview open, and asks the
+		// folder's boot approval again right before it builds
+		new AppCheckToolkit(host, markers, (folder, report) => checks.appChecked(folder, report), { signal: options.signal, hide, lease: appUse.leaseForCheck, confirmBuild: (appId, folder) => approvals.confirmBoot(APP_CHECK_TOOL, appId, folder) }),
 		appUse,
 		...(showView ? [new ShowViewToolkit(vfs, (view) => showView(view, { conversationId: options.conversationId ?? '' }))] : []),
 		askUser,
@@ -629,6 +633,8 @@ export async function runAgent(request: string, callback: (type: string, content
 			signal: options.signal,
 			takeQueued: options.takeQueued,
 			approve: (act, run) => approvals.approve(act, run),
+			// check_app, deploy_app and publish_app may name the app by id or name; ordered by its folder, like an edit under it
+			appFolder: appFolderOf,
 			secrets: files.secrets,
 			notes: changedFilesNote(files.tracker, vfs),
 			userTime,
