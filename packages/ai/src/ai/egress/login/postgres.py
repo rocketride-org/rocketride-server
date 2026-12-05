@@ -204,6 +204,10 @@ MAX_PASSWORD = 4096
 #: The longest message the database may send before ReadyForQuery, in bytes
 MAX_LOGIN_MESSAGE = 1 << 20
 
+#: The most the database's messages after its login and before ReadyForQuery may come to together, in
+#: bytes, each counted with its 5-byte header: held back from the node until a host list's server is chosen
+MAX_LOGIN_HELD = 1 << 20
+
 #: Seconds from the node's connection to ReadyForQuery: its whole-login budget (LOGIN_BUDGETS), two
 #: of its type's 60 s addresses, since libpq and psycopg set no whole-login limit at all
 LOGIN_TIMEOUT = LOGIN_BUDGETS['postgres']
@@ -363,6 +367,10 @@ class _Fail(Exception):
         self.sqlstate = sqlstate
         self.message = message
         self.severity = severity
+
+
+class _Refusal(_Fail):
+    """The database's own ErrorResponse during login (:func:`_upstream_refusal`): a host that answered and refused."""
 
 
 # =============================================================================
@@ -665,6 +673,7 @@ class PostgresTerminator:
         # login's budget is left for the hosts that answer
         single = not upstream.alternates
         skipped: Optional[Exception] = None
+        refused: Optional[_Refusal] = None
         gone: Set[Tuple[str, int]] = set()
         # One host taking any server: the node hears AuthenticationOk as soon as
         # the database's login is done, as before host lists; otherwise only
@@ -679,6 +688,8 @@ class PostgresTerminator:
                 if single or not try_next_host(error):
                     raise
                 skipped = error
+                if isinstance(error, _Refusal):
+                    refused = error
                 if _host_gone(error):
                     gone.add((candidate.host, candidate.port))
                 self._drop_upstream(session)
@@ -692,6 +703,10 @@ class PostgresTerminator:
                 writer.write(_message(b'R', struct.pack('!i', AUTH_OK)))
             await self._deliver(session, messages)
             return
+        if refused is not None:
+            # A host answered and refused the session (no such database there, too many
+            # connections): its SQLSTATE and fixed words say more than that none answers
+            raise refused
         if skipped is not None and upstream.target_session_attrs == 'any':
             raise LoginRefused('upstream_unreachable', 'No host of the connection answers')
         raise LoginRefused(
@@ -731,7 +746,9 @@ class PostgresTerminator:
         Raises:
             LoginRefused, _Fail, OSError, asyncio.IncompleteReadError: as one host's login raises them.
         """
-        session.upstream = upstream
+        # This host alone, never a host list's others: their records carry the password,
+        # which the session and its cancel route must not keep once the login is over
+        session.upstream = dataclasses.replace(upstream, alternates=()) if upstream.alternates else upstream
         # The database, tracked at once so a revocation cuts the login too;
         # one that came after the epoch refuses it here
         up_reader, up_writer = await self._lane.open(upstream)
@@ -829,11 +846,12 @@ class PostgresTerminator:
         """
         assert session.upstream is not None and session.upstream_reader is not None
         messages: List[Tuple[bytes, bytes]] = []
+        held = 0
         while True:
             kind, body = await _upstream_message(session.upstream_reader)
             if kind == b'E':
                 raise _upstream_refusal(session.upstream, body, session.secrets)
-            messages.append((kind, body))
+            held = _hold(messages, held, kind, body)
             if kind == b'Z':
                 return messages
 
@@ -1359,7 +1377,7 @@ def _md5_response(user: str, password: str, salt: bytes) -> bytes:
     return b'md5' + outer.encode('ascii') + b'\x00'
 
 
-def _upstream_refusal(upstream: Upstream, body: bytes, scrubbed: Iterable[str]) -> _Fail:
+def _upstream_refusal(upstream: Upstream, body: bytes, scrubbed: Iterable[str]) -> _Refusal:
     """
     What the node is told of a database's ErrorResponse during login (D6), its text logged only.
 
@@ -1376,7 +1394,7 @@ def _upstream_refusal(upstream: Upstream, body: bytes, scrubbed: Iterable[str]) 
         scrubbed: The secrets to keep out of the log line.
 
     Returns:
-        The failure to raise: the SQLSTATE when it is five digits or capital
+        The failure to raise (a :class:`_Refusal`): the SQLSTATE when it is five digits or capital
         letters, else ``28P01``; the non-localized severity when it is one of
         :data:`_SEVERITIES`, else the localized one if it is, else ``FATAL``.
     """
@@ -1398,7 +1416,7 @@ def _upstream_refusal(upstream: Upstream, body: bytes, scrubbed: Iterable[str]) 
     # Step 3: what the node may see: the code and the severity, checked, and the
     # cause the database's own code names (a code it did not send names none)
     severity = next((value for value in (fields.get('V'), fields.get('S')) if value in _SEVERITIES), 'FATAL')
-    return _Fail(sqlstate, login_failed_text(code) if sqlstate == code else LOGIN_FAILED, severity)
+    return _Refusal(sqlstate, login_failed_text(code) if sqlstate == code else LOGIN_FAILED, severity)
 
 
 # =============================================================================
@@ -1828,6 +1846,29 @@ def _pinned(upstream: Upstream, writer: Optional[asyncio.StreamWriter]) -> Upstr
     return dataclasses.replace(upstream, addresses=addresses, password='')
 
 
+def _hold(messages: List[Tuple[bytes, bytes]], held: int, kind: bytes, body: bytes) -> int:
+    """
+    Keep one of the database's messages before ReadyForQuery, within :data:`MAX_LOGIN_HELD` for them all.
+
+    Args:
+        messages: The messages held so far; this one is added.
+        held: Their bytes so far, each with its header.
+        kind: The message's type.
+        body: Its body.
+
+    Returns:
+        The bytes held, this message's included.
+
+    Raises:
+        _Fail: ``08P01`` when the messages come to more than :data:`MAX_LOGIN_HELD`.
+    """
+    held += 5 + len(body)
+    if held > MAX_LOGIN_HELD:
+        raise _Fail('08P01', 'the database sent too much before ReadyForQuery')
+    messages.append((kind, body))
+    return held
+
+
 def _draw_cancel_key() -> Tuple[int, bytes]:
     """
     A random cancel key for a node, from :mod:`secrets`; by a module name so a test can script it.
@@ -1969,13 +2010,15 @@ async def probe(
             ``no_password``), ``login_refused`` with the
             database's SQLSTATE and the lane's fixed words when it refused the
             login, ``upstream_lost`` when it broke off; for a host list,
-            ``upstream_unreachable`` when no host answered and
+            ``login_refused`` with the SQLSTATE of the last host that answered
+            and refused (no such database there), ``upstream_unreachable`` when no host answered and
             ``no_suitable_host`` when none was the server asked for, as the
             terminator says them.
     """
     tried = [] if tried is None else tried
     single = not upstream.alternates
     skipped = False
+    refused: Optional[_Refusal] = None
     # A host found gone in prefer-standby's first pass is not waited on again in its second (as a run's walk)
     gone: Set[Tuple[str, int]] = set()
     for wanted, candidate in host_order(upstream):
@@ -1997,6 +2040,8 @@ async def probe(
                     raise _probe_refusal(error) from None
                 tried.append((where, _probe_refusal(error).message))
                 skipped = True
+                if isinstance(error, _Refusal):
+                    refused = error
                 if _host_gone(error):
                     gone.add((candidate.host, candidate.port))
                 continue
@@ -2012,6 +2057,9 @@ async def probe(
         finally:
             if writer is not None:
                 writer.close()
+    if refused is not None:
+        # As the terminator says it: a host that answered and refused, its SQLSTATE
+        raise _probe_refusal(refused)
     if skipped and upstream.target_session_attrs == 'any':
         raise LoginRefused('upstream_unreachable', 'No host of the connection answers')
     raise LoginRefused(
@@ -2067,11 +2115,12 @@ async def _probe_login(
     await _authenticate(reader, writer, upstream, [upstream.password], derive)
     # the database's messages up to ReadyForQuery; a refusal here is the login's too
     messages: List[Tuple[bytes, bytes]] = []
+    held = 0
     while True:
         kind, body = await _upstream_message(reader)
         if kind == b'E':
             raise _upstream_refusal(upstream, body, [upstream.password])
-        messages.append((kind, body))
+        held = _hold(messages, held, kind, body)
         if kind == b'Z':
             return messages
 

@@ -206,10 +206,21 @@ async def test_a_postgres_connections_options_ride_to_the_upstream_checked():
     _, upstream = await _lane(_Identity(fields={'options': f'  {options}  '})).authorize(
         'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
     )
-    assert upstream.options == options
-    # None given: none sent
+    # Sent as saved: the server skips the spaces around its words itself
+    assert upstream.options == f'  {options}  '
+    # A value's last escaped space is the value's own: never stripped to a dangling backslash
+    trailing = r'-c app.label=x\ '
+    _, kept = await _lane(_Identity(fields={'options': trailing})).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    assert kept.options == trailing
+    # None given, or only spaces: none sent
     _, plain = await _lane(_Identity()).authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
     assert plain.options == ''
+    _, blank = await _lane(_Identity(fields={'options': '   '})).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    assert blank.options == ''
 
 
 async def test_options_the_server_would_not_read_as_settings_refuse_the_login_never_naming_them():
@@ -844,16 +855,18 @@ def _with_cert(cert, key, password='', sslmode='require', **identity):
 async def test_a_client_certificate_is_loaded_into_the_logins_own_context_and_its_files_removed(cert_dirs):
     import os
 
-    from ai.egress.login.lane import _SHARED_CONTEXTS
+    from ai.egress.login.lane import _context
 
     cert, key = _client_pair()
-    _, upstream = await _lane(_with_cert(cert, key)).authorize(
-        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
-    )
+    lane = _lane(_with_cert(cert, key))
+    _, upstream = await lane.authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
 
-    # A context of its own, never the mode's shared one: the key serves this login only
+    # A context of its own, never the mode's shared one: the key serves this login only. The
+    # shared one is the one a login with no certificate of its own takes, on the same operator roots
+    shared = _context('require', roots=lane._roots)
+    assert shared is not None and _context('require', roots=lane._roots) is shared
     assert upstream.tls.mode == 'require' and upstream.tls.context is not None
-    assert upstream.tls.context is not _SHARED_CONTEXTS.get('require')
+    assert upstream.tls.context is not shared
     # Written exactly as given, owner-only where the platform has modes, then removed with its directory
     ((cert_path, _, cert_held), (key_path, key_mode, key_held)) = cert_dirs.seen
     assert (cert_held, key_held) == (cert.encode(), key.encode())
@@ -890,6 +903,42 @@ async def test_an_encrypted_key_without_its_password_refuses_the_login_and_its_f
     assert refused.value.code == 'bad_sslcert' and 'needs its sslpassword' in refused.value.message
     assert 'PRIVATE KEY' not in refused.value.message
     assert cert_dirs.made and not any(os.path.exists(directory) for directory in cert_dirs.made)
+
+
+@pytest.mark.parametrize('fails', ['directory', 'key file'])
+async def test_temporary_storage_that_refuses_the_certificate_files_refuses_the_login_and_removes_what_was_written(
+    cert_dirs, monkeypatch, fails
+):
+    import os
+
+    from ai.egress.login import lane as lane_module
+
+    if fails == 'directory':
+
+        def mkdtemp(*args, **kwargs):
+            raise OSError(28, 'No space left on device')
+
+        monkeypatch.setattr(lane_module.tempfile, 'mkdtemp', mkdtemp)
+    else:
+        real_open = os.open
+
+        def refusing_open(path, *args, **kwargs):
+            # The certificate is written; the key's file is refused
+            if str(path).endswith('client.key'):
+                raise OSError(28, 'No space left on device')
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(lane_module.os, 'open', refusing_open)
+
+    cert, key = _client_pair()
+    with pytest.raises(LoginRefused) as refused:
+        await _lane(_with_cert(cert, key)).authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
+    # A refusal naming the fields, never an OSError out of the login, never the key's text
+    assert refused.value.code == 'bad_sslcert' and 'temporary storage' in refused.value.message
+    assert 'PRIVATE KEY' not in refused.value.message
+    # The certificate's file, written before the key's was refused, is gone with its directory
+    assert not any(os.path.exists(directory) for directory in cert_dirs.made)
+    assert len(cert_dirs.made) == (0 if fails == 'directory' else 1)
 
 
 async def test_a_key_that_is_not_the_certificates_refuses_the_login():

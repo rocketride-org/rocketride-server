@@ -475,7 +475,9 @@ def load_client_certs(contexts: Sequence[ssl.SSLContext], client: ClientCert) ->
     login). Each removal is its own: a file that will not go never keeps the
     other on disk, and a failure is logged naming the path, never what it
     held. The password is passed as a callable, so OpenSSL never prompts on
-    a console for an encrypted key given none.
+    a console for an encrypted key given none. Temporary storage that
+    refuses the files (no space, no permission) is a refusal too, never an
+    error escaping the login: whatever was written is still removed.
 
     This blocks (files, and the key's decryption): a login calls it off the
     proxy's loop (:meth:`LoginLane.upstream_for`, :func:`_client_contexts`).
@@ -492,13 +494,20 @@ def load_client_certs(contexts: Sequence[ssl.SSLContext], client: ClientCert) ->
             return f'{name} is the PEM text of a client certificate and sslkey of its key, both or neither'
         if len(text) > most:
             return f'{name} is over {most // 1024} KB'
-    directory = tempfile.mkdtemp(prefix='rr-login-cert-')
+    unwritable = "sslcert and sslkey could not be prepared for loading: the proxy's temporary storage refused them"
+    try:
+        directory = tempfile.mkdtemp(prefix='rr-login-cert-')
+    except OSError:
+        return unwritable
     paths = [os.path.join(directory, 'client.crt'), os.path.join(directory, 'client.key')]
     try:
-        for path, text in zip(paths, (client.cert, client.key)):
-            handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
-            with os.fdopen(handle, 'wb') as out:
-                out.write(text.encode('utf-8'))
+        try:
+            for path, text in zip(paths, (client.cert, client.key)):
+                handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
+                with os.fdopen(handle, 'wb') as out:
+                    out.write(text.encode('utf-8'))
+        except OSError:
+            return unwritable
         password = client.password or ''
         try:
             for context in contexts:
@@ -1000,8 +1009,11 @@ class LoginLane:
             policies = [TlsPolicy.of(host, mode, contexts[mode], True) for (host, _, _), mode in zip(resolved, modes)]
 
         # Step 7: a postgres connection's options, the StartupMessage's options
-        # parameter as libpq sends PGOPTIONS: the owner's only (the node pins its own empty)
-        options = (grant.value('options') or '').strip() if protocol == 'postgres' else ''
+        # parameter as libpq sends PGOPTIONS: the owner's only (the node pins its own empty),
+        # sent as saved, never stripped: a value's last escaped space (``\ ``) is the value's own
+        options = (grant.value('options') or '') if protocol == 'postgres' else ''
+        if not options.strip():
+            options = ''
         if options:
             problem = options_problem(options)
             if problem is not None:

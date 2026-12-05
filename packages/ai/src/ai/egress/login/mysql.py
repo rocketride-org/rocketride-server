@@ -1599,6 +1599,9 @@ _PROBE_FLAGS = (
 #: utf8mb4_general_ci.
 _PROBE_COLLATION = 45
 
+#: An OK's or EOF's status flag: another result of the same statement follows.
+_SERVER_MORE_RESULTS_EXISTS = 0x0008
+
 
 async def probe(
     lane: LoginLane,
@@ -1612,8 +1615,8 @@ async def probe(
 
     The lane's own steps: :meth:`LoginLane.open`, then :func:`_client_login`
     (the greeting, the TLS policy, the auth exchange) as a 4.1 client naming
-    the database. Each statement is one COM_QUERY whose first answer packet is
-    judged: an ERR fails it, anything else ran.
+    the database. Each statement is one COM_QUERY whose whole answer is read
+    (:func:`_probe_answer`): it ran when every result ends, an ERR anywhere fails it.
 
     Args:
         lane: The login lane (its ``open``).
@@ -1648,8 +1651,7 @@ async def probe(
             # a command starts its own sequence at 0
             channel = _Channel(reader, writer)
             await channel.send(b'\x03' + statement)
-            packet = await channel.read()
-            states.append(_error_of(packet).for_node()[1] if packet[:1] == b'\xff' else None)
+            states.append(await _probe_answer(channel))
         channel = _Channel(reader, writer)
         await channel.send(b'\x01')
         return states
@@ -1657,3 +1659,42 @@ async def probe(
         raise LoginRefused('upstream_lost', 'The database closed the connection during the test') from None
     finally:
         writer.close()
+
+
+async def _probe_answer(channel: _Channel) -> Optional[str]:
+    """
+    Read one COM_QUERY's whole answer, to its last packet: None when it ran, else the SQLSTATE it failed with.
+
+    Each result is an OK, an ERR, or a result set: its column count, the
+    column definitions and an EOF, then the rows and an EOF, or an ERR in
+    their place (the probe asks for no CLIENT_DEPRECATE_EOF). A result whose
+    OK or closing EOF says more follow is followed by the next. Nothing is
+    left unread for the next statement to take for its own answer.
+
+    Args:
+        channel: The database's channel, the statement just sent.
+
+    Returns:
+        None when every result ended; the ERR's SQLSTATE when one came.
+
+    Raises:
+        asyncio.IncompleteReadError: The database broke off before the answer ended.
+    """
+    while True:
+        packet = await channel.read()
+        if packet[:1] == b'\xff':
+            return _error_of(packet).for_node()[1]
+        if packet[:1] == b'\x00':
+            status = _ok_status(packet)
+        else:
+            # A result set: the column definitions to their EOF, then the rows to theirs
+            for _ in range(2):
+                while True:
+                    packet = await channel.read()
+                    if packet[:1] == b'\xff':
+                        return _error_of(packet).for_node()[1]
+                    if packet[:1] == b'\xfe' and len(packet) < 9:
+                        break
+            status = struct.unpack_from('<H', packet, 3)[0] if len(packet) >= 5 else 0
+        if not status & _SERVER_MORE_RESULTS_EXISTS:
+            return None

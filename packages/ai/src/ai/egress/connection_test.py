@@ -127,7 +127,9 @@ _LOGIN_BUDGETS = {
 #: Each protocol's probe: logs in as a run does and runs the statements (``login.postgres.probe``, ``login.mysql.probe``).
 _LOGIN_PROBES = {'postgres': postgres_login.probe, 'mysql': mysql_login.probe, 'mariadb': mysql_login.probe}
 
-#: The SQLSTATE ``SELECT NULL::vector`` fails with where the vector type does not exist: pgvector is not installed.
+#: The SQLSTATE ``SELECT NULL::vector`` fails with where the login sees no vector type: pgvector is not installed,
+#: or is in a schema off the login's search_path (a node's unqualified ``vector`` fails the same way). Any other
+#: SQLSTATE says the check did not finish, nothing of pgvector.
 UNDEFINED_OBJECT = '42704'
 
 #: What a node declares it needs of its database, which a Test then fails a database for lacking.
@@ -470,20 +472,29 @@ async def _run_login_test(
                     'results': results,
                 }
             tried: List[Tuple[str, Optional[str]]] = []
+            dialled = False
             try:
                 # B1: the run's own decision (a database the connection does not allow: refused, no login)
                 taken = lane.admit(grant, database)
-                upstream = await lane.upstream_for(ctype, grant, protocol, database, taken)
+                # Where the login goes, within what is left of the Test (the grant's lookup spent some of it)
+                upstream = await asyncio.wait_for(
+                    lane.upstream_for(ctype, grant, protocol, database, taken), timeout=max(0.0, deadline - loop.time())
+                )
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise asyncio.TimeoutError
                 # A1: the run's own login budget, within what is left of the Test's;
                 # each address waits its own bound or what is left of this
                 budget = min(_LOGIN_BUDGETS[protocol], remaining)
+                dialled = True
                 with login_budget(budget):
                     states = await asyncio.wait_for(
                         _gated_probe(lane, probe, upstream, _LOGIN_STATEMENTS[protocol], tried), timeout=budget
                     )
             except LoginRefused as refused:
-                # a connection with no read-only user has no such tier to test
-                if tier == READ_SCOPE and refused.code == 'no_read_user':
+                # a connection with no read-only user has no such tier to test, unless
+                # its scopes allow no write login: then no run could log in at all
+                if tier == READ_SCOPE and refused.code == 'no_read_user' and WRITE_SCOPE not in refused_tiers:
                     continue
                 results.append(
                     _result(
@@ -503,7 +514,10 @@ async def _run_login_test(
                         tier=tier,
                         ok=False,
                         code='timed_out',
-                        message='The database did not answer in time' + _skipped_words(tried),
+                        message=(
+                            'The database did not answer in time' if dialled else 'The Test ran out of time before this'
+                        )
+                        + _skipped_words(tried),
                     )
                 )
                 continue
@@ -600,17 +614,26 @@ def _login_result(
     if installed:
         said = 'pgvector is installed'
     elif vector == UNDEFINED_OBJECT:
-        said = 'pgvector is not installed'
+        said = 'pgvector is not installed, or not on the search_path'
     else:
         said = f'pgvector could not be checked (SQLSTATE {vector})'
-    if NEED_PGVECTOR in needs and not installed:
+    if NEED_PGVECTOR in needs and vector == UNDEFINED_OBJECT:
         return _result(
             database,
             tier=tier,
             ok=False,
             code='no_pgvector',
             pgvector=False,
-            message=f'pgvector is not installed in {database}',
+            message=f'pgvector is not installed in {database}, or not on the search_path',
+        )
+    if NEED_PGVECTOR in needs and not installed:
+        # The check did not finish (cancelled, no permission ...): no word on pgvector, and no pass for a node that needs it
+        return _result(
+            database,
+            tier=tier,
+            ok=False,
+            code=vector,
+            message=f'pgvector could not be checked in {database} (SQLSTATE {vector})',
         )
     return _result(
         database, tier=tier, ok=True, pgvector=installed, message=f'{who} logged in and ran SELECT 1; {said}'

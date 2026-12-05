@@ -2413,8 +2413,11 @@ def test_read_write_closes_a_standby_and_logs_in_on_the_primary(first_answers):
             async with stack(first, alternates=(second.port,), attrs='read-write') as s:
                 _, writer, messages = await node_login(s.port)
                 assert logged_in(messages)
-                # Both were logged in to; only the primary's session is the node's
+                # Both were logged in to; only the primary's session is the node's, its cancels routed there
                 assert s.server.startups and second.startups
+                assert s.terminator.open_cancels() == 1
+                route = next(iter(s.terminator._cancels.values()))
+                assert route.target.port == second.port
                 if first_answers:
                     assert s.server.queries == ['SHOW transaction_read_only']
                     assert second.queries == ['SHOW transaction_read_only']
@@ -2424,6 +2427,66 @@ def test_read_write_closes_a_standby_and_logs_in_on_the_primary(first_answers):
                 writer.close()
         finally:
             second.close()
+
+    run(scenario())
+
+
+def test_a_host_list_every_host_of_which_refuses_the_session_is_told_that_refusal_not_that_none_answers():
+    # 3D000 sends the walk on (no such database on that host), but a host that answered and refused is
+    # what the node is told when no later host logs in: its SQLSTATE and the fixed words, never 28000
+    refusal = full_refusal('3D000', 'database "appdb" does not exist')
+
+    async def scenario():
+        second = await FakePostgres('refuse', refusal=refusal).start()
+        try:
+            async with stack(FakePostgres('refuse', refusal=refusal), alternates=(second.port,)) as s:
+                _, writer, messages = await node_login(s.port)
+                assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '3D000', 'M': login_failed_text('3D000')}
+                assert s.server.startups and second.startups
+                writer.close()
+        finally:
+            second.close()
+
+    run(scenario())
+
+
+def test_a_host_lists_other_hosts_and_their_password_are_kept_by_neither_the_session_nor_its_cancel_route():
+    async def scenario():
+        second = await FakePostgres(key=(2, 2)).start()
+        try:
+            async with stack(FakePostgres(), alternates=(second.port,)) as s:
+                _, writer, messages = await node_login(s.port)
+                assert logged_in(messages) and s.server.startups and not second.startups
+                # The cancel route holds the host logged in on, alone: no alternate's record, no password
+                route = next(iter(s.terminator._cancels.values()))
+                assert (route.target.port, route.target.alternates, route.target.password) == (s.server.port, (), '')
+                gc.collect()
+                sessions = [
+                    found
+                    for found in gc.get_objects()
+                    if isinstance(found, postgres._Session)
+                    and found.upstream is not None
+                    and found.upstream.port == s.server.port
+                ]
+                assert len(sessions) == 1 and sessions[0].upstream.alternates == ()
+                writer.close()
+        finally:
+            second.close()
+
+    run(scenario())
+
+
+def test_the_databases_messages_before_ready_for_query_are_held_within_a_bound(monkeypatch):
+    # Held back from the node until a server is chosen: a database that floods them is refused, never held without end
+    monkeypatch.setattr(postgres, 'MAX_LOGIN_HELD', 64)
+
+    async def scenario():
+        async with stack(FakePostgres(status={'flood': 'x' * 100})) as s:
+            _, writer, messages = await node_login(s.port)
+            assert not logged_in(messages)
+            assert error_of(messages)['C'] == '08P01'
+            assert error_of(messages)['M'] == 'the database sent too much before ReadyForQuery'
+            writer.close()
 
     run(scenario())
 
