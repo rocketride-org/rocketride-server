@@ -55,6 +55,7 @@ import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired
 import type { IAuthOffer } from 'shared/tools/pipelines/authRequired';
 import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
 import { openToolDocKey, openToolDocument, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
+import { playClientOf } from 'shared/tools/pipelines/playClient';
 import { assertExternalUrl } from 'shared/ops/hostOps';
 import { isShortId, pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
 import type { NewPipelineIdentity } from 'shared/tools/pipelines/components/NewPipelineForm';
@@ -242,7 +243,9 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// The tab follows the name, a Package-page rename included
 	const ownName = typeof pipeline?.name === 'string' ? pipeline.name : '';
 	useEffect(() => {
-		getDocs()?.setLabel(uri, ownName);
+		// A LATE verb of the shell's Documents: a host whose shell predates
+		// it has none, and the tab then keeps the file name
+		getDocs()?.setLabel?.(uri, ownName);
 	}, [uri, ownName]);
 
 	// Project-store VFS for the stock SaveFileDialog — the dialog loads its own
@@ -405,8 +408,11 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 				// The developer's own pipeline, run as VS Code runs it: through
 				// the shared client, which stamps no appId, so the server names
 				// it with the account's developer id (acme.<pipe>.<source>), not
-				// the Builder's (an app's client would stamp rocketride.pipeBuilder)
-				return (getClient() ?? client)
+				// the Builder's (an app's client would stamp rocketride.pipeBuilder).
+				// An account with no developer id keeps the app's client, so it
+				// can still Play (playClientOf)
+				const shared = getClient();
+				return playClientOf(client, shared, shared?.getAccountInfo()?.organization?.developerId)
 					.use({
 						pipeline: target,
 						source,

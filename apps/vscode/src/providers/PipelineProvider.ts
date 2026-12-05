@@ -39,6 +39,8 @@ import { getLogger } from '../shared/util/output';
 import { parsePipelineContent } from 'shared/tools/pipelines/utils/parse';
 import { mintEndpointKey } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
 import { openToolDocKey, openToolTitle, pipelineNameOfText } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
+import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
+import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import { isSubscribed } from '../shared/util/subscriptionGate';
 import { isDeployRunBody } from 'shared/tools/pipelines/runKind';
 import { handleMissingEnvVars } from '../shared/util/envVarCheck';
@@ -155,8 +157,10 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	private connectionManager = ConnectionManager.getInstance();
 	private logger = getLogger();
 	private savesForRun: Set<string> = new Set();
-	/** Readonly live-task viewer panels (doc = task:<projectId>.<sourceId>). */
+	/** Readonly live-task viewer panels (doc = task:<projectId>.<sourceId>, or task:<address> for a run its opener named by address). */
 	private taskPanels: Map<string, vscode.WebviewPanel> = new Map();
+	/** The run each readonly viewer shows, as its opener named it (same keys as taskPanels). */
+	private taskRuns: Map<string, { projectId: string; sourceId: string; run?: TaskRunRef }> = new Map();
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
@@ -450,12 +454,18 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			'host.pipeline.run': (p) => this.runFromRealm(stateFor(p.doc), p.action, p.source),
 			'host.pipeline.stop': async (p) => {
 				// The readonly live-task viewer stops through the task registry
-				// (it has no document).
-				const task = parseTaskDoc(p.doc);
+				// (it has no document). It ends the run its opener named: the
+				// viewer's own source by that run's control id; another source of
+				// the same pipeline is the same address with that source, which
+				// has no control id here, so it is not looked up by project and
+				// source (that would select the caller's own run: controlIdOfRun)
+				const task = this.taskOf(p.doc);
 				if (task) {
 					const client = this.connectionManager.getClient();
 					if (!client) throw new Error('Not connected to server');
-					const token = await client.getTaskToken({ projectId: task.projectId, source: p.source });
+					const sibling = task.run?.address ? { address: task.run.address.replace(/[^.]+$/, p.source) } : undefined;
+					const run = p.source === task.sourceId ? task.run : sibling;
+					const token = await controlIdOfRun((pid, source) => client.getTaskToken({ projectId: pid, source }), task.projectId, p.source, run);
 					if (token) await client.terminate(token);
 					return;
 				}
@@ -722,16 +732,17 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	/**
 	 * The document's full boot state (host.pipeline.load). Task docs
 	 * (`task:<projectId>.<sourceId>`) answer the READONLY live-task viewer:
-	 * the pipeline comes off the running task, falling back to a synthesized
-	 * single-node project so the page always renders something.
+	 * the pipeline comes off the running task (the one its opener named),
+	 * falling back to a synthesized single-node project so the page always
+	 * renders something.
 	 */
 	private async loadForRealm(doc: string): Promise<PipelineLoadPayload> {
-		const task = parseTaskDoc(doc);
+		const task = this.taskOf(doc);
 		if (task) {
 			const client = this.connectionManager.getClient();
 			let project: unknown;
 			try {
-				const token = client ? await client.getTaskToken({ projectId: task.projectId, source: task.sourceId }) : undefined;
+				const token = client ? await controlIdOfRun((pid, source) => client.getTaskToken({ projectId: pid, source }), task.projectId, task.sourceId, task.run) : undefined;
 				project = token ? await client!.getTaskPipeline(token) : undefined;
 			} catch {
 				project = undefined;
@@ -852,9 +863,16 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	 * with no local .pipe file — the same pipeline page served with a
 	 * `task:` doc (the StatusProvider replacement: one panel per task,
 	 * stop-only, no persistence).
+	 *
+	 * @param projectId - The task's project id.
+	 * @param sourceId - The task's source component id.
+	 * @param run - The run the opener's row names (its control id, its address), when it knows it. Two runs of one project and source (two developers' pipelines) are then two viewers, each on its own run.
 	 */
-	public openTaskStatus(projectId: string, sourceId: string): void {
-		const doc = `task:${projectId}.${sourceId}`;
+	public openTaskStatus(projectId: string, sourceId: string, run?: TaskRunRef): void {
+		const doc = `task:${run?.address ?? `${projectId}.${sourceId}`}`;
+		// The run this viewer shows, kept for its load and its Stop (and
+		// refreshed on a reveal: the run may have a new control id)
+		this.taskRuns.set(doc, { projectId, sourceId, ...(run ? { run } : {}) });
 		const existing = this.taskPanels.get(doc);
 		if (existing) {
 			existing.reveal(vscode.ViewColumn.One);
@@ -871,7 +889,18 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 		panel.onDidDispose(() => {
 			detachRealm();
 			this.taskPanels.delete(doc);
+			this.taskRuns.delete(doc);
 		});
+	}
+
+	/**
+	 * The task a readonly viewer shows.
+	 *
+	 * @param doc - A document key.
+	 * @returns The task as its opener named it; for a viewer with no opener on record, what its `task:` key says; null for any other document.
+	 */
+	private taskOf(doc: string): { projectId: string; sourceId: string; run?: TaskRunRef } | null {
+		return this.taskRuns.get(doc) ?? parseTaskDoc(doc);
 	}
 
 	private findLiveEditorState(docKey: string): EditorState | undefined {

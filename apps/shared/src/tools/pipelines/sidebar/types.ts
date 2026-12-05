@@ -71,15 +71,55 @@ export interface DirEntry {
 	type: 'dir';
 }
 
-/** Runtime state for one run: a local pipeline's source under 'projectId.sourceId', any other run under its full address (taskFold's taskKeyOf). */
+/**
+ * One live run of an entry, kept when the server names the run: by its
+ * control id, by its full address, or both. An entry can hold several (the
+ * Builder's Play and an app's run of the same pipeline are two controls at
+ * one address), and they are what lets the entry outlive the end of one of
+ * them and follow its runs when their file appears in the workspace or
+ * leaves it (taskFold's reconcileTasks): the key alone does not say which
+ * run a `projectId.sourceId` entry is.
+ */
+export interface TaskRunIdentity {
+	projectId: string;
+	sourceId: string;
+	/** The run's full address, `developerId.projectId.sourceId`, when the server sent it. */
+	address?: string;
+	/** The run's control id, when the server sent it (see {@link TaskRunRef}). */
+	controlId?: string;
+	/** The task's display name, when the server sent one. */
+	name?: string;
+}
+
+/**
+ * Runtime state of one sidebar entry: a local pipeline's source under
+ * 'projectId.sourceId', any other run under its full address (taskFold's
+ * taskKeyOf).
+ */
 export interface ActiveTaskState {
+	/** True while any run of the entry is live. */
 	running: boolean;
 	errors: string[];
 	warnings: string[];
+	/** The entry's live runs, those the server names (see {@link TaskRunIdentity}); absent on an ended entry and for runs the server does not name. */
+	runs?: TaskRunIdentity[];
+}
+
+/**
+ * What names ONE run for an action on it (Stop, Open): its control id, the
+ * handle every task command takes, and its full address. Project and source
+ * alone name the CALLER's run of that project and source, which is another
+ * run when the row is some other address's (taskFold's controlIdOfRun).
+ */
+export interface TaskRunRef {
+	/** The run's control id, as its lifecycle events and snapshot rows carry it. */
+	controlId?: string;
+	/** The run's full address, when the server sent it. */
+	address?: string;
 }
 
 /** An unknown task running on the server with no local .pipe file. */
-export interface UnknownTask {
+export interface UnknownTask extends TaskRunRef {
 	projectId: string;
 	sourceId: string;
 	displayName: string;

@@ -226,3 +226,11 @@ test('a tool document open already is focused where it is, and takes the current
 	assert.deepEqual(docs.calls, [`label ${uri} "My Pipe 3"`, `open ${uri} "My Pipe 3"`]);
 	assert.equal(asked, 0);
 });
+
+test('on a host whose shell cannot relabel a tab (a late verb it predates) an open tool document is still focused', () => {
+	const uri = 'tool:rocketride.playground/acme.docBrain.chat_1';
+	const docs = fakeDocs(['pipeline:a.pipe', uri]);
+	delete docs.setLabel;
+	openToolDocument(docs, uri, 'My Pipe 3', () => 'g2');
+	assert.deepEqual(docs.calls, [`open ${uri} "My Pipe 3"`]);
+});

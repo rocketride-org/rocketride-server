@@ -36,6 +36,7 @@ import type { BuiltinToolServices } from 'shared/tools/core';
 import { ConnectionManager, SidebarFooter, SidebarFooterExtras, realmPrefsHub, createSidebarBusPeer, createWorkspaceFs, appPartition, applyContainerOrder, containerIdOf, readDevToolPinsOrDefault, DEV_TOOL_PINS_KEY } from 'shell';
 import { registerBuiltinTools } from 'shared/tools/builtins';
 import { pushSourceDiagnostics } from 'shared/tools/pipelines/diagnostics';
+import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import type { ConnectionInfo, SidebarMode, ToolTab } from 'shared/tools/core/chrome/types';
 import { useMessaging } from '../hooks/useMessaging';
 import { DevToolSidebarMount } from './DevToolSidebarMount';
@@ -322,14 +323,15 @@ const SidebarViewWebview: React.FC = () => {
 		ConnectionManager.getInstance().emitOp('host.pipeline.openFile', { fsPath: path } as never);
 	}, []);
 
-	const onSourceAction = useCallback((action: string, filePath: string, sourceId: string, projectId?: string) => {
+	const onSourceAction = useCallback((action: string, filePath: string, sourceId: string, projectId?: string, run?: TaskRunRef) => {
 		const cm = ConnectionManager.getInstance();
 		switch (action) {
 			case 'run':
 				cm.emitOp('host.pipeline.runFile', { fsPath: filePath, sourceId } as never);
 				break;
 			case 'stop':
-				if (projectId) cm.emitOp('host.pipeline.stopSource', { projectId, sourceId } as never);
+				// The run the row names goes with the Stop: the host ends that one
+				if (projectId) cm.emitOp('host.pipeline.stopSource', { projectId, sourceId, ...(run ? { run } : {}) } as never);
 				break;
 		}
 	}, []);
@@ -338,8 +340,8 @@ const SidebarViewWebview: React.FC = () => {
 		sendMessage({ type: 'sidebar:command', command: 'rocketride.sidebar.documentation.open' });
 	}, [sendMessage]);
 
-	const onOpenUnknownTask = useCallback((projectId: string, sourceId: string, displayName: string) => {
-		ConnectionManager.getInstance().emitOp('host.pipeline.openStatus', { projectId, sourceId, displayName } as never);
+	const onOpenUnknownTask = useCallback((projectId: string, sourceId: string, displayName: string, run?: TaskRunRef) => {
+		ConnectionManager.getInstance().emitOp('host.pipeline.openStatus', { projectId, sourceId, displayName, ...(run ? { run } : {}) } as never);
 	}, []);
 
 	/** The tools' generic page surface, mapped onto this host's pages. Keys

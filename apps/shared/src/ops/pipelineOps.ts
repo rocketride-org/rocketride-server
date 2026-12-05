@@ -21,6 +21,7 @@
 import type { ShellOpMap, ShellOpSpec } from 'shell/src/ops/busOps';
 import type { IMintedEndpointKey } from '../tools/pipelines/components/pipeline-actions/endpointKey';
 import type { NewPipelineIdentity } from '../tools/pipelines/types';
+import type { TaskRunRef } from '../tools/pipelines/sidebar/types';
 
 /**
  * What `host.pipeline.load` answers: the document's full boot state. The
@@ -30,7 +31,9 @@ import type { NewPipelineIdentity } from '../tools/pipelines/types';
  * `doc` kinds: a document URI for the editor, or `task:<projectId>.<sourceId>`
  * (split on the LAST dot; the source is one dot-free component id)
  * for the readonly live-task viewer (the StatusProvider replacement) — the
- * host fetches that pipeline off the running task.
+ * host fetches that pipeline off the running task. A task the opener named
+ * by its address is `task:<address>` (one viewer per run), and the host
+ * keeps which run that is.
  */
 export interface PipelineLoadPayload {
 	project?: unknown;
@@ -143,9 +146,12 @@ export interface PipelineHostOpMap extends ShellOpMap {
 	/** Runs a .pipe FILE (stamping invariant + restart-on-save policy applied
 	 *  host-side), optionally one source (emitOp). */
 	'host.pipeline.runFile': ShellOpSpec<{ fsPath: string; sourceId?: string }, void>;
-	/** Stops a running source by project identity (emitOp). */
-	'host.pipeline.stopSource': ShellOpSpec<{ projectId: string; sourceId: string }, void>;
+	/** Stops a running source (emitOp). `run` names the run to stop when the
+	 *  row knows it (its control id, its address): project and source alone
+	 *  select the CALLER's run of them, which is another run when the row is
+	 *  some other address's (taskFold's controlIdOfRun). */
+	'host.pipeline.stopSource': ShellOpSpec<{ projectId: string; sourceId: string; run?: TaskRunRef }, void>;
 	/** Opens the readonly live-task viewer for a running task this workspace
-	 *  has no file for (emitOp). */
-	'host.pipeline.openStatus': ShellOpSpec<{ projectId: string; sourceId: string; displayName?: string }, void>;
+	 *  has no file for (emitOp): the task `run` names, when the row knows it. */
+	'host.pipeline.openStatus': ShellOpSpec<{ projectId: string; sourceId: string; displayName?: string; run?: TaskRunRef }, void>;
 }

@@ -39,7 +39,7 @@ import { useToolHost } from '../core/ToolContext';
 import { PipelinesSidebarPanel } from './sidebar/PipelinesSidebarPanel';
 import { startPipelineDiscovery } from './sidebar/discovery';
 import type { IPipelineDiscovery } from './sidebar/discovery';
-import { claimKnownTasks, foldTaskEvent, foldTaskStatus, runMatchesEntry, seedTaskState } from './sidebar/taskFold';
+import { foldTaskEvent, foldTaskStatus, liveRunOf, reconcileTasks, runMatchesEntry, seedTaskState } from './sidebar/taskFold';
 import type { DashboardTaskRow, TaskLifecycleEvent, TaskStatusEvent } from './sidebar/taskFold';
 import type { ActiveTaskState, ProjectEntry, UnknownTask } from './sidebar/types';
 import type { ServiceClassInfo } from './utils/parse';
@@ -104,14 +104,16 @@ export const PipelinesTool: React.FC<DevToolProps> = () => {
 
 	useEffect(() => {
 		entriesRef.current = entries;
-		// A listed run whose file was just discovered is a local one now: its
-		// row leaves the ad-hoc list and its state moves to the file's row
-		const claimed = claimKnownTasks(activeTasksRef.current, unknownTasksRef.current, isKnownTask);
-		if (!claimed) return;
-		activeTasksRef.current = claimed.activeTasks;
-		unknownTasksRef.current = claimed.unknownTasks;
-		setActiveTasks(claimed.activeTasks);
-		setUnknownTasks(claimed.unknownTasks);
+		// The files changed, so which runs are local ones may have: a listed
+		// run whose file was just discovered moves to the file's row, and a
+		// run whose file is gone moves to the ad-hoc list, where its end
+		// (keyed by what is true when it arrives) will look for it
+		const reconciled = reconcileTasks(activeTasksRef.current, unknownTasksRef.current, isKnownTask);
+		if (!reconciled) return;
+		activeTasksRef.current = reconciled.activeTasks;
+		unknownTasksRef.current = reconciled.unknownTasks;
+		setActiveTasks(reconciled.activeTasks);
+		setUnknownTasks(reconciled.unknownTasks);
 	}, [entries, isKnownTask]);
 
 	/** Folds one apaevt_task event (the shared fold filters deploy runs). */
@@ -141,7 +143,7 @@ export const PipelinesTool: React.FC<DevToolProps> = () => {
 	/** Seeds active + unknown tasks from a dashboard snapshot. */
 	const seedFromDashboard = useCallback((tasks: DashboardTaskDTO[]): void => {
 		// The shared seed: the same keys and the same classification as every event path
-		const seeded = seedTaskState(tasks, activeTasksRef.current, isKnownTask);
+		const seeded = seedTaskState(tasks, activeTasksRef.current, unknownTasksRef.current, isKnownTask);
 		activeTasksRef.current = seeded.activeTasks;
 		unknownTasksRef.current = seeded.unknownTasks;
 		setActiveTasks(seeded.activeTasks);
@@ -221,7 +223,14 @@ export const PipelinesTool: React.FC<DevToolProps> = () => {
 			onOpenFile={(path) => services.openFile?.(path)}
 			{...(services.manageFile ? { onFileManage: services.manageFile } : {})}
 			{...(services.fileActions ? { fileActions: services.fileActions } : {})}
-			onSourceAction={(action, filePath, sourceId, projectId) => services.pipelineAction?.(action, filePath, sourceId, projectId)}
+			onSourceAction={(action, filePath, sourceId, projectId, run) => {
+				// A Stop names the run it ends: an ad-hoc row brings its own; a
+				// file's row takes the control its entry holds live, so with two
+				// controls at one address (the Builder's and an app's) each
+				// press ends one the row really shows
+				const target = run ?? (action === 'stop' && projectId ? liveRunOf(activeTasksRef.current, projectId, sourceId) : undefined);
+				services.pipelineAction?.(action, filePath, sourceId, projectId, target);
+			}}
 			onRefresh={() => (services.pipelineEntries ? services.pipelineEntries.refresh() : discoveryRef.current?.refresh())}
 			{...(services.openUnknownTask ? { onOpenUnknownTask: services.openUnknownTask } : {})}
 			onShowIntro={(mode: IntroMode) => services.openPage(`intro:${mode}`)}

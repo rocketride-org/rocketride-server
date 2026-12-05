@@ -46,7 +46,9 @@ import type { BuiltinToolServices } from 'shared/tools/core';
 import { registerBuiltinTools } from 'shared/tools/builtins';
 import { appdevFrames } from '../preview/session/appdevFrames';
 import { BxExport, useSidebarCollapsed, useSidebarActiveView } from 'shell';
-import type { ProjectEntry } from 'shared/tools/pipelines/sidebar/types';
+import type { ProjectEntry, TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
+import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
+import { playClientOf } from 'shared/tools/pipelines/playClient';
 import { getSourceComponents } from 'shared/tools/pipelines/utils/parse';
 import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
 import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
@@ -438,7 +440,7 @@ const SidebarProvider: React.FC = () => {
 	 * Handles run/stop actions on source components.
 	 */
 	const handleSourceAction = useCallback(
-		async (action: 'run' | 'stop', filePath: string, sourceId: string, projectId?: string) => {
+		async (action: 'run' | 'stop', filePath: string, sourceId: string, projectId?: string, run?: TaskRunRef) => {
 			if (!client || !isConnected) return;
 			if (action === 'run' && filePath) {
 				// The pipeline and its name, kept for the restart offer a refused Play makes:
@@ -457,8 +459,11 @@ const SidebarProvider: React.FC = () => {
 					const rawTrace = workspaceSettings['rocketride.pipeBuilder.pipelineTraceLevel'];
 					const traceLevel = rawTrace === 'none' || rawTrace === 'metadata' || rawTrace === 'summary' || rawTrace === 'full' ? rawTrace : 'full';
 					// The developer's own pipeline, run as VS Code runs it: the shared
-					// client stamps no appId, so the run carries the account's developer id
-					await (ConnectionManager.getInstance().getClient() ?? client).use({ pipeline: pipeline as unknown as PipelineConfig, source: sourceId, name, pipelineTraceLevel: traceLevel });
+					// client stamps no appId, so the run carries the account's developer
+					// id. An account with none keeps the app's client, so it can still
+					// Play (playClientOf)
+					const shared = ConnectionManager.getInstance().getClient();
+					await playClientOf(client, shared, shared?.getAccountInfo()?.organization?.developerId).use({ pipeline: pipeline as unknown as PipelineConfig, source: sourceId, name, pipelineTraceLevel: traceLevel });
 				} catch (err) {
 					// A Play refused because the live control runs with other
 					// environment values offers the restart that applies them
@@ -479,7 +484,9 @@ const SidebarProvider: React.FC = () => {
 				}
 			} else if (action === 'stop' && projectId) {
 				try {
-					const token = await client.getTaskToken({ projectId, source: sourceId });
+					// The run the row names (its control id), never whichever run
+					// project and source would select for the caller (controlIdOfRun)
+					const token = await controlIdOfRun((pid, source) => client.getTaskToken({ projectId: pid, source }), projectId, sourceId, run);
 					if (token) await client.terminate(token);
 				} catch (err) {
 					setActionError(err instanceof Error ? err.message : String(err));
@@ -493,18 +500,21 @@ const SidebarProvider: React.FC = () => {
 	 * Opens a read-only status view for a task that has no local .pipe file.
 	 * Fetches the real pipeline config from the running task so the designer
 	 * renders the full component graph (same approach as VS Code's StatusProvider).
+	 * The task is the one the row names: its control id selects the pipeline,
+	 * and its address the document, so two runs of one project and source
+	 * (two developers' pipelines) are two documents.
 	 */
 	const handleOpenUnknownTask = useCallback(
-		async (projectId: string, sourceId: string, displayName: string) => {
+		async (projectId: string, sourceId: string, displayName: string, run?: TaskRunRef) => {
 			const docs = getDocs();
 			if (!docs || !client) return;
 
-			const uri = `pipeline:${projectId}.${sourceId}`;
+			const uri = `pipeline:${run?.address ?? `${projectId}.${sourceId}`}`;
 
 			// Fetch the real pipeline from the running task
 			let pipeline: any;
 			try {
-				const token = await client.getTaskToken({ projectId, source: sourceId });
+				const token = await controlIdOfRun((pid, source) => client.getTaskToken({ projectId: pid, source }), projectId, sourceId, run);
 				if (token) pipeline = await client.getTaskPipeline(token);
 			} catch {
 				// Fetch failed — fall back to a minimal stub

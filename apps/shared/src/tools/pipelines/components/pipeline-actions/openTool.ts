@@ -245,8 +245,8 @@ export interface IToolDocuments {
 	getState(): { editors: Record<string, { documentUri: string } | undefined> };
 	/** Opens a static document, or focuses it where it is when it is open already. */
 	openStaticDocument(uri: string, label: string, content?: unknown, groupId?: string): void;
-	/** Sets the tab label of every editor showing `uri`. */
-	setLabel(uri: string, label: string): void;
+	/** Sets the tab label of every editor showing `uri`. A LATE verb of the shell's Documents: a host whose shell predates it has none. */
+	setLabel?(uri: string, label: string): void;
 }
 
 /**
@@ -255,7 +255,8 @@ export interface IToolDocuments {
  * A new document opens in the group `besideGroup` names (beside the canvas).
  * A document open anywhere is focused where it is, with no split, and takes
  * the title as it is NOW: opening only focuses an open document, so a tab
- * opened before the pipeline was renamed would keep the old name.
+ * opened before the pipeline was renamed would keep the old name. On a host
+ * whose shell cannot relabel a tab it is focused under the name it has.
  *
  * @param docs - The app's Documents.
  * @param toolUri - The tool document's URI (`tool:<appId>/<key>`).
@@ -265,7 +266,7 @@ export interface IToolDocuments {
 export function openToolDocument(docs: IToolDocuments, toolUri: string, title: string, besideGroup: () => string | undefined): void {
 	const open = Object.values(docs.getState().editors).some((editor) => editor?.documentUri === toolUri);
 	if (open) {
-		docs.setLabel(toolUri, title);
+		docs.setLabel?.(toolUri, title);
 		docs.openStaticDocument(toolUri, title);
 		return;
 	}
