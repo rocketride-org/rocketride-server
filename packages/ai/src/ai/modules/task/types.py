@@ -219,11 +219,13 @@ class TaskError(RuntimeError):
         AUTH_REQUIRED: ('missing', 'pipelineKey', 'authUrl'),
         # The argument refused, by its NAME (``name``, ``scopes``, a node's id),
         # never its value: a form shows the refusal at that field (R307). And,
-        # where a refusal is met by sending another argument, which one
-        # (``requires``: ``secretFields`` when a credential update moves where
-        # its key goes, T1), so a form acts on it without reading the prose
-        # ``fields`` lists every argument a refusal names when it names
-        # several (T1: each field an update moved), ``field`` the first
+        # where a refusal is met by sending another argument or by something
+        # the account lacks, which one (``requires``: ``secretFields`` when a
+        # credential update moves where its key goes, T1; ``developerId`` for
+        # an organization with no developer id, offered the registration), so
+        # a form acts on it without reading the prose. ``fields`` lists every
+        # argument a refusal names when it names several (T1: each field an
+        # update moved), ``field`` the first
         INVALID_ARGUMENT: ('field', 'fields', 'requires'),
     }
 
