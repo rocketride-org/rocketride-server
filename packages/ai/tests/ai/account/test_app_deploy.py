@@ -543,6 +543,28 @@ def test_pipes_of_zip_lists_every_runnable_pipe_at_its_zip_path():
     ]
 
 
+def test_pipe_record_is_the_record_pipes_of_zip_gives_each_file():
+    """ONE rule for a deploy's zip and the platform seeder's source folder (R303): the same record per file."""
+    from ai.account.app_deploy import pipe_record, pipes_of_zip
+
+    files = {
+        'app/pipelines/summarize.pipe': _SUMMARIZE_PIPE.encode(),
+        'shared/flat.pipe': _SHARED_PIPE.encode(),
+        'app/pipelines/broken.pipe': b'{not json',
+        'app/pipelines/nameless.pipe': json.dumps({'pipeline': {'components': []}}).encode(),
+        'app/pipelines/listed.pipe': json.dumps([{'project_id': 'not-an-object'}]).encode(),
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        for path, raw in files.items():
+            archive.writestr(path, raw)
+
+    records = [pipe_record(path, raw) for path, raw in files.items()]
+
+    assert records[2:] == [None, None, None]
+    assert pipes_of_zip(zipfile.ZipFile(io.BytesIO(buffer.getvalue()))) == [r for r in records if r is not None]
+
+
 @pytest.mark.asyncio
 async def test_add_records_the_versions_pipes_and_a_client_sent_list_never_stands(registry, content_store):
     """metadata.pipes is the server's, listed from the zip, written after the caller's metadata (R252)."""

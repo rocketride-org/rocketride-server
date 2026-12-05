@@ -202,4 +202,18 @@ describe('monitor key scope', () => {
 		await expect(internals._publishConnected(operation)).rejects.toThrow();
 		expect(heard).toEqual(['first']);
 	});
+
+	it("a listener that disconnects during the connect does not give the caller a disconnect with no connect before it", async () => {
+		const { client } = makeClientShell();
+		const internals = client as unknown as { _connectSubscribers: Set<() => void>; _publishConnected(operation: unknown): Promise<void>; _claimDisconnectedPublication(operation: unknown): boolean };
+		internals._connectSubscribers = new Set();
+		const operation = makeCurrentOperation(client);
+		let claimed: boolean | undefined;
+		// What disconnect() asks first: may the caller be told of the disconnect?
+		client.subscribeConnected(() => {
+			claimed = internals._claimDisconnectedPublication(operation);
+		});
+		await internals._publishConnected(operation).catch(() => undefined);
+		expect(claimed).toBe(false);
+	});
 });

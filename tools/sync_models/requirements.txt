@@ -1,7 +1,8 @@
 # Sync script — provider SDKs
 openai
 anthropic
-google-genai
+# Below 3, as the Gemini nodes are (R380): 3 moved the API to /v1/
+google-genai<3
 # mistralai SDK deliberately omitted — the Mistral API is OpenAI-compatible,
 # so providers/mistral.py uses openai.OpenAI(base_url="https://api.mistral.ai/v1").
 

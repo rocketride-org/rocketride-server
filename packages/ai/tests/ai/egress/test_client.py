@@ -144,6 +144,14 @@ def test_a_credential_carries_the_url_and_the_label():
     assert TOKEN not in repr(cred)
 
 
+def test_a_credential_names_the_connection_it_runs_on_when_the_server_did():
+    # R377: a node keys its own state by it; a value without one gives none
+    assert credential(ProxyEndpoints.from_task_file(_section()), _account(connection='0' * 31 + 'a')).connection == (
+        '0' * 31 + 'a'
+    )
+    assert credential(ProxyEndpoints.from_task_file(_section()), _account()).connection == ''
+
+
 def test_a_url_secret_gets_the_label_filled_in():
     cred = credential(
         ProxyEndpoints.from_task_file(_section()), _account(url='http://127.0.0.1:7480/h/slack/hook/{label}')
@@ -463,8 +471,8 @@ def test_a_redirect_on_the_proxy_keeps_both_headers(origins, client_kind):
 
 
 def test_a_client_built_as_a_base_class_would_reaches_the_provider_with_the_real_key(monkeypatch):
-    # HTTPS_PROXY in the engine points at the CONNECT listener; a client aimed
-    # at the proxy itself must ignore it
+    # The engine's HTTPS_PROXY names some proxy (the server's own, inherited, today;
+    # the CONNECT listener after R77); a client aimed at the proxy itself must ignore it
     monkeypatch.setenv('HTTPS_PROXY', 'http://127.0.0.1:9')
     monkeypatch.setenv('HTTP_PROXY', 'http://127.0.0.1:9')
 

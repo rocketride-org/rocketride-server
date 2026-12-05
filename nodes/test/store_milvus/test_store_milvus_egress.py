@@ -369,14 +369,29 @@ def test_the_engines_milvus_type_is_a_grpc_type_with_an_optional_base64_key():
         {'type': 'header', 'name': 'authorization', 'value': '$apikey', 'encoding': 'base64', 'optional': True}
     ]
     fields = {field['name']: field for field in kind['properties']}
-    assert set(fields) == {'url', 'apikey'}
+    assert set(fields) == {'url', 'apikey', 'caCertificate'}
     assert fields['url'].get('required') is True
     # A keyless local Milvus is a connection too
     assert fields['apikey'].get('required') is not True and fields['apikey']['secret'] is True
+    # A private CA, trusted beside the usual roots (R121): plain and optional
+    ca = fields['caCertificate']
+    assert ca.get('secret') is not True and ca.get('required') is not True
+    assert kind['tls'] == {'ca': '$caCertificate'}
     (rule,) = kind['allow']
     allowed = re.fullmatch(r'\^/milvus\\\.proto\\\.milvus\\\.MilvusService/\((.*)\)\$', rule['url'])
     assert allowed and set(allowed.group(1).split('|')) == ALLOWED
     assert set(rule) == {'url'}
+    # Its Test (R121 item 9): Connect, its answer's common.Status read for a refused key
+    assert kind['test'] == {'grpc': f'/{_SERVICE}/Connect', 'statusField': True}
+
+
+def test_pymilvus_is_pinned_to_the_version_the_allow_list_names_the_calls_of():
+    """R121 item 10: a pymilvus that sends another method would be refused, so the pin moves with the list."""
+    from importlib.metadata import version
+
+    lines = (Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'store_milvus' / 'requirements.txt').read_text()
+    (pin,) = [line for line in lines.splitlines() if line.startswith('pymilvus')]
+    assert pin == f'pymilvus=={version("pymilvus")}'
 
 
 # =============================================================================

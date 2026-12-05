@@ -198,6 +198,36 @@ class TestEmptyListGuards:
             {'$set': {'meta.isDeleted': True}},
         )
 
+
+# ============================================================================
+# A failed semantic search (R349)
+# ============================================================================
+
+
+class _OperationFailure(Exception):
+    """A real exception class standing in for pymongo's, which is mocked here."""
+
+
+class TestSemanticSearchFailure:
+    """A vector search MongoDB refuses reaches the caller as that error."""
+
+    def test_a_failed_search_raises_its_own_error(self, store):
+        """An OperationFailure is raised as itself, never an UnboundLocalError over unset results."""
+        query = MagicMock(embedding=[0.1, 0.2], embedding_model='model')
+        store.collection.aggregate.side_effect = _OperationFailure('index not ready')
+        with patch.object(atlas_mod, 'OperationFailure', _OperationFailure):
+            with pytest.raises(_OperationFailure, match='index not ready'):
+                store.searchSemantic(query, DocFilter())
+
+    def test_a_search_that_succeeds_returns_its_documents(self, store):
+        """The raise is on the failure only: a search that answers goes through the conversion."""
+        query = MagicMock(embedding=[0.1, 0.2], embedding_model='model')
+        store.collection.aggregate.return_value = iter([])
+        store._convertToDocs = MagicMock(return_value=['converted'])
+        with patch.object(atlas_mod, 'OperationFailure', _OperationFailure):
+            assert store.searchSemantic(query, DocFilter()) == ['converted']
+        store._convertToDocs.assert_called_once_with([], include_score=True)
+
     def test_markActive_calls_mongodb_with_ids(self, store):
         """markActive() with IDs should call update_many."""
         store.markActive(['id-1'])
