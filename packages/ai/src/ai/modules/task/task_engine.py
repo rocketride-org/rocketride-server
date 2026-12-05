@@ -3186,6 +3186,24 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Unexpected error in status update loop: {e}')
 
+    def _run_numbered(self, numbered: Optional[Callable[[Dict[str, Any]], None]], body: Any) -> None:
+        """
+        Run a ``_forward_task_event`` caller's ``numbered`` step, never at the event's cost.
+
+        The step is the caller's (the trace analytics): a failure in it is
+        reported, and the event is still recorded and delivered.
+
+        Args:
+            numbered: The caller's step, or None.
+            body: The event body with its final seq.
+        """
+        if numbered is None or not isinstance(body, dict):
+            return
+        try:
+            numbered(body)
+        except Exception as e:
+            self.debug_message(f"The step that follows an event's numbering failed; the event is delivered: {e}")
+
     async def _forward_task_event(
         self,
         type: EVENT_TYPE,
@@ -3237,8 +3255,7 @@ class TaskEngine(DAPBase):
         targets = self._route(type, event_name, body if isinstance(body, dict) else {})
         if not targets:
             self.stamp_log_event(message)
-            if numbered is not None and isinstance(body, dict):
-                numbered(body)
+            self._run_numbered(numbered, body)
             await self._emit_ops(event_name, body)
             return
 
@@ -3269,8 +3286,7 @@ class TaskEngine(DAPBase):
             del body['logSeq']
         self.stamp_log_event(message)
         # The caller's step that needs the FINAL seq, before anything below awaits
-        if numbered is not None and isinstance(body, dict):
-            numbered(body)
+        self._run_numbered(numbered, body)
 
         # Step 5: one copy per receiving control, carrying its controlId (the
         # control's key string, ALB seam 3) and ITS identity, appended to THAT
@@ -3805,6 +3821,10 @@ class TaskEngine(DAPBase):
             self.debug_message(f'Run-log setup failed for {key} (its run continues unlogged): {e}')
             return None
         self._run_logs[key] = writer
+        # Opened after this engine's teardown began (its marking pass is past):
+        # its end is still the teardown's to write (RunLogWriter.mark_ending)
+        if self._is_terminating:
+            writer.mark_ending()
         return writer
 
     def _update_status(self, message: Dict[str, Any]) -> None:

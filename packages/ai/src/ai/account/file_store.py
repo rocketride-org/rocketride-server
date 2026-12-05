@@ -971,8 +971,12 @@ class FileStore:
         API that :meth:`write` uses leaves a committable handle while the
         write is in flight, and a write CANCELLED there (a bounded stop) is
         still committed later with whatever it had written. One request, one
-        backend write: a write that never completes leaves the file exactly
-        as it was.
+        backend write (``IStore.write_object``): it lands whole or not at
+        all. A cancel does not stop a request already sent: it may land after
+        the caller gave up (the filesystem store's write runs to its end in
+        a worker thread). Its callers write one path one at a time under the
+        caller's own lock (the run log's writer), so an older write landing
+        after a newer one does not arise there.
 
         Args:
             path: Relative path within the account store.

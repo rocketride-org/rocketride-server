@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Optional
 import fnmatch
@@ -21,6 +22,38 @@ else:
 # The name a create-once write's temporary file starts with: short and fixed, so the temporary name fits the
 # filesystem's filename limit whatever the target's own name is
 _CREATE_PREFIX = '.rr-create-'
+
+
+def _read_umask() -> int:
+    """The process's umask, read once at import (os.umask can only be read by setting it)."""
+    current = os.umask(0)
+    os.umask(current)
+    return current
+
+
+#: The mode a file created with a plain ``open(path, 'wb')`` gets here (0o666
+#: less the umask). ``tempfile.mkstemp`` creates 0o600, so a file that takes
+#: its name by rename is given this mode first: a reader under another uid
+#: sharing the volume (a sidecar, a backup) keeps reading it.
+_NEW_FILE_MODE = 0o666 & ~_read_umask()
+
+#: How many times a replace refused by a reader that holds the target open
+#: (Windows: PermissionError) is tried again, and how long apart, before the
+#: write goes in place instead.
+_REPLACE_RETRIES = 20
+_REPLACE_RETRY_SECONDS = 0.025
+
+
+def _is_temporary(path: Path) -> bool:
+    """Whether a name is one of this store's own temporary files (a write in flight, or left by a crash): never listed."""
+    return path.name.startswith(_CREATE_PREFIX)
+
+
+def _write_in_place(target: Path, data: bytes) -> None:
+    """Open the target for writing (truncating it) and write the whole content: one blocking unit, for a worker thread."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target, 'wb') as f:
+        f.write(data)
 
 
 def _os_path(path: Path) -> Path:
@@ -332,15 +365,45 @@ class FilesystemStore(IStore):
 
     async def write_bytes(self, filename: str, data: bytes) -> None:
         """
-        Write binary data to file, whole or not at all.
+        Write binary data to file, in place.
 
-        The bytes go to a temporary file beside the target, which then takes
-        the target's name in one step (``os.replace``), all of it in one
-        blocking unit off the loop. A write that fails, or whose caller is
-        cancelled meanwhile (a bounded stop), leaves the previous content in
-        place: a reader sees the old file or the whole new one, never a
-        truncated one. The callers that need this are ``FileStore.put_bytes``
-        and ``put_json``.
+        The open (which truncates) and the write are ONE blocking unit off
+        the loop: a caller cancelled meanwhile cannot leave the file
+        truncated between them, because the thread finishes the unit (it
+        lands after the cancel). A write that FAILS part-way (a full disk)
+        can still leave the file short, as an in-place write always could;
+        ``write_object`` is the whole-or-nothing write. In place, it works
+        on Windows while a reader holds the file open, and the file keeps
+        the mode a plain open gives it.
+
+        Args:
+            filename: Relative path to the file.
+            data: The file's whole content.
+
+        Raises:
+            StorageError: If the write fails.
+        """
+        try:
+            await asyncio.to_thread(_write_in_place, self._get_full_path(filename), data)
+        except Exception as e:
+            raise StorageError(f'Failed to write file {filename}: {e}') from e
+
+    async def write_object(self, filename: str, data: bytes) -> None:
+        """
+        Store ``data`` as the whole file, its bytes exactly as given: whole or not at all.
+
+        The bytes go to a temporary file beside the target, given the mode a
+        plain open would give, which then takes the target's name in one step
+        (``os.replace``); all of it is one blocking unit off the loop. A write
+        that fails leaves the previous content, and a reader sees the old file
+        or the whole new one, never a truncated one. A caller cancelled
+        meanwhile does not stop the unit: the thread finishes it and the
+        write lands after the cancel.
+
+        On Windows a replace is refused while a reader holds the target open
+        (a catalog being read as the run ends). It is tried again for about
+        half a second, and then written in place, which a reader does not
+        block: the write is never lost to a reader.
 
         Args:
             filename: Relative path to the file.
@@ -357,8 +420,20 @@ class FilesystemStore(IStore):
             try:
                 with os.fdopen(descriptor, 'wb') as f:
                     f.write(data)
-                os.replace(temporary, str(target))
-                temporary = None
+                if os.name != 'nt':
+                    os.chmod(temporary, _NEW_FILE_MODE)
+                for attempt in range(_REPLACE_RETRIES + 1):
+                    try:
+                        os.replace(temporary, str(target))
+                        temporary = None
+                        return
+                    except PermissionError:
+                        # Windows: a reader holds the target open. Wait for it
+                        # briefly; past that, write in place (a reader does not
+                        # block that), as write_bytes always has
+                        if attempt < _REPLACE_RETRIES:
+                            time.sleep(_REPLACE_RETRY_SECONDS)
+                _write_in_place(target, data)
             finally:
                 if temporary is not None:
                     try:
@@ -404,6 +479,9 @@ class FilesystemStore(IStore):
             try:
                 with os.fdopen(descriptor, 'wb') as f:
                     f.write(data)
+                # The mode a plain open would give, not mkstemp's 0o600
+                if os.name != 'nt':
+                    os.chmod(temporary, _NEW_FILE_MODE)
 
                 # 2. The name, only when free: a taken one is the answer False, the target left as it is
                 try:
@@ -486,7 +564,7 @@ class FilesystemStore(IStore):
                 elif search_path.is_dir():
                     # If prefix points to a directory, list all files recursively
                     for item in search_path.rglob('*'):
-                        if item.is_file():
+                        if item.is_file() and not _is_temporary(item):
                             relative_path = str(item.relative_to(self._root_path))
                             files.append(relative_path.replace('\\', '/'))
 
@@ -530,7 +608,8 @@ class FilesystemStore(IStore):
 
             for item in items:
                 if item.is_file():
-                    if include_files:
+                    # A write in flight (or one a crash left) is not a file of the store
+                    if include_files and not _is_temporary(item):
                         rel = str(item.relative_to(self._root_path)).replace('\\', '/')
                         result.append(rel)
                 elif item.is_dir():

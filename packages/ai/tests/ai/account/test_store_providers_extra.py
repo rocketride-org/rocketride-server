@@ -316,6 +316,26 @@ async def test_azure_write_object_uploads_the_bytes_unchanged(azure_store, azure
 
 
 @pytest.mark.asyncio
+async def test_azure_write_object_reads_back_through_the_handle_api_byte_for_byte(azure_store, azure_mocks):
+    """Every byte value 0x00-0xFF written by write_object comes back unchanged from open_read + read_chunk (the run log's segment read)."""
+    _, mock_blob = azure_mocks
+    stored = {}
+    mock_blob.upload_blob.side_effect = lambda data, overwrite=True: stored.update(blob=bytes(data))
+    mock_blob.get_blob_properties.side_effect = lambda: Mock(size=len(stored['blob']))
+    mock_blob.download_blob.side_effect = lambda offset=0, length=None: Mock(
+        readall=Mock(return_value=stored['blob'][offset : offset + length if length is not None else None])
+    )
+    payload = bytes(range(256)) * 2
+    await azure_store.write_object('seg/0.jsonl', payload)
+    opened = await azure_store.open_read('seg/0.jsonl')
+    assert opened['size'] == len(payload)
+    read = b''
+    while len(read) < opened['size']:
+        read += await azure_store.read_chunk('seg/0.jsonl', opened['context'], len(read), 100)
+    assert read == payload
+
+
+@pytest.mark.asyncio
 async def test_azure_write_bytes_still_pairs_with_read_bytes(azure_store, azure_mocks):
     """write_bytes is left as it was: what it stored is read back whole by read_bytes, so data already stored that way still reads."""
     _, mock_blob = azure_mocks

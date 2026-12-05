@@ -711,10 +711,12 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	const handleRegisterDeveloper = useCallback(
 		async (developerId: string): Promise<string> => {
 			if (!client || !isConnected) throw new Error('Not connected to server');
+			// The organization this registration is for, before the call
+			const organizationId = client.getAccountInfo()?.organization?.id;
 			const res = await client.registerDeveloper(developerId);
 			const registered = typeof res.developerId === 'string' ? res.developerId : developerId;
 			// Play reads it before the account push arrives (noteRegistered)
-			noteRegistered(client.getAccountInfo(), registered);
+			noteRegistered(organizationId, registered);
 			return registered;
 		},
 		[client, isConnected]

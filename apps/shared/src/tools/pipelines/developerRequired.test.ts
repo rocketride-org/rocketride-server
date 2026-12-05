@@ -16,13 +16,32 @@ import { developerOffer, developerOfferOf, developerStateOf, isDeveloperRequired
 test('noteRegistered: an id just registered is the organization\'s before the account push arrives, and only that organization\'s', () => {
 	const stale = { organization: { id: 'org-registered', developerId: '', permissions: ['org.admin'] } };
 	assert.equal(developerStateOf(stale).developerId, '');
-	noteRegistered(stale, 'acme_labs');
+	noteRegistered(stale.organization.id, 'acme_labs');
 	// The snapshot still says none: the registration answers for it
 	assert.equal(developerStateOf(stale).developerId, 'acme_labs');
 	// Another organization is not given it
 	assert.equal(developerStateOf({ organization: { id: 'org-other', developerId: '', permissions: [] } }).developerId, '');
 	// The push, when it comes, is what is read
 	assert.equal(developerStateOf({ organization: { id: 'org-registered', developerId: 'acme_labs', permissions: [] } }).developerId, 'acme_labs');
+});
+
+test('noteRegistered: the server wins: a push naming a DIFFERENT id is read, and the memory is gone after it', () => {
+	const stale = { organization: { id: 'org-server-wins', developerId: '', permissions: ['org.admin'] } };
+	noteRegistered(stale.organization.id, 'what_was_typed');
+	assert.equal(developerStateOf(stale).developerId, 'what_was_typed');
+	// The push names another id: that one, never the remembered one
+	assert.equal(developerStateOf({ organization: { id: 'org-server-wins', developerId: 'what_the_server_kept', permissions: [] } }).developerId, 'what_the_server_kept');
+	// The memory went with that push: a later snapshot is read as it is
+	assert.equal(developerStateOf(stale).developerId, '');
+});
+
+test('noteRegistered: an empty id, or no organization, is not remembered', () => {
+	const stale = { organization: { id: 'org-empty-answer', developerId: '', permissions: ['org.admin'] } };
+	noteRegistered(stale.organization.id, '');
+	assert.equal(developerStateOf(stale).developerId, '');
+	noteRegistered(undefined, 'nobody_s');
+	noteRegistered(null, 'nobody_s');
+	assert.equal(developerStateOf(stale).developerId, '');
 });
 
 test('developerStateOf: an organization that reports an empty id has NONE, and its admin may register; no organization is unknown', () => {

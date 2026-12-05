@@ -100,18 +100,19 @@ export interface IPlayAccount {
  * waits for the server's account push. Until it arrives the snapshot still
  * says the organization has none, and Play would offer the registration
  * again for an id just claimed. What the server answered is kept here, and
- * read where the snapshot says none (developerStateOf).
+ * read only while the snapshot still says none (developerStateOf). The
+ * first snapshot that names an id is the server's word: the memory for that
+ * organization is dropped then, and the snapshot is read from then on.
  */
 const registeredIds = new Map<string, string>();
 
 /**
  * Remember an id the server has just registered for an organization.
  *
- * @param account - The account the registration was made under (its organization's id keys the memory).
- * @param developerId - The id as the server registered it.
+ * @param organizationId - The organization the registration was made for, read BEFORE the call (an organization switch during it must not file the id under the new one).
+ * @param developerId - The id as the server registered it; an empty one is not remembered.
  */
-export function noteRegistered(account: IPlayAccount | null | undefined, developerId: string): void {
-	const organizationId = account?.organization?.id;
+export function noteRegistered(organizationId: string | null | undefined, developerId: string): void {
 	if (organizationId && developerId) registeredIds.set(organizationId, developerId);
 }
 
@@ -133,9 +134,14 @@ export function developerStateOf(account: IPlayAccount | null | undefined): { de
 	const canRegister = (organization.permissions ?? []).includes('org.admin');
 	// The key absent: the server did not say, and the server decides
 	if (!('developerId' in organization)) return { developerId: undefined, canRegister };
+	// The snapshot names an id: the server's word, and what was remembered is done with
+	if (organization.developerId) {
+		if (organization.id) registeredIds.delete(organization.id);
+		return { developerId: organization.developerId, canRegister };
+	}
 	// None in the snapshot, but registered here since: the push has not caught up yet
 	const registered = organization.id ? registeredIds.get(organization.id) : undefined;
-	return { developerId: organization.developerId || registered || '', canRegister };
+	return { developerId: registered || '', canRegister };
 }
 
 /**

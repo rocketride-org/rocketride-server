@@ -540,13 +540,13 @@ class TestUpload:
 
         # First drain fails: state stays 'spooled', file stays, queue keeps
         # it. The upload is one request (FileStore.put_bytes rides
-        # IStore.write_bytes) — fail it there.
-        original = istore.write_bytes
+        # IStore.write_object) — fail it there.
+        original = istore.write_object
 
         async def boom(*args, **kwargs):
             raise RuntimeError('s3 down')
 
-        monkeypatch.setattr(istore, 'write_bytes', boom)
+        monkeypatch.setattr(istore, 'write_object', boom)
         await writer._drain_uploads()
         seg = writer._control['segments'][0]
         assert seg['state'] == 'spooled'
@@ -554,7 +554,7 @@ class TestUpload:
         assert os.path.exists(seg_spool)
 
         # Store recovers: retry succeeds and completes the transition.
-        monkeypatch.setattr(istore, 'write_bytes', original)
+        monkeypatch.setattr(istore, 'write_object', original)
         await writer._drain_uploads()
         assert writer._control['segments'][0]['state'] == 'uploaded'
         assert not os.path.exists(seg_spool)
@@ -1211,7 +1211,37 @@ async def test_a_catalog_the_store_refused_keeps_the_spool_copy_of_a_segment_it_
     monkeypatch.setattr(writer._store, 'put_bytes', catalog_refused)
     assert await run_log.end_live_runs(bound_seconds=30) == 0
     assert read_spool_lines(spool_root) != []
-    assert all(seg['state'] == 'spooled' for seg in writer._control['segments'])
+    # In memory the segment is flagged as stored, so the next catalog written lists it
+    assert writer._control['segments'] and all(seg['state'] == 'uploaded' for seg in writer._control['segments'])
+
+
+@pytest.mark.asyncio
+async def test_a_catalog_refused_once_still_ends_with_the_segment_listed_uploaded(istore, spool_root, monkeypatch):
+    """The catalog after an upload is refused once: the final catalog lists the segment uploaded, the spool copy goes, the seal counts, the object is put once."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    writer = await open_writer(istore, spool_root)
+    real_put = writer._store.put_bytes
+    puts = []
+    refusals = {'left': 1}
+
+    async def catalog_refused_once(path, data):
+        puts.append(path)
+        if path == writer._control_path() and refusals['left']:
+            refusals['left'] -= 1
+            raise StorageError('the store refused the catalog, once')
+        return await real_put(path, data)
+
+    monkeypatch.setattr(writer._store, 'put_bytes', catalog_refused_once)
+    assert await run_log.end_live_runs(bound_seconds=30) == 1
+    assert refusals['left'] == 0
+
+    # The stored catalog lists every segment as uploaded, and the spool holds none of it
+    control = json.loads(await istore.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    assert control['segments'] and all(seg['state'] == 'uploaded' for seg in control['segments'])
+    assert read_spool_lines(spool_root) == []
+    # Each segment went to the store once: the retry wrote only the catalog
+    segment_puts = [path for path in puts if path != writer._control_path()]
+    assert len(segment_puts) == len(set(segment_puts)) == len(control['segments'])
 
 
 @pytest.mark.asyncio
@@ -1268,6 +1298,63 @@ async def test_one_deadline_bounds_the_whole_stop(istore, spool_root, monkeypatc
     # The second seal of the same stop: the deadline has passed, so it waits for nothing
     assert await run_log.end_live_runs(deadline=deadline) == 0
     assert time.monotonic() - started < 10.0
+
+
+@pytest.mark.asyncio
+async def test_a_healthy_run_started_after_the_deadline_still_gets_its_end(istore, spool_root, monkeypatch):
+    """A later seal of the stop finds the deadline passed: a healthy run started between the seals still gets the floor, and its end."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    late = await open_writer(istore, spool_root)
+    deadline = asyncio.get_running_loop().time() - 1.0
+    assert await run_log.end_live_runs(deadline=deadline) == 1
+    assert late._control['chapters'][-1]['outcome'] == 'interrupted'
+    assert read_spool_lines(spool_root) == []
+
+
+@pytest.mark.asyncio
+async def test_an_ending_run_whose_engine_never_ends_it_is_sealed_after_half_the_bound(istore, spool_root, monkeypatch):
+    """The engine marked its teardown and then hung: the stop waits half its bound, then closes the run as interrupted."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    writer = await open_writer(istore, spool_root)
+    writer.mark_ending()
+    started = time.monotonic()
+    assert await run_log.end_live_runs(bound_seconds=1.0) == 1
+    assert time.monotonic() - started >= 0.45
+    assert writer._control['chapters'][-1]['outcome'] == 'interrupted'
+    assert writer.is_live is False
+
+
+@pytest.mark.asyncio
+async def test_a_segment_retention_evicts_leaves_the_upload_queue(istore, spool_root, monkeypatch):
+    """A queued upload whose segment retention evicted is dropped from the queue: it never blocks the uploads behind it."""
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 256)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    original = istore.write_object
+
+    async def down(*args, **kwargs):
+        raise RuntimeError('the store is down')
+
+    # The uploads queue up behind a store that is down
+    monkeypatch.setattr(istore, 'write_object', down)
+    for _ in range(10):
+        writer.append(stamp(output_event('q' * 64)))
+    await writer._drain_uploads()
+    queued = list(writer._upload_queue)
+    assert queued
+
+    # Retention evicts every one of them (all past the history age)
+    cutoff_shift = run_log.history_seconds(KIND) + 1000
+    for seg in writer._control['segments']:
+        seg['startTime'] -= cutoff_shift
+        seg['endTime'] -= cutoff_shift
+    writer._apply_retention()
+    assert not any(seg_id in writer._upload_queue for seg_id in queued)
+
+    # The store is back: the drain is not stuck on an evicted head
+    monkeypatch.setattr(istore, 'write_object', original)
+    assert await writer._drain_uploads() is True
+    await writer.end_run('ok')
 
 
 @pytest.mark.asyncio

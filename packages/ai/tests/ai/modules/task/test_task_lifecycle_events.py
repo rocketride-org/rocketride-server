@@ -944,6 +944,32 @@ async def test_a_traces_identity_in_the_analytics_is_the_seq_its_begin_was_deliv
 
 
 @pytest.mark.asyncio
+async def test_a_numbered_step_that_raises_never_costs_the_event(catalog, engines):
+    """The caller's step after the numbering fails: the event is still recorded and delivered."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(3)
+
+    async def run_log_for(key):
+        """The control's continuum."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    ts.broadcast_task_event = AsyncMock()
+
+    def fails(body):
+        raise KeyError('the analytics fold failed')
+
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain'}, id=engine.id
+    )
+    await engine._forward_task_event(EVENT_TYPE.TASK, began, numbered=fails)
+    assert [event['body']['logSeq'] for event in writer.appended] == [4]
+    assert ts.broadcast_task_event.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_a_pinned_controls_copies_carry_its_version_and_pinned_and_an_unpinned_ones_do_not(catalog, engines):
     """What keeps a pinned DVR stream from going quiet (R402): every copy of its run's events names the version, pinned."""
     ts = _server()

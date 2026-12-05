@@ -428,23 +428,82 @@ class TestFilesystemStore(BaseStoreTest):
         shutil.rmtree(f'\\\\?\\{deep_root}' if os.name == 'nt' else str(deep_root), ignore_errors=True)
 
     @pytest.mark.asyncio
-    async def test_write_bytes_replaces_the_file_whole_or_not_at_all(self, store, temp_dir, monkeypatch):
+    async def test_write_object_replaces_the_file_whole_or_not_at_all(self, store, temp_dir, monkeypatch):
         """A one-shot write that fails before it lands leaves the previous content, and no temporary file."""
-        await store.write_bytes('doc/catalog.json', b'{"v": 1}')
+        await store.write_object('doc/catalog.json', b'{"v": 1}')
 
         def refused(*args, **kwargs):
             raise OSError('the disk refused the rename')
 
         monkeypatch.setattr(os, 'replace', refused)
         with pytest.raises(StorageError):
-            await store.write_bytes('doc/catalog.json', b'{"v": 2, "and": "more"}')
+            await store.write_object('doc/catalog.json', b'{"v": 2, "and": "more"}')
         monkeypatch.undo()
 
         assert await store.read_bytes('doc/catalog.json') == b'{"v": 1}'
         assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
         # And a write that lands replaces it whole
-        await store.write_bytes('doc/catalog.json', b'{"v": 3}')
+        await store.write_object('doc/catalog.json', b'{"v": 3}')
         assert await store.read_bytes('doc/catalog.json') == b'{"v": 3}'
+
+    @pytest.mark.asyncio
+    async def test_a_reader_holding_the_file_open_never_loses_a_write(self, store, temp_dir, monkeypatch):
+        """Windows refuses a replace while a reader holds the target open: write_object retries, then writes in place; write_bytes writes in place."""
+        await store.write_object('doc/catalog.json', b'{"v": 1}')
+        target = Path(temp_dir) / 'doc' / 'catalog.json'
+        replaces = []
+        real_replace = os.replace
+
+        def held_open(source, destination):
+            # What Windows does while a reader holds the target (on POSIX, made so here)
+            replaces.append(destination)
+            raise PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
+        with open(target, 'rb') as reader:
+            assert reader.read() == b'{"v": 1}'
+            monkeypatch.setattr(os, 'replace', held_open)
+            await store.write_object('doc/catalog.json', b'{"v": 2}')
+            monkeypatch.setattr(os, 'replace', real_replace)
+            # And the in-place write, with the reader still there
+            await store.write_bytes('doc/other.json', b'{"w": 1}')
+            await store.write_bytes('doc/catalog.json', b'{"v": 3, "longer": true}')
+
+        # Tried, again and again, then written in place: the write landed whole, no temporary file left
+        assert len(replaces) == 21
+        assert await store.read_bytes('doc/catalog.json') == b'{"v": 3, "longer": true}'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json', 'other.json']
+
+    @pytest.mark.asyncio
+    async def test_a_real_reader_does_not_stop_a_write_object(self, store, temp_dir):
+        """No monkeypatch: a reader holding the file open (on Windows, the real refusal) and the write still lands."""
+        await store.write_object('doc/catalog.json', b'{"v": 1}')
+        with open(Path(temp_dir) / 'doc' / 'catalog.json', 'rb') as reader:
+            await store.write_object('doc/catalog.json', b'{"v": 2}')
+            reader.read()
+        assert await store.read_bytes('doc/catalog.json') == b'{"v": 2}'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+
+    @pytest.mark.skipif(os.name == 'nt', reason='POSIX file modes')
+    @pytest.mark.asyncio
+    async def test_a_file_written_by_rename_has_the_mode_a_plain_open_gives(self, store, temp_dir):
+        """A temporary from mkstemp is 0o600: the store gives the file 0o666 less the umask, as write_bytes' open does."""
+        current = os.umask(0)
+        os.umask(current)
+        expected = 0o666 & ~current
+        await store.write_bytes('mode/plain.json', b'{}')
+        await store.write_object('mode/renamed.json', b'{}')
+        assert await store.write_bytes_if_absent('mode/created.json', b'{}') is True
+        for name in ('plain.json', 'renamed.json', 'created.json'):
+            assert (os.stat(Path(temp_dir) / 'mode' / name).st_mode & 0o777) == expected, name
+
+    @pytest.mark.asyncio
+    async def test_the_store_never_lists_its_own_temporary_files(self, store, temp_dir):
+        """A write in flight, or one a crash left, is not a file of the store."""
+        await store.write_object('runs/catalog.json', b'{}')
+        (Path(temp_dir) / 'runs' / '.rr-create-abc123').write_bytes(b'half a catalog')
+        assert await store.list_files('runs') == ['runs/catalog.json']
+        assert await store.list_entries('runs', include_dirs=False) == ['runs/catalog.json']
 
     @pytest.mark.asyncio
     async def test_racing_creates_store_exactly_one_whole_file(self, store, temp_dir):
