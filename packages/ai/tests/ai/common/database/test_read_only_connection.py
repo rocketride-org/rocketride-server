@@ -1134,7 +1134,7 @@ def _instance_over(exc):
             """Raise ``exc``."""
             raise exc
 
-        yield SimpleNamespace(execute=fail, exec_driver_sql=fail)
+        yield SimpleNamespace(execute=fail, exec_driver_sql=fail, dialect=SimpleNamespace(name='sqlite'))
 
     # The pipe's own connection is real (an in-memory SQLite that pools nothing); the block handed it fails
     inst = _Instance.__new__(_Instance)

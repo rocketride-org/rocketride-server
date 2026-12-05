@@ -462,6 +462,13 @@ def _clickhouse_dollar(sql: str, i: int, reader: _Reader, find_placeholders: boo
         j = i + 1
         while j < n and sql[j] in _DIGITS:
             j += 1
+        # A heredoc whose tag starts with a digit ($123$...$123$) reads here as a $n placeholder: refused, never
+        # guessed at, and the sentence names the fix
+        if j < n and sql[j] == '$' and sql.find(sql[i : j + 1], j + 1) >= 0:
+            raise StatementError(
+                'The SQL has a $...$ heredoc whose tag starts with a digit, which reads as a $n placeholder: start '
+                'the tag with a letter or _.'
+            )
         if j < n and _clickhouse_name_char(sql[j]):
             raise StatementError('The SQL has letters, _ or $ directly after a $n placeholder.')
         _beside_a_number(sql, i, j, _clickhouse_name_char)

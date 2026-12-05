@@ -71,7 +71,12 @@ from ai.common.table import Table
 from ai.common.utils import parse_bool
 from rocketlib.types import IInvokeLLM
 
-from .db_connection import GENERATED_QUERY_IN_TRANSACTION, GeneratedQueryInTransactionError, PipeConnection
+from .db_connection import (
+    GENERATED_QUERY_IN_TRANSACTION,
+    GeneratedQueryInTransactionError,
+    PipeConnection,
+    exec_as_written,
+)
 from .db_global_base import DEFAULT_MAX_EXECUTE_ROWS, DatabaseGlobalBase
 from .sql_safety import is_sql_safe
 
@@ -1247,8 +1252,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             # read-only and time-limited for this one statement
             with self._pipeConnection().generated() as conn, self.IGlobal.read_only_connection(conn) as read_only:
                 # Step 2: the rows are read before the block ends and the read-only session is put back
-                # Sent as written, never through text(), which reads a :name inside a literal as a bind
-                result = read_only.exec_driver_sql(query, execution_options={'no_parameters': True})
+                # Sent as written, never through text(), which reads a :name inside a literal as a bind; on
+                # ClickHouse through the path that carries the block's readonly and time-limit settings
+                result = exec_as_written(read_only, query)
                 rows = result.fetchall()
                 column_names = result.keys()
                 return [dict(zip(column_names, row)) for row in rows]

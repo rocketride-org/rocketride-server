@@ -62,6 +62,18 @@ PAYLOAD = '; COMMIT; CREATE TEMP TABLE pwn_a3(x int); --'
 SENT_AS_WRITTEN = {'no_parameters': True}
 
 
+def _sent(conn, text):
+    """How a statement with no parameters reaches exec_driver_sql on ``conn`` (db_connection.exec_as_written).
+
+    ClickHouse goes through do_execute, which carries the execution context (its per-query settings), with no
+    values: clickhouse-driver formats the text with % against the empty dict, so each literal % is doubled first.
+    Every other dialect: the text as written, with no_parameters.
+    """
+    if conn.dialect.name == 'clickhouse':
+        return (text.replace('%', '%%'), None, None)
+    return (text, None, SENT_AS_WRITTEN)
+
+
 # ---------------------------------------------------------------------------
 # Stand-ins: the drivers' own quoting, and a connection that records what is sent
 # ---------------------------------------------------------------------------
@@ -141,10 +153,14 @@ class _Cursor:
         # What a query run on the cursor answers (the MySQL session read), and the queries run
         self.row = None
         self.executed = []
+        # An error the query raises, as a dropped connection's driver raises it
+        self.fails = None
 
     def execute(self, query):
-        """Run a query: record it; its answer is ``row``."""
+        """Run a query: record it; its answer is ``row``, or it raises ``fails``."""
         self.executed.append(query)
+        if self.fails is not None:
+            raise self.fails
 
     def fetchone(self):
         """The answer of the query run."""
@@ -188,6 +204,11 @@ class _Conn:
         self.dialect = SimpleNamespace(name=dialect, driver=driver)
         self.connection = SimpleNamespace(dbapi_connection=raw)
         self.sent = []
+        self.invalidated_by = None
+
+    def invalidate(self, exception=None):
+        """Record that the connection was marked invalid, and why."""
+        self.invalidated_by = exception
 
     def exec_driver_sql(self, statement, parameters=None, execution_options=None):
         """Record the call; the result carries no rows."""
@@ -260,7 +281,7 @@ def test_no_params_sends_the_text_unchanged(make, sql):
     conn, driver = make()
     _run(conn, sql, None)
     _run(conn, sql, [])
-    assert conn.sent == [(sql, None, SENT_AS_WRITTEN)] * 2
+    assert conn.sent == [_sent(conn, sql)] * 2
     assert getattr(driver, 'mogrified', getattr(driver, 'substituted', None)) == []
 
 
@@ -270,7 +291,7 @@ def test_params_with_no_real_placeholder_send_the_text_unformatted(make):
     conn, driver = make()
     sql = "SELECT '50%' AS a, /* $2 */ '$1' AS b"
     _run(conn, sql, ['unused'])
-    assert conn.sent == [(sql, None, SENT_AS_WRITTEN)]
+    assert conn.sent == [_sent(conn, sql)]
     assert getattr(driver, 'mogrified', getattr(driver, 'substituted', None)) == []
 
 
@@ -797,6 +818,8 @@ def test_clickhouse_driver_text(sql, driver_text):
         ('SELECT é, $1', 'non-ASCII'),
         ('SELECT 1$2, $1', 'digit'),
         ("SELECT 'a, $1", 'never closed'),
+        # A digit-leading heredoc tag reads as a $n placeholder: refused, naming the fix (CodeRabbit, #3745)
+        ('SELECT $123$note$123$, $1', 'tag starts with a digit'),
     ],
     ids=[
         'chain',
@@ -808,6 +831,7 @@ def test_clickhouse_driver_text(sql, driver_text):
         'non-ascii',
         'number-dollar',
         'unclosed',
+        'digit-heredoc-tag',
     ],
 )
 def test_clickhouse_refusals(sql, words):
@@ -848,7 +872,11 @@ def test_clickhouse_sends_the_text_the_driver_made():
     conn, client = _clickhouse()
     _run(conn, "SELECT ':b1' AS a WHERE $1 = '50%'", ["x'; DROP TABLE t; --"])
     assert client.substituted == [("SELECT ':b1' AS a WHERE %(p1)s = '50%%'", {'p1': "x'; DROP TABLE t; --"})]
-    assert conn.sent == [("SELECT ':b1' AS a WHERE 'x\\'; DROP TABLE t; --' = '50%'", None, SENT_AS_WRITTEN)]
+    # Through do_execute, whose context carries the per-query settings (CodeRabbit, #3745): the driver's % formatting
+    # against the empty dict gives back exactly the checked text. Before: sent with no_parameters, settings lost
+    checked = "SELECT ':b1' AS a WHERE 'x\\'; DROP TABLE t; --' = '50%'"
+    assert conn.sent == [(checked.replace('%', '%%'), None, None)]
+    assert conn.sent[0][0] % {} == checked
 
 
 def test_clickhouse_a_value_that_would_form_a_second_statement_is_refused():
@@ -977,6 +1005,28 @@ def test_mysql_a_session_reading_another_charset_is_refused(client_charset):
     with pytest.raises(StatementError, match='character_set_client'):
         _run(conn, GBK_SQL, [GBK_ATTACK])
     assert conn.sent == []
+
+
+def test_mysql_a_driver_error_reading_the_session_marks_the_connection_invalid():
+    """The session read runs on the raw PyMySQL cursor, out of SQLAlchemy's sight, so a dropped connection's error is
+    marked here: the pipe then replaces the connection, or reports its transaction lost, on its next call.
+
+    Before (CodeRabbit, #3745): nothing marked it, and every later statement with params failed on the dead connection.
+    """
+    conn, cursor = _mysql()
+    lost = OSError('Lost connection to MySQL server during query')
+    cursor.fails = lost
+    with pytest.raises(OSError):
+        _run(conn, 'SELECT $1', ['v'])
+    assert conn.invalidated_by is lost and conn.sent == []
+
+
+def test_mysql_a_session_refusal_leaves_the_connection_in_use():
+    """A refusal (the session reads another charset) is no broken connection: it and its transaction stay usable."""
+    conn, _cursor = _mysql(client_charset='gbk')
+    with pytest.raises(StatementError, match='character_set_client'):
+        _run(conn, 'SELECT $1', ['v'])
+    assert conn.invalidated_by is None
 
 
 @pytest.mark.parametrize('client_charset', ['utf8mb4', 'utf8mb3', 'utf8', 'UTF8MB4'])

@@ -1188,7 +1188,9 @@ from rocketride.core.exceptions import CommandException
 row = next(c for c in await client.credentials.list() if c['id'] == connection_id)
 kind = next(t for t in await client.credentials.types() if t['type'] == row['type'])
 destination = {n: row['fields'][n] for n in kind.get('sendingFields', []) if row['fields'].get(n) not in (None, '')}
-if destination.get('url') != 'https://qdrant.example.com':  # where you mean the key to go
+# EVERY sending field must be what you approved, not only the URL: an unexpected caCertificate would let whoever
+# holds that CA stand in for the server. Here the key goes to this URL, with no CA of the connection's own.
+if destination != {'url': 'https://qdrant.example.com'}:
     raise RuntimeError(f'connection points at {destination}')
 try:
     updated = await client.credentials.update(connection_id, secret_fields={'apikey': new_key}, destination=destination)
@@ -1199,11 +1201,11 @@ except CommandException as e:
     raise
 ```
 
-The refusals (`CommandException`, `code` `TASK_INVALID_ARGUMENT`, `requires` `'destination'`; the words name fields, never values):
+The refusals (`CommandException`, `code` `TASK_INVALID_ARGUMENT`; the words name fields, never values). Only a missing `destination` and a connection that points elsewhere carry `requires` `'destination'`; a `destination` of the wrong shape carries `field` alone:
 
-- no `destination`: `field` `'destination'`, "Say where this key goes: read the connection (credentials list) and send destination with its sending fields (credentials types names them as sendingFields), as you checked them";
-- not an object, or naming a field that is not a sending field: `field` `'destination'`, "destination is an object of the connection's sending fields by name" / "destination names apikey: no field deciding where a qdrant connection's key goes, which are url, caCertificate";
-- not where the connection points (it was moved after you read it): `field` `'destination.url'`, `fields` `['destination.url', ...]`, "This key would go elsewhere than you see: the connection's url is not what destination says. Read the connection again, check where it points, and send the key again with its sending fields as destination". Nothing was written: read the connection again, check it, and resend.
+- no `destination` (`requires` `'destination'`): `field` `'destination'`, "Say where this key goes: read the connection (credentials list) and send destination with its sending fields (credentials types names them as sendingFields), as you checked them";
+- not an object, or naming a field that is not a sending field (no `requires`: fix the call): `field` `'destination'`, "destination is an object of the connection's sending fields by name" / "destination names apikey: no field deciding where a qdrant connection's key goes, which are url, caCertificate";
+- not where the connection points (it was moved after you read it; `requires` `'destination'`): `field` `'destination.url'`, `fields` `['destination.url', ...]`, "This key would go elsewhere than you see: the connection's url is not what destination says. Read the connection again, check where it points, and send the key again with its sending fields as destination". Nothing was written: read the connection again, check it, and resend.
 
 ## 12. Dashboard & Tasks
 

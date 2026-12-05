@@ -541,6 +541,45 @@ test('a key whose destination the server refuses: the panel loads the connection
 	assert.equal(bannerOf('warning', 'Where it sends its key now: Server https://moved.example:6333'), undefined);
 });
 
+test('a refused key whose reload fails is taken out of the form: the sentence and every other edit stay, and the key is entered again', async () => {
+	// Before (CodeRabbit, #3745): a failed reload left the typed key in the form, so a later save sent it with an edited endpoint
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const data = store.getState().data!;
+	const prod = data.connections.find((connection) => connection.id === 'c3')!;
+	const qdrant = { ...data.types.find((type) => type.type === 'qdrant')!, sendingFields: ['url'] };
+	const sentence = "This key would go elsewhere than you see: the connection's url is not what destination says. Load the connection again, check where it points, and enter the key again";
+	const sent: IUpdateConnectionInput[] = [];
+	const actions: IConnectionActions = {
+		...store.actions,
+		update: async (): Promise<IConnection> => {
+			sent.push({});
+			throw Object.assign(new Error(sentence), { code: 'TASK_INVALID_ARGUMENT', field: 'destination.url', fields: ['destination.url'], requires: 'destination' });
+		},
+		// The reload fails: the server cannot be read
+		refresh: async (): Promise<IConnection | undefined> => {
+			throw new Error('The connections could not be read again');
+		},
+	};
+	const panel = shallow(ConnectionPanel, { type: qdrant, level: prod.level, connection: prod, ctx: data.ctx, actions, onClose: () => undefined });
+	const form = (): INodeConfigFormProps => propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+
+	// A new key, with another edit beside it
+	const { secureParameters: _held, ...plain } = form().config as Record<string, unknown>;
+	const typed = { ...plain, apikey: 'new-key-0001', collection: 'edited' };
+	form().onChange(typed);
+	form().onSubmit(typed);
+	await settle();
+	await settle();
+	assert.equal(sent.length, 1);
+
+	// The typed key is gone; the other edit stays; the server's sentence is still shown
+	assert.notEqual(typeof form().config.apikey, 'string');
+	assert.equal(form().config.collection, 'edited');
+	assert.ok(find(panel.render(), (element) => element.type === Banner && (element.props as AnyProps).variant === 'error' && (element.props as AnyProps).children === sentence), 'no banner with the server’s sentence');
+});
+
 // =============================================================================
 // A RECONNECT
 // =============================================================================

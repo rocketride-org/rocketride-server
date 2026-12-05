@@ -589,6 +589,40 @@ def test_sqlite_block_comments_do_not_nest(name, sql, count, keyword, postgres):
         assert statement_count(sql) == postgres
 
 
+@pytest.mark.parametrize('sql', ['SELECT $1 AS [a;b]', 'SELECT $1 AS `a;b`', 'SELECT $1 AS `a``;b`'])
+def test_sqlite_bracket_and_backtick_names_are_one_token(sql):
+    """SQLite reads [a;b] and `a;b` as one quoted name, so the ; inside is no statement end; PostgreSQL does not.
+
+    Before (CodeRabbit, #3745): the scanner read the ; inside as a statement end and refused the query.
+    """
+    assert statement_count(sql, 'sqlite') == 1
+    text, values = driver_sql(parse_statement(sql, 'sqlite'), [7], 'sqlite')
+    assert values == (7,) and text.count('?') == 1
+
+
+@pytest.mark.parametrize('sql', ['SELECT 1 AS [a', 'SELECT 1 AS `a', 'SELECT 1 AS `a``'])
+def test_sqlite_a_quoted_name_never_closed_is_refused(sql):
+    with pytest.raises(StatementError, match='never closed'):
+        statement_count(sql, 'sqlite')
+
+
+def test_a_sqlite_line_comment_ends_at_lf_only_and_a_postgresql_one_at_cr_too():
+    """SQLite keeps reading a -- comment past a bare CR (only LF ends it); PostgreSQL ends it at CR or LF.
+
+    Before (CodeRabbit, #3745): ``SELECT $1 -- note\\r, $2`` was read with two placeholders for SQLite, which sees one.
+    """
+    sql = 'SELECT $1 -- note\r, $2'
+    sqlite = parse_statement(sql, 'sqlite')
+    assert [sqlite.text[s:e] for k, s, e in _spans(sqlite) if k == statements.PARAM] == ['$1']
+    postgres = parse_statement(sql)
+    assert [postgres.text[s:e] for k, s, e in _spans(postgres) if k == statements.PARAM] == ['$1', '$2']
+
+
+def _spans(statement):
+    """Each token of a parsed statement as (kind, start, end)."""
+    return [(statement.kind(index), *statement.span(index)) for index in range(len(statement))]
+
+
 def test_a_commit_sqlite_reads_past_a_nested_comment_is_refused():
     # Read by PostgreSQL's rules, this text is one SELECT; SQLite's tokenizer runs its COMMIT. The door reads it
     # in its target's dialect, so the rule sees the COMMIT
@@ -613,7 +647,9 @@ def live_postgres():
     url = make_url(dsn)
     params = url.translate_connect_args(username='user', database='dbname')
     params.update({key: value for key, value in url.query.items() if isinstance(value, str)})
-    conn = psycopg2.connect(**params, client_encoding='UTF8')
+    # Set in params, so a DSN that already names client_encoding does not pass it twice (a TypeError)
+    params['client_encoding'] = 'UTF8'
+    conn = psycopg2.connect(**params)
     conn.autocommit = True
     schema = f'rr_statements_{uuid4().hex[:12]}'
     with conn.cursor() as cur:

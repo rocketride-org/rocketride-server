@@ -42,7 +42,7 @@
 // =============================================================================
 
 import type { ServiceProperty } from 'rocketride';
-import { dottedNames, flattenLeaves, getAtPath, isFlagged, isReachable, selectorBranches, setAtPath } from '../../components/node-config/model';
+import { deleteAtPath, dottedNames, flattenLeaves, getAtPath, isFlagged, isReachable, selectorBranches, setAtPath } from '../../components/node-config/model';
 import type { IConfigTree } from '../../components/node-config/model';
 
 import { buildCreateInput } from './connectionForm';
@@ -972,6 +972,27 @@ export function keyAgainNotes(connection: IConnection, fields: ServiceProperty[]
 	if (!fields || moved.length === 0) return {};
 	const note = sentence ?? keyAgainNote(moved);
 	return Object.fromEntries(reachableSecrets(fields, config).map((secret) => [secret.path, note]));
+}
+
+/**
+ * The form's values with every secret typed this time taken out, everything
+ * else as it is: a key the server refused to send where the connection now
+ * points is entered again, after the person has checked the address, never
+ * kept in the form for a later save.
+ *
+ * @param fields - The type's fields, or null when unknown.
+ * @param config - The values now.
+ * @returns The values without a typed secret (a kept, masked one stays).
+ */
+export function withoutTypedSecrets(fields: ServiceProperty[] | null, config: IConfigTree): IConfigTree {
+	if (!fields) return config;
+	const dotted = dottedNames(fields);
+	let next = config;
+	for (const secret of reachableSecrets(fields, config)) {
+		// Only a secret typed this time is text in the config: a kept one is the masked marker
+		if (typeof getAtPath(next, secret.path, dotted) === 'string') next = deleteAtPath(next, secret.path, dotted);
+	}
+	return next;
 }
 
 /**

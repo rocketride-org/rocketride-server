@@ -72,7 +72,7 @@ import { commonStyles } from '../../themes/styles';
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
-import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, destinationRefusal, footerVerbs, keyAgainNotes, keyAgainRefusal, levelHeading, levelObject, pointsToWords, shownVerdict, testVerb } from './model';
+import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, destinationRefusal, footerVerbs, keyAgainNotes, keyAgainRefusal, levelHeading, levelObject, pointsToWords, shownVerdict, testVerb, withoutTypedSecrets } from './model';
 import type { IKeyAgainRefusal, ITestRun } from './model';
 import { TypeTile } from './TypeTile';
 
@@ -262,14 +262,19 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	 * @param connectionId - The connection.
 	 */
 	const reloadAfterRefusal = async (connectionId: string): Promise<void> => {
-		// A reload that fails leaves the form as it is: the server's sentence still says what to do
 		let fresh: IConnection | undefined;
 		try {
 			fresh = await actions.refresh(connectionId);
 		} catch {
+			fresh = undefined;
+		}
+		if (!fresh) {
+			// A reload that failed (or found no record): where the connection points now is not known, so the
+			// typed key goes, and is entered again once the person has checked the address. The refusal and its
+			// sentence stay, as does every other edit
+			setConfig((now) => withoutTypedSecrets(fields, now));
 			return;
 		}
-		if (!fresh) return;
 		const freshConfig = configOfConnection(fresh, fields);
 		setBaseline({ name: fresh.name, config: freshConfig, connection: fresh });
 		setName(fresh.name);

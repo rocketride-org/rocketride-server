@@ -35,7 +35,14 @@ goes on the wire, its values in place, is judged again
 (:func:`one_wire_statement`).
 
 It is self-contained (the standard library only, no SQLAlchemy, no driver):
-the doors and R10's customer-database connections share it.
+the doors and R10's customer-database connections share it. They use it
+differently. A door judges every statement, with values or without. R10's
+connection to a customer's OWN database (db_connection.PipeConnection)
+judges only what it binds: a statement sent with values is read as exactly
+one statement whose wire text adds nothing outside the values (the check
+only, no rules), while a statement without values, which carries nothing
+of anyone else's, is sent as written, as it always was: there, more than
+one statement in one call is the customer's own business.
 
 The scanner
 ===========
@@ -417,6 +424,9 @@ _COMMENT_MARK = re.compile('/\\*|\\*/')
 #: as one token. Letters, quotes, ``$``, ``;``, ``-``, ``/`` and anything unknown are left to the full rules.
 _INERT_RUN = re.compile('[0-9 \t\n\r\f\v,()\\[\\].:+*%^<>=~!@#&|`?]+')
 _INERT_FIRST = frozenset('0123456789,()[].:+*%^<>=~!@#&|`?')
+# SQLite's: [ and ` open a quoted name there, so they are no inert characters
+_INERT_RUN_SQLITE = re.compile('[0-9 \t\n\r\f\v,().:+*%^<>=~!@#&|?]+')
+_INERT_FIRST_SQLITE = frozenset('0123456789,().:+*%^<>=~!@#&|?')
 
 
 def _ident_start(c: str) -> bool:
@@ -491,10 +501,47 @@ def _check_text(sql: Any) -> None:
         raise StatementError('The SQL is not valid UTF-8 text (it holds a lone surrogate).') from None
 
 
-def _line_end(sql: str, i: int) -> int:
-    """Where a ``--`` comment at ``i`` ends: its newline, or the end of the text."""
+def _line_end(sql: str, i: int, nested: bool = True) -> int:
+    """
+    Where a ``--`` comment at ``i`` ends: its newline, or the end of the text.
+
+    PostgreSQL (``nested``) ends it at LF or CR (``scan.l``'s newline); SQLite only at LF, so a bare CR stays
+    inside the comment as SQLite reads it.
+    """
+    if not nested:
+        newline = sql.find('\n', i)
+        return newline if newline >= 0 else len(sql)
     newline = _NEWLINE_MARK.search(sql, i)
     return newline.start() if newline is not None else len(sql)
+
+
+def _sqlite_quoted(sql: str, i: int) -> int:
+    """
+    Skip SQLite's ``[...]`` or backtick-quoted identifier at ``i``, read as one token as SQLite reads it.
+
+    A ``[...]`` name ends at the first ``]`` (it cannot hold one); a backtick name ends at a backtick that is not
+    doubled (two backticks are one in the name).
+
+    Returns:
+        Where the identifier ends (after its closing mark).
+
+    Raises:
+        StatementError: It is never closed.
+    """
+    if sql[i] == '[':
+        close = sql.find(']', i + 1)
+        if close < 0:
+            raise StatementError('The SQL has a [ quoted name that is never closed.')
+        return close + 1
+    j = i + 1
+    while True:
+        close = sql.find('`', j)
+        if close < 0:
+            raise StatementError('The SQL has a ` quoted name that is never closed.')
+        if sql.startswith('``', close):
+            j = close + 2
+            continue
+        return close + 1
 
 
 def _block_comment(sql: str, i: int, nested: bool) -> int:
@@ -535,7 +582,7 @@ def _skip_gap(sql: str, i: int, nested: bool) -> int:
         if sql[i] in _SPACE:
             i = _SPACE_RUN.match(sql, i).end()
         elif sql.startswith('--', i):
-            i = _line_end(sql, i)
+            i = _line_end(sql, i, nested)
         elif sql.startswith('/*', i):
             i = _block_comment(sql, i, nested)
         else:
@@ -790,13 +837,15 @@ def _lex(sql: str, nested: bool, *, fast: bool = False) -> Iterator[Tuple[int, i
         StatementError: Anything the scanner does not fully understand.
     """
     n, i = len(sql), 0
+    # SQLite (nested False) reads [ and ` as quoted names, so a count-only scan may not run over them
+    inert_first, inert_run = (_INERT_FIRST, _INERT_RUN) if nested else (_INERT_FIRST_SQLITE, _INERT_RUN_SQLITE)
     while i < n:
         c = sql[i]
-        # Step 1: whitespace and comments
+        # Step 1: whitespace and comments (a -- comment ends at LF or CR in PostgreSQL, at LF only in SQLite)
         if c in _SPACE:
             i = _SPACE_RUN.match(sql, i).end()
         elif c == '-' and sql.startswith('--', i):
-            i = _line_end(sql, i)
+            i = _line_end(sql, i, nested)
         elif c == '/' and sql.startswith('/*', i):
             i = _block_comment(sql, i, nested)
         # Step 2: strings, quoted identifiers, placeholders and dollar quotes
@@ -806,6 +855,11 @@ def _lex(sql: str, nested: bool, *, fast: bool = False) -> Iterator[Tuple[int, i
             i = end
         elif c == '"':
             end, _ = _read_quoted(sql, i, nested)
+            yield _Q, i, end
+            i = end
+        elif not nested and c in '[`':
+            # SQLite's [name] and `name`: one quoted name, whatever it holds (a ; included)
+            end = _sqlite_quoted(sql, i)
             yield _Q, i, end
             i = end
         elif c == '$':
@@ -824,8 +878,8 @@ def _lex(sql: str, nested: bool, *, fast: bool = False) -> Iterator[Tuple[int, i
             yield _SEMI, i, i + 1
             i += 1
         # Step 4: a count-only scan reads what opens nothing as one run
-        elif fast and c in _INERT_FIRST:
-            end = _INERT_RUN.match(sql, i).end()
+        elif fast and c in inert_first:
+            end = inert_run.match(sql, i).end()
             yield _U, i, end
             i = end
         # Step 5: numbers; whatever follows one is read from its own start

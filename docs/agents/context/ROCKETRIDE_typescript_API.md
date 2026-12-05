@@ -1168,7 +1168,11 @@ import { CommandException } from 'rocketride';
 const row = (await client.credentials.list()).find((c) => c.id === connectionId)!;
 const kind = (await client.credentials.types()).find((t) => t.type === row.type)!;
 const destination = Object.fromEntries((kind.sendingFields ?? []).filter((n) => row.fields[n] != null && row.fields[n] !== '').map((n) => [n, row.fields[n]]));
-if (destination.url !== 'https://qdrant.example.com') throw new Error(`connection points at ${JSON.stringify(destination)}`); // where you mean the key to go
+// EVERY sending field must be what you approved, not only the URL: an unexpected caCertificate would let whoever
+// holds that CA stand in for the server. Here the key goes to this URL, with no CA of the connection's own.
+const approved: Record<string, unknown> = { url: 'https://qdrant.example.com' };
+const same = Object.keys({ ...approved, ...destination }).every((n) => destination[n] === approved[n]);
+if (!same) throw new Error(`connection points at ${JSON.stringify(destination)}`);
 try {
 	const updated = await client.credentials.update(connectionId, { secretFields: { apikey: newKey }, destination });
 	console.log('key goes to', updated.sendingTo);
@@ -1180,11 +1184,11 @@ try {
 }
 ```
 
-The refusals (`CommandException`, `code` `'TASK_INVALID_ARGUMENT'`, `requires` `'destination'`; the words name fields, never values):
+The refusals (`CommandException`, `code` `'TASK_INVALID_ARGUMENT'`; the words name fields, never values). Only a missing `destination` and a connection that points elsewhere carry `requires` `'destination'`; a `destination` of the wrong shape carries `field` alone:
 
-- no `destination`: `field` `'destination'`, "Say where this key goes: read the connection (credentials list) and send destination with its sending fields (credentials types names them as sendingFields), as you checked them";
-- not an object, or naming a field that is not a sending field: `field` `'destination'`, "destination is an object of the connection's sending fields by name" / "destination names apikey: no field deciding where a qdrant connection's key goes, which are url, caCertificate";
-- not where the connection points (it was moved after you read it): `field` `'destination.url'`, `fields` `['destination.url', ...]`, "This key would go elsewhere than you see: the connection's url is not what destination says. Read the connection again, check where it points, and send the key again with its sending fields as destination". Nothing was written: read the connection again, check it, and resend.
+- no `destination` (`requires` `'destination'`): `field` `'destination'`, "Say where this key goes: read the connection (credentials list) and send destination with its sending fields (credentials types names them as sendingFields), as you checked them";
+- not an object, or naming a field that is not a sending field (no `requires`: fix the call): `field` `'destination'`, "destination is an object of the connection's sending fields by name" / "destination names apikey: no field deciding where a qdrant connection's key goes, which are url, caCertificate";
+- not where the connection points (it was moved after you read it; `requires` `'destination'`): `field` `'destination.url'`, `fields` `['destination.url', ...]`, "This key would go elsewhere than you see: the connection's url is not what destination says. Read the connection again, check where it points, and send the key again with its sending fields as destination". Nothing was written: read the connection again, check it, and resend.
 
 ---
 

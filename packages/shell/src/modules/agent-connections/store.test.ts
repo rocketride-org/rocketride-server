@@ -499,3 +499,17 @@ test('a change through the store reloads it, so the counts follow', async () => 
 	await assert.rejects(store.actions.saveChoices('dev:docs/docs.pipe', 'r5', [{ level: { kind: 'user' }, connectionId: 'c5' }]));
 	assert.equal(store.getState().phase, 'ready');
 });
+
+test('a refresh whose reload fails rejects instead of answering from the data it kept', async () => {
+	// Before (CodeRabbit, #3745): the reload's failure was caught inside it, and the refresh answered the old
+	// connection as if it had been read again, so the panel said it pointed where it might no longer
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	assert.ok(await store.actions.refresh('c3'), 'a reload that ends ready answers the connection');
+	api.listConnections = async () => {
+		throw new Error('down');
+	};
+	await assert.rejects(store.actions.refresh('c3'), /down/);
+	assert.equal(store.getState().phase, 'error');
+});

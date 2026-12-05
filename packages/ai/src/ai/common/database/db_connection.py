@@ -75,6 +75,31 @@ _TRANSACTION_STATUS_INERROR = 3
 #: would be formatted a second time.
 _SENT_AS_WRITTEN = {'no_parameters': True}
 
+
+def exec_as_written(conn: Connection, text: str):
+    """
+    Send ``text`` exactly as written, binding nothing, with the connection's execution options reaching the driver.
+
+    Every dialect but ClickHouse: ``_SENT_AS_WRITTEN`` (``cursor.execute(statement)``). ClickHouse cannot take
+    that path: SQLAlchemy's ``do_execute_no_params`` calls ``cursor.execute(statement)`` WITHOUT the execution
+    context, and clickhouse-sqlalchemy's native cursor reads its per-query ``settings`` (the ``readonly`` and
+    ``max_execution_time`` ``read_only_connection`` sets) only from that context, so they never reached the
+    server. ClickHouse's ``do_execute`` passes the context; with no values SQLAlchemy hands it an empty dict, and
+    clickhouse-driver formats the text with ``%`` against it, so each literal ``%`` is doubled first and reaches
+    the server as itself.
+
+    Args:
+        conn: The connection.
+        text: The statement, every value already in place (or none).
+
+    Returns:
+        The SQLAlchemy result.
+    """
+    if conn.dialect.name == 'clickhouse':
+        return conn.exec_driver_sql(text.replace('%', '%%'))
+    return conn.exec_driver_sql(text, execution_options=_SENT_AS_WRITTEN)
+
+
 #: PyMySQL's ``SERVER_STATUS_NO_BACKSLASH_ESCAPES`` (``pymysql/constants/SERVER_STATUS.py``): set in the server's
 #: status flags while the session's sql_mode has NO_BACKSLASH_ESCAPES, and what PyMySQL's quoting follows.
 _MYSQL_NO_BACKSLASH_ESCAPES = 512
@@ -406,7 +431,17 @@ def _mysql_wire(conn: Connection, sql: str, params: list) -> str:
     # Step 1: the session's client charset and sql_mode, read on this connection for this statement
     dialect = conn.dialect.name
     raw = conn.connection.dbapi_connection
-    backslash_escapes, ansi_quotes = _mysql_session(raw)
+    try:
+        backslash_escapes, ansi_quotes = _mysql_session(raw)
+    except StatementError:
+        # A refusal: the session works, it only reads text another way; the connection and its transaction stay
+        raise
+    except Exception as e:
+        # The lookup runs on the raw PyMySQL cursor, so a driver error here never passes through SQLAlchemy, which
+        # would mark a dead connection invalid. Marked here, so the pipe replaces the connection on its next call, or
+        # reports the transaction it held as lost, instead of failing every later statement with params on it
+        conn.invalidate(e)
+        raise
     session = {'backslash_escapes': backslash_escapes, 'ansi_quotes': ansi_quotes}
     # Step 2: the driver's text, read in the session's sql_mode
     bound = client_side.driver_sql(sql, params, dialect, **session)
@@ -537,7 +572,7 @@ def _execute_bound(conn: Connection, sql: str, params: list):
         _placeholders_in_range(statement, params)
         text, values = statements.driver_sql(statement, params, 'sqlite')
         if values is None:
-            return conn.exec_driver_sql(text, execution_options=_SENT_AS_WRITTEN)
+            return exec_as_written(conn, text)
         return conn.exec_driver_sql(text, values)
     # Step 2: the client-side drivers: the checked text is sent as it is
     driver, wire_text = _CLIENT_SIDE.get(dialect, (None, None))
@@ -550,7 +585,7 @@ def _execute_bound(conn: Connection, sql: str, params: list):
             f'Statements with params on {dialect} are supported through {driver} only, not {conn.dialect.driver}: '
             'send the statement without params.'
         )
-    return conn.exec_driver_sql(wire_text(conn, sql, params), execution_options=_SENT_AS_WRITTEN)
+    return exec_as_written(conn, wire_text(conn, sql, params))
 
 
 def shape_execute_result(result, max_rows: int, row_mode: str = 'object') -> dict | None:
@@ -658,7 +693,7 @@ def _run_statement(conn: Connection, sql: str, params: list | None, row_mode: st
     """Run one raw statement on ``conn`` and return its shaped result.
 
     With no values the statement is sent exactly as written, and the driver does no %-formatting of it
-    (``_SENT_AS_WRITTEN``). With values it is bound only at its real ``$n`` tokens (``_execute_bound``).
+    (``exec_as_written``). With values it is bound only at its real ``$n`` tokens (``_execute_bound``).
 
     Args:
         conn: The pipe's connection, inside whatever transaction the caller arranged.
@@ -678,7 +713,7 @@ def _run_statement(conn: Connection, sql: str, params: list | None, row_mode: st
     """
     # Step 1: run the statement: as written when it has no values, bound at its real $n tokens when it has
     if not params:
-        result = conn.exec_driver_sql(sql, execution_options=_SENT_AS_WRITTEN)
+        result = exec_as_written(conn, sql)
     else:
         result = _execute_bound(conn, sql, params)
     # Step 2: an overflowing result fails the statement rather than coming back cut short
