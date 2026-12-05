@@ -531,15 +531,37 @@ export function messageOf(err: unknown): string {
 }
 
 /**
+ * Printable characters no agent path may hold: the ones the platform store refuses (a client-side
+ * mirror), and `:`, which on a Windows store names a file's data stream (`.env::$DATA` is `.env`) or
+ * a drive, so a path holding one could reach a file under another name.
+ */
+const REFUSED_PRINTABLE_CHARS = /[*?<>|":]/;
+
+/**
+ * Whether an agent path holds a character no agent path may: REFUSED_PRINTABLE_CHARS, or a C0 control
+ * (checked by char code: a control-range regex trips eslint's no-control-regex). The file tools'
+ * `normalizePath` and `workspacePath` (a pipeline's `path` and rocketride_client's `filepath`) both refuse it.
+ */
+export function hasRefusedPathChar(path: string): boolean {
+	if (REFUSED_PRINTABLE_CHARS.test(path)) return true;
+	for (let i = 0; i < path.length; i += 1) {
+		if (path.charCodeAt(i) < 0x20) return true;
+	}
+	return false;
+}
+
+/**
  * Spells a workspace path the one way the workspace stores it, so `./pipelines/x.pipe`,
  * `/pipelines/x.pipe` and `pipelines\x.pipe` all name `pipelines/x.pipe`. Unlike the
  * file tools' `normalizePath` (`./filesystem.ts`), which refuses a `.` segment,
  * this drops it, because a leading `./` is how people write a relative path.
  *
  * @param raw - The path as the model passed it.
- * @throws When a segment is `..`, or no segment is left; the message says what to pass instead.
+ * @throws When a segment is `..`, a character no agent path may hold is in it (hasRefusedPathChar), or no
+ *   segment is left; the message says what to pass instead.
  */
 export function workspacePath(raw: string): string {
+	if (hasRefusedPathChar(raw)) throw new Error(`Path contains characters the store refuses: '${raw}'. ${FROM_ROOT}`);
 	const segments = raw
 		.replace(/\\/g, '/')
 		.split('/')

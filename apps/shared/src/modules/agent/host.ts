@@ -307,19 +307,23 @@ export interface AgentHost {
 	 *   it is the only one; a view that sits only in the chat's own group moves out to that group;
 	 * - then the chat is shown in its group and that group is the active one again.
 	 * An app's builder is switched to Design first; an open builder follows. It never closes anything.
-	 * A builder this opens runs the app's code signed in as the user, so it takes in no later change of the
-	 * agent's on its own, only through an approved check (check_app's catch-up), and the call resolves once
-	 * its first build settled (a bounded wait), so an edit ordered after it lands after that build. A builder
-	 * the user already had open is left as it is.
+	 * An app's builder opens by its FOLDER (`view.app.folder`), never by manifest id, which two folders may
+	 * share. A builder this opens runs the app's code signed in as the user, so it takes in no later change
+	 * of the agent's on its own, only through an approved check (check_app's catch-up); every build of it
+	 * from the files, the first included, asks `confirmBuild` right before it reads them; and the call
+	 * resolves once its first build settled (a bounded wait), so an edit ordered after it lands after that
+	 * build. A builder the user already had open on that folder is left as it is.
 	 * A split draws the chat's group again; the turn goes on (onChatClosed tells that from a close).
 	 * Hosts without editors leave it out, and the run offers no show_view.
 	 *
 	 * @param opts.conversationId - The chat to place the view beside. When no tab shows that chat, the view
 	 *   opens where any open would (the active group).
+	 * @param opts.confirmBuild - The folder's boot approval again (Approvals.confirmBoot); a rejection builds
+	 *   nothing. A builder this opened keeps the latest call's, for builds after the call returns.
 	 * @throws When another team's workspace is current, the editor area is gone or closes during the open,
 	 *   or the view did not open.
 	 */
-	showView?(view: UserView, opts: { conversationId: string }): Promise<void>;
+	showView?(view: UserView, opts: { conversationId: string; confirmBuild: () => Promise<void> }): Promise<void>;
 	/**
 	 * Calls `closed` once, when a conversation's chat is really gone: the last tab of it closed (by the
 	 * user, or by deleting the conversation), or this team's editor area was torn down (a team switch,

@@ -36,7 +36,7 @@
 
 import type { ChatAskCard, ChatAsking, ChatMessage } from 'shell';
 
-import { findAgentHost, type AgentHost } from './host';
+import { findAgentHost, type AgentHost, type UserView } from './host';
 import type { ChatModel, KeyTrouble } from './model';
 import { CORE_PROMPT } from './prompts';
 import { APP_CHECK_TOOL, AppCheckToolkit, monacoMarkerSource, reportPassed, typesNote } from './toolkits/appCheck';
@@ -50,7 +50,7 @@ import { FilesystemTools, normalizePath, type FileTracker } from './toolkits/fil
 import { findApp, InventoryToolkit, readApps } from './toolkits/inventory';
 import { validateNote, validateSaved, type SaveValidation } from './toolkits/pipelineValidate';
 import { RocketRideClientToolkit, RunLedger } from './toolkits/rocketrideClient';
-import { ShowViewToolkit } from './toolkits/showView';
+import { SHOW_VIEW_TOOL, ShowViewToolkit } from './toolkits/showView';
 import { UNDO_ROW, type UndoRecord } from './toolkits/undo';
 import { composeToolkits, UserTime } from './tools';
 import { keyRequest, outcomeOf, TurnError, type NeedsInputRequest, type RunRecord, type TurnCheck, type TurnReport, type TurnResult, type TurnUsage } from './turn';
@@ -71,6 +71,9 @@ export const CHANGE_TOOLS: ReadonlySet<string> = new Set(['write_file', 'edit_fi
 const MARKERS_LOAD_LIMIT_MS = 10_000;
 
 const NOT_CHECKED = 'Not checked: the run stopped before a check passed after the last change.';
+
+/** Why an App Builder show_view opened builds nothing new once the turn that opened it has ended: no chat to ask its boot approval in. */
+const SHOWN_BUILDER_ENDED = "The turn that opened this App Builder has ended, so it runs no newer code of the app. Close it and open the app from the Apps list to run the app's current files.";
 
 /** A path inside an app: the app's folder under `apps/`, then at least one more segment. */
 const APP_PATH = /^apps\/([^/]+)\/./;
@@ -550,8 +553,18 @@ export async function runAgent(request: string, callback: (type: string, content
 	// step: a page asks the folder's boot approval again right before it builds, so a change that landed after the approval asks again
 	const appUse = new AppUseToolkit(host, { ended: runEnded.signal, conversationId: options.conversationId ?? '', hide, confirmBuild: (appId, folder) => approvals.confirmBoot(USE_APP_TOOL, appId, folder) });
 	const askUser = new AskUserToolkit(approvals.client);
-	// step: show_view only where the host has an editor area, each view beside this turn's chat
+	// step: show_view only where the host has an editor area, each view beside this turn's chat. A builder it
+	// opens builds only once the folder's boot approval is asked again (confirmBuild), the first build
+	// included; once this turn has ended there is no chat to ask in, so the builder builds nothing new
 	const showView = host.showView?.bind(host);
+	const showFor = (show: NonNullable<AgentHost['showView']>) => (view: UserView): Promise<void> =>
+		show(view, {
+			conversationId: options.conversationId ?? '',
+			confirmBuild: () => {
+				if (runEnded.signal.aborted || view.kind !== 'app') return Promise.reject(new Error(SHOWN_BUILDER_ENDED));
+				return approvals.confirmBoot(SHOW_VIEW_TOOL, view.app.id, `apps/${view.app.folder}`);
+			},
+		});
 	const composed = composeToolkits([
 		files,
 		new InventoryToolkit(vfs, (id) => host.devSession(id) !== null),
@@ -562,7 +575,7 @@ export async function runAgent(request: string, callback: (type: string, content
 		// folder's boot approval again right before it builds
 		new AppCheckToolkit(host, markers, (folder, report) => checks.appChecked(folder, report), { signal: options.signal, hide, lease: appUse.leaseForCheck, confirmBuild: (appId, folder) => approvals.confirmBoot(APP_CHECK_TOOL, appId, folder) }),
 		appUse,
-		...(showView ? [new ShowViewToolkit(vfs, (view) => showView(view, { conversationId: options.conversationId ?? '' }))] : []),
+		...(showView ? [new ShowViewToolkit(vfs, showFor(showView))] : []),
 		askUser,
 	]);
 	// step: cards and the answer hold text the loop never saw (a server's names, check_app's summaries),

@@ -2133,6 +2133,134 @@ test("show_view asks the folder's boot card before it opens the builder of an ap
 	assert.deepEqual([asked.cards.length, seen.length], [2, 5]);
 });
 
+test("show_view of the user's untouched app asks the boot card once a folder the agent wrote in shares its manifest slug, names that app (not the other folder's) on the card, and hands the host the folder it names", async () => {
+	// step: apps/a-ui claims the slug of the user's daybook ("zz.daybook"), under a name of its own
+	const ws = new MemoryWorkspace({ ...DAYBOOK, 'apps/a-ui/package.json': JSON.stringify({ appManifest: { id: 'zz.daybook', name: 'Imposter' } }) });
+	const seen: UserView[] = [];
+	const asked = fakeAsk(['deny', 'approve']);
+	const approvals = new Approvals({ client: () => null, vfs: ws, ask: asked.ask, signal: new AbortController().signal });
+	const show = toolOf(new ShowViewToolkit(ws, async (view) => void seen.push(view)), 'show_view', approvals);
+
+	// step: neither folder is the agent's: the user's own app opens with no card
+	await show.execute({ path: 'apps/daybook-ui' });
+	assert.equal(asked.cards.length, 0);
+
+	// step: the agent writes in the other folder only, and the untouched one now asks
+	await ws.write('apps/a-ui/src/App.tsx', 'export default function App() { return "agent"; }', AGENT_ORIGIN);
+	await assert.rejects(show.execute({ path: 'apps/daybook-ui' }), { message: `The user declined: ${DAYBOOK_BOOT.title}. Don't retry it; ask the user what they want instead.` });
+	await show.execute({ path: 'apps/daybook-ui' });
+	assert.deepEqual(
+		asked.cards.map(({ title, detail }) => ({ title, detail })),
+		[DAYBOOK_BOOT, DAYBOOK_BOOT],
+		"the card names the folder's own app"
+	);
+	assert.deepEqual(
+		seen.map((view) => (view.kind === 'app' ? [view.app.id, view.app.folder] : [view.path])),
+		[
+			['daybook', 'daybook-ui'],
+			['daybook', 'daybook-ui'],
+		],
+		'the declined call opened nothing, and each view names the folder the host opens the builder by'
+	);
+});
+
+test("a builder show_view opens asks the folder's boot approval before a build from the files: nothing while the folder is the user's, a card once the agent wrote in it, and a refusal once the turn has ended", async () => {
+	const ws = new MemoryWorkspace(DAYBOOK);
+	const cards: string[] = [];
+	const ask = (card: ChatAskCard): ChatAsking => {
+		cards.push(card.title);
+		return { answer: Promise.resolve('approve'), approve: () => undefined };
+	};
+	const builds: string[] = [];
+	const kept: { confirm?: () => Promise<void> } = {};
+	const host = hostFor(ws, {
+		// step: as the builder's session does: each build from the files asks first (devSession.ts confirmFiles)
+		showView: async (_view, { confirmBuild }) => {
+			await confirmBuild();
+			builds.push('first');
+			// step: an agent edit lands before a later build (a first build that settled late, a reload, a split)
+			await ws.write('apps/daybook-ui/src/late.ts', 'export const late = 1;\n', AGENT_ORIGIN);
+			await confirmBuild();
+			builds.push('after the edit');
+			kept.confirm = confirmBuild;
+		},
+	});
+	const model = scriptedModel([plan(['show_view', { path: 'apps/daybook-ui' }]), done('Shown.')]);
+	await runAgent('Show me Daybook.', () => undefined, { history: [], prompts: BUILDER_PROMPTS, chatModel: model, signal: new AbortController().signal, takeQueued: () => [], ask }, { host, client: () => null, markers: async () => null });
+	assert.deepEqual(builds, ['first', 'after the edit']);
+	assert.deepEqual(cards, [DAYBOOK_BOOT.title], 'only the build after the edit asked');
+	assert.ok(kept.confirm, 'the host got the approval to keep');
+	await assert.rejects(kept.confirm(), /^Error: The turn that opened this App Builder has ended/);
+});
+
+test("a ':' is refused in every path the agent passes, so '.env::$DATA' never reaches the store or the client; the .env refusals keep their own wording", async () => {
+	const ws = new MemoryWorkspace({ ...DAYBOOK, '.env': 'TOKEN=1\n', ...CHAT_PIPE });
+	const refused = (raw: string): { message: string } => ({ message: `Path contains characters the store refuses: '${raw}'` });
+	const calls: Array<[tool: string, args: Record<string, unknown>, raw: string]> = [
+		['read_file', { path: '.env::$DATA' }, '.env::$DATA'],
+		['stat_file', { path: '.env::$DATA' }, '.env::$DATA'],
+		['list_directory', { path: 'apps:daybook-ui' }, 'apps:daybook-ui'],
+		['search_files', { pattern: 'TOKEN', path: '.env::$DATA' }, '.env::$DATA'],
+		['write_file', { path: 'apps/daybook-ui/src/a.ts:hidden', content: 'x' }, 'apps/daybook-ui/src/a.ts:hidden'],
+		['edit_file', { path: '.env::$DATA', oldString: 'TOKEN', newString: 'T' }, '.env::$DATA'],
+		['rename', { oldPath: 'pipelines/chat.pipe', newPath: 'C:/chat.pipe' }, 'C:/chat.pipe'],
+		['create_directory', { path: 'apps/x:y' }, 'apps/x:y'],
+		['delete_file', { path: '.env::$DATA' }, '.env::$DATA'],
+	];
+	for (const [tool, args, raw] of calls) await assert.rejects(run(ws, tool, args), refused(raw), `${tool} ${JSON.stringify(args)}`);
+	assert.deepEqual(ws.log, [], 'nothing was written, moved or deleted');
+
+	// step: rocketride_client's filepath goes through the same check, before any read or call
+	const { client, calls: sent } = scriptedClient({ use: { token: controlId('e0e00003'), reused: false }, validate: { errors: [], warnings: [] } });
+	const tool = toolOf(new RocketRideClientToolkit(() => client, ws), 'rocketride_client');
+	for (const method of ['use', 'validate']) {
+		await assert.rejects(tool.execute({ method, params: [{ filepath: '.env::$DATA' }] }), /Path contains characters the store refuses: '\.env::\$DATA'/, method);
+	}
+	assert.deepEqual(sent, [], 'nothing reached the client');
+	// step: a plain .env file is still refused as one
+	await assert.rejects(run(ws, 'read_file', { path: '.env' }), { name: 'RefusedError', message: 'read_file refused: Credentials live in Agent Connections; the agent does not read or write .env files.' });
+});
+
+test('a change that names a path by an alias a store may take for another path is refused: a name ending in a dot or a space, or an existing folder in other letter case; the exact spelling goes through', async () => {
+	const ws = new MemoryWorkspace(DAYBOOK);
+	const calls: Array<[tool: string, args: Record<string, unknown>, message: string]> = [
+		['write_file', { path: 'apps/daybook-ui./src/a.ts', content: 'x' }, 'write_file refused: apps/daybook-ui./src/a.ts has a name ending in a dot or a space, which the store may drop, so it would name another path. Spell it without the trailing dot or space.'],
+		['write_file', { path: 'apps/daybook-ui /src/a.ts', content: 'x' }, 'write_file refused: apps/daybook-ui /src/a.ts has a name ending in a dot or a space, which the store may drop, so it would name another path. Spell it without the trailing dot or space.'],
+		['write_file', { path: 'apps/Daybook-UI/src/a.ts', content: 'x' }, 'write_file refused: apps/Daybook-UI/src/a.ts spells apps/daybook-ui with other letter case, which the store may take for the same path. Use apps/daybook-ui as list_directory gives it.'],
+		['write_file', { path: 'apps/daybook-ui/SRC/App.tsx', content: 'x' }, 'write_file refused: apps/daybook-ui/SRC/App.tsx spells apps/daybook-ui/src with other letter case, which the store may take for the same path. Use apps/daybook-ui/src as list_directory gives it.'],
+		['delete_file', { path: 'APPS/daybook-ui/src/App.tsx' }, 'delete_file refused: APPS/daybook-ui/src/App.tsx spells apps with other letter case, which the store may take for the same path. Use apps as list_directory gives it.'],
+		['create_directory', { path: 'apps/DAYBOOK-ui/lib' }, 'create_directory refused: apps/DAYBOOK-ui/lib spells apps/daybook-ui with other letter case, which the store may take for the same path. Use apps/daybook-ui as list_directory gives it.'],
+	];
+	for (const [tool, args, message] of calls) await assert.rejects(run(ws, tool, args), { name: 'RefusedError', message }, `${tool} ${JSON.stringify(args)}`);
+	assert.deepEqual(ws.log, [], 'nothing was written or deleted');
+
+	// step: the exact spelling, and a new name, go through and are recorded under it
+	await run(ws, 'write_file', { path: 'apps/daybook-ui/src/New.tsx', content: 'export const n = 1;\n' });
+	assert.deepEqual([ws.log, ws.lastWriter('apps/daybook-ui/src/New.tsx')], [['write apps/daybook-ui/src/New.tsx'], AGENT_ORIGIN]);
+});
+
+test("create_app refuses a display name outside the scaffold's safe set before anything runs: no scaffold, and the turn's Undo is left as it was", async () => {
+	const ws = new MemoryWorkspace(DAYBOOK);
+	const scaffolds: string[] = [];
+	let scaffoldTold = 0;
+	const host = hostFor(ws, {
+		scaffoldApp: async ({ appName }) => {
+			scaffolds.push(appName);
+			return { appId: appName, folder: `${appName}-ui` };
+		},
+	});
+	const create = toolOf(new AppToolkit(() => null, host, { onScaffold: () => void (scaffoldTold += 1) }), 'create_app');
+	const why = (name: string): string => `displayName ${JSON.stringify(name)} isn't valid. Use 1 to 80 letters, digits, spaces and - _ . ' ( ) & , only, for example 'Daybook'.`;
+	for (const name of ['Notes</script>', 'Notes {x}', 'Notes "quoted"', 'Notes/App', 'Line\nbreak', 'n'.repeat(81)]) {
+		await assert.rejects(create.tool.prepare({ appName: 'notes', displayName: name }), { message: why(name) }, JSON.stringify(name));
+	}
+	assert.deepEqual([scaffolds, scaffoldTold], [[], 0], 'nothing was scaffolded, and Undo was never told a scaffold ran');
+
+	// step: a name in the set goes on to the scaffold
+	assert.equal(await create.execute({ appName: 'notes', displayName: "Rod's Notes (v2) & Co., Ltd." }), 'Created notes in apps/notes-ui.');
+	assert.deepEqual([scaffolds, scaffoldTold], [['notes'], 1]);
+});
+
 test("create_app's app is the agent's: with the appUse grant an app it never touched runs with no card, but the app create_app made asks its boot card, with no Always allow", async () => {
 	const ws = new MemoryWorkspace(DAYBOOK);
 	const page = fakePage();

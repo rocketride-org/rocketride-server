@@ -45,7 +45,7 @@ import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { SaveDroppedError, type EditorControl } from '../host';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import { SUMMARY_BUDGET } from '../wave/summary';
-import { listPaths, numberArg, replaceSpans, type ChoiceFn } from './common';
+import { hasRefusedPathChar, listPaths, numberArg, replaceSpans, type ChoiceFn } from './common';
 import { HIDDEN_NOTE_LINE, SecretMarkers } from './secretMarkers';
 import { UndoRecord } from './undo';
 
@@ -141,18 +141,6 @@ function isTextLike(path: string): boolean {
 	return TEXT_EXTENSIONS.has(ext) || getMediaInfo(name).contentMode === 'inline';
 }
 
-/** Printable characters the platform store refuses in paths (client-side mirror). */
-const INVALID_PRINTABLE_CHARS = /[*?<>|"]/;
-
-/** C0 controls are checked by char code: a control-range regex trips eslint's no-control-regex. */
-function hasInvalidPathChar(p: string): boolean {
-	if (INVALID_PRINTABLE_CHARS.test(p)) return true;
-	for (let i = 0; i < p.length; i += 1) {
-		if (p.charCodeAt(i) < 0x20) return true;
-	}
-	return false;
-}
-
 /** The default group instructions — generic file-tool doctrine only. */
 const FILESYSTEM_INSTRUCTIONS = `File tools operate on the workspace virtual filesystem. Paths are workspace-relative and always use forward slashes.
 - Read a file before editing or overwriting it. edit_file and write_file refuse a file you have not read. write_file refuses a file that changed since you read it; edit_file then applies your anchor to the current content only when it still matches once. Either way, read the file again before your next change to it.
@@ -183,8 +171,8 @@ export function normalizePath(raw: unknown, allowRoot = false): string {
 		if (allowRoot) return '';
 		throw new Error('A file or directory path is required.');
 	}
-	// step: refuse traversal and store-illegal characters up front
-	if (hasInvalidPathChar(cleaned)) {
+	// step: refuse traversal, store-illegal characters and `:` (a stream or drive) up front
+	if (hasRefusedPathChar(cleaned)) {
 		throw new Error(`Path contains characters the store refuses: '${String(raw)}'`);
 	}
 	const segments = cleaned.split('/').filter((s) => s.length > 0);
@@ -559,6 +547,43 @@ export class FilesystemTools extends AgentToolkit {
 	}
 
 	/**
+	 * Refuses a change that names a path by an alias a store may take for another path: a name ending in a
+	 * dot or a space (`apps/x-ui./a.ts`, which a Windows store drops to `apps/x-ui/a.ts`), or an existing
+	 * file or folder in other letter case (`apps/X-UI/a.ts` while `apps/x-ui` exists, which a store that
+	 * ignores case lands in `apps/x-ui`). The view, the approvals' records of the agent's changes and the
+	 * loop's ordering would name the alias, so the change would not count against the app it changed.
+	 * Refused rather than folded, so every record keeps one spelling. Each folder on the way is listed until
+	 * a name is new. Reads are not checked: they change nothing. Nothing has changed yet, so it is a RefusedError.
+	 */
+	private async refuseAlias(op: string, ...paths: string[]): Promise<void> {
+		for (const path of paths) {
+			if (path.split('/').some((segment) => /[. ]$/.test(segment))) {
+				throw new RefusedError(`${op} refused: ${path} has a name ending in a dot or a space, which the store may drop, so it would name another path. Spell it without the trailing dot or space.`);
+			}
+			let parent = '';
+			for (const segment of path.split('/')) {
+				let entries: Array<{ name: string }>;
+				try {
+					entries = await this.vfs.list(parent);
+				} catch {
+					// a folder that cannot be listed holds nothing to alias
+					break;
+				}
+				if (entries.some((e) => e.name === segment)) {
+					parent = parent ? `${parent}/${segment}` : segment;
+					continue;
+				}
+				const other = entries.find((e) => e.name.toLowerCase() === segment.toLowerCase());
+				if (other) {
+					const existing = parent ? `${parent}/${other.name}` : other.name;
+					throw new RefusedError(`${op} refused: ${path} spells ${existing} with other letter case, which the store may take for the same path. Use ${existing} as list_directory gives it.`);
+				}
+				break;
+			}
+		}
+	}
+
+	/**
 	 * The files a move or delete of a folder takes along, refused when one is a `.env` file. The name decides,
 	 * so nothing is read, and no folder is skipped: a `.env` file inside node_modules moves with it too.
 	 * The workspace view does not list inside the build trees (node_modules, dist, build, .git: the app's
@@ -799,6 +824,7 @@ export class FilesystemTools extends AgentToolkit {
 	private async writeFile(rawPath: unknown, content: string): Promise<string> {
 		const path = normalizePath(rawPath);
 		this.refuseEnv('write_file', path);
+		await this.refuseAlias('write_file', path);
 		// step: a new file needs no read; replacing an existing one must start from what was read
 		let expect = this.vfs.version(path);
 		// stat forces no tree load, and asks the backend when the cache can't
@@ -838,6 +864,7 @@ export class FilesystemTools extends AgentToolkit {
 	private async editFile(rawPath: unknown, oldString: string, newString: string, replaceAll: boolean): Promise<string> {
 		const path = normalizePath(rawPath);
 		this.refuseEnv('edit_file', path);
+		await this.refuseAlias('edit_file', path);
 		// step: a path the view refuses, such as the read-only .rocketride/, is refused before any anchor is matched
 		this.vfs.assertWritable?.(path);
 		if (!oldString) throw new Error('edit_file needs a non-empty oldString anchor.');
@@ -982,6 +1009,7 @@ export class FilesystemTools extends AgentToolkit {
 		const oldPath = normalizePath(rawOld);
 		const newPath = normalizePath(rawNew);
 		this.refuseEnv('rename', oldPath, newPath);
+		await this.refuseAlias('rename', oldPath, newPath);
 		// step: what the move takes along, by name first; a folder holding a .env file stops here
 		const type = await this.vfs.stat(oldPath);
 		const takenAlong = type === 'dir' ? await this.folderToCheck('rename', oldPath) : type === 'file' ? [oldPath] : [];
@@ -1036,6 +1064,7 @@ export class FilesystemTools extends AgentToolkit {
 
 	private async createDirectory(rawPath: unknown): Promise<string> {
 		const path = normalizePath(rawPath);
+		await this.refuseAlias('create_directory', path);
 		await this.vfs.mkdir(path, AGENT_ORIGIN);
 		return `Created directory ${path}.`;
 	}
@@ -1049,6 +1078,7 @@ export class FilesystemTools extends AgentToolkit {
 	private async prepareDelete(rawPath: unknown, recursive: boolean): Promise<ToolStep> {
 		const path = normalizePath(rawPath);
 		this.refuseEnv('delete_file', path);
+		await this.refuseAlias('delete_file', path);
 		this.vfs.assertWritable?.(path);
 		const type = await this.vfs.stat(path);
 		if (type === null) throw new Error(`No such path: ${path}`);

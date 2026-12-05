@@ -171,6 +171,29 @@ export async function scanApps(): Promise<StoredApp[]> {
 }
 
 // =============================================================================
+// BUILDER DOCUMENT KEYS — `tool:apps/<docKey>`
+// =============================================================================
+
+/**
+ * An App Builder document's key under the apps tool (`tool:apps/<key>`): the app's slug, which the user's
+ * own opens use (the Apps list, the Explorer's .rrapp) and which shows the first folder scanApps finds with
+ * it; or the slug and the FOLDER, `<slug>/<folder>`, which shows exactly that folder. Two folders may share
+ * a manifest id, so every open the agent causes names the folder.
+ *
+ * @param appId - The manifest id; the key holds its slug, as scanApps does.
+ * @param folder - The app's folder under apps/, for an open by folder.
+ */
+export function builderDocKey(appId: string, folder?: string): string {
+	return folder === undefined ? appId : `${appSlugOf(appId)}/${folder}`;
+}
+
+/** The app id and, for an open by folder, the folder an App Builder document key names (builderDocKey). */
+export function parseBuilderDocKey(key: string): { appId: string; folder?: string } {
+	const slash = key.indexOf('/');
+	return slash < 0 ? { appId: key } : { appId: key.slice(0, slash), folder: key.slice(slash + 1) };
+}
+
+// =============================================================================
 // PACKAGE.JSON ROUND-TRIP
 // =============================================================================
 

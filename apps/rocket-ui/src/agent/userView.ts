@@ -39,11 +39,13 @@
  * The chat never moves. A split draws every editor of the chat's group again (DocSplitLayout): the turn
  * and the unsent draft go on (the session owns them), but a builder's preview there reloads.
  *
- * Only type imports from shell and shared, so the test runs it over a real Documents in node.
+ * Only type imports from shell and shared, so the test runs it over a real Documents in node; the builder
+ * document key comes from the app store (builderDocKey), which the test loads too.
  */
 
 import type { Documents, DocumentsState, LayoutNode } from 'shell';
 import type { UserView } from 'shared/modules/agent/host';
+import { builderDocKey } from '../surfaces/preview/session/appStore';
 
 // =============================================================================
 // TYPES
@@ -80,11 +82,13 @@ interface ViewDoc {
  * @param docs - The app's Documents (getDocs()).
  * @param view - The resolved view; the App Builder's stage is the caller's job (agentHost.ts), not this module's.
  * @param conversationId - The chat's session id; its tab is the static doc `tool:agent/<id>`.
+ * @param appUri - An app view's builder document, when not its open by folder (builderUri with the folder):
+ *   the user's own builder already showing that folder (agentHost.ts).
  * @throws When the editor area closed during the open (a team switch), or the view did not open.
  */
-export async function showBeside(docs: PlacingDocs, view: UserView, conversationId: string): Promise<void> {
+export async function showBeside(docs: PlacingDocs, view: UserView, conversationId: string, appUri?: string): Promise<void> {
 	const before = docs.getState();
-	const target = viewDoc(docs, view);
+	const target = viewDoc(docs, view, appUri);
 	const chat = theChat(editorsOf(before, `tool:agent/${conversationId}`), before);
 	const shown = editorsOf(before, target.uri);
 	const elsewhere = shown.find((e) => e.groupId !== chat?.groupId);
@@ -108,22 +112,25 @@ export async function showBeside(docs: PlacingDocs, view: UserView, conversation
 }
 
 /**
- * The view's document and its open verb. The uris are the ones openWorkspaceFile and the New App wizard
- * already open: `tool:apps/<manifest id>` (static, labelled with the app's name) and a canvas's path
- * under pipelines/.
+ * The view's document and its open verb. An app's builder opens by its FOLDER, `tool:apps/<slug>/<folder>`
+ * (static, labelled with the app's name), since two folders may share a manifest id, unless the caller
+ * names the user's own builder of that folder (`appUri`); a canvas is its path under pipelines/.
  */
-function viewDoc(docs: PlacingDocs, view: UserView): ViewDoc {
+function viewDoc(docs: PlacingDocs, view: UserView, appUri?: string): ViewDoc {
 	if (view.kind === 'app') {
-		const uri = builderUri(view.app.id);
+		const uri = appUri ?? builderUri(view.app.id, view.app.folder);
 		return { uri, open: async (groupId) => docs.openStaticDocument(uri, view.app.name, undefined, groupId) };
 	}
 	const uri = view.path.slice('pipelines/'.length);
 	return { uri, open: (groupId) => docs.openDocument(uri, groupId) };
 }
 
-/** The document uri of an app's App Builder, as the apps tool and the New App wizard open it. */
-export function builderUri(appId: string): string {
-	return `tool:apps/${appId}`;
+/**
+ * The document uri of an app's App Builder (builderDocKey): by id, as the Apps list and the New App wizard
+ * open it, or by id and folder, as every open the agent causes does.
+ */
+export function builderUri(appId: string, folder?: string): string {
+	return `tool:apps/${builderDocKey(appId, folder)}`;
 }
 
 /** Every editor of a document, in group order. */

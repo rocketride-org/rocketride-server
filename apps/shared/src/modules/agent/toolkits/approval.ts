@@ -801,9 +801,11 @@ function cardNames(client: ClientGetter, vfs: IWorkspaceFileSystem, signal: Abor
 		app: (appId) =>
 			capped(
 				async () => {
-					// a rail verb names the app by its registry id (`<developerId>.<slug>`), the manifest by its slug
+					// a rail verb names the app by its registry id (`<developerId>.<slug>`), the manifest by its slug. The
+					// exact id first: another folder may share the slug, and its name must not stand for this app's
 					const slug = typeof appId === 'string' ? appSlugOf(appId) : '';
-					const found = (await readApps(vfs, () => false)).find((app) => app.id === appId || (slug !== '' && appSlugOf(app.id) === slug));
+					const apps = await readApps(vfs, () => false);
+					const found = apps.find((app) => app.id === appId) ?? apps.find((app) => slug !== '' && appSlugOf(app.id) === slug);
 					return found?.name ? `${found.name} (${text(appId)})` : text(appId);
 				},
 				text(appId),
@@ -1037,20 +1039,26 @@ export class Approvals {
 
 	/**
 	 * Whether the code a boot or a by-reference pipe run would run is the agent's: an app folder it
-	 * changed (agentTouched), or an app it deployed this session. A by-reference run names the app by
-	 * its registry id, so every folder whose manifest has the same slug counts; apps that can't be
-	 * listed count as the agent's.
+	 * changed (agentTouched), or an app it deployed this session. Every folder whose manifest has the
+	 * app's slug counts too (slugTouched): a by-reference run names the app by its registry id, and a
+	 * boot's preview registers the app under its id, which a folder the agent wrote can claim for the
+	 * user's untouched one.
 	 */
 	private async agentMade(act: ToolAct): Promise<boolean> {
 		const deployed = (appId: unknown): boolean => typeof appId === 'string' && (deployedBy.get(this.o.vfs)?.has(appSlugOf(appId)) ?? false);
 		if (act.name === BOOT_ACT) {
 			const [appId, folder] = act.params;
-			return deployed(appId) || typeof folder !== 'string' || agentTouched(this.o.vfs, folder);
+			if (deployed(appId) || typeof folder !== 'string' || agentTouched(this.o.vfs, folder)) return true;
+			return this.slugTouched(appId);
 		}
 		const [o] = act.params;
 		if (!PIPELINE_RUNS.has(act.name) || !isJsonObject(o) || !isJsonObject(o.app)) return false;
 		const appId = o.app.appId;
-		if (deployed(appId)) return true;
+		return deployed(appId) || this.slugTouched(appId);
+	}
+
+	/** Whether the agent touched any app folder whose manifest has the slug of `appId` (agentTouched); apps that can't be listed count as touched. */
+	private async slugTouched(appId: unknown): Promise<boolean> {
 		const slug = typeof appId === 'string' ? appSlugOf(appId) : '';
 		try {
 			const apps = await readApps(this.o.vfs, () => false);

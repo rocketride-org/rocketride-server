@@ -61,6 +61,13 @@ type Target = 'me' | 'team' | 'public';
 /** Same rule as `APP_NAME_RE` in `apps/shared/src/tools/appdev/views/new-app/NewAppForm.tsx`. */
 const APP_NAME_RE = /^[a-z][a-zA-Z0-9_-]*$/;
 
+/**
+ * Same rule as `DISPLAY_NAME_RE` in `packages/client-typescript/src/app-scaffold/index.ts` (and the
+ * Python scaffold's): 1 to 80 letters, digits, spaces and `- _ . ' ( ) & ,`. Checked here too, so the
+ * refusal does not depend on which scaffold copy the bundle links, and comes before the scaffold starts.
+ */
+const DISPLAY_NAME_RE = /^[\p{L}\p{M}\p{Nd} _.'()&,-]{1,80}$/u;
+
 /** The templates the scaffold offers. */
 const TEMPLATES = ['Blank', 'Dashboard'] as const;
 
@@ -214,7 +221,8 @@ export class AppToolkit extends AgentToolkit {
 	/**
 	 * create_app, made ready: checks the arguments and names the act. Free by the approval list, but
 	 * letting the act through marks the new folder as the agent's, so no grant covers running its code
-	 * (approval.ts). The scaffold refuses a display name outside its safe set (rocketride/app-scaffold).
+	 * (approval.ts). A display name outside the scaffold's safe set (DISPLAY_NAME_RE) is refused here, before
+	 * the run starts, so a refusal leaves the turn's Undo as it was; the scaffold checks it again.
 	 *
 	 * @returns The step: its act (`create_app` on `[apps/<appName>-ui]`, the folder the scaffold writes) and its run.
 	 * @throws When a name is wrong or the folder is taken.
@@ -227,6 +235,8 @@ export class AppToolkit extends AgentToolkit {
 		}
 		const displayName = textArg(args, 'displayName');
 		if (!displayName) throw new Error("displayName is required. It's the name people see, for example 'Daybook'.");
+		// step: refused here, before the run tells onScaffold (which ends the turn's Undo) and before anything is written
+		if (!DISPLAY_NAME_RE.test(displayName)) throw new Error(`displayName ${JSON.stringify(displayName)} isn't valid. Use 1 to 80 letters, digits, spaces and - _ . ' ( ) & , only, for example 'Daybook'.`);
 		const template = textArg(args, 'template') || 'Blank';
 		if (!(TEMPLATES as readonly string[]).includes(template)) throw new Error(`template must be ${TEMPLATES.join(' or ')}. Leave it out for Blank.`);
 

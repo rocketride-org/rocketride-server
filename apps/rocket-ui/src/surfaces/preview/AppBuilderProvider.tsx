@@ -57,7 +57,7 @@ import { getWorkspaceVfs } from '../workspace/vfs/workspace';
 import type { StoredApp } from './session/appStore';
 import { createWebAppBuilderHost } from './session/webHost';
 import { createDevPreviewPage } from './session/devPreviewPage';
-import { isAgentOpenedBuilder, WebDevSession } from './session/devSession';
+import { builderSession, type WebDevSession } from './session/devSession';
 import { answerPreviewMessage } from './session/previewHandshake';
 import { appPrefsStore } from '../devtools/devToolPins';
 
@@ -155,11 +155,15 @@ const PreviewSurface: React.FC<{
  * Resolves the app's working copy, runs the dev session, and mounts the
  * shared AppBuilderScreen with the web host adapter.
  *
- * @param props.uri - The document URI (`app:<appId>` or `tool:apps/<appId>`).
+ * @param props.uri - The document URI (`app:<appId>`).
+ * @param props.folder - The app folder under apps/ when the document was opened by folder (builderDocKey):
+ *   exactly that folder is shown, never another folder that shares the manifest id. Without it, the first
+ *   folder scanApps finds with the id, as the Apps list opens it.
  */
 const AppBuilderProvider: React.FC<{
 	uri: string;
-}> = ({ uri }) => {
+	folder?: string;
+}> = ({ uri, folder }) => {
 	const { client, isConnected } = useShellConnection();
 	const appId = uri.slice('app:'.length);
 
@@ -169,12 +173,13 @@ const AppBuilderProvider: React.FC<{
 		if (!client || !isConnected) return;
 		let cancelled = false;
 		void scanApps().then((apps) => {
-			if (!cancelled) setStored(apps.find((a) => a.id === appId) ?? null);
+			// step: an open by folder shows that folder only, and only while its manifest still has the id
+			if (!cancelled) setStored(apps.find((a) => a.id === appId && (folder === undefined || a.folder === folder)) ?? null);
 		});
 		return () => {
 			cancelled = true;
 		};
-	}, [client, isConnected, appId]);
+	}, [client, isConnected, appId, folder]);
 
 	// ── The dev session (models + design loop) ───────────────────────────
 	// Keyed on the working copy's VALUES, not the `stored` object identity:
@@ -186,17 +191,18 @@ const AppBuilderProvider: React.FC<{
 	const [session, setSession] = useState<WebDevSession | null>(null);
 	useEffect(() => {
 		if (!client || !storedFolder || storedName === undefined) return;
-		// step: a builder the agent opened (show_view) adopts no change on its own while its document stays
-		// open: the agent's later edits reach its preview only through an approved check. One the user opened
-		// keeps the default and re-renders on every save
-		const next = new WebDevSession(client, appId, storedFolder, storedName, { adoptExternalChanges: !isAgentOpenedBuilder(appId) });
+		// step: a builder the agent opened (show_view, by folder) adopts no change on its own while its document
+		// stays open, and every session of it, a split's or a re-scan's too, links the folder's last approved
+		// build and builds the files only through the folder's boot approval. One the user opened keeps the
+		// default and re-renders on every save
+		const next = builderSession(client, appId, storedFolder, storedName, { byFolder: folder !== undefined });
 		setSession(next);
 		void next.open();
 		return () => {
 			next.dispose();
 			setSession(null);
 		};
-	}, [client, storedFolder, storedName, appId]);
+	}, [client, storedFolder, storedName, appId, folder]);
 
 	// ── Preview state ────────────────────────────────────────────────────
 	const [reloadSeq, setReloadSeq] = useState(0);
