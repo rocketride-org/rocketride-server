@@ -24,7 +24,7 @@
 #include "catch.hpp"
 #include "test.h"
 #include <application/mainstub.ipp>
-#include "testMain.ipp"
+#include "test_main.ipp"
 
 namespace ap::application {
 

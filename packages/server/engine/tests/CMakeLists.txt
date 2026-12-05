@@ -2,7 +2,7 @@
 # has to keep node modules switched off, this one hosts the shared engine
 # module exactly as engine does - that is what lets a test drive a filter that
 # has moved out into a node library.
-rocketride_add_executable(engine_tests *.cpp *.hpp *.h tests/*.cpp
+rocketride_add_executable(engine_tests *.cpp *.hpp *.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../../infra/tests/test/words.cpp)
 
 # Group it with the other test binaries in the IDE target tree
@@ -55,7 +55,7 @@ endif()
 find_package(Boost COMPONENTS filesystem CONFIG REQUIRED)
 
 # The tests include their headers by bare name; infra_tests' tree comes along for
-# the support files shared with it (testMain.ipp, the word list, util.hpp)
+# the support files shared with it (test_main.ipp, the word list, util.hpp)
 target_include_directories(engine_tests PRIVATE
     .
     ${CMAKE_CURRENT_SOURCE_DIR}/../../infra/tests)
