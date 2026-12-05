@@ -1150,25 +1150,31 @@ class TaskIdentity(Identity):
                 that switch's state whose carrier is not exempt, on an engine
                 whose work outside a request speaks for no one control.
         """
-        # Counted unless the request is counted elsewhere (EngineRef.counted)
-        self._admit(engine, label, count=engine.counted)
+        # Counted unless the request is counted elsewhere: a request served on its hold
+        # (EngineRef.counted) and a refusal (EngineRef.refusals_counted) apart
+        self._admit(engine, label, count=engine.counted, count_refusal=engine.refusals_counted)
 
-    def _admit(self, engine: EngineRef, label: Label, *, count: bool) -> None:
+    def _admit(self, engine: EngineRef, label: Label, *, count: bool, count_refusal: Optional[bool] = None) -> None:
         """
-        :meth:`admits`' checks; ``count`` says whether what it serves on the hold alone, or refuses, is counted.
+        :meth:`admits`' checks; ``count`` and ``count_refusal`` say whether what it serves on the hold alone, or refuses, is counted.
 
         ``CachedIdentity`` asks :meth:`admits` before every grant, so a
         request is counted there once (served or refused); :meth:`grant`
-        checks again on a cache miss without counting it twice.
+        checks again on a cache miss without counting it twice. A waiter
+        asking afresh (``EngineRef.recheck``) is not counted again when
+        served on its hold, but a refusal then is a new one and counted.
 
         Args:
             engine: The calling engine, with the binding its request names and its carrier.
             label: The label the request carries.
-            count: Count a request served on its hold alone, or a binding refusal.
+            count: Count a request served on its hold alone.
+            count_refusal: Count a binding refusal; ``count``'s value when None.
 
         Raises:
             IdentityError: As :meth:`admits` raises it.
         """
+        refusal_counted = count if count_refusal is None else count_refusal
+
         # Step 1: the engine holds the label's control now
         if not self._holds(engine.engine_id, label.control_id):
             raise IdentityError(403, 'not_held', 'The calling engine does not hold the control its label names')
@@ -1180,7 +1186,7 @@ class TaskIdentity(Identity):
         if self._binding(engine.engine_id, engine.binding) == label.control_id:
             return
         if engine.binding:
-            raise _refuse('not_bound', NOT_BOUND_REFUSAL, engine, count)
+            raise _refuse('not_bound', NOT_BOUND_REFUSAL, engine, refusal_counted)
 
         # Step 3: no binding, where engine-level work speaks for no one
         # control: the explicit none (a hook outside any request, a library's
@@ -1194,7 +1200,7 @@ class TaskIdentity(Identity):
         else:
             state, refused, refusal = STATE_UNHOOKED, UNHOOKED_REFUSED, UNHOOKED_REFUSAL
         if refused and engine.carrier not in UNBOUND_CARRIERS:
-            raise _refuse('no_binding', refusal, engine, count)
+            raise _refuse('no_binding', refusal, engine, refusal_counted)
         if count:
             _count_unbound(state, engine.carrier, engine.engine_id)
 

@@ -743,6 +743,47 @@ async def test_a_waiter_asking_afresh_is_still_checked_and_refused_once_its_hold
         await owner
 
 
+async def test_a_waiter_whose_binding_ended_while_it_waited_is_refused_and_counted_once():
+    # CodeRabbit round 2 on #3746: a bound waiter was admitted (a bound admission counts nothing), then its binding
+    # ended while the shared lookup it waited on was cancelled; its fresh ask is refused not_bound, and that refusal
+    # is new: counted once, with its debug line. Its hold is kept, so only the binding refuses it
+    bindings = _Bindings()
+    store = _GatedStore()
+    cached = CachedIdentity(_shared(store, bindings))
+    bound = EngineRef('e1', BINDING_A, 'openai')
+    before = _refused('not_bound', 'openai')
+    owner = asyncio.create_task(cached.grant(bound, LABEL, 'openai'))
+    await asyncio.sleep(0)
+    waiter = asyncio.create_task(cached.grant(bound, LABEL, 'openai'))
+    await asyncio.sleep(0)
+    assert _refused('not_bound', 'openai') == before
+    del bindings.open[BINDING_A]
+    owner.cancel()
+    await asyncio.sleep(0)
+    store.gate.set()
+    with pytest.raises(IdentityError) as info:
+        await waiter
+    assert _refusal(info.value) == (403, 'not_bound')
+    assert _refused('not_bound', 'openai') == before + 1
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+
+
+async def test_the_unprefixed_routes_candidates_count_no_refusal_until_the_route_counts_it():
+    # The pair: a candidate asked uncounted (EngineRef.uncounted) counts no refusal, since the route's own counted
+    # check counts the request once; a recheck (EngineRef.recheck) counts a refusal but no request served on its hold
+    before = _refused('not_bound', 'openai')
+    with pytest.raises(IdentityError):
+        await _shared().admits(EngineRef('e1', BINDING_B, 'openai').uncounted(), LABEL)
+    assert _refused('not_bound', 'openai') == before
+    with pytest.raises(IdentityError):
+        await _shared().admits(EngineRef('e1', BINDING_B, 'openai').recheck(), LABEL)
+    assert _refused('not_bound', 'openai') == before + 1
+    served = _served(STATE_NONE, 'openai')
+    await _shared().admits(_none('openai').recheck(), LABEL)
+    assert _served(STATE_NONE, 'openai') == served
+
+
 async def test_a_cached_grant_is_refused_to_a_state_switched_on(monkeypatch):
     # the grant is cached by engine and label only: the state is checked again before a hit is served
     cached = CachedIdentity(_shared(_Store()))

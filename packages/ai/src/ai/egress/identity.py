@@ -132,6 +132,12 @@ class EngineRef:
             each type the unprefixed route tries before it knows the one
             that serves the request (counted once, under that type).
             Admission is checked either way.
+        refusals_counted: Whether a binding refusal of this check is counted
+            (``task_identity.binding_refusals``). False only where the same
+            request's refusal is counted by a later check (the unprefixed
+            route's candidates, :meth:`uncounted`); a waiter asking afresh
+            keeps it (:meth:`recheck`): its first ask was admitted, so a
+            refusal now is new and counted.
     """
 
     engine_id: str
@@ -139,6 +145,7 @@ class EngineRef:
     carrier: str = ''
     hooked: bool = True
     counted: bool = True
+    refusals_counted: bool = True
 
     def with_binding(self, binding: Optional[str], carrier: str = '') -> 'EngineRef':
         """
@@ -161,7 +168,21 @@ class EngineRef:
         The same engine and request, checked without being counted (:attr:`counted`).
 
         Returns:
-            The engine with ``counted`` false.
+            The engine with ``counted`` and ``refusals_counted`` false.
+        """
+        return replace(self, counted=False, refusals_counted=False)
+
+    def recheck(self) -> 'EngineRef':
+        """
+        The same engine and request, checked again: a request served on its hold is not counted twice, a refusal is.
+
+        A waiter whose shared lookup was cancelled asks afresh: it was
+        counted as it first asked (admitted then), so serving it again on
+        its hold counts nothing, while a refusal now (its binding ended
+        meanwhile) is a new refusal and counted once.
+
+        Returns:
+            The engine with ``counted`` false and ``refusals_counted`` kept.
         """
         return replace(self, counted=False)
 
@@ -485,9 +506,10 @@ class CachedIdentity:
                 task = asyncio.current_task()
                 if not pending.cancelled() or (task is not None and task.cancelling()):
                     raise
-                # Its admission is checked again, but it was counted as it
-                # first asked: the fresh ask counts nothing (R396)
-                return await self.grant(engine.uncounted(), label, provider)
+                # Its admission is checked again: it was counted as it first
+                # asked, so serving it on its hold counts nothing more, but a
+                # refusal now (its binding ended meanwhile) is new (R396)
+                return await self.grant(engine.recheck(), label, provider)
 
         # Step 3: ask once; share the answer (or the refusal) with the waiters,
         # and keep only a grant. The grant carries the ticket taken before it
