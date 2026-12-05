@@ -436,9 +436,33 @@ def test_the_proxys_own_refusal_is_shown_in_its_words():
     assert mapped.__cause__ is error
 
 
-def test_an_error_with_no_fixed_classification_passes_through():
-    """A rate limit or a server error is retried and reported as before the conversion."""
-    error = _status_error(openai.RateLimitError, 429)
+@pytest.mark.parametrize(
+    'error, sentence',
+    [
+        (
+            _status_error(openai.RateLimitError, 429),
+            'Kimi (Moonshot): Moonshot AI is limiting requests (rate limit): try again later',
+        ),
+        (
+            _status_error(openai.InternalServerError, 502),
+            'Kimi (Moonshot): Moonshot AI answered with an error (HTTP 502): the run log holds its message',
+        ),
+    ],
+    ids=['rate-limit', 'server-error'],
+)
+def test_a_rate_limit_or_a_server_error_is_named_after_the_retries_are_spent(error, sentence):
+    """The base retries the raw error first; once it gives up, the sentence names the status, never the text."""
+    chat = kimi.Chat.__new__(kimi.Chat)
+
+    mapped = chat.map_exception(error)
+
+    assert str(mapped) == sentence
+    assert 'moonshot.ai' not in str(mapped) and 'sk-' not in str(mapped) and '127.0.0.1' not in str(mapped)
+    assert mapped.__cause__ is error
+
+
+def test_an_error_that_is_not_an_answer_from_the_api_passes_through():
+    error = ValueError('not an SDK error')
     chat = kimi.Chat.__new__(kimi.Chat)
 
     assert chat.map_exception(error) is error

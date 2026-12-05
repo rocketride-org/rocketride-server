@@ -86,8 +86,12 @@ a key, a host or the provider's own text (which stays in the log):
 - `GLM (Z.ai): Z.ai refused the key: check the connection chosen for this node in Agent Connections`
 - `GLM (Z.ai): the model does not exist at Z.ai: check the node's Model`
 - `GLM (Z.ai): could not reach Z.ai (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`
+- `GLM (Z.ai): Z.ai is limiting requests (rate limit): try again later`
+- Any other API error names its HTTP status: `GLM (Z.ai): Z.ai answered with an error (HTTP 502): the run log holds its message`
 
 A refusal by the egress proxy itself is shown as the proxy words it, after `GLM (Z.ai): `.
+Rate-limit and connection errors are retried first; the sentence is shown once the retries
+are spent.
 
 ## Notes
 

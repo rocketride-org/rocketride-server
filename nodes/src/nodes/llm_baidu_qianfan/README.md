@@ -100,9 +100,13 @@ in the log):
   chosen for this node in Agent Connections".
 - A request the egress proxy itself refused (no connection chosen, a rule): "Baidu Qianfan: "
   and the proxy's own sentence, which names the connection's type and what was refused.
+- A rate limit: "Baidu Qianfan: Baidu Qianfan is limiting requests (rate limit): try again
+  later".
+- Any other API error names its HTTP status and points to the run log: "Baidu Qianfan:
+  Baidu Qianfan answered with an error (HTTP 502): the run log holds its message".
 
-Any other error (a rate limit, a server error) is left to the shared chat base, as for
-every other LLM node: a rate limit and a connection error are retried.
+A rate limit and a connection error are retried first; the sentence is shown once the
+retries are spent.
 
 ### Model sync
 

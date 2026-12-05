@@ -19,9 +19,10 @@ check what reached it: the provider's path under the connection's URL, the
 label and the engine's token the hooks add, and no key but the placeholder.
 One test runs the real relay, to show an international connection reaches
 the international API's ``/v1``. The last ones hold the first-use sentences:
-each classified provider error is one fixed sentence naming the cause and the
-connection, with the provider's error as its cause; a rate limit or a server
-error is left to the chat base.
+each provider error is one fixed sentence naming the cause and the connection
+(a rate limit and any other HTTP status included), with the provider's error
+as its cause; an error that is not an answer from the API is left to the chat
+base.
 """
 
 import asyncio
@@ -396,8 +397,16 @@ def _status_error(cls, status):
             'Baidu Qianfan: could not reach Baidu Qianfan (unreachable): '
             'check the connection chosen for this node in Agent Connections',
         ),
+        (
+            _status_error(openai.RateLimitError, 429),
+            'Baidu Qianfan: Baidu Qianfan is limiting requests (rate limit): try again later',
+        ),
+        (
+            _status_error(openai.InternalServerError, 502),
+            'Baidu Qianfan: Baidu Qianfan answered with an error (HTTP 502): the run log holds its message',
+        ),
     ],
-    ids=['key', 'forbidden', 'model', 'timeout', 'unreachable'],
+    ids=['key', 'forbidden', 'model', 'timeout', 'unreachable', 'rate-limit', 'other'],
 )
 def test_each_provider_error_is_one_fixed_sentence_with_the_error_as_its_cause(error, sentence):
     with StandInProxy(_COMPLETION) as proxy:
@@ -411,13 +420,9 @@ def test_each_provider_error_is_one_fixed_sentence_with_the_error_as_its_cause(e
     assert 'baiduqianfan.ai' not in str(mapped) and 'REAL' not in str(mapped) and 'provider says' not in str(mapped)
 
 
-@pytest.mark.parametrize(
-    'error',
-    [_status_error(openai.RateLimitError, 429), _status_error(openai.InternalServerError, 502)],
-    ids=['rate-limit', 'server-error'],
-)
-def test_a_rate_limit_or_a_server_error_is_left_to_the_base(error):
-    """No fixed classification: the chat base handles it (retries a rate limit), as every egress chat does."""
+def test_an_error_that_is_not_an_answer_from_the_api_is_left_to_the_base():
+    """No status, not the SDK's: the chat base handles it."""
+    error = ValueError('not an SDK error')
     with StandInProxy(_COMPLETION) as proxy:
         chat, _ = _chat(proxy.url(_BASE))
 

@@ -75,8 +75,11 @@ provider's own text (which stays in the log): "MiniMax: MiniMax refused the key:
 the connection chosen for this node in Agent Connections"; "MiniMax: could not reach
 MiniMax (unreachable / timed out / TLS refused): check the connection chosen for this
 node in Agent Connections"; "MiniMax: the model does not exist at MiniMax: check the
-node's Model". A request the egress proxy itself refused shows the proxy's own sentence
-after "MiniMax: ".
+node's Model"; "MiniMax: MiniMax is limiting requests (rate limit): try again later"; any
+other API error names its HTTP status: "MiniMax: MiniMax answered with an error (HTTP
+502): the run log holds its message". A request the egress proxy itself refused shows the
+proxy's own sentence after "MiniMax: ". Rate-limit and connection errors are retried
+first; the sentence is shown once the retries are spent.
 
 ## Notes
 

@@ -452,7 +452,30 @@ def test_the_proxys_own_refusal_is_shown_as_the_proxy_words_it():
     assert mapped.__cause__ is error
 
 
-def test_an_error_with_no_fixed_classification_is_left_to_the_base():
-    error = _status_error(openai.RateLimitError, 429)
+@pytest.mark.parametrize(
+    'error, expected',
+    [
+        (
+            _status_error(openai.RateLimitError, 429),
+            'GLM (Z.ai): Z.ai is limiting requests (rate limit): try again later',
+        ),
+        (
+            _status_error(openai.InternalServerError, 502),
+            'GLM (Z.ai): Z.ai answered with an error (HTTP 502): the run log holds its message',
+        ),
+    ],
+    ids=['rate-limit', 'server-error'],
+)
+def test_a_rate_limit_or_a_server_error_is_named_after_the_retries_are_spent(error, expected):
+    """The base retries the raw error first; once it gives up, the sentence names the status, never the text."""
+    mapped = _mapped(error)
+
+    assert isinstance(mapped, ValueError) and str(mapped) == expected
+    _assert_names_nothing(str(mapped))
+    assert mapped.__cause__ is error
+
+
+def test_an_error_that_is_not_an_answer_from_the_api_is_left_to_the_base():
+    error = ValueError('not an SDK error')
 
     assert _mapped(error) is error

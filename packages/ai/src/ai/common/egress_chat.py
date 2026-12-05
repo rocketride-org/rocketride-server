@@ -154,13 +154,20 @@ class EgressChat:
         a fixed classification: the egress proxy's own refusal (shown as the
         proxy words it: the connection's type and what was refused, never a
         value), a refused key, a model that does not exist, or a service that
-        could not be reached (timed out, TLS refused, unreachable). The
-        sentence names no host, URL or key and none of the provider's own
-        text, which stays in the log through the error's ``__cause__``.
+        could not be reached (timed out, TLS refused, unreachable); then a
+        rate limit, and any other answer with an HTTP status (a 400, a 5xx),
+        which names its status and points to the run log. The sentence names
+        no host, URL or key and none of the provider's own text, which stays
+        in the log through the error's ``__cause__``.
+
+        Retries are not affected: ``ChatBase._with_retries`` asks
+        ``is_retryable_error`` of the raw error and calls ``map_exception``
+        only once it gives up (a non-retryable error, or its retries spent),
+        so a rate limit is still retried before this sentence is shown.
 
         A node's ``map_exception`` returns this, or the base's mapping when it
-        is None (a rate limit, a provider's 5xx, anything else: those keep
-        the base's handling).
+        is None (an error that is not an answer from the API: no status, or
+        not the SDK's).
 
         Args:
             error: The exception the call raised.
@@ -180,6 +187,7 @@ class EgressChat:
             AuthenticationError,
             NotFoundError,
             PermissionDeniedError,
+            RateLimitError,
         )
 
         # The proxy's own refusal (no connection grant, a rule) is not the provider's: its sentence is safe to show
@@ -196,6 +204,12 @@ class EgressChat:
         elif isinstance(error, APIConnectionError):
             reason = 'TLS refused' if _caused_by_tls(error) else 'unreachable'
             message = f'{node}: could not reach {service} ({reason}): {CONNECTION_FIX}'
+        elif isinstance(error, RateLimitError):
+            message = f'{node}: {service} is limiting requests (rate limit): try again later'
+        # Any other answer (a 400, a 5xx): its status only, never its body's text
+        elif isinstance(error, APIStatusError):
+            status = error.status_code
+            message = f'{node}: {service} answered with an error (HTTP {status}): the run log holds its message'
         else:
             return None
 

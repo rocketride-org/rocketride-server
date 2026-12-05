@@ -11,11 +11,12 @@ is gone (R418), so the first call says it instead. Every converted
 OpenAI-compatible LLM node (Kimi, MiniMax, GLM, GMI Cloud, Baidu Qianfan)
 shows these sentences through its ``map_exception``. Each names the node,
 the service and the fix by a fixed classification: the egress proxy's own
-refusal, a refused key, a model that does not exist, or a service that could
-not be reached (timed out, TLS refused, unreachable). None carries a host, a
-URL, a key or the provider's own text; the provider's error rides as the
-sentence's ``__cause__``, so the log keeps it. Any other error (a rate limit,
-a server error, a non-SDK error) is None: the node's base handles it.
+refusal, a refused key, a model that does not exist, a service that could
+not be reached (timed out, TLS refused, unreachable), a rate limit, or any
+other answer named by its HTTP status. None carries a host, a URL, a key or
+the provider's own text; the provider's error rides as the sentence's
+``__cause__``, so the log keeps it. An error that is not an answer from the
+API (no status, or not the SDK's) is None: the node's base handles it.
 """
 
 import ssl
@@ -87,8 +88,20 @@ def _assert_names_nothing(sentence):
             openai.APIConnectionError(message=RAW, request=REQUEST),
             f'Test Node: could not reach Test Service (unreachable): {CONNECTION_FIX}',
         ),
+        (
+            _status_error(openai.RateLimitError, 429),
+            'Test Node: Test Service is limiting requests (rate limit): try again later',
+        ),
+        (
+            _status_error(openai.InternalServerError, 502),
+            'Test Node: Test Service answered with an error (HTTP 502): the run log holds its message',
+        ),
+        (
+            _status_error(openai.BadRequestError, 400),
+            'Test Node: Test Service answered with an error (HTTP 400): the run log holds its message',
+        ),
     ],
-    ids=['401', '403', '404', 'timeout', 'unreachable'],
+    ids=['401', '403', '404', 'timeout', 'unreachable', 'rate-limit', 'server-error', 'bad-request'],
 )
 def test_each_classified_error_is_one_fixed_sentence_with_the_error_as_its_cause(error, sentence):
     mapped = _first_use(error)
@@ -206,21 +219,26 @@ def test_a_header_other_than_refused_is_not_the_proxys_refusal():
     assert str(_first_use(error)) == f'Test Node: Test Service refused the key: {CONNECTION_FIX}'
 
 
+def test_a_status_with_no_class_of_its_own_is_named_by_its_status():
+    """A status the SDK has no subclass for (a 418) is still an answer: its status, never its body."""
+    error = _status_error(openai.APIStatusError, 418)
+
+    mapped = _first_use(error)
+
+    assert str(mapped) == 'Test Node: Test Service answered with an error (HTTP 418): the run log holds its message'
+    _assert_names_nothing(str(mapped))
+    assert mapped.__cause__ is error
+
+
 # =============================================================================
-# No fixed classification: None, so the node's base handles it
+# Not an answer from the API: None, so the node's base handles it
 # =============================================================================
 
 
 @pytest.mark.parametrize(
     'error',
-    [
-        _status_error(openai.RateLimitError, 429),
-        _status_error(openai.InternalServerError, 502),
-        _status_error(openai.BadRequestError, 400),
-        openai.APIError(RAW, REQUEST, body=None),
-        ValueError('not an SDK error'),
-    ],
-    ids=['rate-limit', 'server-error', 'bad-request', 'api-error', 'value-error'],
+    [openai.APIError(RAW, REQUEST, body=None), ValueError('not an SDK error')],
+    ids=['api-error-without-status', 'value-error'],
 )
-def test_an_error_with_no_fixed_classification_is_none(error):
+def test_an_error_that_is_not_an_answer_from_the_api_is_none(error):
     assert _first_use(error) is None

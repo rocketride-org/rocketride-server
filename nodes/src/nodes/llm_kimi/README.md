@@ -79,8 +79,12 @@ provider's own text (which stays in the log): "Kimi (Moonshot): Moonshot AI refu
 key: check the connection chosen for this node in Agent Connections"; "Kimi (Moonshot):
 could not reach Moonshot AI (unreachable / timed out / TLS refused): check the connection
 chosen for this node in Agent Connections"; "Kimi (Moonshot): the model does not exist at
-Moonshot AI: check the node's Model". A request the egress proxy itself refused shows the
-proxy's own sentence after "Kimi (Moonshot): ".
+Moonshot AI: check the node's Model"; "Kimi (Moonshot): Moonshot AI is limiting requests
+(rate limit): try again later"; any other API error names its HTTP status: "Kimi
+(Moonshot): Moonshot AI answered with an error (HTTP 502): the run log holds its message".
+A request the egress proxy itself refused shows the proxy's own sentence after "Kimi
+(Moonshot): ". Rate-limit and connection errors are retried first; the sentence is shown
+once the retries are spent.
 
 ## Notes
 

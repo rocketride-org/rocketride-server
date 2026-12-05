@@ -132,10 +132,12 @@ in the log):
   chosen for this node in Agent Connections".
 - A request the egress proxy itself refused (no connection chosen, a rule): "GMI Cloud: "
   and the proxy's own sentence, which names the connection's type and what was refused.
+- A rate limit: "GMI Cloud: GMI Cloud is limiting requests (rate limit): try again later".
+- Any other API error names its HTTP status and points to the run log: "GMI Cloud: GMI
+  Cloud answered with an error (HTTP 502): the run log holds its message".
 
-Any other error (a rate limit, a server error) is left to the shared chat base, as for
-every other LLM node. Rate-limit and connection errors (timeouts included) are retried;
-the others fail at once.
+Rate-limit and connection errors (timeouts included) are retried first, and the sentence
+is shown once the retries are spent; the others fail at once.
 
 ### Save-time validation
 

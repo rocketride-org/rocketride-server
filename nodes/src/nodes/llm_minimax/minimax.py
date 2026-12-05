@@ -104,10 +104,11 @@ class Chat(EgressChat, ChatBase):
 
         The sentence is the one every egress chat shows
         (``EgressChat.first_use_error``: the proxy's own refusal, a refused
-        key, a model that does not exist, or an unreachable / timed-out /
-        TLS-refused API, never a host, URL, key or the provider's own text).
-        Any other error (a rate limit, a provider's 5xx) keeps the base's
-        handling.
+        key, a model that does not exist, an unreachable / timed-out /
+        TLS-refused API, a rate limit, or any other answer named by its HTTP
+        status; never a host, URL, key or the provider's own text). It is
+        asked for only after the base's retries are spent. An error that is
+        not an answer from the API keeps the base's handling.
 
         Args:
             error: The exception the call raised.
