@@ -13,9 +13,9 @@ SDK's own default) and the SDK's ``BaseClient(api_key=<placeholder>,
 base_url=<the connection's URL>, httpx_client=<that client>)``. It builds the
 base client, never the ``TwelveLabs`` wrapper, which puts ``TWELVELABS_BASE_URL``
 in place of an explicit base URL (twelvelabs 1.3.8, client.py:38-39): the node
-reads no environment variable, and the variable changes nothing it sends (the
-server refuses a pipe holding the node while it is set; that is tested with the
-server's pre-launch check, not here).
+reads no environment variable, and the variable changes nothing it sends (with
+the server's pre-launch check, shipping separately, a pipe holding the node is
+refused while it is set; that is tested with that check, not here).
 
 The driver uploads the video as an asset (a direct upload), waits for it to be
 ready, analyzes it by its asset id and deletes it (R305: the assets API, Rod's
@@ -129,8 +129,12 @@ class _BaseClient:
         # raw_base_client.py: the body's given fields, the video context as its fields, and stream off
         fields = {'model_name': model_name, 'video': vars(video) if video is not _OMIT else _OMIT, 'prompt': prompt}
         body = {key: value for key, value in fields.items() if value is not _OMIT}
-        answer = self._request('POST', 'analyze', json={**body, 'stream': False})
-        return SimpleNamespace(error=None, **vars(answer))
+        answer = vars(self._request('POST', 'analyze', json={**body, 'stream': False}))
+        # NonStreamAnalyzeResponse: "data" and "error" are optional; an error is an AnalyzeTaskError (code optional)
+        error = answer.pop('error', None)
+        if error is not None:
+            error = SimpleNamespace(code=error.get('code'), message=error['message'])
+        return SimpleNamespace(**{'data': None, **answer, 'error': error})
 
 
 class _Upstream:
@@ -296,7 +300,7 @@ def test_the_sdk_is_pinned_to_the_verified_version():
 
 
 def test_the_node_reads_no_environment_variable():
-    """The node's code never reads the environment: TWELVELABS_BASE_URL is the server's to refuse."""
+    """The node's code never reads the environment: TWELVELABS_BASE_URL is for the server's pre-launch check."""
     for source in NODE.glob('*.py'):
         text = source.read_text(encoding='utf-8')
         assert 'os.getenv' not in text and 'os.environ' not in text, source.name
@@ -411,6 +415,80 @@ def test_an_asset_twelvelabs_cannot_process_fails_and_is_still_deleted(node, mon
             node.driver.process_video(iglobal.client, str(video), [])
 
     assert upstream.calls() == [('POST', '/assets'), ('GET', '/assets/asset-1'), ('DELETE', '/assets/asset-1')]
+
+
+def _analyzed(node, monkeypatch, tmp_path, analysis: Dict[str, Any]):
+    """Run the driver against an upstream whose analysis answers ``analysis``; the warnings it logged are recorded."""
+    warnings: List[str] = []
+    monkeypatch.setattr(node.driver, 'warning', warnings.append)
+    video = tmp_path / 'clip.mp4'
+    video.write_bytes(_VIDEO)
+    upstream = _Upstream({**_ANSWERS, ('POST', '/analyze'): analysis})
+    return upstream, warnings, str(video)
+
+
+def test_a_truncated_analysis_returns_its_partial_text_with_a_warning(node, monkeypatch, tmp_path):
+    """In 1.3.8 a synchronous analysis's error is a warning: finish_reason length, the partial text in data."""
+    truncated = {
+        'id': 'gen-1',
+        'data': 'A cat plays the pi',
+        'finish_reason': 'length',
+        'error': {'message': 'output truncated: the generation reached the configured max_tokens.'},
+    }
+    upstream, warnings, video = _analyzed(node, monkeypatch, tmp_path, truncated)
+    with upstream:
+        iglobal = _started(node, monkeypatch, upstream)
+        text = node.driver.process_video(iglobal.client, video, [])
+
+    assert text == 'A cat plays the pi'
+    assert warnings == [
+        'TwelveLabs: the analysis stopped at the response length limit (finish_reason length): the text is partial'
+    ]
+    assert upstream.calls()[-1] == ('DELETE', '/assets/asset-1')
+
+
+def test_an_analysis_error_with_no_text_fails_the_video_by_its_code(node, monkeypatch, tmp_path):
+    """An error with no data has nothing to keep: it fails, naming TwelveLabs' code only, and the asset is deleted."""
+    failed = {'id': 'gen-1', 'finish_reason': 'length', 'error': {'code': 'some_code', 'message': 'provider words'}}
+    upstream, warnings, video = _analyzed(node, monkeypatch, tmp_path, failed)
+    with upstream:
+        iglobal = _started(node, monkeypatch, upstream)
+        with pytest.raises(RuntimeError) as refused:
+            node.driver.process_video(iglobal.client, video, [])
+
+    assert str(refused.value) == 'TwelveLabs could not analyze this video (some_code)'
+    assert warnings == []
+    assert upstream.calls()[-1] == ('DELETE', '/assets/asset-1')
+
+
+def test_the_processing_wait_is_capped_by_the_clock_not_by_counting_sleeps(node, monkeypatch, tmp_path):
+    """Each retrieve can take up to the client's timeout: the 15 minutes are measured, so slow polls end it sooner."""
+    now = [0.0]
+    monkeypatch.setattr(node.driver, 'time', SimpleNamespace(monotonic=lambda: now[0], sleep=lambda seconds: None))
+    retrieved: List[str] = []
+    deleted: List[str] = []
+
+    def _retrieve(asset_id: str) -> Any:
+        # Each poll takes 400 s on the clock: three pass the 900 s cap, where counting 5 s sleeps would allow 180
+        now[0] += 400
+        retrieved.append(asset_id)
+        return SimpleNamespace(id=asset_id, status='processing')
+
+    client = SimpleNamespace(
+        assets=SimpleNamespace(
+            create=lambda **kwargs: SimpleNamespace(id='asset-1', status='processing'),
+            retrieve=_retrieve,
+            delete=deleted.append,
+        )
+    )
+    video = tmp_path / 'clip.mp4'
+    video.write_bytes(b'video')
+
+    with pytest.raises(RuntimeError, match='did not finish processing this video within 15 minutes'):
+        node.driver.process_video(client, str(video), [])
+
+    assert retrieved == ['asset-1'] * 3
+    assert deleted == ['asset-1']
 
 
 # =============================================================================

@@ -38,13 +38,19 @@ import os
 import time
 from typing import Any, List
 
-from rocketlib import debug
+from rocketlib import debug, warning
 
 #: The most a direct asset upload carries: TwelveLabs' limit for a local video or audio file.
 MAX_UPLOAD_BYTES = 200 * 1000 * 1000
 
-#: How long an asset may stay ``processing`` before the node gives up on it.
+#: How long an asset may stay ``processing`` before the node gives up on it, by the clock (the polls'
+#: own retrieves count toward it, not only the sleeps between them).
 MAX_WAIT_SECONDS = 15 * 60
+
+#: The warning logged when TwelveLabs stopped an analysis at its response length limit and sent the partial text.
+TRUNCATED_WARNING = (
+    'TwelveLabs: the analysis stopped at the response length limit (finish_reason length): the text is partial'
+)
 
 #: How often the asset's status is asked for while it is processing.
 POLL_SECONDS = 5
@@ -86,11 +92,13 @@ def process_video(client: Any, video_path: str, instructions: List[str], name: s
         name:         The object's name, used only to name the video in a refusal.
 
     Returns:
-        Generated text from TwelveLabs.
+        Generated text from TwelveLabs; partial text, with a warning logged, when the analysis stopped at the
+        response length limit.
 
     Raises:
         ValueError: The video is larger than a direct upload carries.
-        RuntimeError: TwelveLabs could not process the video, took too long, or answered with an error.
+        RuntimeError: TwelveLabs could not process the video, did not finish processing it within
+            ``MAX_WAIT_SECONDS`` by the clock, or answered the analysis with an error and no text.
     """
     from twelvelabs import VideoContext_AssetId
 
@@ -111,28 +119,35 @@ def process_video(client: Any, video_path: str, instructions: List[str], name: s
         asset_id = asset.id
         debug(f'TwelveLabs: uploaded asset {asset_id}, status={asset.status}')
 
-        # The platform processes an upload after answering: wait until it is ready
-        waited = 0
+        # The platform processes an upload after answering: wait until it is ready. The cap is the clock's,
+        # not a count of sleeps: each retrieve may itself take up to the client's timeout
+        deadline = time.monotonic() + MAX_WAIT_SECONDS
         while asset.status != 'ready':
             if asset.status == 'failed':
                 raise RuntimeError(
                     'TwelveLabs could not process this video: the uploaded file is invalid, corrupt or unreadable'
                 )
-            if waited >= MAX_WAIT_SECONDS:
+            if time.monotonic() >= deadline:
                 raise RuntimeError(
                     f'TwelveLabs did not finish processing this video within {MAX_WAIT_SECONDS // 60} minutes'
                 )
             time.sleep(POLL_SECONDS)
-            waited += POLL_SECONDS
             asset = client.assets.retrieve(asset_id)
             debug(f'TwelveLabs: asset {asset_id} status={asset.status}')
 
         debug(f'TwelveLabs: generating text, asset_id={asset_id}')
         result = client.analyze(model_name=MODEL_NAME, video=VideoContext_AssetId(asset_id=asset_id), prompt=prompt)
         if result.error is not None:
-            # The provider's own words go to the log; the message names its error code only
+            # The provider's own words go to the log only, never into the node's message or warning
             debug(f'TwelveLabs: analysis error {result.error.code}: {result.error.message}')
-            raise RuntimeError(f'TwelveLabs could not analyze this video ({result.error.code or "no reason given"})')
+            # In SDK 1.3.8 a synchronous analysis's error is a warning: the answer stopped at the response length
+            # limit (finish_reason length) and the partial text is in data. A real failure is an HTTP error the
+            # SDK raises. So the text is kept and the truncation said; only an error with no text fails the video
+            if not result.data:
+                raise RuntimeError(
+                    f'TwelveLabs could not analyze this video ({result.error.code or "no reason given"})'
+                )
+            warning(TRUNCATED_WARNING)
         generated_text = result.data or ''
         debug(f'TwelveLabs: generated text length={len(generated_text)}')
         return generated_text

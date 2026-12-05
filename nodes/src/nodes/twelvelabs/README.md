@@ -52,11 +52,12 @@ pipe saved before connections existed still opens: the `apikey` it stored is
 dropped when it is converted.
 
 `TWELVELABS_BASE_URL` is no longer read by the node: set the address as the
-**Custom endpoint** of the node's TwelveLabs connection. While the variable is
-set in the engine's environment, a pipe holding the node is refused before it
-starts. (The node builds the SDK's base client, which reads no environment; the
-SDK's `TwelveLabs` wrapper would have sent the requests to that address, around
-the proxy.) Each request, the video upload included, keeps the
+**Custom endpoint** of the node's TwelveLabs connection. The node builds the
+SDK's base client, which reads no environment, so the variable changes nothing
+the node sends (the SDK's `TwelveLabs` wrapper would have sent the requests to
+that address, around the proxy). With the server's pre-launch check (shipping
+separately), a pipe holding the node is refused while the variable is set in
+the engine's environment. Each request, the video upload included, keeps the
 SDK's own 600-second timeout. The egress proxy, though, waits at most 300 seconds
 for TwelveLabs to start answering, so for now an analysis or an upload's answer
 that takes longer fails, until the proxy takes a longer wait for TwelveLabs.
@@ -68,21 +69,38 @@ that takes longer fails, until the proxy takes a longer wait for TwelveLabs.
 Every stream is written to a temporary file as its chunks arrive (not buffered
 in memory first). Once the stream ends, the file is uploaded as a TwelveLabs
 asset (a direct upload), the node polls the asset every five seconds until it
-is ready, fails if TwelveLabs reports it `failed`, and gives up after 15
-minutes; then it asks TwelveLabs to analyze the asset by its id. No index is
-created. It attempts to delete both the asset and the local temporary file even
-when processing fails; an empty service response is emitted as
+is ready, fails if TwelveLabs reports it `failed`, and gives up once 15 minutes
+have passed on the clock (the polls' own requests count toward them); then it
+asks TwelveLabs to analyze the asset by its id. No index is created. It
+attempts to delete both the asset and the local temporary file even when
+processing fails; an empty service response is emitted as
 `No data from TwelveLabs`.
+
+When TwelveLabs stops an analysis at its response length limit
+(`finish_reason` `length`), the node emits the partial text it returned and
+logs the warning "TwelveLabs: the analysis stopped at the response length
+limit (finish_reason length): the text is partial". An analysis error that
+comes with no text fails the video, naming TwelveLabs' error code.
 
 ### Limits
 
 A video may be at most **200 MB** (200,000,000 bytes), TwelveLabs' limit for a
 direct upload. A larger video is refused before anything is sent, with a
-message naming the video, its size and the limit: shorten or compress it.
+message naming the video, its size and the limit: shorten or compress it. The
+node stops writing a stream to its temporary file once it passes 200 MB (it
+only counts the rest), and refuses it when the stream ends.
 TwelveLabs takes larger files only as a multipart upload to presigned URLs on
 another host, which would bypass the node's connection and the egress proxy, so
 the node never uses that path. TwelveLabs' own analysis limits apply as well
 (for example a video of 1 second to 1 hour).
+
+The node does not retry. One failed request while it waits for the asset to be
+ready (for example a rate limit, 429, or a server error, 5xx) fails the whole
+video.
+
+If the upload's answer never arrives (it times out, for example) after
+TwelveLabs accepted the video, the node has no asset id and cannot delete the
+asset: it stays in the TwelveLabs account until it is deleted there.
 
 Every analysis names the model `pegasus1.5`. The model moved from `pegasus1.2`
 because the index path that model needed is being withdrawn by TwelveLabs
