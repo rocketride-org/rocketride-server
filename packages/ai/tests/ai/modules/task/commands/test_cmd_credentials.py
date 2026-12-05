@@ -3725,6 +3725,18 @@ async def test_a_type_whose_fields_decide_nothing_of_where_its_key_goes_needs_no
 
 
 @pytest.mark.asyncio
+async def test_a_script_stating_the_empty_destination_of_a_fixed_origin_type_passes(keyring):
+    # A script that always states a destination, built from types' sendingFields, sends {} for a type that has none
+    body = await _call(_conn(), 'types')
+    assert next(kind for kind in body['types'] if kind['type'] == 'openai')['sendingFields'] == []
+    keyring.add('own-openai', ORG, 'user', USER, provider='openai')
+    keyring.rows['own-openai'] = dataclasses.replace(keyring.rows['own-openai'], fields={})
+    answer = await _call(_conn(), 'update', credentialId='own-openai', secretFields={'apikey': ROTATED}, destination={})
+    assert secret_fields(keyring.secrets['own-openai']) == {'apikey': ROTATED} and answer['sendingTo'] == {}
+    assert [guard for row_id, guard in keyring.guards if row_id == 'own-openai'] == [None]
+
+
+@pytest.mark.asyncio
 async def test_a_keyless_connection_moves_without_any_key_or_destination(keyring):
     # No key held and none given: nothing to state, nothing to move
     keyring.secrets['own'] = '{}'

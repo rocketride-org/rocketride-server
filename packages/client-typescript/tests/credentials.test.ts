@@ -143,10 +143,10 @@ describe('CredentialsApi', () => {
 		expect(updated.status).toBe('disabled');
 	});
 
-	it('update sends a rename, new fields and new secret fields apart', async () => {
+	it('update sends a rename, new fields and new secret fields apart, with their destination', async () => {
 		const client = fakeClient(record);
-		await new CredentialsApi(client).update('row-1', { name: 'renamed', fields: { 'url': 'https://q2.example.com' }, secretFields: { 'apikey': 'k2' } });
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', name: 'renamed', fields: { 'url': 'https://q2.example.com' }, secretFields: { 'apikey': 'k2' } });
+		await new CredentialsApi(client).update('row-1', { name: 'renamed', fields: { 'url': 'https://q2.example.com' }, secretFields: { 'apikey': 'k2' }, destination: { 'url': 'https://q2.example.com' } });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', name: 'renamed', fields: { 'url': 'https://q2.example.com' }, secretFields: { 'apikey': 'k2' }, destination: { 'url': 'https://q2.example.com' } });
 	});
 
 	it('update sends the scopes a form loaded beside those it saves (R254)', async () => {

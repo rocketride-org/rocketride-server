@@ -259,13 +259,14 @@ async def test_update_sends_the_credential_and_only_the_changes_given_and_return
 
 
 @pytest.mark.asyncio
-async def test_update_sends_a_rename_new_fields_and_new_secret_fields_apart():
+async def test_update_sends_a_rename_new_fields_and_new_secret_fields_apart_with_their_destination():
     fake = FakeClient(RECORD)
     await CredentialsApi(fake).update(
         'row-1',
         name='renamed',
         fields={'url': 'https://q2.example.com'},
         secret_fields={'apikey': 'k2'},
+        destination={'url': 'https://q2.example.com'},
     )
     assert fake.calls[0][1] == {
         'subcommand': 'update',
@@ -273,6 +274,7 @@ async def test_update_sends_a_rename_new_fields_and_new_secret_fields_apart():
         'name': 'renamed',
         'fields': {'url': 'https://q2.example.com'},
         'secretFields': {'apikey': 'k2'},
+        'destination': {'url': 'https://q2.example.com'},
     }
 
 
