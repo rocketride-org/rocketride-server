@@ -733,6 +733,18 @@ static Error listingCutShort(const Error &ccode) noexcept {
                  ccode.message());
 }
 
+//-----------------------------------------------------------------
+/// @details
+///		A listing's error when its next link names the page just read,
+///		or it runs past MS_MAX_PAGES pages: it would never end
+//------------------------------------------------------------------
+static Error listingNeverEnds() noexcept {
+    return APERR(Ec::ShortRead,
+                 "A Microsoft Graph listing stopped part way: its next link "
+                 "named the page just read, or it ran past",
+                 MS_MAX_PAGES, "pages");
+}
+
 //------------------------------------------------------------------
 /// @details
 ///		get values from a http_request and callback with values
@@ -793,7 +805,16 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
         MONERR(warning, Ec::Warning, "Call back failed");
     msContainer.cleanValues();
     // get next link values
+    utility::string_t fetchedLink;
+    size_t pages = 1;
     while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
+        // A next link naming the page just read, or a listing past
+        // MS_MAX_PAGES pages, would never end
+        const auto nextLink = graphText(responseValue, "@odata.nextLink");
+        if (nextLink == fetchedLink || ++pages > MS_MAX_PAGES)
+            return listingNeverEnds();
+        fetchedLink = nextLink;
+
         // check if config has expired: a sign-in that fails here stops the
         // listing part way, an error, never the pages before it as success
         if (m_msConfig->m_expires_at <= std::time(0))
@@ -801,17 +822,17 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
 
         // A next link that is not an http(s) URL stops the listing part way
         auto tempClient =
-            graphClient(graphText(responseValue, "@odata.nextLink"),
-                        "a next page's link", getHttpConfig());
+            graphClient(nextLink, "a next page's link", getHttpConfig());
         if (!tempClient) return listingCutShort(tempClient.ccode());
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {
             return request(**tempClient, methods::GET);
         };
 
-        // make a request and check for codes OK, NOTFOUND
-        auto ccode = requestWithCallBack(
-            requestCallBackNextLink, CODE_FOR_OK_OR_NOT_FOUND, MS_MAX_RETRIES);
+        // make a request and check for codes OK, NOTFOUND, GONE
+        auto ccode = requestWithCallBack(requestCallBackNextLink,
+                                         CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA,
+                                         MS_MAX_RETRIES);
 
         // A page after the first that fails, or that Graph no longer has,
         // stops the listing as an error: a scan that reached part of its
@@ -821,6 +842,15 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
             return APERR(Ec::ShortRead,
                          "A Microsoft Graph listing stopped part way: its "
                          "next page was not found (HTTP 404)");
+        // Graph no longer holds the listing's cursor (410): the listing is
+        // started again without its token, as for a first page's 410 (the
+        // caller asks again from the start); it was retried 10 times, 15 s
+        // apart, then failed
+        if (ccode.value().status_code() == status_codes::Gone) {
+            msContainer.setStatusCode(status_codes::Gone);
+            msContainer.setIsDelta(false);
+            return msContainer;
+        }
         http_response responseNextLink = ccode.value();
 
         responseValue = extract_data<web::json::value>(
@@ -882,7 +912,16 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
     auto values = graphValues(responseValue, url);
     if (!values) return values.ccode();
     msContainer.pushValues(*values);
+    utility::string_t fetchedLink;
+    size_t pages = 1;
     while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
+        // A next link naming the page just read, or a listing past
+        // MS_MAX_PAGES pages, would never end
+        const auto nextLink = graphText(responseValue, "@odata.nextLink");
+        if (nextLink == fetchedLink || ++pages > MS_MAX_PAGES)
+            return listingNeverEnds();
+        fetchedLink = nextLink;
+
         // check if config has expired: a sign-in that fails here stops the
         // listing part way, an error, never the pages before it as success
         if (m_msConfig->m_expires_at <= std::time(0))
@@ -890,8 +929,7 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
 
         // A next link that is not an http(s) URL stops the listing part way
         auto tempClient =
-            graphClient(graphText(responseValue, "@odata.nextLink"),
-                        "a next page's link", getHttpConfig());
+            graphClient(nextLink, "a next page's link", getHttpConfig());
         if (!tempClient) return listingCutShort(tempClient.ccode());
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {

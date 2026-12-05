@@ -1153,3 +1153,53 @@ TEST_CASE(
 
     (*endpoint)->putPipe(*pipe);
 }
+
+TEST_CASE(
+    "sharepoint: a next link naming the page just read stops the listing, "
+    "never a loop",
+    "[review-308]") {
+    // Page two's next link names page two: the loop fetched it, and handed
+    // its files out again, without end
+    using namespace msservices_test;
+    auto drive = std::make_shared<PagedDrive>();
+    test::StandInProxy graph{pagedDriveHandler(drive)};
+    REQUIRE(graph);
+    drive->base = graph.url();
+    drive->pages = {listingPage(drive->base, {"A"}, 2),
+                    listingPage(drive->base, {"B"}, 2)};
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    std::vector<Text> files;
+    REQUIRE(scanDrive(*endpoint, files) == Ec::ShortRead);
+    REQUIRE(files == std::vector<Text>{"A.txt", "B.txt"});
+    REQUIRE(drive->asked[1] == 1);
+}
+
+TEST_CASE(
+    "sharepoint: a later page Graph answers 410 starts the listing again "
+    "without its token",
+    "[review-308]") {
+    // 410 Gone on a next link (the listing's cursor expired) was retried 10
+    // times, 15 s apart, then failed the listing
+    using namespace msservices_test;
+    auto drive = std::make_shared<PagedDrive>();
+    test::StandInProxy graph{pagedDriveHandler(drive)};
+    REQUIRE(graph);
+    drive->base = graph.url();
+    drive->pages = {listingPage(drive->base, {"A", "B"}, 2),
+                    reply(410, R"({"error": {"code": "resyncRequired"}})")};
+    drive->again[1] = listingPage(drive->base, {"C", "D"}, 0);
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    std::vector<Text> files;
+    REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
+    // Page one before the 410, then the listing again from its start
+    REQUIRE(files == std::vector<Text>{"A.txt", "B.txt", "A.txt", "B.txt",
+                                       "C.txt", "D.txt"});
+    REQUIRE(drive->asked[0] == 2);
+    REQUIRE(drive->asked[1] == 2);
+}

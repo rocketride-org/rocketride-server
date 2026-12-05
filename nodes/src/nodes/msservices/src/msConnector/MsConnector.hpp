@@ -45,6 +45,10 @@ using ScanCallBack = std::function<Error(MsContainer &)>;
 
 static const unsigned short int MS_MAX_RETRIES = 10;
 
+// The most pages a listing follows: a next link that never ends (one naming
+// the page just read, say) stops there, an error, never a loop
+static const size_t MS_MAX_PAGES = 10000;
+
 // token max retries
 static const unsigned short int MS_MAX_TOKEN_RETRIES = 4;
 
