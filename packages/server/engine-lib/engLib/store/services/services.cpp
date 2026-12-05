@@ -870,11 +870,14 @@ static bool isHostTemplate(const json::Value &decl) {
 
 //-------------------------------------------------------------------------
 /// @details
-///		The most host patterns a type's "connect" lists, and the longest
-///		pattern (a host name's 253 characters)
+///		The most host patterns a type's "connect" lists, the longest
+///		pattern (a host name's 253 characters), and the longest literal
+///		text after a pattern's "$field" (a DNS label's 63, less the one
+///		character the field's value holds at least)
 //-------------------------------------------------------------------------
 static constexpr size_t MaxConnectHosts = 16;
 static constexpr size_t MaxConnectHost = 253;
+static constexpr size_t MaxConnectRest = 62;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -898,8 +901,9 @@ static Text connectField(const std::string &pattern) {
 ///		leading the first label, then optional literal text in that label
 ///		("-" first, a letter or digit last) and a suffix of two or more
 ///		labels ("$tenant.sharepoint.com", "$tenant-my.sharepoint.com"); at
-///		most 253 characters. The same form as the proxy's _CONNECT_PATTERN
-///		(credential_types.py)
+///		most 253 characters. The literal text is at most MaxConnectRest
+///		characters, so a one-character value still fits the label. The
+///		same form as the proxy's _CONNECT_PATTERN (credential_types.py)
 ///	@param[in] pattern
 ///		The pattern as authored
 //-------------------------------------------------------------------------
@@ -916,7 +920,8 @@ static bool isConnectPattern(const std::string &pattern) {
     if (dot == std::string::npos) return false;
     const auto rest = pattern.substr(end, dot - end);
     if (!rest.empty()) {
-        if (rest.size() < 2 || rest.front() != '-' || rest.back() == '-')
+        if (rest.size() < 2 || rest.size() > MaxConnectRest ||
+            rest.front() != '-' || rest.back() == '-')
             return false;
         for (const auto c : rest)
             if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
@@ -2668,8 +2673,9 @@ static Text checkSharedHeaders(const json::Value &auth,
 ///		The type as authored: an entry of a shared file's "credentials",
 ///		or a node's block that declares one
 ///	@param[in] inNode
-///		A node's block, which also names its "type" and may list the
-///		node's "scopes"
+///		A node's block, which also names its "type" and may carry the
+///		node's "scopes", "matches" and "needs" (checkCredentialsBlock
+///		reads the last two; none is one of the type's keys)
 ///	@param[out] refs
 ///		The credential fields the origin and the auth templates read (a
 ///		login type's origin, login placement and read tier)
@@ -2685,8 +2691,8 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
                          [&](const char *key) { return member == key; }) !=
             TypeKeys.end())
             continue;
-        if (inNode &&
-            (member == "type" || member == "scopes" || member == "matches"))
+        if (inNode && (member == "type" || member == "scopes" ||
+                       member == "matches" || member == "needs"))
             continue;
         return _ts("has the unknown member \"", member, "\"");
     }
@@ -2700,6 +2706,15 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
         if (decl.isMember(key))
             if (auto wrong = checkTypeTest(decl[key], grpcType))
                 return _ts(key, ": ", wrong);
+
+    // A listing names no target, so a testList never names $scope (any
+    // "$scope" checkTypeTest let through is one). The same refusal as the
+    // proxy's _read_test (credential_types.py), in the same words
+    const auto &testList = decl["testList"];
+    if (testList.isObject() && testList["path"].isString() &&
+        testList["path"].asString().find("$scope") != std::string::npos)
+        return "testList: names $scope, which only a scoped type's test, not "
+               "a listing, may name";
 
     // What the Add connection form shows
     if (!decl["label"].isString() || decl["label"].asString().empty())
@@ -3343,8 +3358,9 @@ static Text checkMatches(const json::Value &block) {
 /// @details
 ///		Reads a node's "credentials" block: one object naming its "type".
 ///		With none of a type's members it references a shared type and may
-///		add only the node's "scopes"; with any it declares a type of its
-///		own, read whole by checkTypeShape
+///		add only the node's "scopes", "matches" and "needs"; with any it
+///		declares a type of its own, read whole by checkTypeShape. Its
+///		"matches" and "needs" are read first, either way
 ///	@param[in] block
 ///		The block as authored
 //-------------------------------------------------------------------------
@@ -3353,20 +3369,9 @@ static Text checkCredentialsBlock(const json::Value &block) {
     if (!block["type"].isString() || !isTypeName(block["type"].asString()))
         return "names no \"type\" of 1 to 64 lowercase letters, digits or _";
     if (auto wrong = checkMatches(block)) return wrong;
-    if (declaresType(block)) {
-        std::vector<Text> refs, ruleRefs;
-        if (auto wrong = checkTypeShape(block, true, refs, ruleRefs))
-            return _ts("declares a type that ", wrong);
-        return {};
-    }
-    for (const auto &member : block.getMemberNames())
-        if (member != "type" && member != "scopes" && member != "matches" &&
-            member != "needs")
-            return _ts("has the unknown member \"", member, "\"");
-    if (block.isMember("scopes") && !block["scopes"].isArray())
-        return "has \"scopes\" that are not a list";
     // What the node needs of its database ("pgvector"), which its connection's
-    // Test checks: a list of known needs, each once. Whether the type can
+    // Test checks: a list of known needs, each once, whether the block
+    // references a shared type or declares its own. Whether the type can
     // meet one is the server's check (task_credentials._read_needs)
     if (block.isMember("needs")) {
         const auto &needs = block["needs"];
@@ -3384,6 +3389,18 @@ static Text checkCredentialsBlock(const json::Value &block) {
             return "has \"needs\" that are not a list of what the node needs "
                    "of its database, each once: pgvector";
     }
+    if (declaresType(block)) {
+        std::vector<Text> refs, ruleRefs;
+        if (auto wrong = checkTypeShape(block, true, refs, ruleRefs))
+            return _ts("declares a type that ", wrong);
+        return {};
+    }
+    for (const auto &member : block.getMemberNames())
+        if (member != "type" && member != "scopes" && member != "matches" &&
+            member != "needs")
+            return _ts("has the unknown member \"", member, "\"");
+    if (block.isMember("scopes") && !block["scopes"].isArray())
+        return "has \"scopes\" that are not a list";
     return {};
 }
 
@@ -3705,8 +3722,10 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			the patterns name: "s3-list-buckets" or "azure-list-containers".
 //		"timeouts" (optional):
 //			{"connect": seconds, "read": seconds}: the proxy's own wait to reach
-//			the provider (1-600), and between an answer's bytes (1-86400, an
-//			HTTP type's only), where the provider is slower than its defaults.
+//			the provider (1-600; on a login type, under its whole login's
+//			budget: below 120 for postgres, below 30 for mysql and mariadb),
+//			and between an answer's bytes (1-86400, an HTTP type's only), where
+//			the provider is slower than its defaults.
 //		"connect" (optional):
 //			["files.1drv.com", ".files.1drv.com", "$tenant.sharepoint.com",
 //			 "$tenant-my.sharepoint.com", ...]: 1 to 16 hosts a labelled

@@ -1357,6 +1357,19 @@ TEST_CASE("store::Services::credentialTypes") {
                           "has \"needs\" that are not a list of what the node "
                           "needs of its database, each once: pgvector");
         }
+
+        // A node that declares its own PostgreSQL type may carry needs too:
+        // read as the node's, never one of the type's keys
+        auto inlineNeeds = loginType();
+        inlineNeeds["needs"] = R"js(["pgvector"])js"_json;
+        auto declared = resolveDefinition(credentialNode(inlineNeeds));
+        REQUIRE_NO_ERROR(declared);
+        CHECK_FALSE(declared->serviceSchema["credentials"].isMember("needs"));
+        inlineNeeds["needs"] = R"js(["postgis"])js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(inlineNeeds)),
+                      Ec::InvalidParam,
+                      "has \"needs\" that are not a list of what the node "
+                      "needs of its database, each once: pgvector");
     }
 
     SECTION("a node's matches pairs a connection field with a config path") {
@@ -3482,6 +3495,19 @@ TEST_CASE("store::Services::credentialTypes") {
         REQUIRE_ERROR(resolveDefinition(credentialNode(longHost)),
                       Ec::InvalidParam, entry(1).c_str());
 
+        // The literal text after a $field is 62 characters at most, so a
+        // one-character value still makes a label of 63, as the proxy's
+        // _CONNECT_PATTERN caps it
+        auto roomy = ownType();
+        roomy["connect"] = json::Value{json::arrayValue};
+        roomy["connect"].append(_ts("$url-", std::string(61, 'a'), ".example.com"));
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(roomy)));
+        auto full = ownType();
+        full["connect"] = json::Value{json::arrayValue};
+        full["connect"].append(_ts("$url-", std::string(62, 'a'), ".example.com"));
+        REQUIRE_ERROR(resolveDefinition(credentialNode(full)),
+                      Ec::InvalidParam, entry(1).c_str());
+
         // A login type takes none: its lane reads no tunnel
         auto database = loginType();
         database["connect"] = R"js(["files.1drv.com"])js"_json;
@@ -3872,17 +3898,20 @@ TEST_CASE("store::Services::credentialTypes") {
                           Ec::InvalidParam, words.c_str());
         }
 
-        // The engine's own: a testList naming $scope is refused in the same
-        // words for "testList" (the proxy refuses it first, as a listing
-        // that names $scope)
-        REQUIRE_ERROR(
-            resolveDefinition(credentialNode(apply(
-                R"js({"allow": [{"url": "^/c/"}],
-                      "testList": {"method": "GET", "path": "/c/$scope"}})js"_json))),
-            Ec::InvalidParam,
-            "has a scoped \"testList\" but no \"allow\" rule whose url names "
-            "$scopes, so its test could reach a target the connection does "
-            "not grant");
+        // A listing names no target: a testList naming $scope is refused
+        // whatever the rules, in the proxy's words (its _read_test)
+        const std::string listing =
+            "testList: names $scope, which only a scoped type's test, not a "
+            "listing, may name";
+        for (const auto *allow : {R"js([{"url": "^/c/"}])js",
+                                  R"js([{"url": "^/c/($scopes)(/|$)"}])js"}) {
+            INFO(allow);
+            auto members =
+                R"js({"testList": {"method": "GET", "path": "/c/$scope"}})js"_json;
+            members["allow"] = json::parse(allow).value();
+            REQUIRE_ERROR(resolveDefinition(credentialNode(apply(members))),
+                          Ec::InvalidParam, listing.c_str());
+        }
     }
 
     SECTION("every shared type's rules pass the checks") {
