@@ -977,14 +977,16 @@ class LoginLane:
             except DestinationRefused as error:
                 # One host: its own sentence, as before. A list: the field, never which host
                 if len(hosts) == 1:
-                    raise LoginRefused('bad_destination', str(error)) from None
+                    raise LoginRefused(
+                        'bad_destination', f'The {name} connection: the server does not reach its host: {error.kind}'
+                    ) from None
                 raise LoginRefused(
                     'bad_destination', f"The {name} connection's host list names a host the server does not reach"
                 ) from None
             resolved.append((host, port, addresses))
         if not resolved:
             if len(hosts) == 1 and unresolved is not None:
-                raise LoginRefused('bad_destination', str(unresolved))
+                raise LoginRefused('bad_destination', f'The {name} connection: {unresolved.kind}')
             raise LoginRefused('upstream_unreachable', f"No host of the {name} connection's host list resolves")
 
         # Step 6: each host's TLS policy (its name checked under verify-full,

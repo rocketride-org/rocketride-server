@@ -341,6 +341,9 @@ async def test_a_metadata_address_is_refused_even_where_private_ones_are_allowed
     with pytest.raises(LoginRefused) as info:
         await lane.authorize('postgres', f'postgres/{_label()}', 'sales', ENGINE)
     assert info.value.code == 'bad_destination'
+    # The connection and the class of the refusal; never its host or the address it resolved to (R493)
+    assert 'the server does not reach its host: its host name resolves to' in str(info.value)
+    assert 'db.internal' not in str(info.value) and '169.254' not in str(info.value)
 
 
 # ==== TLS =============================================================================

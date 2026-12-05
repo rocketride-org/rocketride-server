@@ -1873,7 +1873,14 @@ def create_http_app(
             response = await upstream_client.send(upstream, stream=True)
         except DestinationRefused as error:
             lease.done()
-            return unreached(_error(403, 'destination_refused', str(error)))
+            # The class and the connection's name, never a host or an address (R493)
+            return unreached(
+                _error(
+                    403,
+                    'destination_refused',
+                    f'{provider.name}: the proxy does not reach its destination: {error.kind}',
+                )
+            )
         # Whether the request reached the provider decides the code, so a node can tell a
         # request safe to send again (nothing went out) from one that may have been acted on:
         # its own client before the conversion retried a POST only when it never connected
@@ -2261,7 +2268,10 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
 
         # Step 2: plain http only to a private address, never across a public network
         if _SCHEME.get() in ('http', 'ws') and not all(is_private(address) for address in addresses):
-            raise DestinationRefused(f'The proxy sends a key to a public address over TLS only, not to http://{host}')
+            raise DestinationRefused(
+                f'The proxy sends a key to a public address over TLS only, not to http://{host}',
+                'the proxy sends a key to a public address over TLS only, not over plain http',
+            )
 
         # Step 3: connect to a checked address, never to the name again: direct,
         # or through the operator's proxy with CONNECT to that very address (R368)
@@ -2309,7 +2319,9 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
         Raises:
             DestinationRefused: Always.
         """
-        raise DestinationRefused('The proxy reaches an upstream over TCP only')
+        raise DestinationRefused(
+            'The proxy reaches an upstream over TCP only', 'the proxy reaches an upstream over TCP only'
+        )
 
     async def sleep(self, seconds: float) -> None:
         """Wait between connection retries, as the inner backend waits."""
@@ -2367,7 +2379,10 @@ class _PublicTransport(httpx.AsyncHTTPTransport):
         """
         scheme = request.url.scheme
         if scheme not in ('https', 'wss') and not self._allow_private:
-            raise DestinationRefused(f'The proxy sends a key over TLS only, not to {scheme}://{request.url.host}')
+            raise DestinationRefused(
+                f'The proxy sends a key over TLS only, not to {scheme}://{request.url.host}',
+                f'the proxy sends a key over TLS only, not over {scheme}',
+            )
         # The backend opens this request's connection in this task: it reads the scheme here
         token = _SCHEME.set(scheme)
         try:

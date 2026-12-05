@@ -1578,6 +1578,9 @@ def test_a_public_only_proxy_refuses_an_account_origin_aimed_inward(stack, schem
         assert response.status_code == 403
         assert response.json()['error'] == 'destination_refused'
         assert reason in response.json()['message']
+        # The connection's name and the class; never the address it reaches (R493)
+        assert response.json()['message'].startswith('openai: the proxy does not reach its destination: ')
+        assert '127.0.0.1' not in response.json()['message']
         assert stack['state']['hits'] == before
         core.call(client.aclose(), 5)
     finally:

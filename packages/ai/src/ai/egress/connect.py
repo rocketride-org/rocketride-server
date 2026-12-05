@@ -808,13 +808,21 @@ def connect_handler(
                 if not targets:
                     targets = list(await checker(host, port))
             except DestinationRefused as error:
-                writer.write(_reply(403, 'Forbidden', 'destination_refused', str(error)))
+                # The class, never the address a name resolved to (R493)
+                writer.write(
+                    _reply(
+                        403,
+                        'Forbidden',
+                        'destination_refused',
+                        f'The proxy does not reach this destination: {error.kind}',
+                    )
+                )
                 return
 
             # Step 5: connect to an address the proxy resolved, never to the name:
             # direct, or through the operator's proxy (R368) to that very address
             upstream_reader = None
-            failure = f'{host}:{port} could not be reached'
+            failure = 'The destination could not be reached'
             for address in targets:
                 try:
                     tunnelled = through_proxy(chosen, host, port, None if isinstance(address, str) else address)

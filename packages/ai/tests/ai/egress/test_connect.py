@@ -266,6 +266,10 @@ def test_a_request_with_no_label_reaches_only_the_platform_hosts(stack):
 def test_the_real_destination_check_refuses_addresses_that_are_not_public(stack, target):
     status, body = _refusal(stack['real_port'], _connect(target))
     assert (status, body['error']) == (403, 'destination_refused')
+    # The class of the refusal, never the address (R493)
+    host = target.rsplit(':', 1)[0].strip('[]')
+    assert body['message'].startswith('The proxy does not reach this destination: its address is ')
+    assert host not in body['message']
 
 
 @pytest.mark.parametrize(
