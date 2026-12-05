@@ -99,6 +99,8 @@ def server(request, tmp_path_factory):
 
     # Its own crash database, so no other engine's dump reaches the test task
     env = dict(os.environ, RR_APIKEY=_APIKEY, ROCKETRIDE_CRASHDB_DIR=str(workspace / 'crashdb'))
+    # A developer's opt-out would keep the engine dumpable (R348); the tests read the flag
+    env.pop('RR_DUMPABLE', None)
     with open(workspace / 'server.log', 'wb') as log:
         proc = subprocess.Popen(
             args,
@@ -289,6 +291,10 @@ async def test_a_node_that_crashes_stops_its_task_unexpectedly(server, text, win
         expected = windows if os.name == 'nt' else elsewhere
         assert _crash_lines(lines) in [[f'Unexpected termination: {e}'] for e in expected], lines
         if text == 'segv-1536m':
+            # The engine is not dumpable (R348, apLib/plat/lin/init.cpp closeDumpable): the flag as the engine
+            # itself reads it. The outcome below cannot show it: the server's RLIMIT_CORE of 1 (_no_core_file)
+            # already stops a dump through a piped core_pattern, so it passed with the fix removed
+            assert [line.strip() for line in lines if line.startswith('DUMPABLE ')] == ['DUMPABLE 0'], lines
             # The crash's text reaches the caller, then its exit, without a dump holding the process between
             started = next(t for line, t in zip(lines, lines.times) if 'Application received system signal' in line)
             ended = next(t for line, t in zip(lines, lines.times) if line.startswith('Unexpected termination: '))

@@ -516,6 +516,180 @@ loader.endLoad()
     assert _case(lines, 'put-second') == 'written'
 
 
+def test_a_node_cannot_put_back_the_pipe_that_is_serving_it(tmp_path):
+    """
+    A node's putPipe of its own pipe, from inside the call it serves, is refused (R367, CodeRabbit on #3710).
+
+    putPipe takes any handle since R351 item 4a, so a node could put back the
+    pipe serving it (``self.instance``, or ``self.instance.pipe``) while the
+    write that called it was still inside the chain: the binding ended under
+    the write and the slot was freed for the next getPipe, another caller's on
+    a shared engine. Both puts are refused now, before they claim the binding's
+    one put: nothing of the binding ends during the write, and the holder's own
+    put after it ends the binding once and gives the slot back.
+    """
+    lines = _server_lines(
+        tmp_path,
+        """
+import nodes.response.IInstance as response
+from rocketlib import getObject
+
+ended = []
+original_end = getattr(response.IInstance, 'endInstance', None)
+
+def put_own(self, text):
+    case('put-own-instance', lambda: target.putPipe(self.instance))
+    case('put-own-pipe', lambda: target.putPipe(self.instance.pipe))
+    print(f'ENDED-IN-WRITE {len(ended)}', flush=True)
+
+def end(self):
+    ended.append(1)
+    if original_end:
+        original_end(self)
+
+response.IInstance.writeText = put_own
+response.IInstance.endInstance = end
+loader = engLib.ILoader()
+loader.beginLoad(PIPELINE)
+target = loader.target
+first = target.getPipe('none')
+first_id = first.pipeId
+first.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+first.writeText('first')
+first.close()
+case('put-first', lambda: target.putPipe(first))
+second = target.getPipe('none')
+print(f'RESULT {first_id} {second.pipeId} {len(ended)}', flush=True)
+target.putPipe(second)
+loader.endLoad()
+""",
+        check=True,
+    )
+    # Refused inside the call, through the node's own handle and the pipe handle reached from it
+    assert _case(lines, 'put-own-instance') == 'refused RuntimeError'
+    assert _case(lines, 'put-own-pipe') == 'refused RuntimeError'
+    assert next(line for line in lines if line.startswith('ENDED-IN-WRITE ')) == 'ENDED-IN-WRITE 0'
+
+    # The holder's put, after the write, ended the binding once and gave the slot back
+    assert _case(lines, 'put-first') == 'written'
+    result = next(line for line in lines if line.startswith('RESULT '))
+    first_id, second_id, ended = (int(v) for v in result.split()[1:])
+    assert ended == 1
+    assert second_id == first_id
+
+
+def test_a_pipe_is_put_back_only_on_the_endpoint_that_gave_it(tmp_path):
+    """
+    A putPipe on another endpoint than the pipe's is refused, and ends nothing of either (R367, CodeRabbit on #3710).
+
+    putPipe ends the bindings of the slot the pipe's id names on the endpoint
+    it is called on, and frees the pipe there. Called on another endpoint, it
+    ended that endpoint's slot of the same id (another caller's binding) and
+    freed a pipe its own holder was still writing through.
+    """
+    lines = _server_lines(
+        tmp_path,
+        """
+from rocketlib import getObject
+
+one = engLib.ILoader()
+one.beginLoad(PIPELINE)
+two = engLib.ILoader()
+two.beginLoad(PIPELINE)
+mine = two.target.getPipe('none')
+mine.open(getObject(obj={'url': 'discord://1/3', 'name': 'two'}))
+theirs = one.target.getPipe('none')
+theirs.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+print(f'IDS {mine.pipeId} {theirs.pipeId}', flush=True)
+case('put-on-other-endpoint', lambda: two.target.putPipe(theirs))
+case('theirs-write', lambda: theirs.writeText('still theirs'))
+case('mine-write', lambda: mine.writeText('still mine'))
+theirs.close()
+case('put-theirs', lambda: one.target.putPipe(theirs))
+mine.close()
+case('put-mine', lambda: two.target.putPipe(mine))
+two.endLoad()
+one.endLoad()
+""",
+        check=True,
+    )
+    # The two pipes hold the same slot id, each on its own endpoint
+    mine_id, theirs_id = (int(v) for v in next(line for line in lines if line.startswith('IDS ')).split()[1:])
+    assert mine_id == theirs_id
+
+    # Refused, as a RuntimeError, like every other put that is not the binding's own
+    assert _case(lines, 'put-on-other-endpoint') == 'refused RuntimeError'
+
+    # Neither binding was ended or freed: both write on, and each is put back on its own endpoint
+    for name in ('theirs-write', 'mine-write', 'put-theirs', 'put-mine'):
+        assert _case(lines, name) == 'written', name
+
+
+def test_two_threads_touching_a_node_first_build_it_once_and_whole(tmp_path):
+    """
+    Two Python threads touching a node first under one binding build it once, and neither uses it half built (review of #3710, item 4).
+
+    The bind looked at the bound generation and stored it apart: a second
+    thread arriving while the first was inside the node's beginInstance found
+    the generation recorded and used the node before its beginInstance had
+    finished, and two arriving together built it twice (the control's global
+    slot taken twice and released once, the first IInstance dropped). One
+    thread binds an instance at a time now; the other waits, the GIL let go,
+    until the node is whole, and gets the same IInstance.
+    """
+    lines = _server_lines(
+        tmp_path,
+        f"""
+import threading, time
+import nodes.test_crash.IInstance as middle
+
+CHAIN = {CHAIN!r}
+begun = []
+whole = threading.Event()
+
+def begin(self):
+    begun.append(1)
+    time.sleep(0.5)
+    whole.set()
+
+middle.IInstance.beginInstance = begin
+loader = engLib.ILoader()
+loader.beginLoad(CHAIN)
+target = loader.target
+pipe = target.getPipe('none')
+
+# The node's handle, reached without touching any node's IInstance
+node = pipe.next
+while node.pipeType.id != 'test_crash_1':
+    node = node.next
+seen = {{}}
+
+def touch(name):
+    instance = node.pyInstance
+    seen[name] = (whole.is_set(), id(instance))
+
+first = threading.Thread(target=touch, args=('first',))
+first.start()
+while not begun:
+    time.sleep(0.01)
+second = threading.Thread(target=touch, args=('second',))
+second.start()
+first.join()
+second.join()
+same = seen['first'][1] == seen['second'][1]
+print(f'RESULT {{len(begun)}} {{seen["first"][0]}} {{seen["second"][0]}} {{same}}', flush=True)
+target.putPipe(pipe)
+loader.endLoad()
+""",
+        check=True,
+    )
+    begun, first_whole, second_whole, same = next(line for line in lines if line.startswith('RESULT ')).split()[1:]
+    # Built once; each thread had it whole when its touch returned; the same IInstance
+    assert begun == '1'
+    assert first_whole == 'True' and second_whole == 'True'
+    assert same == 'True'
+
+
 # ---------------------------------------------------------------------------
 # The handle carries the instance's API, member for member
 # ---------------------------------------------------------------------------

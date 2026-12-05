@@ -2536,7 +2536,7 @@ TEST_CASE("store::Services::credentialTypes") {
             {R"js({})js"_json, "has a \"bodyTargets\" list that is not a list"},
             {R"js([])js"_json, "names no entry - leave \"bodyTargets\" out"},
             {R"js([1])js"_json,
-             "has an entry that is not {url, method, paths}"},
+             "has an entry that is not {url, method, paths, members}"},
             {R"js([{ "url": "^/c$", "paths": ["/a"], "header": {} }])js"_json,
              "has an entry with the unknown member \"header\""},
             {R"js([{ "paths": ["/a"] }])js"_json, "has an entry with no url"},
@@ -2589,6 +2589,29 @@ TEST_CASE("store::Services::credentialTypes") {
              "which has a ~ that is not ~0 or ~1"},
             {R"js([{ "url": "^/c$", "paths": ["/a/**"] }])js"_json,
              "which uses ** - name the member a level repeats in instead"},
+            // members: 1 to 32 names as written, once each, for a JSON body
+            {R"js([{ "url": "^/c$", "method": "POST", "paths": ["/a"], "members": [] }])js"_json,
+             "has an entry whose members are a list of 1 to 32 top-level "
+             "member names"},
+            {R"js([{ "url": "^/c$", "method": "POST", "paths": ["/a"], "members": "a" }])js"_json,
+             "whose members are a list of 1 to 32 top-level member names"},
+            {R"js([{ "url": "^/c$", "method": "POST", "paths": ["/a"], "members": ["a", ""] }])js"_json,
+             "has an entry whose members hold a name that is not text, or an "
+             "empty one"},
+            {R"js([{ "url": "^/c$", "method": "POST", "paths": ["/a"], "members": [1] }])js"_json,
+             "whose members hold a name that is not text, or an empty one"},
+            {R"js([{ "url": "^/c$", "method": "POST", "paths": ["/a"], "members": ["find*"] }])js"_json,
+             "has an entry whose members name \"find*\", which holds *: a "
+             "member is named as written, never a pattern"},
+            {R"js([{ "url": "^/c$", "method": "POST", "paths": ["/a"], "members": ["a", "b", "a"] }])js"_json,
+             "has an entry whose members name \"a\" twice"},
+            {R"js([{ "url": "^/c$", "paths": ["/a"], "members": ["a"] }])js"_json,
+             "has an entry whose members apply to a JSON body only: the entry "
+             "names its methods, none of GET, HEAD, DELETE or OPTIONS"},
+            {R"js([{ "url": "^/c$", "method": "GET", "paths": ["/a"], "members": ["a"] }])js"_json,
+             "whose members apply to a JSON body only"},
+            {R"js([{ "url": "^/c$", "method": ["POST", "DELETE"], "paths": ["/a"], "members": ["a"] }])js"_json,
+             "whose members apply to a JSON body only"},
         };
         for (const auto &[targets, expected] : broken) {
             auto type = ownType();
@@ -2645,9 +2668,20 @@ TEST_CASE("store::Services::credentialTypes") {
         valid["bodyTargets"] = R"js([
             { "url": "^/c/[^/]+/q$", "method": "POST",
               "paths": ["/lookup_from/collection", "/prefetch*/lookup_from/collection"] },
-            { "url": "^/c/[^/]+$", "method": ["PUT", "PATCH"], "paths": ["/init_from/collection"] },
+            { "url": "^/c/[^/]+$", "method": ["PUT", "PATCH"], "paths": ["/init_from/collection"],
+              "members": ["init_from", "x.y", "~0"] },
             { "url": "^/c/(a|b)/x$", "paths": ["/*/name", "/a*/*/name", "/a~0b/c~1d*/e"] }
         ])js"_json;
+        // 32 members, the most an entry lists
+        for (size_t count = 3; count < 32; ++count)
+            valid["bodyTargets"][1]["members"].append(_ts("m", count));
+        auto tooMany = ownType();
+        tooMany["bodyTargets"] = json::Value{json::arrayValue};
+        tooMany["bodyTargets"].append(valid["bodyTargets"][1]);
+        tooMany["bodyTargets"][0]["members"].append("m32");
+        REQUIRE_ERROR(resolveDefinition(credentialNode(tooMany)),
+                      Ec::InvalidParam,
+                      "has an entry whose members are a list of 1 to 32");
         for (size_t count = 3; count < 32; ++count)
             valid["bodyTargets"].append(entry);
         for (size_t count = 1; count < 16; ++count)

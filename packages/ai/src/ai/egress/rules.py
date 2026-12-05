@@ -84,7 +84,11 @@ member ``name``, each an object or a list of objects
 relay reads the whole body; every value found at a path must be one of the
 grant's targets, and anything but an object (or ``null``) where a path reads
 one refuses the body, since a server reads an object written as an array of
-its fields too (:class:`BodyTarget`).
+its fields too (:class:`BodyTarget`). An entry may also list ``members``: the
+only top-level members its body may hold (Astra DB's keyspace commands,
+``findCollections`` and ``createCollection``), each named exactly as written.
+The body must then be a JSON object holding no other member, so a command
+the node never sends is refused before it is read for targets.
 """
 
 from __future__ import annotations
@@ -112,7 +116,11 @@ ANY_TARGETS = '[^/]*'
 RULE_KEYS = frozenset({'url', 'method', 'header', 'query', 'queryNames'})
 
 #: The keys a ``bodyTargets`` entry may hold.
-BODY_TARGET_KEYS = frozenset({'url', 'method', 'paths'})
+BODY_TARGET_KEYS = frozenset({'url', 'method', 'paths', 'members'})
+
+#: The methods that may carry no body: the relay reads none for them unless the
+#: request says it has one (http_relay), so an entry's ``members`` never names them.
+BODYLESS_METHODS = frozenset({'GET', 'HEAD', 'DELETE', 'OPTIONS'})
 
 #: How many target sets one type keeps compiled rules for; the oldest goes first.
 _CACHE_SIZE = 256
@@ -170,6 +178,9 @@ _BAD_TILDE = re.compile(r'~(?![01])')
 _MAX_BODY_TARGETS = 32
 _MAX_BODY_PATHS = 16
 _MAX_BODY_PATH = 256
+
+#: The engine's limit on an entry's ``members``, mirrored.
+_MAX_BODY_MEMBERS = 32
 
 
 class RuleError(ValueError):
@@ -2063,11 +2074,14 @@ class BodyTarget:
         url: The path expression, compiled, matched from the raw path's start as a rule's is.
         methods: The methods it names, uppercase; empty for any.
         paths: Where in the body a target is named.
+        members: The only top-level members the body may hold, each as
+            written; None for an entry that does not limit them.
     """
 
     url: Any
     methods: FrozenSet[str]
     paths: Tuple[BodyPath, ...]
+    members: Optional[FrozenSet[str]] = None
 
     def matches(self, method: str, path: str) -> bool:
         """
@@ -2103,7 +2117,7 @@ def parse_body_target(raw: Any, where: str) -> BodyTarget:
     Read one ``bodyTargets`` entry.
 
     Args:
-        raw: ``{url, method?, paths}``.
+        raw: ``{url, method?, paths, members?}``.
         where: What a refusal names (``"bodyTargets entry 2"``).
 
     Returns:
@@ -2113,15 +2127,16 @@ def parse_body_target(raw: Any, where: str) -> BodyTarget:
         RuleError: Not an object, a key it may not hold, a ``url`` that is not
             an anchored expression RE2 runs (an allow rule's checks) or that
             names ``$scopes`` (an entry applies whatever the grant), a
-            ``method`` that is not one, or ``paths`` that is not a non-empty
-            list of at most :data:`_MAX_BODY_PATHS` body paths.
+            ``method`` that is not one, ``paths`` that is not a non-empty
+            list of at most :data:`_MAX_BODY_PATHS` body paths, or
+            ``members`` that is not well formed (:func:`_body_members`).
     """
     # Step 1: an object of known keys
     if not isinstance(raw, Mapping):
         raise RuleError(f'{where} is an object')
     unknown = sorted(str(key) for key in raw if key not in BODY_TARGET_KEYS)
     if unknown:
-        raise RuleError(f'{where} holds {", ".join(unknown)}; an entry holds only url, method and paths')
+        raise RuleError(f'{where} holds {", ".join(unknown)}; an entry holds only url, method, paths and members')
 
     # Step 2: the requests it applies to, matched as a rule matches them
     url = raw.get('url')
@@ -2137,7 +2152,53 @@ def parse_body_target(raw: Any, where: str) -> BodyTarget:
     if len(paths) > _MAX_BODY_PATHS:
         raise RuleError(f"{where}'s paths list more than {_MAX_BODY_PATHS} paths")
     parsed = tuple(parse_body_path(path, f"{where}'s path {index + 1}") for index, path in enumerate(paths))
-    return BodyTarget(compile_pattern(url), methods, parsed)
+
+    # Step 4: the only top-level members the body may hold, when it lists them
+    members = _body_members(raw['members'], methods, where) if 'members' in raw else None
+    return BodyTarget(compile_pattern(url), methods, parsed, members)
+
+
+def _body_members(raw: Any, methods: FrozenSet[str], where: str) -> FrozenSet[str]:
+    """
+    Read a ``bodyTargets`` entry's ``members``: the only top-level members its body may hold.
+
+    Each is a JSON member name exactly as written (no pattern: a ``*`` is
+    refused, never read as one), named once. The entry must be for a JSON
+    body: it names its methods, none that may carry no body
+    (:data:`BODYLESS_METHODS`), since the relay reads no body for those and
+    the list would then hold for nothing. The same refusals as the engine's
+    ``checkBodyTargets`` (services.cpp); a change to one is a change to both.
+
+    Args:
+        raw: The list as declared.
+        methods: The entry's methods (empty for any).
+        where: What a refusal names.
+
+    Returns:
+        The names.
+
+    Raises:
+        RuleError: Not a list of 1 to :data:`_MAX_BODY_MEMBERS` non-empty
+            names, a name given twice or holding ``*``, or an entry that is
+            not for a JSON body.
+    """
+    if not isinstance(raw, list) or not 1 <= len(raw) <= _MAX_BODY_MEMBERS:
+        raise RuleError(f"{where}'s members are a list of 1 to {_MAX_BODY_MEMBERS} top-level member names")
+    for name in raw:
+        if not isinstance(name, str) or not name:
+            raise RuleError(f"{where}'s members hold a name that is not text, or an empty one")
+        if '*' in name:
+            raise RuleError(
+                f'{where}\'s members name "{name}", which holds *: a member is named as written, never a pattern'
+            )
+    if len(set(raw)) != len(raw):
+        twice = next(name for index, name in enumerate(raw) if name in raw[:index])
+        raise RuleError(f'{where}\'s members name "{twice}" twice')
+    if not methods or methods & BODYLESS_METHODS:
+        raise RuleError(
+            f"{where}'s members apply to a JSON body only: the entry names its methods, none of GET, HEAD, DELETE or OPTIONS"
+        )
+    return frozenset(raw)
 
 
 def parse_body_targets(raw: Any, where: str) -> Tuple[BodyTarget, ...]:

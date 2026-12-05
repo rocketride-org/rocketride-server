@@ -112,6 +112,7 @@ from .identity import EngineRef, Grant, Identity, IdentityError
 from .label import CREDENTIAL_HEADER, ENGINE_HEADER, LabelError, parse_label
 from .listing import LISTINGS, MAX_LISTING, Listing, ListingError, filter_listing
 from .rules import (
+    BODYLESS_METHODS,
     PATH_SAFE,
     BodyShapeError,
     BodyTarget,
@@ -164,8 +165,9 @@ HOP_BY_HOP = frozenset(
 #: Request headers that carry a credential or the proxy's own proof; never sent upstream.
 CREDENTIAL_SHAPED = frozenset({'authorization', 'x-api-key', 'api-key', CREDENTIAL_HEADER, ENGINE_HEADER})
 
-#: Methods that carry no body unless the engine said it sends one.
-_BODYLESS = frozenset({'GET', 'HEAD', 'DELETE', 'OPTIONS'})
+#: Methods that carry no body unless the engine said it sends one (a bodyTargets
+#: entry's members never name them: rules.BODYLESS_METHODS).
+_BODYLESS = BODYLESS_METHODS
 
 #: The encodings a usage tap can read from its copy (usage.py's decoder).
 _TAP_ENCODINGS = frozenset({'gzip', 'x-gzip', 'deflate', 'identity'})
@@ -716,7 +718,9 @@ def check_body(ctype: CredentialType, entries: Sequence[BodyTarget], targets: Se
     Every value found at an entry's paths must then be text that is one of
     the grant's usable targets; a path that finds nothing is fine, and a
     body holding anything but an object (or ``null``) where a path reads
-    one is refused (``rules.BodyPath.values``).
+    one is refused (``rules.BodyPath.values``). An entry that lists its
+    ``members`` takes only a JSON object holding no other top-level member,
+    an empty body included (``rules.BodyTarget.members``).
 
     Args:
         ctype: The credential type.
@@ -726,11 +730,20 @@ def check_body(ctype: CredentialType, entries: Sequence[BodyTarget], targets: Se
 
     Raises:
         Refused: 403 ``request_not_allowed`` for a body that is not JSON, one
-            in another shape where a path reads, or one naming anything else.
-            The message names the type, never a value or a target.
+            in another shape where a path reads, one naming anything else,
+            or, under an entry's ``members``, one that is not an object or
+            holds a member the entry does not list. The message names the
+            type and that member's name, never a value or a target.
     """
-    # Step 1: the body as JSON, read as strictly as a server reads it
+    # Step 1: the body as JSON, read as strictly as a server reads it; under
+    # an entry's members, never empty (a request with no command)
+    listed = [entry.members for entry in entries if entry.members is not None]
+    not_an_object = Refused(
+        403, 'request_not_allowed', f'The {ctype.name} credential sends this request with a JSON object body only'
+    )
     if not body:
+        if listed:
+            raise not_an_object
         return
     try:
         document = json.loads(body.decode('utf-8'), object_pairs_hook=_unique_members, parse_constant=_no_constant)
@@ -740,7 +753,21 @@ def check_body(ctype: CredentialType, entries: Sequence[BodyTarget], targets: Se
             403, 'request_not_allowed', f'The {ctype.name} credential sends this request with a JSON body only'
         ) from None
 
-    # Step 2: every value at every path, one of the grant's targets; a body
+    # Step 2: under an entry's members, an object holding only those: the
+    # first other member is named (its name only, cut and escaped), never a value
+    if listed:
+        if not isinstance(document, dict):
+            raise not_an_object
+        for name in document:
+            if any(name not in members for members in listed):
+                shown = json.dumps(name[:64])[1:-1] + ('...' if len(name) > 64 else '')
+                raise Refused(
+                    403,
+                    'request_not_allowed',
+                    f'The {ctype.name} credential does not allow a body with the member "{shown}"',
+                )
+
+    # Step 3: every value at every path, one of the grant's targets; a body
     # holding anything else on the way there (an object written as an array
     # of its fields, which a server reads too) is refused, never read past
     granted = frozenset(target for target in targets if usable_target(target))
@@ -1696,39 +1723,25 @@ def create_http_app(
             )
             return rendered, headers, url, target, listing
 
-        # A type that trades its secret for a token: its rules first, with a
-        # stand-in where the minted fields go, so a request they refuse mints
-        # nothing; then the token kept or minted for this request becomes one
-        # more secret field, which its placements write and the response
-        # filter keeps out of what the engine gets back
-        if provider.token_flow is not None:
-            stand_in = replace(
-                grant, secrets={**grant.secrets, **{name: 'minted' for name in provider.token_flow.provides}}
-            )
-            try:
-                prepare(stand_in)
-            except Refused as refused:
-                return _error(refused.status, refused.code, str(refused))
-            try:
-                minted = await provider.token_flow.fields(grant, client)
-            except FlowError as error:
-                return _error(error.status, error.code, str(error))
-            grant = replace(grant, secrets={**grant.secrets, **minted})
-
-        # Step 4: the request as it goes upstream, and what the type's rules allow
+        # Step 4: the request as it goes upstream, and what the type's rules
+        # allow. A type that trades its secret for a token is judged with a
+        # stand-in where the minted fields go, so a request its rules refuse
+        # mints nothing; the request itself is built once the token is minted
+        flow = provider.token_flow
+        judged_grant = grant
+        if flow is not None:
+            judged_grant = replace(grant, secrets={**grant.secrets, **{name: 'minted' for name in flow.provides}})
         try:
-            rendered, headers, url, target, listing = prepare(grant)
+            prepared = prepare(judged_grant)
         except Refused as refused:
             return _error(refused.status, refused.code, str(refused))
-        # The account's listing is read whole to be filtered: asked for unencoded
-        if listing is not None:
-            headers = [(k, v) for k, v in headers if k.lower() != 'accept-encoding']
-            headers.append(('accept-encoding', 'identity'))
 
         # Step 5: a body the type says may name targets (its bodyTargets
         # entries that match the request, as the rules match it) is read
         # whole and checked: every target it names is one the grant holds.
-        # Refused here, as the rules refuse, before anything is sent
+        # Refused here, as the rules refuse, before anything is sent and
+        # before a token flow mints (or, for Google, signs) anything (R291):
+        # the check needs the grant's targets only, never a minted field
         has_body = (
             request.method not in _BODYLESS
             or 'content-length' in request.headers
@@ -1758,6 +1771,27 @@ def create_http_app(
                 )
             except Refused as refused:
                 return _error(refused.status, refused.code, str(refused))
+
+        # Step 5b: the token kept or minted for this request becomes one more
+        # secret field, which its placements write and the response filter
+        # keeps out of what the engine gets back; the request is built again
+        # with it in place of the stand-in
+        if flow is not None:
+            try:
+                minted = await flow.fields(grant, client)
+            except FlowError as error:
+                return _error(error.status, error.code, str(error))
+            grant = replace(grant, secrets={**grant.secrets, **minted})
+            try:
+                prepared = prepare(grant)
+            except Refused as refused:
+                return _error(refused.status, refused.code, str(refused))
+        rendered, headers, url, target, listing = prepared
+        # The account's listing is read whole to be filtered: asked for
+        # unencoded (on the request as built last, the one that goes upstream)
+        if listing is not None:
+            headers = [(k, v) for k, v in headers if k.lower() != 'accept-encoding']
+            headers.append(('accept-encoding', 'identity'))
 
         # Step 6: the upstream request; a body streams only when the engine sends one.
         # What the meter books and the audit line names: the control and node

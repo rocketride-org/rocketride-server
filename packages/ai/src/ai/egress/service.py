@@ -44,7 +44,9 @@ thread, loop and worker pool): an HTTP listener serving the HTTP relay with
 the WebSocket relay installed, behind the target guard that keeps it from ever
 being a forward proxy (:mod:`ai.egress.target`), and a CONNECT listener for
 open egress. Both ask one :class:`~ai.egress.identity.CachedIdentity` over a
-:class:`~ai.egress.task_identity.TaskIdentity`.
+:class:`~ai.egress.task_identity.TaskIdentity`. Starting it holds the relays'
+libraries' loggers (httpx, httpcore, hpack, grpc and the rest) at WARNING and
+redacts what they log (:mod:`ai.egress.http_logs`, R287 follow-up), and starts the WebSocket relay only on an httpcore it was tested with (R287).
 
 Only the spawn runtime is wired: docker and k8s add the address map and, under
 k8s, TLS with our CA (plan §2, §3) when they are, and the authority their
@@ -66,6 +68,7 @@ from .connect import TypeConnectPolicy, connect_handler, default_checker
 from .credential_types import CredentialTypes, credential_types
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
 from .grpc_relay import GrpcRelay, upstream_context
+from .http_logs import UntestedHttpcore, check_httpcore, quiet_http_logs
 from .http_relay import Meter, TlsClients, create_http_app, create_upstream_client
 from .identity import CachedIdentity
 from .label import Label
@@ -358,6 +361,11 @@ class EgressService:
             _raise_open_files()
 
             try:
+                # httpx, httpcore and hpack log the upstream requests' URLs and
+                # headers, which hold the keys the relays write: each library
+                # the relays use is held at WARNING, and what it logs at any
+                # level is redacted (R287 follow-up)
+                quiet_http_logs()
                 core.start()
 
                 # Step 2: the upstream clients, built on the proxy's loop where
@@ -423,7 +431,19 @@ class EgressService:
                     tls_clients=tls_clients,
                 )
                 sockets = self._sockets = SocketCuts()
-                install_websocket_relay(app, identity=self._identity, types=self._types, client=ws_client, cuts=sockets)
+                # The WebSocket relay keeps no copy of a handshake key only
+                # through httpcore's internals (R287): on a version it was not
+                # tested with it is not started, and says why, rather than
+                # relaying sockets that may hold the key for their life. The
+                # HTTP relay does not depend on them and starts either way
+                try:
+                    check_httpcore()
+                except UntestedHttpcore as untested:
+                    _log.error('%s', untested)
+                else:
+                    install_websocket_relay(
+                        app, identity=self._identity, types=self._types, client=ws_client, cuts=sockets
+                    )
                 guard = TargetGuard(app)
                 http = core.add_http_app('http', guard, self._host, self._configured['http'])
                 guard.allow(own_authorities(self._engine_host, http.port))

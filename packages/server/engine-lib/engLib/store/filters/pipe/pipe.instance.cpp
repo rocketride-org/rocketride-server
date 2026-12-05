@@ -188,6 +188,62 @@ void IFilterInstance::resetRequestState() noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Record a binding putPipe()'s pass could not end, and whether any is
+///		recorded (third round, item 2)
+//-------------------------------------------------------------------------
+void IFilterInstance::deferEnd(const ServiceInstance &heldInstance,
+                               uint64_t heldGeneration) noexcept {
+    std::lock_guard guard(unendedLock);
+    unended.emplace_back(heldInstance, heldGeneration);
+}
+
+bool IFilterInstance::hasUnended() noexcept {
+    std::lock_guard guard(unendedLock);
+    return !unended.empty();
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		End the bindings putPipe()'s pass could not (third round, item 2),
+///		each only if the instance still holds that generation: the build
+///		that held it has ended by now (the pipe's last call counted out),
+///		and a binding of a later generation is never ended by a stale
+///		record. Taken out under the lock, ended outside it
+///	@returns
+///		The first error
+//-------------------------------------------------------------------------
+Error IFilterInstance::endUnended() noexcept {
+    std::vector<std::pair<ServiceInstance, uint64_t>> taken;
+    _block() {
+        std::lock_guard guard(unendedLock);
+        taken.swap(unended);
+    }
+    Error ccode;
+    for (auto &[heldInstance, heldGeneration] : taken)
+        if (auto rc = heldInstance->releaseBindingOf(heldGeneration); rc && !ccode)
+            ccode = rc;
+    return ccode;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Take the quarantine mark (R351 items 3 and 8). The mark is read
+///		first and the count after it: a count-out that saw the count reach
+///		zero, then stalled past the pipe's release, its next binding and
+///		that binding's own quarantine, reads that binding's mark and its
+///		late call still counted, and takes nothing. The exchange is of the
+///		generation read, so a mark taken and set again for a later binding
+///		in between is never taken for this one
+//-------------------------------------------------------------------------
+bool IFilterInstance::takeQuarantine() noexcept {
+    uint64_t mark = quarantinedGeneration.load();
+    if (!mark || inflight.load() > 0) return false;
+    if (takeQuarantineBeforeExchange) takeQuarantineBeforeExchange(*this);
+    return quarantinedGeneration.compare_exchange_strong(mark, 0);
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		This function close the object if it is open. Two passes over
 ///		every node: the flush pass (closing), where a node finishes
 ///		producing its output, then the close pass, where every node
