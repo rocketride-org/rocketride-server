@@ -37,7 +37,7 @@ Point the node at one deployed index: the region it lives in, the index endpoint
 
 ### Index Endpoint ID and Deployed Index ID
 
-These two identify the exact index the tool queries, and both are required — startup fails with an explicit error when either is blank, and configuration validation warns about each one separately while you are still editing. The index endpoint is the deployed serving resource; the deployed index ID names one of the indexes deployed onto it, since an endpoint can carry several. Take both from the Vertex AI console rather than guessing: the deployed index ID is not the index's own resource ID.
+These two identify the exact index the tool queries, and both are required — saving the node names each one left blank, and startup fails with an explicit error when either is blank. The index endpoint is the deployed serving resource; the deployed index ID names one of the indexes deployed onto it, since an endpoint can carry several. Take both from the Vertex AI console rather than guessing: the deployed index ID is not the index's own resource ID.
 
 ### Location
 
@@ -52,6 +52,8 @@ The node uses RocketRide's shared Google Cloud credential resolution and request
 **Project ID** is optional. Left blank, the project is taken from the uploaded key file or from the ambient default credentials; set it explicitly when the credentials could resolve to a different project than the one holding the index.
 
 Grant the credential enough IAM to read the index endpoint and query the deployed index.
+
+Saving the node checks the authentication type and that an uploaded key is present and parses as JSON; it never contacts Google or builds credentials. The credentials are resolved when the pipeline starts.
 
 ## Limitations
 

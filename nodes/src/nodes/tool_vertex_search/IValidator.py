@@ -25,27 +25,29 @@
 Vertex AI Vector Search save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), and the semantic check is the shared GCP credential
-build in ``nodes.core.gcp_auth`` (stdlib at import, Google modules only inside
-its functions), so this module stays import-light.
+resolver (``self.config``), then the checks that need no Google service and no
+Google library: the authentication branch is a known one, and a service
+account's uploaded key is present and parses as JSON. Nothing here imports
+google-auth or builds credentials: the key is turned into credentials, and
+Application Default Credentials are looked up, when the pipeline starts.
+``nodes.core.gcp_auth`` imports only the standard library at import, so this
+module stays import-light.
 """
 
 from rocketlib import IValidatorBase, warning
 
-from nodes.core.gcp_auth import check_credentials_at_save_time
-
-_SCOPES = ['https://www.googleapis.com/auth/cloud-platform']
+import nodes.core.gcp_auth as gcp_auth
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the shared credential check."""
+    """Schema check through the resolver, then the auth configuration parse; no Google call."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, build the credentials.
+        Validate the stored config and, unless ``syntaxOnly``, the auth configuration.
 
         Args:
-            syntaxOnly (bool): True checks the shape only; no credential parsing.
+            syntaxOnly (bool): True checks the shape only; no auth parsing.
 
         Raises:
             ConfigError: The stored configuration does not fit the schema.
@@ -53,4 +55,10 @@ class IValidator(IValidatorBase):
         config = self.config
         if syntaxOnly:
             return
-        check_credentials_at_save_time(config, _SCOPES, warning)
+        try:
+            # The authType and the uploaded key, parsed without google-auth
+            gcp_auth._parse_auth_config(config)
+        except gcp_auth.GCPAuthError as e:
+            warning(f'Auth configuration error: {e}')
+        except Exception as e:
+            warning(str(e))

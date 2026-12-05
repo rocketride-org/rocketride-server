@@ -55,6 +55,8 @@ The node uses RocketRide's shared Google Cloud credential resolution and request
 
 Grant the credential enough IAM to read and write the documents the agent will touch. Listing collections is not required — see the startup probe under Notes.
 
+Saving the node checks the authentication type and that an uploaded key is present and parses as JSON; it never contacts Google or builds credentials. The credentials are resolved when the pipeline starts.
+
 ## Limitations
 
 Declared `noremote`: this node runs on the local engine host only and is not
