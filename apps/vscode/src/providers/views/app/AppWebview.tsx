@@ -40,9 +40,10 @@ import { base64ToBytes, bytesToBase64 } from 'shared/components/assets/assetsMod
 import { NewAppWizard } from 'shared/tools/appdev/views/new-app/NewAppWizard';
 import { createBusNewAppWizardHost } from 'shared/tools/appdev/views/new-app/newAppWizardBusHost';
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
-import { currentAccountOf } from 'shared/tools/pipelines/developerRequired';
+import type { PreviewSessionPayload } from 'shared/ops/previewOps';
 import { appBuilderViewOf } from '../developerGateViews';
-import { createBuilderMemory, createTakenSessions, sessionIdentityOf } from './builderMemory';
+import { createFeedBacklogs } from './feedBacklogs';
+import type { IFeedBacklog } from './feedBacklogs';
 
 // =============================================================================
 // IDENTITY + WIRING
@@ -51,10 +52,6 @@ import { createBuilderMemory, createTakenSessions, sessionIdentityOf } from './b
 /** The panel's app id — stamped into the served HTML by the host, present
  *  before any script ran. */
 const STAMPED_APP_ID = document.body.dataset.rrApp ?? '';
-
-/** The preview session credentials this webview has taken, for the builder's
- *  next mount after the developer-id gate unmounted it (builderMemory.ts). */
-const TAKEN_SESSIONS = createTakenSessions();
 
 // The staged sign-in resolves when the browser flow lands a session — give
 // it the host's own five-minute window plus slack.
@@ -67,10 +64,19 @@ const LOGIN_TIMEOUT_MS = 6 * 60 * 1000;
 // well inside this ceiling.
 const FEED_BACKLOG = 500;
 
-/** The Console and Errors backlogs, above the developer-id gate's unmount:
- *  those feeds are never replayed, so the builder's next mount takes the
- *  same arrays back (builderMemory.ts). */
-const FEED_BACKLOGS = createBuilderMemory(() => ({ console: [] as ConsoleRow[], errors: [] as AppErrorRow[] }));
+/** The Events, Console and Errors backlogs, above the developer-id gate's
+ *  unmount: those feeds are never replayed, so the builder's next mount takes
+ *  the same arrays back, kept for the identity the HOST reported
+ *  (feedBacklogs.ts). No credential is kept in this webview. */
+const FEED_BACKLOGS = createFeedBacklogs<AppEventRow, ConsoleRow, AppErrorRow>();
+
+/** The backlogs one builder pushes to and replays from. */
+type BuilderBacklog = IFeedBacklog<AppEventRow, ConsoleRow, AppErrorRow>;
+
+// A sign-out drops every backlog at once, whether or not a builder is mounted
+// (the developer-id gate may hold it unmounted): no row outlives the account
+// it was shown to. Registered at load, so it runs before any builder's own.
+ConnectionManager.getInstance().on('shell:logout', () => FEED_BACKLOGS.clear());
 
 // =============================================================================
 // STYLES
@@ -194,7 +200,11 @@ const PreviewInitializing: React.FC<{ status: WatchStatus; subscribeConsole: (fn
 	// Newest console row \u2014 the live "what is it doing" line. The backlog
 	// replay on subscribe lands the latest pre-mount row immediately.
 	const [tail, setTail] = useState<ConsoleRow | null>(null);
-	useEffect(() => subscribeConsole((row) => setTail(row)), [subscribeConsole]);
+	// A new feed (the backlog swapped for another identity): the old tail goes
+	useEffect(() => {
+		setTail(null);
+		return subscribeConsole((row) => setTail(row));
+	}, [subscribeConsole]);
 	// Seconds spent in the CURRENT phase; restarts on every phase change.
 	const [elapsed, setElapsed] = useState(0);
 	useEffect(() => {
@@ -507,14 +517,15 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 		else if (previewLive && (watchStatus.state === 'idle' || watchStatus.state === 'error')) setPreviewLive(false);
 	}, [previewLive, devEntry, watchStatus]);
 	// The extension's auth credential — handed to the preview shell so apps
-	// that require authentication render with a real signed-in session.
-	// Seeded from the webview's memory: one taken before the developer-id
-	// gate unmounted this builder is not sent again (TAKEN_SESSIONS).
-	const [authToken, setAuthToken] = useState(() => TAKEN_SESSIONS.of(stampedAppId, sessionIdentityOf(currentAccountOf(cm))).authToken);
+	// that require authentication render with a real signed-in session. Never
+	// kept across a mount or an identity: the host answers it for the
+	// identity it holds now (host.preview.session, asked below).
+	const [authToken, setAuthToken] = useState('');
 	// The PREVIEW's own session — minted by host.preview.login's separate
 	// PKCE flow, never the window's credential. Its own slot: overwriting
 	// authToken would conflate the two principals this split exists for.
-	const [previewToken, setPreviewToken] = useState(() => TAKEN_SESSIONS.of(stampedAppId, sessionIdentityOf(currentAccountOf(cm))).previewToken);
+	// The host keeps it per app and identity, and answers it the same way.
+	const [previewToken, setPreviewToken] = useState('');
 	// Cache-buster-stripped dev entry — detects dev-server ORIGIN changes
 	// (watch restarts land on new ports; the old container is dead).
 	const prevDevEntryBaseRef = useRef('');
@@ -551,60 +562,95 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 	// the Console afterward shows nothing. Each feed retains a bounded backlog
 	// and replays it on subscribe, mirroring how the watch STATUS is retained
 	// (setWatchStatus) and replayed. The watch feed needs no backlog: its
-	// latest value already lives in component state. The Console and Errors
-	// backlogs are the webview's (FEED_BACKLOGS), not this mount's: the
+	// latest value already lives in component state. The Events, Console and
+	// Errors backlogs are the webview's (FEED_BACKLOGS), not this mount's: the
 	// developer-id gate unmounts the builder, and rows emitted before that
-	// must still be there when it mounts again.
-	const [feedBacklog] = useState(() => FEED_BACKLOGS.of(stampedAppId, sessionIdentityOf(currentAccountOf(cm))));
-	const eventBuffer = useRef<AppEventRow[]>([]);
-	const consoleBuffer = useRef<ConsoleRow[]>(feedBacklog.console);
-	const errorBuffer = useRef<AppErrorRow[]>(feedBacklog.errors);
+	// must still be there when it mounts again. They belong to the identity
+	// the HOST reports (host.preview.session, below): a mount before its
+	// answer takes the app's backlog as it stands, and an answer naming
+	// another identity swaps in a fresh one (adoptBacklog).
+	const backlogRef = useRef<BuilderBacklog>(FEED_BACKLOGS.current(stampedAppId));
+	// Bumped when the backlog is swapped: the feed subscriptions below are
+	// re-made, so every pane drops the rows it drew and replays the new backlog
+	const [feedEpoch, setFeedEpoch] = useState(0);
 
-	// The webview's memory follows the account while this builder is mounted,
-	// not only at its mount: an entry made while the account was not known is
-	// claimed at once by the identity that arrives (before any other identity
-	// could mount and adopt it), and a different known identity moves the
-	// backlogs and the preview credentials to its own, fresh entry. A moment
-	// with no known account changes nothing.
-	useEffect(() => {
-		const follow = (): void => {
-			const identity = sessionIdentityOf(currentAccountOf(cm));
-			if (!identity) return;
-			const backlog = FEED_BACKLOGS.of(stampedAppId, identity);
-			const session = TAKEN_SESSIONS.of(stampedAppId, identity);
-			// The same entry (this identity's, or adopted just now): nothing moves
-			if (backlog.console === consoleBuffer.current) return;
-			consoleBuffer.current = backlog.console;
-			errorBuffer.current = backlog.errors;
-			setAuthToken(session.authToken);
-			setPreviewToken(session.previewToken);
-		};
-		follow();
-		const offs = [cm.on('shell:accountUpdate', follow), cm.on('shell:statusChange', follow), cm.on('shell:login', follow), cm.on('shell:logout', follow)];
-		return () => offs.forEach((off) => off());
-	}, [cm, stampedAppId]);
+	/** Makes this backlog the one the feeds push to and replay from (a no-op for the one in use). */
+	const adoptBacklog = useCallback((next: BuilderBacklog): void => {
+		if (next === backlogRef.current) return;
+		backlogRef.current = next;
+		setFeedEpoch((n) => n + 1);
+	}, []);
 
 	// Push a row into a bounded backlog (oldest dropped past FEED_BACKLOG),
 	// then fan it out to the currently-subscribed listeners. Stable identities
 	// ([] deps) so message handlers can depend on them without churn.
 	const emitEvent = useCallback((row: AppEventRow) => {
-		const buf = eventBuffer.current;
+		const buf = backlogRef.current.events;
 		buf.push(row);
 		if (buf.length > FEED_BACKLOG) buf.shift();
 		for (const fn of eventListeners.current) fn(row);
 	}, []);
 	const emitConsole = useCallback((row: ConsoleRow) => {
-		const buf = consoleBuffer.current;
+		const buf = backlogRef.current.console;
 		buf.push(row);
 		if (buf.length > FEED_BACKLOG) buf.shift();
 		for (const fn of consoleListeners.current) fn(row);
 	}, []);
 	const emitError = useCallback((row: AppErrorRow) => {
-		const buf = errorBuffer.current;
+		const buf = backlogRef.current.errors;
 		buf.push(row);
 		if (buf.length > FEED_BACKLOG) buf.shift();
 		for (const fn of errorListeners.current) fn(row);
 	}, []);
+
+	// ── The preview's credentials, asked of the host ─────────────────────
+	// host.preview.session answers the window's credential and the
+	// preview's own for the identity the HOST holds now, with that identity.
+	// Asked at each mount, on every account change, and after an explicit
+	// Sign In; a sign-out clears both at once. Only the newest ask applies.
+	const sessionAskRef = useRef(0);
+	const askSession = useCallback(
+		(explicit = false): Promise<void> => {
+			const ask = ++sessionAskRef.current;
+			return (cm.request('host.preview.session', { app: stampedAppId } as never) as Promise<PreviewSessionPayload>).then(
+				(session) => {
+					// A newer ask (or a sign-out) answers instead
+					if (ask !== sessionAskRef.current) return;
+					setAuthToken(session.authToken);
+					setPreviewToken(session.previewToken);
+					adoptBacklog(FEED_BACKLOGS.of(stampedAppId, session.identity));
+					// The explicit Sign In's credential bypasses the Inherit Auth gate
+					if (explicit && pendingExplicitLoginRef.current) {
+						pendingExplicitLoginRef.current = false;
+						if (session.previewToken) setExplicitAuthSeq((n) => n + 1);
+					}
+				},
+				() => {
+					/* the host did not answer (the realm still attaching): the next account event asks again */
+				}
+			);
+		},
+		[cm, stampedAppId, adoptBacklog]
+	);
+	useEffect(() => {
+		void askSession();
+		const ask = (): void => void askSession();
+		const offs = [
+			cm.on('shell:accountUpdate', ask),
+			cm.on('shell:login', ask),
+			cm.on('shell:connected', ask),
+			// Signed out: no credential, and no row of the account that left
+			cm.on('shell:logout', () => {
+				sessionAskRef.current += 1;
+				setAuthToken('');
+				setPreviewToken('');
+				pendingExplicitLoginRef.current = false;
+				FEED_BACKLOGS.clear();
+				adoptBacklog(FEED_BACKLOGS.current(stampedAppId));
+			}),
+		];
+		return () => offs.forEach((off) => off());
+	}, [cm, stampedAppId, askSession, adoptBacklog]);
 
 	// ── Server build-status ticker (apaevt_build_status relay) ──────────
 	// Latest word per version is RETAINED (not a backlog): a late-mounted
@@ -715,31 +761,6 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 				const row = payload as AppErrorRow | undefined;
 				if (row) emitError(row);
 			}),
-			// The host's session handoff — a one-shot credential, RETAINED
-			// until applied; this page retracts after taking it.
-			cm.subscribe(`preview:app:${appId}:session`, (snap) => {
-				const session = snap as { token?: string; source?: 'window' | 'preview' } | undefined;
-				if (!session?.token) return;
-				cm.publish(`preview:app:${appId}:session`, undefined);
-				// Retracted, so never sent again: kept in the webview's memory
-				// for a mount after the developer-id gate (TAKEN_SESSIONS)
-				TAKEN_SESSIONS.take(appId, sessionIdentityOf(currentAccountOf(cm)), session.source === 'preview' ? 'preview' : 'window', session.token);
-				// TWO credentials ride this lane, routed by source: the
-				// WINDOW handoff (panel open — inherit-gated slot) and the
-				// PREVIEW's own sign-in (host.preview.login — delivered
-				// regardless of the Inherit Auth checkbox: the user just
-				// asked for it). Absent source reads as 'window' (the
-				// original publisher).
-				if (session.source === 'preview') {
-					setPreviewToken(session.token);
-					if (pendingExplicitLoginRef.current) {
-						pendingExplicitLoginRef.current = false;
-						setExplicitAuthSeq((n) => n + 1);
-					}
-				} else {
-					setAuthToken(session.token);
-				}
-			}),
 			// Platform events, derived realm-locally from the mirror's
 			// shell:event re-emission: the Events pane rows, the server build
 			// feed + status ticker, the deploy-changed signal, and the
@@ -828,19 +849,23 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 				// dead here — ACK immediately to cancel it). An explicit Sign
 				// In click authenticates the preview even with Inherit Auth
 				// off: the checkbox governs AUTOMATIC inheritance only. The op
-				// resolves when the browser flow lands a session; the credential
-				// itself arrives on the app's retained :session topic.
+				// resolves when the browser flow lands a session, which the host
+				// keeps for this app and identity; the explicit ask then takes it.
 				(e.source as Window | null)?.postMessage({ type: 'rrdev:loginPending' }, e.origin);
 				pendingExplicitLoginRef.current = true;
-				void cm.request('host.preview.login', { app: stampedAppId } as never, { timeoutMs: LOGIN_TIMEOUT_MS }).catch(() => {
-					/* sign-in abandoned — the preview keeps its prompt */
-				});
+				void cm.request('host.preview.login', { app: stampedAppId } as never, { timeoutMs: LOGIN_TIMEOUT_MS }).then(
+					() => askSession(true),
+					() => {
+						/* sign-in abandoned — the preview keeps its prompt */
+					}
+				);
 			} else if (data?.type === 'rrdev:signedOut') {
-				// The preview user signed out: drop the panel's preview session,
-				// or the next devReady handshake would resurrect it and make
-				// sign-out impossible to test.
+				// The preview user signed out: drop the panel's preview session
+				// here and in the host (host.preview.signOut), or the next
+				// devReady handshake (or the next ask) would resurrect it and
+				// make sign-out impossible to test.
 				setPreviewToken('');
-				TAKEN_SESSIONS.dropPreview(stampedAppId, sessionIdentityOf(currentAccountOf(cm)));
+				cm.emitOp('host.preview.signOut', { app: stampedAppId } as never);
 				pendingExplicitLoginRef.current = false;
 			} else if (data?.type === 'shell:devConsole' && data.text !== undefined) {
 				const row: ConsoleRow = { time: stamp(), level: data.level ?? 'log', text: `[preview] ${data.text}` };
@@ -853,34 +878,39 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 		window.addEventListener('message', onWindowMessage);
 		return () => window.removeEventListener('message', onWindowMessage);
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- cm is a singleton
-	}, [previewUrl, proxyPreviewUrl, emitConsole, emitError]);
+	}, [previewUrl, proxyPreviewUrl, emitConsole, emitError, askSession]);
 
 	/** One typed host-op round trip (the bus correlates — no requestId). */
 	const req = useCallback(<T,>(op: string, params: unknown): Promise<T> => cm.request(op, params as never) as Promise<T>, [cm]);
 
-	// Feed subscriptions — STABLE identities, deliberately hoisted out of the
-	// host memo: the accountSeq re-mint must re-run org-scoped data effects,
-	// but a feed resubscription replays the retained backlog into panes that
-	// already rendered it (duplicate log rows). Stable functions keep the
-	// panes' [host.subscribeX]-keyed effects from re-firing. A new subscriber
-	// still receives the backlog first (rows emitted before it mounted), then
-	// the live stream — so a late-opened Console/Errors pane shows the full
-	// history instead of starting blank.
+	// Feed subscriptions — hoisted out of the host memo, and STABLE except
+	// across a backlog swap (feedEpoch): the accountSeq re-mint must re-run
+	// org-scoped data effects, but a feed resubscription replays the backlog
+	// into panes that already rendered it, so the functions are re-made only
+	// when the backlog itself changed (another identity, a sign-out) — then
+	// every pane drops the rows it drew and replays the new backlog (the
+	// panes reset on a new subscription: DesignView, PreviewInitializing). A
+	// new subscriber receives the backlog first (rows emitted before it
+	// mounted), then the live stream — so a late-opened Console/Errors pane
+	// shows the full history instead of starting blank.
 	const subscribeEvents = useCallback((fn: (row: AppEventRow) => void) => {
-		for (const r of eventBuffer.current) fn(r);
+		for (const r of backlogRef.current.events) fn(r);
 		eventListeners.current.add(fn);
 		return () => eventListeners.current.delete(fn);
-	}, []);
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- re-made per backlog swap only
+	}, [feedEpoch]);
 	const subscribeConsole = useCallback((fn: (row: ConsoleRow) => void) => {
-		for (const r of consoleBuffer.current) fn(r);
+		for (const r of backlogRef.current.console) fn(r);
 		consoleListeners.current.add(fn);
 		return () => consoleListeners.current.delete(fn);
-	}, []);
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- re-made per backlog swap only
+	}, [feedEpoch]);
 	const subscribeErrors = useCallback((fn: (row: AppErrorRow) => void) => {
-		for (const r of errorBuffer.current) fn(r);
+		for (const r of backlogRef.current.errors) fn(r);
 		errorListeners.current.add(fn);
 		return () => errorListeners.current.delete(fn);
-	}, []);
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- re-made per backlog swap only
+	}, [feedEpoch]);
 	const subscribeWatch = useCallback((fn: (status: WatchStatus) => void) => {
 		watchListeners.current.add(fn);
 		return () => watchListeners.current.delete(fn);
@@ -1035,9 +1065,9 @@ const AppDocRoot: React.FC = () => {
 	React.useEffect(() => announceFramePresence('apps', ConnectionManager.getInstance()), []);
 	// The account loading, or no developer id (SaaS): the gate in place of
 	// the builder and the wizard; nothing deploys or publishes until it is set.
-	// The builder unmounts behind it; the preview's session credentials it
-	// took, and its Console and Errors backlogs, live on in this webview's
-	// memory (TAKEN_SESSIONS, FEED_BACKLOGS) for its next mount
+	// The builder unmounts behind it: its Events, Console and Errors backlogs
+	// live on in this webview's memory (FEED_BACKLOGS) for its next mount,
+	// and the preview's credentials are asked of the host again then
 	const developerGate = useDeveloperIdGate();
 	if (appBuilderViewOf(developerGate !== null) === 'gate') return developerGate;
 	return (

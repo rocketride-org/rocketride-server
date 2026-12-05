@@ -65,9 +65,10 @@ export function pipelineEditorViewOf(gateShown: boolean, stateArrived: boolean):
 /**
  * The App Builder webview's view (the builder and the New App wizard alike).
  * The frame unmounts behind a later gate (its dialogs and popups go with
- * it); the preview's session credentials it took are kept in the webview's
- * memory for its next mount, with its Console and Errors backlogs
- * (AppWebview's TAKEN_SESSIONS and FEED_BACKLOGS, builderMemory.ts).
+ * it); its Events, Console and Errors backlogs are kept in the webview's
+ * memory for its next mount (AppWebview's FEED_BACKLOGS, feedBacklogs.ts),
+ * and the preview's credentials are asked of the host again then
+ * (host.preview.session): the webview keeps none.
  *
  * @param gateShown - The gate answered with an element.
  * @returns The gate, or the apps frame.

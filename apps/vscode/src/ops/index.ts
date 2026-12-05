@@ -55,7 +55,7 @@ export function registerVscodeOps(busHost: BusHost, context: vscode.ExtensionCon
 	registerVscodePreviewOps(busHost.rootBus, {
 		context,
 		connectionManager: busHost.connectionManager,
-		retained: busHost.retained,
+		onSignOut: (listener) => busHost.onSignOut(listener),
 	});
 	return registerVscodeSettingsOps(busHost.rootBus, {
 		context,

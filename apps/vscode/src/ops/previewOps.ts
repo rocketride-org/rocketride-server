@@ -33,10 +33,10 @@ import { getDevSessionManager } from '../appdev/devSessionManager';
 import { deployApp } from '../appdev/publish';
 import { getLogger } from '../shared/util/output';
 import { signInPreview } from '../auth/previewAuth';
+import { PREVIEW_TOKENS, followHost, previewSessionOf, sessionIdentityOf } from '../appdev/previewSessions';
 import { ConfigManager } from '../config';
 import { registerOpHandlers } from 'shell/src/ops/busOps';
 import type { IOpBus, OpImplTable } from 'shell/src/ops/busOps';
-import type { IRetainedRegistry } from 'shell/src/ops/retained';
 import type { PreviewHostOpMap, AppBuilderLoadPayload } from 'shared/ops/previewOps';
 
 /** Longest wait for each server check before a move: a silent server fails
@@ -47,10 +47,13 @@ const SERVER_CHECK_TIMEOUT_MS = 10_000;
 interface IAppBuilderOpsDeps {
 	context: vscode.ExtensionContext;
 	connectionManager: ConnectionManager;
-	/** The root's retained registry — the login op republishes the app's
-	 *  one-shot :session credential there. */
-	retained: IRetainedRegistry;
+	/** Subscribes to the host's sign-out edge (BusHost.onSignOut): the
+	 *  preview tokens are dropped on it. Returns the unsubscribe. */
+	onSignOut: (listener: () => void) => () => void;
 }
+
+/** The host connection events after which the preview tokens follow the host's identity. */
+const IDENTITY_EVENTS = ['shell:accountUpdate', 'shell:connected', 'shell:disconnected', 'shell:statusChange'] as const;
 
 /**
  * Registers the App Builder's host verbs.
@@ -60,7 +63,23 @@ interface IAppBuilderOpsDeps {
  * @returns Unregister-all function.
  */
 export function registerVscodePreviewOps(bus: IOpBus, deps: IAppBuilderOpsDeps): () => void {
-	const { context, connectionManager, retained } = deps;
+	const { context, connectionManager, onSignOut } = deps;
+
+	/** The host's identity now (user and organization): '' when not connected or signed out. */
+	const identityNow = (): string => (connectionManager.isConnected() ? sessionIdentityOf(connectionManager.getClient()?.getAccountInfo()) : '');
+
+	// The preview tokens follow the host: another known identity drops every
+	// token minted under the last one, and the sign-out edge drops them all
+	const unfollow = followHost(PREVIEW_TOKENS, {
+		identity: identityNow,
+		onIdentityEvent: (listener) => {
+			for (const event of IDENTITY_EVENTS) connectionManager.on(event, listener);
+			return () => {
+				for (const event of IDENTITY_EVENTS) connectionManager.off(event, listener);
+			};
+		},
+		onSignOut,
+	});
 
 	/** The app's workspace binding, or throws the standard unbound error. */
 	const resolveApp = async (appId: string): Promise<ScannedApp> => {
@@ -173,18 +192,30 @@ export function registerVscodePreviewOps(bus: IOpBus, deps: IAppBuilderOpsDeps):
 			// the EXTENSION's session is never read, written, or replaced.
 			// A developer testing their app's sign-in can use any account,
 			// repeatedly, while this window stays signed in as themselves.
-			// The minted session key travels ONLY down this app's retained
-			// :session lane (one-shot — the consuming page retracts after
-			// applying, the pipeline oauth pattern); the preview shell keeps
-			// it frame-local, so preview sign-in/out and window sign-in/out
-			// stay fully independent.
+			// The minted session key stays HERE, kept for this app under the
+			// identity the host held when the flow started (PREVIEW_TOKENS);
+			// the page asks host.preview.session for it once this resolves.
+			// The preview shell keeps it frame-local, so preview sign-in/out
+			// and window sign-in/out stay fully independent.
+			const identity = identityNow();
 			try {
 				const token = await signInPreview(ConfigManager.getInstance().getEffectiveCloudUrl());
-				if (token) retained.publish(`preview:app:${p.app}:session`, { token, source: 'preview' });
+				// The host's identity moved during the browser flow: kept for no one
+				if (token && identityNow() === identity) PREVIEW_TOKENS.set(p.app, identity, token);
 			} catch (err) {
 				// Abandoned or rejected — the preview keeps its prompt.
 				getLogger().output(`[appdev] preview sign-in did not complete: ${err}`);
 			}
+		},
+
+		'host.preview.session': (p) =>
+			// The window's credential is read now, for the identity held now;
+			// the preview's own token only when it was minted for that identity
+			previewSessionOf({ identity: identityNow, windowCredential: () => connectionManager.resolveAuthCredential() }, PREVIEW_TOKENS, p.app),
+
+		'host.preview.signOut': async (p) => {
+			// The preview user signed out inside the preview: its token goes
+			PREVIEW_TOKENS.dropApp(p.app);
 		},
 
 		'host.preview.deploy': async (p) => {
@@ -364,5 +395,9 @@ export function registerVscodePreviewOps(bus: IOpBus, deps: IAppBuilderOpsDeps):
 		},
 	};
 
-	return registerOpHandlers<PreviewHostOpMap>(bus, impls);
+	const unregister = registerOpHandlers<PreviewHostOpMap>(bus, impls);
+	return () => {
+		unregister();
+		unfollow();
+	};
 }
