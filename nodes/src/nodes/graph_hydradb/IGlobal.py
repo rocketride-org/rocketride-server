@@ -30,12 +30,11 @@ key on teardown. Building the client performs no network I/O.
 
 from __future__ import annotations
 
-import os
 from typing import Optional
 
 from rocketlib import IGlobalBase
 
-from .hydradb_client import DEFAULT_BASE_URL, HydraDBClient
+from .hydradb_client import HydraDBClient
 
 
 class IGlobal(IGlobalBase):
@@ -67,19 +66,6 @@ class IGlobal(IGlobalBase):
         base_url = config.base_url.strip()
         if not base_url:
             raise ValueError('hydradb.base_url is blank: set the API URL, or leave it at its default')
-
-        # Upgrade guard: the node used to take its endpoint from HYDRA_DB_BASE_URL in the
-        # engine's environment. An engine that still sets it to another endpoint, under a
-        # control left at the public default, means a private deployment this control would
-        # now leave for the public API, key and memories included. Refuse instead, naming
-        # the field to set. The variable is read only to refuse, never to route a call
-        legacy = os.environ.get('HYDRA_DB_BASE_URL', '').strip().rstrip('/')
-        if legacy and legacy != DEFAULT_BASE_URL and base_url.rstrip('/') == DEFAULT_BASE_URL:
-            raise ValueError(
-                'HYDRA_DB_BASE_URL is set on this engine, but the node no longer reads it: set the '
-                "node's API URL (hydradb.base_url) to that endpoint, or unset the variable to use "
-                'the public HydraDB API'
-            )
 
         self.client = HydraDBClient(config.api_key.strip(), self.database, base_url=base_url)
 

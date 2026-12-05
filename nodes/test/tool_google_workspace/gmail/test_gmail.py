@@ -207,6 +207,12 @@ def test_message_list_max_results_float_rejected_not_truncated():
 # ---------------------------------------------------------------------------
 
 
+def _set_oauth_broker(monkeypatch, value):
+    """Put ``--oauth-broker=<value>`` (the server's RR_OAUTH_BROKER_URL) on the command line; None takes it off."""
+    argv = [a for a in sys.argv if not a.startswith('--oauth-broker=')]
+    monkeypatch.setattr(sys, 'argv', argv + ([f'--oauth-broker={value}'] if value else []))
+
+
 def test_refresh_url_accepts_trusted_broker():
     url = 'https://oauth2.rocketride.ai/refresh'
     assert gmail_client.resolve_refresh_url(url) == url
@@ -236,8 +242,9 @@ def test_refresh_url_rejects_non_string():
         gmail_client.resolve_refresh_url({'url': 'https://oauth2.rocketride.ai'})
 
 
-def test_refresh_url_env_override_adds_host(monkeypatch):
-    monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'https://broker.internal.example')
+def test_refresh_url_server_broker_adds_host(monkeypatch):
+    # The server hands its RR_OAUTH_BROKER_URL to the task as --oauth-broker
+    _set_oauth_broker(monkeypatch, 'https://broker.internal.example')
     url = 'https://broker.internal.example/refresh'
     assert gmail_client.resolve_refresh_url(url) == url
     # Built-in hosts still allowed alongside the override.

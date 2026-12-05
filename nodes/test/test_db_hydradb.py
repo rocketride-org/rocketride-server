@@ -334,19 +334,18 @@ def test_iglobal_defaults_to_the_public_api_without_a_legacy_endpoint(node, monk
     assert g.client.base_url == 'https://api.hydradb.com'
 
 
-def test_iglobal_refuses_to_leave_a_legacy_private_endpoint_for_the_public_api(node, monkeypatch):
-    """An engine still setting HYDRA_DB_BASE_URL elsewhere, with the node at the default, refuses to start.
+def test_iglobal_ignores_a_legacy_endpoint_variable(node, monkeypatch):
+    """HYDRA_DB_BASE_URL naming another endpoint is not read: the node starts on its configured API URL.
 
-    Before the API URL was a field, that variable routed every control to a private deployment;
-    silently sending the key and memories to the public API instead would be worse than stopping.
+    Refusing a pipe while that variable is set is the server's pre-launch check now; the node
+    reads its config, never the environment.
     """
     monkeypatch.setenv('HYDRA_DB_BASE_URL', 'https://hydradb.example.internal/')
     g = node.iglobal_mod.IGlobal()
     g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'api_key': 'k', 'database': 'acme'})
-    with pytest.raises(ValueError, match='HYDRA_DB_BASE_URL is set on this engine'):
-        g.beginGlobal()
+    g.beginGlobal()
+    assert g.client.base_url == 'https://api.hydradb.com'
 
-    # Setting the node's API URL is the way forward; the variable is then only ignored.
     # A fresh global: a global resolves its config once
     g = node.iglobal_mod.IGlobal()
     g.glb = SimpleNamespace(

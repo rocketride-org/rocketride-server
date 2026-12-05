@@ -55,6 +55,9 @@ if TYPE_CHECKING:
 #: The most parse configurations one IGlobal keeps a client for; the least recently used goes first.
 MAX_PARSERS = 4
 
+#: Why the node will not start without a key.
+NO_API_KEY = "LlamaParse: no API key: set the node's API key."
+
 
 class IGlobal(IGlobalBase):
     """Global state: the API key, the parse lock and the LlamaParse clients the calls have asked for."""
@@ -70,8 +73,13 @@ class IGlobal(IGlobalBase):
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
         depends(requirements)
 
-        # The resolved config: the API key is required by the schema
-        self._api_key = self.config.api_key
+        # The resolved config: the API key is required by the schema. A blank one is
+        # refused here, before any client is built: LlamaParse given no key reads
+        # LLAMA_CLOUD_API_KEY from the environment (R424)
+        api_key = str(self.config.api_key or '').strip()
+        if not api_key:
+            raise ValueError(NO_API_KEY)
+        self._api_key = api_key
 
         # Parsing is serialised on the parse lock; the cache has its own
         self._parserLock = threading.Lock()

@@ -36,7 +36,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from hosting import HOSTED_FLAG, SHARED_HOST_FLAG
+from hosting import HOSTED_FLAG, MEDIA_FFMPEG_FLAG, MEDIA_FFMPEG_TIMEOUT_FLAG, OAUTH_BROKER_FLAG, SHARED_HOST_FLAG
 
 # Task subprocesses of a hosted engine get these flags on their command line
 # (see the hosting module): --hosted always, --shared-host when the task shares
@@ -62,6 +62,15 @@ class LaunchSpec:
     args: List[str] = field(default_factory=list)
     # The model server address EAS was started with, if any
     modelserver: Optional[str] = None
+    # The server's own settings a task needs, read from the server's environment
+    # (ai.common.server_env): no task gets them in its environment, each rides
+    # its own flag (see the hosting module). None leaves the flag off
+    # The operator's self-hosted OAuth broker (RR_OAUTH_BROKER_URL): --oauth-broker=
+    oauth_broker: Optional[str] = None
+    # The FFmpeg executable the media nodes run (RR_MEDIA_FFMPEG): --media-ffmpeg=
+    media_ffmpeg: Optional[str] = None
+    # The bound on each FFmpeg encode, as text (RR_MEDIA_FFMPEG_TIMEOUT): --media-ffmpeg-timeout=
+    media_ffmpeg_timeout: Optional[str] = None
     # The engine is hosted (--saas): the task gets --hosted
     hosted: bool = False
     # The task shares the engine's host: it gets --shared-host
@@ -102,6 +111,14 @@ def task_argv(
         args.append(CONST_SHARED_HOST_CHILD_FLAG)
     if modelserver:
         args.append(f'--modelserver={modelserver}')
+    # The server's settings for its tasks, each only when the operator set it
+    for flag, value in (
+        (OAUTH_BROKER_FLAG, spec.oauth_broker),
+        (MEDIA_FFMPEG_FLAG, spec.media_ffmpeg),
+        (MEDIA_FFMPEG_TIMEOUT_FLAG, spec.media_ffmpeg_timeout),
+    ):
+        if value:
+            args.append(f'{flag}{value}')
     args.extend(spec.args)
     return args
 

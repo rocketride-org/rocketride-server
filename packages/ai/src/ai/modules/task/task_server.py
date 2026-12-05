@@ -4882,7 +4882,8 @@ class TaskServer(DAPBase):
                 TASK_AUTH_REQUIRED naming every node no keyring row can be
                 chosen for.
             OutOfCreditsError: A dev run whose org may not spend.
-            ValueError: The hosted policy refuses the spec, or a node's
+            ValueError: A pre-launch refusal (a node's variable still set on
+                the engine, or the hosted policy) refuses the spec, or a node's
                 credential cannot be served (no egress proxy, a type the
                 proxy does not know).
             PermissionError: A database the spec uses is denied, or a spec on
@@ -4964,9 +4965,11 @@ class TaskServer(DAPBase):
         except CallerConfigError as exc:
             raise TaskError(TaskError.INVALID_ARGUMENT, f'The pipeline cannot start: {exc}', field=exc.path) from exc
 
-        # Step 7: the hosted policy (nosaas nodes, the stdio MCP transport)
-        # holds for EVERY control before it holds an engine, a warm one
-        # included: an engine's own start checked its first control only
+        # Step 7: the pre-launch refusals hold for EVERY control before it holds
+        # an engine, a warm one included (an engine's own start checked its first
+        # control only): on every engine, a node whose engine environment still
+        # sets a variable it once read (R427); on a hosted one, the hosted policy
+        # (nosaas nodes, the stdio MCP transport)
         refusal = hosted_refusal(resolve_pipeline_env(control.pipeline, control.env))
         if refusal:
             raise ValueError(refusal)

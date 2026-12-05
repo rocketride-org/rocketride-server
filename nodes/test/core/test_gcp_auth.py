@@ -212,6 +212,17 @@ def test_get_gcp_credentials_adc_failure():
             get_gcp_credentials(config)
 
 
+@pytest.mark.parametrize('flag', ['--hosted', '--shared-host'])
+def test_adc_is_refused_on_a_hosted_engine_or_the_engines_own_host(monkeypatch, flag):
+    # The host's own Google Cloud identity is the platform's there, never a pipe's: refused before
+    # google-auth is asked, by the task's flags, never an environment variable
+    monkeypatch.setattr(sys, 'argv', [*sys.argv, flag])
+    with patch('google.auth.default') as mock_default:
+        with pytest.raises(GCPAuthError, match="engine host's own Google Cloud identity"):
+            get_gcp_credentials({'authType': 'adc'})
+    mock_default.assert_not_called()
+
+
 def test_get_gcp_credentials_service_account_missing_key():
     config = {'authType': 'service_account'}
     with pytest.raises(GCPAuthError, match='Service Account JSON key is required'):

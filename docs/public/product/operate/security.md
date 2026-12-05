@@ -41,7 +41,10 @@ Each running pipeline is a separate engine process (a task). A task does not
 inherit the engine's full environment, only an allowlist:
 
 - process basics: `PATH`, `HOME`, locale, TLS and proxy settings
-- interpreter and ML runtime settings (`PYTHON*`, `HF_*`, `CUDA_*`, and similar)
+- interpreter and ML runtime settings (`PYTHON*`, `HF_*`, `CUDA_*`, and similar),
+  except the Hugging Face tokens (`HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`,
+  `HUGGINGFACE_HUB_TOKEN`, `HF_API_TOKEN`), which pass only when you opt them
+  in with `RR_SUBPROCESS_ENV`
 - every `ROCKETRIDE_` variable except three the engine removes:
   `ROCKETRIDE_DB_DSNS`, `ROCKETRIDE_DB_DSN`, and `ROCKETRIDE_DB_RESOLVE_ERROR`.
   A task that uses a RocketRide database node then gets `ROCKETRIDE_DB_DSNS`,
@@ -52,20 +55,41 @@ inherit the engine's full environment, only an allowlist:
   `ROCKETRIDE_` is the pipelines' and the clients' namespace; the engine's own
   settings are `RR_` names, which a task does not get unless listed below.
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
-  `RR_OAUTH_BROKER_URL`, `RR_PROC_PRIVATE`, `RR_DUMPABLE`, `RR_MOCK` (test servers only),
-  `MEDIA_TOOLKIT_FFMPEG`, `AWS_*`, and the API-key fallbacks individual node
-  pages document (such as `OPENAI_API_KEY`). The object store and its secret,
-  the engine's address, its API key and the fetch-URL signing key stay in the
-  engine: a task's files and state go through it.
+  `RR_PROC_PRIVATE`, `RR_DUMPABLE` and `RR_MOCK` (test servers only). No
+  provider API key passes (such as `OPENAI_API_KEY`): a node takes its key from
+  its connection or its settings, never from the environment.
+  The object store and its secret, the engine's address, its API key and the
+  fetch-URL signing key stay in the engine: a task's files and state go
+  through it.
 
 Pipeline code can read everything on that list. Any other engine setting stays
 in the engine.
 
-An engine started with a retired `ROCKETRIDE_` spelling of one of its own
-settings refuses to start and names the replacement (`ROCKETRIDE_MOCK` is now
-`RR_MOCK`; the data-core provisioner's `ROCKETRIDE_DB_BROKER_URL` and
+No `AWS_*` variable reaches a task by default: the engine's AWS identity
+(boto3's environment chain: keys, profile, web-identity role, container
+credentials) is the engine's, not a pipeline's. On a self-hosted engine you
+can opt names in with `RR_SUBPROCESS_ENV` (`AWS_REGION`, or `AWS_*`). A
+hosted engine, and any task that shares the engine's host, never passes the
+AWS identity variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+`AWS_SESSION_TOKEN`, `AWS_PROFILE`, `AWS_SHARED_CREDENTIALS_FILE`,
+`AWS_CONFIG_FILE`, `AWS_ROLE_ARN`, `AWS_WEB_IDENTITY_TOKEN_FILE` and the
+`AWS_CONTAINER_*` credential variables) or the Hugging Face tokens, even when
+`RR_SUBPROCESS_ENV` names them.
+
+Three server settings reach a task without being in its environment. The
+server reads `RR_OAUTH_BROKER_URL` (a self-hosted OAuth broker),
+`RR_MEDIA_FFMPEG` (the FFmpeg executable the media nodes run) and
+`RR_MEDIA_FFMPEG_TIMEOUT` (the bound on each FFmpeg encode, in seconds) from
+its own environment and hands each to every task as a command-line flag; no
+task sees them in its environment.
+
+An engine started with a retired spelling of one of its own settings refuses
+to start and names the replacement (`ROCKETRIDE_MOCK` is now `RR_MOCK`; the
+data-core provisioner's `ROCKETRIDE_DB_BROKER_URL` and
 `ROCKETRIDE_DB_BROKER_TOKEN` are now `RR_DB_BROKER_URL` and
-`RR_DB_BROKER_TOKEN`). A standalone engine's API key is `RR_APIKEY`; `ROCKETRIDE_APIKEY`
+`RR_DB_BROKER_TOKEN`; the media toolkit's `MEDIA_TOOLKIT_FFMPEG` and
+`ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT` are now `RR_MEDIA_FFMPEG` and
+`RR_MEDIA_FFMPEG_TIMEOUT`). A standalone engine's API key is `RR_APIKEY`; `ROCKETRIDE_APIKEY`
 is what a client sends, and an engine that has it but not `RR_APIKEY` refuses
 to start.
 
@@ -80,7 +104,9 @@ Five of the engine's own settings never reach a task, whatever
 `RR_APIKEY`, `RR_MCP_ENGINE_AUTH`, `RR_DATACORE_GRANT_KEY`,
 `RR_DB_BROKER_TOKEN` and `RR_DB_BROKER_URL` (a URL may carry credentials).
 The broker's retired `ROCKETRIDE_DB_BROKER_URL` and
-`ROCKETRIDE_DB_BROKER_TOKEN` spellings never reach a task either.
+`ROCKETRIDE_DB_BROKER_TOKEN` spellings never reach a task either. On a hosted
+engine, and for a task that shares the engine's host, the same holds for the
+engine's AWS identity variables and Hugging Face tokens listed above.
 
 Set them in the engine's own environment or its `.env` file. Pipelines cannot
 change `RR_` variables.

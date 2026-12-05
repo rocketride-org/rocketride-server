@@ -28,6 +28,15 @@ import importlib.util
 import json
 from typing import Any, Callable, Optional, Tuple
 
+from hosting import is_hosted, is_shared_host
+
+#: Why Application Default Credentials are refused on a hosted engine or the engine's own host: they are the
+#: host's identity, which no pipe may use there. Fixed, it names no value.
+ADC_REFUSED_ON_A_SHARED_HOST = (
+    "Application Default Credentials are the engine host's own Google Cloud identity, which a pipe never uses "
+    "on RocketRide Cloud: set the node's Authentication Type to Service Account JSON and upload the key."
+)
+
 # Default scope when callers omit one. Service-account credentials require an
 # explicit scope set; without it google-auth leaves requires_scopes=True and
 # client refresh fails. ADC also accepts this when passed to google.auth.default.
@@ -114,7 +123,11 @@ def get_gcp_credentials(config: dict, scopes: Optional[list[str]] = None) -> Tup
 
         return creds, project_id
 
-    # Step 3: otherwise Application Default Credentials
+    # Step 3: otherwise Application Default Credentials, the host's own Google Cloud identity. On a hosted
+    # engine, or in a task on the engine's host, that identity is the platform's, never a pipe's: refused
+    # there (the GCP twin of R436; the --hosted and --shared-host flags, never an environment variable)
+    if is_hosted() or is_shared_host():
+        raise GCPAuthError(ADC_REFUSED_ON_A_SHARED_HOST)
     try:
         import google.auth
     except ImportError:

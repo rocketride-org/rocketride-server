@@ -89,6 +89,8 @@ from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.dap import DAPBase, DAPClient, TransportWebSocket
 from ai.common.node_config import resolve_node_config
 from ai.common.rocketride_db import DB_PROVIDERS, db_target, dsn_key, exposes_public_endpoint
+from ai.common.server_env import media_ffmpeg, media_ffmpeg_timeout, oauth_broker_url
+from hosting import MEDIA_FFMPEG_FLAG, MEDIA_FFMPEG_TIMEOUT_FLAG, MODEL_SERVER_FLAG, OAUTH_BROKER_FLAG
 from ai.modules.task import node_store
 from ai.modules.task.pipeflow import apply_pipeflow_event
 from ai.modules.task.run_log import RunLogWriter
@@ -278,15 +280,17 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         'PROCESSOR_IDENTIFIER',
         'PROCESSOR_LEVEL',
         'PROCESSOR_REVISION',
-        # RocketRide services the child reaches itself: its own web server's
-        # CORS policy and the OAuth broker the Google/Microsoft nodes dial
-        # directly. The object store, its secret, the public address and the
-        # fetch-URL signing key stay behind: a node's files go through the
-        # server (self.files, plan 5.7), which signs its links, and so does a
-        # node's state, whose store (Redis on a hosted engine) the child never
-        # reaches either.
+        # The RocketRide service the child reaches itself: its own web
+        # server's CORS policy. The OAuth broker (RR_OAUTH_BROKER_URL) and the
+        # media toolkit's FFmpeg (RR_MEDIA_FFMPEG, RR_MEDIA_FFMPEG_TIMEOUT) are
+        # the server's settings, which it hands the task as flags
+        # (LaunchSpec, rocketlib's hosting; R427): a node reads its connection
+        # and its config, never an environment variable. The object store, its
+        # secret, the public address and the fetch-URL signing key stay
+        # behind: a node's files go through the server (self.files, plan 5.7),
+        # which signs its links, and so does a node's state, whose store
+        # (Redis on a hosted engine) the child never reaches either.
         'RR_CORS_ORIGINS',
-        'RR_OAUTH_BROKER_URL',
         # Operator opt-in that makes task processes hide their /proc entries
         # (ai.proc_privacy); non-secret, and tasks must see it to act on it
         'RR_PROC_PRIVATE',
@@ -297,27 +301,17 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         # The test-mock module directory (test servers only): node.py puts it
         # first on sys.path; a pipeline's avoidMocks removes it below
         'RR_MOCK',
-        # Executable override for the media toolkit nodes
-        'MEDIA_TOOLKIT_FFMPEG',
-        # Bare names individual node READMEs document as engine-host fallbacks
-        # for their API keys (directly, or through the vendor SDK's own
-        # default). New nodes should read ROCKETRIDE_* instead. EXA_API_KEY
-        # and CRUSTDATA_API_KEY no longer pass: no node reads them, and the
-        # Exa and Crustdata keys are Agent Connections connections' (R290).
-        'OPENAI_API_KEY',
-        'ELEVENLABS_API_KEY',
-        'RIME_API_KEY',
-        'NOTION_API_KEY',
-        'MEM0_API_KEY',
-        'COGNEE_API_KEY',
-        'HYDRA_DB_API_KEY',
-        'HYDRA_DB_BASE_URL',
-        'HOTDATA_API_KEY',
-        'HOTDATA_WORKSPACE',
-        'HOTDATA_DATABASE_ID',
-        'LASER_CONNECTION_STRING',
-        'XTRACE_API_KEY',
-        'XTRACE_ORG_ID',
+        # No provider API key passes (R427): a node takes its key from its
+        # connection or its config, never from the engine's environment, and
+        # refuses a blank one in its own words, so no vendor SDK falls back to
+        # its own variable. The bare names this list once carried as
+        # engine-host fallbacks (OPENAI_API_KEY, ELEVENLABS_API_KEY,
+        # RIME_API_KEY, NOTION_API_KEY, MEM0_API_KEY, COGNEE_API_KEY,
+        # HYDRA_DB_API_KEY, HYDRA_DB_BASE_URL, HOTDATA_*, LASER_CONNECTION_STRING,
+        # XTRACE_*; EXA_API_KEY and CRUSTDATA_API_KEY before them, R290) reach
+        # a task only by the operator's RR_SUBPROCESS_ENV opt-in. An engine
+        # still setting HYDRA_DB_BASE_URL is refused before launch
+        # (CONST_ENGINE_ENV_REFUSALS).
     }
 )
 
@@ -333,11 +327,14 @@ CONST_SUBPROCESS_ENV_PREFIXES = (
     # Locale and XDG base dirs
     'LC_',
     'XDG_',
-    # boto3's environment chain (static keys, or the web-identity role
-    # Kubernetes injects), which the AWS nodes fall back to when their own
-    # config names no keys
-    'AWS_',
-    # ML runtime caches and thread tuning
+    # No 'AWS_': boto3's environment chain (static keys, or the web-identity
+    # role Kubernetes injects), which the AWS nodes fall back to when their own
+    # config names no keys, is the engine's identity, and the engine's identity
+    # no longer reaches a task by default (R436). A self-hosted operator opts
+    # names in through RR_SUBPROCESS_ENV (by name, or 'AWS_*'); a hosted or
+    # shared-host engine never passes CONST_SUBPROCESS_ENV_AWS_IDENTITY.
+    # ML runtime caches and thread tuning; the Hugging Face tokens among these
+    # names pass only by opt-in (CONST_SUBPROCESS_ENV_HF_TOKENS)
     'HF_',
     'HUGGINGFACE_',
     'TRANSFORMERS_',
@@ -392,19 +389,83 @@ CONST_SUBPROCESS_ENV_NEVER = frozenset(
 )
 
 
-def filter_subprocess_env(environ: Mapping[str, str]) -> Dict[str, str]:
+# The cloud identity the engine itself runs as: boto3's environment chain
+# (static keys, a profile and its files, the web-identity role Kubernetes
+# injects, the container credentials endpoint and its token). With the 'AWS_'
+# prefix gone none of it reaches a task by default; a self-hosted operator may
+# opt names in, but a hosted or shared-host engine never passes them, whatever
+# RR_SUBPROCESS_ENV says: there the engine's identity is the platform's, and
+# pipeline code holding it could act as the platform in its cloud account (R436).
+CONST_SUBPROCESS_ENV_AWS_IDENTITY = frozenset(
+    {
+        'AWS_ROLE_ARN',
+        'AWS_WEB_IDENTITY_TOKEN_FILE',
+        'AWS_CONTAINER_CREDENTIALS_FULL_URI',
+        'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI',
+        'AWS_CONTAINER_AUTHORIZATION_TOKEN',
+        'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE',
+        'AWS_ACCESS_KEY_ID',
+        'AWS_SECRET_ACCESS_KEY',
+        'AWS_SESSION_TOKEN',
+        'AWS_PROFILE',
+        'AWS_SHARED_CREDENTIALS_FILE',
+        'AWS_CONFIG_FILE',
+        # Bedrock's API key, which langchain-aws reads even beside explicit keys, and prefers to them
+        'AWS_BEARER_TOKEN_BEDROCK',
+    }
+)
+
+# The engine's Hugging Face tokens. The 'HF_' and 'HUGGINGFACE_' prefixes pass
+# the runtime's non-secret settings (HF_HOME, HF_HUB_CACHE, HF_ENDPOINT,
+# HF_HUB_OFFLINE), but not these: a self-hosted operator opts them in through
+# RR_SUBPROCESS_ENV, by name or by prefix, and a hosted or shared-host engine
+# never passes them (R436).
+CONST_SUBPROCESS_ENV_HF_TOKENS = frozenset(
+    {
+        'HF_TOKEN',
+        'HUGGING_FACE_HUB_TOKEN',
+        'HUGGINGFACE_HUB_TOKEN',
+        'HF_API_TOKEN',
+    }
+)
+
+
+def filter_subprocess_env(environ: Mapping[str, str], hosted_or_shared_host: bool = False) -> Dict[str, str]:
     """Return the subset of ``environ`` a task subprocess may inherit.
 
     Names are matched case-insensitively: Windows treats them that way, and the
     POSIX proxy variables are conventionally lowercase. Original spelling is
     kept in the result. Names in CONST_SUBPROCESS_ENV_NEVER are never passed.
+    No ``AWS_*`` name passes by default, and the Hugging Face tokens
+    (CONST_SUBPROCESS_ENV_HF_TOKENS) pass only by the operator's opt-in, never
+    through the default prefixes. On a hosted or shared-host engine the
+    engine's cloud identity and those tokens (CONST_SUBPROCESS_ENV_AWS_IDENTITY,
+    CONST_SUBPROCESS_ENV_HF_TOKENS) are never passed, whatever the opt-in.
+
+    Args:
+        environ: The engine process's environment.
+        hosted_or_shared_host: The engine is hosted, or the task shares its
+            host: the facts that put --hosted and --shared-host on the task's
+            command line (``_is_saas_engine``, ``TaskEngine._shares_host``),
+            never an environment variable.
+
+    Returns:
+        The names the task gets, with their values.
     """
     opt_names, opt_prefixes = _subprocess_env_opt_in(environ)
     prefixes = CONST_SUBPROCESS_ENV_PREFIXES + opt_prefixes
+    never = CONST_SUBPROCESS_ENV_NEVER
+    if hosted_or_shared_host:
+        never = never | CONST_SUBPROCESS_ENV_AWS_IDENTITY | CONST_SUBPROCESS_ENV_HF_TOKENS
     allowed: Dict[str, str] = {}
     for name, value in environ.items():
         key = name.upper()
-        if key in CONST_SUBPROCESS_ENV_NEVER:
+        if key in never:
+            continue
+        if key in CONST_SUBPROCESS_ENV_HF_TOKENS:
+            # By the operator's own opt-in only, never through the default HF_/HUGGINGFACE_ prefixes
+            if key in opt_names or key.startswith(opt_prefixes):
+                allowed[name] = value
             continue
         if key in CONST_SUBPROCESS_ENV_NAMES or key in opt_names or key.startswith(prefixes):
             allowed[name] = value
@@ -453,6 +514,65 @@ def resolve_parameter_tokens(pipeline: Dict[str, Any], environ: Mapping[str, str
 # case-insensitive.
 CONST_SAAS_BLOCKED_CAPABILITY = 'nosaas'
 CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
+
+# The command-line options a pipeline's own args never set, compared by name
+# (before any '='), case-insensitively: crash dumps, and the server's settings
+# its tasks get as flags (R427). The engine puts the operator's values in front
+# of the pipeline's args and the first occurrence wins, but where the operator
+# set none, a pipeline's own would name the FFmpeg the media nodes run, or a
+# broker host the Google and Microsoft nodes trust.
+CONST_OPERATOR_ONLY_ARGS = frozenset(
+    {'--dumps'} | {flag.rstrip('=') for flag in (OAUTH_BROKER_FLAG, MEDIA_FFMPEG_FLAG, MEDIA_FFMPEG_TIMEOUT_FLAG)}
+)
+
+# And on a hosted or shared-host engine (the facts behind --hosted and
+# --shared-host, as for R436), a pipeline's own model server too (R451): where
+# the operator named none, it would make the engine's host connect, from inside
+# the platform's network and outside the egress proxy, to an address the tenant
+# chose, and send it every inference's inputs. On a single-tenant self-hosted
+# engine the pipeline's author is the operator, and it stays as it was.
+CONST_SHARED_ENGINE_ONLY_ARGS = CONST_OPERATOR_ONLY_ARGS | {MODEL_SERVER_FLAG.rstrip('=')}
+
+# What EVERY engine refuses before launch, hosted or not: a node whose engine
+# environment still sets a variable the node once read (R427). A node reads
+# its connection and its config, never an environment variable, so each of
+# these would now be ignored, sending the node's calls somewhere the operator
+# did not mean. The variable is read from the engine process's own environment,
+# whether or not RR_SUBPROCESS_ENV would pass it to the task, and the refusal
+# names the component and the variable, never its value. Matching is on the
+# node module, as for the MCP transport. Each row: node module, variable, why.
+CONST_HYDRADB_NODE_PATH = 'nodes.graph_hydradb'
+CONST_ENGINE_ENV_REFUSALS = (
+    (
+        CONST_HYDRADB_NODE_PATH,
+        'HYDRA_DB_BASE_URL',
+        'HYDRA_DB_BASE_URL is set on this engine, but the node no longer reads it: set the '
+        "node's API URL (hydradb.base_url) to that endpoint, or unset the variable to use "
+        'the public HydraDB API',
+    ),
+    (
+        'nodes.reducto',
+        'REDUCTO_BASE_URL',
+        "REDUCTO_BASE_URL is set in the engine's environment: it chose this node's Reducto endpoint (the EU or "
+        "AU platform, or your own Reducto), which is now the Custom endpoint of the node's Reducto connection "
+        '(Settings > Agent Connections). Set that address there, then unset REDUCTO_BASE_URL; with it unset '
+        'and no Custom endpoint, the node uses https://platform.reducto.ai.',
+    ),
+    (
+        'nodes.twelvelabs',
+        'TWELVELABS_BASE_URL',
+        "TWELVELABS_BASE_URL is set in the engine's environment: the TwelveLabs SDK would send this node's "
+        'requests there instead of through its connection. Another TwelveLabs endpoint is now the Custom '
+        "endpoint of the node's TwelveLabs connection (Settings > Agent Connections): set that address there, "
+        'then unset TWELVELABS_BASE_URL.',
+    ),
+)
+
+#: The HydraDB node's public API: DEFAULT_BASE_URL in nodes/src/nodes/graph_hydradb/hydradb_client.py, which is
+#: also the schema default of hydradb.base_url in its services.json. The engine does not import the node; a test
+#: pins this equal to the node's own. HYDRA_DB_BASE_URL is refused only when it names another endpoint while the
+#: component is left at this one, as the node itself refused it.
+CONST_HYDRADB_DEFAULT_BASE_URL = 'https://api.hydradb.com'
 
 # What the credit gate answers a binding that names no caller on a shared
 # engine: the engine has no owner, so nobody would pay for the work
@@ -566,34 +686,125 @@ def saas_pipeline_violation(
     return None
 
 
-def hosted_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
+def _hydradb_env_refused(
+    provider: str,
+    component: Dict[str, Any],
+    variable: str,
+    environ: Mapping[str, str],
+    resolve_node_config: Callable[[str, Dict[str, Any]], Mapping],
+) -> bool:
     """
-    Why a hosted engine must refuse ``pipeline``, or None when it may run.
+    Whether HYDRA_DB_BASE_URL refuses a HydraDB component, under the condition the node itself refused it.
+
+    The variable is refused only when it names an endpoint other than the
+    public default while the component is left at that default: an engine
+    pointed at a private deployment, under a control that would now call the
+    public API with its key and memories (graph_hydradb ``IGlobal.beginGlobal``).
+
+    Args:
+        provider: The component's provider.
+        component: The component as the spec stores it.
+        variable: The variable's name.
+        environ: The engine process's environment.
+        resolve_node_config: The resolver, as ``saas_pipeline_violation`` takes it.
+
+    Returns:
+        True when the component must be refused.
+    """
+    # Step 1: the variable, as the node read it; unset or naming the default refuses nothing
+    legacy = str(environ.get(variable) or '').strip().rstrip('/')
+    if not legacy or legacy == CONST_HYDRADB_DEFAULT_BASE_URL:
+        return False
+
+    # Step 2: the component's endpoint, resolved as the node resolves it. One whose
+    # config cannot be resolved is refused (fail closed, as the MCP transport is):
+    # the variable names another endpoint, and nothing shows the component leaves
+    # the default
+    try:
+        base_url = str(resolve_node_config(provider, component.get('config') or {}).get('base_url') or '')
+    except Exception:
+        return True
+    return base_url.strip().rstrip('/') == CONST_HYDRADB_DEFAULT_BASE_URL
+
+
+def engine_env_violation(
+    pipeline: Dict[str, Any],
+    get_service: Callable[[str], Any],
+    resolve_node_config: Callable[[str, Dict[str, Any]], Mapping],
+    environ: Mapping[str, str],
+) -> Optional[str]:
+    """
+    Why any engine must refuse ``pipeline`` for a variable set in its own environment, or None.
+
+    Each component whose node module has a row in ``CONST_ENGINE_ENV_REFUSALS``
+    is refused while the row's variable is set (non-empty after strip), the
+    HydraDB row only under its narrower condition (``_hydradb_env_refused``).
+
+    Args:
+        pipeline: The spec, its placeholders expanded.
+        get_service: ``rocketlib.getServiceDefinition`` in production.
+        resolve_node_config: The resolver on the engine-resolved schema in production.
+        environ: The engine process's environment.
+
+    Returns:
+        The first refusal, naming the component, or None.
+    """
+    for component in pipeline.get('components', []) or []:
+        provider = str(component.get('provider') or '')
+        label = component.get('name') or component.get('id') or provider
+        service = get_service(provider) if provider else None
+        path = str((service or {}).get('path') or '').lower()
+
+        for node_path, variable, sentence in CONST_ENGINE_ENV_REFUSALS:
+            if path != node_path or not str(environ.get(variable) or '').strip():
+                continue
+            if node_path == CONST_HYDRADB_NODE_PATH and not _hydradb_env_refused(
+                provider, component, variable, environ, resolve_node_config
+            ):
+                continue
+            return f'Node "{label}" ({provider}): {sentence}'
+    return None
+
+
+def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """
+    Why the engine must refuse ``pipeline`` before launch, or None when it may run.
+
+    Two checks. On EVERY engine, hosted or not: a node whose engine
+    environment still sets a variable it once read (``engine_env_violation``).
+    On a hosted engine only: the hosted policy (nosaas nodes, the stdio MCP
+    transport; ``saas_pipeline_violation``). The name is the hosted policy's,
+    which came first; the server calls it on every control either way.
 
     The server asks on EVERY control before it holds an engine, warm or cold
-    (``TaskServer.start_task``): the stdio MCP transport is a per-config
-    question, so an engine's own start cannot answer it for the controls
-    that attach later. A hosted engine's task always shares its host
-    (``TaskEngine._shares_host``).
+    (``TaskServer.start_task``): the stdio MCP transport and the HydraDB
+    endpoint are per-config questions, so an engine's own start cannot answer
+    them for the controls that attach later. A hosted engine's task always
+    shares its host (``TaskEngine._shares_host``).
 
     Args:
         pipeline: The control's spec, its placeholders expanded.
+        environ: The engine process's environment (default: this process's).
 
     Returns:
         The refusal, or None.
     """
-    if not _is_saas_engine():
-        return None
     from rocketlib import getServiceDefinition
 
     # A node EaaS serves is not in the engine's registry, and the gate must see it too
     # (its config resolves through node_config, which falls back to the node store itself)
-    return saas_pipeline_violation(
-        pipeline,
-        lambda provider: getServiceDefinition(provider) or node_store.served(provider),
-        resolve_node_config,
-        shared_host=True,
+    def get_service(provider: str) -> Any:
+        return getServiceDefinition(provider) or node_store.served(provider)
+
+    # Step 1: the engine's own environment, on every engine
+    refusal = engine_env_violation(
+        pipeline, get_service, resolve_node_config, os.environ if environ is None else environ
     )
+    if refusal or not _is_saas_engine():
+        return refusal
+
+    # Step 2: the hosted policy
+    return saas_pipeline_violation(pipeline, get_service, resolve_node_config, shared_host=True)
 
 
 def _is_saas_engine() -> bool:
@@ -1672,7 +1883,12 @@ class TaskEngine(DAPBase):
         carries no environment, and it never has DB nodes to authorize: a
         shape with one is owner-qualified (``TaskServer._engine_shape``).
         """
-        subprocess_env = filter_subprocess_env(os.environ)
+        # The engine's cloud identity and Hugging Face tokens never reach a
+        # task of a hosted engine or one on the engine's host, by the same
+        # facts that give the task --hosted and --shared-host (R436)
+        subprocess_env = filter_subprocess_env(
+            os.environ, hosted_or_shared_host=_is_saas_engine() or self._shares_host()
+        )
 
         # No library in the child reads a .env into it (CONST_DOTENV_DISABLED_ENV):
         # its environment is the allowlist and what is added below, whatever
@@ -4644,13 +4860,15 @@ class TaskEngine(DAPBase):
             # Check it - throws on error
             self._check_pipeline(resolved)
 
-            # The hosted policy, on the environment this start actually loaded:
-            # the server checked the control's snapshot, and a private engine
-            # reads its owner's values again here (a variable changed in
-            # between must not slip a refused node or transport through). A
-            # shared engine's spec is its SHAPE (every config emptied), which
-            # cannot answer a per-config question such as the MCP transport;
-            # the server checks every control's own config before it holds it
+            # The pre-launch refusals (the engine's own environment on every
+            # engine, the hosted policy on a hosted one), on the environment
+            # this start actually loaded: the server checked the control's
+            # snapshot, and a private engine reads its owner's values again
+            # here (a variable changed in between must not slip a refused node
+            # or transport through). A shared engine's spec is its SHAPE (every
+            # config emptied), which cannot answer a per-config question such as
+            # the MCP transport or the HydraDB endpoint; the server checks every
+            # control's own config before it holds it
             if not self.shared:
                 refusal = hosted_refusal(resolved)
                 if refusal:
@@ -4715,9 +4933,17 @@ class TaskEngine(DAPBase):
 
             # The end of the command line; the runtime puts its own part in front
             child_args: List[str] = []
+            # Crash dumps, and the server's settings its tasks get as flags (R427), are the
+            # operator's call: a pipeline's own --dumps, --oauth-broker, --media-ffmpeg or
+            # --media-ffmpeg-timeout is skipped, or a pipe could name the FFmpeg the media
+            # nodes run, or a broker host the Google and Microsoft nodes trust, where the
+            # operator set none. On a hosted or shared-host engine its own --modelserver
+            # is skipped too (R451)
+            skipped = (
+                CONST_SHARED_ENGINE_ONLY_ARGS if _is_saas_engine() or self._shares_host() else CONST_OPERATOR_ONLY_ARGS
+            )
             for arg in _user_args():
-                # Crash dumps are the operator's call, so a pipeline's own --dumps is skipped
-                if arg.split('=', 1)[0].lower() != '--dumps':
+                if arg.split('=', 1)[0].lower() not in skipped:
                     child_args.append(arg)
 
             # The engine's own options: --dumps always, trace unless the caller set one
@@ -4756,6 +4982,11 @@ class TaskEngine(DAPBase):
                     env=subprocess_env,
                     args=child_args,
                     modelserver=self._server._config.get('modelserver'),
+                    # The server's own settings its tasks need, as flags (R427): read
+                    # from this process's environment, never passed in the task's
+                    oauth_broker=oauth_broker_url(),
+                    media_ffmpeg=media_ffmpeg(),
+                    media_ffmpeg_timeout=media_ffmpeg_timeout(),
                     # Tell the task it runs under a hosted engine, and on its host (see CONST_HOSTED_CHILD_FLAG)
                     hosted=_is_saas_engine(),
                     shared_host=self._shares_host(),

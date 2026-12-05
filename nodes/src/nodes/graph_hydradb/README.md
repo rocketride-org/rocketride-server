@@ -92,11 +92,12 @@ default. Change it only to reach a HydraDB endpoint other than the public one,
 for example a private deployment at `https://hydradb.example.internal`. It is the
 control's own setting: the engine's environment is never read for it. A value
 that is blank after trimming fails the node's start rather than falling back to
-the default. The node used to take its endpoint from `HYDRA_DB_BASE_URL` in the
-engine's environment; an engine that still sets that variable to another
-endpoint refuses to start a node left at the default API URL, so a private
-deployment is never left for the public API without notice. Set the API URL to
-that endpoint, or unset the variable.
+the default. `HYDRA_DB_BASE_URL` is no longer read by the node: set the address
+as the node's **API URL**. While the variable is set in the engine's environment
+to an endpoint other than the public one, a pipe holding the node with its API
+URL left at the default is refused before it starts, so a private deployment is
+never left for the public API without notice. Set the API URL to that endpoint,
+or unset the variable.
 
 ## Authentication
 

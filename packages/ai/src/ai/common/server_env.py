@@ -31,10 +31,18 @@ environment is a value a pipeline may reference (``${ROCKETRIDE_*}``) and one
 every engine process inherits, so a setting the server reads for itself is an
 ``RR_*`` name, which neither reaches.
 
-A retired ``ROCKETRIDE_*`` spelling of a server setting is a hard error at
-startup, never a fallback, as ``STORE_URL`` -> ``RR_STORE_URL`` is
-(``ai.account.store``): a fallback is never removed, and a value the operator
-set that the server silently ignored would be worse than refusing to start.
+A retired spelling of a server setting is a hard error at startup, never a
+fallback, as ``STORE_URL`` -> ``RR_STORE_URL`` is (``ai.account.store``): a
+fallback is never removed, and a value the operator set that the server
+silently ignored would be worse than refusing to start. Most retired spellings
+are ``ROCKETRIDE_*`` names; ``MEDIA_TOOLKIT_FFMPEG`` is not, but it too was a
+setting tasks read from their environment, which the server now reads as
+``RR_MEDIA_FFMPEG`` and hands them on the command line.
+
+Settings a task needs (the OAuth broker, the media toolkit's FFmpeg) are read
+here, from the server's own environment, and reach the task as command-line
+flags (``ai.modules.task.launcher.base.task_argv``, rocketlib's ``hosting``):
+a node reads its connection and its config, never an environment variable.
 """
 
 import os
@@ -42,13 +50,23 @@ from typing import Mapping, Optional
 
 # ==== Constants ==================================================================
 
-#: Each retired ``ROCKETRIDE_*`` spelling and the ``RR_*`` setting that replaced it.
+#: Each retired spelling of a server setting (a ``ROCKETRIDE_*`` name, or a bare name a node once read) and the
+#: ``RR_*`` setting that replaced it.
 RENAMED_SETTINGS = {
     'ROCKETRIDE_MOCK': 'RR_MOCK',
     # The data-core provisioner the server calls for tenant databases (R29)
     'ROCKETRIDE_DB_BROKER_URL': 'RR_DB_BROKER_URL',
     'ROCKETRIDE_DB_BROKER_TOKEN': 'RR_DB_BROKER_TOKEN',
+    # The media toolkit's FFmpeg and its encode bound, which the media nodes read from their
+    # environment; the server now reads them and passes --media-ffmpeg / --media-ffmpeg-timeout (R427)
+    'MEDIA_TOOLKIT_FFMPEG': 'RR_MEDIA_FFMPEG',
+    'ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT': 'RR_MEDIA_FFMPEG_TIMEOUT',
 }
+
+#: The settings the server hands every task as a command-line flag (rocketlib's ``hosting`` reads them).
+OAUTH_BROKER_SETTING = 'RR_OAUTH_BROKER_URL'
+MEDIA_FFMPEG_SETTING = 'RR_MEDIA_FFMPEG'
+MEDIA_FFMPEG_TIMEOUT_SETTING = 'RR_MEDIA_FFMPEG_TIMEOUT'
 
 
 # ==== The startup check ==========================================================
@@ -56,7 +74,7 @@ RENAMED_SETTINGS = {
 
 def check_server_environment(environ: Optional[Mapping[str, str]] = None) -> None:
     """
-    Refuse to start with a retired ``ROCKETRIDE_*`` spelling of a server setting in the environment.
+    Refuse to start with a retired spelling of a server setting in the environment (``RENAMED_SETTINGS``).
 
     Called once the server has loaded its ``.env``, before anything reads a
     setting. Engine processes never call it: they read the values the server
@@ -91,3 +109,64 @@ def mocks_path(environ: Optional[Mapping[str, str]] = None) -> str:
     """
     environ = os.environ if environ is None else environ
     return str(environ.get('RR_MOCK') or '')
+
+
+# ==== Settings handed to tasks ===================================================
+
+
+def _task_setting(name: str, environ: Optional[Mapping[str, str]]) -> Optional[str]:
+    """
+    One setting the server hands its tasks as a flag: its value stripped, or None when unset or blank.
+
+    Args:
+        name: The ``RR_*`` setting.
+        environ: The environment to read (default: this process's).
+
+    Returns:
+        The value, or None.
+    """
+    environ = os.environ if environ is None else environ
+    value = str(environ.get(name) or '').strip()
+    return value or None
+
+
+def oauth_broker_url(environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """
+    The operator's self-hosted OAuth broker (``RR_OAUTH_BROKER_URL``), for every task's ``--oauth-broker=``.
+
+    Args:
+        environ: The environment to read (default: this process's).
+
+    Returns:
+        The URL, or None when unset or blank.
+    """
+    return _task_setting(OAUTH_BROKER_SETTING, environ)
+
+
+def media_ffmpeg(environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """
+    The FFmpeg executable the media nodes run (``RR_MEDIA_FFMPEG``), for every task's ``--media-ffmpeg=``.
+
+    Args:
+        environ: The environment to read (default: this process's).
+
+    Returns:
+        The path, or None when unset or blank.
+    """
+    return _task_setting(MEDIA_FFMPEG_SETTING, environ)
+
+
+def media_ffmpeg_timeout(environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """
+    The bound on each FFmpeg encode (``RR_MEDIA_FFMPEG_TIMEOUT``), for every task's ``--media-ffmpeg-timeout=``.
+
+    Passed as text: the node parses it and refuses a value out of range, so a
+    bad one fails where it is used, naming the setting, as it did before.
+
+    Args:
+        environ: The environment to read (default: this process's).
+
+    Returns:
+        The seconds as written, or None when unset or blank.
+    """
+    return _task_setting(MEDIA_FFMPEG_TIMEOUT_SETTING, environ)

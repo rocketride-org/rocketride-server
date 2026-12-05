@@ -60,9 +60,9 @@ not collide.
 
 ### STDIO transport
 
-Launches a local subprocess as the MCP server and speaks JSON-RPC over its stdin/stdout. The subprocess inherits the engine's environment (with `PYTHONUNBUFFERED=1` set), plus the variables set in **Environment variables**.
+Launches a local subprocess as the MCP server and speaks JSON-RPC over its stdin/stdout. The subprocess does not inherit the engine's environment: it gets only what the operating system needs to start a process (the executable search path, the home and temp directories, the locale, the Windows system folders, TLS trust and proxy settings, and the `PYTHON*`, `UV_*`, `PIP_*`, `VIRTUAL_ENV`, `LC_*` and `XDG_*` variables), the `ROCKETRIDE_*` variables, with `PYTHONUNBUFFERED=1` set, plus the variables set in **Environment variables**. `ROCKETRIDE_*` is the pipelines' own namespace, which any pipe can already reference as `${ROCKETRIDE_*}`; the default server, `python -m rocketride_mcp`, reads `ROCKETRIDE_URI` and its key there. A self-hosted server that needs anything else from its host (`AWS_PROFILE`, say) gets it only by setting it there; the engine's own settings, its cloud identity and provider keys never reach it. This applies to self-hosted engines only: RocketRide Cloud refuses the STDIO transport.
 
-Most published MCP servers start from a package runner and read their credentials from the environment. For example, the GitHub server takes the command line `npx -y @modelcontextprotocol/server-github` and the environment variable `GITHUB_PERSONAL_ACCESS_TOKEN`. A variable set here overrides the engine's variable of the same name. The STDIO transport is not available on RocketRide Cloud; use an HTTP transport there.
+Most published MCP servers start from a package runner and read their credentials from the environment. For example, the GitHub server takes the command line `npx -y @modelcontextprotocol/server-github` and the environment variable `GITHUB_PERSONAL_ACCESS_TOKEN`. A variable set here overrides an operating-system variable of the same name. The STDIO transport is not available on RocketRide Cloud; use an HTTP transport there.
 
 Older configs that used separate `command` + `args` fields are still accepted for backwards compatibility.
 

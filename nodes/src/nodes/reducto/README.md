@@ -65,10 +65,10 @@ client reaches Reducto through the egress proxy, which writes the connection's k
 each request; the client carries only a placeholder key, and its base URL is the
 connection's. The connection reaches Reducto's US platform (`https://platform.reducto.ai`)
 unless its **Custom endpoint** names another: the EU or AU platform, or a Reducto of your
-own. `REDUCTO_BASE_URL` once chose that endpoint. The node refuses to start while it is
-set in the engine's environment, rather than risk sending the documents to another
-platform (the node cannot see which endpoint its connection names): set the address as
-the connection's Custom endpoint, then unset the variable. A pipeline started with no connection
+own. `REDUCTO_BASE_URL` is no longer read by the node: set the address as the Custom
+endpoint of the node's Reducto connection. While the variable is set in the engine's
+environment, a pipe holding the node is refused before it starts, rather than risk
+sending the documents to another platform. A pipeline started with no connection
 chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection
 chosen"). A pipe saved before connections existed still opens: the `api_key` it stored is
 dropped when it is converted. Configuration validation checks the option dictionaries

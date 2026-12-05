@@ -29,6 +29,7 @@ depends(requirements)
 
 from typing import List, Dict, Any, Callable, Mapping, cast
 import chromadb
+from chromadb.config import Settings
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
 from nodes.store_chroma.mode import is_local
@@ -61,6 +62,39 @@ def _check_server_version(version: str) -> None:
             f'Chroma server version {version} is too old; RocketRide requires '
             f'Chroma >= {floor}. Please upgrade your Chroma server.'
         )
+
+
+class _NodeSettings(Settings):
+    """Chroma client settings taken from the arguments alone, never from the environment.
+
+    chromadb's ``Settings`` is a pydantic ``BaseSettings``: left to itself it reads
+    every field from the environment and from a ``.env`` file in the working
+    directory, the client auth provider and credentials, the server host, headers
+    and TLS verification among them, and the client then authenticates with them.
+    Keeping only the init source is pydantic-settings' own way to turn the others
+    off, so the client gets the node's config and chromadb's defaults, nothing else.
+    """
+
+    @classmethod
+    def settings_customise_sources(
+        cls, settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings
+    ) -> tuple:
+        """Return the init source only: no environment variable, ``.env`` file or secrets directory."""
+        return (init_settings,)
+
+
+def _client_settings() -> Settings:
+    """Return the settings every Chroma client of this node is built with.
+
+    No auth provider and no credentials: the cloud profile's key travels in the
+    ``x-chroma-token`` header the node sets itself. Chroma's anonymous product
+    telemetry is off, since only the environment could turn it off before.
+    """
+    return _NodeSettings(
+        chroma_client_auth_provider=None,
+        chroma_client_auth_credentials=None,
+        anonymized_telemetry=False,
+    )
 
 
 class Store(DocumentStoreBase):
@@ -150,7 +184,7 @@ class Store(DocumentStoreBase):
         # silent failure.
         try:
             if local:
-                self.client = chromadb.HttpClient(host=self.host, port=self.port)
+                self.client = chromadb.HttpClient(host=self.host, port=self.port, settings=_client_settings())
             else:
                 # Cloud / remote server. Chroma Cloud only serves HTTPS, and a
                 # plain HTTP request against the TLS port hangs or is rejected
@@ -171,6 +205,7 @@ class Store(DocumentStoreBase):
                     port=self.port,
                     ssl=self.ssl,
                     headers={'x-chroma-token': self.apikey} if self.apikey else None,
+                    settings=_client_settings(),
                     **kwargs,
                 )
         except Exception as e:

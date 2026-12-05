@@ -135,8 +135,8 @@ notice saying to make the connection from that key file.
 **An emulator or a private endpoint** is the connection's **Custom endpoint**,
 which may carry a base path. `STORAGE_EMULATOR_HOST` and `API_ENDPOINT_OVERRIDE`
 no longer reroute the node: the client is always built on the connection's
-address, so nothing goes around the proxy. When either variable is set, the
-node writes a warning at start naming it and its value. A private address is
+address, so nothing goes around the proxy. The node reads neither variable,
+nor any other in the engine's environment. A private address is
 reached only where the server's network rules allow one, and a public one over
 TLS.
 

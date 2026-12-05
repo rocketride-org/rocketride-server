@@ -31,7 +31,14 @@ names it and its replacement instead of reading it.
 
 import pytest
 
-from ai.common.server_env import RENAMED_SETTINGS, check_server_environment, mocks_path
+from ai.common.server_env import (
+    RENAMED_SETTINGS,
+    check_server_environment,
+    media_ffmpeg,
+    media_ffmpeg_timeout,
+    mocks_path,
+    oauth_broker_url,
+)
 
 # ==== The startup check ==========================================================
 
@@ -63,6 +70,18 @@ def test_one_error_names_every_retired_variable():
         assert old in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    'old, new',
+    [('MEDIA_TOOLKIT_FFMPEG', 'RR_MEDIA_FFMPEG'), ('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT', 'RR_MEDIA_FFMPEG_TIMEOUT')],
+)
+def test_the_media_toolkit_settings_under_their_old_names_refuse_the_start(old, new):
+    # The media nodes read these from their environment; the server reads the new names and passes flags (R427)
+    assert RENAMED_SETTINGS[old] == new
+    with pytest.raises(EnvironmentError, match=f'{old} has been renamed to {new}'):
+        check_server_environment({old: '/opt/ffmpeg', 'PATH': '/usr/bin'})
+    check_server_environment({new: '/opt/ffmpeg', 'PATH': '/usr/bin'})
+
+
 def test_an_empty_retired_name_is_not_a_setting():
     check_server_environment({old: '' for old in RENAMED_SETTINGS})
 
@@ -83,3 +102,38 @@ def test_mocks_are_read_from_rr_mock_only():
     assert mocks_path({'RR_MOCK': 'nodes/test/mocks'}) == 'nodes/test/mocks'
     assert mocks_path({'ROCKETRIDE_MOCK': 'nodes/test/mocks'}) == ''
     assert mocks_path({}) == ''
+
+
+# ==== Settings handed to tasks as flags ==========================================
+
+_TASK_SETTINGS = [
+    (oauth_broker_url, 'RR_OAUTH_BROKER_URL'),
+    (media_ffmpeg, 'RR_MEDIA_FFMPEG'),
+    (media_ffmpeg_timeout, 'RR_MEDIA_FFMPEG_TIMEOUT'),
+]
+
+
+@pytest.mark.parametrize('reader, name', _TASK_SETTINGS)
+def test_a_task_setting_is_read_from_its_rr_name_stripped(reader, name):
+    assert reader({name: '  value/with spaces inside  '}) == 'value/with spaces inside'
+
+
+@pytest.mark.parametrize('reader, name', _TASK_SETTINGS)
+def test_a_task_setting_unset_or_blank_is_none(reader, name):
+    assert reader({}) is None
+    assert reader({name: ''}) is None
+    assert reader({name: '   '}) is None
+
+
+def test_a_task_setting_is_read_from_its_new_name_only():
+    # The old spellings refuse the start; they are never read as the setting
+    assert media_ffmpeg({'MEDIA_TOOLKIT_FFMPEG': '/opt/ffmpeg'}) is None
+    assert media_ffmpeg_timeout({'ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT': '30'}) is None
+
+
+@pytest.mark.parametrize('reader, name', _TASK_SETTINGS)
+def test_a_task_setting_defaults_to_this_process_environment(monkeypatch, reader, name):
+    monkeypatch.setenv(name, 'from-the-server')
+    assert reader() == 'from-the-server'
+    monkeypatch.delenv(name)
+    assert reader() is None

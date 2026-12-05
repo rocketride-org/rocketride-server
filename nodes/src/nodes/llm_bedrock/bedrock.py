@@ -30,8 +30,19 @@ from typing import Any, Dict, Optional
 from ai.common.chat import ChatBase
 from ai.common.config import check_credential_resolved
 from ai.common.llm_native_stream import PROMPT_CACHE_PREFIX_VAR, apply_prompt_cache_breakpoint
+from botocore.config import Config
 from langchain_aws import ChatBedrock
 from packaging.version import InvalidVersion, Version
+
+#: Why the node will not start without both AWS keys: a blank one would leave the
+#: credentials to boto3's default chain (the environment, ~/.aws, the instance role).
+NO_AWS_KEYS = "Amazon Bedrock: no AWS key: set the node's Access key and Secret key."
+
+#: The boto3 client settings every model object is built with. Signing with the node's
+#: keys is chosen in code, so botocore never prefers an AWS_BEARER_TOKEN_BEDROCK from
+#: the environment over them, and the endpoint is AWS's own for the region, never one
+#: an AWS_ENDPOINT_URL* variable or the shared config file names.
+_CLIENT_CONFIG = Config(auth_scheme_preference='sigv4', ignore_configured_endpoint_urls=True)
 
 # Claude 3 models on Bedrock that accept a cache marker. Every Claude from 4 on does.
 # The other Claude 3 models and Claude 2 reject the request with a ValidationException,
@@ -182,6 +193,11 @@ class Chat(ChatBase):
         check_credential_resolved(provider, 'accessKey', self._access_key)
         check_credential_resolved(provider, 'secretKey', self._secret_key)
 
+        # Both keys or no chat: a blank one would let boto3 find credentials of its own
+        # (the environment, ~/.aws, the instance role) and sign with those (R424)
+        if not str(self._access_key or '').strip() or not str(self._secret_key or '').strip():
+            raise ValueError(NO_AWS_KEYS)
+
         # Get the AWS region, save it
         self.region = config.get('region')
 
@@ -216,11 +232,17 @@ class Chat(ChatBase):
         # Step 1: the clients of an object already built with these credentials and region, if any
         credentials = (self._access_key, self._secret_key, self.region)
         shared = self._clients.get(credentials)
-        # Step 2: the model object; without shared clients it opens its own
+        # Step 2: the model object; without shared clients it opens its own. The session
+        # token and the Bedrock API key are given as None: left out, langchain-aws reads
+        # AWS_SESSION_TOKEN and AWS_BEARER_TOKEN_BEDROCK, and that bearer token would be
+        # used instead of the node's keys
         llm = _ChatBedrock(
             model=model_id,
             aws_access_key_id=self._access_key,
             aws_secret_access_key=self._secret_key,
+            aws_session_token=None,
+            api_key=None,
+            config=_CLIENT_CONFIG,
             region=self.region,
             temperature=0,
             max_tokens=output_tokens,

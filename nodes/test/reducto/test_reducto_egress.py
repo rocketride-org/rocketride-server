@@ -419,16 +419,19 @@ def test_the_document_fails_with_the_reason_instead_of_writing_nothing(node, mon
     assert written == []
 
 
-def test_the_node_refuses_to_start_while_reducto_base_url_is_set(node, monkeypatch):
-    # R344 L7: a pipe that reached the EU or AU platform, or its own Reducto, is never moved silently
+def test_the_node_ignores_reducto_base_url_and_parses_on_its_connection(node, monkeypatch):
+    # The node reads its connection, never the environment: refusing a pipe while the
+    # variable is set is the server's pre-launch check now (R344 L7, R427)
     monkeypatch.setenv('REDUCTO_BASE_URL', 'https://eu.platform.reducto.ai')
-    iglobal = _iglobal(node, monkeypatch, egress_credential('http://127.0.0.1:7480/h/reducto'))
-    with pytest.raises(RuntimeError) as refused:
-        iglobal.beginGlobal()
-    assert 'REDUCTO_BASE_URL is set' in str(refused.value) and 'eu.platform' not in str(refused.value)
-    # It says where the endpoint goes now: the connection's Custom endpoint (customOrigin)
-    assert 'Custom endpoint' in str(refused.value) and 'unset REDUCTO_BASE_URL' in str(refused.value)
-    assert iglobal.parser is None
+    with _Upstream() as upstream:
+        iglobal = _started(node, monkeypatch, upstream)
+        iglobal.parser.parse(b'%PDF-1.7 a', {'parse_mode': False}, 'a.pdf')
+
+    (built,) = node.built
+    assert built['base_url'] == upstream.url(_BASE)
+    upload, parse = upstream.requests
+    _through_the_proxy(upload, '/upload')
+    _through_the_proxy(parse, '/parse')
 
 
 # =============================================================================
