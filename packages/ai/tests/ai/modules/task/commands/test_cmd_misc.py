@@ -2185,7 +2185,7 @@ async def test_on_rrext_validate_records_the_pipelines_requirements_under_its_de
     """A validated dev pipeline's credentialed nodes are recorded for the connections screens, under the key its run reads."""
     recorded = []
 
-    async def record(org_id, key, nodes, user_id=None):
+    async def record(org_id, key, nodes, user_id=None, served_org=''):
         recorded.append((org_id, key, nodes, user_id))
 
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
@@ -2231,7 +2231,7 @@ async def test_on_rrext_validate_of_an_apps_own_pipe_refuses_a_session_replaced_
     conn = _validate_conn(monkeypatch, env={})
     conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
 
-    async def record(org_id, key, nodes, user_id=None):
+    async def record(org_id, key, nodes, user_id=None, served_org=''):
         recorded.append((org_id, key, user_id))
 
     async def check(components, **kwargs):
@@ -2266,7 +2266,7 @@ async def test_on_rrext_validate_of_an_apps_own_pipe_never_answers_a_session_rep
     conn = _validate_conn(monkeypatch, env={})
     conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
 
-    async def record(org_id, key, nodes, user_id=None):
+    async def record(org_id, key, nodes, user_id=None, served_org=''):
         recorded.append((org_id, key, user_id))
 
     async def check(components, **kwargs):
@@ -2307,7 +2307,7 @@ async def test_on_rrext_validate_keeps_the_session_refusal_when_the_apps_pipe_re
     conn = _validate_conn(monkeypatch, env={})
     conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
 
-    async def record(org_id, key, nodes, user_id=None):
+    async def record(org_id, key, nodes, user_id=None, served_org=''):
         recorded.append((org_id, key, user_id))
 
     async def check(components, **kwargs):
@@ -2359,6 +2359,38 @@ async def test_on_rrext_validate_still_redacts_other_failures_of_a_pipe_with_a_r
 
 
 @pytest.mark.asyncio
+async def test_on_rrext_validate_of_another_orgs_app_pipe_records_against_its_publishers_org(monkeypatch):
+    """Review of 12d54546c8, HIGH 2: the validation passes the publisher (the ref's org) as a run does."""
+    from ai.modules.task.task_control import AppPipeRef
+
+    recorded = []
+    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
+    loaded = {'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
+
+    async def record(org_id, key, nodes, user_id=None, served_org=''):
+        recorded.append((org_id, key, served_org))
+
+    async def check(components, **_):
+        return task_credentials.CredentialCheck()
+
+    async def resolve(conn, args):
+        return copy.deepcopy(loaded), AppPipeRef('store.viewer', 3, 'pipelines/doc.pipe', 'docBrain', 'org-pub')
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'check_credentials', check)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [{'node_id': 'qdrant_1'}])
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', resolve)
+    conn = _validate_conn(monkeypatch, env={})
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+    app = {'appId': 'store.viewer', 'pipe': 'pipelines/doc.pipe', 'version': 3}
+
+    await MiscCommands.on_rrext_validate(conn, {'arguments': {'app': app}})
+
+    assert recorded == [('org-1', 'app:store.viewer/docBrain', 'org-pub')]
+
+
+@pytest.mark.asyncio
 async def test_on_rrext_validate_of_an_apps_own_pipe_checks_and_records_under_the_apps_key(monkeypatch):
     """validate({app}) loads the pipe as a by-reference run does (R252) and keeps its requirements under app:<appId>/<project_id>."""
     from ai.modules.task import app_pipe
@@ -2369,7 +2401,7 @@ async def test_on_rrext_validate_of_an_apps_own_pipe_checks_and_records_under_th
     component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
     loaded = {'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
 
-    async def record(org_id, key, nodes, user_id=None):
+    async def record(org_id, key, nodes, user_id=None, served_org=''):
         recorded.append((org_id, key, nodes, user_id))
 
     async def check(components, *, org_id='', user_id='', team_id='', key='', current=lambda: True, **_):
@@ -2431,7 +2463,7 @@ async def test_on_rrext_validate_records_requirements_only_for_the_session_that_
     """A sign-in that replaces the session while validation awaits never gets the earlier person's requirements."""
     recorded = []
 
-    async def record(org_id, key, nodes, user_id=None):
+    async def record(org_id, key, nodes, user_id=None, served_org=''):
         recorded.append((org_id, key, nodes, user_id))
 
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
@@ -2686,7 +2718,7 @@ async def test_on_rrext_validate_answers_no_keyring_finding_when_the_session_cha
     conn = _validate_conn(monkeypatch, env={}, schemas=True)
     conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
 
-    async def signed_in_again(org_id, key, nodes, user_id=None):
+    async def signed_in_again(org_id, key, nodes, user_id=None, served_org=''):
         conn._account_info = SimpleNamespace(userId='user-2', devTeam='team-1', organization={'id': 'org-1'})
 
     monkeypatch.setattr(cmd_misc, 'record_requirements', signed_in_again)

@@ -624,12 +624,16 @@ class AppPipeRef:
         version: The registry version the pipe was loaded from.
         path: The pipe's zip-relative path in that version's source.
         project_id: The pipe's ``project_id``, as the version recorded it.
+        org_id: The org whose store tree serves the version: the app's
+            publisher, which may not be the caller's (a public app); ''
+            when not known.
     """
 
     app_id: str
     version: int
     path: str
     project_id: str
+    org_id: str = ''
 
 
 # ==== The rung table ===========================================================

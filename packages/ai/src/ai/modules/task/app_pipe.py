@@ -228,7 +228,9 @@ async def resolve_app_pipe(conn: Any, args: Mapping[str, Any]) -> Tuple[Dict[str
         raise mismatch
 
     # Step 6: the pipeline to run, and what was loaded, for the trusted side alone
-    return pipeline, AppPipeRef(app_id=app_id, version=version, path=shipped, project_id=project_id)
+    return pipeline, AppPipeRef(
+        app_id=app_id, version=version, path=shipped, project_id=project_id, org_id=tree.group(1) if tree else ''
+    )
 
 
 def _recorded(pipes: Any, path: str, app_root: Any) -> Optional[Mapping[str, Any]]:

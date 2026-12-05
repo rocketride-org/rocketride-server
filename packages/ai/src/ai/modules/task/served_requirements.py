@@ -89,10 +89,10 @@ _REQUIREMENT_KEYS = ('node_id', 'type', 'scopes', 'title', 'pipeline')
 
 _locks: Dict[Tuple[str, str], asyncio.Lock] = {}
 _epochs: Dict[Tuple[str, str], int] = {}
-#: Keys whose first run's recompute SUCCEEDED in this process; one that failed is tried again on the next run
-_run_started: Set[Tuple[str, str]] = set()
-#: Keys whose first run's recompute is under way, so concurrent first runs start one
-_run_pending: Set[Tuple[str, str]] = set()
+#: (org, artifact, publisher) whose first run's recompute SUCCEEDED in this process; a failed one is tried again
+_run_started: Set[Tuple[str, str, str]] = set()
+#: (org, artifact, publisher) whose first run's recompute is under way, so concurrent first runs start one
+_run_pending: Set[Tuple[str, str, str]] = set()
 _tasks: Set['asyncio.Task[Any]'] = set()
 
 #: Every key of an app: one of its served versions names no pipes (deployed before R303)
@@ -137,9 +137,18 @@ def artifact_of_key(key: str) -> Optional[str]:
     return key
 
 
-async def _served(org_id: str, artifact_id: str) -> Tuple[str, Dict[int, int]]:
+async def _served(org_id: str, artifact_id: str, *, public_only: bool = False) -> Tuple[str, Dict[int, int]]:
     """
     The artifact's kind and its served versions, each with how many audiences serve it.
+
+    Args:
+        org_id: The publisher's org.
+        artifact_id: The registry name.
+        public_only: Count only the publisher's ``@public`` rows: the one rung
+            that reaches a caller in another org (``pipe_deploy.resolve_pins``
+            Step 3). A version served to the publisher's own team, org or a
+            person is never a cross-org caller's, so its nodes, titles and
+            scope names are never written into that caller's rows.
 
     Raises:
         Exception: The registry could not be read (never read as "nothing served").
@@ -155,10 +164,12 @@ async def _served(org_id: str, artifact_id: str) -> Tuple[str, Dict[int, int]]:
         version = row.get('version')
         if not isinstance(version, int):
             continue
+        public = audience_of_fields(row.get('audience') or {}) == PUBLIC_AUDIENCE
+        if public_only and not public:
+            continue
         if kind == 'app':
             blocked = serving_block_of(row, bool(account.review_ladder))
         else:
-            public = audience_of_fields(row.get('audience') or {}) == PUBLIC_AUDIENCE
             blocked = pipe_serving_block_of(row.get('state') or '', row.get('artifactState') or '', public=public)
         if not blocked:
             served[version] = served.get(version, 0) + 1
@@ -313,8 +324,9 @@ async def recompute(org_id: str, artifact_id: str, served_org: str = '') -> None
         return
     publisher = served_org or org_id
 
-    # Step 1: what the publisher serves, and each served version's needs per key
-    kind, audiences = await _served(publisher, artifact_id)
+    # Step 1: what the publisher serves THIS org, and each served version's needs per key: in
+    # another org, only its @public versions (a team-only version is never the caller's)
+    kind, audiences = await _served(publisher, artifact_id, public_only=publisher != org_id)
     if kind == 'app':
         wanted, unknown = await _app_needs(publisher, artifact_id, sorted(audiences))
         prefix = f'{APP_KEY_PREFIX}{artifact_id}/'
@@ -431,7 +443,9 @@ async def on_run(org_id: str, key: str, served_org: str = '') -> None:
     artifact_id = artifact_of_key(key)
     if artifact_id is None or not org_id:
         return
-    slot = (org_id, artifact_id)
+    # By publisher too: a validation that recorded under the caller's own org (or another
+    # publisher) never marks done the recompute a run of another org's artifact needs
+    slot = (org_id, artifact_id, served_org or org_id)
     if slot in _run_started or slot in _run_pending:
         return
     _run_pending.add(slot)

@@ -391,6 +391,28 @@ def _endpoint_text(value: Any) -> str:
     return str(value).strip().rstrip('/').lower() if value is not None else ''
 
 
+def _list_item_host(item: str) -> bool:
+    """
+    Whether one item of a URL list names a host and port alone, so it is a URL of its own.
+
+    An item whose authority holds anything else (``user:p`` of
+    ``https://user:p,x://q@host``: a password that held ``,x://``) is the
+    start of a URL the split cut, so the text is not read as a list and the
+    whole value is cut to its last ``@``.
+
+    Args:
+        item: One item, which starts with a scheme.
+
+    Returns:
+        True when its authority is ``host[:port]``.
+    """
+    try:
+        netloc = urlsplit(item).netloc
+    except ValueError:
+        return False
+    return bool(_HOST_PORT.fullmatch(netloc))
+
+
 def _named_value(value: Any) -> str:
     """
     A stored value as a ``legacy.warn`` message names it: trimmed, and a URL without what could be a secret.
@@ -425,7 +447,7 @@ def _named_value(value: Any) -> str:
         return _LIST_VALUE
     text = str(value).strip() if value is not None else ''
     items = [item for item in re.split(r'[\s,]+', text) if item]
-    if len(items) > 1 and all(_URL_SCHEME.match(item) for item in items):
+    if len(items) > 1 and all(_URL_SCHEME.match(item) and _list_item_host(item) for item in items):
         return ','.join(_named_value(item) for item in items)
     # The userinfo goes BEFORE the URL is parsed: a '/', '?' or '#' inside a password
     # (https://user:pa/ss@host) ends urlsplit's host early, so splitting on its '@'
@@ -451,6 +473,10 @@ _UNPARSABLE_URL = '(a URL that could not be parsed; open the pipe to see it)'
 
 #: The start of a URL with a scheme (``http://``): an item of a comma-separated URL list starts so.
 _URL_SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*://')
+
+#: A URL's host and port alone, no userinfo: what each item of a URL list must hold. A password
+#: holding ",<scheme>://" (https://user:p,x://q@host) splits into items whose first has none
+_HOST_PORT = re.compile(r'(\[[0-9A-Fa-f:.]+\]|[^@:/\[\]\s]+)(:[0-9]*)?')
 
 #: The userinfo right after a ``://`` anywhere in a named value (``user:secret@``), up to its last ``@``.
 _USERINFO = re.compile(r'(?<=://)[^/?#\s]*@')

@@ -440,6 +440,53 @@ async def test_a_member_of_another_org_running_a_public_pipe_gets_rows_read_from
     assert (publisher, PIPE, None) not in ring.needs
 
 
+def _cross_org(registry):
+    """Org A publishes the pipe; org B's registry has none of its rows."""
+    real_publishes = registry.publish_of_app
+
+    async def publish_of_app(org_id, kind, artifact_id):
+        return await real_publishes(org_id, kind, artifact_id) if org_id == ORG else []
+
+    registry.publish_of_app = publish_of_app
+
+
+@pytest.mark.asyncio
+async def test_another_orgs_member_never_gets_the_nodes_of_a_version_served_only_inside_the_publisher(world):
+    # Review of 12d54546c8, HIGH 1: org A serves v1 publicly and v2 to its own team only. An org B member's
+    # run counted every unblocked row of A, so B's rows showed v2's node ids, titles and scope names. Across
+    # orgs only @public reaches the caller (pipe_deploy.resolve_pins), so only v1 is read
+    ring, registry = world
+    caller = 'org-b'
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    registry.artifacts[2] = {'needs': [_need('store_internal')]}
+    _serve(registry, 1, _row(1, PUBLIC))
+    _serve(registry, 2, _row(2, TEAM))
+    _cross_org(registry)
+
+    await record_requirements(caller, PIPE, [], 'user-b', served_org=ORG)
+    assert ring.needs[(caller, PIPE, None)] == [_need('store_1')]
+
+    # The publisher's own org still reads every version it serves its own people
+    await served.recompute(ORG, PIPE)
+    assert _need('store_internal') in ring.rows(PIPE)
+
+
+@pytest.mark.asyncio
+async def test_a_validation_by_reference_before_the_run_never_marks_the_publishers_recompute_done(world):
+    # Review of 12d54546c8, HIGH 2: B validated A's public pipe with no served_org; that recompute read B's
+    # empty registry, succeeded and marked (B, pipe) done, so the run's own (served_org=A) never ran
+    ring, registry = world
+    caller = 'org-b'
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    _serve(registry, 1, _row(1, PUBLIC))
+    _cross_org(registry)
+
+    await served.on_run(caller, PIPE)
+    assert ring.needs.get((caller, PIPE, None), []) == []
+    await served.on_run(caller, PIPE, served_org=ORG)
+    assert ring.needs[(caller, PIPE, None)] == [_need('store_1')]
+
+
 @pytest.mark.asyncio
 async def test_a_first_run_whose_recompute_failed_is_tried_again_on_the_next_run(world):
     # Review M3: the key was marked done before its recompute succeeded, so a registry failure on its first
