@@ -56,7 +56,8 @@ import { RestartOfferMessage } from 'shared/tools/pipelines/components/RestartOf
 import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired';
 import type { IAuthOffer } from 'shared/tools/pipelines/authRequired';
 import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
-import { openToolDocKey, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
+import { openToolDocKey, openToolDocument, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
+import { playClientOf } from 'shared/tools/pipelines/playClient';
 import { assertExternalUrl } from 'shared/ops/hostOps';
 import { isShortId, pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
 import type { NewPipelineIdentity } from 'shared/tools/pipelines/components/NewPipelineForm';
@@ -240,6 +241,19 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	const projectId = pipeline?.project_id ?? '';
 	const filename = uri;
 
+	// The pipeline's display name: its own `name`, as an app's manifest names
+	// the app; the file name only while the pipeline has none. Every title
+	// this editor gives (its tab, its headers, a run, a tool tab) is this one
+	const pipeName = (typeof pipeline?.name === 'string' && pipeline.name.trim()) || projectDisplayName(filename);
+
+	// The tab follows the name, a Package-page rename included
+	const ownName = typeof pipeline?.name === 'string' ? pipeline.name : '';
+	useEffect(() => {
+		// A LATE verb of the shell's Documents: a host whose shell predates
+		// it has none, and the tab then keeps the file name
+		getDocs()?.setLabel?.(uri, ownName);
+	}, [uri, ownName]);
+
 	// Project-store VFS for the stock SaveFileDialog — the dialog loads its own
 	// folder tree and drives its own overwrite confirm through this adapter.
 	const projectVfs = useMemo(() => createProjectVfs(client), [client]);
@@ -409,14 +423,14 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			 *  any way (a restart starts nothing). */
 			const refusedRun = (err: unknown): boolean => {
 				// Step 1: the environment refusal, told apart by its code, offers the restart that applies it
-				const offer = restartOfferOf(err, projectDisplayName(filename));
+				const offer = restartOfferOf(err, pipeName);
 				if (offer) {
 					setEnvOffer({ offer, projectId: pid, source, pipeline: target });
 					return false;
 				}
 				// Step 2: nodes with no connection to use, told apart by its code,
 				// offer Settings where the connections are chosen
-				const auth = authOfferOf(err, projectDisplayName(filename));
+				const auth = authOfferOf(err, pipeName);
 				if (auth) {
 					setAuthOffer(auth);
 					return false;
@@ -434,11 +448,18 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 				const taskArgs: string[] = [];
 				if (settingTaskArguments) taskArgs.push(settingTaskArguments);
 				if (settingDebugOutput && !settingTaskArguments.includes('--trace=')) taskArgs.push('--trace=debugOut');
-				return client
+				// The developer's own pipeline, run as VS Code runs it: through
+				// the shared client, which stamps no appId, so the server names
+				// it with the account's developer id (acme.<pipe>.<source>), not
+				// the Builder's (an app's client would stamp rocketride.pipeBuilder).
+				// An account with no developer id keeps the app's client, so it
+				// can still Play (playClientOf)
+				const shared = getClient();
+				return playClientOf(client, shared, shared?.getAccountInfo()?.organization?.developerId)
 					.use({
 						pipeline: target,
 						source,
-						name: projectDisplayName(filename),
+						name: pipeName,
 						pipelineTraceLevel: traceLevel,
 						...(taskArgs.length > 0 ? { args: taskArgs } : {}),
 						...(ttl !== undefined ? { ttl } : {}),
@@ -456,7 +477,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			}
 			return Promise.resolve(false);
 		},
-		[client, isConnected, pipeline, filename, isSubscribed, promptSubscribe, settingTraceLevel, settingTtl, settingTaskArguments, settingDebugOutput]
+		[client, isConnected, pipeline, filename, pipeName, isSubscribed, promptSubscribe, settingTraceLevel, settingTtl, settingTaskArguments, settingDebugOutput]
 	);
 
 	/**
@@ -643,28 +664,20 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	 *  running control's address and the node, `tool:<appId>/<address>/<nodeId>`.
 	 *  It opens beside the canvas (W1): the first open splits the canvas's
 	 *  group to the right, later ones reuse that group while it exists. An
-	 *  already-open document is focused where it is. */
+	 *  already-open document is focused where it is, under the pipeline's
+	 *  name as it is now (it may have been renamed since the tab opened). */
 	const handleOpenTool = useCallback(
 		(appId: string, address: string, nodeId: string) => {
 			const docs = getDocs();
 			if (!docs) return;
 			const toolUri = toolDocUri(appId, openToolDocKey(address, nodeId));
-			const title = openToolTitle(address, nodeId);
-			// Open anywhere already: Documents focuses it in its own group, no split
-			const state = docs.getState();
-			if (Object.values(state.editors).some((editor) => editor.documentUri === toolUri)) {
-				docs.openStaticDocument(toolUri, title);
-				return;
-			}
-			docs.openStaticDocument(toolUri, title, undefined, besideCanvasGroup(docs, uri));
+			openToolDocument(docs, toolUri, openToolTitle(address, nodeId, pipeName), () => besideCanvasGroup(docs, uri));
 		},
-		[uri]
+		[uri, pipeName]
 	);
 
-	const documentTitle = useMemo(() => {
-		const docState = getDocs()?.getState();
-		return (docState ? Object.values(docState.editors).find((editor) => editor.documentUri === uri)?.label : undefined) || projectDisplayName(filename);
-	}, [uri, filename]);
+	// The editor's headers (the Package page's title among them) name the pipeline
+	const documentTitle = pipeName;
 
 	/** The endpoint modal's Create API key: the shared minter on this
 	 *  connection's own client (task.data, the one address, the home team). */

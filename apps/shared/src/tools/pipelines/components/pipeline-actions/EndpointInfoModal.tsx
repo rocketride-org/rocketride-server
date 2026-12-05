@@ -350,7 +350,8 @@ export default function EndpointInfoModal({ endpointInfo, isOpen, onClose, onOpe
 			<div style={styles.modal}>
 				{/* Header */}
 				<div style={styles.header}>
-					<div style={styles.title}>{displayName ? `Endpoint — ${displayName}` : 'Endpoint'}{address ? ` (${address})` : ''}</div>
+					{/* The display name; the address is the Address row's, below */}
+					<div style={styles.title}>{displayName ? `Endpoint — ${displayName}` : address ? `Endpoint — ${address}` : 'Endpoint'}</div>
 					<button style={styles.closeBtn} onClick={() => onCloseRef.current()}>
 						×
 					</button>

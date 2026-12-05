@@ -124,6 +124,24 @@ def _validate_schedule(schedule: str) -> None:
     )
 
 
+def _pipeline_name(pipeline: Any) -> str:
+    """
+    A pipeline's display name: its own ``name``, trimmed, or '' when it has none.
+
+    The interfaces body carries it so every front end names the agent the
+    way the pipeline file does (as an app's manifest names the app), never
+    by its id.
+
+    Args:
+        pipeline: The pipeline spec (a live control's, or a pinned artifact).
+
+    Returns:
+        The name, or ''.
+    """
+    name = pipeline.get('name') if isinstance(pipeline, dict) else None
+    return name.strip() if isinstance(name, str) else ''
+
+
 # =============================================================================
 # PIPE DEPLOY COMMANDS MIXIN — rrext_deploy_pipe
 # =============================================================================
@@ -820,6 +838,9 @@ class DeployPipeCommands(_DeployBase):
             'sources': sources,
             'parameters': describe_parameters(resolution.artifact),
         }
+        name = _pipeline_name(resolution.artifact)
+        if name:
+            body['name'] = name
         if pin.rung == 'team':
             body['teamId'] = deployment.team
         self._require_same_session(epoch)
@@ -833,7 +854,7 @@ class DeployPipeCommands(_DeployBase):
             control: The resolved control.
 
         Returns:
-            ``{address, rung, version: None, teamId?, interfaces, sources,
+            ``{address, rung, version: None, name?, teamId?, interfaces, sources,
             parameters}`` — a live run has no registry version to report.
         """
         from .. import services_catalog
@@ -842,21 +863,29 @@ class DeployPipeCommands(_DeployBase):
 
         from ..interfaces import pipe_interfaces, pipe_sources
 
+        # ONE reading of the control, before anything awaits: a restart may
+        # put another spec on the control while the catalog is being read
+        # below, and the answer must describe one spec throughout (its
+        # interfaces and sources from one, its name and parameters from
+        # another would be an agent that never existed)
         parsed = parse_address(control.address)
-        interfaces = await pipe_interfaces(
-            control.pipeline, parsed.developer_id, parsed.pipe_id, services_catalog.get_service
-        )
-        sources = await pipe_sources(
-            control.pipeline or {}, parsed.developer_id, parsed.pipe_id, services_catalog.get_service
-        )
+        pipeline = control.pipeline
+        rung = control.rung
+        owner_id = control.owner_id
+
+        interfaces = await pipe_interfaces(pipeline, parsed.developer_id, parsed.pipe_id, services_catalog.get_service)
+        sources = await pipe_sources(pipeline or {}, parsed.developer_id, parsed.pipe_id, services_catalog.get_service)
         body: Dict[str, Any] = {
             'address': build_address(parsed.developer_id, parsed.pipe_id),
-            'rung': control.rung,
+            'rung': rung,
             'version': None,
             'interfaces': interfaces,
             'sources': sources,
-            'parameters': describe_parameters(control.pipeline or {}),
+            'parameters': describe_parameters(pipeline or {}),
         }
-        if control.rung == 'team':
-            body['teamId'] = control.owner_id
+        name = _pipeline_name(pipeline)
+        if name:
+            body['name'] = name
+        if rung == 'team':
+            body['teamId'] = owner_id
         return body

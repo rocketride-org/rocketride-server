@@ -20,7 +20,7 @@
  */
 
 import { TASK_STATE } from '../types';
-import type { ActiveTaskState, UnknownTask } from './types';
+import type { ActiveTaskState, TaskRunIdentity, TaskRunRef, UnknownTask } from './types';
 
 // =============================================================================
 // TYPES
@@ -36,6 +36,18 @@ export interface TaskLifecycleEvent {
 	source?: string;
 	/** Display name of the task, when the server knows one. */
 	name?: string;
+	/**
+	 * The run's full address, `developerId.projectId.sourceId`: what a run is
+	 * matched to a local pipeline by (projectId and source alone are not
+	 * unique across developers). Absent on a server that predates it.
+	 */
+	address?: string;
+	/** The rung that serves the run: `spec` (your own Play run), `me`, `team`, `org` or `public`. */
+	rung?: string;
+	/** The registry version a published run serves (absent on a `spec` run). */
+	version?: number;
+	/** True when the run serves a version the caller pinned (`:N`). */
+	pinned?: boolean;
 	/** Run classification stamp: deploy runs never enter the dev lists. */
 	runKind?: string;
 	/** Owning team of a deploy run (the stamped body carries the OWNER). */
@@ -47,8 +59,296 @@ export interface TaskLifecycleEvent {
 	 * Every `end` ends the entry alike; the reason is carried for the reader.
 	 */
 	reason?: string;
+	/** The run's control id: the handle a Stop or an Open of exactly this run takes. Absent on a server that predates it. */
+	controlId?: string;
 	/** Bulk `running` snapshot rows (each row carries its own stamps). */
-	tasks?: Array<{ projectId: string; source: string; name?: string; runKind?: string; teamId?: string }>;
+	tasks?: Array<{ projectId: string; source: string; name?: string; address?: string; controlId?: string; rung?: string; version?: number; pinned?: boolean; runKind?: string; teamId?: string }>;
+}
+
+/**
+ * The host's test of whether a run belongs to one of its local pipelines:
+ * by the run's full address when the server sends it (the address is
+ * unique; projectId+sourceId is not), else by projectId+sourceId.
+ */
+export type KnownTaskTest = (projectId: string, sourceId: string, address?: string) => boolean;
+
+/**
+ * Whether a run belongs to one local pipeline entry.
+ *
+ * With the run's full address and the signed-in org's developer id, the
+ * entry's own address for each of its sources
+ * (`developerId.projectId.sourceId`) must equal it: two developers can
+ * both have a `myPipe.dropper_1`, and an app's run of the same project
+ * lives under the app's publisher. Without either (a server that predates
+ * the address, an org with no developer id), projectId+sourceId decides.
+ *
+ * @param entry - The local pipeline entry (its project id and sources).
+ * @param projectId - The run's project id.
+ * @param sourceId - The run's source component id.
+ * @param address - The run's full address, when the server sent it.
+ * @param developerId - The signed-in org's developer id, when it has one.
+ * @returns True when the run is this entry's.
+ */
+export function runMatchesEntry(entry: { projectId?: string; sources?: ReadonlyArray<{ id: string }> }, projectId: string, sourceId: string, address?: string, developerId?: string | null): boolean {
+	if (address && developerId) return !!entry.projectId && !!entry.sources?.some((s) => `${developerId}.${entry.projectId}.${s.id}` === address);
+	return entry.projectId === projectId && !!entry.sources?.some((s) => s.id === sourceId);
+}
+
+/**
+ * The key a run's state lives under: one address, one key.
+ *
+ * A run of a LOCAL pipeline (the host's {@link KnownTaskTest}, which goes by
+ * the full address when the run carries one) lives under its row's key,
+ * `projectId.sourceId`: that is the key the Explorer reads a row's status
+ * by, and for the signed-in org it names exactly one address. Every other
+ * run lives under its own full address, so `store.myPipe.dropper_1` never
+ * shares a key with the local `acme.myPipe.dropper_1`, nor with a third
+ * developer's run of the same project and source: its begin does not start
+ * the local row, and its end does not end it. A run with no address (a
+ * server that predates it) keeps its project and source identity. Two
+ * controls at ONE address (the Builder's Play and an app's run of the same
+ * pipeline) share the key: the entry holds both runs, by control id, and
+ * ends with the last of them (see TaskRunIdentity).
+ *
+ * @param projectId - The run's project id.
+ * @param sourceId - The run's source component id.
+ * @param address - The run's full address, when the server sent it.
+ * @param known - Whether the run is a local pipeline's (the host's test).
+ * @returns The key of the run's entry in the active-task map.
+ */
+export function taskKeyOf(projectId: string | undefined, sourceId: string | undefined, address: string | undefined, known: boolean): string {
+	return known || !address ? `${projectId}.${sourceId}` : address;
+}
+
+/** The key of an unknown row's run: its address, else its project and source (see {@link taskKeyOf}). */
+function unknownKeyOf(row: { projectId: string; sourceId: string; address?: string }): string {
+	return taskKeyOf(row.projectId, row.sourceId, row.address, false);
+}
+
+/**
+ * The run an event or a row names (see TaskRunIdentity).
+ *
+ * @param projectId - The run's project id.
+ * @param sourceId - The run's source component id.
+ * @param address - The run's full address, when the server sent it.
+ * @param controlId - The run's control id, when the server sent one.
+ * @param name - The task's display name, when the server sent one.
+ * @returns The run, or null when the server names it by neither control id nor address (a server that predates both): such a run is only its project and source.
+ */
+function runOf(projectId: string | undefined, sourceId: string | undefined, address: string | undefined, controlId: string | undefined, name: string | undefined): TaskRunIdentity | null {
+	if (!projectId || !sourceId || (!address && !controlId)) return null;
+	return { projectId, sourceId, ...(address ? { address } : {}), ...(controlId ? { controlId } : {}), ...(name ? { name } : {}) };
+}
+
+/**
+ * Whether a kept run is the run an event names.
+ *
+ * By control id when both carry one: two controls at one address (the
+ * Builder's Play and an app's run of the same pipeline) are two runs. A run
+ * kept without a control id (a dashboard row has none) is the named run
+ * when the address agrees.
+ *
+ * @param kept - A run an entry holds.
+ * @param run - The run an event or a row names.
+ * @returns True when they are the same run.
+ */
+function isRun(kept: TaskRunIdentity, run: TaskRunIdentity): boolean {
+	if (kept.controlId && run.controlId) return kept.controlId === run.controlId;
+	return !!run.address && kept.address === run.address;
+}
+
+/** The runs of an entry that are live now: none once it ended. */
+function liveRuns(entry: ActiveTaskState | undefined): TaskRunIdentity[] {
+	return entry?.running ? (entry.runs ?? []) : [];
+}
+
+/** `{ runs }` to spread into an entry, or nothing when it holds no named run. */
+function runsPart(runs: TaskRunIdentity[]): { runs?: TaskRunIdentity[] } {
+	return runs.length > 0 ? { runs } : {};
+}
+
+/**
+ * The unknown rows, each naming a LIVE run of its entry by control id.
+ *
+ * A row's Stop and Open act on the control id it carries (see
+ * {@link controlIdOfRun}), so when the run it named ends while another run
+ * of the same address goes on, the row takes that one's. A row whose entry
+ * holds no named run keeps what it had.
+ *
+ * @param rows - The unknown rows.
+ * @param active - The active-task map the rows belong to.
+ * @returns The rows, the same array when none changed.
+ */
+function rowsNamingLiveRuns(rows: UnknownTask[], active: Map<string, ActiveTaskState>): UnknownTask[] {
+	let changed = false;
+	const next = rows.map((row) => {
+		const runs = liveRuns(active.get(unknownKeyOf(row)));
+		if (runs.length === 0) return row;
+		if (row.controlId && runs.some((run) => run.controlId === row.controlId)) return row;
+		const controlId = runs.find((run) => run.controlId)?.controlId;
+		if (controlId === row.controlId) return row;
+		changed = true;
+		const renamed: UnknownTask = { ...row };
+		if (controlId) renamed.controlId = controlId;
+		else delete renamed.controlId;
+		return renamed;
+	});
+	return changed ? next : rows;
+}
+
+/**
+ * The unknown-list row of one run: named by the task, labelled by its address (the project id's head without one).
+ *
+ * @param projectId - The run's project id.
+ * @param sourceId - The run's source component id.
+ * @param name - The task's display name, when the server sent one.
+ * @param address - The run's full address, when the server sent it.
+ * @param controlId - The run's control id, when the server sent one.
+ * @returns The row.
+ */
+function unknownRowOf(projectId: string, sourceId: string, name: string | undefined, address: string | undefined, controlId: string | undefined): UnknownTask {
+	return { projectId, sourceId, displayName: name || sourceId, projectLabel: address || projectId.substring(0, 8), ...(address ? { address } : {}), ...(controlId ? { controlId } : {}) };
+}
+
+/**
+ * Put every run where the workspace's files say it belongs NOW.
+ *
+ * Whether a run is a local pipeline's can change while it runs: the
+ * workspace scan finds its file after the run began, or the file is moved
+ * or deleted under a running pipeline. The folds key each event by what is
+ * true when it arrives (see {@link taskKeyOf}), so the state has to follow:
+ *
+ * - a listed run whose file was discovered leaves the unknown list, and its
+ *   entry moves from its address to its row's key;
+ * - a local run whose file is gone (deleted, moved, a branch switched, no
+ *   longer parsable) moves from its row's key to its own address and is
+ *   listed as unknown, so its `end`, keyed by the address now, finds it and
+ *   ends it;
+ * - a file that comes back takes its runs back the same way.
+ *
+ * Only LIVE runs move, and only runs the server names (see
+ * TaskRunIdentity): an ended entry keeps its last-run chips under its row's
+ * key (they show again if the file returns), and a run the server names by
+ * neither control id nor address has one key either way.
+ *
+ * Pure function: returns fresh collections, never mutates the inputs.
+ *
+ * @param activeTasks - Current active-task map.
+ * @param unknownTasks - Current unknown-task list.
+ * @param isKnownTask - Host predicate over the entries as they are now.
+ * @returns The next state, or null when every run is already where it belongs.
+ */
+export function reconcileTasks(activeTasks: Map<string, ActiveTaskState>, unknownTasks: UnknownTask[], isKnownTask: KnownTaskTest): TaskFoldResult | null {
+	let changed = false;
+
+	// Step 1: the listed runs whose file was discovered leave the list
+	let nextUnknown = unknownTasks.filter((ut) => !isKnownTask(ut.projectId, ut.sourceId, ut.address));
+	if (nextUnknown.length !== unknownTasks.length) changed = true;
+
+	// Step 2: every live named run lives under ITS OWN key as it is now.
+	//
+	// Each run goes by its own address: the runs of one entry are usually
+	// one address, but not always (an org with no developer id matches a
+	// run to its file by project and source alone, so two addresses can
+	// share a local entry, and part when the file goes).
+	//
+	// The destinations are built from the state as it WAS, into a map of
+	// their own: rebuilding the map in place, a run moved in by one entry
+	// would be thrown out when a later entry left the same key.
+	const placed = new Map<string, ActiveTaskState>();
+	for (const [key, state] of activeTasks) {
+		for (const run of liveRuns(state)) {
+			const known = isKnownTask(run.projectId, run.sourceId, run.address);
+			const want = taskKeyOf(run.projectId, run.sourceId, run.address, known);
+			if (want !== key) changed = true;
+			const there = placed.get(want);
+			if (!there) {
+				placed.set(want, { ...state, runs: [run] });
+			} else if (!liveRuns(there).some((kept) => isRun(kept, run))) {
+				// The entry that was under this key already keeps its chips
+				placed.set(want, { ...(key === want ? state : there), runs: [...liveRuns(there), run] });
+			}
+			// A live run with no local file is listed
+			if (!known && !nextUnknown.some((ut) => unknownKeyOf(ut) === want)) {
+				nextUnknown = [...nextUnknown, unknownRowOf(run.projectId, run.sourceId, run.name, run.address, run.controlId)];
+				changed = true;
+			}
+		}
+	}
+	if (!changed) return null;
+
+	// An entry with no live named run stays where it is, unless live runs
+	// took its key
+	const nextActive = new Map<string, ActiveTaskState>();
+	for (const [key, state] of activeTasks) {
+		if (liveRuns(state).length === 0 && !placed.has(key)) nextActive.set(key, state);
+	}
+	for (const [key, state] of placed) nextActive.set(key, state);
+	return { activeTasks: nextActive, unknownTasks: rowsNamingLiveRuns(nextUnknown, nextActive) };
+}
+
+/** The subset of a dashboard task row the seed consumes. */
+export interface DashboardTaskRow {
+	/** Display name of the task. */
+	name: string;
+	/** Project identity of the run. */
+	projectId: string;
+	/** Source component id of the run. */
+	source: string;
+	/** The run's full address (see {@link TaskLifecycleEvent.address}); absent on a server that predates it. */
+	address?: string;
+	/** The run's control id (see {@link TaskLifecycleEvent.controlId}); the dashboard does not send one today. */
+	controlId?: string;
+	/** True once the run is over: it is not seeded. */
+	completed: boolean;
+	/** Run classification stamp: deploy runs never enter the dev lists. */
+	runKind?: string;
+}
+
+/**
+ * Seed the sidebar task state from a dashboard snapshot.
+ *
+ * The state is rebuilt from the rows still running, each under its own key
+ * (see {@link taskKeyOf}) and by the same classification as every event
+ * path: deploy runs stay out, and a run that is no local pipeline's (by its
+ * full address when the row carries one) is listed as unknown. An entry
+ * already running under a row's key keeps its diagnostics and the runs it
+ * holds, and a run already listed keeps its row: the snapshot confirms the
+ * run, it does not reset what is known of it (the task channel's own
+ * snapshot may have arrived first, and its rows carry the control ids the
+ * dashboard's do not).
+ *
+ * Pure function: returns fresh collections, never mutates the inputs.
+ *
+ * @param rows - The dashboard's task rows.
+ * @param activeTasks - Current active-task map (keyed by {@link taskKeyOf}).
+ * @param unknownTasks - Current unknown-task list.
+ * @param isKnownTask - Host predicate: is the run a local pipeline file's.
+ * @returns The seeded state.
+ */
+export function seedTaskState(rows: ReadonlyArray<DashboardTaskRow>, activeTasks: Map<string, ActiveTaskState>, unknownTasks: UnknownTask[], isKnownTask: KnownTaskTest): TaskFoldResult {
+	// Step 1: the running dev rows, grouped by entry (two controls at one address are one entry)
+	const groups = new Map<string, { known: boolean; first: DashboardTaskRow; runs: TaskRunIdentity[] }>();
+	for (const row of rows) {
+		if (row.completed || row.runKind === 'deploy') continue;
+		const known = isKnownTask(row.projectId, row.source, row.address);
+		const key = taskKeyOf(row.projectId, row.source, row.address, known);
+		const group = groups.get(key) ?? { known, first: row, runs: [] };
+		const run = runOf(row.projectId, row.source, row.address, row.controlId, row.name);
+		if (run && !group.runs.some((kept) => isRun(kept, run))) group.runs.push(run);
+		groups.set(key, group);
+	}
+
+	// Step 2: one entry per group, and one row per group with no local file
+	const nextActive = new Map<string, ActiveTaskState>();
+	const nextUnknown: UnknownTask[] = [];
+	for (const [key, { known, first, runs }] of groups) {
+		const prev = activeTasks.get(key);
+		const held = liveRuns(prev);
+		nextActive.set(key, { running: true, errors: prev?.errors ?? [], warnings: prev?.warnings ?? [], ...runsPart(held.length > 0 ? held : runs) });
+		if (!known) nextUnknown.push(unknownTasks.find((ut) => unknownKeyOf(ut) === key) ?? unknownRowOf(first.projectId, first.source, first.name, first.address, first.controlId));
+	}
+	return { activeTasks: nextActive, unknownTasks: rowsNamingLiveRuns(nextUnknown, nextActive) };
 }
 
 /** The subset of an `apaevt_status_update` body the status fold consumes. */
@@ -59,6 +359,10 @@ export interface TaskStatusEvent {
 	source?: string;
 	/** Display name of the task. */
 	name?: string;
+	/** The run's full address, `developerId.projectId.sourceId` (see {@link TaskLifecycleEvent.address}). */
+	address?: string;
+	/** The run's control id (see {@link TaskLifecycleEvent.controlId}). */
+	controlId?: string;
 	/** Run classification stamp: deploy runs never enter the dev lists. */
 	runKind?: string;
 	/** True once the run is over (completed, stopped, or a control a restart moved, which reads stopped). */
@@ -73,7 +377,7 @@ export interface TaskStatusEvent {
 
 /** The fold's output: the next task state, or null when nothing changed. */
 export interface TaskFoldResult {
-	/** Next active-task map (keyed 'projectId.sourceId'). */
+	/** Next active-task map (keyed by {@link taskKeyOf}; an entry holds every live run of its key). */
 	activeTasks: Map<string, ActiveTaskState>;
 	/** Next unknown-task list (server runs with no local pipeline file). */
 	unknownTasks: UnknownTask[];
@@ -91,24 +395,32 @@ export interface TaskFoldResult {
  * run's lifecycle) so callers can skip their state updates entirely.
  *
  * @param event - The apaevt_task body (see {@link TaskLifecycleEvent}).
- * @param activeTasks - Current active-task map (keyed 'projectId.sourceId').
+ * @param activeTasks - Current active-task map (keyed by {@link taskKeyOf}).
  * @param unknownTasks - Current unknown-task list.
- * @param isKnownTask - Host predicate: does projectId+sourceId match a local pipeline file.
+ * @param isKnownTask - Host predicate: is the run a local pipeline file's (by its full address when it carries one).
  * @returns The next state, or null when the event does not affect the dev view.
  */
 export function foldTaskEvent(
 	event: TaskLifecycleEvent,
 	activeTasks: Map<string, ActiveTaskState>,
 	unknownTasks: UnknownTask[],
-	isKnownTask: (projectId: string, sourceId: string) => boolean,
+	isKnownTask: KnownTaskTest,
 ): TaskFoldResult | null {
-	const { action, projectId, source: sourceId } = event;
+	const { action, projectId, source: sourceId, address, controlId } = event;
 
 	// Deploy runs are not dev tasks — see the module docstring.
 	if (event.runKind === 'deploy') return null;
 
+	// The run's own key (see taskKeyOf): a local pipeline's run under its
+	// row's key, any other under its full address. The bulk snapshot carries
+	// no identity of its own; each of its rows is keyed below.
+	const known = !!projectId && !!sourceId && isKnownTask(projectId, sourceId, address);
+	const key = taskKeyOf(projectId, sourceId, address, known);
+	// The run itself, when the server names it: an entry holds every live
+	// run of its key, so the end of one leaves the others running
+	const run = runOf(projectId, sourceId, address, controlId, event.name);
+
 	// Fresh collections to fold into, so the inputs are never mutated
-	const key = `${projectId}.${sourceId}`;
 	const nextActive = new Map(activeTasks);
 	let nextUnknown = unknownTasks;
 
@@ -118,14 +430,13 @@ export function foldTaskEvent(
 			// A begin/restart is a NEW run: stale diagnostics from the previous
 			// run reset here, so a lingering warning chip always describes the
 			// run the user is looking at (indicator-semantics decision: dots =
-			// liveness, chips = the LAST run's diagnostics).
-			nextActive.set(key, { running: true, errors: [], warnings: [] });
-			if (projectId && sourceId && !isKnownTask(projectId, sourceId)) {
-				if (!unknownTasks.some((ut) => ut.projectId === projectId && ut.sourceId === sourceId)) {
-					nextUnknown = [
-						...unknownTasks,
-						{ projectId, sourceId, displayName: event.name || sourceId, projectLabel: projectId.substring(0, 8) },
-					];
+			// liveness, chips = the LAST run's diagnostics). The entry's other
+			// live runs stay on it.
+			const others = run ? liveRuns(nextActive.get(key)).filter((kept) => !isRun(kept, run)) : [];
+			nextActive.set(key, { running: true, errors: [], warnings: [], ...runsPart(run ? [...others, run] : []) });
+			if (projectId && sourceId && !known) {
+				if (!unknownTasks.some((ut) => unknownKeyOf(ut) === key)) {
+					nextUnknown = [...unknownTasks, unknownRowOf(projectId, sourceId, event.name, address, controlId)];
 				}
 			}
 			break;
@@ -135,16 +446,31 @@ export function foldTaskEvent(
 			// Bulk snapshot: rebuild the RUNNING set from the server state.
 			// Each ROW carries its own runKind — the snapshot event itself has
 			// none, so the per-row filter is what keeps deploy runs out.
-			const rows = (event.tasks ?? []).filter((t) => t.runKind !== 'deploy');
+			// Each row is one run, under its own key (the host's test once per row).
+			const rows = (event.tasks ?? [])
+				.filter((t) => t.runKind !== 'deploy')
+				.map((t) => {
+					const rowKnown = isKnownTask(t.projectId, t.source, t.address);
+					return { t, rowKnown, rowKey: taskKeyOf(t.projectId, t.source, t.address, rowKnown) };
+				});
+			// The runs of each entry, as the server lists them (two controls at
+			// one address are two rows of one entry)
+			const runsByKey = new Map<string, TaskRunIdentity[]>();
+			for (const { t, rowKey } of rows) {
+				const runs = runsByKey.get(rowKey) ?? [];
+				const rowRun = runOf(t.projectId, t.source, t.address, t.controlId, t.name);
+				if (rowRun && !runs.some((kept) => isRun(kept, rowRun))) runs.push(rowRun);
+				runsByKey.set(rowKey, runs);
+			}
 			nextActive.clear();
-			for (const t of rows) {
+			for (const [rowKey, runs] of runsByKey) {
 				// A task that was already RUNNING keeps its indicators — the
 				// snapshot confirms liveness, it does not reset them. A retained
 				// COMPLETED entry the snapshot reports running again is a NEW
 				// run: its diagnostics reset, same rule as begin/restart.
-				const prev = activeTasks.get(`${t.projectId}.${t.source}`);
+				const prev = activeTasks.get(rowKey);
 				const carry = prev?.running ? prev : undefined;
-				nextActive.set(`${t.projectId}.${t.source}`, { running: true, errors: carry?.errors ?? [], warnings: carry?.warnings ?? [] });
+				nextActive.set(rowKey, { running: true, errors: carry?.errors ?? [], warnings: carry?.warnings ?? [], ...runsPart(runs) });
 			}
 			// Completed entries absent from the snapshot keep their last-run
 			// chips — the snapshot enumerates what is RUNNING; it says nothing
@@ -152,14 +478,15 @@ export function foldTaskEvent(
 			for (const [k, v] of activeTasks) {
 				if (!v.running && !nextActive.has(k)) nextActive.set(k, v);
 			}
-			// The unknown rows are the running ones with no local file, each
-			// keeping the row it already had
-			nextUnknown = rows
-				.filter((t) => !isKnownTask(t.projectId, t.source))
-				.map((t) => {
-					const existing = unknownTasks.find((ut) => ut.projectId === t.projectId && ut.sourceId === t.source);
-					return existing ?? { projectId: t.projectId, sourceId: t.source, displayName: t.name || t.source, projectLabel: t.projectId.substring(0, 8) };
-				});
+			// The unknown rows are the running entries with no local file, one
+			// row each, keeping the row it already had
+			const listed = new Set<string>();
+			nextUnknown = [];
+			for (const { t, rowKnown, rowKey } of rows) {
+				if (rowKnown || listed.has(rowKey)) continue;
+				listed.add(rowKey);
+				nextUnknown.push(unknownTasks.find((ut) => unknownKeyOf(ut) === rowKey) ?? unknownRowOf(t.projectId, t.source, t.name, t.address, t.controlId));
+			}
 			break;
 		}
 
@@ -173,13 +500,23 @@ export function foldTaskEvent(
 			// sends it on the task channel this list always listens to, so the
 			// pipeline leaves the running list here even when no editor
 			// monitors its status; its next request sends a begin.
+			// The end is its own run's: another developer's run of the same
+			// project and source has another key, and keeps its entry and its
+			// row. And another run of the SAME entry (the Builder's Play and
+			// an app's run of one pipeline are two controls at one address)
+			// keeps the entry running: only its last run's end ends it.
 			const existing = nextActive.get(key);
-			if (existing && projectId && sourceId && isKnownTask(projectId, sourceId)) {
+			const remaining = run ? liveRuns(existing).filter((kept) => !isRun(kept, run)) : [];
+			if (existing && remaining.length > 0) {
+				nextActive.set(key, { ...existing, runs: remaining });
+				break;
+			}
+			if (existing && known) {
 				nextActive.set(key, { running: false, errors: existing.errors, warnings: existing.warnings });
 			} else {
 				nextActive.delete(key);
 			}
-			nextUnknown = unknownTasks.filter((ut) => !(ut.projectId === projectId && ut.sourceId === sourceId));
+			nextUnknown = unknownTasks.filter((ut) => unknownKeyOf(ut) !== key);
 			break;
 		}
 
@@ -187,7 +524,7 @@ export function foldTaskEvent(
 			return null;
 	}
 
-	return { activeTasks: nextActive, unknownTasks: nextUnknown };
+	return { activeTasks: nextActive, unknownTasks: rowsNamingLiveRuns(nextUnknown, nextActive) };
 }
 
 // =============================================================================
@@ -218,21 +555,23 @@ const LIVE_STATES: ReadonlySet<number> = new Set([TASK_STATE.STARTING, TASK_STAT
  * Pure function: returns fresh collections, never mutates the inputs.
  *
  * @param body - The apaevt_status_update body (see {@link TaskStatusEvent}).
- * @param activeTasks - Current active-task map (keyed 'projectId.sourceId').
+ * @param activeTasks - Current active-task map (keyed by {@link taskKeyOf}).
  * @param unknownTasks - Current unknown-task list.
- * @param isKnownTask - Host predicate: does projectId+sourceId match a local pipeline file.
+ * @param isKnownTask - Host predicate: is the run a local pipeline file's (by its full address when it carries one).
  * @returns The next state, or null when the body does not affect the dev view.
  */
 export function foldTaskStatus(
 	body: TaskStatusEvent,
 	activeTasks: Map<string, ActiveTaskState>,
 	unknownTasks: UnknownTask[],
-	isKnownTask: (projectId: string, sourceId: string) => boolean,
+	isKnownTask: KnownTaskTest,
 ): TaskFoldResult | null {
 	// Step 1: a dev run with an identity, or nothing (deploy runs belong to their deployment)
-	const { project_id: projectId, source: sourceId } = body;
+	const { project_id: projectId, source: sourceId, address } = body;
 	if (!projectId || !sourceId || body.runKind === 'deploy') return null;
-	const key = `${projectId}.${sourceId}`;
+	// The run's own key, as the lifecycle fold keys it (see taskKeyOf)
+	const known = isKnownTask(projectId, sourceId, address);
+	const key = taskKeyOf(projectId, sourceId, address, known);
 	const diagnostics = { errors: body.errors ?? [], warnings: body.warnings ?? [] };
 
 	// Step 2: where the run is, as the status reads it
@@ -243,7 +582,9 @@ export function foldTaskStatus(
 	// Step 3: a status that reads over ends the entry, and one that reads live
 	// starts a stopped one, by the lifecycle fold's own rules
 	const lifecycle = ended ? 'end' : live && !wasRunning ? 'begin' : null;
-	const folded = lifecycle ? foldTaskEvent({ action: lifecycle, projectId, source: sourceId, ...(body.name ? { name: body.name } : {}) }, activeTasks, unknownTasks, isKnownTask) : null;
+	const folded = lifecycle
+		? foldTaskEvent({ action: lifecycle, projectId, source: sourceId, ...(body.name ? { name: body.name } : {}), ...(address ? { address } : {}), ...(body.controlId ? { controlId: body.controlId } : {}) }, activeTasks, unknownTasks, isKnownTask)
+		: null;
 	const nextActive = new Map(folded?.activeTasks ?? activeTasks);
 	const nextUnknown = folded?.unknownTasks ?? unknownTasks;
 
@@ -252,8 +593,66 @@ export function foldTaskStatus(
 	// with its row, so it gets no entry back
 	const existing = nextActive.get(key);
 	if (existing) nextActive.set(key, { ...existing, ...diagnostics });
-	else if (!ended || isKnownTask(projectId, sourceId)) nextActive.set(key, { running: false, ...diagnostics });
+	else if (!ended || known) nextActive.set(key, { running: false, ...diagnostics });
 	return { activeTasks: nextActive, unknownTasks: nextUnknown };
+}
+
+// =============================================================================
+// ACTING ON ONE RUN
+// =============================================================================
+
+/**
+ * Whether an action on a row can name the row's run.
+ *
+ * A row that names an address without a control id cannot: the only other
+ * handle is project and source, which select the CALLER's run of that
+ * project and source, another run. Such a row offers no Stop.
+ *
+ * @param run - What the row knows of its run.
+ * @returns True when the run can be named: by its control id, or (a row with no address) by its project and source.
+ */
+export function runCanBeNamed(run: TaskRunRef): boolean {
+	return !!run.controlId || !run.address;
+}
+
+/**
+ * A live run of a LOCAL pipeline's source, named for an action on its row.
+ *
+ * The row is one entry, and the entry may hold more than one live control
+ * (the Builder's Play and an app's run of the same pipeline). A Stop on the
+ * row ends one of the controls the entry really holds; the next press ends
+ * the next.
+ *
+ * @param activeTasks - Current active-task map.
+ * @param projectId - The row's project id.
+ * @param sourceId - The row's source component id.
+ * @returns The first live run that carries a control id, or undefined (the host then looks the caller's control up by project and source, as before).
+ */
+export function liveRunOf(activeTasks: Map<string, ActiveTaskState>, projectId: string, sourceId: string): TaskRunRef | undefined {
+	const run = liveRuns(activeTasks.get(taskKeyOf(projectId, sourceId, undefined, true))).find((kept) => kept.controlId);
+	return run?.controlId ? { controlId: run.controlId, ...(run.address ? { address: run.address } : {}) } : undefined;
+}
+
+/**
+ * The control id an action on a run uses (Stop, Open): ONE rule for every host.
+ *
+ * The run's own control id when the row has one. A row with no address (a
+ * local pipeline's source, a run from a server that predates addresses) is
+ * the caller's run of that project and source, looked up as before. A row
+ * that names an address without a control id resolves to nothing: looking
+ * it up by project and source would return the caller's own run, and the
+ * action would land on the wrong one.
+ *
+ * @param lookup - The host's lookup of the caller's control by project and source (`client.getTaskToken`).
+ * @param projectId - The run's project id.
+ * @param sourceId - The run's source component id.
+ * @param run - What the row knows of its run, when it knows more than project and source.
+ * @returns The control id, or undefined when the run cannot be named or is not running.
+ */
+export async function controlIdOfRun(lookup: (projectId: string, sourceId: string) => Promise<string | undefined>, projectId: string, sourceId: string, run?: TaskRunRef): Promise<string | undefined> {
+	if (run?.controlId) return run.controlId;
+	if (run?.address) return undefined;
+	return lookup(projectId, sourceId);
 }
 
 // =============================================================================

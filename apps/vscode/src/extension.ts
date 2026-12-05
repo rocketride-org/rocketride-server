@@ -648,10 +648,11 @@ function registerUtilityCommands(context: vscode.ExtensionContext): void {
 				vscode.window.showErrorMessage(`RocketRide: failed to reconnect: ${msg}`);
 			}
 		}),
-		vscode.commands.registerCommand('rocketride.page.status.open', (projectId: string, sourceId: string) => {
+		vscode.commands.registerCommand('rocketride.page.status.open', (projectId: string, sourceId: string, _displayName?: string, run?: { controlId?: string; address?: string }) => {
 			// Readonly live-task viewer — the pipeline page served with a
-			// task: doc (the StatusProvider replacement).
-			pipeline?.openTaskStatus(projectId, sourceId);
+			// task: doc (the StatusProvider replacement). `run` names the run
+			// the sidebar's row is, when it knows it.
+			pipeline?.openTaskStatus(projectId, sourceId, run);
 		}),
 		vscode.commands.registerCommand('rocketride.app.open', (appId: string) => {
 			// Fire-and-forget: a rejection has no other surface here — say it.

@@ -1664,6 +1664,27 @@ class TaskControl:
         """
         return BillingAttribution(org_id=self.orgId, team_id=self.teamId, user_id=self.userId)
 
+    def run_identity(self) -> Dict[str, Any]:
+        """
+        Where this run lives, as every task event and running-snapshot row tells it.
+
+        The full address (``acme.myPipe.dropper_1``) is what a client matches
+        a run to its own pipeline by: ``project_id`` and ``source`` alone are
+        not unique across developers (``store.myPipe.dropper_1`` is another
+        run). The rung says which ladder step serves it (``spec`` is the
+        caller's own Play run), and a publication's run adds the registry
+        version it serves and, for a ``:N`` call, that it is pinned.
+
+        Returns:
+            ``{address, rung, version?, pinned?}``.
+        """
+        identity: Dict[str, Any] = {'address': self.address or '', 'rung': self.rung or ''}
+        if self.rung != 'spec' and self.version is not None:
+            identity['version'] = self.version
+            if self.pinned:
+                identity['pinned'] = True
+        return identity
+
     def publication(self) -> Tuple[str, Optional[int]]:
         """
         The publication this control serves through, for the usage row (plan 8.2).
