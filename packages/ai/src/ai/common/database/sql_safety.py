@@ -57,12 +57,7 @@ character, so ``a$$x$`` is one name, not a name and a dollar quote.
 
 import re
 
-# A PostgreSQL dollar-quote delimiter: $$ or $tag$; a tag may hold any non-ASCII character (scan.l dolq_start, dolq_cont)
-_DOLLAR_TAG = re.compile(r'\$(?:[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*)?\$')
-
-# MySQL block comments whose body the server runs: /*! version comments, MariaDB /*M!, and optimizer
-# hints /*+ (a hint can lift the statement time limit)
-_MYSQL_EXECUTED_COMMENTS = ('/*!', '/*M!', '/*+')
+from .sql_lexer import mask_mysql, mask_postgres
 
 # Only SELECT is allowed, EXPLAIN as a prefix. WITH (CTE) is excluded: PostgreSQL accepts CTE-into-mutation
 # (WITH x AS (...) DELETE ...), so allowing WITH needs a check that the trailing operation is a SELECT.
@@ -77,198 +72,6 @@ _WRITING_CLAUSE = re.compile(
 
 # ClickHouse's SETTINGS clause (SETTINGS name = value), which changes settings for the query, such as its time limit
 _SETTINGS_CLAUSE = re.compile(r'\bsettings\s+(?:[a-z_][a-z0-9_]*|`[^`]*`|"[^"]*")\s*=', re.IGNORECASE)
-
-
-def _mask_quoted(sql: str, i: int, quote: str, backslash: bool, out: list[str]) -> int:
-    """Copy a quoted region that starts at ``sql[i]`` to ``out``, its contents blanked.
-
-    Args:
-        sql: The statement text.
-        i: Index of the opening quote.
-        quote: The quote character; it closes the region, and doubled it is an escaped quote.
-        backslash: Whether a backslash escapes the next character.
-        out: Receives the quotes and a space for each character between them (line breaks kept).
-
-    Returns:
-        The index after the closing quote, or the end of ``sql`` when the region is not closed.
-    """
-    n = len(sql)
-    out.append(quote)
-    i += 1
-    while i < n:
-        c = sql[i]
-        if backslash and c == '\\':
-            out.append(' ' * min(2, n - i))
-            i += 2
-        elif c == quote and i + 1 < n and sql[i + 1] == quote:
-            out.append('  ')
-            i += 2
-        elif c == quote:
-            out.append(quote)
-            return i + 1
-        else:
-            out.append(c if c in '\r\n' else ' ')
-            i += 1
-    return n
-
-
-def _mask_to(sql: str, i: int, stop: int, out: list[str]) -> int:
-    """Blank ``sql[i:stop]`` into ``out``, keeping line breaks.
-
-    Args:
-        sql: The statement text.
-        i: Start of the region.
-        stop: End of the region (exclusive).
-        out: Receives the blanked text.
-
-    Returns:
-        ``stop``.
-    """
-    out.extend(c if c in '\r\n' else ' ' for c in sql[i:stop])
-    return stop
-
-
-def _line_end(sql: str, i: int, terminators: str) -> int:
-    """Return where a line comment that starts at ``i`` ends.
-
-    Args:
-        sql: The statement text.
-        i: Index of the comment start.
-        terminators: The characters that end a line comment for this database.
-
-    Returns:
-        The index of the first terminator at or after ``i`` (not part of the comment), or the end of ``sql``.
-    """
-    ends = [k for k in (sql.find(t, i) for t in terminators) if k != -1]
-    return min(ends) if ends else len(sql)
-
-
-def _block_comment_end(sql: str, i: int) -> int:
-    """Return where a PostgreSQL block comment that starts at ``i`` ends; PostgreSQL nests ``/* */``.
-
-    Args:
-        sql: The statement text.
-        i: Index of the opening ``/*``.
-
-    Returns:
-        The index after the ``*/`` that closes it, or the end of ``sql`` when it is not closed.
-    """
-    depth, j = 1, i + 2
-    while j < len(sql) and depth:
-        if sql.startswith('/*', j):
-            depth, j = depth + 1, j + 2
-        elif sql.startswith('*/', j):
-            depth, j = depth - 1, j + 2
-        else:
-            j += 1
-    return j
-
-
-def _mask_dollar_quoted(sql: str, i: int, tag: str, out: list[str]) -> int:
-    """Copy a dollar-quoted string that starts at ``sql[i]`` to ``out``, its body blanked.
-
-    Args:
-        sql: The statement text.
-        i: Index of the opening tag.
-        tag: The tag, ``$$`` or ``$name$``; the same tag closes the string.
-        out: Receives the tags and a space for each character between them (line breaks kept).
-
-    Returns:
-        The index after the closing tag, or the end of ``sql`` when the string is not closed.
-    """
-    body = i + len(tag)
-    end = sql.find(tag, body)
-    out.append(tag)
-    if end == -1:
-        return _mask_to(sql, body, len(sql), out)
-    _mask_to(sql, body, end, out)
-    out.append(tag)
-    return end + len(tag)
-
-
-def _pg_name_char(c: str) -> bool:
-    """Return True if PostgreSQL reads ``c`` as part of a name that is already under way (scan.l ident_cont).
-
-    Args:
-        c: One character, or ``''`` at the start of the text.
-
-    Returns:
-        Whether ``c`` is an ASCII letter or digit, ``_``, ``$`` or any non-ASCII character.
-    """
-    return bool(c) and (c in '_$' or not c.isascii() or c.isalnum())
-
-
-def _mask_postgres(sql: str, backslash_strings: bool) -> str:
-    """Blank literals, quoted identifiers and comments as PostgreSQL reads them.
-
-    ``'...'`` (``''`` escape; an ``E'...'`` string also takes backslash escapes), ``"..."`` identifiers,
-    ``$tag$...$tag$``, ``--`` to the end of the line (CR or LF), and nested ``/* */``. A ``$`` or an ``E``
-    that continues a name (see ``_pg_name_char``) starts nothing. MySQL backtick identifiers are masked too.
-
-    Args:
-        sql: The statement text.
-        backslash_strings: Whether every ``'...'`` string takes backslash escapes, as on a server with
-            ``standard_conforming_strings`` off.
-
-    Returns:
-        Text of the same length with only the executable parts left.
-    """
-    out: list[str] = []
-    i, n = 0, len(sql)
-    while i < n:
-        ch = sql[i]
-        before = sql[i - 1] if i else ''
-        dollar = _DOLLAR_TAG.match(sql, i) if ch == '$' and not _pg_name_char(before) else None
-        if ch == "'":
-            # E'...' (the E not ending a longer name) takes backslash escapes
-            escape_string = backslash_strings or (before in ('e', 'E') and not (i > 1 and _pg_name_char(sql[i - 2])))
-            i = _mask_quoted(sql, i, "'", escape_string, out)
-        elif ch in ('"', '`'):
-            # A backtick is an operator character to PostgreSQL, which ships no operator with one, so the statement
-            # that holds it fails before any after it runs: masking a MySQL `identifier` here hides nothing it runs
-            i = _mask_quoted(sql, i, ch, False, out)
-        elif dollar:
-            i = _mask_dollar_quoted(sql, i, dollar.group(0), out)
-        elif sql.startswith('--', i):
-            i = _mask_to(sql, i, _line_end(sql, i, '\r\n'), out)
-        elif sql.startswith('/*', i):
-            i = _mask_to(sql, i, _block_comment_end(sql, i), out)
-        else:
-            out.append(ch)
-            i += 1
-    return ''.join(out)
-
-
-def _mask_mysql(sql: str) -> str | None:
-    """Blank literals, quoted identifiers and comments as MySQL reads them.
-
-    ``'...'`` and ``"..."`` (backslash and doubled-quote escapes), backtick identifiers, ``#`` and ``--``
-    followed by a space or a control character up to the next LF, and ``/* */`` (not nested).
-
-    Args:
-        sql: The statement text.
-
-    Returns:
-        Text of the same length with only the executable parts left, or None when a block comment is one
-        the server runs (``/*!``, ``/*M!``, ``/*+``), which masking would hide.
-    """
-    out: list[str] = []
-    i, n = 0, len(sql)
-    while i < n:
-        ch = sql[i]
-        if ch in ("'", '"', '`'):
-            i = _mask_quoted(sql, i, ch, ch != '`', out)
-        elif ch == '#' or (sql.startswith('--', i) and (i + 2 == n or sql[i + 2].isspace() or sql[i + 2] < ' ')):
-            i = _mask_to(sql, i, _line_end(sql, i, '\n'), out)
-        elif sql.startswith(_MYSQL_EXECUTED_COMMENTS, i):
-            return None
-        elif sql.startswith('/*', i):
-            end = sql.find('*/', i + 2)
-            i = _mask_to(sql, i, n if end == -1 else end + 2, out)
-        else:
-            out.append(ch)
-            i += 1
-    return ''.join(out)
 
 
 def _is_read_shaped(masked: str | None) -> bool:
@@ -315,7 +118,7 @@ def is_sql_safe(sql: str) -> bool:
         Whether the SQL may be sent to the database.
     """
     return (
-        _is_read_shaped(_mask_postgres(sql, backslash_strings=False))
-        and _is_read_shaped(_mask_postgres(sql, backslash_strings=True))
-        and _is_read_shaped(_mask_mysql(sql))
+        _is_read_shaped(mask_postgres(sql, backslash_strings=False))
+        and _is_read_shaped(mask_postgres(sql, backslash_strings=True))
+        and _is_read_shaped(mask_mysql(sql))
     )

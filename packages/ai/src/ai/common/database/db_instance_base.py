@@ -446,7 +446,14 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             'properties': {
                 'sql': {'type': 'string', 'description': 'Raw SQL statement to execute.'},
                 'session_id': {'type': 'string', 'description': 'Optional session id from begin.'},
-                'params': {'type': 'array', 'description': 'Optional positional bind values for $1..$n.'},
+                'params': {
+                    'type': 'array',
+                    'description': (
+                        'Optional positional bind values for $1..$n. A $n is bound where the database itself reads '
+                        'one: not inside a string, a quoted name, a comment or a longer name (col$1). On MySQL and '
+                        'ClickHouse $1 must stand alone as a whole unquoted word.'
+                    ),
+                },
                 'row_mode': {
                     'type': 'string',
                     'enum': ['object', 'array'],
@@ -532,21 +539,26 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     def _validateExecuteParams(params: Any) -> None:
         """Reject a ``params`` argument that is not an array before anything is dispatched.
 
-        ``to_sqlalchemy_text`` rewrites ``$n`` into a bind by indexing
-        ``params[n - 1]``, so a JSON object raised ``KeyError: 0`` from inside
-        the rewriter -- which told the caller nothing, and on the session path
-        was indistinguishable from an unknown session id: ``execute`` reported
-        "unknown or expired transaction session" for a session that was still
-        open and still usable.
+        ``to_driver_sql`` binds ``$n`` by indexing ``params[n - 1]``, so a
+        JSON object raised ``KeyError: 0`` from inside the binder -- which told
+        the caller nothing, and on the session path was indistinguishable from
+        an unknown session id: ``execute`` reported "unknown or expired
+        transaction session" for a session that was still open and still usable.
 
-        The placeholder range check is ``to_sqlalchemy_text``'s own and applies
-        when ``params`` is non-empty. It is quote-aware -- a ``$n`` inside a
-        string literal, a quoted identifier, a dollar-quoted body or a comment
-        is not a placeholder -- and an index past ``len(params)`` raises
-        ``ValueError('placeholder $n out of range for k param(s)')``. ``None``
-        and an empty list mean "no binds": the rewrite is skipped entirely, so a
-        literal ``$1`` reaches the driver unchanged and the driver's own
-        complaint is what the caller gets back.
+        The placeholder range check is ``to_driver_sql``'s own and applies when
+        ``params`` is non-empty. It binds only a ``$n`` the database itself
+        reads as one (``sql_lexer.dollar_params``): one inside a string, a
+        quoted name, a comment or a longer name is text -- and an index past
+        ``len(params)`` raises ``ValueError('placeholder $n out of range for k
+        param(s)')``. ``None`` and an empty list mean "no binds": the text runs
+        as it is, so a literal ``$1`` reaches the database unchanged and the
+        database's own complaint is what the caller gets back.
+
+        Args:
+            params: The ``params`` argument of the ``execute`` tool.
+
+        Raises:
+            ValueError: ``params`` is neither None nor a list.
         """
         if params is None:
             return
@@ -1036,13 +1048,21 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
         SELECT results are bounded by ``IGlobal.max_execute_rows`` to keep a
         large query from exhausting worker memory.
+
+        Args:
+            query: The SQL statement.
+            params: The values of ``$1``, ``$2``, ..., bound by ``to_driver_sql``.
+            row_mode: ``'object'`` for dict rows, ``'array'`` for lists.
+
+        Returns:
+            ``{'rows': [...], 'affected_rows': N}``.
         """
-        from ai.common.database.tx_registry import shape_execute_result, to_sqlalchemy_text
+        from ai.common.database.tx_registry import shape_execute_result, to_driver_sql
 
         try:
             with self.IGlobal.engine.begin() as conn:
-                clause, binds = to_sqlalchemy_text(query, params)
-                result = conn.execute(clause, binds)
+                statement, binds = to_driver_sql(conn, query, params)
+                result = conn.exec_driver_sql(statement, binds)
                 shaped = shape_execute_result(result, self.IGlobal.max_execute_rows, row_mode)
                 if shaped is None:
                     # Raise inside the transaction so it rolls back; returning

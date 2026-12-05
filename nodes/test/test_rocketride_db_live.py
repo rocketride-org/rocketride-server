@@ -333,11 +333,26 @@ def test_rr_env_restores_existing_module_aliases(monkeypatch):
 
 
 def _load_sql_node(monkeypatch):
+    """Load the rocketride_sql node and the database modules it imports from their files.
+
+    Args:
+        monkeypatch: pytest's ``monkeypatch``, which puts every module it loads into ``sys.modules`` for the test.
+
+    Returns:
+        The vector store class of the node.
+    """
     db_global = _load_from_path(
         'ai.common.database.db_global_base',
         _DB_BASE_DIR / 'db_global_base.py',
         register=False,
     )
+    # sql_safety imports its sibling sql_lexer, which must be in sys.modules before sql_safety loads
+    sql_lexer = _load_from_path(
+        'ai.common.database.sql_lexer',
+        _DB_BASE_DIR / 'sql_lexer.py',
+        register=False,
+    )
+    monkeypatch.setitem(sys.modules, 'ai.common.database.sql_lexer', sql_lexer)
     sql_safety = _load_from_path(
         'ai.common.database.sql_safety',
         _DB_BASE_DIR / 'sql_safety.py',
@@ -467,6 +482,7 @@ _NODE_LOADER_ALIASES = (
         (
             'ai.common.database',
             'ai.common.database.db_global_base',
+            'ai.common.database.sql_lexer',
             'ai.common.database.sql_safety',
             'ai.common.database.db_instance_base',
             'nodes.rocketride_sql',
