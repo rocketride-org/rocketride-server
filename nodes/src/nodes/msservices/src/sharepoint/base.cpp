@@ -440,7 +440,15 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     // folders/name as the scan named it; the drive was missing here before,
     // so no item ever matched and every one read as moved, i.e. deleted
     const auto &urlPath = object.url().path();
-    if (urlPath.count() <= DRIVE_POS) return true;
+    // An object whose path names no drive cannot be placed: it fails, as a
+    // failed lookup does, never "deleted"
+    if (urlPath.count() <= DRIVE_POS) {
+        object.completionCode(APERR(Ec::InvalidFormat,
+                                    "The SharePoint object's path names no "
+                                    "drive:",
+                                    object.path()));
+        return false;
+    }
     Text objectPath;
     for (size_t at = 0; at < urlPath.count(); ++at)
         objectPath += at ? _ts("/", urlPath.at(at)) : Text{urlPath.at(at)};

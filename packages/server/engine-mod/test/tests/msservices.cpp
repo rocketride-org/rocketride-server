@@ -502,6 +502,15 @@ TEST_CASE(
         REQUIRE(deleted.value());
     }
 
+    SECTION("an object whose path names no drive: it fails, not deleted") {
+        *parent = "/drives/drive-1/root:";
+        auto entry = sharepointFile("Archive");
+        auto deleted = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(deleted);
+        REQUIRE(!deleted.value());
+        REQUIRE(entry.objectFailed());
+    }
+
     (*endpoint)->putPipe(*pipe);
 }
 
