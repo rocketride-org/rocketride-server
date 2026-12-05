@@ -1483,10 +1483,12 @@ class CredentialsCommands(DAPConn):
             args: None read.
 
         Returns:
-            ``{types: [{type, label, description, fields}]}``, by label:
-            ``fields`` are the type's resolved property definitions (each
-            with its ``name`` and ``path``; ``secret: true`` on a secret
-            one). Only the types the egress proxy serves; where a
+            ``{types: [{type, label, description, fields, scopePatterns?}]}``,
+            by label: ``fields`` are the type's resolved property definitions
+            (each with its ``name`` and ``path``; ``secret: true`` on a
+            secret one); ``scopePatterns: true`` on a type whose scopes may
+            be patterns (a storage type: ``*`` is every bucket in the
+            account), absent on any other. Only the types the egress proxy serves; where a
             credential goes and what it may reach (``auth``, ``allow``) is
             not answered.
         """
@@ -1497,6 +1499,7 @@ class CredentialsCommands(DAPConn):
                 'label': str(resolved.get('label') or name),
                 'description': str(resolved.get('description') or ''),
                 'fields': copy.deepcopy(list(resolved.get('properties') or [])),
+                **({'scopePatterns': True} if resolved.get('scopePatterns') is True else {}),
             }
             for name, resolved in _served_types().items()
         ]

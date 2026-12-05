@@ -144,6 +144,10 @@ export interface CredentialTargetResult {
 	refusal?: string;
 	/** What it found, in words a person reads; never a body, a header's value or a secret. */
 	message: string;
+	/** A database login's user: the connection's (`write`) or its read-only user (`read`). */
+	tier?: 'write' | 'read';
+	/** Whether pgvector is installed in the database (a Postgres connection's test). */
+	pgvector?: boolean;
 }
 
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
@@ -200,6 +204,8 @@ export interface CredentialTypeInfo {
 	description: string;
 	/** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
 	fields: Record<string, unknown>[];
+	/** True on a type whose scopes may be patterns (a storage type: `*` is every bucket in the account); absent otherwise. */
+	scopePatterns?: boolean;
 }
 
 /** One level, addressed: a team level names its team. */
@@ -235,6 +241,8 @@ export interface AgentNode {
 	scopes: string[];
 	/** The choices made for it. */
 	choices: NodeChoices;
+	/** The node's component (`store_postgres`), when the server records it: what a Test for the node checks it needs. */
+	provider?: string;
 }
 
 /** An agent (a pipeline) with the nodes that need a connection (`agents`). */

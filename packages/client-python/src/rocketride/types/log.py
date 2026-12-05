@@ -46,9 +46,10 @@ Types:
     LogShowItem:       Item delivered to the ``show()`` callback.
 """
 
-from typing import Any, Dict, List, Literal, Optional, TypedDict
+from typing import Any, Dict, List, Literal, Optional
 
-from typing_extensions import NotRequired
+# TypedDict comes with NotRequired: on Python 3.10, typing's TypedDict takes typing_extensions' NotRequired as required
+from typing_extensions import NotRequired, TypedDict
 
 # The two run kinds — separate continua per task identity.
 LogRunKind = Literal['dev', 'deploy']

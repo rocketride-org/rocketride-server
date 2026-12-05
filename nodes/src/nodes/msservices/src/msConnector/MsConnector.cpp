@@ -85,22 +85,12 @@ void MsNode::updateConfig(std::shared_ptr<MsConfig> msConfig) noexcept {
 
 //-----------------------------------------------------------------
 /// @details
-///		request oAuth token from MS
-///	@param[in]	updateTokenExpireAt
-///		Flag that specifies if `expire at` should be updated.
-///		Using a trick here: first time `requestToken` is called from
-///`beginEndpoint`, 		and at this stage, key-value storage is not
-/// initialized (it is initialized later, 		in the same `beginEndpoint`). To
-/// force update of key-value storage, do not update 		`expire at` field
-/// during first call, so on the next time, when expire time is checked,
-/// generate new token and put newly obtained refresh token (if any) into
-/// key-value storage.
+///		request oAuth token from MS: the application's own
+///		(client credentials), for its tenant
 ///	@returns
 ///		Error
 //------------------------------------------------------------------
-Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
-    static const Text REFRESH_TOKEN_KEY{"refreshToken"};
-
+Error MsNode::requestToken() noexcept {
     // The sign-in and Graph endpoints, both before any secret is sent: a test
     // stand-in that is not loopback refuses the client (msEndpoint)
     auto signIn = msEndpoint("RR_TEST_MS_LOGIN_URL", GRAPH_API_OAUTH_ENDPOINT);
@@ -110,9 +100,7 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
 
     Text url;
     url.append(
-        *signIn +
-        (m_msConfig->m_isEnterprise ? m_msConfig->m_tenantId : "common"_t) +
-        "/oauth2/v2.0/token"_t);
+        *signIn + m_msConfig->m_tenantId + "/oauth2/v2.0/token"_t);
 
     {
         // acquire lock
@@ -123,30 +111,9 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
             if (!m_msConfig->isValid())
                 return APERR(Ec::Empty, "Credentials not found!");
 
-            Text refreshToken = m_msConfig->m_refreshToken;
-
-            // check value stored in key-value storage
-            keystore::KeyStorePtr keyStore{nullptr};
-            if (!m_msConfig->m_isEnterprise && m_parentEndpoint) {
-                if (keyStore = m_parentEndpoint->getKeyStore()) {
-                    auto ccode = keyStore->getSecureValue(REFRESH_TOKEN_KEY);
-                    if (ccode.hasValue()) {
-                        const auto &storedValue = ccode.value();
-                        auto splitted = storedValue.split("/");
-                        if (splitted.size() >= 2 &&
-                            splitted[0] == m_msConfig->m_refreshTokenHash)
-                            refreshToken = splitted[1];
-                    }
-                }
-            }
-
             Text body{"client_id=" + m_msConfig->m_clientId +
                       "&client_secret=" + m_msConfig->m_clientSecret};
-            body.append(
-                m_msConfig->m_isEnterprise
-                    ? "&grant_type=client_credentials&scope=.default"_t
-                    : "&grant_type=refresh_token&scope=https%3A%2F%2Fgraph.microsoft.com%2F.default+offline_access+openid+profile&refresh_token="_t +
-                          urlEncode(refreshToken));
+            body.append("&grant_type=client_credentials&scope=.default"_t);
 
             http_headers headers;
             http_response response;
@@ -160,8 +127,7 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
                                  "Credential failed, please check");
 
                 // init the expiry time
-                if (updateTokenExpireAt)
-                    m_msConfig->m_expires_at = std::time(0);
+                m_msConfig->m_expires_at = std::time(0);
 
                 response = ccode.value();
                 if (!(response.status_code() == status_codes::OK)) {
@@ -189,15 +155,6 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
                 return APERR(Ec::NotFound, "Credential failed, please check");
             }
 
-            // store refresh token in keystore if needed
-            if (keyStore && hasField(object, "refresh_token")) {
-                Text newRefreshToken =
-                    object.at(U_STRING_T("refresh_token")).as_string();
-                keyStore->setSecureValue(
-                    REFRESH_TOKEN_KEY,
-                    m_msConfig->m_refreshTokenHash + "/" + newRefreshToken);
-            }
-
             oauth2_token token;
             token.set_access_token(
                 object[U_STRING_T("access_token")].as_string());
@@ -209,7 +166,7 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
             // this is to make sure that we do not fail during a request
             int64_t expiresIn =
                 expiry > EARLY_REQUEST ? expiry - EARLY_REQUEST : expiry;
-            if (updateTokenExpireAt) m_msConfig->m_expires_at += expiresIn;
+            m_msConfig->m_expires_at += expiresIn;
 
             oauth2_config m_oauth2_config(
                 m_msConfig->m_clientId, m_msConfig->m_clientSecret,
@@ -450,156 +407,6 @@ ErrorOr<const http_response> MsNode::requestWithCallBack(
         return MONERR(warning, Ec::Warning, "request failed",
                       response.status_code(), "after:", retries, " retries");
     return {};
-}
-
-//-----------------------------------------------------------------
-/// @details
-///		Get user id of the user
-///	@param[in]	user
-///		user name
-///	@returns
-///		user id
-//------------------------------------------------------------------
-ErrorOr<Text> MsNode::getUserId(const Text &user) noexcept {
-    if (!m_api) return APERR(Ec::RequestFailed, "Client not initialized");
-
-    if (m_msConfig->m_expires_at <= std::time(0))
-        if (auto ccode = requestToken()) return ccode;
-
-    const RequestCallBack requestCallBack =
-        [this, &user]() -> ErrorOr<const http_response> {
-        return request(methods::GET, Text("users/") + Text(user));
-    };
-
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
-                                     MS_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "User not found", user);
-
-    http_response response = ccode.value();
-    if (response.status_code() != status_codes::OK) {
-        return APERR(Ec::Failed,
-                     "Request failed with error code:", response.status_code());
-    }
-
-    web::json::value value = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
-
-    return value[U_STRING_T("id")].as_string();
-}
-
-//-----------------------------------------------------------------
-/// @details
-///		Get user id of the user
-///	@param[in]	user
-///		user name
-///	@returns
-///		user id
-//------------------------------------------------------------------
-ErrorOr<Text> MsNode::getUserMailAddress(const Text &userId) noexcept {
-    if (!m_api) return APERR(Ec::RequestFailed, "Client not initialized");
-    if (m_msConfig->m_expires_at <= std::time(0))
-        if (auto ccode = requestToken()) return ccode;
-
-    const RequestCallBack requestCallBack =
-        [this, &userId]() -> ErrorOr<const http_response> {
-        return request(methods::GET,
-                       Text("users/") + Text(userId) +
-                           Text("?$select=mail,userPrincipalName,identities"));
-    };
-
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
-                                     MS_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "User not found", userId);
-
-    http_response response = ccode.value();
-    if (response.status_code() != status_codes::OK) {
-        return APERR(Ec::Failed,
-                     "Request failed with error code:", response.status_code());
-    }
-
-    try {
-        // Extract JSON data
-        web::json::value value = extract_data<web::json::value>(
-            response, [](http_response &res) { return res.extract_json(); });
-
-        // Check if the JSON contains the "mail" field
-        if (value.has_field(U_STRING_T("mail")) &&
-            !value[U_STRING_T("mail")].is_null()) {
-            return value[U_STRING_T("mail")].as_string();
-        }
-
-        if (value.has_field(U_STRING_T("identities")) &&
-            value[U_STRING_T("identities")].is_array()) {
-            web::json::array identities =
-                value[U_STRING_T("identities")].as_array();
-            for (web::json::value &identity : identities) {
-                if (identity.has_field(U_STRING_T("signInType")) &&
-                    identity[U_STRING_T("signInType")].as_string() ==
-                        U_STRING_T("emailAddress") &&
-                    identity.has_field(U_STRING_T("issuerAssignedId"))) {
-                    return identity[U_STRING_T("issuerAssignedId")].as_string();
-                }
-            }
-        }
-
-        if (value.has_field(U_STRING_T("userPrincipalName")) &&
-            !value[U_STRING_T("userPrincipalName")].is_null()) {
-            return value[U_STRING_T("userPrincipalName")].as_string();
-        } else {
-            return MONERR(warning, Ec::Warning, "User email not found", userId);
-        }
-    } catch (const std::exception &e) {
-        // Capture and log detailed exception info
-        return MONERR(warning, Ec::Warning,
-                      "JSON extraction or parsing failed:", e.what());
-    } catch (...) {
-        // Log unknown errors for additional insights
-        return MONERR(warning, Ec::Warning,
-                      "An unknown error occurred during JSON extraction");
-    }
-}
-
-//-----------------------------------------------------------------
-/// @details
-///		get all users
-///	@returns
-///		list of all the users
-//------------------------------------------------------------------
-ErrorOr<const std::list<Text>> MsNode::getAllUsers() noexcept {
-    if (!m_api) return APERR(Ec::RequestFailed, "Client not initialized");
-
-    if (m_msConfig->m_expires_at <= std::time(0))
-        if (auto ccode = requestToken()) return ccode;
-
-    std::list<Text> users;
-
-    http_headers header;
-    header.add(U_STRING_T("Prefer"), U_STRING_T("odata.maxpagesize=1000"));
-
-    // get all values, with nextLinks
-    auto ccode = m_msConfig->m_isEnterprise
-                     ? requestValues(methods::GET, Text("users/"), header)
-                     : requestValue(methods::GET, Text("me/"), header);
-    if (ccode.hasCcode()) return ccode.ccode();
-
-    MsContainer values = ccode.value();
-    if (values.getStatusCode() != status_codes::OK) {
-        return APERR(Ec::Failed,
-                     "Request failed with error code:", values.getStatusCode());
-    }
-
-    for (const auto &allValues : values.getValues()) {
-        for (const auto &user : allValues) {
-            if (hasField(user, "userPrincipalName")) {
-                users.push_back(
-                    user.at(U_STRING_T("userPrincipalName")).as_string());
-            }
-        }
-    }
-
-    return users;
 }
 
 MsContainer::MsContainer() noexcept : m_syncToken() {}

@@ -38,6 +38,9 @@
 //     stacking return (an Add from a section selects the new connection);
 //   - the connection panel's title, footer verbs, field config, test
 //     verdict and the create / update it sends;
+//   - a storage connection's reach: named buckets, or every bucket in the
+//     account ("*", an on/off control), with the words its label and
+//     help read in;
 //   - row words: summary, used-by, status dot, delete confirmation.
 // =============================================================================
 
@@ -408,6 +411,20 @@ export function decidingChoice(choices: INodeChoices, ctx: IAgentConnectionsCont
  * @param type - The node's credential type.
  * @returns The resolution, or null when nothing resolves.
  */
+/**
+ * What a node's "Test for this node" tested: the connection, the node's scopes and its provider, as one
+ * key. A result is shown only while the panel would test the same target again, so a result never sits
+ * under another connection (a Save that picks another) or a changed scope list.
+ *
+ * @param connectionId - The connection tested.
+ * @param scopes - The scopes the node reaches.
+ * @param provider - The node's component, when the server records it.
+ * @returns The key; equal for the same target, different for any change.
+ */
+export function nodeTestTarget(connectionId: string, scopes: readonly string[] | undefined, provider: string | undefined): string {
+	return JSON.stringify([connectionId, [...(scopes ?? [])].sort(), provider ?? '']);
+}
+
 export function resolveChoices(choices: INodeChoices, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>, type: string): IResolution | null {
 	const deciding = decidingChoice(choices, ctx);
 	const connection = deciding ? usableConnection(deciding.connectionId, byId, type) : undefined;
@@ -419,14 +436,19 @@ export function resolveChoices(choices: INodeChoices, ctx: IAgentConnectionsCont
  * rule for a run (`needs additional access`). The server always says what a
  * connection allows, and one that lists nothing allows nothing; only a
  * connection with no `grants` at all (a stand-in's) is taken to allow anything.
+ * On a type that takes patterns (a storage type), `*` covers every bucket
+ * ({@link scopeAdmitted}); on any other type each is a name, allowed only by
+ * itself.
  *
  * @param connection - The connection.
  * @param node - The node.
+ * @param type - The connection's type, when known (whether it takes patterns).
  * @returns The missing scopes, in the node's order.
  */
-export function missingScopes(connection: IConnection, node: Pick<IAgentNode, 'scopes'>): string[] {
-	if (!connection.grants) return [];
-	return node.scopes.filter((scope) => !connection.grants!.includes(scope));
+export function missingScopes(connection: IConnection, node: Pick<IAgentNode, 'scopes'>, type: IConnectionType | undefined): string[] {
+	const grants = connection.grants;
+	if (!grants) return [];
+	return node.scopes.filter((scope) => !scopeAdmitted(grants, scope, type?.scopePatterns === true));
 }
 
 /**
@@ -471,15 +493,16 @@ export function unusableWords(level: LevelRef, ctx: IAgentConnectionsContext): s
  * @param node - The node.
  * @param ctx - The caller.
  * @param byId - Connections by id.
+ * @param types - The credential types (whether the node's takes patterns).
  * @returns The status.
  */
-export function nodeRowStatus(node: IAgentNode, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>): NodeRowStatus {
+export function nodeRowStatus(node: IAgentNode, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>, types: readonly IConnectionType[]): NodeRowStatus {
 	// Nothing chosen; a choice that can no longer be used; one without the node's access; or set, with whence
 	const deciding = decidingChoice(node.choices, ctx);
 	if (!deciding) return { kind: 'not_set' };
 	const resolved = resolveChoices(node.choices, ctx, byId, node.type);
 	if (!resolved) return { kind: 'unusable', level: deciding.level };
-	const missing = missingScopes(resolved.connection, node);
+	const missing = missingScopes(resolved.connection, node, types.find((candidate) => candidate.type === node.type));
 	if (missing.length > 0) return { kind: 'needs_access', connection: resolved.connection, missing };
 	return { kind: 'set', connection: resolved.connection, from: fromWords(resolved.level, ctx) };
 }
@@ -490,10 +513,11 @@ export function nodeRowStatus(node: IAgentNode, ctx: IAgentConnectionsContext, b
  * @param agent - The agent.
  * @param ctx - The caller.
  * @param byId - Connections by id.
+ * @param types - The credential types (whether a node's takes patterns).
  * @returns The count.
  */
-export function agentProblemCount(agent: IAgent, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>): number {
-	return agent.nodes.filter((node) => nodeRowStatus(node, ctx, byId).kind !== 'set').length;
+export function agentProblemCount(agent: IAgent, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>, types: readonly IConnectionType[]): number {
+	return agent.nodes.filter((node) => nodeRowStatus(node, ctx, byId, types).kind !== 'set').length;
 }
 
 /**
@@ -649,13 +673,14 @@ export function sectionCaption(section: INodePanelSection, draft: ChoiceDraft, c
  * @param draft - The draft.
  * @param node - The node.
  * @param byId - Connections by id.
+ * @param type - The node's credential type, when known (whether it takes patterns).
  * @returns The connection and its missing scopes, or null when nothing is missing.
  */
-export function sectionMissing(section: INodePanelSection, draft: ChoiceDraft, node: IAgentNode, byId: ReadonlyMap<string, IConnection>): { connection: IConnection; missing: string[] } | null {
+export function sectionMissing(section: INodePanelSection, draft: ChoiceDraft, node: IAgentNode, byId: ReadonlyMap<string, IConnection>, type: IConnectionType | undefined): { connection: IConnection; missing: string[] } | null {
 	// Only the section's OWN choice is checked: an inherited one is its owner's to allow
 	const connection = usableConnection(draft[section.key], byId, node.type);
 	if (!connection) return null;
-	const missing = missingScopes(connection, node);
+	const missing = missingScopes(connection, node, type);
 	return missing.length > 0 ? { connection, missing } : null;
 }
 
@@ -824,4 +849,137 @@ export function buildConnectionUpdate(connection: IConnection, name: string, fie
 		if (Object.keys(replaced).length > 0) changes.secretFields = replaced;
 	}
 	return Object.keys(changes).length > 0 ? changes : null;
+}
+
+// =============================================================================
+// A STORAGE CONNECTION'S REACH
+// =============================================================================
+
+/** The connection's reach on a type that takes patterns: the buckets it names, or every one in the account. */
+export type ScopeChoice = 'named' | 'every';
+
+/** What the reach's label and help call one scope and several: `bucket` / `buckets`, `container` / `containers`. */
+export interface IScopeWords {
+	/** One (`bucket`). */
+	one: string;
+	/** Several (`buckets`). */
+	many: string;
+}
+
+/** The scopes field's path: what a connection allows (the server reads it as the connection's scopes). */
+const SCOPES_PATH = 'scopes';
+
+/** The scope that names every bucket in the account. */
+export const EVERY_SCOPE = '*';
+
+/**
+ * What a type's scopes are called, from its scopes field: its title for
+ * several (`Buckets`) and its item's for one (`Bucket`), in lower case.
+ *
+ * @param fields - The type's fields.
+ * @returns The words, or null when the type has no scopes field with both titles.
+ */
+export function scopeWordsOf(fields: readonly ServiceProperty[] | null): IScopeWords | null {
+	const field = (fields ?? []).find((candidate) => candidate.path === SCOPES_PATH) as (ServiceProperty & { title?: string; item?: { title?: string } }) | undefined;
+	const many = field?.title?.trim().toLowerCase();
+	const one = field?.item?.title?.trim().toLowerCase();
+	return many && one ? { one, many } : null;
+}
+
+/**
+ * The reach a form holds, on a type that takes patterns: every bucket when
+ * its scopes hold `*` (it names every one, whatever else is listed), else
+ * the buckets it names.
+ *
+ * @param type - The connection's type.
+ * @param config - The form's config.
+ * @returns The choice, or null when the type takes no patterns or has no scopes field.
+ */
+export function scopeChoiceOf(type: IConnectionType | undefined, config: IConfigTree): ScopeChoice | null {
+	if (!type?.scopePatterns || !scopeWordsOf(type.fields)) return null;
+	const scopes = config[SCOPES_PATH];
+	return Array.isArray(scopes) && scopes.includes(EVERY_SCOPE) ? 'every' : 'named';
+}
+
+/**
+ * The reach's on/off control's label, in the type's words: on is every
+ * bucket in the account, off the buckets the list names.
+ *
+ * @param words - What a scope is called.
+ * @returns `Every bucket in the account` (`Every container in the account`).
+ */
+export function everyScopeLabel(words: IScopeWords): string {
+	return `Every ${words.one} in the account`;
+}
+
+/**
+ * The control's help line, in the type's words: what on reaches, and that off lists them.
+ *
+ * @param words - What a scope is called.
+ * @returns `This connection may reach any bucket the key can. Leave off to list buckets.`
+ */
+export function everyScopeHelp(words: IScopeWords): string {
+	return `This connection may reach any ${words.one} the key can. Leave off to list ${words.many}.`;
+}
+
+/**
+ * The form's config with a reach chosen: every bucket is `["*"]`; the named
+ * buckets are the ones it named before every bucket was chosen (none for a
+ * connection that held only `*`).
+ *
+ * @param config - The config now.
+ * @param choice - The reach chosen.
+ * @param named - The buckets it named before (kept by the panel while every bucket is chosen).
+ * @returns The new config.
+ */
+export function withScopeChoice(config: IConfigTree, choice: ScopeChoice, named: readonly unknown[]): IConfigTree {
+	return { ...config, [SCOPES_PATH]: choice === 'every' ? [EVERY_SCOPE] : named.filter((scope) => scope !== EVERY_SCOPE) };
+}
+
+/**
+ * The fields the form draws: all of them, or, while every bucket is chosen,
+ * all but the scopes list (the control, on, stands in its place).
+ *
+ * @param fields - The type's fields.
+ * @param choice - The reach, or null when the type takes no patterns.
+ * @returns The fields.
+ */
+export function formFieldsFor(fields: readonly ServiceProperty[], choice: ScopeChoice | null): ServiceProperty[] {
+	return choice === 'every' ? fields.filter((field) => field.path !== SCOPES_PATH) : [...fields];
+}
+
+/**
+ * The named buckets the panel keeps aside while every bucket is chosen: the
+ * ones it kept, then each other one the scopes name (never `*`), once. A
+ * saved connection opens with the ones it names beside `*`, and a save that
+ * comes back with one added meanwhile (an Allow elsewhere) keeps that too,
+ * so turning every bucket off drops nothing the person did not see.
+ *
+ * @param kept - The ones kept so far.
+ * @param scopes - The scopes a config holds (any value; only a list names any).
+ * @returns The ones to keep.
+ */
+export function keptScopes(kept: readonly unknown[], scopes: unknown): unknown[] {
+	const next = kept.filter((scope) => scope !== EVERY_SCOPE);
+	if (Array.isArray(scopes)) for (const scope of scopes) if (scope !== EVERY_SCOPE && !next.includes(scope)) next.push(scope);
+	return next;
+}
+
+/**
+ * Whether what a connection allows admits one scope, as far as the panel can
+ * tell without the server's pattern rule: a scope it lists, or, on a type
+ * that takes patterns, `*` (every bucket in the account, the one pattern the
+ * panel writes). A connection listing a narrower pattern (`logs-*`, set
+ * through the API) is judged by the server alone (`rules.scopes_admit`); the
+ * panel does not copy that rule, so it may show such a scope as missing
+ * while a run is admitted.
+ *
+ * @param allowed - What the connection allows.
+ * @param target - The scope a node needs.
+ * @param patterns - The type takes patterns (`scopePatterns`); else each is a name.
+ * @returns True when admitted.
+ */
+export function scopeAdmitted(allowed: readonly string[], target: string, patterns: boolean): boolean {
+	if (allowed.includes(target)) return true;
+	return patterns && allowed.includes(EVERY_SCOPE);
 }

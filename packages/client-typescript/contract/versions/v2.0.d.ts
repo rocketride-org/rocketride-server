@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 83793573a05bbe1f1ea1108d7b87d6b536d0f5e2
+// Source commit: 09914247cd71e3794a754b4f810df019fd264c21
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1773,6 +1773,10 @@ export interface CredentialTargetResult {
     refusal?: string;
     /** What it found, in words a person reads; never a body, a header's value or a secret. */
     message: string;
+    /** A database login's user: the connection's (`write`) or its read-only user (`read`). */
+    tier?: "write" | "read";
+    /** Whether pgvector is installed in the database (a Postgres connection's test). */
+    pgvector?: boolean;
 }
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
 export interface CredentialTestResult {
@@ -1827,6 +1831,8 @@ export interface CredentialTypeInfo {
     description: string;
     /** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
     fields: Record<string, unknown>[];
+    /** True on a type whose scopes may be patterns (a storage type: `*` is every bucket in the account); absent otherwise. */
+    scopePatterns?: boolean;
 }
 /** One level, addressed: a team level names its team. */
 export type ConnectionLevel = {
@@ -1865,6 +1871,8 @@ export interface AgentNode {
     scopes: string[];
     /** The choices made for it. */
     choices: NodeChoices;
+    /** The node's component (`store_postgres`), when the server records it: what a Test for the node checks it needs. */
+    provider?: string;
 }
 /** An agent (a pipeline) with the nodes that need a connection (`agents`). */
 export interface AgentConnections {
@@ -2140,16 +2148,20 @@ export type PipelineTraceLevel = "none" | "metadata" | "summary" | "full";
  * its control. A version deployed before apps recorded their pipes is
  * refused until it is redeployed.
  *
- * In an app on the shell, pass only `pipe`: the client the app gets from
- * `useShellConnection()` or `useClient()` fills `appId` and `version` (the
- * version the shell loaded). Anywhere else, pass all three.
+ * In an app on the shell loaded from a deployed version, pass only `pipe`:
+ * the client the app gets from `useShellConnection()` or `useClient()` fills
+ * `appId` and `version` (the version the shell loaded). A dev preview runs
+ * code from no deployed version, and the server serves only deployed
+ * versions and holds no dev state, so there the app passes `version` itself
+ * (a deployed one); a `local.<slug>` preview has no registry name and runs
+ * its pipes by body only. Anywhere else, pass all three.
  */
 export interface AppPipeRef {
-    /** The app's registry name, `developerId.slug` (filled by the app's client on the shell). */
+    /** The app's registry name, `developerId.slug` (filled by the app's client on the shell, except in a `local.<slug>` preview). */
     appId?: string;
     /** The pipe's path inside the app's deployed source, as the source zip holds it (`pipelines/summarize.pipe`). */
     pipe: string;
-    /** The registry version of the app the caller is served (filled by the app's client on the shell). */
+    /** The registry version of the app the caller is served (filled by the app's client on the shell for an app loaded from a deployed version; a dev preview passes it). */
     version?: number;
 }
 /**
@@ -7290,7 +7302,7 @@ export declare class RocketRideClient extends DAPClient {
      * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
      *
      * @param options.pipeline - Pipeline configuration to validate (XOR with app)
-     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell `{ pipe }`)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @param options.source - Optional override for the source component ID
      * @returns Promise resolving to validation result with errors, warnings,
      *          and resolved component; `credentials` (when any node needs one) says, per node,
@@ -7393,8 +7405,12 @@ export declare class RocketRideClient extends DAPClient {
      * the version shipped, unchanged (see {@link AppPipeRef}). The run uses
      * the connections your organization chose for the app, and a body-sent
      * run of the same app never shares its control. In an app on the shell
-     * pass only `pipe`: the app's client fills `appId` and the version the
-     * shell loaded. No `token` or `appId` option goes with `app`.
+     * loaded from a deployed version, pass only `pipe`: the app's client fills
+     * `appId` and the version the shell loaded. A dev preview has no version
+     * (the server serves only deployed versions and holds no dev state), so
+     * there the app passes `version` itself, a deployed one; a `local.<slug>`
+     * preview has no registry name, so it runs its pipes by body only. No
+     * `token` or `appId` option goes with `app`.
      *
      * @param options - Pipeline execution options
      * @param options.token - Overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Not a credential, and NOT the value the result's `token` carries: the developer id and the owner come from the account
@@ -7407,7 +7423,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
      * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
-     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, `{ pipe }`; the app's client fills the rest)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
      *
      * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
      * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
@@ -7473,8 +7489,10 @@ export declare class RocketRideClient extends DAPClient {
      * In an app on the shell, the app's client adds the app's `appId` to a
      * spec call that sets none, as on `use()`. An `app` (an app's own pipe,
      * by reference, as on `use()`) is a spec call the server loads from the
-     * app's version: on the shell pass `{ pipe }` and the app's client fills
-     * `appId` and `version`.
+     * app's version: on the shell, in an app loaded from a deployed version,
+     * pass `{ pipe }` and the app's client fills `appId` and `version`; a dev
+     * preview has no version, so there the app passes `version` itself (as on
+     * `use()`).
      * Data up to `SUBMIT_INLINE_MAX` bytes
      * travels inline in the one request; larger data, and every call with
      * `onSSE`, streams through a pipe on the control the server answered with.
@@ -7494,7 +7512,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.env - `ROCKETRIDE_*` overrides (spec calls only)
      * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
      * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
-     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell `{ pipe }`)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
      * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the server refuses, or when the server does not support `submit`
      *

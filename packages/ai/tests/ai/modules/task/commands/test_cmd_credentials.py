@@ -602,6 +602,11 @@ async def test_types_lists_each_type_with_its_label_and_fields_and_never_where_i
     assert 'openai' in by_type
     labels = [kind['label'].lower() for kind in body['types']]
     assert labels == sorted(labels)
+    # A storage type says its scopes may be patterns ("*" is every bucket); no other type carries the flag
+    assert by_type['s3']['scopePatterns'] is True and by_type['azure_blob']['scopePatterns'] is True
+    assert [kind['type'] for kind in body['types'] if 'scopePatterns' in kind] == sorted(
+        ['s3', 'azure_blob', 'google_storage'], key=lambda name: by_type[name]['label'].lower()
+    )
     # Where a credential is sent and what it may reach stay on the server
     # (no type's member: a description may well say "authentication")
     assert not [kind['type'] for kind in body['types'] if {'auth', 'allow', 'deny', 'origin'} & set(kind)]

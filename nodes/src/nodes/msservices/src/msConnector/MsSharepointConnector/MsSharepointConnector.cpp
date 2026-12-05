@@ -27,7 +27,7 @@ namespace engine::store::filter::msNode::msSharepointNode {
 MsSharepointNode::MsSharepointNode() : MsNode() {}
 
 MsSharepointNode::MsSharepointNode(std::shared_ptr<MsConfig> msConfig)
-    : MsNode(msConfig, nullptr) {}
+    : MsNode(msConfig) {}
 
 MsSharepointNode::~MsSharepointNode() {}
 
