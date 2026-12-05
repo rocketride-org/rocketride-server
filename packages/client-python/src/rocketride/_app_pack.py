@@ -42,6 +42,9 @@ canonical statement of them; keep the two in sync):
   are broken per-root.
 - Caps: 512MB uncompressed (in-memory build bound), 50MB zipped (the
   server refuses larger uploads at receipt).
+- A ``.env`` file that survives the filtering (:func:`is_env_file`)
+  refuses the whole pack, naming the file: an upload never carries one
+  (R456).
 """
 
 from __future__ import annotations
@@ -103,6 +106,69 @@ ZIP_ENTRY_DATE_TIME = (1980, 1, 1, 0, 0, 0)
 # Slash-less dir patterns match at every depth (git semantics). `.git/` is
 # here because a real .gitignore never lists it.
 _BASELINE_PATTERNS = ['node_modules/', 'dist/', '.git/']
+
+# Name prefixes that make a file a .env file (`.env.local`, `.env-production`, `.env_local`, `.env~`)
+_ENV_FILE_PREFIXES = ('.env.', '.env-', '.env_', '.env~')
+
+# Whole names that are .env files without the `.env` stem's prefixes or suffix
+_ENV_FILE_NAMES = frozenset({'.env', '.envrc', '.flaskenv'})
+
+# The conventionally secret-free templates a project commits beside its .env files
+_ENV_FILE_TEMPLATES = frozenset({'.env.example', '.env.sample', '.env.template'})
+
+
+def is_env_file(path: str) -> bool:
+    """
+    Whether a path is a ``.env`` file, or lies inside a folder named ``.env`` (R456).
+
+    The one client-side test the deploy pack applies before it zips anything:
+    an app upload never carries a developer env file, because every file of a
+    deployed version's source is readable by store reviewers. Credentials live
+    in Agent Connections, not in files. Mirrors the TypeScript ``isEnvFile``;
+    the server applies the same rule again at the deploy door.
+
+    The path is split on ``/`` or ``\\``; each segment is read without its
+    trailing dots and spaces (a Windows store drops them, so ``.env `` and
+    ``.env.`` open ``.env``) and in any case. The name matches when it is
+    ``.env``, ``.envrc`` or ``.flaskenv``, starts with ``.env.``, ``.env-``,
+    ``.env_`` or ``.env~``, or ends with ``.env`` (``prod.env``); any folder
+    segment named ``.env`` matches the whole path. The secret-free templates
+    ``.env.example``, ``.env.sample`` and ``.env.template`` are not env files
+    (outside a ``.env`` folder). ``.environment``, ``.envoy.yaml`` and
+    ``environment.ts`` are not env files either.
+
+    Args:
+        path: A file path, relative or absolute, with either separator.
+
+    Returns:
+        True when the path is a ``.env`` file or lies under a ``.env`` folder.
+    """
+    segments = [segment.rstrip('. ').lower() for segment in re.split(r'[\\/]', path)]
+    segments = [segment for segment in segments if segment]
+    if not segments:
+        return False
+    name = segments.pop()
+    if '.env' in segments:
+        return True
+    if name in _ENV_FILE_TEMPLATES:
+        return False
+    return name in _ENV_FILE_NAMES or name.startswith(_ENV_FILE_PREFIXES) or name.endswith('.env')
+
+
+def env_file_refusal(path: str) -> str:
+    """
+    The refusal for a pack that would carry a ``.env`` file, worded as the server's deploy door words its own.
+
+    Args:
+        path: The packed path that is a ``.env`` file.
+
+    Returns:
+        The message, naming the file.
+    """
+    return (
+        f'{path} is a .env file: app uploads never include .env files. '
+        'Credentials live in Agent Connections; remove the file and deploy again.'
+    )
 
 
 @dataclass
@@ -392,8 +458,8 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
     """Pre-check everything an app deploy needs, WITHOUT deploying.
 
     Purely local: manifest shape, id grammar, declared assets, include
-    entries, and a pack dry run against the size caps. Server-side concerns
-    (the build, store review) are out of scope.
+    entries, and a pack dry run against the size caps and the ``.env``
+    refusal. Server-side concerns (the build, store review) are out of scope.
     """
     checks: list[AppVerifyCheck] = []
 
@@ -485,6 +551,9 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
         files = collect_packed_files(ws_abs, [app_root_rel, *includes])
         file_count = len(files)
         uncompressed = sum(os.path.getsize(abs_path) for _, abs_path in files)
+        env_file = next((zip_path for zip_path, _ in files if is_env_file(zip_path)), None)
+        if env_file is not None:
+            add('env-files', False, env_file_refusal(env_file))
         if file_count == 0:
             add('pack', False, f'nothing to pack under "{app_root_rel or "."}" - empty or fully ignored')
         elif uncompressed > MAX_PACK_BYTES:
@@ -523,8 +592,8 @@ def pack_app_source(
         Must be inside the workspace.
     :param on_progress: Optional per-step narration (include checks,
         per-file adds, totals) for hosts that surface pack progress.
-    :raises ValueError: on a missing folder, an invalid include entry, or a
-        breached size cap.
+    :raises ValueError: on a missing folder, an invalid include entry, a
+        ``.env`` file in the packed tree, or a breached size cap.
     """
     ws_abs, app_abs, app_root_rel = _resolve_app_root(workspace_root, app_root)
 
@@ -533,6 +602,14 @@ def pack_app_source(
     files = collect_packed_files(ws_abs, [app_root_rel, *includes])
     if not files:
         raise ValueError(f'Nothing to pack under "{app_root_rel}" - is the folder empty or fully ignored?')
+
+    # step: refuse a .env file before a byte is read — the server refuses
+    # the same upload, and its source tree is readable by store reviewers
+    env_file = next((zip_path for zip_path, _ in files if is_env_file(zip_path)), None)
+    if env_file is not None:
+        if on_progress:
+            on_progress(f'pack ABORTED - {env_file} is a .env file')
+        raise ValueError(env_file_refusal(env_file))
     if on_progress:
         extras = f', include={",".join(includes)}' if includes else ''
         on_progress(f'packing {len(files)} files (appRoot={app_root_rel or "."}{extras})')

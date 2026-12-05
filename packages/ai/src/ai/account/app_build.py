@@ -1260,6 +1260,15 @@ class AppBuildWorker:
         except Exception as exc:
             raise BuildInfraFailure('materialize', f'retained transport zip unreadable: {exc}')
         archive = zipfile.ZipFile(io.BytesIO(zip_bytes))
+        # A zip retained before the deploy door refused .env files (R456) is
+        # refused here by the same rule, before any entry reaches the scratch
+        # workspace: the build never reads a developer's env file either.
+        from ai.account.app_deploy import env_file_refusal
+        from ai.account.file_store import is_env_file
+
+        for env_name in archive.namelist():
+            if is_env_file(env_name):
+                raise BuildFailure('materialize', env_file_refusal(env_name))
         for item in archive.infolist():
             name = item.filename.replace('\\', '/')
             if name.startswith('/') or '..' in name.split('/') or (len(name) > 1 and name[1] == ':'):

@@ -49,6 +49,9 @@
  * - `*.rrapp` markers always pack — deploy provenance, not user content.
  * - A pack root the user NAMED wins over rules that would exclude it.
  *
+ * A `.env` file that survives the filtering ({@link isEnvFile}) refuses the
+ * whole pack, naming the file: an upload never carries one (R456).
+ *
  * This module statically imports Node built-ins and adm-zip/ignore — it is
  * exported ONLY on the `rocketride/app-pack` subpath so browser bundles of
  * the main client never see it.
@@ -68,7 +71,9 @@ import { appIconDataUri, findApp, findAppMarkers, MAX_ICON_BYTES, MAX_README_IMA
 import { defaultStoreBlock, normalizeBillingPlan, normalizePosixPath, PIPE_ICON_SVG, pipeReadmeStub, pipeStoreFiles, scanReadmeReferences, STORE_KEYS, STORE_MODES, validateStoreBlock } from '../client/pipe-store.js';
 import { MAX_PIPE_README_BYTES, packPipe, scaffoldPipe } from './pipe-bundle.js';
 import { ensureDependencyWiring, ensureWorkspaceFile, ensureWorkspaceGitignore, extractInstallCause, isTransientLockError, runRootInstall, vendorPlatformPackages } from './vendor.js';
+import { envFileRefusal, isEnvFile } from './env-files.js';
 
+export { envFileRefusal, isEnvFile } from './env-files.js';
 export { ensureAppTrigger, ensureProjectId, markerPathOf, readAppListing, readProjectId, saveAppListing } from './marker.js';
 export type { AppListing, AppListingPatch } from './marker.js';
 export { appIconDataUri, findApp, findAppMarkers, MAX_ICON_BYTES, MAX_README_IMAGE_BYTES, probeAppFolder, scanAppMarkers } from './scan.js';
@@ -497,8 +502,8 @@ export function readIncludeEntries(appFolder: string, workspaceRoot: string, onP
  * @param onProgress - Optional per-step narration (include checks, per-file
  *   adds, totals) for hosts that surface pack progress.
  * @returns The zip bytes plus the metadata and a pack report.
- * @throws Error on a missing folder, an invalid include entry, or a
- *   breached size cap.
+ * @throws Error on a missing folder, an invalid include entry, a `.env`
+ *   file in the packed tree, or a breached size cap.
  */
 export function packAppSource(workspaceRoot: string, appRoot: string, onProgress?: PackProgress): PackedApp {
 	const { wsAbs, appAbs, appRootRel } = resolveAppRoot(workspaceRoot, appRoot);
@@ -508,6 +513,14 @@ export function packAppSource(workspaceRoot: string, appRoot: string, onProgress
 	const files = collectPackedFiles(wsAbs, [appRootRel, ...includes]);
 	if (files.length === 0) {
 		throw new Error(`Nothing to pack under "${appRootRel}" — is the folder empty or fully ignored?`);
+	}
+
+	// step: refuse a .env file before a byte is read — the server refuses
+	// the same upload, and its source tree is readable by store reviewers
+	const envFile = files.find((file) => isEnvFile(file.zipPath));
+	if (envFile) {
+		onProgress?.(`pack ABORTED — ${envFile.zipPath} is a .env file`);
+		throw new Error(envFileRefusal(envFile.zipPath));
 	}
 	onProgress?.(`packing ${files.length} files (appRoot=${appRootRel || '.'}${includes.length ? `, include=${includes.join(',')}` : ''})`);
 
@@ -573,8 +586,8 @@ const APP_SLUG_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
  * Pre-checks everything an app deploy needs, WITHOUT deploying — the
  * standalone dry run behind `deploy.verifyApp()`. Purely local: manifest
  * shape, id grammar, declared assets, include entries, and a pack dry run
- * against the size caps. Server-side concerns (the build, store review)
- * are not checked here.
+ * against the size caps and the `.env` refusal. Server-side concerns (the
+ * build, store review) are not checked here.
  *
  * @param workspaceRoot - Absolute path of the workspace the zip would be
  *   rooted at.
@@ -649,6 +662,10 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 		fileCount = files.length;
 		for (const file of files) {
 			uncompressedBytes += fs.statSync(file.absPath).size;
+		}
+		const envFile = files.find((file) => isEnvFile(file.zipPath));
+		if (envFile) {
+			add('env-files', false, envFileRefusal(envFile.zipPath));
 		}
 		if (fileCount === 0) {
 			add('pack', false, `nothing to pack under "${appRootRel || '.'}" — empty or fully ignored`);

@@ -621,6 +621,32 @@ async def test_job_rejects_unsafe_zip_entry_at_materialize(monkeypatch, build_st
     assert not list(toolchain['scratch'].rglob('evil.txt'))
 
 
+@pytest.mark.asyncio
+async def test_job_refuses_a_retained_zip_carrying_a_env_file(monkeypatch, build_store, toolchain):
+    """A transport zip retained before the deploy door refused .env files
+    (R456) fails the build at 'materialize' by the same rule, naming the
+    entry, and the env file never reaches the scratch workspace.
+    """
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as archive:
+        archive.writestr('package.json', '{"name": "x", "private": true}')
+        archive.writestr('apps/brandy-ui/.env.production', 'OPENAI_API_KEY=sk-secret')
+    rail = _FakeRail(buf.getvalue(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    monkeypatch.setattr(app_build, '_exec', _FakeExec())
+
+    worker = AppBuildWorker(server=None)
+    assert await worker._run_job('org1', 'acme.brandy', 1) is False  # user-flavored: no requeue
+    final = rail.stamps[-1]
+    assert (final['status'], final['phase']) == ('failed', 'materialize')
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    log = (home / 'build.log').read_text(encoding='utf-8')
+    assert 'apps/brandy-ui/.env.production is a .env file' in log
+    assert 'sk-secret' not in log
+    assert not list(toolchain['scratch'].rglob('.env.production'))
+
+
 def test_rmtree_clears_trees_past_windows_max_path(tmp_path):
     """The scratch cleaner must delete trees whose entries cross Windows'
     260-char MAX_PATH — measured at ~290 in real scratch dirs (pnpm .pnpm

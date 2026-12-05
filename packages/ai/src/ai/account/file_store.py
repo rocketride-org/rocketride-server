@@ -46,6 +46,7 @@ Usage:
 """
 
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
@@ -276,6 +277,54 @@ def normalize_path(path: str) -> str:
         normalized = ''
 
     return normalized
+
+
+# Name prefixes that make a file a .env file (`.env.local`, `.env-production`, `.env_local`, `.env~`)
+_ENV_FILE_PREFIXES = ('.env.', '.env-', '.env_', '.env~')
+
+# Whole names that are .env files without the `.env` stem's prefixes or suffix
+_ENV_FILE_NAMES = frozenset({'.env', '.envrc', '.flaskenv'})
+
+# The conventionally secret-free templates a project commits beside its .env files
+_ENV_FILE_TEMPLATES = frozenset({'.env.example', '.env.sample', '.env.template'})
+
+
+def is_env_file(path: str) -> bool:
+    """
+    Whether a path is a ``.env`` file, or lies inside a folder named ``.env`` (R456).
+
+    The one server-side test shared by every door that must never store or
+    show developer env files (the app upload, the build worker's unpack, the
+    store reviewer's source view); the SDK packers apply the same rule
+    (``isEnvFile`` / ``is_env_file``). Credentials live in Agent Connections,
+    never in files an app ships.
+
+    The path is split on ``/`` or ``\\``; each segment is read without its
+    trailing dots and spaces (a Windows store drops them, so ``.env `` and
+    ``.env.`` open ``.env``) and in any case. The name matches when it is
+    ``.env``, ``.envrc`` or ``.flaskenv``, starts with ``.env.``, ``.env-``,
+    ``.env_`` or ``.env~``, or ends with ``.env`` (``prod.env``); any folder
+    segment named ``.env`` matches the whole path. The secret-free templates
+    ``.env.example``, ``.env.sample`` and ``.env.template`` are not env files
+    (outside a ``.env`` folder). ``.environment``, ``.envoy.yaml`` and
+    ``environment.ts`` are not env files either.
+
+    Args:
+        path: A file path, relative or absolute, with either separator.
+
+    Returns:
+        True when the path is a ``.env`` file or lies under a ``.env`` folder.
+    """
+    segments = [segment.rstrip('. ').lower() for segment in re.split(r'[\\/]', str(path or ''))]
+    segments = [segment for segment in segments if segment]
+    if not segments:
+        return False
+    name = segments.pop()
+    if '.env' in segments:
+        return True
+    if name in _ENV_FILE_TEMPLATES:
+        return False
+    return name in _ENV_FILE_NAMES or name.startswith(_ENV_FILE_PREFIXES) or name.endswith('.env')
 
 
 def parse_scope(normalized: str) -> Root:

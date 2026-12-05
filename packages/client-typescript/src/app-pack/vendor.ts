@@ -131,12 +131,20 @@ export function ensureWorkspaceFile(workspaceRoot: string, log: VendorLog = sile
 
 /**
  * What an app workspace's .gitignore must cover, with every common spelling
- * that already counts as covered: credentials (.env), the vendored platform
- * packages and docs (.rocketride/), and the dependency trees and build
- * output the root install and app builds produce at every depth.
+ * that already counts as covered: credentials (the whole .env family, the
+ * names the deploy pack refuses, with the secret-free `.env.example` kept),
+ * the vendored platform packages and docs (.rocketride/), and the
+ * dependency trees and build output the root install and app builds produce
+ * at every depth. The `!.env.example` re-include follows `.env.*` in this
+ * order, as git's last-match rule needs.
  */
 const WORKSPACE_IGNORES: ReadonlyArray<{ line: string; spellings: string[] }> = [
 	{ line: '.env', spellings: ['.env', '/.env'] },
+	{ line: '.env.*', spellings: ['.env.*', '/.env.*'] },
+	{ line: '!.env.example', spellings: ['!.env.example', '!/.env.example'] },
+	{ line: '*.env', spellings: ['*.env'] },
+	{ line: '.envrc', spellings: ['.envrc', '/.envrc'] },
+	{ line: '.flaskenv', spellings: ['.flaskenv', '/.flaskenv'] },
 	{ line: '.rocketride/', spellings: ['.rocketride', '.rocketride/', '/.rocketride', '/.rocketride/'] },
 	{ line: '**/node_modules/', spellings: ['node_modules', 'node_modules/', '**/node_modules', '**/node_modules/'] },
 	{ line: '**/dist/', spellings: ['dist', 'dist/', '**/dist', '**/dist/'] },

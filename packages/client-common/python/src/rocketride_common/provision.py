@@ -51,8 +51,10 @@ DOC_FILE_PATTERN = re.compile(r'^ROCKETRIDE_.*\.md$')
 # Workspace stamp file holding the installed bundle's content hash
 DOCS_STAMP_FILE = '.version'
 
-# Gitignore entries every provisioned workspace carries (exact names)
-GITIGNORE_ENTRIES = ('.rocketride/', '.env')
+# Gitignore entries every provisioned workspace carries: the vendored docs and
+# the whole .env family an app deploy refuses, keeping the secret-free
+# .env.example (its re-include follows .env.*, as git's last-match rule needs)
+GITIGNORE_ENTRIES = ('.rocketride/', '.env', '.env.*', '!.env.example', '*.env', '.envrc', '.flaskenv')
 
 # Progress line sink; consumers route it to their own output/logger
 ProgressSink = Callable[[str], None]
@@ -404,9 +406,9 @@ def install_stub(workspace_root: str, stub_source: str, stub_target: str) -> boo
 
 def ensure_gitignore(workspace_root: str) -> bool:
     """
-    Ensure the standard entries are git-ignored (exact-name patterns, so
-    a committed ``.env.example`` is unaffected). Creates ``.gitignore``
-    when absent; appends only missing entries.
+    Ensure the standard entries are git-ignored (the ``.env`` family, with
+    a committed ``.env.example`` re-included). Creates ``.gitignore`` when
+    absent; appends only missing entries.
 
     Args:
         workspace_root: Workspace directory.

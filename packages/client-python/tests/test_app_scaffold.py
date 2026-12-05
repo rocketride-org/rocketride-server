@@ -75,3 +75,14 @@ class TestCreateAppWorkspaceFolder(unittest.TestCase):
             with open(os.path.join(ws, 'apps', 'clock-ui', 'package.json'), encoding='utf-8') as f:
                 pkg = json.load(f)
             self.assertRegex(pkg['appManifest']['projectId'], r'^[0-9a-f-]{36}$')
+
+    def test_ignores_the_whole_env_family_but_the_template(self) -> None:
+        """The workspace .gitignore covers every name the deploy pack refuses, re-including .env.example last."""
+        with tempfile.TemporaryDirectory() as ws:
+            create_app_workspace(ws, 'clock', install=False)
+
+            with open(os.path.join(ws, '.gitignore'), encoding='utf-8') as f:
+                lines = f.read().splitlines()
+            for entry in ('.env', '.env.*', '!.env.example', '*.env', '.envrc', '.flaskenv', '.rocketride/'):
+                self.assertIn(entry, lines)
+            self.assertGreater(lines.index('!.env.example'), lines.index('.env.*'))

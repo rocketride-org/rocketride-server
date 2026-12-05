@@ -965,7 +965,19 @@ def create_app_workspace(
                 "warning: pnpm-workspace.yaml does not claim 'apps/*' — add it so the workspace install links this app"
             )
     gitignore_path = os.path.join(ws_abs, '.gitignore')
-    wanted = ['.rocketride/', '.env', '**/node_modules/', '**/dist/']
+    # The .env family is the names the deploy pack refuses; the secret-free
+    # .env.example is re-included after .env.* (git's last match wins)
+    wanted = [
+        '.rocketride/',
+        '.env',
+        '.env.*',
+        '!.env.example',
+        '*.env',
+        '.envrc',
+        '.flaskenv',
+        '**/node_modules/',
+        '**/dist/',
+    ]
     existing_ignore = ''
     if os.path.exists(gitignore_path):
         with open(gitignore_path, 'r', encoding='utf-8', errors='replace') as f:

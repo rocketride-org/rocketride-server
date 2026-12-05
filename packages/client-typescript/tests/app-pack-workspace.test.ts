@@ -37,11 +37,14 @@ import {
 	ensureProjectId,
 	ensureWorkspaceFile,
 	ensureWorkspaceGitignore,
+	isEnvFile,
+	packAppSource,
 	preflightApp,
 	readAppListing,
 	readProjectIdAt,
 	saveAppListing,
 	scanAppMarkers,
+	verifyAppSource,
 } from '../src/app-pack/index';
 import { RocketRideClient } from '../src/client/client';
 
@@ -112,9 +115,11 @@ describe('createAppWorkspace', () => {
 
 		expect(read('pnpm-workspace.yaml')).toMatch(/^\s*- 'apps\/\*'/m);
 		const ignore = read('.gitignore').split(/\r?\n/);
-		for (const entry of ['.env', '.rocketride/', '**/node_modules/', '**/dist/']) {
+		for (const entry of ['.env', '.env.*', '!.env.example', '*.env', '.envrc', '.flaskenv', '.rocketride/', '**/node_modules/', '**/dist/']) {
 			expect(ignore).toContain(entry);
 		}
+		// git's last match wins: the template's re-include must follow .env.*
+		expect(ignore.indexOf('!.env.example')).toBeGreaterThan(ignore.indexOf('.env.*'));
 	});
 
 	it('does not vendor when the host opts out', async () => {
@@ -186,7 +191,7 @@ describe('ensureWorkspaceFile', () => {
 
 describe('ensureWorkspaceGitignore', () => {
 	it('treats any common spelling as covered', () => {
-		fs.writeFileSync(path.join(ws, '.gitignore'), 'node_modules\ndist/\n/.env\n.rocketride\n');
+		fs.writeFileSync(path.join(ws, '.gitignore'), 'node_modules\ndist/\n/.env\n/.env.*\n!.env.example\n*.env\n.envrc\n/.flaskenv\n.rocketride\n');
 
 		expect(ensureWorkspaceGitignore(ws)).toEqual([]);
 	});
@@ -194,8 +199,61 @@ describe('ensureWorkspaceGitignore', () => {
 	it('appends only the missing entries', () => {
 		fs.writeFileSync(path.join(ws, '.gitignore'), 'node_modules/');
 
-		expect(ensureWorkspaceGitignore(ws)).toEqual(['.env', '.rocketride/', '**/dist/']);
+		expect(ensureWorkspaceGitignore(ws)).toEqual(['.env', '.env.*', '!.env.example', '*.env', '.envrc', '.flaskenv', '.rocketride/', '**/dist/']);
 		expect(read('.gitignore').startsWith('node_modules/\n')).toBe(true);
+	});
+
+	it('adds the rest of the .env family to a file that ignores only .env', () => {
+		fs.writeFileSync(path.join(ws, '.gitignore'), '.env\n.rocketride/\n**/node_modules/\n**/dist/\n');
+
+		expect(ensureWorkspaceGitignore(ws)).toEqual(['.env.*', '!.env.example', '*.env', '.envrc', '.flaskenv']);
+	});
+});
+
+describe('isEnvFile', () => {
+	it.each(['.env', '.env.local', '.env.production', '.ENV', '.env ', '.env.', 'prod.env', '.flaskenv', '.envrc', '.env-production', '.env_local', '.env~', 'apps/clock/.env.local', 'apps\\clock\\.env', 'cfg/.env/x', 'cfg/.env/.env.example'])('refuses %j', (name) => {
+		expect(isEnvFile(name)).toBe(true);
+	});
+
+	it.each(['.env.example', '.env.sample', '.ENV.TEMPLATE', 'apps/clock/.env.example', '.environment', '.envoy.yaml', 'environment.ts', 'src/env.ts', ''])('allows %j', (name) => {
+		expect(isEnvFile(name)).toBe(false);
+	});
+});
+
+describe('packAppSource .env refusal', () => {
+	const refusal = (name: string): string => `${name} is a .env file: app uploads never include .env files. Credentials live in Agent Connections; remove the file and deploy again.`;
+
+	it.each(['.env', '.env.local', '.env.production', 'prod.env', '.flaskenv', 'cfg/.env/x'])('refuses an app carrying %s, naming it', (name) => {
+		writeApp('apps/clock', { id: 'clock', name: 'Clock' });
+		fs.mkdirSync(path.dirname(path.join(ws, 'apps', 'clock', name)), { recursive: true });
+		fs.writeFileSync(path.join(ws, 'apps', 'clock', name), 'OPENAI_API_KEY=sk-secret');
+
+		expect(() => packAppSource(ws, 'apps/clock')).toThrow(refusal(`apps/clock/${name}`));
+		const verify = verifyAppSource(ws, 'apps/clock');
+		expect(verify.ok).toBe(false);
+		expect(verify.checks).toContainEqual({ id: 'env-files', ok: false, note: refusal(`apps/clock/${name}`) });
+	});
+
+	it('refuses a .env file an include entry carries', () => {
+		writeApp('apps/clock', { id: 'clock', name: 'Clock', include: ['shared'] });
+		fs.mkdirSync(path.join(ws, 'shared'));
+		fs.writeFileSync(path.join(ws, 'shared', '.ENV'), 'SECRET=1');
+
+		expect(() => packAppSource(ws, 'apps/clock')).toThrow(refusal('shared/.ENV'));
+	});
+
+	it('packs the secret-free template and a gitignored .env stays out without a refusal', () => {
+		writeApp('apps/clock', { id: 'clock', name: 'Clock' });
+		fs.writeFileSync(path.join(ws, '.gitignore'), '.env\n.env.*\n!.env.example\n');
+		fs.writeFileSync(path.join(ws, 'apps', 'clock', '.env.local'), 'OPENAI_API_KEY=sk-secret');
+		fs.writeFileSync(path.join(ws, 'apps', 'clock', '.env.example'), 'OPENAI_API_KEY=');
+		fs.writeFileSync(path.join(ws, 'apps', 'clock', 'environment.ts'), 'export {};');
+
+		const packed = packAppSource(ws, 'apps/clock');
+
+		// package.json, clock.rrapp, .env.example, environment.ts: never .env.local
+		expect(packed.fileCount).toBe(4);
+		expect(verifyAppSource(ws, 'apps/clock').checks.some((c) => c.id === 'env-files')).toBe(false);
 	});
 });
 

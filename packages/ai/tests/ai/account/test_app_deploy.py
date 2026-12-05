@@ -603,6 +603,88 @@ async def test_add_rejects_unsafe_zip_entries(registry, content_store):
     assert _written(content_store) == {}
 
 
+#: Paths the env-file rule refuses: every spelling of a developer .env file (R456)
+_ENV_FILES = (
+    '.env',
+    '.env.local',
+    '.env.production',
+    '.ENV',
+    '.env ',
+    '.env.',
+    'prod.env',
+    '.flaskenv',
+    '.envrc',
+    '.env-production',
+    '.env_local',
+    '.env~',
+    'apps/brandy-ui/.env.local',
+    'apps\\brandy-ui\\.env',
+    'cfg/.env/x',
+    'cfg/.ENV/settings.json',
+    'cfg/.env/.env.example',
+)
+
+#: Paths the rule allows: the secret-free templates and names that only resemble an env file
+_NOT_ENV_FILES = (
+    '.env.example',
+    '.env.sample',
+    '.ENV.TEMPLATE',
+    'apps/brandy-ui/.env.example',
+    '.environment',
+    '.envoy.yaml',
+    'environment.ts',
+    'src/env.ts',
+    'envs/prod.json',
+    '',
+)
+
+
+@pytest.mark.parametrize('path', _ENV_FILES)
+def test_is_env_file_names_every_spelling_of_a_env_file(path):
+    """Any case, trailing dots and spaces, either separator, and anything under a .env folder."""
+    from ai.account.file_store import is_env_file
+
+    assert is_env_file(path) is True
+
+
+@pytest.mark.parametrize('path', _NOT_ENV_FILES)
+def test_is_env_file_allows_the_templates_and_lookalikes(path):
+    """``.env.example`` and friends are secret-free; ``.environment`` and ``environment.ts`` are not env files."""
+    from ai.account.file_store import is_env_file
+
+    assert is_env_file(path) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('entry', [p for p in _ENV_FILES if '\\' not in p])
+async def test_add_refuses_an_upload_carrying_a_env_file(registry, content_store, entry):
+    """A zip carrying a .env file is refused whole, naming the entry, before any row or byte is stored (R456)."""
+    conn = _FakeConn()
+    result = await handle_app_add(conn, _add_request(data=_app_zip(files={entry: 'OPENAI_API_KEY=sk-secret'})))
+
+    assert result['success'] is False
+    assert result['message'] == (
+        f'{entry} is a .env file: app uploads never include .env files. '
+        'Credentials live in Agent Connections; remove the file and deploy again.'
+    )
+    assert registry.publish_calls == []
+    assert _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+async def test_add_accepts_the_env_templates(registry, content_store):
+    """The secret-free templates and lookalike names deploy and unpack like any source file."""
+    conn = _FakeConn()
+    files = {'.env.example': 'OPENAI_API_KEY=', '.environment': 'x', 'src/environment.ts': 'x', '.envoy.yaml': 'x'}
+    result = await handle_app_add(conn, _add_request(data=_app_zip(files=files)))
+
+    assert result['success'] is True, result
+    home = 'orgs/org1/files/.deployments/acme.brandy/v000001-shanew00'
+    writes = _written(content_store)
+    for name in files:
+        assert f'{home}/source/{name}' in writes
+
+
 @pytest.mark.asyncio
 async def test_add_ignores_a_manifest_prefix_and_binds_the_deploying_org(registry, content_store):
     """The manifest carries the SLUG; whatever precedes its last dot is ignored.

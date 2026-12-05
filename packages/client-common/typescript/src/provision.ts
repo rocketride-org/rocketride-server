@@ -50,8 +50,13 @@ export const DOC_FILE_PATTERN = /^ROCKETRIDE_.*\.md$/;
 /** Workspace stamp file holding the installed bundle's content hash. */
 export const DOCS_STAMP_FILE = '.version';
 
-/** Gitignore entries every provisioned workspace carries (exact names). */
-export const GITIGNORE_ENTRIES = ['.rocketride/', '.env'] as const;
+/**
+ * Gitignore entries every provisioned workspace carries: the vendored docs
+ * and the whole `.env` family an app deploy refuses, keeping the secret-free
+ * `.env.example` (its re-include follows `.env.*`, as git's last-match rule
+ * needs).
+ */
+export const GITIGNORE_ENTRIES = ['.rocketride/', '.env', '.env.*', '!.env.example', '*.env', '.envrc', '.flaskenv'] as const;
 
 /** Progress line sink; consumers route it to their own output/logger. */
 export type ProgressSink = (line: string) => void;
@@ -349,9 +354,9 @@ export function installStub(workspaceRoot: string, stubSource: string, stubTarge
 }
 
 /**
- * Ensure the standard entries are git-ignored (exact-name patterns, so a
- * committed `.env.example` is unaffected). Creates `.gitignore` when
- * absent; appends only missing entries.
+ * Ensure the standard entries are git-ignored (the `.env` family, with a
+ * committed `.env.example` re-included). Creates `.gitignore` when absent;
+ * appends only missing entries.
  *
  * @param workspaceRoot - Workspace directory.
  * @returns True when `.gitignore` was created or updated.
