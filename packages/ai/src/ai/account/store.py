@@ -389,6 +389,26 @@ class IStore(ABC):
         """Finalize and commit the write session."""
         await self.write_bytes(filename, bytes(context['buffer']))
 
+    async def discard_write(self, filename: str, context: Any) -> None:
+        """
+        End a write session WITHOUT committing it: the file keeps the content it had before the open.
+
+        What a write abandoned before its own ``close_write`` gets (the call
+        that opened it ended in an exception, a cancel or a timeout): the
+        bytes written so far go, and nothing reaches the stored file. This
+        default holds the bytes in a buffer until close, so the buffer is
+        simply dropped. A backend that holds the bytes anywhere else
+        overrides it (an S3 multipart upload, a filesystem temporary).
+        Best-effort: whatever it cannot clean up is never committed.
+
+        Args:
+            filename: The file the session was opened on.
+            context: Opaque context from open_write.
+        """
+        buffer = context.get('buffer') if isinstance(context, dict) else None
+        if buffer is not None:
+            buffer.clear()
+
     async def open_read(self, filename: str) -> dict:
         """
         Begin a read session for the given file.
@@ -855,25 +875,29 @@ class Store:
 
         return FileStore(self, client_id, ctx, root)
 
-    async def close_all_handles(self, connection_id) -> None:
+    async def close_all_handles(self, connection_id, *, discard: bool = False) -> None:
         """
         Force-close every open file handle owned by a connection.
 
         Disconnect-time cleanup over the SHARED handle registry (handles are
         recorded store-wide, so this covers every FileStore instance the
         connection ever constructed). Write handles commit whatever was
-        written; failures are logged and swallowed (best-effort, mirrors
+        written, or with ``discard`` are dropped and leave the file as it was;
+        failures are logged and swallowed (best-effort, mirrors
         FileStore._force_close_handle).
 
         Args:
             connection_id: The ctx.conn_id string (or legacy int, coerced).
+            discard: True drops every write handle uncommitted (``IStore.discard_write``):
+                the owner ended abnormally, so what it wrote is not the file. False (a
+                client connection's teardown) commits, as before.
         """
         conn_id = str(connection_id)
         doomed = [h for h in self._shared_handles.values() if h.connection_id == conn_id]
         for handle in doomed:
-            await self._teardown_handle(handle)
+            await self._teardown_handle(handle, discard=discard)
 
-    async def _teardown_handle(self, handle) -> None:
+    async def _teardown_handle(self, handle, *, discard: bool = False) -> None:
         """
         Force-close ONE handle: commit/close at the backend, then drop its
         registry entry and release any write lock. Best-effort — backend
@@ -885,6 +909,9 @@ class Store:
 
         Args:
             handle: A FileHandle from the shared registry (None/closed = no-op).
+            discard: True ends a write handle with ``IStore.discard_write`` (nothing
+                is committed, the file keeps its old content) instead of
+                ``close_write``. A read handle closes the same either way.
         """
         from rocketlib import debug
 
@@ -893,8 +920,10 @@ class Store:
         if handle is None or handle.closed:
             return
         try:
-            # Commit/close at the backend according to the handle mode.
-            if handle.mode == FileHandleMode.WRITE:
+            # Commit (or discard) a write handle, close a read handle, at the backend.
+            if handle.mode == FileHandleMode.WRITE and discard:
+                await self._store.discard_write(handle.path, handle.context)
+            elif handle.mode == FileHandleMode.WRITE:
                 await self._store.close_write(handle.path, handle.context)
             else:
                 await self._store.close_read(handle.path, handle.context)

@@ -520,6 +520,83 @@ class TestFilesystemStore(BaseStoreTest):
         # 3. Only the file is in its folder: every temporary name went
         assert os.listdir(Path(temp_dir) / 'race') == ['doc.json']
 
+    @pytest.mark.asyncio
+    async def test_a_discarded_write_handle_leaves_the_old_file_and_no_temporary(self, store, temp_dir):
+        """A write abandoned before its close never touches the file: the open no longer truncates it, and the discard removes the temporary."""
+        await store.write_object('doc/catalog.json', b'{"v": 1, "the": "old content"}')
+
+        # 1. Opened and half written: the file still holds its old content, and the temporary is not listed
+        context = (await store.open_write('doc/catalog.json'))['context']
+        await store.write_chunk('doc/catalog.json', context, b'{"v": 2, "the')
+        assert await store.read_bytes('doc/catalog.json') == b'{"v": 1, "the": "old content"}'
+        assert await store.list_files('doc') == ['doc/catalog.json']
+
+        # 2. Discarded: the old content stands and only the file is in its folder
+        await store.discard_write('doc/catalog.json', context)
+        assert await store.read_bytes('doc/catalog.json') == b'{"v": 1, "the": "old content"}'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+
+        # 3. A new file discarded never appears
+        context = (await store.open_write('doc/new.json'))['context']
+        await store.write_chunk('doc/new.json', context, b'half')
+        await store.discard_write('doc/new.json', context)
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+
+    @pytest.mark.asyncio
+    async def test_a_write_handle_replaces_the_file_at_close_with_the_mode_a_plain_open_gives(self, store, temp_dir):
+        """open_write, write_chunk, close_write: the new content whole, no temporary left, the mode 0o666 less the umask."""
+        await store.write_object('doc/catalog.json', b'{"v": 1}')
+        context = (await store.open_write('doc/catalog.json'))['context']
+        await store.write_chunk('doc/catalog.json', context, b'{"v": 2, ')
+        await store.write_chunk('doc/catalog.json', context, b'"and": "more"}')
+        await store.close_write('doc/catalog.json', context)
+
+        assert await store.read_bytes('doc/catalog.json') == b'{"v": 2, "and": "more"}'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+        if os.name != 'nt':
+            current = os.umask(0)
+            os.umask(current)
+            assert (os.stat(Path(temp_dir) / 'doc' / 'catalog.json').st_mode & 0o777) == 0o666 & ~current
+
+    @pytest.mark.asyncio
+    async def test_a_reader_holding_the_file_open_never_loses_a_handle_write(self, store, temp_dir, monkeypatch):
+        """close_write takes write_object's rule (one shared helper): the replace is retried, then the bytes go in place."""
+        await store.write_object('doc/catalog.json', b'{"v": 1}')
+        target = Path(temp_dir) / 'doc' / 'catalog.json'
+        replaces = []
+        real_replace = os.replace
+
+        def held_open(source, destination):
+            # What Windows does while a reader holds the target (on POSIX, made so here)
+            replaces.append(destination)
+            raise PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
+        with open(target, 'rb') as reader:
+            assert reader.read() == b'{"v": 1}'
+            context = (await store.open_write('doc/catalog.json'))['context']
+            await store.write_chunk('doc/catalog.json', context, b'{"v": 2, "longer": true}')
+            monkeypatch.setattr(os, 'replace', held_open)
+            await store.close_write('doc/catalog.json', context)
+            monkeypatch.setattr(os, 'replace', real_replace)
+
+        # Tried, again and again, then written in place: the write landed whole, no temporary file left
+        assert len(replaces) == 21
+        assert await store.read_bytes('doc/catalog.json') == b'{"v": 2, "longer": true}'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+
+    @pytest.mark.asyncio
+    async def test_a_real_reader_does_not_stop_a_handle_write(self, store, temp_dir):
+        """No monkeypatch: a reader holding the file open (on Windows, the real refusal) and the handle write still lands."""
+        await store.write_object('doc/catalog.json', b'{"v": 1}')
+        with open(Path(temp_dir) / 'doc' / 'catalog.json', 'rb') as reader:
+            context = (await store.open_write('doc/catalog.json'))['context']
+            await store.write_chunk('doc/catalog.json', context, b'{"v": 2}')
+            await store.close_write('doc/catalog.json', context)
+            reader.read()
+        assert await store.read_bytes('doc/catalog.json') == b'{"v": 2}'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+
 
 # ============================================================================
 # Memory Tests
@@ -533,6 +610,16 @@ class TestMemoryStore(BaseStoreTest):
     def store(self):
         """Create in-memory store instance."""
         return MemoryStore()
+
+    @pytest.mark.asyncio
+    async def test_a_discarded_write_handle_leaves_the_old_content(self, store):
+        """The buffered default: a discard drops the buffer, and nothing reaches the stored file."""
+        await store.write_bytes('doc.bin', b'old content')
+        context = (await store.open_write('doc.bin'))['context']
+        await store.write_chunk('doc.bin', context, b'half of the new')
+        await store.discard_write('doc.bin', context)
+        assert await store.read_bytes('doc.bin') == b'old content'
+        assert context['buffer'] == bytearray()
 
 
 # ============================================================================
@@ -1648,6 +1735,29 @@ class TestStoreIntegration:
         # Write lock should be released — a new write must succeed
         handle_id2 = await fs.open_write('disconnect.bin')
         await fs.close_write(handle_id2)
+
+    @pytest.mark.asyncio
+    async def test_close_all_handles_discards_on_request_and_commits_otherwise(self, temp_dir):
+        """discard=True (a node call's abnormal end) leaves the file as it was; discard=False (a client's disconnect) commits."""
+        store = Store.create(url=f'filesystem://{temp_dir}')
+        fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
+        await fs.write('kept.bin', b'the old content')
+
+        # 1. Discarded: the old content stands, the lock and the handle are gone, no temporary is left
+        handle_id = await fs.open_write('kept.bin')
+        await fs.write_chunk(handle_id, b'half')
+        await store.close_all_handles(fs._ctx.conn_id, discard=True)
+        assert await fs.read('kept.bin') == b'the old content'
+        assert not store._shared_handles and not store._shared_write_locks
+        assert [e['name'] for e in (await fs.list_dir(''))['entries']] == ['kept.bin']
+        assert await store._store.list_stored_files('') == await store._store.list_files('')
+
+        # 2. Committed, as a client connection's teardown always has
+        handle_id = await fs.open_write('kept.bin')
+        await fs.write_chunk(handle_id, b'the new content')
+        await store.close_all_handles(fs._ctx.conn_id, discard=False)
+        assert await fs.read('kept.bin') == b'the new content'
+        assert not store._shared_handles and not store._shared_write_locks
 
     @pytest.mark.asyncio
     async def test_write_lock_prevents_double_open(self, temp_dir):

@@ -258,6 +258,52 @@ async def test_s3_close_write_small_buffer_uses_put_object(s3_store, s3_mock):
 
 
 # ---------------------------------------------------------------------------
+# S3 / Azure — discard_write: an abandoned write commits nothing
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_s3_discard_before_a_multipart_started_calls_nothing(s3_store, s3_mock):
+    """Below 5 MB the bytes are only in the buffer: dropping it is all, and nothing reaches S3."""
+    context = (await s3_store.open_write('small.txt'))['context']
+    await s3_store.write_chunk('small.txt', context, b'half')
+    await s3_store.discard_write('small.txt', context)
+    assert context['buffer'] == bytearray()
+    for call in ('abort_multipart_upload', 'put_object', 'create_multipart_upload', 'complete_multipart_upload'):
+        getattr(s3_mock, call).assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_s3_discard_after_a_multipart_started_aborts_it(s3_store, s3_mock):
+    """Past 5 MB a multipart upload holds parts: the discard aborts it, and nothing completes or puts the object."""
+    s3_mock.create_multipart_upload.return_value = {'UploadId': 'upload-1'}
+    s3_mock.upload_part.return_value = {'ETag': '"part-1"'}
+    context = (await s3_store.open_write('big.bin'))['context']
+    await s3_store.write_chunk('big.bin', context, b'x' * (S3Store._S3_MIN_PART_SIZE + 10))
+    assert context['upload_id'] == 'upload-1'
+
+    await s3_store.discard_write('big.bin', context)
+    s3_mock.abort_multipart_upload.assert_called_once_with(Bucket='b', Key=context['key'], UploadId='upload-1')
+    s3_mock.complete_multipart_upload.assert_not_called()
+    s3_mock.put_object.assert_not_called()
+    assert context['buffer'] == bytearray() and context['upload_id'] is None
+
+
+@pytest.mark.asyncio
+async def test_azure_discard_commits_nothing(azure_store, azure_mocks):
+    """Staged blocks are never committed (they expire on their own) and a small write is never uploaded."""
+    _, mock_blob = azure_mocks
+    context = (await azure_store.open_write('big.bin'))['context']
+    await azure_store.write_chunk('big.bin', context, b'x' * (AzureBlobStore._AZURE_BLOCK_SIZE + 10))
+    assert mock_blob.stage_block.call_count == 1
+
+    await azure_store.discard_write('big.bin', context)
+    mock_blob.commit_block_list.assert_not_called()
+    mock_blob.upload_blob.assert_not_called()
+    assert context['buffer'] == bytearray() and context['block_ids'] == []
+
+
+# ---------------------------------------------------------------------------
 # S3 — get_file_info
 # ---------------------------------------------------------------------------
 

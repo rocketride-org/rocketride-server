@@ -497,10 +497,11 @@ async def _fs_open(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional
         raise ChannelRefused(f'fs_open: {e}') from None
 
     # Step 3: a binding that ended while the backend opened the file (release_binding ran before the handle
-    # existed, so it could not close it): the handle closes now, as at the binding's end, and the node is told
+    # existed, so it could not close it): the handle closes now, as at the binding's end (a write handle is
+    # discarded, so the file keeps its old content), and the node is told
     if conn_id is None or _binding_conns.get(task.engine_id, {}).get(binding) != conn_id:
         if conn_id is not None:
-            await Store.instance().close_all_handles(conn_id)
+            await Store.instance().close_all_handles(conn_id, discard=True)
         raise ChannelRefused('fs_open: the call this open belongs to has ended, and its file is not kept open')
     return ChannelReply(body=body)
 
@@ -685,16 +686,17 @@ async def release_engine(task: 'TaskEngine') -> None:
     """
     Close every file handle a launch's nodes left open through ``self.files``.
 
-    Called once from the engine's teardown: a write handle commits what was
-    written and its path lock goes, so a node that died mid-write blocks
-    nobody.
+    Called once from the engine's teardown: a write handle still open was
+    abandoned before its own ``fs_close`` (the node died mid-write), so it is
+    discarded, never committed, and the file keeps its old content; its path
+    lock goes, so it blocks nobody.
 
     Args:
         task: The engine that ended.
     """
     _binding_conns.pop(task.engine_id, None)
     for conn_id in _engine_conns.pop(task.engine_id, set()):
-        await Store.instance().close_all_handles(conn_id)
+        await Store.instance().close_all_handles(conn_id, discard=True)
 
 
 async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
@@ -704,7 +706,9 @@ async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
     Called when the binding ends (``TaskEngine.end_binding``): a file handle
     lives no longer than the binding that opened it, so no later caller's
     binding on the same control can read or write through it. A write handle
-    commits what was written, as at the engine's end.
+    still open was abandoned before its own ``fs_close`` (the call ended in an
+    exception, a cancel or a timeout), so it is discarded, never committed,
+    and the file keeps its old content, as at the engine's end.
 
     Args:
         task: The engine the binding was on.
@@ -715,7 +719,7 @@ async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
         return
     # The owner stays among the engine's (release_engine is the backstop for whatever this misses); an open
     # still waiting on the backend closes its own handle when it finds its binding gone (_fs_open, Step 3)
-    await Store.instance().close_all_handles(conn_id)
+    await Store.instance().close_all_handles(conn_id, discard=True)
 
 
 # ==== Registration ===============================================================

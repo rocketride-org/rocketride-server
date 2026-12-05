@@ -680,10 +680,11 @@ async def test_a_bindings_handles_close_when_it_ends_and_no_other_bindings_do(fi
     await _ask(engine, 'fs_write', b'kept', correlationId='c-alice', handle=alice)
     bob = (await _ask(engine, 'fs_open', correlationId='c-bob', path='b.txt', mode='w'))[0]['handle']
 
-    # Alice's call ends: her handle closes, what she wrote is committed, Bob's stays open
+    # Alice's call ends before its fs_close: her handle closes and what she wrote is discarded (a.txt was never
+    # there, and is not now), Bob's stays open
     await node_doors.release_binding(engine, 'c-alice')
     assert set(files._shared_handles) == {bob}
-    assert (files.disk / 'users/alice/files/.node-storage/a.txt').read_bytes() == b'kept'
+    assert not (files.disk / 'users/alice/files/.node-storage/a.txt').exists()
     with pytest.raises(RuntimeError, match='fs_write: Invalid handle'):
         await _ask(engine, 'fs_write', b'x', correlationId='c-alice', handle=alice)
 
@@ -720,6 +721,65 @@ async def test_an_open_still_waiting_on_the_backend_when_its_binding_ends_leaves
     assert any(conn.endswith(':c-alice') for conn in node_doors._engine_conns[12])
     await node_doors.release_engine(engine)
     assert 12 not in node_doors._engine_conns
+
+
+#: Where Alice's node storage is on disk, and the file the abandoned writes below aim at
+ALICE_DOC = 'users/alice/files/.node-storage/doc.txt'
+
+
+async def test_a_write_abandoned_when_its_binding_ends_leaves_the_files_old_content(files):
+    # A call that opened a file for write and ended (an exception, a cancel, a timeout) before its own fs_close:
+    # the binding's end discards the write, never commits it, so the user's file is not replaced by half of one
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=13)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'half of the n', correlationId='c-alice', handle=handle_id)
+
+    await node_doors.release_binding(engine, 'c-alice')
+    assert (files.disk / ALICE_DOC).read_bytes() == b'the old content, whole'
+    assert _on_disk(files) == [ALICE_DOC]
+    assert not files._shared_handles and not files._shared_write_locks
+    await node_doors.release_engine(engine)
+
+
+async def test_a_write_abandoned_when_its_engine_ends_leaves_the_files_old_content(files):
+    # The same at the engine's end (a node that died mid-write, its binding never ended on its own)
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=14)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'half of the n', correlationId='c-alice', handle=handle_id)
+
+    await node_doors.release_engine(engine)
+    assert (files.disk / ALICE_DOC).read_bytes() == b'the old content, whole'
+    assert _on_disk(files) == [ALICE_DOC]
+    assert not files._shared_handles and not files._shared_write_locks
+
+
+async def test_a_late_open_for_write_no_longer_truncates_the_existing_file(files, monkeypatch):
+    # The late open of test_an_open_still_waiting_on_the_backend_when_its_binding_ends_leaves_no_handle_open, on a
+    # file that exists: the open closes its own handle, discarded, so the file keeps its content
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=15)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    parked, go = asyncio.Event(), asyncio.Event()
+    backend = files._store
+    original = backend.open_write
+
+    async def open_write(*args, **kwargs):
+        parked.set()
+        await go.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(backend, 'open_write', open_write)
+    opening = asyncio.ensure_future(_ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))
+    await parked.wait()
+    await node_doors.release_binding(engine, 'c-alice')
+    go.set()
+    with pytest.raises(RuntimeError, match='fs_open: the call this open belongs to has ended'):
+        await opening
+    assert (files.disk / ALICE_DOC).read_bytes() == b'the old content, whole'
+    assert _on_disk(files) == [ALICE_DOC]
+    assert not files._shared_handles and not files._shared_write_locks
+    await node_doors.release_engine(engine)
 
 
 async def test_a_lock_token_of_one_binding_is_nothing_to_another_orgs_binding_on_one_control(state):
