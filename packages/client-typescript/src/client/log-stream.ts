@@ -75,6 +75,8 @@ interface CachedSegment {
 	nextOffset: number | null;
 	/** True when the fetch reached the segment's end at fetch time. */
 	final: boolean;
+	/** The session's clock when the last read of this segment was ASKED: a read asked after an event arrived holds everything recorded before that event. */
+	checkedAt: number;
 }
 
 /** Timeline cache lifetime — chapters/segments are one small server read. */
@@ -92,6 +94,17 @@ const FLAT_OUT_BATCH = 250;
  * delivery loop after a read that failed mid-delivery (the connection dropped).
  */
 const SHOW_RETRY_MS = 1_000;
+
+/**
+ * The least time between two catch-ups a gap in the wire's sequence asks
+ * for (see `catchUp`). The first gap after a hand-over is read at once; a
+ * stream whose wire skips seqs all the time (an engine shared with another
+ * control) then costs one disk read per interval, not one per event.
+ */
+const CATCH_UP_MS = 1_000;
+
+/** The longest wait one timer can take: beyond it a JavaScript timer fires at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
  * Live-bucket split trigger (approx serialized bytes retained): crossing it
@@ -182,18 +195,42 @@ const MAX_RESIDENT_SEGMENTS = 6;
  * loop has nothing left to deliver.
  *
  * Every arrival goes into the live bucket first. The delivery loop walks
- * the recording in order (what is cached, what the disk has grown by, the
- * later segments) and reaches the bucket LAST. Only when that walk has run
- * out does the loop hand over (`direct`), and from then on an arrival goes
- * straight to the callback. Until then an arrival waits its turn in the
- * bucket, whatever the loop is doing: not started (a `play()` whose loop
- * has made no read yet), reading (a positioning read, the history walk),
- * pacing (timed playback), or waiting to make a failed read again.
- * Delivered at once it would move the watermark past events the disk
- * holds and the loop has not delivered yet, and those would never be
- * delivered. Every transport call ends the direct state together with the
- * delivery it stops (`take()`), so the next loop starts with its own walk
- * to finish.
+ * the recording in the CATALOG's order, from the segment that holds the
+ * next seq, and reaches the bucket LAST. Only when that walk has run out
+ * does the loop hand over (`direct`), and from then on an arrival that is
+ * the very next seq goes straight to the callback. Until then an arrival
+ * waits its turn in the bucket, whatever the loop is doing: not started (a
+ * `play()` whose loop has made no read yet), reading (a positioning read,
+ * the history walk), pacing (timed playback), or waiting to make a failed
+ * read again. Delivered at once it would move the watermark past events
+ * the disk holds and the loop has not delivered yet, and those would never
+ * be delivered. Every transport call ends the direct state together with
+ * the delivery it stops (`take()`), so the next loop starts with its own
+ * walk to finish.
+ *
+ * DISK FIRST: the disk is the record, the wire a faster copy of part of it.
+ *
+ * The server records every event before it sends it, and records more than
+ * it sends (the run-begin and run-end markers; whatever was sent while this
+ * connection was down). So the wire alone cannot be trusted to be complete:
+ *
+ * - in the direct state an arrival is delivered only when it is the very
+ *   next seq. A gap sends the stream back to the delivery loop, which reads
+ *   the disk up to that arrival, delivers what it finds, then the arrival;
+ * - a connection that comes back does the same without waiting for an
+ *   arrival to reveal the gap (none may come: the run may have ended);
+ * - the loop itself delivers a bucket event across a gap only when the
+ *   catalog and the last segment were read AFTER that event arrived: a
+ *   read asked later holds everything recorded before it.
+ *
+ * A gap the disk does not fill either (a seq the server gave an event it
+ * sent to no one) is then crossed. Catch-ups asked for by gaps are paced
+ * (`CATCH_UP_MS`), so a wire that skips seqs constantly costs a disk read
+ * per interval; arrivals wait in the bucket meanwhile and nothing is lost.
+ *
+ * A CALLBACK THAT FAILS does not stop the stream: the failure is reported
+ * through the client's debug channel (`debugMessage`) and delivery goes on
+ * with the next event.
  */
 export class LogEventStream {
 	private timeline: LogChaptersResult | null = null;
@@ -220,10 +257,27 @@ export class LogEventStream {
 	 * cap, no age cap, no drop-on-error. Unbacked events outlive any
 	 * failure short of closing the session.
 	 */
-	private live: CachedSegment = { id: LIVE_BUCKET_ID, keyframe: null, events: [], decoder: new SegmentDecoder(), nextOffset: null, final: false };
+	private live: CachedSegment = { id: LIVE_BUCKET_ID, keyframe: null, events: [], decoder: new SegmentDecoder(), nextOffset: null, final: false, checkedAt: 0 };
 	/** Approximate serialized size of the bucket + split-in-flight guard. */
 	private liveBytes = 0;
 	private reconciling = false;
+	/**
+	 * The session's own clock: one tick per arrival and per disk read asked,
+	 * so "this read was asked after that event arrived" is an exact
+	 * comparison (wall-clock milliseconds tie). The server records an event
+	 * before it sends it, so a read asked after an arrival holds everything
+	 * recorded before that arrival: that is what tells the delivery loop
+	 * whether it may deliver a bucket event across a gap in the sequence, or
+	 * must read the disk first (see DISK FIRST in the class comment).
+	 */
+	private clock = 0;
+	/** The clock when each bucket event arrived. */
+	private arrivals = new WeakMap<LogEvent, number>();
+	/** The clock when the stored catalog was asked for, and when it was stored. */
+	private catalogAskedAt = 0;
+	private catalogStoredAt = 0;
+	/** When the last catch-up a gap asked for began (wall-clock ms): paces the ones a run of gaps asks for. */
+	private caughtUpAt = 0;
 	/** Highest seq ever fetched from disk — arrivals at/below it are already stored. */
 	private maxDiskSeq = 0;
 
@@ -271,6 +325,8 @@ export class LogEventStream {
 	private keepWatching = false;
 	/** Removes this session's listener for the client's events. */
 	private unsubscribe: (() => void) | null = null;
+	/** Removes this session's listener for the client's (re)connections. */
+	private unsubscribeConnected: (() => void) | null = null;
 
 	/** @param client - Owning client. @param stream - Identity tuple. */
 	constructor(
@@ -281,6 +337,10 @@ export class LogEventStream {
 		// no host has to route them in. Registered before the monitor below,
 		// so nothing the registration brings is missed.
 		this.unsubscribe = this.client.subscribeEvents?.((message) => this.hear(message)) ?? null;
+		// A connection that comes back may have missed events while it was
+		// away, and none may ever arrive to reveal it (the run ended
+		// meanwhile): the stream goes back to the disk on every reconnect
+		this.unsubscribeConnected = this.client.subscribeConnected?.(() => this.catchUp(true)) ?? null;
 		// The session owns its monitor registration: streaming needs
 		// essentially every event class, and consumers should not have to
 		// know that. Refcounted server-side, so it coexists with any host
@@ -330,41 +390,68 @@ export class LogEventStream {
 	 * `runKind` says deploy, and never a team's or an org's publication: the
 	 * same connection carries those too when a team stream is open on the
 	 * same project and source. A pinned stream takes only its version's
-	 * events, and an unpinned one never a pinned run's. `ingestLive` then
-	 * drops what carries no continuum stamp and what it already holds.
+	 * events, and an unpinned one never a pinned run's. `ingest` then drops
+	 * what carries no continuum stamp and what it already holds.
 	 *
 	 * @param message - An event message as the client received it.
 	 */
 	private hear(message: { event?: unknown; body?: unknown }): void {
 		const body = message.body as Record<string, unknown> | undefined;
 		if (this.closed || !body || typeof body !== 'object' || typeof message.event !== 'string') return;
+		// The connection's feed is everyone's: the body must NAME this stream
+		if (!this.isOwn(body, true)) return;
+		this.ingest({ type: 'event', event: message.event, body } as LogEvent);
+	}
+
+	/**
+	 * Whether an event body is this stream's: THE test, for both doors (the
+	 * client's own feed through {@link hear}, a host's through
+	 * {@link ingestLive}).
+	 *
+	 * A value an event carries as `null` reads as absent, in every field.
+	 *
+	 * @param body - The event body.
+	 * @param named - True when the body must NAME the stream (the client's
+	 *   feed carries every subscription's events). False for a host's feed,
+	 *   which is already the stream's own: a stamp the body does not carry is
+	 *   not tested, and one it does carry must agree, so an event of another
+	 *   continuum of the same project and source is refused there too.
+	 * @returns True when the event belongs to this stream.
+	 */
+	private isOwn(body: Record<string, unknown>, named: boolean): boolean {
 		const { projectId, source, teamId, runKind, owner, version } = this.stream;
-		if ((body.project_id ?? body.projectId) !== projectId || body.source !== source) return;
+		const project = body.project_id ?? body.projectId ?? undefined;
+		const bodySource = body.source ?? undefined;
+		if ((named || project !== undefined) && project !== projectId) return false;
+		if ((named || bodySource !== undefined) && bodySource !== source) return false;
 
 		// The continuum, as monitorScope() subscribes it. A deploy run's events
 		// name the audience of its publication; a dev run's name none
 		const userOwned = Boolean(owner) && !owner!.startsWith('=org/') && !owner!.startsWith('=team/');
 		const scope = userOwned ? '' : owner || teamId;
 		const audience = typeof body.audience === 'string' ? body.audience : '';
+		const bodyKind = body.runKind ?? undefined;
 		if (scope) {
 			// The scope is an audience as a row carried it, or a bare team id
 			const wanted = scope.startsWith('=') || scope.startsWith('@') ? scope : `=team/${scope}`;
-			if (body.runKind !== 'deploy' || audience !== wanted) return;
+			if ((named || bodyKind !== undefined) && bodyKind !== 'deploy') return false;
+			if ((named || audience !== '') && audience !== wanted) return false;
 		} else {
-			if ((body.runKind === 'deploy') !== (runKind === 'deploy')) return;
+			if ((bodyKind === 'deploy') !== (runKind === 'deploy') && (named || bodyKind !== undefined)) return false;
 			// The caller's own run is never a team's or an org's publication
-			if (audience.startsWith('=team/') || audience.startsWith('=org/')) return;
+			if (audience.startsWith('=team/') || audience.startsWith('=org/')) return false;
 		}
 
 		// A pinned run's stream is its own: the rung's published-version run
 		// carries a version too, but never `pinned` (a server that predates
 		// the stamps sends neither, and the monitor's scope decides alone)
+		const bodyVersion = body.version ?? undefined;
 		if (version !== undefined) {
-			if (body.version !== undefined && (body.version !== version || body.pinned !== true)) return;
+			if (bodyVersion !== undefined && (bodyVersion !== version || body.pinned !== true)) return false;
 		} else if (body.pinned === true) {
-			return;
+			return false;
 		}
-		this.ingestLive({ type: 'event', event: message.event, body } as LogEvent);
+		return true;
 	}
 
 	// =========================================================================
@@ -389,11 +476,14 @@ export class LogEventStream {
 		// so the catalog only ever moves forward. Its caller then reads the
 		// newer catalog already stored.
 		const asked = ++this.timelineAsked;
+		const askedAt = ++this.clock;
 		const reply = await this.client.log.chapters(this.stream);
 		if (asked < this.timelineStored) return;
 		this.timelineStored = asked;
 		this.timeline = reply;
 		this.timelineAt = Date.now();
+		this.catalogAskedAt = askedAt;
+		this.catalogStoredAt = ++this.clock;
 	}
 
 	// =========================================================================
@@ -466,7 +556,13 @@ export class LogEventStream {
 
 		this.pinned = pos === 'live';
 		this.basePos = base;
-		this.watermark = this.lastSeqAtOrBefore(seg, pos === 'live' ? Number.POSITIVE_INFINITY : base);
+		// Everything before the covering segment is before the position, so
+		// the watermark never falls below that segment's first seq minus one:
+		// with no event of it at or before the position (a segment that just
+		// rolled, a position before its first event) a watermark of 0 would
+		// replay every earlier segment as "later events"
+		const floor = (this.timeline?.segments ?? []).find((span) => seg !== null && span.id === seg.id)?.seq;
+		this.watermark = Math.max(typeof floor === 'number' ? floor - 1 : 0, this.lastSeqAtOrBefore(seg, pos === 'live' ? Number.POSITIVE_INFINITY : base));
 		return true;
 	}
 
@@ -765,7 +861,7 @@ export class LogEventStream {
 		// handler that pauses it leaves a stream the next play() still
 		// follows past the end of its recording
 		this.keepWatching = true;
-		cb({ snapshot: { position: this.position(), status } });
+		this.deliver(cb, { snapshot: { position: this.position(), status } });
 		// The snapshot handler may have replaced this show (a re-show, a pause, a close)
 		if (generation !== this.generation || this.closed) return;
 		this.startDelivery(speed, cb);
@@ -809,12 +905,29 @@ export class LogEventStream {
 	/**
 	 * Feed one live event from the host's subscription. It is delivered to
 	 * the callback immediately only when the delivery loop has nothing left
-	 * to deliver (arrival then paces live delivery); otherwise it is retained
-	 * and the loop delivers it in its turn (see LIVE ARRIVALS).
+	 * to deliver AND it is the very next event (arrival then paces live
+	 * delivery); otherwise it is retained and the loop delivers it in its
+	 * turn (see LIVE ARRIVALS and DISK FIRST).
+	 *
+	 * A host's feed is the stream's own, so a body need not name the stream;
+	 * but a stamp it does carry must agree with it (its project, source, run
+	 * kind, audience, version): an event of another continuum is refused
+	 * here as it is on the client's own feed.
 	 *
 	 * @param msg - A stamped event message from the live feed.
 	 */
 	ingestLive(msg: LogEvent): void {
+		const body = msg?.body as Record<string, unknown> | undefined;
+		if (this.closed || !body || typeof body !== 'object' || !this.isOwn(body, false)) return;
+		this.ingest(msg);
+	}
+
+	/**
+	 * Take one event that IS this stream's (see {@link isOwn}) into the bucket.
+	 *
+	 * @param msg - The event, from either door.
+	 */
+	private ingest(msg: LogEvent): void {
 		// The continuum stamps live in the BODY — the only place they exist
 		// (the DAP header seq is this connection's protocol counter,
 		// meaningless here). An event without body stamps is not a stamped
@@ -828,14 +941,23 @@ export class LogEventStream {
 		if (seq <= (last?.body.logSeq ?? 0)) return;
 		this.live.events.push(msg);
 		this.liveBytes += JSON.stringify(msg).length;
+		this.arrivals.set(msg, ++this.clock);
 		// LIVE MODE: deliver the arrival directly — the wire is ordered, so
 		// arrival order IS delivery order. Only once the delivery loop has
 		// handed over (`direct`): while it still walks, paces or waits to
 		// read again, the disk may hold events before this one, and the loop
 		// delivers both in order when it reaches the bucket.
 		if (this.direct && this.playing && this.callback && seq > this.watermark) {
-			this.watermark = seq;
-			this.callback({ event: msg });
+			if (seq === this.watermark + 1) {
+				this.watermark = seq;
+				this.deliver(this.callback, { event: msg });
+			} else {
+				// DISK FIRST: the wire skipped a seq, so the disk may hold what
+				// it did not carry (events sent while the connection was down,
+				// the log-only run markers). Back to the loop, which reads the
+				// disk up to this arrival and then delivers it from the bucket.
+				this.catchUp(false);
+			}
 		}
 		// Size backstop: past the threshold, split the bucket against a
 		// fresh catalog (async — arrivals keep landing while it runs).
@@ -845,14 +967,71 @@ export class LogEventStream {
 		}
 	}
 
-	/** Dispose the session (stops playback, clears caches). */
+	/**
+	 * Hand one item to a consumer's callback, and survive it.
+	 *
+	 * A callback that throws (or returns a promise that rejects) is the
+	 * consumer's failure, not the stream's: it is reported once through the
+	 * client's debug channel (`debugMessage`), and delivery goes on with the
+	 * next event. The item counts as delivered: the watermark is already
+	 * past it, so it is neither lost to a stalled loop nor delivered twice.
+	 *
+	 * @param cb - The consumer's callback.
+	 * @param item - The item to hand it.
+	 */
+	private deliver<T>(cb: (item: T) => void, item: T): void {
+		const report = (error: unknown): void => {
+			const text = `LogEventStream: the callback failed on an item and delivery goes on: ${error instanceof Error ? error.message : String(error)}`;
+			const debug = (this.client as { debugMessage?: (message: string) => void }).debugMessage;
+			if (typeof debug === 'function') debug.call(this.client, text);
+			else console.log(text);
+		};
+		try {
+			const outcome = cb(item) as unknown;
+			if (outcome instanceof Promise) outcome.catch(report);
+		} catch (error) {
+			report(error);
+		}
+	}
+
+	/**
+	 * Leave direct delivery and go back to the delivery loop (DISK FIRST).
+	 *
+	 * The loop reads the disk from the delivered watermark, delivers what it
+	 * finds and what the bucket holds, in order, and hands over to direct
+	 * delivery again. Arrivals meanwhile wait in the bucket. A run of gaps
+	 * (each asks for a catch-up) is paced: the first is read at once, the
+	 * next no sooner than `CATCH_UP_MS` after it began, so a stream whose
+	 * wire skips seqs all the time costs one disk read a second, not one
+	 * per event.
+	 *
+	 * @param reconnected - True when the connection came back: the catalog in hand predates whatever was recorded meanwhile, so it is read again, at once.
+	 */
+	private catchUp(reconnected: boolean): void {
+		if (!this.direct || !this.playing || this.closed || !this.callback) return;
+		this.direct = false;
+		if (reconnected) this.timelineAt = 0;
+		this.stopTimer();
+		this.pumpEpoch += 1;
+		const epoch = this.pumpEpoch;
+		const wait = reconnected ? 0 : Math.max(0, this.caughtUpAt + CATCH_UP_MS - Date.now());
+		this.caughtUpAt = Date.now() + wait;
+		if (wait > 0) this.timer = setTimeout(() => void this.pump(epoch), wait);
+		else void this.pump(epoch);
+	}
+
+	/** Dispose the session (stops playback, clears caches). A second call does nothing. */
 	closeEventStream(): void {
+		if (this.closed) return;
 		// Release this session's monitor registration (refcounted) — the key
 		// must match the constructor's registration exactly, scope included,
-		// so both go through monitorScope().
+		// so both go through monitorScope(). Once: a second release would
+		// take a count that belongs to another holder of the key.
 		void this.client.removeMonitor(this.monitorScope(), ['all']).catch(() => undefined);
 		this.unsubscribe?.();
 		this.unsubscribe = null;
+		this.unsubscribeConnected?.();
+		this.unsubscribeConnected = null;
 		this.take();
 		this.playing = false;
 		this.cache.clear();
@@ -930,26 +1109,17 @@ export class LogEventStream {
 				}
 				if (epoch !== this.pumpEpoch || !this.playing || this.closed) return;
 				if (this.timeline?.completed === false || this.keepWatching) {
+					// An arrival that landed in the bucket during the awaits
+					// above is delivered by the loop, in its turn and after
+					// whatever the disk holds before it: the walk goes on
+					if (firstSeqAbove(this.live.events, this.watermark) < this.live.events.length) continue;
+					// THE hand-over: nothing is left to deliver, so from here an
+					// arrival that is the very next event goes straight to the
+					// callback. No await separates the check above from this
+					// line, so no arrival falls into the seam.
 					this.pinned = true;
 					this.basePos = Date.now() / 1000;
-					// Drain arrivals that landed in the live bucket during the
-					// awaits above: ingestLive delivers only events arriving
-					// AFTER the hand-over below, so anything buffered in that
-					// window must be delivered here or it is lost to the seam.
-					// Synchronous — no await may interleave an arrival mid-drain.
-					// A callback that takes the transport ends this loop's drain.
-					let idx = firstSeqAbove(this.live.events, this.watermark);
-					while (idx < this.live.events.length && epoch === this.pumpEpoch && this.playing && this.callback) {
-						const ev = this.live.events[idx];
-						this.watermark = ev.body.logSeq;
-						this.callback({ event: ev });
-						idx += 1;
-					}
-					// THE hand-over: nothing is left to deliver, so from here an
-					// arrival goes straight to the callback. Not when a callback
-					// above took the transport: the loop that call started has
-					// its own walk to finish first.
-					if (epoch === this.pumpEpoch && this.playing) this.direct = true;
+					this.direct = true;
 				} else {
 					this.pause();
 				}
@@ -960,6 +1130,12 @@ export class LogEventStream {
 			if (this.speed > 0) {
 				const delayMs = Math.max(0, ((eventTime - this.basePos) / this.speed) * 1000);
 				if (delayMs > 4) {
+					// A timer waits at most MAX_TIMER_MS: a longer delay (a long
+					// gap between runs at a slow speed) fires at once in a
+					// JavaScript runtime. The wait is taken in pieces, and the
+					// playback clock moves by the piece waited
+					const waitMs = Math.min(delayMs, MAX_TIMER_MS);
+					const reached = waitMs < delayMs ? this.basePos + (waitMs / 1000) * this.speed : eventTime;
 					this.timer = setTimeout(() => {
 						// Advance the playback clock past the wait so the
 						// re-entered pump computes a zero delay and delivers —
@@ -967,17 +1143,19 @@ export class LogEventStream {
 						// wait forever and timed playback stalls. Guarded:
 						// a retired epoch must not touch the live clock.
 						if (epoch === this.pumpEpoch && this.playing) {
-							this.basePos = Math.max(this.basePos, eventTime);
+							this.basePos = Math.max(this.basePos, reached);
 						}
 						void this.pump(epoch);
-					}, delayMs);
+					}, waitMs);
 					return;
 				}
 			}
 
 			this.watermark = next.body.logSeq;
 			this.basePos = Math.max(this.basePos, eventTime);
-			this.callback({ event: next });
+			this.deliver(this.callback, { event: next });
+			// The callback may have taken the transport (a pause, a re-show)
+			if (epoch !== this.pumpEpoch || !this.playing || this.closed || !this.callback) return;
 
 			// At speed 0, yield to the event loop between batches so a huge
 			// catch-up cannot starve the host.
@@ -1001,52 +1179,94 @@ export class LogEventStream {
 	 */
 	private retryDelivery(epoch: number): void {
 		if (epoch !== this.pumpEpoch || !this.playing || this.closed) return;
+		// The retry reads the catalog again first: a segment that failed
+		// because it is gone (trimmed) is no longer listed, and the walk
+		// passes it instead of asking for it every second for ever
+		this.timelineAt = 0;
 		this.timer = setTimeout(() => void this.pump(epoch), SHOW_RETRY_MS);
 	}
 
-	/** The next undelivered event (seq > watermark), fetching forward as needed. */
+	/**
+	 * The next undelivered event (seq > watermark), reading forward as needed.
+	 *
+	 * 1. The recording, in CATALOG order, from the span that holds
+	 *    watermark + 1. The cache only saves a fetch; it never decides the
+	 *    order: a session that showed live (the newest segment cached) and
+	 *    was then shown an earlier position holds segments with a hole
+	 *    between them, and walking the cache would jump the hole. A segment
+	 *    whose cached copy ran out is read again where it may hold more
+	 *    (see {@link mayHoldMore}).
+	 * 2. The live bucket, last. Its next event is delivered at once when it
+	 *    is the very next seq. Across a gap it is delivered only when the
+	 *    catalog in hand was asked for after that event arrived (DISK
+	 *    FIRST): otherwise the catalog is read again and the walk repeated,
+	 *    so a segment recorded meanwhile is delivered before it.
+	 *
+	 * @returns The event, or null when nothing is left on disk or in the bucket.
+	 */
 	private async nextEvent(): Promise<LogEvent | null> {
-		// 1. From cached segments, in id order (touch on serve: the segment
-		// being played must stay most-recently-used, never the LRU victim).
-		const ids = [...this.cache.keys()].sort((a, b) => a - b);
-		for (const id of ids) {
-			const seg = this.cache.get(id)!;
-			const idx = firstSeqAbove(seg.events, this.watermark);
-			if (idx < seg.events.length) {
-				this.touch(seg);
-				return seg.events[idx];
+		for (;;) {
+			await this.refreshTimeline();
+			const spans = (this.timeline?.segments ?? []).filter((span) => span.id !== undefined);
+			let from = 0;
+			for (let i = 0; i < spans.length; i++) {
+				const first = spans[i].seq;
+				if (typeof first === 'number' && first <= this.watermark + 1) from = i;
 			}
-		}
-
-		// 2. Grow the ACTIVE segment. "final" only means the last fetch
-		// reached the then-current end — the segment regrows on disk, and
-		// the log records more than the wire pushes, so the disk re-read is
-		// the delivery guarantee for wire-less content.
-		const last = ids.length ? this.cache.get(ids[ids.length - 1])! : null;
-		if (last) {
-			await this.extendSegment(last);
-			const idx = firstSeqAbove(last.events, this.watermark);
-			if (idx < last.events.length) return last.events[idx];
-		}
-
-		// 3. A later segment we have not fetched yet.
-		await this.refreshTimeline();
-		const spans = this.timeline?.segments ?? [];
-		for (const span of spans) {
-			if (span.id !== undefined && (last === null || span.id > last.id)) {
-				const seg = await this.ensureSegment(span.id);
-				if (seg) {
-					const idx = firstSeqAbove(seg.events, this.watermark);
-					if (idx < seg.events.length) return seg.events[idx];
+			for (let i = from; i < spans.length; i++) {
+				// A span whose segment is gone (trimmed) has nothing to deliver
+				const seg = await this.ensureSegment(spans[i].id as number);
+				if (!seg) continue;
+				let idx = firstSeqAbove(seg.events, this.watermark);
+				if (idx >= seg.events.length && this.mayHoldMore(seg, spans[i + 1]?.seq)) {
+					await this.extendSegment(seg);
+					idx = firstSeqAbove(seg.events, this.watermark);
+				}
+				if (idx < seg.events.length) {
+					// Touch on serve: the segment being played must stay
+					// most-recently-used, never the LRU victim
+					this.touch(seg);
+					return seg.events[idx];
 				}
 			}
+
+			const tail = this.bucketNext();
+			if (tail === null || tail.body.logSeq === this.watermark + 1) return tail;
+			if (this.catalogAskedAt > (this.arrivals.get(tail) ?? 0)) return tail;
+			await this.refreshTimeline(true);
 		}
+	}
 
-		// 4. The live tail (events newer than anything recorded to disk yet).
+	/** The bucket's next undelivered event, or null. */
+	private bucketNext(): LogEvent | null {
 		const idx = firstSeqAbove(this.live.events, this.watermark);
-		if (idx < this.live.events.length) return this.live.events[idx];
+		return idx < this.live.events.length ? this.live.events[idx] : null;
+	}
 
-		return null;
+	/**
+	 * Whether the disk may hold more of a segment than its cached copy, which ran out.
+	 *
+	 * - A segment FOLLOWED by another in the catalog is sealed. Its copy is
+	 *   short only when it was read while it was still being written: it
+	 *   ends before the next span's first seq and was read before the
+	 *   catalog in hand arrived.
+	 * - The LAST segment grows. With nothing waiting in the bucket it is
+	 *   read again every time (that read is how recorded events the wire
+	 *   never carried are found). With a bucket event waiting, only what
+	 *   was recorded BEFORE that event matters, and the server records an
+	 *   event before it sends it: a read asked after it arrived has it all.
+	 *
+	 * @param seg - The cached segment, with nothing left above the watermark.
+	 * @param nextFirstSeq - The first seq of the span after it, when there is one.
+	 * @returns True when the segment should be read again from where its copy ends.
+	 */
+	private mayHoldMore(seg: CachedSegment, nextFirstSeq: number | undefined): boolean {
+		if (typeof nextFirstSeq === 'number') {
+			const lastSeq = seg.events[seg.events.length - 1]?.body.logSeq ?? 0;
+			return lastSeq < nextFirstSeq - 1 && seg.checkedAt < this.catalogStoredAt;
+		}
+		const tail = this.bucketNext();
+		return tail === null || seg.checkedAt < (this.arrivals.get(tail) ?? 0);
 	}
 
 	// =========================================================================
@@ -1082,7 +1302,7 @@ export class LogEventStream {
 		}
 
 		const decoder = new SegmentDecoder();
-		const seg: CachedSegment = { id: segId, keyframe: null, events: [], decoder, nextOffset: 0, final: false };
+		const seg: CachedSegment = { id: segId, keyframe: null, events: [], decoder, nextOffset: 0, final: false, checkedAt: 0 };
 		await this.extendSegment(seg);
 		if (seg.keyframe === null && seg.events.length === 0 && seg.final) return null;
 		this.cache.set(segId, seg);
@@ -1097,6 +1317,8 @@ export class LogEventStream {
 
 	/** Continue fetching a segment from its stored offset (active growth). */
 	private async extendSegment(seg: CachedSegment): Promise<void> {
+		// The clock when this read is ASKED, kept only once it succeeded
+		const askedAt = ++this.clock;
 		let offset = seg.nextOffset ?? 0;
 		for (;;) {
 			const chunk = await this.client.log.segment(this.stream, seg.id, { offset });
@@ -1113,6 +1335,7 @@ export class LogEventStream {
 			if (chunk.final || chunk.nextOffset === null) break;
 			offset = chunk.nextOffset;
 		}
+		seg.checkedAt = askedAt;
 		// Disk coverage advanced: split the bucket's now-covered prefix out —
 		// the same operation as the size-triggered catalog split.
 		this.dropLiveBucketPrefix(this.maxDiskSeq);

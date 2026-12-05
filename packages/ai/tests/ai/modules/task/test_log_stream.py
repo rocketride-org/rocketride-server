@@ -531,23 +531,29 @@ class TestLiveIngest:
         assert session._pinned is True, 'exhausting the walk on a live stream flips to live mode'
         base = len(delivered)
 
-        # One arrival past everything on disk
-        event = {
-            'type': 'event',
-            'event': 'output',
-            'body': {
-                'category': 'console',
-                'output': 'live-line',
-                'eventTime': time.time(),
-                'logSeq': state['next'] + 100,
-            },
-        }
+        def arrival(seq, text):
+            """One wire event of the stream."""
+            body = {'category': 'console', 'output': text, 'eventTime': time.time(), 'logSeq': seq}
+            return {'type': 'event', 'event': 'output', 'body': body}
+
+        # The very next event after everything on disk
+        event = arrival(state['next'], 'live-line')
         # LIVE MODE: bucket append + direct, synchronous delivery.
         session.ingest_live(event)
         assert delivered[base:] == [event]
         session.ingest_live(event)  # duplicate seq must be dropped silently
         assert delivered[base:] == [event]
         assert session._watermark == event['body']['logSeq']
+
+        # An arrival PAST a gap is never delivered across it: the wire may
+        # have skipped what the disk holds, so the session reads the disk
+        # first (DISK FIRST) and then delivers it
+        ahead = arrival(state['next'] + 100, 'past a gap')
+        session.ingest_live(ahead)
+        assert delivered[base:] == [event]
+        await session._pump_task
+        assert delivered[base:] == [event, ahead]
+        assert session._watermark == ahead['body']['logSeq']
         session.close_event_stream()
         # The run stayed live for the test; ending it closes its spool file
         # and stops its worker, as the task does at teardown

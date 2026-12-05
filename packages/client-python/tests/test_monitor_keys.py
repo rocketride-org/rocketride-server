@@ -148,3 +148,34 @@ async def test_remove_monitor_releases_the_scoped_subscription():
     assert len(shell.calls) == 2
     assert shell.calls[1]['teamId'] == 'team-1'
     assert shell.calls[1]['types'] == []
+
+
+# ---------------------------------------------------------------------------
+# A pinned run's version rides the key (a DVR session's monitor is one)
+# ---------------------------------------------------------------------------
+
+
+def test_round_trips_a_pinned_version_key():
+    key = {'project_id': 'p1', 'source': 's1', 'team_id': '=team/t1', 'version': 3}
+    assert EventMixin._monitor_string_to_key(EventMixin._monitor_key_to_string(key)) == key
+
+
+def test_a_pinned_key_and_the_published_versions_key_are_distinct_entries():
+    pinned = EventMixin._monitor_key_to_string({'project_id': 'p1', 'source': 's1', 'team_id': 't1', 'version': 3})
+    published = EventMixin._monitor_key_to_string({'project_id': 'p1', 'source': 's1', 'team_id': 't1'})
+    assert pinned != published
+
+
+def test_a_key_string_written_before_the_version_existed_still_parses():
+    assert EventMixin._monitor_string_to_key('p:["p1", "s1", null, "t1", ""]') == {
+        'project_id': 'p1',
+        'source': 's1',
+        'team_id': 't1',
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_keys_subscription_sends_its_version():
+    client = _ClientShell()
+    await client.add_monitor({'project_id': 'p1', 'source': 's1', 'team_id': '=team/t1', 'version': 3}, ['all'])
+    assert client.calls[-1] == {'projectId': 'p1', 'source': 's1', 'types': ['all'], 'teamId': '=team/t1', 'version': 3}

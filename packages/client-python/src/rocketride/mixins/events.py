@@ -108,6 +108,10 @@ class EventMixin(DAPClient):
         # The SDK's own listeners for server events (DVR sessions), heard
         # before the caller's on_event (subscribe_events)
         self._event_subscribers: List[Callable[[Dict[str, Any]], None]] = []
+        # The SDK's own listeners for an established connection (DVR
+        # sessions), called before the caller's on_connected
+        # (subscribe_connected)
+        self._connect_subscribers: List[Callable[[], None]] = []
         # Reference-counted monitor subscriptions: key_string → {event_type: ref_count}
         self._monitor_keys: Dict[str, Dict[str, int]] = {}
 
@@ -184,6 +188,16 @@ class EventMixin(DAPClient):
         """
         # Resubscribe all monitor subscriptions after reconnect
         await self._resubscribe_all_monitors()
+
+        # The SDK's own sessions first (the monitors are subscribed again by
+        # now): a DVR session reads the disk for what was recorded while the
+        # connection was down. A listener's failure never reaches the
+        # connection or the other listeners.
+        for listener in list(self._connect_subscribers):
+            try:
+                listener()
+            except Exception as e:
+                self.debug_message(f'Error {e} in a connection subscriber')
 
         if self._caller_on_connected is not None:
             try:
@@ -352,6 +366,28 @@ class EventMixin(DAPClient):
 
         return unsubscribe
 
+    def subscribe_connected(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """
+        Hear every established connection of this client (the first, and each one after a drop), beside the caller's own ``on_connected``.
+
+        For the SDK's own sessions: a ``LogEventStream`` reads the disk
+        again for whatever was recorded while the connection was down.
+
+        Args:
+            listener: Called synchronously once the monitors are subscribed again.
+
+        Returns:
+            A function that removes the listener.
+        """
+        self._connect_subscribers.append(listener)
+
+        def unsubscribe() -> None:
+            """Remove the listener; a second call does nothing."""
+            if listener in self._connect_subscribers:
+                self._connect_subscribers.remove(listener)
+
+        return unsubscribe
+
     def _register_sse_pipe(self, trace_id: str, callback: Callable) -> None:
         """Register a pipe-scoped SSE callback under its request tree's traceId. Called by DataPipe after open()."""
         self._sse_pipe_callbacks[trace_id] = callback
@@ -429,7 +465,9 @@ class EventMixin(DAPClient):
             key: Monitor key — ``{"token": "..."}`` (the control id; a
                  restart keeps it, so the subscription stays) for one
                  control, or ``{"project_id": "...", "source": "..."}`` (optionally
-                 with ``"pipe_id"``, ``"team_id"``, and/or ``"run_kind"``).
+                 with ``"pipe_id"``, ``"team_id"``, ``"run_kind"`` and/or
+                 ``"version"``, the pinned version of a pinned run, which
+                 publishes under its own key).
             types: Event types to subscribe to (e.g. ``['summary', 'flow']``).
         """
         key_str = self._monitor_key_to_string(key)
@@ -538,6 +576,9 @@ class EventMixin(DAPClient):
                 args['teamId'] = key['team_id']
             elif key.get('run_kind') == 'deploy':
                 args['runKind'] = key['run_kind']
+            # A pinned run publishes under its own key
+            if key.get('version') is not None:
+                args['version'] = key['version']
             await self.call('rrext_monitor', **args)
 
     async def _resubscribe_all_monitors(self) -> None:
@@ -591,14 +632,16 @@ class EventMixin(DAPClient):
                 run_kind = ''
             if run_kind not in ('', 'deploy'):
                 raise ValueError(f"invalid run_kind {run_kind!r} — expected 'dev' or 'deploy'")
-        # run_kind rides LAST so a registry string written before the field
-        # existed still parses (missing element -> '' -> dev).
+        # run_kind and then version ride LAST so a registry string written
+        # before either existed still parses (missing element -> '' -> dev,
+        # and no pinned version).
         payload = [
             key['project_id'],
             key['source'],
             key.get('pipe_id'),
             team_id,
             run_kind,
+            key.get('version'),
         ]
         return f'p:{json.dumps(payload)}'
 
@@ -609,11 +652,13 @@ class EventMixin(DAPClient):
             return {'token': key_str[2:]}
         if key_str.startswith('p:'):
             try:
-                # run_kind was appended in a later revision — tolerate the
-                # 4-element legacy payload (missing -> '' -> dev).
+                # run_kind, then version, were appended in later revisions —
+                # tolerate the shorter legacy payloads (missing -> '' -> dev,
+                # and no pinned version).
                 parts = json.loads(key_str[2:])
                 project_id, source, pipe_id, team_id = parts[:4]
                 run_kind = parts[4] if len(parts) > 4 else ''
+                version = parts[5] if len(parts) > 5 else None
             except (ValueError, TypeError, IndexError):
                 # A malformed registry string has no valid key — skip it.
                 return None
@@ -624,5 +669,7 @@ class EventMixin(DAPClient):
                 key['team_id'] = team_id
             if run_kind == 'deploy':
                 key['run_kind'] = run_kind
+            if isinstance(version, int) and not isinstance(version, bool):
+                key['version'] = version
             return key
         return None

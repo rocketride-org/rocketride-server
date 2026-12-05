@@ -571,6 +571,8 @@ export class RocketRideClient extends DAPClient {
 	private _callerOnEvent?: EventCallback;
 	/** The SDK's own listeners for server events (DVR sessions), heard before the caller's `onEvent`. */
 	private _eventSubscribers = new Set<(message: DAPMessage) => void>();
+	/** The SDK's own listeners for a completed login (DVR sessions), called before the caller's `onConnected`. */
+	private _connectSubscribers = new Set<() => void>();
 	private _callerOnConnected?: ConnectCallback;
 	private _callerOnDisconnected?: DisconnectCallback;
 	private _callerOnConnectError?: ConnectErrorCallback;
@@ -1017,6 +1019,16 @@ export class RocketRideClient extends DAPClient {
 		if (operation.onConnectedPublished) return;
 		operation.onConnectedPublished = true;
 		const connectionInfo = operation.endpoint;
+		// The SDK's own sessions first (the monitors are subscribed again by
+		// now): a DVR session reads the disk for what was recorded while the
+		// connection was down. A listener's failure never reaches the login.
+		for (const listener of [...this._connectSubscribers]) {
+			try {
+				listener();
+			} catch (error) {
+				this.debugMessage(`Error in a connection subscriber: ${error}`);
+			}
+		}
 		if (this._callerOnConnected) {
 			try {
 				await this._callerOnConnected(connectionInfo);
@@ -2605,6 +2617,23 @@ export class RocketRideClient extends DAPClient {
 		this._eventSubscribers.add(listener);
 		return () => {
 			this._eventSubscribers.delete(listener);
+		};
+	}
+
+	/**
+	 * Hear every completed login of this client (the first, and each one
+	 * after a dropped connection), beside the caller's own `onConnected`.
+	 * For the SDK's own sessions: a `LogEventStream` reads the disk again
+	 * for whatever was recorded while the connection was down.
+	 *
+	 * @param listener - Called synchronously once the login is accepted and the monitors are subscribed again.
+	 * @returns A function that removes the listener.
+	 * @internal
+	 */
+	subscribeConnected(listener: () => void): () => void {
+		this._connectSubscribers.add(listener);
+		return () => {
+			this._connectSubscribers.delete(listener);
 		};
 	}
 

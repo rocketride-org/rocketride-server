@@ -106,6 +106,13 @@ _FLAT_OUT_BATCH = 250
 # connection dropped).
 _SHOW_RETRY_S = 1.0
 
+# The least time, in seconds, between two catch-ups a gap in the wire's
+# sequence asks for (see _catch_up). The first gap after a hand-over is read
+# at once; a stream whose wire skips seqs all the time (an engine shared
+# with another control) then costs one disk read per interval, not one per
+# event.
+_CATCH_UP_S = 1.0
+
 # Live-bucket split trigger (approx serialized bytes retained): crossing it
 # reloads the catalog and SPLITS the bucket — events provably covered by a
 # SEALED server segment (seq below the active segment's first seq) drop out
@@ -140,6 +147,10 @@ class _CachedSegment:
     next_offset: Optional[int] = 0
     # True when the fetch reached the segment's end at fetch time.
     final: bool = False
+    # The session's clock when the last read of this segment was ASKED: a
+    # read asked after an event arrived holds everything recorded before
+    # that event.
+    checked_at: int = 0
 
 
 class LogEventStream:
@@ -213,18 +224,45 @@ class LogEventStream:
     loop has nothing left to deliver.
 
     Every arrival goes into the live bucket first. The delivery loop walks
-    the recording in order (what is cached, what the disk has grown by, the
-    later segments) and reaches the bucket LAST. Only when that walk has run
-    out does the loop hand over (``_direct``), and from then on an arrival
-    goes straight to the callback. Until then an arrival waits its turn in
-    the bucket, whatever the loop is doing: not started (a ``play()`` whose
-    loop has made no read yet), reading (a positioning read, the history
-    walk), pacing (timed playback), or waiting to make a failed read again.
-    Delivered at once it would move the watermark past events the disk
-    holds and the loop has not delivered yet, and those would never be
-    delivered. Every transport call ends the direct state together with the
-    delivery it stops (``_take()``), so the next loop starts with its own
-    walk to finish.
+    the recording in the CATALOG's order, from the segment that holds the
+    next seq, and reaches the bucket LAST. Only when that walk has run out
+    does the loop hand over (``_direct``), and from then on an arrival that
+    is the very next seq goes straight to the callback. Until then an
+    arrival waits its turn in the bucket, whatever the loop is doing: not
+    started (a ``play()`` whose loop has made no read yet), reading (a
+    positioning read, the history walk), pacing (timed playback), or
+    waiting to make a failed read again. Delivered at once it would move the
+    watermark past events the disk holds and the loop has not delivered yet,
+    and those would never be delivered. Every transport call ends the direct
+    state together with the delivery it stops (``_take()``), so the next
+    loop starts with its own walk to finish.
+
+    DISK FIRST: the disk is the record, the wire a faster copy of part of it.
+
+    The server records every event before it sends it, and records more than
+    it sends (the run-begin and run-end markers; whatever was sent while
+    this connection was down). So the wire alone cannot be trusted to be
+    complete:
+
+    - in the direct state an arrival is delivered only when it is the very
+      next seq. A gap sends the stream back to the delivery loop, which
+      reads the disk up to that arrival, delivers what it finds, then the
+      arrival;
+    - a connection that comes back does the same without waiting for an
+      arrival to reveal the gap (none may come: the run may have ended);
+    - the loop itself delivers a bucket event across a gap only when the
+      catalog and the last segment were read AFTER that event arrived: a
+      read asked later holds everything recorded before it.
+
+    A gap the disk does not fill either (a seq the server gave an event it
+    sent to no one) is then crossed. Catch-ups asked for by gaps are paced
+    (``_CATCH_UP_S``), so a wire that skips seqs constantly costs a disk
+    read per interval; arrivals wait in the bucket meanwhile and nothing is
+    lost.
+
+    A CALLBACK THAT FAILS does not stop the stream: the failure is reported
+    through the client's debug channel (``debug_message``) and delivery goes
+    on with the next event.
     """
 
     def __init__(
@@ -292,6 +330,24 @@ class LogEventStream:
         self._live_bytes = 0
         self._reconciling = False
         self._reconcile_task: Optional[asyncio.Task] = None
+        # The session's own clock: one tick per arrival and per disk read
+        # asked, so "this read was asked after that event arrived" is an
+        # exact comparison (wall-clock times tie). The server records an
+        # event before it sends it, so a read asked after an arrival holds
+        # everything recorded before that arrival: that is what tells the
+        # delivery loop whether it may deliver a bucket event across a gap
+        # in the sequence, or must read the disk first (see DISK FIRST in
+        # the class docstring).
+        self._clock = 0
+        # The clock when each bucket event arrived (beside _live.events).
+        self._arrivals: List[int] = []
+        # The clock when the stored catalog was asked for, and when it was
+        # stored.
+        self._catalog_asked_at = 0
+        self._catalog_stored_at = 0
+        # When the last catch-up a gap asked for began (wall-clock seconds):
+        # paces the ones a run of gaps asks for.
+        self._caught_up_at = 0.0
         # Highest seq ever fetched from disk — arrivals at/below it are
         # already stored.
         self._max_disk_seq = 0
@@ -306,7 +362,12 @@ class LogEventStream:
         self._speed = 1.0
         self._callback: Optional[Callable[[LogPlayItem], None]] = None
         self._pump_task: Optional[asyncio.Task] = None
+        # The stream's monitor registration with the client (ref-counted
+        # there, so a reconnect subscribes it again and a caller's own
+        # monitor on the same key cannot narrow it): whether the client
+        # holds it, and the registration in flight.
         self._monitor_registered = False
+        self._monitor_task: Optional[asyncio.Task] = None
         self._closed = False
 
         # THE transport generation (see OWNERSHIP in the class docstring):
@@ -336,6 +397,107 @@ class LogEventStream:
         # fed through ingest_live, as before).
         subscribe = getattr(client, 'subscribe_events', None)
         self._unsubscribe: Optional[Callable[[], None]] = subscribe(self._hear) if callable(subscribe) else None
+        # A connection that comes back may have missed events while it was
+        # away, and none may ever arrive to reveal it (the run ended
+        # meanwhile): the stream goes back to the disk on every reconnect
+        connected = getattr(client, 'subscribe_connected', None)
+        self._unsubscribe_connected: Optional[Callable[[], None]] = (
+            connected(lambda: self._catch_up(True)) if callable(connected) else None
+        )
+        # The session owns its monitor registration: streaming needs
+        # essentially every event class, and consumers should not have to
+        # know that. Asked for now when a loop is running (as the TypeScript
+        # session does in its constructor), else by the first positioning.
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            self._monitor_task = asyncio.ensure_future(self._register_monitor())
+
+    def _monitor_key(self) -> Dict[str, Any]:
+        """
+        The monitor key for this stream's scope.
+
+        Registration and deregistration MUST name the IDENTICAL key (the
+        client ref-counts by it), so both build it here. The scope rides the
+        key: a team stream keys the team's run; a teamless stream the
+        caller's own run, with run_kind selecting dev vs the personal @me
+        deploy continuum (dev is the default, so only 'deploy' rides); a
+        pinned run publishes under its version.
+
+        Returns:
+            The key for ``add_monitor`` / ``remove_monitor``.
+        """
+        # The owner wins over team_id, as it does on the chapter and segment
+        # reads: an org or team run is subscribed by its audience, which the
+        # server takes in teamId; a user-owned run is the caller's own,
+        # selected by run_kind, whatever team it was billed to
+        owner = self._owner or ''
+        if owner.startswith(('=org/', '=team/')):
+            scope = owner
+        elif owner:
+            scope = ''
+        else:
+            scope = self._team_id
+        key: Dict[str, Any] = {'project_id': self._project_id, 'source': self._source}
+        if scope:
+            key['team_id'] = scope
+        elif self._run_kind == 'deploy':
+            key['run_kind'] = 'deploy'
+        if self._version is not None:
+            key['version'] = self._version
+        return key
+
+    async def _register_monitor(self) -> None:
+        """
+        Register this stream's monitor (all event classes) with the client.
+
+        Through the client's ref-counted ``add_monitor``, as the TypeScript
+        session does: the client then subscribes the key again after every
+        reconnect, and merges it with a caller's own monitor on the same key
+        instead of being overwritten by it. Best-effort: a client without
+        the call (a test stub) leaves the stream to its disk reads and to
+        ``ingest_live``; a call that fails is made again by the next
+        positioning.
+        """
+        add = getattr(self._client, 'add_monitor', None)
+        if not callable(add) or self._monitor_registered or self._closed:
+            return
+        try:
+            await add(self._monitor_key(), ['all'])
+            self._monitor_registered = True
+        except Exception:
+            pass
+
+    def _release_monitor(self) -> None:
+        """Release the stream's monitor registration, once, after a registration still in flight has landed."""
+        remove = getattr(self._client, 'remove_monitor', None)
+        pending, self._monitor_task = self._monitor_task, None
+        if not callable(remove) or (not self._monitor_registered and pending is None):
+            return
+
+        async def release() -> None:
+            """Wait out the registration in flight, then hand the count back."""
+            if pending is not None:
+                try:
+                    await pending
+                except Exception:
+                    pass
+            if not self._monitor_registered:
+                return
+            self._monitor_registered = False
+            try:
+                await remove(self._monitor_key(), ['all'])
+            except Exception:
+                pass
+
+        try:
+            asyncio.get_running_loop().create_task(release())
+        except RuntimeError:
+            # No running loop (a sync close): the client's bookkeeping keeps
+            # the count until it disconnects
+            pass
 
     def _hear(self, message: Dict[str, Any]) -> None:
         """
@@ -350,8 +512,8 @@ class LogEventStream:
         publication: the same connection carries those too when a team
         stream is open on the same project and source. A pinned stream takes
         only its version's pinned run, and an unpinned one never a pinned
-        run's. ``ingest_live`` then drops what carries no continuum stamp
-        and what it already holds.
+        run's. ``_ingest`` then drops what carries no continuum stamp and
+        what it already holds.
 
         Args:
             message: An event message as the client received it.
@@ -359,11 +521,39 @@ class LogEventStream:
         body = message.get('body') if isinstance(message, dict) else None
         if self._closed or not isinstance(body, dict) or not isinstance(message.get('event'), str):
             return
-        project = body.get('project_id', body.get('projectId'))
-        if project != self._project_id or body.get('source') != self._source:
+        # The connection's feed is everyone's: the body must NAME this stream
+        if not self._is_own(body, True):
             return
+        self._ingest({'type': 'event', 'event': message['event'], 'body': body})
 
-        # The continuum, as _ensure_monitor subscribes it. A deploy run's
+    def _is_own(self, body: Dict[str, Any], named: bool) -> bool:
+        """
+        Whether an event body is this stream's: THE test, for both doors (the client's own feed through ``_hear``, a host's through ``ingest_live``).
+
+        A value an event carries as ``None`` reads as absent, in every field.
+
+        Args:
+            body: The event body.
+            named: True when the body must NAME the stream (the client's
+                feed carries every subscription's events). False for a
+                host's feed, which is already the stream's own: a stamp the
+                body does not carry is not tested, and one it does carry
+                must agree, so an event of another continuum of the same
+                project and source is refused there too.
+
+        Returns:
+            True when the event belongs to this stream.
+        """
+        project = body.get('project_id')
+        if project is None:
+            project = body.get('projectId')
+        body_source = body.get('source')
+        if (named or project is not None) and project != self._project_id:
+            return False
+        if (named or body_source is not None) and body_source != self._source:
+            return False
+
+        # The continuum, as _monitor_key subscribes it. A deploy run's
         # events name the audience of its publication; a dev run's name none
         owner = self._owner or ''
         if owner.startswith(('=org/', '=team/')):
@@ -374,29 +564,31 @@ class LogEventStream:
             scope = self._team_id
         audience = body.get('audience')
         audience = audience if isinstance(audience, str) else ''
+        body_kind = body.get('runKind')
         if scope:
             # The scope is an audience as a row carried it, or a bare team id
             wanted = scope if scope.startswith(('=', '@')) else f'=team/{scope}'
-            if body.get('runKind') != 'deploy' or audience != wanted:
-                return
+            if (named or body_kind is not None) and body_kind != 'deploy':
+                return False
+            if (named or audience != '') and audience != wanted:
+                return False
         else:
-            if (body.get('runKind') == 'deploy') != (self._run_kind == 'deploy'):
-                return
+            if (body_kind == 'deploy') != (self._run_kind == 'deploy') and (named or body_kind is not None):
+                return False
             # The caller's own run is never a team's or an org's publication
             if audience.startswith(('=team/', '=org/')):
-                return
+                return False
 
         # A pinned run's stream is its own: the rung's published-version run
         # carries a version too, but never `pinned` (a server that predates
         # the stamps sends neither, and the monitor's scope decides alone)
+        body_version = body.get('version')
         if self._version is not None:
-            if body.get('version') is not None and (
-                body.get('version') != self._version or body.get('pinned') is not True
-            ):
-                return
+            if body_version is not None and (body_version != self._version or body.get('pinned') is not True):
+                return False
         elif body.get('pinned') is True:
-            return
-        self.ingest_live({'type': 'event', 'event': message['event'], 'body': body})
+            return False
+        return True
 
     # =========================================================================
     # TIMELINE
@@ -422,6 +614,8 @@ class LogEventStream:
         # newer catalog already stored.
         self._timeline_asked += 1
         asked = self._timeline_asked
+        self._clock += 1
+        asked_at = self._clock
         reply = await self._client.log.chapters(
             self._project_id,
             self._source,
@@ -435,6 +629,9 @@ class LogEventStream:
         self._timeline_stored = asked
         self._timeline = reply
         self._timeline_at = time.time()
+        self._catalog_asked_at = asked_at
+        self._clock += 1
+        self._catalog_stored_at = self._clock
 
     # =========================================================================
     # POSITION
@@ -442,49 +639,20 @@ class LogEventStream:
 
     async def _ensure_monitor(self) -> None:
         """
-        Register this stream's monitors (all event classes) — streaming
-        needs essentially every class and consumers should not have to
-        know that. Best-effort: hosts without a live connection (or test
-        stubs without a ``call`` method) simply stream from disk.
+        Have the stream's monitor registered before a position is read.
+
+        The registration asked for at construction is awaited when it is
+        still in flight; one that failed, or was never asked (the session
+        was built outside a running loop), is made now. Best-effort, as
+        ``_register_monitor`` is.
         """
         if self._monitor_registered:
             return
-        try:
-            # The stream's scope rides the registration — a team stream
-            # subscribes the TEAM's run; a teamless stream the caller's own
-            # run, with runKind selecting dev vs the personal @me deploy
-            # continuum.
-            args = {
-                'projectId': self._project_id,
-                'source': self._source,
-                'types': ['all'],
-            }
-            # The owner wins over team_id, as it does on the chapter and
-            # segment reads: an org or team run is subscribed by its audience,
-            # which the server takes in teamId; a user-owned run is the
-            # caller's own, selected by run_kind, whatever team it was billed to
-            owner = self._owner or ''
-            if owner.startswith(('=org/', '=team/')):
-                scope = owner
-            elif owner:
-                scope = ''
-            else:
-                scope = self._team_id
-            if scope:
-                args['teamId'] = scope
-            elif self._run_kind == 'deploy':
-                args['runKind'] = self._run_kind
-            # A pinned run publishes under its own key
-            if self._version is not None:
-                args['version'] = self._version
-            await self._client.call('rrext_monitor', **args)
-            # Registered only once the server took it: a call that failed
-            # (no connection yet) is made again by the next seek, so a
-            # show() that started before the connection still gets its
-            # live events
-            self._monitor_registered = True
-        except Exception:
-            pass
+        if self._monitor_task is None or self._monitor_task.done():
+            self._monitor_task = asyncio.ensure_future(self._register_monitor())
+        # Shielded: a caller cancelled mid-positioning leaves the
+        # registration to finish for the next one
+        await asyncio.shield(self._monitor_task)
 
     async def seek(self, pos: LogPosition) -> None:
         """
@@ -561,7 +729,17 @@ class LogEventStream:
 
         self._pinned = live
         self._base_pos = base
-        self._watermark = self._last_seq_at_or_before(seg, float('inf') if live else base)
+        # Everything before the covering segment is before the position, so
+        # the watermark never falls below that segment's first seq minus
+        # one: with no event of it at or before the position (a segment that
+        # just rolled, a position before its first event) a watermark of 0
+        # would replay every earlier segment as "later events"
+        floor = 0
+        if seg is not None:
+            for span in (self._timeline or {}).get('segments', []):
+                if span.get('id') == seg.id and isinstance(span.get('seq'), int):
+                    floor = span['seq'] - 1
+        self._watermark = max(floor, self._last_seq_at_or_before(seg, float('inf') if live else base))
         return True
 
     def position(self) -> float:
@@ -909,7 +1087,7 @@ class LogEventStream:
         # handler that pauses it leaves a stream the next play() still
         # follows past the end of its recording
         self._keep_watching = True
-        cb({'snapshot': {'position': self.position(), 'status': status}})
+        self._deliver(cb, {'snapshot': {'position': self.position(), 'status': status}})
         # The snapshot handler may have replaced this show (a re-show, a pause, a close)
         if generation != self._generation or self._closed:
             return
@@ -952,11 +1130,29 @@ class LogEventStream:
         """
         Feed one live event from the host's subscription. It is delivered
         to the callback immediately only when the delivery loop has nothing
-        left to deliver (arrival then paces live delivery); otherwise it is
-        retained and the loop delivers it in its turn (see LIVE ARRIVALS).
+        left to deliver AND it is the very next event (arrival then paces
+        live delivery); otherwise it is retained and the loop delivers it in
+        its turn (see LIVE ARRIVALS and DISK FIRST).
+
+        A host's feed is the stream's own, so a body need not name the
+        stream; but a stamp it does carry must agree with it (its project,
+        source, run kind, audience, version): an event of another continuum
+        is refused here as it is on the client's own feed.
 
         Args:
             msg: A stamped event message from the live feed.
+        """
+        body = msg.get('body') if isinstance(msg, dict) else None
+        if self._closed or not isinstance(body, dict) or not self._is_own(body, False):
+            return
+        self._ingest(msg)
+
+    def _ingest(self, msg: LogEvent) -> None:
+        """
+        Take one event that IS this stream's (see ``_is_own``) into the bucket.
+
+        Args:
+            msg: The event, from either door.
         """
         # The continuum stamps ride in the BODY (the DAP header seq is the
         # connection's protocol counter — meaningless here). An event without
@@ -977,14 +1173,24 @@ class LogEventStream:
             return
         self._live.events.append(msg)
         self._live_bytes += len(json.dumps(msg, separators=(',', ':')))
+        self._clock += 1
+        self._arrivals.append(self._clock)
         # LIVE MODE: deliver the arrival directly — the wire is ordered, so
         # arrival order IS delivery order. Only once the delivery loop has
         # handed over (_direct): while it still walks, paces or waits to
         # read again, the disk may hold events before this one, and the
         # loop delivers both in order when it reaches the bucket.
         if self._direct and self._playing and self._callback and seq > self._watermark:
-            self._watermark = seq
-            self._callback({'event': msg})
+            if seq == self._watermark + 1:
+                self._watermark = seq
+                self._deliver(self._callback, {'event': msg})
+            else:
+                # DISK FIRST: the wire skipped a seq, so the disk may hold
+                # what it did not carry (events sent while the connection
+                # was down, the log-only run markers). Back to the loop,
+                # which reads the disk up to this arrival and then delivers
+                # it from the bucket.
+                self._catch_up(False)
         # Size backstop: past the threshold, split the bucket against a
         # fresh catalog (async — arrivals keep landing while it runs).
         if self._live_bytes > _LIVE_BUCKET_SPLIT_BYTES and not self._reconciling:
@@ -995,17 +1201,83 @@ class LogEventStream:
                 # No running loop (sync caller): retry on a later arrival.
                 self._reconciling = False
 
+    def _deliver(self, cb: Callable[[Any], None], item: Any) -> None:
+        """
+        Hand one item to a consumer's callback, and survive it.
+
+        A callback that raises is the consumer's failure, not the stream's:
+        it is reported once through the client's debug channel
+        (``debug_message``), and delivery goes on with the next event. The
+        item counts as delivered: the watermark is already past it, so it is
+        neither lost to a stalled loop nor delivered twice.
+
+        Args:
+            cb: The consumer's callback.
+            item: The item to hand it.
+        """
+        try:
+            cb(item)
+        except Exception as error:
+            text = f'LogEventStream: the callback failed on an item and delivery goes on: {error}'
+            debug = getattr(self._client, 'debug_message', None)
+            if callable(debug):
+                debug(text)
+            else:
+                print(text)
+
+    def _catch_up(self, reconnected: bool) -> None:
+        """
+        Leave direct delivery and go back to the delivery loop (DISK FIRST).
+
+        The loop reads the disk from the delivered watermark, delivers what
+        it finds and what the bucket holds, in order, and hands over to
+        direct delivery again. Arrivals meanwhile wait in the bucket. A run
+        of gaps (each asks for a catch-up) is paced: the first is read at
+        once, the next no sooner than ``_CATCH_UP_S`` after it began, so a
+        stream whose wire skips seqs all the time costs one disk read a
+        second, not one per event.
+
+        Args:
+            reconnected: True when the connection came back: the catalog in
+                hand predates whatever was recorded meanwhile, so it is read
+                again, at once.
+        """
+        if not self._direct or not self._playing or self._closed or self._callback is None:
+            return
+        self._direct = False
+        if reconnected:
+            self._timeline_at = 0.0
+        self._stop_pump()
+        wait = 0.0 if reconnected else max(0.0, self._caught_up_at + _CATCH_UP_S - time.time())
+        self._caught_up_at = time.time() + wait
+        try:
+            self._pump_task = asyncio.get_running_loop().create_task(self._pump(wait))
+        except RuntimeError:
+            # No running loop (a sync caller fed the event): the stream stays
+            # out of the direct state, and the next play() or show() reads
+            # the disk
+            self._playing = False
+
     def close_event_stream(self) -> None:
-        """Dispose the session (stops playback, clears caches)."""
+        """Dispose the session (stops playback, clears caches). A second call does nothing."""
+        if self._closed:
+            return
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
+        if self._unsubscribe_connected is not None:
+            self._unsubscribe_connected()
+            self._unsubscribe_connected = None
         self._take()
         self._playing = False
         self._cache.clear()
         self._live.events = []
+        self._arrivals = []
         self._live_bytes = 0
         self._closed = True
+        # Release this session's monitor registration (ref-counted): once,
+        # after any registration still in flight has landed
+        self._release_monitor()
 
     async def _split_live_bucket(self) -> None:
         """
@@ -1038,13 +1310,14 @@ class LogEventStream:
         if from_idx == 0:
             return
         self._live.events = events[from_idx:]
+        self._arrivals = self._arrivals[from_idx:]
         self._live_bytes = sum(len(json.dumps(e, separators=(',', ':'))) for e in self._live.events)
 
     # =========================================================================
     # PUMP (the delivery loop)
     # =========================================================================
 
-    async def _pump(self) -> None:
+    async def _pump(self, wait: float = 0.0) -> None:
         """
         Deliver events in order with speed pacing; pin or pause at the end.
 
@@ -1054,10 +1327,12 @@ class LogEventStream:
         skipped, nothing is delivered twice, and no second snapshot is sent.
         A replacement (a new show, play or seek) cancels this task; a pause
         or a close ends the loop.
+
+        Args:
+            wait: Seconds to wait before the first read (a paced catch-up).
         """
-        # Any transport call cancels this task before it can run again, so
-        # the generation only differs inside a callback this loop called
-        generation = self._generation
+        if wait > 0:
+            await asyncio.sleep(wait)
         delivered = 0
         while self._playing and not self._closed and self._callback is not None:
             try:
@@ -1067,6 +1342,11 @@ class LogEventStream:
             except asyncio.CancelledError:
                 raise
             except Exception:
+                # The retry reads the catalog again first: a segment that
+                # failed because it is gone (trimmed) is no longer listed,
+                # and the walk passes it instead of asking for it every
+                # second for ever
+                self._timeline_at = 0.0
                 await asyncio.sleep(_SHOW_RETRY_S)
                 continue
             if nxt is None:
@@ -1079,33 +1359,19 @@ class LogEventStream:
                 # comes next (a new run) is an arrival, delivered as it lands.
                 # (The timeline was refreshed with the read above.)
                 if self._keep_watching or (self._timeline is not None and self._timeline.get('completed') is False):
+                    # An arrival that landed in the bucket during the awaits
+                    # above is delivered by the loop, in its turn and after
+                    # whatever the disk holds before it: the walk goes on
+                    if _first_seq_above(self._live.events, self._watermark) < len(self._live.events):
+                        continue
+                    # THE hand-over: nothing is left to deliver, so from
+                    # here an arrival that is the very next event goes
+                    # straight to the callback. No await separates the check
+                    # above from these lines, so no arrival falls into the
+                    # seam.
                     self._pinned = True
                     self._base_pos = time.time()
-                    # Drain arrivals that landed in the live bucket during
-                    # the awaits above: ingest_live delivers only events
-                    # arriving AFTER the hand-over below, so anything
-                    # buffered in that window must be delivered here or it
-                    # is lost to the seam. Synchronous — no await may
-                    # interleave an arrival mid-drain. A callback that takes
-                    # the transport ends this loop's drain.
-                    events = self._live.events
-                    idx = _first_seq_above(events, self._watermark)
-                    while (
-                        idx < len(events)
-                        and generation == self._generation
-                        and self._playing
-                        and self._callback is not None
-                    ):
-                        ev = events[idx]
-                        self._watermark = _seq_of(ev)
-                        self._callback({'event': ev})
-                        idx += 1
-                    # THE hand-over: nothing is left to deliver, so from
-                    # here an arrival goes straight to the callback. Not
-                    # when a callback above took the transport: the loop
-                    # that call starts has its own walk to finish first.
-                    if generation == self._generation and self._playing:
-                        self._direct = True
+                    self._direct = True
                 else:
                     self._playing = False
                     self._pinned = False
@@ -1127,7 +1393,7 @@ class LogEventStream:
 
             self._watermark = _seq_of(nxt)
             self._base_pos = max(self._base_pos, event_time)
-            self._callback({'event': nxt})
+            self._deliver(self._callback, {'event': nxt})
 
             # At speed 0, yield between batches so catch-up cannot starve
             # the event loop.
@@ -1136,45 +1402,89 @@ class LogEventStream:
                 await asyncio.sleep(0)
 
     async def _next_event(self) -> Optional[LogEvent]:
-        """The next undelivered event (seq > watermark), fetching forward."""
-        # 1. From cached segments, in id order (touch on serve: the segment
-        # being played must stay most-recently-used, never the LRU victim).
-        ids = sorted(self._cache.keys())
-        for seg_id in ids:
-            seg = self._cache[seg_id]
-            idx = _first_seq_above(seg.events, self._watermark)
-            if idx < len(seg.events):
-                self._touch(seg)
-                return seg.events[idx]
+        """
+        The next undelivered event (seq > watermark), reading forward as needed.
 
-        # 2. Grow the ACTIVE segment. "final" only means the last fetch
-        # reached the then-current end — the segment regrows on disk, and
-        # the log records more than the wire pushes, so the disk re-read is
-        # the delivery guarantee for wire-less content.
-        last = self._cache[ids[-1]] if ids else None
-        if last is not None:
-            await self._extend_segment(last)
-            idx = _first_seq_above(last.events, self._watermark)
-            if idx < len(last.events):
-                return last.events[idx]
+        1. The recording, in CATALOG order, from the span that holds
+           watermark + 1. The cache only saves a fetch; it never decides the
+           order: a session that showed live (the newest segment cached) and
+           was then shown an earlier position holds segments with a hole
+           between them, and walking the cache would jump the hole. A
+           segment whose cached copy ran out is read again where it may hold
+           more (see ``_may_hold_more``).
+        2. The live bucket, last. Its next event is delivered at once when
+           it is the very next seq. Across a gap it is delivered only when
+           the catalog in hand was asked for after that event arrived (DISK
+           FIRST): otherwise the catalog is read again and the walk
+           repeated, so a segment recorded meanwhile is delivered before it.
 
-        # 3. A later segment we have not fetched yet.
-        await self._refresh_timeline()
-        for span in (self._timeline or {}).get('segments', []):
-            span_id = span.get('id')
-            if span_id is not None and (last is None or span_id > last.id):
-                seg = await self._ensure_segment(span_id)
-                if seg is not None:
+        Returns:
+            The event, or None when nothing is left on disk or in the bucket.
+        """
+        while True:
+            await self._refresh_timeline()
+            spans = [span for span in (self._timeline or {}).get('segments', []) if span.get('id') is not None]
+            start = 0
+            for i, span in enumerate(spans):
+                first = span.get('seq')
+                if isinstance(first, int) and first <= self._watermark + 1:
+                    start = i
+            for i in range(start, len(spans)):
+                # A span whose segment is gone (trimmed) has nothing to deliver
+                seg = await self._ensure_segment(spans[i]['id'])
+                if seg is None:
+                    continue
+                idx = _first_seq_above(seg.events, self._watermark)
+                next_first = spans[i + 1].get('seq') if i + 1 < len(spans) else None
+                if idx >= len(seg.events) and self._may_hold_more(seg, next_first):
+                    await self._extend_segment(seg)
                     idx = _first_seq_above(seg.events, self._watermark)
-                    if idx < len(seg.events):
-                        return seg.events[idx]
+                if idx < len(seg.events):
+                    # Touch on serve: the segment being played must stay
+                    # most-recently-used, never the LRU victim
+                    self._touch(seg)
+                    return seg.events[idx]
 
-        # 4. The live tail (events newer than anything on disk yet).
+            tail, arrived_at = self._bucket_next()
+            if tail is None or _seq_of(tail) == self._watermark + 1:
+                return tail
+            if self._catalog_asked_at > arrived_at:
+                return tail
+            await self._refresh_timeline(force=True)
+
+    def _bucket_next(self) -> 'tuple[Optional[LogEvent], int]':
+        """The bucket's next undelivered event and the clock when it arrived, or ``(None, 0)``."""
         idx = _first_seq_above(self._live.events, self._watermark)
-        if idx < len(self._live.events):
-            return self._live.events[idx]
+        if idx >= len(self._live.events):
+            return None, 0
+        return self._live.events[idx], self._arrivals[idx] if idx < len(self._arrivals) else 0
 
-        return None
+    def _may_hold_more(self, seg: _CachedSegment, next_first_seq: Optional[int]) -> bool:
+        """
+        Whether the disk may hold more of a segment than its cached copy, which ran out.
+
+        - A segment FOLLOWED by another in the catalog is sealed. Its copy
+          is short only when it was read while it was still being written:
+          it ends before the next span's first seq and was read before the
+          catalog in hand arrived.
+        - The LAST segment grows. With nothing waiting in the bucket it is
+          read again every time (that read is how recorded events the wire
+          never carried are found). With a bucket event waiting, only what
+          was recorded BEFORE that event matters, and the server records an
+          event before it sends it: a read asked after it arrived has it all.
+
+        Args:
+            seg: The cached segment, with nothing left above the watermark.
+            next_first_seq: The first seq of the span after it, when there is one.
+
+        Returns:
+            True when the segment should be read again from where its copy ends.
+        """
+        if isinstance(next_first_seq, int):
+            last_seq = _seq_of(seg.events[-1]) if seg.events else 0
+            return last_seq < next_first_seq - 1 and seg.checked_at < self._catalog_stored_at
+        tail, arrived_at = self._bucket_next()
+        return tail is None or seg.checked_at < arrived_at
 
     # =========================================================================
     # SEGMENT MATERIALIZATION (internals — storage stays invisible)
@@ -1222,6 +1532,9 @@ class LogEventStream:
 
     async def _extend_segment(self, seg: _CachedSegment) -> None:
         """Continue fetching a segment from its stored offset (active growth)."""
+        # The clock when this read is ASKED, kept only once it succeeded
+        self._clock += 1
+        asked_at = self._clock
         offset = seg.next_offset or 0
         while True:
             chunk = await self._client.log.segment(
@@ -1259,6 +1572,7 @@ class LogEventStream:
             if seg.final or next_offset is None:
                 break
             offset = next_offset
+        seg.checked_at = asked_at
         # Disk coverage advanced: split the bucket's now-covered prefix out —
         # the same operation as the size-triggered catalog split.
         self._drop_live_bucket_prefix(self._max_disk_seq)

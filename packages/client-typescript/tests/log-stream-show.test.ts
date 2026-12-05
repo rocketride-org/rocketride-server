@@ -94,13 +94,39 @@ class HarnessClient {
 		this.monitors.push(key);
 	};
 
-	removeMonitor = async (): Promise<void> => undefined;
+	/** Every monitor key released, in order. */
+	released: unknown[] = [];
+
+	removeMonitor = async (key: unknown): Promise<void> => {
+		this.released.push(key);
+	};
 
 	subscribeEvents(listener: Listener): () => void {
 		this.listeners.add(listener);
 		return () => {
 			this.listeners.delete(listener);
 		};
+	}
+
+	connectListeners = new Set<() => void>();
+
+	subscribeConnected(listener: () => void): () => void {
+		this.connectListeners.add(listener);
+		return () => {
+			this.connectListeners.delete(listener);
+		};
+	}
+
+	/** The connection came back after a drop. */
+	reconnect(): void {
+		for (const listener of [...this.connectListeners]) listener();
+	}
+
+	/** What the client's debug channel was told. */
+	debug: string[] = [];
+
+	debugMessage(message: string): void {
+		this.debug.push(message);
 	}
 
 	/**
@@ -845,6 +871,9 @@ describe('LogEventStream live events', () => {
 		await session.show('live', 0, (item) => items.push(item));
 		await settle();
 		for (const body of bodies) client.push('output', body);
+		// The seqs this stream takes are not consecutive (the others' were
+		// refused), so the session reads the disk before it crosses the gaps
+		await settle();
 		const result = seqs();
 		session.closeEventStream();
 		return result;
@@ -916,5 +945,236 @@ describe('LogEventStream live events', () => {
 		session.ingestLive({ type: 'event', event: 'output', body: body as never });
 		expect(seqs()).toEqual([1]);
 		session.closeEventStream();
+	});
+
+	it("a host feed is tested as the client's is: another continuum's event of the same project and source is refused", async () => {
+		const client = new HarnessClient();
+		const { session, items, seqs } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		// A team's deploy event, fed in by the host: its seq is far ahead of this dev stream's
+		session.ingestLive({ type: 'event', event: 'output', body: live(5, { runKind: 'deploy', audience: '=team/t1' }) as never });
+		session.ingestLive({ type: 'event', event: 'output', body: live(6, { version: 3, pinned: true }) as never });
+		// The stream's own event: it must not read as a duplicate of the refused ones
+		session.ingestLive({ type: 'event', event: 'output', body: live(1) as never });
+		// A host's feed is the stream's own: a body that names no stream is taken
+		session.ingestLive({ type: 'event', event: 'output', body: { eventTime: Date.now() / 1000, logSeq: 2 } as never });
+		expect(seqs()).toEqual([1, 2]);
+		session.closeEventStream();
+	});
+
+	it('a stamp sent as null reads as absent: a pinned stream takes a null version, and a null project_id falls back to projectId', async () => {
+		const pinned = await taken({ ...STREAM, teamId: '=team/t1', version: 3 }, [live(1, { runKind: 'deploy', audience: '=team/t1', version: null })]);
+		expect(pinned).toEqual([1]);
+		const fallback = await taken(STREAM, [live(1, { project_id: null, projectId: 'myPipe' }), live(2, { project_id: null, projectId: 'otherPipe' })]);
+		expect(fallback).toEqual([1]);
+	});
+});
+
+// =============================================================================
+// DISK FIRST: THE CATALOG'S ORDER, AND THE WIRE NEVER TRUSTED TO BE COMPLETE
+// =============================================================================
+
+describe('LogEventStream disk first', () => {
+	const seqsOf = (items: LogShowItem[]): number[] => items.filter((item) => item.event).map((item) => item.event!.body.logSeq);
+	const KEYFRAME = JSON.stringify({ type: 'keyframe', ver: 2, status: {}, byPipe: {}, openFrames: [], closedRecent: [], console: { lines: [], truncated: false } });
+	/** One more recorded line the wire never carried. */
+	const recordMore = (client: HarnessClient, seq: number): void => {
+		client.segments.set(0, client.segments.get(0)! + line('output', seq, seq - 1, { output: `disk only ${seq}\n` }) + '\n');
+	};
+
+	/** A finished run recorded over THREE segments: seq 1..3, 4..6 and 7..9, one event a second. */
+	function threeSegments(): HarnessClient {
+		const client = new HarnessClient();
+		const spans: LogChaptersResult['segments'] = [];
+		for (let seg = 0; seg < 3; seg++) {
+			const first = seg * 3 + 1;
+			const lines = [0, 1, 2].map((i) => line('output', first + i, first + i - 1, { output: `line ${first + i}\n` }));
+			client.segments.set(seg, [KEYFRAME, ...lines].join('\n') + '\n');
+			spans.push({ id: seg, seq: first, startTime: BASE + first - 1, endTime: BASE + first + 1, chapterStart: seg === 0 });
+		}
+		client.timeline = { chapters: [{ beginTime: BASE, beginSeq: 1, endTime: BASE + 8, outcome: 'ok' }] as LogChaptersResult['chapters'], segments: spans, horizonSeq: 0, completed: true };
+		return client;
+	}
+
+	// ---- the catalog decides the order, never the cache ----
+
+	it('a session shown live and then an earlier position delivers every segment between: the cache has a hole, the walk has none', async () => {
+		const client = threeSegments();
+		const { session } = open(client);
+		// What the panes do on load: the live edge first (the newest segment is cached)
+		await session.show('live', 0, () => undefined);
+		await settle();
+		// Then the user scrubs back into the FIRST segment, on the same session
+		const scrubbed: LogShowItem[] = [];
+		await session.show(BASE + 0.5, 0, (item) => scrubbed.push(item));
+		await settle();
+		expect(seqsOf(scrubbed)).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
+		session.closeEventStream();
+	});
+
+	it('a cached copy of a segment that was still being written is read again where it ends', async () => {
+		const client = threeSegments();
+		// The session reads the middle segment while it holds only its first event
+		const whole = client.segments.get(1)!;
+		client.segments.set(1, whole.split('\n').slice(0, 2).join('\n') + '\n');
+		client.timeline.segments = client.timeline.segments.slice(0, 2);
+		const { session, items } = open(client);
+		await session.show(BASE + 3.5, 0, (item) => items.push(item));
+		await settle();
+		expect(seqsOf(items)).toEqual([]);
+
+		// It is written out and sealed, and a third segment follows
+		client.segments.set(1, whole);
+		client.timeline = threeSegments().timeline;
+		const again: LogShowItem[] = [];
+		await session.show(BASE + 3.5, 0, (item) => again.push(item));
+		await settle();
+		expect(seqsOf(again)).toEqual([5, 6, 7, 8, 9]);
+		session.closeEventStream();
+	});
+
+	it('a position in a segment that holds nothing before it replays no earlier segment', async () => {
+		const client = recordedRun();
+		// The segment just rolled: the new one holds its keyframe and nothing else yet
+		client.segments.set(1, KEYFRAME + '\n');
+		client.timeline.segments.push({ id: 1, seq: 7, startTime: BASE + 50, endTime: BASE + 50, chapterStart: false });
+		const { session, items } = open(client);
+		// The first segment is in the session's hands from an earlier look at it
+		await session.show(BASE + 2.5, 0, () => undefined);
+		await settle();
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		// Nothing of the first segment is "later" than now
+		expect(seqsOf(items)).toEqual([]);
+		client.push('output', live(7, { output: 'the next event\n' }));
+		expect(seqsOf(items)).toEqual([7]);
+		session.closeEventStream();
+	});
+
+	// ---- the wire is never trusted to be complete ----
+
+	it('a gap in the arrivals sends a live stream back to the disk: what the wire skipped is delivered first', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+
+		// The connection missed 7 and 8 (they are on disk); 9 arrives
+		recordMore(client, 7);
+		recordMore(client, 8);
+		client.push('output', live(9, { output: 'after the gap\n' }));
+		// Not delivered across the gap
+		expect(seqsOf(items)).toEqual([]);
+		await settle();
+		expect(seqsOf(items)).toEqual([7, 8, 9]);
+		// Caught up: the very next arrival is delivered as it lands
+		client.push('output', live(10, { output: 'live again\n' }));
+		expect(seqsOf(items)).toEqual([7, 8, 9, 10]);
+		session.closeEventStream();
+	});
+
+	it('an arrival during that catch-up waits in the bucket and is delivered in order', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+
+		recordMore(client, 7);
+		recordMore(client, 8);
+		// The catch-up's disk read is slow
+		const release = client.stall();
+		client.push('output', live(9, { output: 'after the gap\n' }));
+		await settle();
+		client.push('output', live(10, { output: 'during the catch-up\n' }));
+		expect(seqsOf(items)).toEqual([]);
+		release();
+		await settle();
+		expect(seqsOf(items)).toEqual([7, 8, 9, 10]);
+		session.closeEventStream();
+	});
+
+	it('a gap the disk does not fill either is crossed, once the disk was read after the arrival', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		const reads = client.reads;
+		// Seq 7 was given to an event sent to no one: neither the wire nor the disk has it
+		client.push('output', live(8, { output: 'past a seq nobody holds\n' }));
+		await settle();
+		expect(seqsOf(items)).toEqual([8]);
+		// The disk was asked: the catalog and the last segment, each read after the arrival
+		expect(client.reads - reads).toBeGreaterThanOrEqual(2);
+		session.closeEventStream();
+	});
+
+	it('a run of gaps is paced: the second catch-up waits, and nothing is lost meanwhile', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		client.push('output', live(8, { output: 'first gap\n' }));
+		await settle();
+		expect(seqsOf(items)).toEqual([8]);
+
+		// Another gap right after: its catch-up is not made at once
+		const reads = client.reads;
+		client.push('output', live(10, { output: 'second gap\n' }));
+		client.push('output', live(11, { output: 'behind it\n' }));
+		await settle();
+		expect(seqsOf(items)).toEqual([8]);
+		expect(client.reads).toBe(reads);
+		await settle(1_200);
+		expect(seqsOf(items)).toEqual([8, 10, 11]);
+		session.closeEventStream();
+	});
+
+	it('a connection that comes back reads the disk without waiting for an arrival to reveal the gap', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		// The run's last events were recorded while the connection was down; nothing more will arrive
+		recordMore(client, 7);
+		recordMore(client, 8);
+		client.reconnect();
+		await settle();
+		expect(seqsOf(items)).toEqual([7, 8]);
+		session.closeEventStream();
+	});
+
+	// ---- a callback that fails ----
+
+	it('a callback that throws loses nothing and stops nothing: the failure is reported and delivery goes on', async () => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show(BASE - 50, 0, (item) => {
+			items.push(item);
+			if (item.snapshot || item.event?.body.logSeq === 3) throw new Error('the consumer failed');
+		});
+		await settle();
+		// Every event reached the callback, the one that threw included
+		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
+		// And the stream is still alive at the live edge
+		client.push('output', live(7, { output: 'still delivering\n' }));
+		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+		// Reported through the client's debug channel, once per failure
+		expect(client.debug.filter((message) => message.includes('the consumer failed'))).toHaveLength(2);
+		session.closeEventStream();
+	});
+
+	// ---- the monitor registration ----
+
+	it("a second closeEventStream() releases nothing more: the monitor's count is another holder's", async () => {
+		const client = recordedRun();
+		const { session } = open(client);
+		await settle();
+		expect(client.monitors).toHaveLength(1);
+		session.closeEventStream();
+		session.closeEventStream();
+		await settle();
+		expect(client.released).toEqual(client.monitors);
+		expect(client.connectListeners.size).toBe(0);
 	});
 });
