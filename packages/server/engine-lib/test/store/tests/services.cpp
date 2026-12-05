@@ -412,6 +412,26 @@ TEST_CASE("store::Services::paramErrors") {
         REQUIRE(tool.ccode().message().contains("must be a boolean"));
     }
 
+    SECTION("a trim other than false (R376)") {
+        // Only false says anything: a secret that keeps its whitespace
+        for (const auto *trim : {"true", "\"false\"", "0", "null"}) {
+            auto schema = resolveFixture(
+                fixture(definitions,
+                        json::parse(_ts(R"([{ "base": "fx.plain", "trim": )",
+                                        trim, " }]"))
+                            .value()));
+            REQUIRE_ERROR(schema, Ec::InvalidParam,
+                          "\"trim\" on property plain in");
+            REQUIRE(schema.ccode().message().contains(
+                "may only be false: only \"trim\": false is meaningful"));
+        }
+
+        // false loads, and rides into the schema for the proxy to read
+        auto kept = resolveFixture(fixture(
+            definitions, R"([{ "base": "fx.plain", "trim": false }])"_json));
+        REQUIRE_NO_ERROR(kept);
+    }
+
     SECTION("tool: true without param: true") {
         auto bare = resolveFixture(fixture(
             definitions, R"([{ "base": "fx.plain", "tool": true }])"_json));
@@ -817,9 +837,10 @@ json::Value credentialNode(const json::Value &block) {
         "fxdb.host": { "type": "string", "title": "Host" },
         "fxdb.port": { "type": "integer", "title": "Port" },
         "fxdb.user": { "type": "string", "title": "User" },
-        "fxdb.password": { "type": "string", "title": "Password", "secret": true },
+        "fxdb.password": { "type": "string", "title": "Password", "secret": true, "trim": false },
         "fxdb.readUser": { "type": "string", "title": "Read-only user" },
-        "fxdb.readPassword": { "type": "string", "title": "Read-only password", "secret": true },
+        "fxdb.readPassword": { "type": "string", "title": "Read-only password", "secret": true, "trim": false },
+        "fxdb.token": { "type": "string", "title": "Token", "secret": true },
         "fxdb.scopes": { "type": "array", "title": "Access and databases",
             "item": { "name": "scope", "type": "string", "title": "Access or database" } },
         "fxdb.limits": { "title": "Limits", "properties": ["fxdb.scopes"] }
@@ -1058,12 +1079,27 @@ TEST_CASE("store::Services::credentialTypes") {
     }
 
     SECTION("the shared login types load: PostgreSQL, MySQL and MariaDB") {
-        const std::vector<const char *> paths{
-            "host",     "port",         "user",    "password",    "readUser",
-            "readPassword", "sslmode", "sslrootcert", "scopes"};
+        // Each type's shared database fields in order, the scopes field last.
+        // All three take a client certificate, its key and the key's
+        // password (R121 store_postgres items 6 and 10); PostgreSQL also
+        // takes libpq's options and target_session_attrs (item 17)
+        const std::vector<const char *> client{
+            "host",        "port",        "user",    "password",
+            "readUser",    "readPassword", "sslmode", "sslrootcert",
+            "sslcert",     "sslkey",      "sslpassword"};
+        const auto pathsOf = [&](const char *name) {
+            std::vector<const char *> paths = client;
+            if (std::string(name) == "postgres") {
+                paths.push_back("options");
+                paths.push_back("targetSessionAttrs");
+            }
+            paths.push_back("scopes");
+            return paths;
+        };
         for (const auto *name : {"postgres", "mysql", "mariadb"}) {
             INFO(name);
             REQUIRE(types->isMember(name));
+            const auto paths = pathsOf(name);
             const auto &type = (*types)[name];
             CHECK(type["type"] == name);
             CHECK(type["protocol"] == name);
@@ -1095,7 +1131,13 @@ TEST_CASE("store::Services::credentialTypes") {
             // The root certificate: free text, not secret, a textarea
             CHECK(type["properties"][7]["path"] == "sslrootcert");
             CHECK_FALSE(type["properties"][7].isMember("secret"));
-            const auto &scopes = type["properties"][8];
+            // The client certificate is not secret; its key and the key's
+            // password are
+            CHECK_FALSE(type["properties"][8].isMember("secret"));
+            CHECK(type["properties"][9]["secret"] == true);
+            CHECK(type["properties"][10]["secret"] == true);
+            const auto last = type["properties"].size() - 1;
+            const auto &scopes = type["properties"][last];
             CHECK(scopes["type"] == "array");
             CHECK(scopes["title"] == "Access and databases");
             CHECK(scopes["item"]["type"] == "string");
@@ -1262,9 +1304,13 @@ TEST_CASE("store::Services::credentialTypes") {
             const auto name = one["name"].asString();
             INFO(name);
             auto type = ownType();
-            // The proxy's half judges a test against rules: here they
-            // allow everything, as the table's types do
-            type["allow"] = json::parse(R"js([{ "url": "^/" }])js").value();
+            // The proxy's half judges a test against rules: here they let
+            // every table path through for the target it is run for, and
+            // name $scopes, as a scoped test's type must (R374) - the
+            // proxy's TABLE_ALLOW (test_credential_types.py)
+            type["allow"] = json::parse(R"js([{ "url": "^/($scopes)(/|$)" },
+                                              { "url": "^/c/($scopes)(/|$)" }])js")
+                                .value();
             type.removeMember("deny");
             if (one["transport"].asString() == "grpc") {
                 type["transport"] = "grpc";
@@ -1289,6 +1335,41 @@ TEST_CASE("store::Services::credentialTypes") {
                 reason.replace(at, 8, one["member"].asString());
             REQUIRE_ERROR(resolved, Ec::InvalidParam, _ts("test: ", reason));
         }
+    }
+
+    SECTION("a node's needs names what it needs of its database") {
+        // What the node needs of its database (pgvector), which its
+        // connection's Test checks: the engine checks the list's shape; the
+        // server whether the type can meet it (task_credentials._read_needs)
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(
+            R"js({ "type": "qdrant", "needs": ["pgvector"] })js"_json)));
+        for (
+            const auto *block : {
+                R"js({ "type": "qdrant", "needs": "pgvector" })js",
+                R"js({ "type": "qdrant", "needs": ["postgis"] })js",
+                R"js({ "type": "qdrant", "needs": ["pgvector", "pgvector"] })js",
+                R"js({ "type": "qdrant", "needs": [7] })js",
+            }) {
+            INFO(block);
+            auto refused =
+                resolveDefinition(credentialNode(json::parse(block).value()));
+            REQUIRE_ERROR(refused, Ec::InvalidParam,
+                          "has \"needs\" that are not a list of what the node "
+                          "needs of its database, each once: pgvector");
+        }
+
+        // A node that declares its own PostgreSQL type may carry needs too:
+        // read as the node's, never one of the type's keys
+        auto inlineNeeds = loginType();
+        inlineNeeds["needs"] = R"js(["pgvector"])js"_json;
+        auto declared = resolveDefinition(credentialNode(inlineNeeds));
+        REQUIRE_NO_ERROR(declared);
+        CHECK_FALSE(declared->serviceSchema["credentials"].isMember("needs"));
+        inlineNeeds["needs"] = R"js(["postgis"])js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(inlineNeeds)),
+                      Ec::InvalidParam,
+                      "has \"needs\" that are not a list of what the node "
+                      "needs of its database, each once: pgvector");
     }
 
     SECTION("a node's matches pairs a connection field with a config path") {
@@ -1684,6 +1765,19 @@ TEST_CASE("store::Services::credentialTypes") {
         withMetadata["grpcMetadata"] = R"js(["x-custom", "x-request-id"])js"_json;
         REQUIRE_NO_ERROR(resolveDefinition(credentialNode(withMetadata)));
 
+        // ... and naming a CA its server's certificate is checked against
+        // (R365); never "verify", since a gRPC type never signs. The same
+        // check as the proxy's _tls, in the same words
+        auto withCa = grpcType;
+        withCa["tls"] = R"js({ "ca": "$url" })js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(withCa)));
+        auto withVerify = grpcType;
+        withVerify["tls"] = R"js({ "verify": "$url" })js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(withVerify)),
+                      Ec::InvalidParam,
+                      "has a \"tls\" verify, which only a type whose requests "
+                      "are signed may name");
+
         // An HTTP type may say so, and may base64 a header too (Basic auth)
         auto httpType = ownType();
         httpType["transport"] = "http";
@@ -1925,6 +2019,19 @@ TEST_CASE("store::Services::credentialTypes") {
              "has a login placement whose password reads $user, a field "
              "without \"secret\": true - a password is read from a secret "
              "field only"},
+            // ...and from one that keeps its whitespace ("trim": false,
+            // R376): a password's leading or trailing space is its own
+            {R"js({ "properties": ["fxdb.host", "fxdb.port", "fxdb.user", "fxdb.password",
+                                   "fxdb.readUser", "fxdb.readPassword", "fxdb.scopes", "fxdb.token"],
+                    "auth": [{ "type": "login", "user": "$user", "password": "$token" }] })js"_json,
+             "has a login placement whose password reads $token, a field "
+             "without \"trim\": false - a password keeps its whitespace, so "
+             "its field says so"},
+            {R"js({ "properties": ["fxdb.host", "fxdb.port", "fxdb.user", "fxdb.password",
+                                   "fxdb.readUser", "fxdb.readPassword", "fxdb.scopes", "fxdb.token"],
+                    "tiers": { "read": { "user": "$readUser", "password": "$token" } } })js"_json,
+             "has a read tier whose password reads $token, a field without "
+             "\"trim\": false"},
             // Its tiers: a read tier and no other, each value a field
             {R"js({ "tiers": {} })js"_json,
              "has \"tiers\" that are not {\"read\": {\"user\": \"$field\", "
@@ -3217,6 +3324,593 @@ TEST_CASE("store::Services::credentialTypes") {
                 type[name] = members[name];
             REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
                           Ec::InvalidParam, refusal.c_str());
+        }
+    }
+
+    SECTION("a timeouts member is checked in the proxy's words") {
+        // A type's own upstream timeouts. The proxy's TIMEOUTS_TAKEN and
+        // TIMEOUTS_REFUSED (test_credential_types.py) are the same lists, and
+        // its _timeouts refuses each in these words
+        const std::vector<json::Value> taken{
+            R"js({"connect": 60})js"_json,
+            R"js({"read": 3600})js"_json,
+            R"js({"connect": 1, "read": 86400})js"_json,
+            R"js({"connect": 600, "read": 1.5})js"_json,
+        };
+        for (const auto &timeouts : taken) {
+            INFO(timeouts.toStyledString());
+            auto type = ownType();
+            type["timeouts"] = timeouts;
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js({})js"_json,
+             "has a \"timeouts\" that is not {\"connect\": seconds, \"read\": "
+             "seconds}"},
+            {R"js([])js"_json,
+             "has a \"timeouts\" that is not {\"connect\": seconds, \"read\": "
+             "seconds}"},
+            {R"js({"write": 10})js"_json,
+             "has a \"timeouts\" that is not {\"connect\": seconds, \"read\": "
+             "seconds}"},
+            {R"js({"connect": 0})js"_json,
+             "has a \"timeouts\" connect that is not a number of seconds from "
+             "1 to 600"},
+            {R"js({"connect": 601})js"_json,
+             "has a \"timeouts\" connect that is not a number of seconds from "
+             "1 to 600"},
+            {R"js({"connect": "60"})js"_json,
+             "has a \"timeouts\" connect that is not a number of seconds from "
+             "1 to 600"},
+            {R"js({"connect": true})js"_json,
+             "has a \"timeouts\" connect that is not a number of seconds from "
+             "1 to 600"},
+            {R"js({"read": 0.5})js"_json,
+             "has a \"timeouts\" read that is not a number of seconds from 1 "
+             "to 86400"},
+            {R"js({"read": 86401})js"_json,
+             "has a \"timeouts\" read that is not a number of seconds from 1 "
+             "to 86400"},
+        };
+        for (const auto &[timeouts, refusal] : refused) {
+            INFO(timeouts.toStyledString());
+            auto type = ownType();
+            type["timeouts"] = timeouts;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+
+        // A read timeout is an HTTP type's only; a login type takes a connect
+        // one
+        auto grpcRead = ownType();
+        grpcRead["transport"] = "grpc";
+        grpcRead["grpcServices"] = R"js(["pkg.Service"])js"_json;
+        grpcRead["auth"] =
+            R"js([{ "type": "header", "name": "authorization", "value": "$apikey" }])js"_json;
+        grpcRead["allow"] = R"js([{ "url": "^/pkg\\.Service/Get$" }])js"_json;
+        grpcRead["deny"] = R"js([])js"_json;
+        grpcRead["timeouts"] = R"js({ "read": 60 })js"_json;
+        REQUIRE_ERROR(
+            resolveDefinition(credentialNode(grpcRead)), Ec::InvalidParam,
+            "has a \"timeouts\" read, which only an HTTP type takes: a gRPC "
+            "call carries its own deadline, and a login connection has none");
+        auto loginConnect = loginType();
+        loginConnect["timeouts"] = R"js({ "connect": 60 })js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(loginConnect)));
+        auto loginRead = loginType();
+        loginRead["timeouts"] = R"js({ "read": 60 })js"_json;
+        REQUIRE_ERROR(
+            resolveDefinition(credentialNode(loginRead)), Ec::InvalidParam,
+            "has a \"timeouts\" read, which only an HTTP type takes: a gRPC "
+            "call carries its own deadline, and a login connection has none");
+    }
+
+    SECTION("a connect member is checked in the proxy's words") {
+        // The hosts a labelled CONNECT tunnel for a connection of the type
+        // may reach (R295). The proxy's CONNECT_TAKEN and CONNECT_REFUSED
+        // (test_credential_types.py) are the same lists, and its _connect
+        // refuses each in these words
+        const std::vector<json::Value> taken{
+            R"js(["files.1drv.com"])js"_json,
+            R"js([".files.1drv.com"])js"_json,
+            R"js(["$url.sharepoint.com", "$url-my.sharepoint.com"])js"_json,
+            R"js(["api.example.com", ".example.net", "$url.example.org"])js"_json,
+            R"js(["$url-0--a.x-1.example"])js"_json,
+        };
+        for (const auto &connect : taken) {
+            INFO(connect.toStyledString());
+            auto type = ownType();
+            type["connect"] = connect;
+            auto def = resolveDefinition(credentialNode(type));
+            REQUIRE_NO_ERROR(def);
+            CHECK(def->serviceSchema["credentials"]["connect"] == connect);
+        }
+
+        const std::string form =
+            "has a \"connect\" that is not a list of 1 to 16 host patterns";
+        const auto entry = [](size_t index) -> std::string {
+            return _ts("has a \"connect\" entry ", index,
+                       " that is not a host pattern: a host name of two or "
+                       "more lowercase DNS labels (\"files.1drv.com\"), one "
+                       "with a leading dot for it and every name under it "
+                       "(\".files.1drv.com\"), or one $field leading its first "
+                       "label (\"$tenant.sharepoint.com\", "
+                       "\"$tenant-my.sharepoint.com\"), with no scheme, port, "
+                       "path or \"*\"");
+        };
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js(null)js"_json, form},
+            {R"js("files.1drv.com")js"_json, form},
+            {R"js([])js"_json, form},
+            {R"js({})js"_json, form},
+            {R"js([1])js"_json, entry(1)},
+            {R"js([""])js"_json, entry(1)},
+            {R"js(["https://files.1drv.com"])js"_json, entry(1)},
+            {R"js(["files.1drv.com:443"])js"_json, entry(1)},
+            {R"js(["files.1drv.com/path"])js"_json, entry(1)},
+            {R"js(["*.files.1drv.com"])js"_json, entry(1)},
+            {R"js(["Files.1drv.com"])js"_json, entry(1)},
+            {R"js(["files.1drv.com."])js"_json, entry(1)},
+            {R"js(["localhost"])js"_json, entry(1)},
+            {R"js([".com"])js"_json, entry(1)},
+            {R"js(["$url"])js"_json, entry(1)},
+            {R"js(["$url.com"])js"_json, entry(1)},
+            {R"js(["$.example.com"])js"_json, entry(1)},
+            {R"js(["$url$apikey.example.com"])js"_json, entry(1)},
+            {R"js(["x$url.example.com"])js"_json, entry(1)},
+            {R"js(["$url-.example.com"])js"_json, entry(1)},
+            {R"js(["$url-My.example.com"])js"_json, entry(1)},
+            {R"js(["$url*.example.com"])js"_json, entry(1)},
+            {R"js(["files.1drv.com", ".com"])js"_json, entry(2)},
+            {R"js(["$nope.example.com"])js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js(["$apikey.example.com"])js"_json,
+             "has a \"connect\" that reads $apikey, a field with \"secret\": "
+             "true - a host is read from a plain field"},
+        };
+        for (const auto &[connect, refusal] : refused) {
+            INFO(connect.toStyledString());
+            auto type = ownType();
+            type["connect"] = connect;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+
+        // 16 hosts at most, and 253 characters a host: the proxy's
+        // test_a_connect_list_holds_16_hosts_at_most_and_each_253_characters
+        auto sixteen = ownType();
+        sixteen["connect"] = json::Value{json::arrayValue};
+        for (int index = 0; index < 16; ++index)
+            sixteen["connect"].append(_ts("h", index, ".example.com"));
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(sixteen)));
+        auto seventeen = sixteen;
+        seventeen["connect"].append("h16.example.com");
+        REQUIRE_ERROR(resolveDefinition(credentialNode(seventeen)),
+                      Ec::InvalidParam, form.c_str());
+        const std::string label(63, 'a');
+        auto longHost = ownType();
+        longHost["connect"] = json::Value{json::arrayValue};
+        longHost["connect"].append(_ts(label, ".", label, ".", label, ".", label));
+        REQUIRE_ERROR(resolveDefinition(credentialNode(longHost)),
+                      Ec::InvalidParam, entry(1).c_str());
+
+        // The literal text after a $field is 62 characters at most, so a
+        // one-character value still makes a label of 63, as the proxy's
+        // _CONNECT_PATTERN caps it
+        auto roomy = ownType();
+        roomy["connect"] = json::Value{json::arrayValue};
+        roomy["connect"].append(_ts("$url-", std::string(61, 'a'), ".example.com"));
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(roomy)));
+        auto full = ownType();
+        full["connect"] = json::Value{json::arrayValue};
+        full["connect"].append(_ts("$url-", std::string(62, 'a'), ".example.com"));
+        REQUIRE_ERROR(resolveDefinition(credentialNode(full)),
+                      Ec::InvalidParam, entry(1).c_str());
+
+        // A login type takes none: its lane reads no tunnel
+        auto database = loginType();
+        database["connect"] = R"js(["files.1drv.com"])js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(database)),
+                      Ec::InvalidParam,
+                      "has \"connect\", which a login type (one with a "
+                      "\"protocol\") does not take");
+    }
+
+    SECTION(
+        "a login type's connect timeout is under its login budget, in the "
+        "proxy's words") {
+        // Each address a login dials gets the less of its connect and what
+        // is left of the whole login, so a connect at or past the budget
+        // would let one dead address use it all. The proxy's
+        // LOGIN_TIMEOUTS_TAKEN and LOGIN_TIMEOUTS_REFUSED
+        // (test_credential_types.py) are the same lists, each a protocol set
+        // on the fixture login type with its connect, and its _timeouts
+        // refuses each in these words (budgets: postgres 120, mysql and
+        // mariadb 30, its LOGIN_BUDGETS)
+        const auto speaking = [](const char *protocol, double connect) {
+            auto type = loginType();
+            type["protocol"] = protocol;
+            type["timeouts"]["connect"] = connect;
+            return type;
+        };
+        const std::vector<std::pair<const char *, double>> taken{
+            {"postgres", 60}, {"postgres", 119}, {"mysql", 29},
+            {"mariadb", 1.5}};
+        for (const auto &[protocol, connect] : taken) {
+            INFO(protocol << " " << connect);
+            REQUIRE_NO_ERROR(
+                resolveDefinition(credentialNode(speaking(protocol, connect))));
+        }
+
+        struct LoginCase {
+            const char *protocol;
+            double connect;
+            const char *refusal;
+        };
+        const LoginCase refused[] = {
+            {"postgres", 120,
+             "has a \"timeouts\" connect of 120 seconds, which a postgres "
+             "login cannot wait: its whole login has 120 seconds"},
+            {"postgres", 600,
+             "has a \"timeouts\" connect of 600 seconds, which a postgres "
+             "login cannot wait: its whole login has 120 seconds"},
+            {"mysql", 30,
+             "has a \"timeouts\" connect of 30 seconds, which a mysql login "
+             "cannot wait: its whole login has 30 seconds"},
+            {"mariadb", 45,
+             "has a \"timeouts\" connect of 45 seconds, which a mariadb "
+             "login cannot wait: its whole login has 30 seconds"},
+        };
+        for (const auto &one : refused) {
+            INFO(one.protocol << " " << one.connect);
+            REQUIRE_ERROR(
+                resolveDefinition(credentialNode(
+                    speaking(one.protocol, one.connect))),
+                Ec::InvalidParam, one.refusal);
+        }
+
+        // A protocol with no terminator yet has no budget: its connect is
+        // checked for its range alone
+        REQUIRE_NO_ERROR(
+            resolveDefinition(credentialNode(speaking("redis", 600))));
+    }
+
+    SECTION("a basic placement and a oneOf are checked in the proxy's words") {
+        // graph_arango's two ways in on one type: python-arango's Basic user
+        // (requests' HTTPBasicAuth) or its JWT, a connection holding one.
+        // The proxy's BASIC_TAKEN and BASIC_REFUSED, ONE_OF_TAKEN and
+        // ONE_OF_REFUSED, SHARED_HEADER_TAKEN and SHARED_HEADER_REFUSED
+        // (test_credential_types.py) are the same lists, each row's members
+        // set on its arangoish type (url, user, password secret, token
+        // secret; the Basic placement and the bearer one optional on
+        // authorization; oneOf user or token), a member set to null left
+        // out, and its parser refuses each in these words
+        const auto arango = [](const json::Value &members) {
+            auto type = R"js({
+                "type": "fixture_arango",
+                "label": "Arango",
+                "properties": ["fx.url", "fx.user", "fx.password", "fx.token"],
+                "origin": "$url",
+                "auth": [
+                    { "type": "header", "name": "authorization",
+                      "basic": { "user": "$user", "password": "$password" }, "optional": true },
+                    { "type": "header", "name": "authorization", "value": "bearer $token", "optional": true }
+                ],
+                "oneOf": [["user"], ["token"]]
+            })js"_json;
+            for (const auto &name : members.getMemberNames()) {
+                if (members[name].isNull())
+                    type.removeMember(name);
+                else
+                    type[name] = members[name];
+            }
+            auto node = credentialNode(type);
+            node["propertyDefinitions"]["fx.user"] =
+                R"js({ "type": "string", "title": "User" })js"_json;
+            node["propertyDefinitions"]["fx.password"] =
+                R"js({ "type": "string", "title": "Password", "secret": true })js"_json;
+            node["propertyDefinitions"]["fx.token"] =
+                R"js({ "type": "string", "title": "Token", "secret": true })js"_json;
+            return node;
+        };
+
+        // The arangoish type loads, its oneOf riding the resolved type
+        auto loaded = resolveDefinition(arango(R"js({})js"_json));
+        REQUIRE_NO_ERROR(loaded);
+        CHECK(loaded->serviceSchema["credentials"]["oneOf"] ==
+              R"js([["user"], ["token"]])js"_json);
+
+        // BASIC_TAKEN: each the type's only placement, with no oneOf
+        const std::vector<json::Value> basicTaken{
+            R"js({ "oneOf": null, "auth": [
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "$user", "password": "$password" } }] })js"_json,
+            R"js({ "oneOf": null, "auth": [
+                { "type": "header", "name": "Authorization",
+                  "basic": { "user": "$user", "password": "$password" }, "optional": true }] })js"_json,
+            R"js({ "oneOf": null, "auth": [
+                { "type": "header", "name": "x-basic",
+                  "basic": { "user": "$token", "password": "$password" } }] })js"_json,
+        };
+        for (const auto &members : basicTaken) {
+            INFO(members.toStyledString());
+            REQUIRE_NO_ERROR(resolveDefinition(arango(members)));
+        }
+
+        // BASIC_REFUSED
+        const char *form =
+            "has a \"basic\" that is not {\"user\": \"$field\", "
+            "\"password\": \"$field\"}";
+        const char *beside =
+            "has a \"basic\" beside a \"value\" or an \"encoding\": a basic "
+            "placement writes its value itself";
+        const char *headerOnly =
+            "has a \"basic\", which only a header placement takes";
+        const std::vector<std::pair<json::Value, const char *>> basicRefused{
+            {R"js({ "oneOf": null, "auth": [
+                { "type": "query", "name": "auth",
+                  "basic": { "user": "$user", "password": "$password" } }] })js"_json,
+             headerOnly},
+            {R"js({ "oneOf": null, "auth": [
+                { "type": "url", "value": "/db$user",
+                  "basic": { "user": "$user", "password": "$password" } }] })js"_json,
+             headerOnly},
+            {R"js({ "oneOf": null, "auth": [
+                { "type": "header", "name": "authorization", "value": "Basic $user",
+                  "basic": { "user": "$user", "password": "$password" } }] })js"_json,
+             beside},
+            {R"js({ "oneOf": null, "auth": [
+                { "type": "header", "name": "authorization", "encoding": "base64",
+                  "basic": { "user": "$user", "password": "$password" } }] })js"_json,
+             beside},
+            {R"js({ "oneOf": null, "auth": [
+                { "type": "header", "name": "authorization", "basic": "$user:$password" }] })js"_json,
+             form},
+            {R"js({ "oneOf": null, "auth": [
+                { "type": "header", "name": "authorization", "basic": { "user": "$user" } }] })js"_json,
+             form},
+            {R"js({ "oneOf": null, "auth": [
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "$user", "password": "$password", "realm": "arango" } }] })js"_json,
+             form},
+            {R"js({ "oneOf": null, "auth": [
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "root", "password": "$password" } }] })js"_json,
+             form},
+            {R"js({ "oneOf": null, "auth": [
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "$user", "password": "$user$x" } }] })js"_json,
+             form},
+            {R"js({ "oneOf": null, "auth": [
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "$nope", "password": "$password" } }] })js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js({ "oneOf": null, "auth": [
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "$user", "password": "$url" } }] })js"_json,
+             "has a \"basic\" whose password reads $url, a field without "
+             "\"secret\": true - a password is read from a secret field only"},
+        };
+        for (const auto &[members, refusal] : basicRefused) {
+            INFO(members.toStyledString());
+            REQUIRE_ERROR(resolveDefinition(arango(members)), Ec::InvalidParam,
+                          refusal);
+        }
+
+        // ONE_OF_TAKEN, on the type's two placements
+        const std::vector<json::Value> oneOfTaken{
+            R"js({ "oneOf": [["user"], ["token"]] })js"_json,
+            R"js({ "oneOf": [["token"], ["user"]] })js"_json,
+            R"js({ "oneOf": [["user"], ["token"], ["url"]] })js"_json,
+        };
+        for (const auto &members : oneOfTaken) {
+            INFO(members.toStyledString());
+            REQUIRE_NO_ERROR(resolveDefinition(arango(members)));
+        }
+
+        // ONE_OF_REFUSED
+        const char *groups =
+            "has a \"oneOf\" that is not a list of two or more groups of its "
+            "fields, no field in two";
+        const std::vector<std::pair<json::Value, const char *>> oneOfRefused{
+            {R"js({ "oneOf": [] })js"_json, groups},
+            {R"js({ "oneOf": [["user"]] })js"_json, groups},
+            {R"js({ "oneOf": { "user": ["token"] } })js"_json, groups},
+            {R"js({ "oneOf": "user" })js"_json, groups},
+            {R"js({ "oneOf": [["user"], []] })js"_json, groups},
+            {R"js({ "oneOf": [["user"], "token"] })js"_json, groups},
+            {R"js({ "oneOf": [["user"], [7]] })js"_json, groups},
+            {R"js({ "oneOf": [["user"], [""]] })js"_json, groups},
+            {R"js({ "oneOf": [["user"], ["token", "user"]] })js"_json, groups},
+            {R"js({ "oneOf": [["user", "user"], ["token"]] })js"_json, groups},
+            {R"js({ "oneOf": [["user"], ["token"], ["nope"]] })js"_json,
+             "reads $nope, which is none of its fields"},
+        };
+        for (const auto &[members, refusal] : oneOfRefused) {
+            INFO(members.toStyledString());
+            REQUIRE_ERROR(resolveDefinition(arango(members)), Ec::InvalidParam,
+                          refusal);
+        }
+
+        // SHARED_HEADER_TAKEN
+        const std::vector<json::Value> sharedTaken{
+            R"js({ "auth": [
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "$user", "password": "$password" }, "optional": true },
+                { "type": "header", "name": "authorization", "value": "bearer $token", "optional": true }] })js"_json,
+            R"js({ "auth": [
+                { "type": "header", "name": "authorization", "value": "bearer $token", "optional": true },
+                { "type": "header", "name": "Authorization",
+                  "basic": { "user": "$user", "password": "$password" }, "optional": true }] })js"_json,
+        };
+        for (const auto &members : sharedTaken) {
+            INFO(members.toStyledString());
+            REQUIRE_NO_ERROR(resolveDefinition(arango(members)));
+        }
+
+        // SHARED_HEADER_REFUSED: two placements a connection could write
+        // together - not both optional, no oneOf to keep them apart, gated
+        // by the same group, one gated by none, a group not every field of
+        // which a placement reads, and names compared without case
+        const auto shared = [](const char *name) {
+            return _ts("has two auth entries that write the header \"", name,
+                       "\": two may share a header only when both are "
+                       "optional and each reads every field of a different "
+                       "\"oneOf\" group");
+        };
+        const std::vector<std::pair<json::Value, Text>> sharedRefused{
+            {R"js({ "auth": [
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "$user", "password": "$password" }, "optional": false },
+                { "type": "header", "name": "authorization", "value": "bearer $token", "optional": true }] })js"_json,
+             shared("authorization")},
+            {R"js({ "auth": [
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "$user", "password": "$password" }, "optional": true },
+                { "type": "header", "name": "authorization", "value": "bearer $token", "optional": false }] })js"_json,
+             shared("authorization")},
+            {R"js({ "oneOf": null, "auth": [
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "$user", "password": "$password" }, "optional": true },
+                { "type": "header", "name": "authorization", "value": "bearer $token", "optional": true }] })js"_json,
+             shared("authorization")},
+            {R"js({ "auth": [
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "$user", "password": "$password" }, "optional": true },
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "$user", "password": "$password" }, "optional": true }] })js"_json,
+             shared("authorization")},
+            {R"js({ "auth": [
+                { "type": "header", "name": "authorization", "value": "bearer $token", "optional": true },
+                { "type": "header", "name": "authorization", "value": "Bearer $token", "optional": true }] })js"_json,
+             shared("authorization")},
+            {R"js({ "auth": [
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "$user", "password": "$password" }, "optional": true },
+                { "type": "header", "name": "authorization", "value": "bearer $url", "optional": true }] })js"_json,
+             shared("authorization")},
+            {R"js({ "oneOf": [["user", "password"], ["token"]], "auth": [
+                { "type": "header", "name": "authorization",
+                  "basic": { "user": "$user", "password": "$password" }, "optional": true },
+                { "type": "header", "name": "authorization", "value": "bearer $token", "optional": true }] })js"_json,
+             shared("authorization")},
+            {R"js({ "auth": [
+                { "type": "header", "name": "X-Token", "value": "$token" },
+                { "type": "header", "name": "x-token", "value": "$user" }] })js"_json,
+             shared("x-token")},
+        };
+        for (const auto &[members, refusal] : sharedRefused) {
+            INFO(members.toStyledString());
+            REQUIRE_ERROR(resolveDefinition(arango(members)), Ec::InvalidParam,
+                          refusal.c_str());
+        }
+
+        // A oneOf naming a field the type requires: every connection holds
+        // it (a bearer placement alone, so no optional one reads it first)
+        auto requiring = arango(R"js({ "auth": [
+            { "type": "header", "name": "authorization", "value": "bearer $token" }] })js"_json);
+        requiring["propertyDefinitions"]["fx.user"]["required"] = true;
+        REQUIRE_ERROR(resolveDefinition(requiring), Ec::InvalidParam,
+                      "has a \"oneOf\" that names $user, a field the type "
+                      "requires - a connection holds one group or another");
+
+        // An optional Basic placement reads no field the type requires, in
+        // the engine's own words for any optional placement
+        auto optional = arango(R"js({ "oneOf": null, "auth": [
+            { "type": "header", "name": "authorization",
+              "basic": { "user": "$user", "password": "$password" }, "optional": true }] })js"_json);
+        optional["propertyDefinitions"]["fx.user"]["required"] = true;
+        REQUIRE_ERROR(resolveDefinition(optional), Ec::InvalidParam,
+                      "has an optional auth entry that reads $user, a field "
+                      "the type requires");
+
+        // A login type takes no oneOf
+        auto loginOneOf = loginType();
+        loginOneOf["oneOf"] = R"js([["user"], ["readUser"]])js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(loginOneOf)),
+                      Ec::InvalidParam,
+                      "has \"oneOf\", which a login type (one with a "
+                      "\"protocol\") does not take");
+    }
+
+    SECTION(
+        "a scoped test needs an allow rule naming $scopes, in the proxy's "
+        "words") {
+        // R374: a test whose path names $scope is run for each target a
+        // connection grants, so the type needs an allow rule whose url names
+        // $scopes. The proxy's SCOPED_TEST_TAKEN and SCOPED_TEST_REFUSED
+        // (test_credential_types.py) are the same lists, each row's members
+        // set on the fixture type (url, apikey secret, scopes; its rule on
+        // ^/c/($scopes)), a member set to null left out, and its parse_type
+        // refuses each in these words. Whether the rules then refuse the
+        // test for a target not granted is the proxy's alone
+        const auto apply = [](const json::Value &members) {
+            auto type = ownType();
+            for (const auto &name : members.getMemberNames()) {
+                if (members[name].isNull())
+                    type.removeMember(name);
+                else
+                    type[name] = members[name];
+            }
+            return type;
+        };
+        const std::vector<json::Value> taken{
+            R"js({"test": {"method": "GET", "path": "/c/$scope"}})js"_json,
+            R"js({"allow": [{"url": "^/($scopes)/?$", "method": ["HEAD"]}],
+                  "test": {"method": "HEAD", "path": "/$scope", "expect": [200]}})js"_json,
+            R"js({"allow": [{"url": "^/health$"},
+                            {"url": "^/c/($scopes)(/|$)", "method": ["POST"]}],
+                  "test": {"method": "POST", "path": "/c/$scope/query"}})js"_json,
+            R"js({"allow": [{"url": "^/c/($scopes)(/|$)"},
+                            {"url": "^/c$", "method": ["GET"]}],
+                  "test": {"method": "GET", "path": "/c/$scope"},
+                  "testList": {"method": "GET", "path": "/c"}})js"_json,
+        };
+        for (const auto &members : taken) {
+            INFO(members.toStyledString());
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(apply(members))));
+        }
+
+        const std::string refusal =
+            "has a scoped \"test\" but no \"allow\" rule whose url names "
+            "$scopes, so its test could reach a target the connection does "
+            "not grant";
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js({"allow": [{"url": "^/"}],
+                   "test": {"method": "GET", "path": "/$scope"}})js"_json,
+             refusal},
+            {R"js({"allow": [{"url": "^/c/[^/]+$", "method": ["GET"]}],
+                   "test": {"method": "GET", "path": "/c/$scope"}})js"_json,
+             refusal},
+            {R"js({"allow": [{"url": "^/c/"}],
+                   "deny": [{"url": "^/c/($scopes)/admin"}],
+                   "test": {"method": "GET",
+                            "path": "/c/$scope?restype=container"}})js"_json,
+             refusal},
+            {R"js({"allow": null,
+                   "test": {"method": "GET", "path": "/c/$scope"}})js"_json,
+             refusal},
+        };
+        for (const auto &[members, words] : refused) {
+            INFO(members.toStyledString());
+            REQUIRE_ERROR(resolveDefinition(credentialNode(apply(members))),
+                          Ec::InvalidParam, words.c_str());
+        }
+
+        // A listing names no target: a testList naming $scope is refused
+        // whatever the rules, in the proxy's words (its _read_test)
+        const std::string listing =
+            "testList: names $scope, which only a scoped type's test, not a "
+            "listing, may name";
+        for (const auto *allow : {R"js([{"url": "^/c/"}])js",
+                                  R"js([{"url": "^/c/($scopes)(/|$)"}])js"}) {
+            INFO(allow);
+            auto members =
+                R"js({"testList": {"method": "GET", "path": "/c/$scope"}})js"_json;
+            members["allow"] = json::parse(allow).value();
+            REQUIRE_ERROR(resolveDefinition(credentialNode(apply(members))),
+                          Ec::InvalidParam, listing.c_str());
         }
     }
 

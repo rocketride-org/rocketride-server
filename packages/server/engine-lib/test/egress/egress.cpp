@@ -247,6 +247,18 @@ TEST_CASE("egress::credential matches ai.egress.client.credential") {
         REQUIRE(credential->url == "http://127.0.0.1:7480/h/s3");
     }
 
+    SECTION("the connection it runs on, when the server named one (R377)") {
+        auto named = egress::credential(
+            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3",
+                     "connection": "0123456789abcdef0123456789abcdef")"));
+        REQUIRE_NO_ERROR(named);
+        REQUIRE(named->connection == "0123456789abcdef0123456789abcdef");
+        auto none = egress::credential(
+            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3")"));
+        REQUIRE_NO_ERROR(none);
+        REQUIRE(none->connection.empty());
+    }
+
     SECTION("scopes asked for win over the node's own") {
         auto credential = egress::credential(
             value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3",
@@ -500,6 +512,26 @@ TEST_CASE("egress: no log line carries the token") {
         auto endpoints = egress::endpoints();
         REQUIRE_NO_ERROR(endpoints);
         REQUIRE(endpoints->token == Sentinel);
+        egress::uninstall();
+    }
+
+    SECTION("a .task manifest that expects a launch line is refused without one") {
+        // The manifest path rebuilds the task: "launchLine" must ride through
+        // to launch::merge, as on the .json path, or the run goes ahead with
+        // no line, no token and no refusal
+        egress::uninstall();
+        launch::reset();
+        config::paths() = testPath() / "egress-run";
+        auto path = testPath() / "egress-manifest-line.task";
+        write(path, _ts(R"({"launchLine": 1, "egress": )",
+                        spawnSection().stringify(false),
+                        R"(, "taskOptions": {"config": {}, "taskType": "none"}})"));
+        REQUIRE_ERROR(task::executeTaskManifestFile(path), Ec::InvalidParam,
+                      "the task expects a launch line, and this engine was "
+                      "started without one");
+
+        // Refused before egress::install: the manifest's proxy is not installed
+        REQUIRE(!egress::endpoints());
         egress::uninstall();
     }
 }
