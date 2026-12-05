@@ -21,6 +21,8 @@
 // SOFTWARE.
 // =============================================================================
 
+#pragma once
+
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/conf.h>
