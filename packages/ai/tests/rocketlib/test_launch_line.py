@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -63,8 +64,17 @@ LINE = (
 RAN = 'print("SCRIPT RAN", flush=True)\n'
 
 
+#: The engine's one read from stdin takes at most this many bytes (launch.cpp's ChunkBytes).
+CHUNK_BYTES = 64 * 1024
+
+
 def _run(
-    tmp_path: Path, body: str, line: Optional[bytes], close: bool = True, timeout: float = 120
+    tmp_path: Path,
+    body: str,
+    line: Optional[bytes],
+    close: bool = True,
+    timeout: float = 120,
+    from_file: bool = False,
 ) -> Tuple[List[str], float]:
     """
     Run a real engine child with ``--launch-line`` on ``body``, feeding ``line`` on its stdin.
@@ -75,7 +85,10 @@ def _run(
         line: What is written to the engine's stdin; None writes nothing.
         close: Close stdin once written. False keeps it open and empty until
             the engine ends, as a server that never writes the line would.
-        timeout: How long the child may run (a hang fails the test).
+        timeout: How long the child may run, the delivery of ``line``
+            included (a hang fails the test).
+        from_file: stdin is a regular file holding ``line`` instead of a pipe,
+            so each read takes all it asks for and what is left stays unread.
 
     Returns:
         ``(lines, seconds)``: the engine's stdout and stderr lines, and how
@@ -84,30 +97,63 @@ def _run(
     script = tmp_path / 'child.py'
     script.write_text(body, encoding='utf-8')
     out_path, err_path = tmp_path / 'stdout.txt', tmp_path / 'stderr.txt'
+    in_path = tmp_path / 'stdin.bin'
+    if from_file:
+        in_path.write_bytes(line or b'')
     with open(out_path, 'wb') as out, open(err_path, 'wb') as err:
+        source = open(in_path, 'rb') if from_file else subprocess.PIPE
         started = time.monotonic()
-        child = subprocess.Popen(
-            [sys.executable, str(script), '--monitor=app', '--trace=debugOut', '--launch-line'],
-            stdin=subprocess.PIPE,
-            stdout=out,
-            stderr=err,
-        )
         try:
-            if line is not None:
-                try:
-                    child.stdin.write(line)
-                    child.stdin.flush()
-                except OSError:
-                    # The engine refused the line and ended before taking all of it
-                    pass
-            if close:
-                child.stdin.close()
-            child.wait(timeout=timeout)
+            child = subprocess.Popen(
+                [sys.executable, str(script), '--monitor=app', '--trace=debugOut', '--launch-line'],
+                stdin=source,
+                stdout=out,
+                stderr=err,
+            )
+        finally:
+            if from_file:
+                # The child holds its own handle on the file
+                source.close()
+        try:
+            if from_file:
+                child.wait(timeout=timeout)
+            elif close:
+                # Written and closed by a thread of its own, and waited for under
+                # one timeout, so an engine that stops reading cannot block the
+                # write past it on any platform (communicate() writes stdin
+                # synchronously on Windows); a broken pipe (the engine refused
+                # the line and ended) is ignored
+                def deliver() -> None:
+                    try:
+                        if line is not None:
+                            child.stdin.write(line)
+                            child.stdin.flush()
+                    except OSError:
+                        pass
+                    finally:
+                        try:
+                            child.stdin.close()
+                        except OSError:
+                            pass
+
+                writer = threading.Thread(target=deliver, daemon=True)
+                writer.start()
+                child.wait(timeout=timeout)
+                writer.join(max(0.0, timeout - (time.monotonic() - started)))
+            else:
+                if line is not None:
+                    try:
+                        child.stdin.write(line)
+                        child.stdin.flush()
+                    except OSError:
+                        # The engine refused the line and ended before taking all of it
+                        pass
+                child.wait(timeout=timeout)
         finally:
             if child.poll() is None:
                 child.kill()
                 child.wait()
-            if not child.stdin.closed:
+            if child.stdin is not None and not child.stdin.closed:
                 try:
                     child.stdin.close()
                 except OSError:
@@ -177,6 +223,24 @@ def test_a_line_that_comes_wrong_refuses_the_run_naming_the_cause_and_never_a_va
     lines, _ = _run(tmp_path, RAN, line)
 
     _assert_refused(lines, cause)
+
+
+def test_data_after_a_line_that_fills_the_first_read_exactly_is_refused(tmp_path):
+    """A valid line and its newline fill the engine's first 64 KiB read exactly; the bytes after it are still refused.
+
+    stdin is a regular file, so the first read takes exactly the line and
+    ``MORE`` stays unread in the file: only a look past the read's end finds
+    it. Before round 1: the read ended on the newline, the engine accepted
+    the line and ran the script, and ``MORE`` was left for a later child.
+    """
+    head = b'{"v":1,"env":{"ROCKETRIDE_A":"' + MARKER.encode('ascii')
+    tail = b'"}}'
+    text = head + b'x' * (CHUNK_BYTES - 1 - len(head) - len(tail)) + tail
+    assert len(text) + 1 == CHUNK_BYTES
+
+    lines, _ = _run(tmp_path, RAN, text + b'\nMORE', from_file=True)
+
+    _assert_refused(lines, 'data follows the launch line on stdin')
 
 
 def test_the_line_is_held_in_memory_and_a_nodes_child_reads_nothing_of_it(tmp_path):

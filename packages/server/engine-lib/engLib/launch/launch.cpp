@@ -91,13 +91,70 @@ int64_t msLeft(Clock::time_point deadline) noexcept {
 #if ROCKETRIDE_PLAT_WIN
 //-------------------------------------------------------------------------
 /// @details
+///		Refuse a console stdin. The line comes only through a pipe from
+///		the server; a console's ReadFile in line-input mode waits for
+///		Enter, past the deadline, once a single key signals the handle
+//-------------------------------------------------------------------------
+Error checkSource() noexcept {
+    HANDLE in = ::GetStdHandle(STD_INPUT_HANDLE);
+    if (in == INVALID_HANDLE_VALUE || in == nullptr)
+        return APERR(Ec::Read,
+                     "the engine has no stdin to read the launch line from");
+    DWORD mode = 0;
+    if (::GetFileType(in) == FILE_TYPE_CHAR && ::GetConsoleMode(in, &mode))
+        return APERR(Ec::InvalidParam,
+                     "stdin is a console; the launch line comes only "
+                     "through a pipe from the server");
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Refuse bytes already waiting on stdin once the line's newline was
+///		read, wherever the last read ended. Never waits: the server keeps
+///		stdin open. A pipe is peeked; a file is read one byte ahead (a
+///		file read never blocks, and the run is refused when it finds one)
+//-------------------------------------------------------------------------
+Error refuseTrailing() noexcept {
+    HANDLE in = ::GetStdHandle(STD_INPUT_HANDLE);
+    const DWORD type = ::GetFileType(in);
+    size_t waiting = 0;
+    if (type == FILE_TYPE_PIPE) {
+        DWORD available = 0;
+        if (!::PeekNamedPipe(in, nullptr, 0, nullptr, &available, nullptr)) {
+            const DWORD error = ::GetLastError();
+            if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF)
+                return {};
+            return APERR(error,
+                         "stdin could not be read after the launch line");
+        }
+        waiting = available;
+    } else if (type == FILE_TYPE_DISK) {
+        char next = 0;
+        DWORD got = 0;
+        DWORD error = 0;
+        if (!::ReadFile(in, &next, 1, &got, nullptr)) error = ::GetLastError();
+        wipe(&next, 1);
+        if (error) {
+            if (error == ERROR_HANDLE_EOF) return {};
+            return APERR(error,
+                         "stdin could not be read after the launch line");
+        }
+        waiting = got;
+    }
+    if (waiting)
+        return APERR(Ec::InvalidParam, "data follows the launch line on stdin");
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Read at most room bytes of stdin, waiting no later than the
 ///		deadline. A blocking ReadFile has no timeout, so a pipe (the
 ///		server's, made by asyncio) is looked at with PeekNamedPipe until
 ///		bytes are there, and then exactly those are read: the read never
-///		blocks. A console waits on its handle (it signals on any input
-///		event, and the read then ends at Enter: a console is only ever a
-///		person feeding a line by hand). A file is read as it is.
+///		blocks. A console never gets here (checkSource refuses it). A
+///		file is read as it is.
 ///	@param[out]	into
 ///		Where the bytes go
 ///	@param[in]	room
@@ -136,13 +193,6 @@ ErrorOr<size_t> readSome(char *into, size_t room,
                 continue;
             }
             want = std::min(want, available);
-        } else if (type == FILE_TYPE_CHAR) {
-            const DWORD waited =
-                ::WaitForSingleObject(in, static_cast<DWORD>(left));
-            if (waited == WAIT_TIMEOUT) continue;
-            if (waited != WAIT_OBJECT_0)
-                return APERR(::GetLastError(),
-                             "stdin could not be read for the launch line");
         }
 
         DWORD got = 0;
@@ -158,10 +208,60 @@ ErrorOr<size_t> readSome(char *into, size_t room,
 #else
 //-------------------------------------------------------------------------
 /// @details
+///		Refuse a terminal stdin, as a console is refused on Windows: the
+///		line comes only through a pipe from the server
+//-------------------------------------------------------------------------
+Error checkSource() noexcept {
+    if (::isatty(STDIN_FILENO))
+        return APERR(Ec::InvalidParam,
+                     "stdin is a terminal; the launch line comes only "
+                     "through a pipe from the server");
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Refuse bytes already waiting on stdin once the line's newline was
+///		read, wherever the last read ended. Never waits: the server keeps
+///		stdin open. poll() with no timeout says whether a read would
+///		block (a file always reads at once); then one byte is read ahead,
+///		and the run is refused when it finds one
+//-------------------------------------------------------------------------
+Error refuseTrailing() noexcept {
+    _forever() {
+        pollfd ready{STDIN_FILENO, POLLIN, 0};
+        const int polled = ::poll(&ready, 1, 0);
+        if (polled < 0) {
+            if (errno == EINTR) continue;
+            return APERR(errno,
+                         "stdin could not be read after the launch line");
+        }
+        if (polled == 0) return {};
+
+        // Readable, at its end, or hung up: the read says which
+        char next = 0;
+        const auto got = ::read(STDIN_FILENO, &next, 1);
+        const int error = errno;
+        wipe(&next, 1);
+        if (got < 0) {
+            if (error == EINTR) continue;
+            if (error == EAGAIN) return {};
+            return APERR(error,
+                         "stdin could not be read after the launch line");
+        }
+        if (got > 0)
+            return APERR(Ec::InvalidParam,
+                         "data follows the launch line on stdin");
+        return {};
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Read at most room bytes of stdin, waiting no later than the
 ///		deadline: poll() with the time left, then one read() of what is
-///		there, so the read never blocks past the deadline. A pipe, a file
-///		and a terminal all poll
+///		there, so the read never blocks past the deadline. A pipe and a
+///		file poll; a terminal never gets here (checkSource refuses it)
 ///	@param[out]	into
 ///		Where the bytes go
 ///	@param[in]	room
@@ -252,7 +352,9 @@ Error read() noexcept {
         } buffer{std::vector<char>(MaxBytes + ChunkBytes)};
         char *text = buffer.bytes.data();
 
-        // Step 1: the bytes up to the newline, within the cap and the time
+        // Step 1: the bytes up to the newline, within the cap and the time,
+        // from the server's pipe: a console or terminal is refused
+        if (auto ccode = checkSource()) return ccode;
         size_t used = 0;
         size_t length = 0;
         bool found = false;
@@ -275,6 +377,9 @@ Error read() noexcept {
                 if (length + 1 != used)
                     return APERR(Ec::InvalidParam,
                                  "data follows the launch line on stdin");
+                // The newline may end a read exactly: bytes already waiting
+                // past it are refused too, without waiting for more
+                if (auto ccode = refuseTrailing()) return ccode;
                 found = true;
                 break;
             }
@@ -289,7 +394,7 @@ Error read() noexcept {
 
         // Step 2: parsed with the reader alone: json::parse logs what it
         // parsed, and the reader's messages can quote the text, so neither
-        // is used. A line fed by hand on Windows may end in CR
+        // is used. A line may end in CR (a CRLF writer)
         size_t end = length;
         if (end && text[end - 1] == '\r') --end;
         json::Value parsed;
