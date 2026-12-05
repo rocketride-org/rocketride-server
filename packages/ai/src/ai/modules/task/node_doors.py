@@ -482,16 +482,27 @@ def _files(
 
 async def _fs_open(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Open a file for reading (``{handle, size}``) or writing (``{handle}``)."""
-    # Step 1: the scope's store and the path inside its folder
+    # Step 1: the scope's store and the path inside its folder, and the handle owner of this binding
     store, (path,) = _files(task, arguments, 'fs_open', ('path', True))
+    binding = str(arguments.get('correlationId') or '')
+    conn_id = _binding_conns.get(task.engine_id, {}).get(binding)
 
     # Step 2: a write handle, or a read handle with the file's size
     try:
         if arguments.get('mode', 'r') == 'w':
-            return ChannelReply(body={'handle': await store.open_write(path)})
-        return ChannelReply(body=await store.open_read(path))
+            body: Dict[str, Any] = {'handle': await store.open_write(path)}
+        else:
+            body = await store.open_read(path)
     except _NODE_ERRORS as e:
         raise ChannelRefused(f'fs_open: {e}') from None
+
+    # Step 3: a binding that ended while the backend opened the file (release_binding ran before the handle
+    # existed, so it could not close it): the handle closes now, as at the binding's end, and the node is told
+    if conn_id is None or _binding_conns.get(task.engine_id, {}).get(binding) != conn_id:
+        if conn_id is not None:
+            await Store.instance().close_all_handles(conn_id)
+        raise ChannelRefused('fs_open: the call this open belongs to has ended, and its file is not kept open')
+    return ChannelReply(body=body)
 
 
 async def _fs_read(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
@@ -702,7 +713,8 @@ async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
     conn_id = _binding_conns.get(task.engine_id, {}).pop(str(correlation_id or ''), None)
     if conn_id is None:
         return
-    _engine_conns.get(task.engine_id, set()).discard(conn_id)
+    # The owner stays among the engine's (release_engine is the backstop for whatever this misses); an open
+    # still waiting on the backend closes its own handle when it finds its binding gone (_fs_open, Step 3)
     await Store.instance().close_all_handles(conn_id)
 
 

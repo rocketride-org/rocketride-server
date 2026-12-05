@@ -148,6 +148,10 @@ def _alice_file(files):
     return hits[0]
 
 
+#: The refusal a handle another call opened gets, from each of fs_read, fs_write and fs_close
+NOT_THIS_CALLS = 'this handle was not opened by this call'
+
+
 async def test_another_callers_call_cannot_read_a_handle_opened_on_alices_file(files):
     """Alice's call writes and opens her @me file; her call ends; Bob's call (org-2) reads the handle: refused."""
     engine = _Engine()
@@ -157,12 +161,10 @@ async def test_another_callers_call_cannot_read_a_handle_opened_on_alices_file(f
     del engine.bindings['a1']  # Alice's call ends; the engine (one launch of the control) lives on
 
     engine.bindings['b1'] = (PUBLIC, BOB)
-    leaked = None
-    try:
-        _, leaked = await _ask(engine, 'fs_read', correlationId='b1', handle=opened['handle'], offset=0)
-    except RuntimeError:
-        pass
-    assert not leaked, f"Bob's call (org-2) read Alice's (org-1) @me file through her handle: {leaked!r}"
+    with pytest.raises(RuntimeError, match=f'fs_read: {NOT_THIS_CALLS}'):
+        await _ask(engine, 'fs_read', correlationId='b1', handle=opened['handle'], offset=0)
+    with pytest.raises(RuntimeError, match=f'fs_close: {NOT_THIS_CALLS}'):
+        await _ask(engine, 'fs_close', correlationId='b1', handle=opened['handle'])
 
 
 async def test_another_callers_call_cannot_write_through_a_handle_opened_on_alices_file(files):
@@ -174,11 +176,10 @@ async def test_another_callers_call_cannot_write_through_a_handle_opened_on_alic
     del engine.bindings['a1']
 
     engine.bindings['b1'] = (PUBLIC, BOB)
-    try:
+    with pytest.raises(RuntimeError, match=f'fs_write: {NOT_THIS_CALLS}'):
         await _ask(engine, 'fs_write', correlationId='b1', handle=opened['handle'], data=b'"written by bob of org-2"')
+    with pytest.raises(RuntimeError, match=f'fs_close: {NOT_THIS_CALLS}'):
         await _ask(engine, 'fs_close', correlationId='b1', handle=opened['handle'], mode='w')
-    except RuntimeError:
-        pass
     content = _alice_file(files).read_bytes()
     assert b'bob' not in content, f"Bob's call (org-2) replaced Alice's (org-1) @me file: {content!r}"
 
@@ -190,19 +191,19 @@ async def test_another_callers_concurrent_call_cannot_use_a_handle_alices_live_c
     await _ask(engine, 'fs_put_json', correlationId='a1', path='secret.txt', value='alice-live-secret')
     reader, _ = await _ask(engine, 'fs_open', correlationId='a1', path='secret.txt')
     engine.bindings['b1'] = (PUBLIC, BOB)
-    leaked = None
-    try:
-        _, leaked = await _ask(engine, 'fs_read', correlationId='b1', handle=reader['handle'], offset=0)
-    except RuntimeError:
-        pass
-    assert not leaked, f"Bob's concurrent call read Alice's live handle: {leaked!r}"
+    with pytest.raises(RuntimeError, match=f'fs_read: {NOT_THIS_CALLS}'):
+        await _ask(engine, 'fs_read', correlationId='b1', handle=reader['handle'], offset=0)
+    with pytest.raises(RuntimeError, match=f'fs_close: {NOT_THIS_CALLS}'):
+        await _ask(engine, 'fs_close', correlationId='b1', handle=reader['handle'])
     await _ask(engine, 'fs_close', correlationId='a1', handle=reader['handle'])
+
     writer, _ = await _ask(engine, 'fs_open', correlationId='a1', path='secret.txt', mode='w')
-    try:
+    with pytest.raises(RuntimeError, match=f'fs_write: {NOT_THIS_CALLS}'):
         await _ask(engine, 'fs_write', correlationId='b1', handle=writer['handle'], data=b'"bob concurrent"')
-    except RuntimeError:
-        pass
+    with pytest.raises(RuntimeError, match=f'fs_close: {NOT_THIS_CALLS}'):
+        await _ask(engine, 'fs_close', correlationId='b1', handle=writer['handle'], mode='w')
     await _ask(engine, 'fs_write', correlationId='a1', handle=writer['handle'], data=b'"alice final"')
     await _ask(engine, 'fs_close', correlationId='a1', handle=writer['handle'], mode='w')
     content = _alice_file(files).read_bytes()
     assert b'bob' not in content, f"Bob's concurrent call wrote into Alice's live handle: {content!r}"
+    assert content == b'"alice final"'

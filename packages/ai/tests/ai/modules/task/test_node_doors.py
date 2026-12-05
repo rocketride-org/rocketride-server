@@ -694,6 +694,34 @@ async def test_a_bindings_handles_close_when_it_ends_and_no_other_bindings_do(fi
     assert not files._shared_handles and not files._shared_write_locks
 
 
+async def test_an_open_still_waiting_on_the_backend_when_its_binding_ends_leaves_no_handle_open(files, monkeypatch):
+    # CodeRabbit on #3754: the handle is registered only after the backend's open returns, so a binding that ends
+    # while the open waits found nothing to close; the open now closes its own handle and says the call has ended
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=12)
+    parked, go = asyncio.Event(), asyncio.Event()
+    backend = files._store
+    original = backend.open_write
+
+    async def open_write(*args, **kwargs):
+        parked.set()
+        await go.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(backend, 'open_write', open_write)
+    opening = asyncio.ensure_future(_ask(engine, 'fs_open', correlationId='c-alice', path='late.txt', mode='w'))
+    await parked.wait()
+    await node_doors.release_binding(engine, 'c-alice')
+    go.set()
+    with pytest.raises(RuntimeError, match='fs_open: the call this open belongs to has ended'):
+        await opening
+    assert not files._shared_handles and not files._shared_write_locks
+
+    # The engine still knows the owner: its end is the backstop for anything a binding's end missed
+    assert any(conn.endswith(':c-alice') for conn in node_doors._engine_conns[12])
+    await node_doors.release_engine(engine)
+    assert 12 not in node_doors._engine_conns
+
+
 async def test_a_lock_token_of_one_binding_is_nothing_to_another_orgs_binding_on_one_control(state):
     # The lease is the physical key's, and each org's call resolves its own
     # key: Alice's token neither releases nor writes under Bob's lock, nor his hers
