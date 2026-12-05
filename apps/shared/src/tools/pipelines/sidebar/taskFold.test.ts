@@ -628,6 +628,40 @@ test('reconcileTasks: every run already where it belongs changes nothing', () =>
 	assert.equal(reconcileTasks(new Map(), NO_UNKNOWN, localOnly), null);
 });
 
+test('reconcileTasks: runs of different addresses that shared a local entry part, each to its own row, and each end finds its own', () => {
+	// An org with no developer id matches a run to its file by project and source alone
+	const byIds = (projectId: string, sourceId: string): boolean => projectId === 'myPipe' && sourceId === 'dropper_1';
+	const shared = foldAll([{ action: 'begin', ...BUILDER, name: 'My Pipe' }, { action: 'begin', ...THEIRS, controlId: 'c-store', name: 'Their Pipe' }], byIds);
+	assert.deepEqual(controls(shared.active.get('myPipe.dropper_1')), ['c-builder', 'c-store']);
+
+	// The file goes: each run moves to ITS OWN address, and each is listed
+	const parted = reconcileTasks(shared.active, shared.unknown, noFiles);
+	assert.deepEqual(controls(parted?.activeTasks.get('acme.myPipe.dropper_1')), ['c-builder']);
+	assert.deepEqual(controls(parted?.activeTasks.get('store.myPipe.dropper_1')), ['c-store']);
+	assert.equal(parted?.activeTasks.has('myPipe.dropper_1'), false);
+	assert.deepEqual(parted?.unknownTasks.map((row) => [row.address, row.controlId]), [['acme.myPipe.dropper_1', 'c-builder'], ['store.myPipe.dropper_1', 'c-store']]);
+
+	// The second run's end, keyed by its own address now, ends it and leaves the first running
+	const ended = foldTaskEvent({ action: 'end', ...THEIRS, controlId: 'c-store' }, parted!.activeTasks, parted!.unknownTasks, noFiles);
+	assert.notEqual(ended?.activeTasks.get('store.myPipe.dropper_1')?.running, true);
+	assert.deepEqual(ended?.unknownTasks.map((row) => row.address), ['acme.myPipe.dropper_1']);
+	assert.equal(ended?.activeTasks.get('acme.myPipe.dropper_1')?.running, true);
+});
+
+test('reconcileTasks: a run moved under a key is not thrown out when the entry that was there leaves it', () => {
+	// The store developer's run is listed (its own address), then acme's local run begins: in that order
+	const before = foldAll([{ action: 'begin', ...THEIRS, controlId: 'c-store' }, { action: 'begin', ...BUILDER }]);
+	assert.deepEqual([...before.active.keys()], ['store.myPipe.dropper_1', 'myPipe.dropper_1']);
+
+	// The signed-in org changes to the store developer: THEIR run is the local file's now, and acme's is not
+	const storeOnly = (projectId: string, sourceId: string, address?: string): boolean => runMatchesEntry(LOCAL, projectId, sourceId, address, 'store');
+	const swapped = reconcileTasks(before.active, before.unknown, storeOnly);
+	assert.deepEqual(controls(swapped?.activeTasks.get('myPipe.dropper_1')), ['c-store']);
+	assert.deepEqual(controls(swapped?.activeTasks.get('acme.myPipe.dropper_1')), ['c-builder']);
+	assert.equal(swapped?.activeTasks.has('store.myPipe.dropper_1'), false);
+	assert.deepEqual(swapped?.unknownTasks.map((row) => row.address), ['acme.myPipe.dropper_1']);
+});
+
 // ==== The dashboard seed =========================================================
 
 test('seedTaskState: the dashboard seed keys each run as the event paths do', () => {

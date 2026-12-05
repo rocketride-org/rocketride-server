@@ -75,7 +75,8 @@ import type { PipelineHostOpMap, PipelineLoadPayload } from 'shared/ops/pipeline
 const UNTITLED_BACKUP_PREFIX = 'rocketride.untitledBackup:';
 
 /**
- * Parses a readonly live-task doc (`task:<projectId>.<sourceId>`), else null.
+ * Parses a readonly live-task doc (`task:<projectId>.<sourceId>`, with or
+ * without the `#<controlId>` of the one run it shows), else null.
  *
  * Splits on the LAST dot: the source is one dot-free component id, so the
  * segment after the last dot is exactly the source and everything before it
@@ -83,7 +84,8 @@ const UNTITLED_BACKUP_PREFIX = 'rocketride.untitledBackup:';
  */
 function parseTaskDoc(doc: string): { projectId: string; sourceId: string } | null {
 	if (!doc.startsWith('task:')) return null;
-	const rest = doc.slice('task:'.length);
+	// A viewer opened on one control carries `#<controlId>` after its task (see openTaskStatus)
+	const rest = doc.slice('task:'.length).split('#')[0];
 	const dot = rest.lastIndexOf('.');
 	if (dot <= 0 || dot === rest.length - 1) return null;
 	return { projectId: rest.slice(0, dot), sourceId: rest.slice(dot + 1) };
@@ -157,7 +159,7 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	private connectionManager = ConnectionManager.getInstance();
 	private logger = getLogger();
 	private savesForRun: Set<string> = new Set();
-	/** Readonly live-task viewer panels (doc = task:<projectId>.<sourceId>, or task:<address> for a run its opener named by address). */
+	/** Readonly live-task viewer panels (doc = task:<projectId>.<sourceId>, or task:<address> for a run its opener named by address; `#<controlId>` follows when the opener named the control, so each run has its own viewer). */
 	private taskPanels: Map<string, vscode.WebviewPanel> = new Map();
 	/** The run each readonly viewer shows, as its opener named it (same keys as taskPanels). */
 	private taskRuns: Map<string, { projectId: string; sourceId: string; run?: TaskRunRef }> = new Map();
@@ -869,9 +871,15 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	 * @param run - The run the opener's row names (its control id, its address), when it knows it. Two runs of one project and source (two developers' pipelines) are then two viewers, each on its own run.
 	 */
 	public openTaskStatus(projectId: string, sourceId: string, run?: TaskRunRef): void {
-		const doc = `task:${run?.address ?? `${projectId}.${sourceId}`}`;
-		// The run this viewer shows, kept for its load and its Stop (and
-		// refreshed on a reveal: the run may have a new control id)
+		// One viewer per RUN: two controls at one address (the Builder's Play
+		// and an app's run of the same pipeline) are two viewers, each
+		// loading and stopping its own. Keyed by the address alone, the
+		// second Open would reveal the first run's panel and point its Stop
+		// at the second run. A run the opener names by no control id keeps
+		// the key of its task, and opening the same control again reveals
+		// its panel.
+		const doc = `task:${run?.address ?? `${projectId}.${sourceId}`}${run?.controlId ? `#${run.controlId}` : ''}`;
+		// The run this viewer shows, kept for its load and its Stop
 		this.taskRuns.set(doc, { projectId, sourceId, ...(run ? { run } : {}) });
 		const existing = this.taskPanels.get(doc);
 		if (existing) {

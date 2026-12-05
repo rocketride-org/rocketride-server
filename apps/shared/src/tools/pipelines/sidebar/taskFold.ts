@@ -245,30 +245,46 @@ export function reconcileTasks(activeTasks: Map<string, ActiveTaskState>, unknow
 	let nextUnknown = unknownTasks.filter((ut) => !isKnownTask(ut.projectId, ut.sourceId, ut.address));
 	if (nextUnknown.length !== unknownTasks.length) changed = true;
 
-	// Step 2: every entry with live named runs lives under their key as it is
-	// now (the runs of one entry are one project, source and address)
-	const nextActive = new Map(activeTasks);
+	// Step 2: every live named run lives under ITS OWN key as it is now.
+	//
+	// Each run goes by its own address: the runs of one entry are usually
+	// one address, but not always (an org with no developer id matches a
+	// run to its file by project and source alone, so two addresses can
+	// share a local entry, and part when the file goes).
+	//
+	// The destinations are built from the state as it WAS, into a map of
+	// their own: rebuilding the map in place, a run moved in by one entry
+	// would be thrown out when a later entry left the same key.
+	const placed = new Map<string, ActiveTaskState>();
 	for (const [key, state] of activeTasks) {
-		const runs = liveRuns(state);
-		const first = runs[0];
-		if (!first) continue;
-		const known = isKnownTask(first.projectId, first.sourceId, first.address);
-		const want = taskKeyOf(first.projectId, first.sourceId, first.address, known);
-		if (want !== key) {
-			changed = true;
-			nextActive.delete(key);
-			// An entry already running there keeps its chips and takes these runs too
-			const there = nextActive.get(want);
-			if (there?.running) nextActive.set(want, { ...there, runs: [...liveRuns(there), ...runs.filter((run) => !liveRuns(there).some((kept) => isRun(kept, run)))] });
-			else nextActive.set(want, state);
-		}
-		// A live run with no local file is listed
-		if (!known && !nextUnknown.some((ut) => unknownKeyOf(ut) === want)) {
-			nextUnknown = [...nextUnknown, unknownRowOf(first.projectId, first.sourceId, first.name, first.address, first.controlId)];
-			changed = true;
+		for (const run of liveRuns(state)) {
+			const known = isKnownTask(run.projectId, run.sourceId, run.address);
+			const want = taskKeyOf(run.projectId, run.sourceId, run.address, known);
+			if (want !== key) changed = true;
+			const there = placed.get(want);
+			if (!there) {
+				placed.set(want, { ...state, runs: [run] });
+			} else if (!liveRuns(there).some((kept) => isRun(kept, run))) {
+				// The entry that was under this key already keeps its chips
+				placed.set(want, { ...(key === want ? state : there), runs: [...liveRuns(there), run] });
+			}
+			// A live run with no local file is listed
+			if (!known && !nextUnknown.some((ut) => unknownKeyOf(ut) === want)) {
+				nextUnknown = [...nextUnknown, unknownRowOf(run.projectId, run.sourceId, run.name, run.address, run.controlId)];
+				changed = true;
+			}
 		}
 	}
-	return changed ? { activeTasks: nextActive, unknownTasks: rowsNamingLiveRuns(nextUnknown, nextActive) } : null;
+	if (!changed) return null;
+
+	// An entry with no live named run stays where it is, unless live runs
+	// took its key
+	const nextActive = new Map<string, ActiveTaskState>();
+	for (const [key, state] of activeTasks) {
+		if (liveRuns(state).length === 0 && !placed.has(key)) nextActive.set(key, state);
+	}
+	for (const [key, state] of placed) nextActive.set(key, state);
+	return { activeTasks: nextActive, unknownTasks: rowsNamingLiveRuns(nextUnknown, nextActive) };
 }
 
 /** The subset of a dashboard task row the seed consumes. */
