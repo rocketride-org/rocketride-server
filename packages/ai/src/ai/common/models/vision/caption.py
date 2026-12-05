@@ -32,6 +32,7 @@ Caption: image captioning loader + facade (vision family).
   model identity; ``task`` (caption granularity) is per-request.
 """
 
+import contextvars
 import io
 import logging
 import os
@@ -39,7 +40,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from ai.web.metrics import metrics
+from ai.web.metrics import metrics as _metrics  # the engine's own reference (R389)
 from ai.common.utils.image_utils import image_to_bytes
 from ai.common.utils.cuda_utils import pick_torch_device, pick_torch_dtype, model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
@@ -304,7 +305,7 @@ class Captioner:
             raise ValueError('Image must not be None')
 
         task = self.task if task is None else task
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         from PIL import Image
         from ai.common.image.dense_resize import resize_for_inference
@@ -345,7 +346,9 @@ class Captioner:
             except BaseException as exc:  # propagated to the caller after join
                 error[0] = exc
 
-        worker = threading.Thread(target=_work, daemon=True)
+        # The worker runs in a copy of this context: the request it works for
+        # rides it, so the GPU time _infer_local books lands on that request
+        worker = threading.Thread(target=contextvars.copy_context().run, args=(_work,), daemon=True)
         worker.start()
         worker.join(timeout=INFERENCE_TIMEOUT)
         if worker.is_alive():
@@ -374,7 +377,7 @@ class Captioner:
         out = CaptionerLoader.postprocess(self._bundle, raw, 1, ['caption'], metadata=self._metadata)
         t_post = (time.perf_counter() - t0) * 1000
         inference_sec = (t_pre + t_gpu + t_post) / 1000.0
-        metrics.add_time(
+        _metrics._add_engine_time(
             {
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,

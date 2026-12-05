@@ -398,6 +398,17 @@ def run():
         warning(message)
         raise TaskNotPrivateError(message)
 
+    # The engine's metrics first, before any node code is loaded: importing
+    # them hands the engine its snapshot and task hooks once (R389), and an
+    # engine whose C++ and Python halves do not match fails here, at its start
+    import ai.web.metrics  # noqa: F401
+
+    # The tests' way into the egress gateway closes for good: from here this
+    # process is an engine, and node code never reaches it (R389)
+    from rocketlib.gateway import _gateway_is_set, _seal_test_gateway, setNodeGateway
+
+    _seal_test_gateway()
+
     # Inject mock modules path if set (for testing): RR_MOCK, which the server
     # hands its engines by name. Imported here, not at the top: importing
     # ai.common resolves its requirements, which this process does later anyway
@@ -418,6 +429,12 @@ def run():
     # `from ai.node import shared_web_server` inside their _run().
     global shared_web_server
     shared_web_server, _shared_web_server_future = _setup_shared_web_server()
+
+    # The engine's one egress-gateway call (R389): the data server made it as
+    # it started; an engine without one makes it here, with none, so node
+    # code finds it made and can install nothing
+    if not _gateway_is_set():
+        setNodeGateway(None)
 
     # CRITICAL — `__main__` vs `ai.node` module duality.
     #

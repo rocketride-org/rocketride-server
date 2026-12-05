@@ -42,7 +42,7 @@ import logging
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
-from ai.web.metrics import metrics
+from ai.web.metrics import metrics as _metrics  # the engine's own reference (R389)
 from ai.common.utils.image_utils import image_to_bytes
 from ..base import BaseLoader, get_model_server_address, ModelClient
 from ..shared import NO_LOCK, SharedModel, acquire
@@ -415,7 +415,7 @@ class PoseEstimator:
 
         threshold = self.threshold if threshold is None else threshold
         max_persons = self.max_persons if max_persons is None else max_persons
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         from PIL import Image
         from ai.common.image.dense_resize import resize_for_inference

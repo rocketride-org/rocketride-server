@@ -63,7 +63,20 @@ import secrets
 import shlex
 import signal
 from collections import deque
-from typing import TYPE_CHECKING, Awaitable, Callable, Deque, Dict, Any, List, Mapping, NamedTuple, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Awaitable,
+    Callable,
+    Deque,
+    Dict,
+    Any,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
 
 from rocketlib import debug, warning, args as startup_args
@@ -198,10 +211,14 @@ class AdmittedBinding(NamedTuple):
         control_key: The registry key of the control the binding runs under.
         caller: The account of the request that opened it; None for a binding
             the server opens with no caller.
+        trace_id: The engine's bare traceId of the request tree the binding
+            opened, once the engine has answered with it (``bind_tree``);
+            the tree is final when the binding ends (R327).
     """
 
     control_key: str
     caller: Optional['AccountInfo']
+    trace_id: Optional[int] = None
 
 
 # Environment the task subprocess inherits from the engine. The engine process
@@ -298,6 +315,11 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         # The test-mock module directory (test servers only): node.py puts it
         # first on sys.path; a pipeline's avoidMocks removes it below
         'RR_MOCK',
+        # Operator-tier billing switch (R389, Rod's decision): '1' charges a
+        # pool item's start-up (its create()) to the request whose take made
+        # it; unset, start-up is unpaid, as today. rocketlib.process reads it
+        # once, as the engine loads it, before any node code runs
+        'RR_POOL_STARTUP_BILLED',
         # Executable override for the media toolkit nodes
         'MEDIA_TOOLKIT_FFMPEG',
         # Bare names individual node READMEs document as engine-host fallbacks
@@ -2460,15 +2482,105 @@ class TaskEngine(DAPBase):
                 server opens with no caller.
         """
         self._bindings[correlation_id] = AdmittedBinding(control_key, caller)
+        # The metrics learn it from the server's own record: it is one request
+        # of that control, counted under who the control is now, so the count
+        # survives the control being gone by the report. An admitted binding
+        # makes no CPU billable: only a frame in flight does (request_in_flight)
+        if self._task_metrics is not None:
+            self._task_metrics.open_binding(control_key, self._attribute_control(control_key))
+
+    def bind_tree(self, correlation_id: str, trace_ref: Any) -> None:
+        """
+        Record the request tree a binding opened, as the engine answered its open or its tool call (R327).
+
+        The server's own map from a binding to its tree: when the binding
+        ends (``end_binding``), its tree is final in the metrics. A tree
+        never closes on the snapshot's own ``closed`` mark, which node code
+        can set on any tree. A tree id of another launch is not this
+        engine's tree and is ignored; a binding that already ended has its
+        tree ended at once.
+
+        Args:
+            correlation_id: The binding's request id.
+            trace_ref: The tree the engine answered with: the wire traceId
+                (``trace_ref``), or the engine's bare counter.
+        """
+        # Step 1: one of THIS launch's trees, or nothing
+        trace_id = self._own_trace(trace_ref)
+        if trace_id is None:
+            return
+
+        # Step 2: on the binding while it is open; a binding already ended ends its tree now
+        binding = self._bindings.get(correlation_id)
+        if binding is not None:
+            self._bindings[correlation_id] = binding._replace(trace_id=trace_id)
+        elif self._task_metrics is not None:
+            self._task_metrics.end_tree(trace_id)
+
+    def _own_trace(self, trace_ref: Any) -> Optional[int]:
+        """
+        The engine's bare traceId a tree reference names, when it is one of this launch's.
+
+        Args:
+            trace_ref: A wire traceId (``{nodeId}.{engineId}.{n}``) or a bare counter.
+
+        Returns:
+            The bare counter, or None for another launch's id or anything else.
+        """
+        if isinstance(trace_ref, bool):
+            return None
+        if isinstance(trace_ref, int):
+            return trace_ref
+        if not isinstance(trace_ref, str):
+            return None
+        prefix = self.trace_ref(0)[:-1]
+        rest = trace_ref[len(prefix) :] if trace_ref.startswith(prefix) else ''
+        return int(rest) if rest.isascii() and rest.isdigit() else None
 
     def end_binding(self, correlation_id: str) -> None:
         """
-        Forget a binding that closed (or never opened): its nodes reach no state or files after this.
+        Forget a binding that closed (or never opened): its nodes reach no state or files after this, and its tree is final.
+
+        The tree the binding opened (``bind_tree``) is final in the metrics
+        from here (R327): the server's end of the binding, never the
+        snapshot's own mark, closes it.
 
         Args:
             correlation_id: The binding's request id.
         """
-        self._bindings.pop(correlation_id, None)
+        binding = self._bindings.pop(correlation_id, None)
+        if binding is not None and binding.trace_id is not None and self._task_metrics is not None:
+            self._task_metrics.end_tree(binding.trace_id)
+
+    @contextlib.contextmanager
+    def request_in_flight(self, control_key: str) -> Iterator[None]:
+        """
+        Bracket one request the server sends this engine, from the send to the answer: the engine is busy meanwhile.
+
+        Billing's measure of work in progress (R190): a sample of the engine's
+        CPU is billable only while a request the server forwarded is in
+        flight, and a shared engine's control weighs in the split, and is
+        bounded, by its in-flight time (``TaskMetrics.request_began``). The
+        server's own await brackets it, per control and engine, so no word
+        from the engine (a pipe it reaped idle, a binding nobody ended) can
+        make an idle engine look busy. The metrics the bracket opened on are
+        the ones it closes on, so an engine relaunched meanwhile never
+        unbalances the next launch's.
+
+        Args:
+            control_key: The registry key of the control the request came through.
+
+        Yields:
+            Nothing: the body is the send and its answer.
+        """
+        metrics = self._task_metrics
+        if metrics is not None:
+            metrics.request_began(control_key)
+        try:
+            yield
+        finally:
+            if metrics is not None:
+                metrics.request_ended(control_key)
 
     def bindings_of(self, control_key: str) -> int:
         """
@@ -4431,15 +4543,24 @@ class TaskEngine(DAPBase):
         the holds again on their next request, and one naming a control this
         engine no longer holds is refused (egress proxy plan §3).
 
+        The control's bindings here end with its hold: a drain lets go only
+        once none is open, so what is left is a binding the server never
+        heard end (a pipe the engine reaped idle). Its nodes reach no state or
+        files after this, and its request tree is final (``end_binding``).
+        Billing's busy never read it: a binding makes nothing busy
+        (``request_in_flight``).
+
         Args:
             control_key: The releasing control's registry key.
 
         Returns:
             The number of holds that remain.
         """
-        # Step 1: the hold, if the control had one here
+        # Step 1: the hold, if the control had one here, and every binding of the control
         held = control_key in self._holds
         self._holds.pop(control_key, None)
+        for correlation_id in [cid for cid, binding in self._bindings.items() if binding.control_key == control_key]:
+            self.end_binding(correlation_id)
 
         # Step 2: a hold that went is what the proxy's cache must not outlive,
         # and what the metrics forget once everything it used is posted
@@ -4622,13 +4743,14 @@ class TaskEngine(DAPBase):
         engine key holds the app, so every control here runs for it). A
         SHARED engine has no owner: it reports no identity and writes no
         remainder debit. Its callers' cost rides their usage rows (plan 8.3):
-        each request's own tree, and at every report each control's share of
-        the engine's CPU (its own child processes' CPU, then the rest by its
-        requests' thread CPU). The CPU of the ``getPipe`` call itself (the
-        credit gate, and on a fresh slot the node module's first import and
-        the native ``beginFilterInstance``) runs before the request's
-        stopwatch: it is in that rest, split by share, when another pipe is
-        out, and unmeasured when none is (R101).
+        each request's own GPU, and at every report each control's share of
+        the engine's CPU while a request was in flight, as the server
+        measures the process tree, split by the requests' thread CPU
+        (``TaskMetrics._bill_cpu``). The CPU of the ``getPipe`` call itself
+        (the credit gate, and on a fresh slot the node module's first import
+        and the native ``beginFilterInstance``) runs before the request's
+        stopwatch, inside its open's frame: it is in the window's unmeasured
+        remainder, split by share (R101).
 
         Returns:
             The keyword arguments naming the engine to its metrics.
@@ -4644,6 +4766,53 @@ class TaskEngine(DAPBase):
             'source_name': self._status.name or self.source or '',
             'debit_remainder': not self.shared,
         }
+
+    def _runs_own_source(self) -> bool:
+        """
+        Whether this private engine runs its own source's run: its whole run, after service-up, is busy (``TaskMetrics``).
+
+        A source that drives itself (``self_driven``) and is not a listener
+        is a ``scan``: it reads on its own from service-up until it ends, and
+        nothing of it passes through a request the server forwards, so the
+        run itself is the server's measure of work in progress. A request
+        source's work arrives as requests the server forwards
+        (``request_in_flight``). The kind is the entry source's declared
+        ``sourceKind``, read by the one rule (``source_kind``) from the same
+        catalog ``component_facts`` reads.
+
+        THE LISTENER SWITCH (R190, open with Rod): a listener (Discord,
+        Telegram, a webhook loop) handles its messages on bindings it opens
+        itself, inside the engine, which the server never forwards, so with
+        this False neither its loop nor its message handling is ever busy:
+        a private listener engine's CPU is not billed (today's behaviour,
+        kept until Rod rules; the egress proxy's usage for it still is,
+        ``add_control_usage``). Rod's option (a), a listener billed like a
+        scan, is the ``!= 'listener'`` test below dropped.
+
+        Returns:
+            True for a private engine whose entry source is a ``scan``.
+        """
+        if self.shared or not self.self_driven:
+            return False
+        entry = next(
+            (
+                component
+                for component in (self._pipeline or {}).get('components', []) or []
+                if str(component.get('id')) == str(self.source)
+            ),
+            None,
+        )
+        if entry is None:
+            return False
+        provider = str(entry.get('provider') or '')
+        try:
+            from rocketlib import getServiceDefinition
+
+            service = getServiceDefinition(provider) or node_store.served(provider) or {}
+        except Exception as e:  # noqa: BLE001 - a source that cannot be read is judged by its bindings alone
+            self.debug_message(f'Could not read the source kind of "{self.source}": {e}')
+            return False
+        return source_kind(service) != 'listener'
 
     async def start_task(self, *, credential: Optional[str] = None) -> None:
         """
@@ -4908,6 +5077,7 @@ class TaskEngine(DAPBase):
                     attribute=self._attribute_trace,
                     attribute_control=self._attribute_control,
                     own_pipes=bool(self.self_driven),
+                    own_source=self._runs_own_source(),
                     ops=self._emit_ops,
                     **self._metrics_identity(),
                 )

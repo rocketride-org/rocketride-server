@@ -213,9 +213,11 @@ def test_monitor_bindings_write_one_frame_each(tmp_path):
     lines = _server_lines(
         tmp_path,
         """
+from ai.web.metrics import metrics
 for i, e in enumerate(EVIL):
     case(f'status{i}', lambda e=e: engLib.monitorStatus('s' + e))
-    case(f'metrics{i}', lambda e=e: engLib.monitorMetrics({'k': e}))
+    # The engine writes its own snapshot (R389): the node text rides an event booked into it
+    case(f'metrics{i}', lambda e=e: (metrics.event({'k': e}), engLib.monitorMetrics()))
     case(f'chn{i}', lambda e=e: engLib.monitorOther('CHN', e))
     case(f'user{i}', lambda e=e: engLib.monitorUser([{'n': e}]))
 case('chn-nul', lambda: engLib.monitorOther('CHN', 'a\\x00\\n>EXIT*0*bye'))
@@ -226,7 +228,7 @@ case('chn-nul', lambda: engLib.monitorOther('CHN', 'a\\x00\\n>EXIT*0*bye'))
         for name in ('status', 'metrics', 'chn', 'user'):
             assert _case(lines, f'{name}{i}') == 'written'
     assert len([f for f in _frames(lines, 'JOB*') if f.startswith('>JOB*sx')]) == len(EVIL)
-    assert [json.loads(f[len('>MET*') :])['k'] for f in _frames(lines, 'MET*')] == EVIL
+    assert [json.loads(f[len('>MET*') :])['events'][-1]['k'] for f in _frames(lines, 'MET*')] == EVIL
     assert len(_frames(lines, 'CHN*')) == len(EVIL) + 1
     assert [json.loads(f[len('>USR*') :])[0]['n'] for f in _frames(lines, 'USR*')] == EVIL
 
@@ -248,6 +250,29 @@ case('user-text', lambda: engLib.monitorUser('x\\n>EXIT*0*bye'))
     assert not _frames(lines, 'SSE*')
     assert not _frames(lines, 'DBG*')
     assert not [f for f in _frames(lines) if '0*bye' in f]
+
+
+def test_a_snapshot_handed_to_monitor_metrics_is_refused_and_never_written(tmp_path):
+    """R389: node code cannot send a snapshot naming another request's tree; the engine writes only its own."""
+    lines = _server_lines(
+        tmp_path,
+        """
+import ai.web.metrics  # binds the engine's metrics, as the node engine does at its start
+FORGED = {'traces': {'8': {'timers': {'gpu_compute': 1e9, 'gpu_memory': 1e9}, 'counters': {}, 'closed': True}}}
+case('forged', lambda: engLib.monitorMetrics(FORGED))
+case('forged-again', lambda: engLib.monitorMetrics(FORGED))
+case('own', lambda: engLib.monitorMetrics())
+""",
+    )
+    assert _case(lines, 'forged') == 'refused ValueError'
+    assert _case(lines, 'forged-again') == 'refused ValueError'
+    assert _case(lines, 'own') == 'written'
+    # Only the engine's own snapshot went out: no tree 8, no forged GPU
+    snapshots = [json.loads(f[len('>MET*') :]) for f in _frames(lines, 'MET*')]
+    assert len(snapshots) == 1
+    assert snapshots[0]['traces'] == {} and 'gpu_compute' not in snapshots[0]['timers']
+    # The refusal is logged, once however often it is tried
+    assert len([line for line in lines if 'monitorMetrics takes no snapshot' in line]) == 1
 
 
 # ---------------------------------------------------------------------------

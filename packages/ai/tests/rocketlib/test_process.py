@@ -130,9 +130,30 @@ def meter():
     """Register a recording meter for the test; the previous one comes back after."""
     recording = RecordingMeter()
     previous = process._meter
-    process.set_meter(recording)
+    process._set_meter(recording)
     yield recording
-    process.set_meter(previous)
+    process._set_meter(previous)
+
+
+@pytest.fixture(autouse=True)
+def pools_definable():
+    """
+    Let a test define pools outside a node global's beginGlobal: the test-only way in (R389).
+
+    Pools are defined in beginGlobal alone; these tests define them on a
+    scope of their own, as beginGlobal would. A test that checks the rule
+    itself enters ``process._defining_pools(False)``. The flag is a context
+    variable, so threads the test starts do not carry it.
+    """
+    with process._defining_pools():
+        yield
+
+
+@pytest.fixture(params=[False, True], ids=['startup-unpaid', 'startup-billed'])
+def startup_billed(request, monkeypatch):
+    """Both positions of the operator's switch (RR_POOL_STARTUP_BILLED): unpaid is the default."""
+    monkeypatch.setattr(process, '_POOL_STARTUP_BILLED', request.param)
+    return request.param
 
 
 # ============================================================================
@@ -232,7 +253,7 @@ class TestChildren:
         # it waits for the test, so a late first read still sees it running
         deadline = time.monotonic() + 30
         while meter.total(7, 'cpu_child') < 400.0 and time.monotonic() < deadline:
-            process.CHILDREN.sample()
+            process._CHILDREN.sample()
             time.sleep(0.05)
         child.stdin.close()
         child.wait()
@@ -262,7 +283,7 @@ class TestChildren:
             time.sleep(0.05)
         # The next Popen reaps what subprocess was left to reap (with waitpid, which reports no CPU)
         subprocess.run([sys.executable, '-c', 'pass'])
-        process.CHILDREN.sample()
+        process._CHILDREN.sample()
         assert meter.holds == {14: 0}
         if process.HAS_WAIT4:
             assert meter.total(14, 'cpu_child') >= 250.0
@@ -339,7 +360,7 @@ class TestThreads:
 
     def test_detached_work_is_charged_to_none(self, meter):
         meter.request.set(3)
-        seen = process.METERED_EXECUTOR.submit_detached(meter.current_request).result()
+        seen = process.METERED_EXECUTOR._submit_detached(meter.current_request).result()
         assert seen is None and meter.booked == []
 
     def test_run_async_uses_the_metered_pool_and_leaves_it_running(self, meter):
@@ -549,7 +570,7 @@ class TestLoops:
         from ai.web.metrics.metrics import MetricsManager
 
         fresh = MetricsManager()
-        monkeypatch.setattr(web_metrics, 'metrics', fresh)
+        monkeypatch.setattr(web_metrics, '_metrics', fresh)
         monkeypatch.setattr(process, '_meter', web_metrics._MetricsProcessMeter())
         api = process.ProcessApi()
 
@@ -557,7 +578,7 @@ class TestLoops:
             _burn(0.2)
 
         def work():
-            with process.engine_work():  # a node global built on this thread: not the request's
+            with process._engine_work():  # a node global built on this thread: not the request's
                 _burn(0.2)
             loop = api.new_event_loop()
             try:
@@ -566,13 +587,13 @@ class TestLoops:
                 loop.close()
             _burn(0.05)
 
-        previous = fresh.set_current_trace(42)
+        previous = fresh._set_current_trace(42)
         try:
             api.thread(work).join()
         finally:
-            fresh.set_current_trace(previous)
+            fresh._set_current_trace(previous)
         # 200 for the step and 50 on the thread; engine work or a step counted twice would add 200
-        assert 200.0 <= fresh.trace_timer(42, 'cpu_thread') < 380.0
+        assert 200.0 <= fresh._trace_timer(42, 'cpu_thread') < 380.0
 
     def test_engine_work_left_on_a_pooled_thread_is_not_taken_off_the_next_item(self, monkeypatch):
         """N1: an exclusion recorded on a pool thread before an item runs is dropped, not subtracted from that item."""
@@ -580,19 +601,19 @@ class TestLoops:
         from ai.web.metrics.metrics import MetricsManager
 
         fresh = MetricsManager()
-        monkeypatch.setattr(web_metrics, 'metrics', fresh)
+        monkeypatch.setattr(web_metrics, '_metrics', fresh)
         monkeypatch.setattr(process, '_meter', web_metrics._MetricsProcessMeter())
         # The pool's one thread records 500 ms of engine work before it runs anything
-        pool = process.MeteredExecutor(max_workers=1, initializer=lambda: fresh.exclude_thread_cpu(500.0))
+        pool = process.MeteredExecutor(max_workers=1, initializer=lambda: fresh._exclude_thread_cpu(500.0))
 
-        previous = fresh.set_current_trace(43)
+        previous = fresh._set_current_trace(43)
         try:
             pool.submit(_burn, 0.1).result()
         finally:
-            fresh.set_current_trace(previous)
+            fresh._set_current_trace(previous)
             pool.shutdown()
         # Subtracted, the leftover would leave the item nothing booked
-        assert 80.0 <= fresh.trace_timer(43, 'cpu_thread') < 200.0
+        assert 80.0 <= fresh._trace_timer(43, 'cpu_thread') < 200.0
 
     def test_engine_work_in_a_loop_step_on_a_metered_thread_counts_once(self, monkeypatch):
         """N1: a step's engine work comes off the step, and the step off the thread's own meter: each ms counted once."""
@@ -600,12 +621,12 @@ class TestLoops:
         from ai.web.metrics.metrics import MetricsManager
 
         fresh = MetricsManager()
-        monkeypatch.setattr(web_metrics, 'metrics', fresh)
+        monkeypatch.setattr(web_metrics, '_metrics', fresh)
         monkeypatch.setattr(process, '_meter', web_metrics._MetricsProcessMeter())
         api = process.ProcessApi()
 
         async def step():
-            with process.engine_work():  # a node global built inside the step: not the request's
+            with process._engine_work():  # a node global built inside the step: not the request's
                 _burn(0.2)
             _burn(0.1)
 
@@ -617,20 +638,20 @@ class TestLoops:
                 loop.close()
             _burn(0.05)
 
-        previous = fresh.set_current_trace(44)
+        previous = fresh._set_current_trace(44)
         try:
             api.thread(work).join()
         finally:
-            fresh.set_current_trace(previous)
+            fresh._set_current_trace(previous)
         # 100 for the step and 50 on the thread; the engine work counted would add 200, the step twice 100
-        assert 120.0 <= fresh.trace_timer(44, 'cpu_thread') < 240.0
+        assert 120.0 <= fresh._trace_timer(44, 'cpu_thread') < 240.0
 
     def test_engine_work_inside_a_step_is_not_the_requests(self, meter):
         meter.request.set(36)
         loop = process.ProcessApi().new_event_loop()
 
         async def builds():
-            with process.engine_work():
+            with process._engine_work():
                 _burn(0.15)
             _burn(0.1)
 
@@ -980,7 +1001,7 @@ class TestPools:
         scope.define_pool('w', create=_Thing, max_items=1)
         meter.request.set(9)
         item = scope.get('w')
-        process.HELD.request_ended(9)
+        process._HELD.request_ended(9)
         meter.request.set(None)
         assert scope.get('w', timeout=0.1) is item
 
@@ -991,7 +1012,7 @@ class TestPools:
         meter.request.set(21)
         item = scope.get('w')
         # Request 21's end took its list of items out just as its own thread put the item back...
-        ended = process.HeldItems()
+        ended = process._HeldItems()
         ended.add(21, pool, pool._out[id(item)])
         scope.put('w', item)
         # ... and request 22 took it next
@@ -1002,11 +1023,13 @@ class TestPools:
             scope.get('w', timeout=0.1)  # still out to 22
         scope.put('w', item)  # 22 gives it back itself
 
-    def test_a_pool_items_baseline_is_a_whole_read(self, meter, monkeypatch):
+    def test_a_pool_items_baseline_is_a_whole_read(self, meter, monkeypatch, startup_billed):
         scope = process.PoolScope(shared=False)
         scope.define_pool(
             'w', create=lambda: process.MeteredPopen([sys.executable, '-c', 'import time; time.sleep(30)']), max_items=1
         )
+        # Made with no request (engine work warming the pool), so the take below reuses an idle item
+        scope.put('w', scope.get('w'))
         # The first read lost a descendant reaped mid-read; the next is whole; the give-back reads 100 ms more
         reads = iter([None, 1000.0, 1100.0])
         monkeypatch.setattr(process, 'subtree_cpu_ms', lambda pid, whole=False: next(reads))
@@ -1019,7 +1042,7 @@ class TestPools:
         finally:
             scope.close()
 
-    def test_a_pool_items_process_that_cannot_be_read_is_not_charged(self, meter, monkeypatch):
+    def test_a_pool_items_process_that_cannot_be_read_is_not_charged(self, meter, monkeypatch, startup_billed):
         scope = process.PoolScope(shared=False)
         scope.define_pool(
             'w', create=lambda: process.MeteredPopen([sys.executable, '-c', 'import time; time.sleep(30)']), max_items=1
@@ -1030,11 +1053,15 @@ class TestPools:
             worker = scope.get('w')
             assert meter.holds == {}  # no baseline, no link: nothing it used before is this request's
             scope.put('w', worker)
-            assert meter.booked == []
+            if startup_billed:
+                # Only the thread create() ran on may be booked (R389); no process CPU
+                assert [timers for _request, timers in meter.booked if 'cpu_child' in timers] == []
+            else:
+                assert meter.booked == []  # start-up unpaid: create() is charged to no request
         finally:
             scope.close()
 
-    def test_a_pool_items_process_is_charged_to_the_request_holding_it(self, meter):
+    def test_a_pool_items_process_is_charged_to_the_request_holding_it(self, meter, startup_billed):
         scope = process.PoolScope(shared=False)
         scope.define_pool(
             'w',
@@ -1045,16 +1072,87 @@ class TestPools:
         )
         meter.request.set(11)
         worker = scope.get('w')
-        assert meter.holds == {11: 1}  # made with no request: only the get links it
+        assert meter.holds == {11: 1}  # made with no request current: only the get links it
         worker.stdin.write('go\n')
         worker.stdin.flush()
         assert worker.stdout.readline().strip() == 'done'
         scope.put('w', worker)
         charged = meter.total(11, 'cpu_child')
-        assert 400.0 <= charged < 1500.0  # its 0.5 s job, not its start-up
+        if startup_billed:
+            # Made for this take, so its start-up is this request's too (R389), with its 0.5 s job
+            assert 400.0 <= charged < 2500.0
+        else:
+            assert 400.0 <= charged < 1500.0  # its 0.5 s job, not its start-up
         assert meter.holds == {11: 0}
         scope.close()
         assert worker.poll() is not None
+
+    def test_start_up_is_unpaid_by_default(self, meter):
+        """Today's billing is the default (R389): RR_POOL_STARTUP_BILLED unset, create() is charged to no request."""
+        assert process._POOL_STARTUP_BILLED is False
+
+        def create():
+            _burn(0.1)
+            return _Thing()
+
+        scope = process.PoolScope(shared=False)
+        scope.define_pool('w', create=create, max_items=1)
+        meter.request.set(17)
+        scope.put('w', scope.get('w'), discard=True)
+        assert meter.total(17, 'cpu_thread') == 0.0
+
+
+class TestPoolRules:
+    """Pools are defined in beginGlobal alone, and create() is capped (R389)."""
+
+    def test_a_pool_is_defined_in_begin_global_and_nowhere_else(self, meter):
+        defined = []
+
+        class Global(IGlobalBase):
+            def beginGlobal(self):
+                self.process.iglobal.define_pool('w', create=_Thing, max_items=1)
+                defined.append('begin')
+
+            def endGlobal(self):
+                with pytest.raises(RuntimeError):
+                    self.process.iglobal.define_pool('late', create=_Thing, max_items=1)
+                defined.append('end refused')
+
+        with process._defining_pools(False):  # node code, outside any beginGlobal
+            node_global = Global()
+            node_global.beginGlobal()
+            meter.request.set(18)  # during a request
+            with pytest.raises(RuntimeError):
+                node_global.process.iglobal.define_pool('other', create=_Thing, max_items=1)
+            meter.request.set(None)  # and outside one
+            with pytest.raises(RuntimeError):
+                process.PoolScope(shared=False).define_pool('free', create=_Thing, max_items=1)
+            node_global.endGlobal()
+        assert defined == ['begin', 'end refused']
+
+    def test_a_create_past_the_cap_is_named_and_waited_for_never_failed(self, meter, monkeypatch):
+        """A slow legitimate create() (a cold model download) gets its item: the overrun is logged once and counted."""
+        monkeypatch.setattr(process, 'CONST_POOL_CREATE_SECONDS', 0.2)
+        monkeypatch.setattr(process, 'pool_create_overruns', 0)
+        warned = []
+        from rocketlib import engine
+
+        monkeypatch.setattr(engine, 'warning', lambda message, *a, **k: warned.append(message))
+
+        def create():
+            time.sleep(0.5)  # past the cap
+            return _Thing()
+
+        scope = process.PoolScope(shared=False)
+        scope.define_pool('w', create=create, max_items=2)
+        item = scope.get('w', timeout=5)
+        assert not item.closed
+        second = scope.get('w', timeout=5)
+        scope.put('w', item)
+        scope.put('w', second)
+        scope.close()
+        assert process.pool_create_overruns == 2
+        assert len(warned) == 1 and 'still running' in warned[0]
 
 
 # ============================================================================
@@ -1074,7 +1172,7 @@ class TestNodeApi:
         instance.IGlobal = node_global
         assert node_global.process is node_global.process
         assert instance.process is node_global.process
-        assert node_global.process.engine._scope is process.ENGINE_POOLS
+        assert node_global.process.engine._scope is process._ENGINE_POOLS
 
     def test_the_pools_close_after_the_nodes_own_end_global(self):
         events = []
@@ -1324,27 +1422,33 @@ class TestNodeApi:
         logged = []
         monkeypatch.setattr('rocketlib.engine.warning', logged.append)
         broken, healthy = MagicMock(), MagicMock()
-        broken.put_held.side_effect = ValueError('closing failed')
-        held = process.HeldItems()
+        broken._put_held.side_effect = ValueError('closing failed')
+        held = process._HeldItems()
         first, second = SimpleNamespace(value='a'), SimpleNamespace(value='b')
         held.add(5, broken, first)
         held.add(5, healthy, second)
 
         held.request_ended(5)
 
-        healthy.put_held.assert_called_once_with(second, 5)
+        healthy._put_held.assert_called_once_with(second, 5)
         assert any('failed' in line for line in logged)
 
     def test_engine_pool_names_are_each_node_types_own(self, monkeypatch):
-        monkeypatch.setattr(process, 'ENGINE_POOLS', process.PoolScope(shared=True))
-        transcoder_a, transcoder_b = process.ProcessApi('nodes.a'), process.ProcessApi('nodes.b')
+        monkeypatch.setattr(process, '_ENGINE_POOLS', process.PoolScope(shared=True))
+
+        def api_of(node_type):
+            # A node global of that node type: its API names the type from the global's own module
+            owner = type('Global', (), {'__module__': f'{node_type}.IGlobal'})()
+            return process._process_api_of(owner)
+
+        transcoder_a, transcoder_b = api_of('nodes.a'), api_of('nodes.b')
         transcoder_a.engine.define_pool('transcoder', create=_Thing, max_items=1)
         transcoder_b.engine.define_pool('transcoder', create=_Thing, max_items=4)  # another node type: no clash
 
         # Two node globals of one type share it, and must agree on its size
-        process.ProcessApi('nodes.a').engine.define_pool('transcoder', create=_Thing, max_items=1)
+        api_of('nodes.a').engine.define_pool('transcoder', create=_Thing, max_items=1)
         with pytest.raises(ValueError):
-            process.ProcessApi('nodes.a').engine.define_pool('transcoder', create=_Thing, max_items=2)
+            api_of('nodes.a').engine.define_pool('transcoder', create=_Thing, max_items=2)
         with transcoder_b.engine.pool('transcoder') as item:
             assert isinstance(item, _Thing)
 
@@ -1353,7 +1457,7 @@ class TestChildIdentity:
     """A child is tied to its pid by its start time; a reaper's lock is respected."""
 
     def test_a_pid_reused_by_another_process_is_released_without_charging(self, meter, monkeypatch):
-        table = process.ChildTable()
+        table = process._ChildTable()
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
         table.link(5, 9)
         assert meter.holds == {9: 1}
@@ -1367,14 +1471,14 @@ class TestChildIdentity:
         assert meter.total(9, 'cpu_child') == 0.0
 
     def test_linking_a_pid_again_releases_the_entry_it_replaces(self, meter, monkeypatch):
-        table = process.ChildTable()
+        table = process._ChildTable()
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
         table.link(5, 9)
         table.link(5, 10)  # the first ended unseen; its pid went to a new child
         assert meter.holds == {9: 0, 10: 1}
 
     def test_a_gone_child_is_released(self, meter, monkeypatch):
-        table = process.ChildTable()
+        table = process._ChildTable()
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
         table.link(5, 9)
         monkeypatch.setattr(process, '_process_state', lambda pid: (None, False))
@@ -1382,7 +1486,7 @@ class TestChildIdentity:
         assert meter.holds == {9: 0}
 
     def test_a_link_holds_its_request_before_a_sample_can_release_it(self, meter, monkeypatch):
-        table = process.ChildTable()
+        table = process._ChildTable()
         monkeypatch.setattr(process, '_process_state', lambda pid: (None, False))  # the child already ended
         hold, release = meter.hold, meter.release
 
@@ -1391,7 +1495,7 @@ class TestChildIdentity:
             hold(request)
 
         def release_held_only(request):
-            # As metrics.release_trace_hold: a release with no hold to drop does nothing
+            # As metrics._release_trace_hold: a release with no hold to drop does nothing
             if meter.holds.get(request, 0) > 0:
                 release(request)
 
@@ -1413,7 +1517,7 @@ class TestChildIdentity:
 
     def test_a_sample_inside_a_reap_leaves_the_childs_cpu_to_the_reap(self, meter, monkeypatch):
         gone = []
-        monkeypatch.setattr(process, 'CHILDREN', process.ChildTable())
+        monkeypatch.setattr(process, '_CHILDREN', process._ChildTable())
         monkeypatch.setattr(process, '_DROPPED', deque())
         monkeypatch.setattr(process, '_process_state', lambda pid: (None, False) if gone else (100.0, True))
         meter.request.set(18)
@@ -1421,7 +1525,7 @@ class TestChildIdentity:
 
         def wait4(pid, flags):
             gone.append(pid)  # the kernel reaped it: until reaped() runs, it is gone
-            process.CHILDREN.sample()  # a sample in that gap
+            process._CHILDREN.sample()  # a sample in that gap
             return pid, 0, SimpleNamespace(ru_utime=0.3, ru_stime=0.1)
 
         with monkeypatch.context() as patched:
@@ -1434,7 +1538,7 @@ class TestChildIdentity:
 
     def test_a_poll_that_finds_the_child_running_leaves_it_to_the_next_sample(self, meter, monkeypatch):
         gone = []
-        monkeypatch.setattr(process, 'CHILDREN', process.ChildTable())
+        monkeypatch.setattr(process, '_CHILDREN', process._ChildTable())
         monkeypatch.setattr(process, '_DROPPED', deque())
         monkeypatch.setattr(process, '_process_state', lambda pid: (None, False) if gone else (100.0, True))
         meter.request.set(19)
@@ -1444,7 +1548,7 @@ class TestChildIdentity:
                 self._fake_wait4(patched, lambda pid, flags: (0, 0, SimpleNamespace(ru_utime=0.0, ru_stime=0.0)))
                 assert child.poll() is None  # not reaped: no longer marked as inside its reap
             gone.append(child.pid)  # then reaped elsewhere
-            process.CHILDREN.sample()
+            process._CHILDREN.sample()
             assert meter.holds == {19: 0}
             assert meter.booked == []
         finally:
@@ -1452,7 +1556,7 @@ class TestChildIdentity:
             child.wait()
 
     def test_a_read_of_a_pid_that_changed_hands_mid_read_is_dropped(self, meter, monkeypatch):
-        table = process.ChildTable()
+        table = process._ChildTable()
         # The link, the check before the read, the check after it: reaped and reused in between
         states = iter([(100.0, True), (100.0, True), (200.0, True)])
         monkeypatch.setattr(process, '_process_state', lambda pid: next(states))
@@ -1464,7 +1568,7 @@ class TestChildIdentity:
 
     def test_a_worker_handed_on_during_a_blocking_reap_keeps_its_last_charge(self, meter, monkeypatch):
         gone = []
-        monkeypatch.setattr(process, 'CHILDREN', process.ChildTable())
+        monkeypatch.setattr(process, '_CHILDREN', process._ChildTable())
         monkeypatch.setattr(process, '_DROPPED', deque())
         monkeypatch.setattr(process, '_process_state', lambda pid: (None, False) if gone else (100.0, True))
         monkeypatch.setattr(process, 'subtree_cpu_ms', lambda pid, whole=False: 100.0)
@@ -1473,10 +1577,10 @@ class TestChildIdentity:
 
         def wait4(pid, flags):
             # During the wait the worker is given back by request 21 and taken by request 22
-            process.CHILDREN.unlink(pid, worker._rr_child)
-            worker._rr_child = process.CHILDREN.link(pid, 22, baseline=100.0)
+            process._CHILDREN.unlink(pid, worker._rr_child)
+            worker._rr_child = process._CHILDREN.link(pid, 22, baseline=100.0)
             gone.append(pid)  # then the kernel reaps it
-            process.CHILDREN.sample()  # a sample before reaped() books it
+            process._CHILDREN.sample()  # a sample before reaped() books it
             return pid, 0, SimpleNamespace(ru_utime=0.3, ru_stime=0.1)
 
         with monkeypatch.context() as patched:
@@ -1489,7 +1593,7 @@ class TestChildIdentity:
         assert meter.holds == {21: 0, 22: 0}
 
     def test_a_give_back_during_a_reap_leaves_the_entry_to_the_reap(self, meter, monkeypatch):
-        table = process.ChildTable()
+        table = process._ChildTable()
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
         child = table.link(5, 9)
         table.mark_reaping(5, True)  # a wait on it has reaped it, not yet booked ...
@@ -1503,7 +1607,7 @@ class TestChildIdentity:
         assert meter.holds == {9: 0}
 
     def test_a_give_back_inside_a_blocking_wait_books_the_live_workers_last_cpu(self, meter, monkeypatch):
-        table = process.ChildTable()
+        table = process._ChildTable()
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))  # alive throughout
         child = table.link(5, 9, baseline=100.0)
         table.mark_reaping(5, True)  # a wait on it is still blocked: nothing reaped yet
@@ -1514,7 +1618,7 @@ class TestChildIdentity:
         assert meter.holds == {9: 0}
 
     def test_a_give_back_books_only_a_read_of_the_linked_process(self, meter, monkeypatch):
-        table = process.ChildTable()
+        table = process._ChildTable()
         # The link, then the check after the give-back's read: reaped and reused in between
         states = iter([(100.0, True), (200.0, True)])
         monkeypatch.setattr(process, '_process_state', lambda pid: next(states))
@@ -1533,19 +1637,19 @@ class TestChildIdentity:
         meter.request.set(23)
         worker = scope.get('w')
         try:
-            process.CHILDREN.mark_reaping(worker.pid, True)  # a wait on it has reaped it, not yet booked
+            process._CHILDREN.mark_reaping(worker.pid, True)  # a wait on it has reaped it, not yet booked
             monkeypatch.setattr(process, '_process_state', lambda pid: (None, False))
             scope.put('w', worker)
             assert meter.booked == [] and meter.holds == {23: 1}
-            process.CHILDREN.reaped(worker.pid, 400.0, worker._rr_child)  # what that reap books
+            process._CHILDREN.reaped(worker.pid, 400.0, worker._rr_child)  # what that reap books
             assert meter.total(23, 'cpu_child') == pytest.approx(300.0)
             assert meter.holds == {23: 0}
         finally:
-            process.CHILDREN.mark_reaping(worker.pid, False)
+            process._CHILDREN.mark_reaping(worker.pid, False)
             scope.close()
 
     def test_a_zombie_is_charged_its_final_total_and_released(self, meter, monkeypatch):
-        table = process.ChildTable()
+        table = process._ChildTable()
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
         table.link(5, 9, baseline=100.0)
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, False))  # exited, not yet reaped
@@ -1559,7 +1663,7 @@ class TestChildIdentity:
 
     def test_a_zombie_whose_pid_is_linked_again_during_a_sample_keeps_the_new_entry(self, meter, monkeypatch):
         """N9: read as a zombie, then reaped elsewhere and its pid linked to a new child before step 3: the new entry stays."""
-        table = process.ChildTable()
+        table = process._ChildTable()
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
         first = table.link(5, 9, baseline=100.0)
         reads = []
@@ -1586,7 +1690,7 @@ class TestChildIdentity:
         assert table._by_pid[5].request == 10
 
     def test_a_zombie_inside_its_reap_is_left_to_the_reap(self, meter, monkeypatch):
-        table = process.ChildTable()
+        table = process._ChildTable()
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
         child = table.link(5, 9)
         table.mark_reaping(5, True)
@@ -1599,7 +1703,7 @@ class TestChildIdentity:
         assert meter.holds == {9: 0}
 
     def test_a_reap_settles_only_the_child_it_reaped(self, meter, monkeypatch):
-        table = process.ChildTable()
+        table = process._ChildTable()
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
         first = table.link(5, 9)
         # The first child was reaped, and before its reap was booked its pid went to a child of request 10
@@ -1613,7 +1717,7 @@ class TestChildIdentity:
         assert meter.holds == {9: 0, 10: 0}
 
     def test_a_live_reads_charge_is_on_the_request_before_a_reap_can_release_it(self, meter, monkeypatch):
-        table = process.ChildTable()
+        table = process._ChildTable()
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
         monkeypatch.setattr(process, 'subtree_cpu_ms', lambda pid, whole=False: 300.0)
         child = table.link(5, 9)

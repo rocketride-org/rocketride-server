@@ -84,11 +84,35 @@ public:
     Error beginObjectMetrics(size_t pipeId, Entry &entry) noexcept;
     Error endObjectMetrics(size_t pipeId, Entry &entry) noexcept;
 
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The engine's metrics entry points (R389): the four task hooks
+    ///		and the snapshot's build and written calls. ai.web.metrics
+    ///		hands them to the engine once, as it is first imported
+    ///		(engLib._bindMetrics); the engine holds them from then on and
+    ///		never looks a name up again, so node code that rebinds a
+    ///		public Python name cannot redirect them. Set once, under the
+    ///		GIL; leaked on purpose, so nothing is released after the
+    ///		interpreter has ended
+    //-----------------------------------------------------------------
+    struct MetricsEntry {
+        py::object build;
+        py::object written;
+        py::object taskBegin;
+        py::object objectBegin;
+        py::object objectEnd;
+        py::object taskEnd;
+        // The longest line the server's reader takes: a longer snapshot
+        // line is never written, nor marked written (R389)
+        size_t lineLimit = 0;
+    };
+    static inline MetricsEntry *metricsEntry = nullptr;
+
 private:
     //-----------------------------------------------------------------
     // Private API
     //-----------------------------------------------------------------
-    Error callMetrics(const Text &hookName, size_t pipeId = 0,
+    Error callMetrics(py::object MetricsEntry::*hook, size_t pipeId = 0,
                       Entry *entry = nullptr) noexcept;
 
     //-----------------------------------------------------------------

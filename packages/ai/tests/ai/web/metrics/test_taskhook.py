@@ -25,7 +25,8 @@
 Unit tests for the task hooks' periodic snapshot and engine block wiring.
 
 The hooks' ``metrics`` singleton and ``monitorMetrics`` are replaced with a
-fresh ``MetricsManager`` and a recorder, so nothing reaches stdout.
+fresh ``MetricsManager`` and a recorder that reads that manager's snapshot,
+as the engine does (R389), so nothing reaches stdout.
 """
 
 import importlib
@@ -47,12 +48,13 @@ def hooked(monkeypatch):
     sent = []
     arrived = threading.Event()
 
-    def record(report):
-        sent.append(report)
+    def record():
+        # The engine reads the snapshot itself (R389): no hook hands it one
+        sent.append(manager._take_snapshot())
         arrived.set()
 
-    monkeypatch.setattr(taskhook, 'metrics', manager)
-    monkeypatch.setattr(taskhook, 'monitorMetrics', record)
+    monkeypatch.setattr(taskhook, '_metrics', manager)
+    monkeypatch.setattr(taskhook, '_monitor', record)
     return manager, sent, arrived
 
 
@@ -65,7 +67,7 @@ class TestPeriodicReport:
         periodic.start()
         try:
             assert not arrived.wait(0.1)  # nothing open: nothing sent
-            manager.hold_trace_open(3)
+            manager._hold_trace_open(3)
             assert arrived.wait(2.0)
             assert '3' in sent[-1]['traces']
         finally:
@@ -79,7 +81,7 @@ class TestPeriodicReport:
 
 
 class TestHooks:
-    """taskMetricsBegin wires the engine block and starts the snapshot; taskMetricsEnd stops it before the final one."""
+    """_taskMetricsBegin wires the engine block and starts the snapshot; _taskMetricsEnd stops it before the final one."""
 
     def test_begin_and_end(self, hooked, monkeypatch):
         steps = []
@@ -92,12 +94,14 @@ class TestHooks:
                 steps.append('stop')
 
         monkeypatch.setattr(taskhook, '_periodic', Periodic())
-        monkeypatch.setattr(taskhook, 'monitorMetrics', lambda report: steps.append(('final', report.get('engine'))))
+        monkeypatch.setattr(
+            taskhook, 'monitorMetrics', lambda: steps.append(('final', hooked[0]._take_snapshot().get('engine')))
+        )
         monkeypatch.setattr(taskhook, 'EngineCpuReader', lambda: lambda: {'children_cpu_ms': 1.0})
 
-        taskhook.taskMetricsBegin('task')
+        taskhook._taskMetricsBegin('task')
         assert steps == ['start']
-        taskhook.taskMetricsEnd('task')
+        taskhook._taskMetricsEnd('task')
         assert steps == ['start', 'stop', ('final', {'children_cpu_ms': 1.0})]
 
     def test_the_first_object_sends_the_starting_snapshot_once_per_task(self, hooked, monkeypatch):
@@ -106,27 +110,28 @@ class TestHooks:
         monkeypatch.setattr(taskhook, '_periodic', SimpleNamespace(start=lambda: None, stop=lambda: None))
         monkeypatch.setattr(taskhook, 'EngineCpuReader', lambda: lambda: {'children_cpu_ms': 7.0, 'busy_cpu_ms': 0.0})
 
-        taskhook.taskMetricsBegin('task')
-        taskhook.taskMetricsObjectBegin('task', 0, None)
-        taskhook.taskMetricsObjectBegin('task', 1, None)
+        taskhook._taskMetricsBegin('task')
+        taskhook._taskMetricsObjectBegin('task', 0, None)
+        taskhook._taskMetricsObjectBegin('task', 1, None)
         assert [report['engine'] for report in sent] == [{'children_cpu_ms': 7.0, 'busy_cpu_ms': 0.0}]
         assert 'requests' not in sent[0]['counters']
 
         # The next task starts again
-        taskhook.taskMetricsBegin('task')
-        taskhook.taskMetricsObjectBegin('task', 0, None)
+        taskhook._taskMetricsBegin('task')
+        taskhook._taskMetricsObjectBegin('task', 0, None)
         assert len(sent) == 2
 
     def test_a_failed_starting_snapshot_never_fails_the_object(self, hooked, monkeypatch):
         manager, sent, _arrived = hooked
         monkeypatch.setattr(taskhook, '_periodic', SimpleNamespace(start=lambda: None, stop=lambda: None))
-        taskhook.taskMetricsBegin('task')
+        taskhook._taskMetricsBegin('task')
 
-        def broken():
+        def broken(self):
             raise RuntimeError('stdout closed')
 
-        monkeypatch.setattr(manager, 'report', broken)
-        taskhook.taskMetricsObjectBegin('task', 0, None)
+        # On the class: the manager's attributes are slots, so no method is replaced on one (R389)
+        monkeypatch.setattr(MetricsManager, '_take_snapshot', broken)
+        taskhook._taskMetricsObjectBegin('task', 0, None)
 
         assert sent == [] and taskhook._started.is_set()
 
@@ -136,12 +141,12 @@ class TestHooks:
         monkeypatch.setattr(
             taskhook, '_periodic', SimpleNamespace(start=lambda: None, stop=lambda: steps.append('stop'))
         )
-        monkeypatch.setattr(taskhook, 'ENGINE_POOLS', SimpleNamespace(close=lambda: steps.append('pools')))
-        monkeypatch.setattr(taskhook, 'CHILDREN', SimpleNamespace(sample=lambda: steps.append('sample')))
+        monkeypatch.setattr(taskhook, '_ENGINE_POOLS', SimpleNamespace(close=lambda: steps.append('pools')))
+        monkeypatch.setattr(taskhook, '_CHILDREN', SimpleNamespace(sample=lambda: steps.append('sample')))
         monkeypatch.setattr(taskhook, 'EngineCpuReader', lambda: lambda: {'children_cpu_ms': 0.0})
-        monkeypatch.setattr(taskhook, 'monitorMetrics', lambda report: steps.append('final'))
+        monkeypatch.setattr(taskhook, '_monitor', lambda: steps.append('final'))
 
-        taskhook.taskMetricsEnd('task')
+        taskhook._taskMetricsEnd('task')
 
         assert steps == ['stop', 'pools', 'sample', 'final']
 
@@ -154,8 +159,8 @@ class TestHooks:
         monkeypatch.setattr(taskhook, 'EngineCpuReader', lambda: cpu.EngineCpuReader(min_gap=3600.0))
         monkeypatch.setattr(taskhook, '_periodic', SimpleNamespace(start=lambda: None, stop=lambda: None))
 
-        taskhook.taskMetricsBegin('task')
-        taskhook.taskMetricsObjectEnd('task', 0, None)
-        taskhook.taskMetricsEnd('task')
+        taskhook._taskMetricsBegin('task')
+        taskhook._taskMetricsObjectEnd('task', 0, None)
+        taskhook._taskMetricsEnd('task')
 
         assert [report['engine']['children_cpu_ms'] for report in sent] == [1.0, 2.0]

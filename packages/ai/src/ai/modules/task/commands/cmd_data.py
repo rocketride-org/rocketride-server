@@ -267,7 +267,7 @@ class DataCommands(DAPConn):
                         body['controlId'] = control.control_id
                         body['address'] = control.address
                 elif subcommand == 'tool' and pipe_id is None:
-                    self._note_borrowed(control, body)
+                    self._note_borrowed(control, frame, body)
             finally:
                 # A new binding that is not open now (a standalone tool call, a
                 # failed open) has ended: its nodes reach no state or files after it
@@ -517,7 +517,11 @@ class DataCommands(DAPConn):
         try:
             # A start that never confirms running is engine_start_failed
             await wait_running(frame.engine)
-            response = await frame.engine._send_data(forwarded)
+            # In flight from the send to the answer, per control and engine:
+            # the engine's CPU meanwhile is billable work (R190), and only
+            # then; an open pipe between frames is idle
+            with frame.engine.request_in_flight(control.key):
+                response = await frame.engine._send_data(forwarded)
         finally:
             control.end_request()
             # The engine the frame went to dates its idle time from it, at the
@@ -566,6 +570,8 @@ class DataCommands(DAPConn):
         )
         control.stats.totalCount += 1
         self._claim(control, trace_id)
+        # The tree is the binding's on the engine: it is final when the binding ends (R327)
+        frame.engine.bind_tree(frame.correlation_id, trace_id)
         return True
 
     def _claim(self, control: 'TaskControl', trace_id: str) -> None:
@@ -670,15 +676,17 @@ class DataCommands(DAPConn):
         self._server.trace_owners.release(record.trace_id)
         record.engine.end_binding(record.correlation_id)
 
-    def _note_borrowed(self, control: 'TaskControl', body: Any) -> None:
+    def _note_borrowed(self, control: 'TaskControl', frame: '_Frame', body: Any) -> None:
         """
         A standalone tool call opened and closed a binding in one frame: claim and release its tree.
 
         Its events may still arrive within the grace, so the owner is recorded
-        for that long and nothing else.
+        for that long and nothing else. The tree is the binding's on the
+        engine, final when the binding ends right after (R327).
 
         Args:
             control: The caller's control.
+            frame: The binding the tool call ran as.
             body: The tool response (``traceId`` of the borrowed pipe).
         """
         trace_id = str((body or {}).get('traceId') or '') if isinstance(body, dict) else ''
@@ -688,6 +696,7 @@ class DataCommands(DAPConn):
         control.stats.completedCount += 1
         self._claim(control, trace_id)
         self._server.trace_owners.release(trace_id)
+        frame.engine.bind_tree(frame.correlation_id, trace_id)
 
     async def _require_credit(self, control: 'TaskControl') -> None:
         """

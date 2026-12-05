@@ -41,7 +41,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from ai.web.metrics import metrics
+from ai.web.metrics import metrics as _metrics  # the engine's own reference (R389)
 from ai.common.utils.image_utils import image_to_bytes
 from ai.common.utils.cuda_utils import pick_torch_device, model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
@@ -516,7 +516,7 @@ class Segmenter:
 
     def _infer(self, resized_image: Any, threshold: Optional[float]) -> Union[List[Dict[str, Any]], Dict[str, Any]]:
         """Run inference on an already-resized image (proxy or local), returning inference-res masks."""
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
         if self._proxy_mode:
             result = self._client.send_command(
                 'rrext_ms_inference',
@@ -535,7 +535,7 @@ class Segmenter:
         out = SegmenterLoader.postprocess(self._bundle, raw, 1, ['masks'], metadata=self._metadata)
         t_post = (time.perf_counter() - t0) * 1000
         inference_sec = (t_pre + t_gpu + t_post) / 1000.0
-        metrics.add_time(
+        _metrics._add_engine_time(
             {
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,

@@ -24,13 +24,15 @@ import time
 import uuid
 import psutil
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple
-from rocketlib import debug, error
+from rocketlib import debug, error, warning
 from ai.constants import (
     CONST_METRICS_SAMPLE_INTERVAL,
     CONST_BILLING_REPORT_INTERVAL,
     CONST_METRICS_STOP_TIMEOUT,
+    CONST_USAGE_FINAL_FLUSH_SECONDS,
+    CONST_USAGE_RETRY_MAX_SECONDS,
 )
 
 if TYPE_CHECKING:
@@ -79,13 +81,83 @@ CONST_ORPHAN_BUCKET_SECONDS = 60.0
 #: copy has no owner to be attributed to anyway)
 CONST_CLOSED_TREE_SECONDS = 60.0
 
+#: How long a tree whose binding the server ended waits for the engine's own
+#: final copy of it (R327), counted from the end or from the last copy that
+#: arrived since, whichever is later: past it, the tree is final with the
+#: figures it has. The engine sends an open tree's copy at least every billing
+#: report interval, so a tree still open there is not cut short
+CONST_ENDED_TREE_SECONDS = 60.0
+
 #: The request timers each report reads per control: the request's own thread
-#: CPU and its pipe hold, the weights a shared engine's CPU is split by (the
-#: hold only when no request measured any thread CPU), and its child
-#: processes' CPU, which only the health line reads. A per-trace child figure
-#: charges nothing: it is reported from inside the engine process, where node
-#: code runs and can post any figure on any trace
-CONST_SPLIT_TIMERS = ('cpu_thread', 'cpu_child', 'hold_time')
+#: CPU, the weight a shared engine's CPU is split by, and its child processes'
+#: CPU, which only the health line reads. A per-trace child figure charges
+#: nothing: it is reported from inside the engine process, where node code
+#: runs and can post any figure on any trace. A control's thread CPU weighs
+#: only in a window in which it had a request in flight; a window in which no
+#: request measured any thread CPU is split by the server's own in-flight time
+#: instead (``TaskMetrics.request_began``), never by an in-process hold
+CONST_SPLIT_TIMERS = ('cpu_thread', 'cpu_child')
+
+
+@dataclass(frozen=True)
+class BillableMetrics:
+    """
+    The metric names a token may be billed for: exact names, and name prefixes.
+
+    Attributes:
+        names: The exact metric names.
+        prefixes: The prefixes a metric name may start with; a name is only
+            billable when something follows the prefix.
+    """
+
+    names: frozenset
+    prefixes: Tuple[str, ...]
+
+
+#: The allow-list (billing design, section 2): the only metric names a token
+#: is ever billed for. CPU (``cpu_compute``) is the task server's own reading
+#: of the engine's process tree; memory (``cpu_memory``) is listed so a rate
+#: row for it stays valid; GPU (``gpu_compute``, ``gpu_memory``) comes from
+#: ``ai.common.models`` on the calling request's context; the LLM and egress
+#: names are counted by the egress proxy (``TaskMetrics.add_control_usage``).
+#: Every other figure a node reports is recorded and shown, never billed. The
+#: saas imports this constant (its rates loader and rates admin), so its
+#: shape is stable
+CONST_BILLABLE_METRICS = BillableMetrics(
+    names=frozenset({'cpu_compute', 'cpu_memory', 'gpu_compute', 'gpu_memory'}),
+    prefixes=(
+        'llm.input:',
+        'llm.output:',
+        'llm.cache_read:',
+        'llm.cache_write:',
+        'egress.bytes_in:',
+        'egress.bytes_out:',
+    ),
+)
+
+#: The only figures of a request tree's own bucket that are priced, on every
+#: engine: the GPU time and memory ``ai.common.models`` books on the calling
+#: request's context. Everything else a tree carries is recorded, never priced
+CONST_TREE_PRICED = ('gpu_compute', 'gpu_memory')
+
+
+def is_billable(name: str) -> bool:
+    """
+    Whether a metric name is on the allow-list (``CONST_BILLABLE_METRICS``).
+
+    Args:
+        name: The metric name, as a rate row or a metered figure names it.
+
+    Returns:
+        True for an exact listed name, or a name that starts with a listed
+        prefix and has something after it.
+    """
+    if not isinstance(name, str):
+        return False
+    if name in CONST_BILLABLE_METRICS.names:
+        return True
+    return any(name.startswith(prefix) and len(name) > len(prefix) for prefix in CONST_BILLABLE_METRICS.prefixes)
+
 
 #: The health line (plan 4.4): a report whose engine used more than this much
 #: CPU (ms) and measured less than this share of it on its requests' threads
@@ -127,16 +199,19 @@ class ControlUsage:
     """
     What one control's requests measured on this engine, since the engine started.
 
-    Its share of the engine's CPU is split by its thread CPU and hold time at
-    each billing report; its child figure feeds the health line only.
-    ``closed`` holds the final figures of its finished trees; an open tree's
-    running figures are read from ``TaskMetrics.traces``.
+    Its share of a shared engine's CPU is split by its thread CPU at each
+    billing report, in the windows it had a request in flight (by its
+    in-flight time when no request measured any);
+    its child figure feeds the health line only. ``closed`` holds the final
+    figures of its finished trees; an open tree's running figures are read
+    from ``TaskMetrics.traces``.
 
     Attributes:
         attribution: The paying unit, address, rung and publication its
             shares are posted under (its first tree's, or the control's own
-            when usage was added for it before any request).
-        closed: ``cpu_thread`` / ``cpu_child`` / ``hold_time`` ms of its closed trees.
+            when usage was added for it, or a binding admitted, before any
+            of its trees reached a snapshot).
+        closed: ``cpu_thread`` / ``cpu_child`` ms of its closed trees.
         seen: The same figures as the last report split them.
         timers: Usage added for the control from outside the engine's
             snapshot (``add_control_usage``), not yet posted.
@@ -144,8 +219,8 @@ class ControlUsage:
         shown: The tokens posted under it, by status token field
             (``CONST_STATUS_TOKEN_FIELDS``): what its own status shows on a
             shared engine. Each post's amounts are added as they were
-            posted, rounded as ``tokens_for`` rounds them (R235); on a
-            shared engine a request's own figures post nothing
+            posted, rounded as ``tokens_for`` rounds them (R235); a
+            request's own figures post its GPU alone
             (``TaskMetrics._trace_priced``).
         shown_custom: The same, for every other metered name.
         ended: Its control released this engine: the entry is dropped once
@@ -160,6 +235,72 @@ class ControlUsage:
     shown: Dict[str, float] = field(default_factory=dict)
     shown_custom: Dict[str, float] = field(default_factory=dict)
     ended: bool = False
+
+
+@dataclass
+class InFlightTime:
+    """
+    One control's requests on this engine, as the server forwarded them and heard their answers.
+
+    A request is IN FLIGHT from the moment the server sends one of its frames
+    to the engine until the engine's answer comes back (``cmd_data``'s
+    forward, ``cmd_submit``'s round trip, through
+    ``TaskEngine.request_in_flight``), so these figures come from the
+    server's own awaits, never from the engine process. An open pipe with no
+    frame in flight is idle: a pipe the engine reaped without the server
+    hearing, a released control's binding and a long-open pipe between its
+    writes are all idle, with no word from the engine.
+
+    Attributes:
+        in_flight: The control's requests in flight now.
+        since: When ``in_flight`` last changed or the figures were last
+            brought up to date (``time.monotonic`` seconds).
+        window_ms: Wall milliseconds since the last report during which the
+            control had at least one request in flight: its thread CPU
+            weighs in that report's split only when this is above 0, and it
+            is the split weight of a window in which no request measured any
+            thread CPU.
+        in_flight_ms: Wall milliseconds, since the engine started, during
+            which the control had at least one request in flight: its CPU
+            charge here is bounded by this times the engine's logical CPU
+            count.
+        charged_ms: The CPU milliseconds charged to the control here so far.
+        requests: Bindings the server admitted since the last report, each
+            one request (``open_binding``).
+        attribution: Who the control is, as the server knew it when it
+            admitted the control's binding: its requests are counted under
+            it when the control is gone by the report.
+    """
+
+    in_flight: int = 0
+    since: float = 0.0
+    window_ms: float = 0.0
+    in_flight_ms: float = 0.0
+    charged_ms: float = 0.0
+    requests: int = 0
+    attribution: Optional['TraceUsage'] = None
+
+
+@dataclass
+class ReportWrites:
+    """
+    What one billing report worked out under the metrics lock, for its writes to send outside it.
+
+    A report's figures are taken at once (``TaskMetrics._prepare_report``),
+    so nothing it charged is charged again or lost whatever its writes do;
+    its writes (``TaskMetrics._write_report``) may then wait on the ledger
+    while sampling goes on.
+
+    Attributes:
+        lines: The ops lines to send, as ``(kind, body)``.
+        debits: The owner's cumulative debit lines, as ``(resource,
+            description, amount)``; empty when the engine writes none.
+        context: The debit rows' audit context (None with no debit lines).
+    """
+
+    lines: List[Tuple[str, Dict[str, float]]] = field(default_factory=list)
+    debits: List[Tuple[str, str, float]] = field(default_factory=list)
+    context: Optional[Dict[str, Any]] = None
 
 
 def usage_key(
@@ -214,15 +355,16 @@ class UsageSink:
     """
     Where a request tree's usage leaves the engine host (plan 8.2, ALB seam 5).
 
-    The unit of accounting is ONE REQUEST: when a tree closes, its tokens per
-    resource and ``request_count`` 1 are an INCREMENT to one ledger row,
-    written with the account's additive ``apply_usage``. On a shared engine a
-    closed tree's own figures charge nothing until R190 v3's server-measured
-    allow-list (``TaskMetrics._trace_priced``), and a resource with no
-    tokens writes no increment, so there only the controls' CPU shares and
-    the usage added for them reach rows (``request_count`` 0). The row is
-    the usage of ONE paying unit through ONE publication for as long as both
-    exist; its
+    Every post is an INCREMENT to one ledger row per resource, written with
+    the account's additive ``apply_usage``: a closed tree's GPU tokens
+    (``TaskMetrics._trace_priced``), a control's share of a shared engine's
+    CPU, and the usage the egress proxy added for a control. Requests are
+    counted by the server, one per binding it admitted, and ride a control's
+    CPU share at each report (``request_count`` n); a post that counts
+    requests writes its row even with no tokens, so a request that used
+    nothing billable is still counted. A post with neither tokens nor
+    requests writes nothing. The row is the usage of ONE paying unit through
+    ONE publication for as long as both exist; its
     key is ``usage_key``: a hash of the org, the user, the billing team, the
     pipe, the rung, the publication that answered (audience slot and version),
     the app a spec run was started for (when there is one) and the resource.
@@ -233,9 +375,24 @@ class UsageSink:
     attribute, and either may be absent: a run with no caller (a schedule, a
     run-now, a listener) has no user, an org-owned run no team either (plan
     8.3). Posting coalesces the increments of one row until ``flush`` (the
-    billing report interval, and engine end), an optimisation only: a buffered
-    increment is dropped when the database confirms the write, and a failed
-    write rides the next flush. Nothing here ever holds a row's total.
+    billing report interval, and engine end): a buffered increment is
+    dropped when the database confirms the write. Nothing here ever holds a
+    row's total.
+
+    Usage the ledger could not write is NEVER dropped (R308; dropping after a
+    time is a money decision, and not made here). During an outage what waits
+    stays bounded by the rows, not by the outage's length: a row holds at most
+    one increment whose write went unanswered (retried under its own id, as
+    it may have committed) and one open increment that every later post of
+    the row merges into; the open one is sent only once the unanswered one is
+    confirmed. Writes are retried with a backoff (the next flush, then every
+    2, 4, 8 ... flushes, up to ``CONST_USAGE_RETRY_MAX_SECONDS``), one error
+    line marks the outage's start and one line its recovery. An increment the
+    ledger REFUSES for good (its validation: ``UsageRefusedError``, and
+    nothing else) is logged once, dropped, and handed to the owner to name on
+    the ops stream (``take_refused``). What is still unwritten when the engine ends is
+    handed to the server process's carrier (``carry_unwritten``), which
+    keeps retrying it.
     """
 
     def __init__(self, post: Optional[Callable[..., Any]] = None) -> None:
@@ -244,20 +401,33 @@ class UsageSink:
             post: The write, ``account.apply_usage`` by default (injectable for tests).
         """
         self._post = post
-        # Pending increments by ledger key: {key: {'amount', 'request_count', 'row'}}
+        # Open increments by ledger key, still taking posts: {key: {'increment_id', 'amount', 'request_count', 'row'}}
         self._pending: Dict[str, Dict[str, Any]] = {}
+        # Increments sent and not confirmed, by increment id: at most one per ledger key (flush)
         self._unconfirmed: Dict[str, Dict[str, Any]] = {}
+        # Increments the ledger refused for good, for the owner to name on the ops stream (take_refused)
+        self._refused: List[Dict[str, Any]] = []
+        # The outage, while writes fail: when it began (monotonic seconds) and the attempts that failed in it
+        self._outage: Optional[Dict[str, float]] = None
+        # The backoff: the flushes the last wait spans, and how many of them are still to be skipped
+        self._backoff: int = 0
+        self._skips: int = 0
 
-    def post(self, usage: 'TraceUsage', tokens: Dict[str, float], requests: int = 1) -> None:
+    def post(self, usage: 'TraceUsage', tokens: Dict[str, float], requests: int = 0) -> None:
         """
         Queue usage as increments to its ledger rows: a closed request tree's, or a control's share.
 
         Args:
             usage: The accumulator naming the paying unit, address and rung.
             tokens: Tokens per resource, already converted at the rates.
-            requests: How many requests the usage counts: 1 for a closed
-                tree, 0 for a control's share of the engine's CPU posted at
-                a report, which is not a request of its own.
+            requests: How many requests the usage counts, 0 unless said: a
+                request is counted only where the server admitted its
+                binding. ``TaskMetrics`` passes the bindings admitted for the
+                control since the last report with its CPU share (or alone,
+                with no tokens), and 0 for usage that counts no request (a
+                closed tree's GPU, the egress proxy's usage). A resource
+                whose amount is not positive still writes its row when this
+                is positive, with amount 0.
         """
         billing = usage.billing
         # The org is the payer; without one there is nobody to charge. A user
@@ -269,7 +439,10 @@ class UsageSink:
         pipe = '.'.join(usage.address.split('.')[:2]) if usage.address else ''
         app_id = usage.app_id or None
         for resource, amount in tokens.items():
-            if amount <= 0:
+            # A request counted is a row even with nothing to charge; a
+            # negative amount would credit usage back, so it adds nothing
+            amount = max(0.0, float(amount))
+            if amount <= 0 and requests <= 0:
                 continue
             # The paying unit is part of the key, so two orgs or two billing
             # teams never coalesce here and never share a row in the ledger
@@ -320,47 +493,198 @@ class UsageSink:
             pending['amount'] += float(amount)
             pending['request_count'] += requests
 
-    async def flush(self) -> None:
+    async def flush(self, force: bool = False) -> None:
         """
-        Write every increment not yet confirmed.
+        Write what is waiting: first the writes that went unanswered, then the open entries, one ledger row at a time.
 
-        Each open entry is DETACHED before its write is awaited, so increments
-        posted meanwhile start a new entry (a new increment id) and are never
-        lost with the old one. A write that fails stays UNCONFIRMED and is
-        retried first on the next flush, with the same increment id: the
-        ledger records applied increment ids with the addition in one
+        A write that went unanswered is retried under its SAME increment id:
+        the ledger records applied increment ids with the addition in one
         transaction and refuses a second write of one, so a write that
-        committed but did not answer is never added twice (plan 8.2).
+        committed but did not answer is never added twice (plan 8.2). An open
+        entry is DETACHED before its write is awaited, so increments posted
+        meanwhile start a new entry (a new increment id) and are never lost
+        with it; a row whose earlier write is still unanswered keeps merging
+        into its open entry, so each row holds at most one of each, however
+        long an outage lasts.
+
+        The first write that fails ends the flush (the ledger is down; the
+        rest wait, merged per row) and backs the next attempt off: the next
+        flush, then after 2, 4, 8 ... flushes, up to
+        ``CONST_USAGE_RETRY_MAX_SECONDS``. Its first failure is one error line
+        for the whole outage, and the flush that writes everything waiting is
+        one line saying it recovered. An increment the ledger refuses for good
+        (``UsageRefusedError``: its validation would refuse every retry) is
+        logged once and dropped, for the owner to name on the ops stream
+        (``take_refused``). Nothing else is ever dropped: any other exception,
+        a plain ``ValueError`` included, is a failed write, retried.
+
+        Args:
+            force: Try now whatever the backoff (the engine's end).
         """
         if not self._pending and not self._unconfirmed:
+            return
+        # Step 1: within the backoff, nothing is tried; posts keep merging per row
+        if self._skips > 0 and not force:
+            self._skips -= 1
             return
         post = self._post
         if post is None:
             from ai.account import account
 
             post = account.apply_usage
-        # Step 1: the earlier failures first, then the open entries detached
-        for key in list(self._pending):
-            pending = self._pending.pop(key, None)
-            if pending is not None:
-                self._unconfirmed[pending['increment_id']] = pending
-        # Step 2: one write per increment; confirmed ones are forgotten
+
+        # Step 2: the writes that went unanswered, each under its own id
         for increment_id, pending in list(self._unconfirmed.items()):
-            try:
-                await post(
-                    amount=pending['amount'],
-                    request_count=pending['request_count'],
-                    increment_id=increment_id,
-                    **pending['row'],
-                )
-            except Exception as e:
-                # Unbilled usage until the retry lands: an operator must see it
-                error(
-                    f'[TaskMetrics] Usage increment {pending["row"]["idempotency_key"]} ({increment_id}) not '
-                    f'written, retried on the next flush: {e}'
-                )
+            if not await self._write(post, increment_id, pending):
+                return
+
+        # Step 3: the open entries, one row at a time, detached then written;
+        # a row whose earlier write is still unanswered keeps merging
+        waiting = {pending['row']['idempotency_key'] for pending in self._unconfirmed.values()}
+        for key in [key for key in self._pending if key not in waiting]:
+            pending = self._pending.pop(key, None)
+            if pending is None:
                 continue
+            self._unconfirmed[pending['increment_id']] = pending
+            if not await self._write(post, pending['increment_id'], pending):
+                return
+
+        # Step 4: every write went through: an outage is over
+        self._recovered()
+
+    async def _write(self, post: Callable[..., Any], increment_id: str, pending: Dict[str, Any]) -> bool:
+        """
+        One increment's write: confirmed, refused for good, or failed.
+
+        Args:
+            post: The ledger write.
+            increment_id: The increment's own id.
+            pending: The increment (in ``_unconfirmed``).
+
+        Returns:
+            False when the write failed (the ledger could not be reached, or
+            raised anything but ``UsageRefusedError``): the flush stops there
+            and the increment is kept. True when it is confirmed, or refused
+            for good and dropped.
+        """
+        # Here, not at import: the account package imports the edition's
+        # implementation, which may import this module
+        from ai.account.base import UsageRefusedError
+
+        key = pending['row']['idempotency_key']
+        try:
+            await post(
+                amount=pending['amount'],
+                request_count=pending['request_count'],
+                increment_id=increment_id,
+                **pending['row'],
+            )
+        except UsageRefusedError as e:
+            # Refused for good (its validation): every retry would be refused
+            # again, for the engine's life. Logged once, dropped, and handed
+            # to the owner to name on the ops stream. Only this type: a plain
+            # ValueError (a decode or a driver's validation error) may come
+            # from a transient path, and is retried below with the rest
             self._unconfirmed.pop(increment_id, None)
+            self._refused.append(
+                {
+                    'key': key,
+                    'incrementId': increment_id,
+                    'orgId': pending['row'].get('org_id'),
+                    'resource': pending['row'].get('resource'),
+                    'amount': pending['amount'],
+                    'requestCount': pending['request_count'],
+                    'reason': str(e),
+                }
+            )
+            error(
+                f'[TaskMetrics] Usage increment {key} ({increment_id}) refused by the ledger and dropped: '
+                f'{pending["amount"]} {pending["row"].get("resource")}, {pending["request_count"]} request(s): {e}'
+            )
+            return True
+        except Exception as e:
+            self._failed(key, increment_id, e)
+            return False
+        self._unconfirmed.pop(increment_id, None)
+        return True
+
+    def _failed(self, key: str, increment_id: str, failure: Exception) -> None:
+        """
+        A write failed: back the next attempt off, and say so once per outage.
+
+        Args:
+            key: The row's ledger key.
+            increment_id: The increment whose write failed.
+            failure: What the write raised.
+        """
+        # Step 1: the next wait, in flushes: the next one, then twice the last, up to the cap
+        cap = max(1, int(CONST_USAGE_RETRY_MAX_SECONDS // max(CONST_BILLING_REPORT_INTERVAL, 1e-9)))
+        self._backoff = min(max(1, self._backoff * 2), cap)
+        self._skips = self._backoff - 1
+
+        # Step 2: one error line for the outage (unbilled usage until it ends: an operator must see it)
+        if self._outage is None:
+            self._outage = {'since': time.monotonic(), 'failures': 1}
+            error(
+                f'[TaskMetrics] Usage ledger writes are failing: increment {key} ({increment_id}) not written: '
+                f'{failure}. Usage waiting to be written is kept, merged per ledger row, and retried with a '
+                'backoff; nothing is dropped. One line follows when the writes recover'
+            )
+            return
+        self._outage['failures'] += 1
+        debug(f'[TaskMetrics] Usage ledger still failing (attempt {int(self._outage["failures"])}): {failure}')
+
+    def _recovered(self) -> None:
+        """Every waiting write went through: the backoff resets, and an outage that was on is reported over."""
+        self._backoff, self._skips = 0, 0
+        if self._outage is None:
+            return
+        outage, self._outage = self._outage, None
+        warning(
+            f'[TaskMetrics] Usage ledger writes recovered after {int(outage["failures"])} failed attempt(s) over '
+            f'{time.monotonic() - outage["since"]:.0f} s: every waiting increment is written'
+        )
+
+    def take_refused(self) -> List[Dict[str, Any]]:
+        """
+        The increments the ledger refused for good since the last call, for the owner's ops line.
+
+        Returns:
+            Each as ``{'key', 'incrementId', 'orgId', 'resource', 'amount', 'requestCount', 'reason'}``.
+        """
+        refused, self._refused = self._refused, []
+        return refused
+
+    def adopt(self, other: 'UsageSink') -> int:
+        """
+        Take every increment another sink still holds (an ended engine's), leaving it empty.
+
+        Its unanswered writes keep their own ids (each may have committed);
+        its open entries, never sent, merge into this sink's open entry of
+        the same row.
+
+        Args:
+            other: The sink handing its increments on.
+
+        Returns:
+            How many increments were taken.
+        """
+        taken = len(other._unconfirmed) + len(other._pending)
+        self._unconfirmed.update(other._unconfirmed)
+        for key, pending in other._pending.items():
+            mine = self._pending.get(key)
+            if mine is None:
+                self._pending[key] = pending
+            else:
+                mine['amount'] += pending['amount']
+                mine['request_count'] += pending['request_count']
+        other._unconfirmed, other._pending = {}, {}
+        return taken
+
+    @property
+    def waiting(self) -> bool:
+        """Whether any increment is still to be written."""
+        return bool(self._pending or self._unconfirmed)
 
     @property
     def pending(self) -> Dict[str, Dict[str, Any]]:
@@ -369,8 +693,59 @@ class UsageSink:
 
     @property
     def unconfirmed(self) -> Dict[str, Dict[str, Any]]:
-        """The increments sent but not confirmed written, by increment id: retried on the next flush."""
+        """The increments sent but not confirmed written, by increment id: retried, at most one per ledger key."""
         return self._unconfirmed
+
+
+#: The usage ended engines could not write by their end (R308): one sink for
+#: the server process, retried on its own every billing report interval with
+#: its own backoff until it is all written, so an engine's end drops none.
+#: What it holds is bounded by the rows (one open entry each) and by the writes
+#: that went unanswered (one per row per engine that ended during an outage)
+_CARRIED: Optional[UsageSink] = None
+_CARRIER_TASK: Optional[asyncio.Task] = None
+
+
+def carry_unwritten(sink: UsageSink) -> int:
+    """
+    Hand what an ended engine's sink could not write to the server process's carrier, which keeps retrying it.
+
+    Must be called on the server's event loop: the carrier's retries run as
+    one task there, started when it has something to write.
+
+    Args:
+        sink: The ended engine's sink; it is left empty.
+
+    Returns:
+        How many increments were handed on.
+    """
+    global _CARRIED, _CARRIER_TASK
+    if _CARRIED is None:
+        _CARRIED = UsageSink(post=sink._post)
+    taken = _CARRIED.adopt(sink)
+    if taken:
+        warning(
+            f'[TaskMetrics] {taken} usage increment(s) not written by the end of their engine are carried on and retried'
+        )
+    if _CARRIED.waiting and (_CARRIER_TASK is None or _CARRIER_TASK.done()):
+        _CARRIER_TASK = asyncio.get_running_loop().create_task(_drive_carried())
+    return taken
+
+
+async def _drive_carried() -> None:
+    """Retry the carrier's increments every billing report interval (its own backoff applies) until all are written."""
+    carried = _CARRIED
+    while carried is not None and carried.waiting:
+        await asyncio.sleep(CONST_BILLING_REPORT_INTERVAL)
+        try:
+            await carried.flush()
+        except Exception as e:  # noqa: BLE001 - the carrier keeps going; flush logs each write's failure itself
+            error(f'[TaskMetrics] Error retrying carried usage: {e}')
+        # A refusal was logged as it happened; no engine is left to name it on an ops stream
+        carried.take_refused()
+        # A carrier replaced meanwhile (tests) is driven by its own task
+        if carried is not _CARRIED:
+            return
 
 
 class MetricsSampler(Protocol):
@@ -432,6 +807,7 @@ class TaskMetrics:
         ops: Optional[Callable[[str, Dict[str, Any]], Awaitable[None]]] = None,
         attribute_control: Optional[Callable[[str], Optional['TraceUsage']]] = None,
         own_pipes: bool = False,
+        own_source: bool = False,
     ):
         """
         Initialize metrics collector for a process tree, or for a runtime's sampler.
@@ -467,6 +843,14 @@ class TaskMetrics:
                 bindings, a scan's items), so busy CPU while no request holds a
                 pipe is its own work, not a pipe nobody put back: no
                 busy-window line (R106)
+            own_source: A private engine runs its own source's run (a scan):
+                the run is in progress from service-up until it ends, so
+                every sample after service-up is busy, a request in flight or
+                not. False for every engine whose work arrives as requests the
+                server forwards, and for a listener: the bindings a listener
+                opens itself never pass through the server, so neither its
+                loop nor its message handling is busy (the listener switch,
+                ``TaskEngine._runs_own_source``, until Rod rules on listeners)
 
         Raises:
             psutil.NoSuchProcess: If process does not exist
@@ -506,6 +890,7 @@ class TaskMetrics:
         # (a listener's own-loop provider calls through the egress proxy)
         self._attribute_control = attribute_control
         self._own_pipes = own_pipes
+        self._own_source = own_source
         # Where a closed tree's usage goes (plan 8.2)
         self.usage_sink = usage_sink if usage_sink is not None else UsageSink()
         # Closed buckets whose owner was not known when they arrived (a
@@ -516,6 +901,21 @@ class TaskMetrics:
         # a late, older copy of one is ignored for CONST_CLOSED_TREE_SECONDS
         self._closed_trees: set = set()
         self._closed_order: deque = deque()
+        # A tree is final only when the SERVER ended its binding (R327,
+        # end_tree): the trees it ended, with when (the end, or the last copy
+        # of the tree since, epoch seconds), and the trees whose copy the
+        # engine marked closed. That mark alone closes nothing: it is reported
+        # from inside the engine process, where node code can set it on any
+        # tree (R299); it only says no later copy is coming
+        self._ending: Dict[int, float] = {}
+        self._engine_final: set = set()
+        # Each final tree's figures as they were posted, while a late copy of
+        # it can still arrive (the closed-tree window): the engine's real last
+        # copy of a tree is the last copy it ever sends, so a copy after a
+        # final one with more on it shows the copy that made the tree final
+        # was not the engine's last (node code can forge one, R327), and what
+        # it adds is booked then (_top_up), never dropped
+        self._final_usage: Dict[int, TraceUsage] = {}
         # What the sink has already posted per resource, so the engine owner's
         # cumulative debit never charges a caller's request a second time
         self._attributed: Dict[str, float] = {}
@@ -523,17 +923,40 @@ class TaskMetrics:
         # later report brings one to zero by writing a zero replacement
         self._debited: set = set()
 
-        # The engine's own CPU, from the node engine's snapshot: its busy CPU
-        # (while a pipe was out) and its children's, both running totals in
-        # ms, and the highest of each a report has already counted (a total
-        # can dip for one read; counting from the highest keeps the dip out)
+        # The engine's own CPU as the node engine's snapshot reports it: its
+        # busy CPU (while a pipe was out) and its children's, both running
+        # totals in ms, and the highest of each a report has already counted
+        # (a total can dip for one read; counting from the highest keeps the
+        # dip out). Reported from inside the engine process, so it is a
+        # diagnostic only (the health lines); what is billed is the server's
+        # own measurement below
         self._engine_block: Dict[str, float] = {}
         self._seen_busy_ms: float = 0.0
         self._seen_children_ms: float = 0.0
-        # Whether the engine's CPU has its starting point: the first figures
-        # received once the pipeline was up. Until then no report charges any
-        # CPU (startup is never charged)
+        # Whether the engine block has its starting point: the first figures
+        # received once the pipeline was up. Until then no health line is
+        # judged (startup is never counted)
         self._cpu_started: bool = False
+
+        # The server's own measurement of the engine's CPU (ms): the process
+        # tree's CPU in the last sample, not yet accumulated, and since the
+        # last report the CPU of the busy samples (a window's billable CPU)
+        # and of the idle ones (never billed). A sample is busy when a
+        # request the server forwarded to this engine was in flight during
+        # it, or, on a private engine running its own source, whenever the
+        # pipeline is up
+        self._sample_cpu_ms: float = 0.0
+        self._busy_cpu_ms: float = 0.0
+        self._idle_cpu_ms: float = 0.0
+        # The root process's CPU total (user + system, seconds) at the last sample
+        self._root_cpu_s: Optional[float] = None
+        # Per control: its requests in flight and admitted, from the server's own records
+        self._in_flight: Dict[str, InFlightTime] = {}
+        # Whether a request was in flight at any point since the last sample
+        self._in_flight_seen: bool = False
+        # When the last sample was taken (epoch seconds): the final sample at
+        # the engine's end covers the interval since (stop_monitoring)
+        self._last_sample_time: Optional[float] = None
         # The split timers (ms, the highest seen) of each open tree nobody has
         # claimed yet. With the closed ones waiting in _orphans, they are a
         # request's figures whose payer is not known yet: the tree weighs in
@@ -542,26 +965,13 @@ class TaskMetrics:
         self._unclaimed: Dict[int, Dict[str, float]] = {}
         # On a shared engine, per unclaimed tree: the thread CPU and hold
         # already weighed in a split, and the share of the split reserved for
-        # it (ms), posted to its control when the claim lands
+        # it (ms), posted to its control when the claim lands. A tree given up
+        # (no claim by its grace, or the engine's end) is charged to nobody:
+        # it may be another caller's request whose claim was lost (a tool
+        # call whose response never reached the server), so no other caller
+        # pays for it (_give_up)
         self._weighed: Dict[int, Dict[str, float]] = {}
         self._reserved: Dict[int, float] = {}
-        # Per unclaimed tree on a shared engine: what a window held for it
-        # (its reserved share, ms) is noted one of two ways (R238): with no
-        # other unclaimed tree in that window, its other parties are the
-        # window's controls alone, so each control's part is noted at once,
-        # summed per control (_owed: it grows with the controls, not with the
-        # reports); beside other unclaimed trees it is noted by window
-        # (_held), with the window's parties (_windows), and split when the
-        # tree is given up
-        self._owed: Dict[int, Dict[str, float]] = {}
-        self._held: Dict[int, Dict[int, float]] = {}
-        # The parties of each window where unclaimed trees overlapped, kept
-        # while a tree still holds CPU from it, with their weights in that
-        # window's split: the controls, and the trees nobody had claimed yet
-        # (a tree claimed since counts as its control). A tree given up is
-        # split over them (_give_up), whenever their claims land
-        self._windows: Dict[int, Dict[str, Dict[Any, float]]] = {}
-        self._window_seq: int = 0
         # Per control on this engine: what its requests measured, the weights
         # of its share of a shared engine's CPU. A control that released the
         # engine is dropped once everything it used is posted; the time it
@@ -602,6 +1012,10 @@ class TaskMetrics:
         # Monitoring control
         self._monitoring_task: Optional[asyncio.Task] = None
         self._stop_monitoring = asyncio.Event()
+        # A periodic report's writes (the owner's debit, the usage sink's
+        # flush, the ops lines), run beside the sampling loop so a slow ledger
+        # never stops sampling; at most one at a time (_monitoring_loop)
+        self._report_task: Optional[asyncio.Task] = None
 
         # Thread-safe metrics access
         self._metrics_lock = asyncio.Lock()
@@ -616,7 +1030,8 @@ class TaskMetrics:
         self._memory_mb_seconds: float = 0.0
         self._gpu_memory_mb_seconds: float = 0.0
 
-        # Raw CPU percent (unnormalized) for billing calculations
+        # The runtime sampler's raw CPU percent (summed over cores): its
+        # sample's CPU is this percent of the interval
         self._cpu_percent_raw: float = 0.0
 
         # Each child process's running CPU total (seconds) at the previous
@@ -712,11 +1127,10 @@ class TaskMetrics:
     def set_service_up(self, value: bool) -> None:
         """Signal that the pipeline is ready (or no longer ready) to accept data.
 
-        When the pipeline signals serviceUp, billing accumulation begins.
-        Resource metrics (peaks, averages) are tracked regardless of this flag.
-        The engine's own CPU starts from the first figures received once the
-        pipeline is up (``merge_subprocess_metrics``): what it used before,
-        starting up, is never charged. A report after the pipeline went down
+        When the pipeline signals serviceUp, billing accumulation begins: the
+        server's CPU samples count from here, so what the engine used before,
+        starting up, is never charged. Resource metrics (peaks, averages) are
+        tracked regardless of this flag. A report after the pipeline went down
         still charges what the engine used while it was up.
         """
         if value and self._billing_gated:
@@ -739,15 +1153,22 @@ class TaskMetrics:
         Memory is summed across the whole tree. Updates the status metrics in
         place.
 
-        The dashboard figure includes the children. The raw figure billing
-        accumulates (``_cpu_percent_raw``) stays the main process alone, which
-        is all it has ever counted, since a child's percentage always read 0.0.
+        What billing accumulates is the tree's CPU since the previous sample
+        (``_sample_cpu_ms``): the main process's running total (user +
+        system, ``cpu_times``) less the total it had then, plus every child's
+        delta as above. The first sample is the main process's baseline. The
+        dashboard's percentage includes the children too.
         """
         try:
-            # Step 1: the main process
+            # Step 1: the main process: its percentage for the dashboard, its
+            # running CPU total for billing
             cpu_percent = self._process.cpu_percent(interval=None)
             mem_info = self._process.memory_info()
             memory_mb = mem_info.rss / (1024 * 1024)  # Resident Set Size
+            root_times = self._process.cpu_times()
+            root_total = float(root_times.user) + float(root_times.system)
+            root_previous, self._root_cpu_s = self._root_cpu_s, root_total
+            root_cpu_seconds = max(0.0, root_total - root_previous) if root_previous is not None else 0.0
 
             # Step 2: every child process (recursive), CPU as seconds used since the last sample
             now = time.time()
@@ -758,12 +1179,10 @@ class TaskMetrics:
                 for child in self._process.children(recursive=True):
                     try:
                         times = child.cpu_times()
-                        total = (
-                            times.user
-                            + times.system
-                            + getattr(times, 'children_user', 0.0)
-                            + getattr(times, 'children_system', 0.0)
-                        )
+                        # Its own CPU only, never children_user / children_system on top: the
+                        # walk is recursive, so a grandchild is measured live by its own deltas,
+                        # and adding what its parent reaped would bill it a second time
+                        total = float(times.user) + float(times.system)
                         created = child.create_time()
                         identity = (child.pid, created)
                         previous = self._child_cpu.get(identity)
@@ -790,8 +1209,9 @@ class TaskMetrics:
             self._status.metrics.cpu_percent = tree_percent / self._cpu_count if self._cpu_count > 0 else tree_percent
             self._status.metrics.cpu_memory_mb = memory_mb
 
-            # Step 4: the raw vCPU figure billing accumulates: the main process alone
-            self._cpu_percent_raw = cpu_percent
+            # Step 4: the tree's CPU since the last sample, in ms, for billing
+            # (_accumulate_sample takes it)
+            self._sample_cpu_ms += (root_cpu_seconds + child_cpu_seconds) * 1000.0
 
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             # Process died or no access
@@ -911,9 +1331,27 @@ class TaskMetrics:
         serviceUp (via set_service_up), so users are not charged for
         startup time (model loading, dependency installation).
 
+        The sample's CPU is the server's own measurement: the process tree's
+        CPU since the previous sample (``_sample_cpu_memory``), or under a
+        runtime's sampler its percent over the interval (the sampler reads
+        the container's counters from outside it). It counts toward the
+        window's billable CPU only when the sample was busy: a request the
+        server forwarded to this engine was in flight at some point during
+        it (``request_began``), or a private engine runs its own source
+        (``own_source``). An idle sample's CPU is never billed, on any
+        engine: an open pipe with nothing in flight is idle.
+
         Args:
             interval: Time elapsed since last sample (seconds)
         """
+        # Step 1: the sample's CPU and whether it was busy, taken whether or
+        # not billing has started, so startup CPU never reaches a later sample
+        if self._sampler is not None:
+            self._sample_cpu_ms = self._cpu_percent_raw * interval * 10.0
+        cpu_ms, self._sample_cpu_ms = max(0.0, self._sample_cpu_ms), 0.0
+        busy = self._in_flight_seen or self._own_source
+        self._in_flight_seen = any(record.in_flight > 0 for record in self._in_flight.values())
+
         # Track peaks (user-facing — always, regardless of billing gate)
         self._status.metrics.peak_cpu_percent = max(
             self._status.metrics.peak_cpu_percent, self._status.metrics.cpu_percent
@@ -929,11 +1367,15 @@ class TaskMetrics:
         if self._billing_gated:
             return
 
-        # Update billing accumulators (internal)
-        # Use raw CPU percent (unnormalized) for accurate vCPU-seconds billing
+        # Update billing accumulators (internal): every sample's CPU in the
+        # totals, a busy one's in the window's billable CPU
         self._sample_count += 1
         self._duration_seconds += interval
-        self._cpu_seconds += self._cpu_percent_raw * interval / 100.0
+        self._cpu_seconds += cpu_ms / 1000.0
+        if busy:
+            self._busy_cpu_ms += cpu_ms
+        else:
+            self._idle_cpu_ms += cpu_ms
         self._memory_mb_seconds += self._status.metrics.cpu_memory_mb * interval
 
         if self._gpu_available:
@@ -956,10 +1398,17 @@ class TaskMetrics:
         metrics use GB-seconds.
 
         Calculates tokens from:
-        - OS-level resource usage (CPU ms, memory GB-sec, GPU memory GB-sec)
-        - Subprocess-reported GPU inference timing (from >MET* protocol, ms)
-        - Subprocess-reported timers/counters with matching DB rate keys
+        - The server's own CPU measurement: a private engine's owner's CPU
+          (billed, plus the current window's busy CPU not yet billed), or a
+          shared engine's callers' shares as posted
+        - The snapshot's GPU inference time (ms) and GPU memory (GB-sec) on a
+          private engine; what was posted on a shared one
+        - The usage posted under a metered name of its own (the egress
+          proxy's), as posted
 
+        No other figure in the snapshot makes tokens: a timer or counter a
+        node reports is recorded (the dashboard reads the snapshot), never
+        priced, whatever rate row its name matches. Memory is not charged.
         A shared engine has no owner to charge what its callers were not: its
         GPU and metered token fields are what was posted to them, as posted
         (R235), as its CPU field is their shares.
@@ -968,25 +1417,15 @@ class TaskMetrics:
 
         rates = account.get_billing_rates()
 
-        # OS-level: convert accumulators to rate-table units. Once the node
-        # engine reports its own CPU, the figures are what the reports bill:
-        # the owner's CPU on a private engine, the callers' shares on a shared
-        # one, and no memory (not charged); the psutil sample stays the
-        # dashboard's CPU percent only. The owner's ms are priced at today's
-        # rate, as its cumulative debit line is; the callers' shares are the
-        # tokens they were posted as, each at its own report's rate
-        shared_tokens = 0.0
-        if 'busy_cpu_ms' in self._engine_block:
-            cpu_ms = self._owner_cpu_ms
-            shared_tokens = self._shared_cpu_tokens
-            memory_gb_sec = 0.0
+        # CPU: the owner's server-measured CPU on a private engine, priced at
+        # today's rate as its cumulative debit line is, with the window's busy
+        # CPU so far; the callers' shares on a shared one, each at the rate it
+        # was posted at. Memory is not charged
+        if self.debit_remainder:
+            cpu_tokens = (self._owner_cpu_ms + self._busy_cpu_ms) * rates.get('cpu_compute', 0.0)
         else:
-            cpu_ms = self._cpu_seconds * 1000.0
-            memory_gb_sec = self._memory_mb_seconds / 1024.0
-
-        # OS-level token charges (rate is tokens-per-unit from DB)
-        cpu_tokens = cpu_ms * rates.get('cpu_compute', 0.0) + shared_tokens
-        memory_tokens = memory_gb_sec * rates.get('cpu_memory', 0.0)
+            cpu_tokens = self._shared_cpu_tokens
+        memory_tokens = 0.0
 
         # GPU inference tokens (subprocess-reported timer in ms)
         gpu_inference_ms = self._subprocess_timers.get('gpu_compute', 0.0)
@@ -998,31 +1437,17 @@ class TaskMetrics:
         gpu_memory_gb_sec = self._subprocess_timers.get('gpu_memory', 0.0)
         gpu_memory_tokens = gpu_memory_gb_sec * rates.get('gpu_memory', 0.0)
 
-        # Subprocess-reported timers and counters: apply any matching DB rate
-        # Skip 'gpu_compute' (already handled above) and 'gpu_memory'
-        # (already handled above).
-        _handled_timers = {'gpu_compute', 'gpu_memory'}
-        custom_tokens: dict[str, float] = {}
-        for timer_name, timer_ms in self._subprocess_timers.items():
-            if timer_name in _handled_timers:
-                continue
-            rate = rates.get(timer_name, 0.0)
-            if rate > 0:
-                custom_tokens[timer_name] = round(timer_ms * rate, 1)
-        for counter_name, counter_value in self._subprocess_counters.items():
-            rate = rates.get(counter_name, 0.0)
-            if rate > 0:
-                custom_tokens[counter_name] = round(counter_value * rate, 1)
+        # Every other metered name shows what was posted under it (the egress
+        # proxy's usage, add_control_usage), each amount rounded, on every
+        # engine: a snapshot figure is never priced
+        custom_tokens = {name: round(tokens, 1) for name, tokens in self._posted_custom.items()}
 
-        # A shared engine's figures above are every holder's work: it shows
-        # what was posted, each amount rounded, so a figure nobody was charged
-        # is never shown as one. A request's own figures post nothing there
-        # (_trace_priced: they come from inside the engine process), so what
-        # shows is the usage added for its controls (add_control_usage)
+        # A shared engine's GPU figures above are every holder's work: it
+        # shows what was posted to each request's caller, so a figure nobody
+        # was charged is never shown as one
         if not self.debit_remainder:
             gpu_inference_tokens = self._posted_fields.get('gpu_inference', 0.0)
             gpu_memory_tokens = self._posted_fields.get('gpu_memory', 0.0)
-            custom_tokens = {name: round(tokens, 1) for name, tokens in self._posted_custom.items()}
 
         # Update status tokens in-place
         self._status.tokens.cpu_utilization = round(cpu_tokens, 1)
@@ -1047,7 +1472,8 @@ class TaskMetrics:
         (accumulated across all pipes).  Each call replaces the previous
         snapshot rather than adding to it — the subprocess owns the running
         totals and the parent consumes them. The engine block's running totals
-        are kept at their highest instead, like the request trees' figures.
+        are kept at their highest instead, like the request trees' figures;
+        they feed the health lines only, never a charge.
 
         Args:
             metrics_dict: ``{"timers": {name: ms, ...}, "counters": {name: value, ...}, ...}``
@@ -1057,17 +1483,17 @@ class TaskMetrics:
         engine = metrics_dict.get('engine')
         if engine:
             # Snapshots can arrive out of order: an older one never takes the
-            # engine's CPU back down, or a report in between would split the
+            # engine's CPU back down, or a report in between would judge the
             # requests' figures (kept at their highest) against CPU the block
-            # no longer shows, and the next window's callers would pay for it
+            # no longer shows
             for name, value in engine.items():
                 name, value = str(name), float(value)
                 self._engine_block[name] = max(value, self._engine_block.get(name, value))
-            # The first figures once the pipeline is up are where its CPU
-            # starts: all it used before was starting up (node globals loading
-            # models, installing dependencies, warming pools), never charged.
-            # The node engine sends them at its first object's begin, before
-            # any request has worked (taskMetricsObjectBegin)
+            # The first figures once the pipeline is up are where the health
+            # lines start: all it used before was starting up (node globals
+            # loading models, installing dependencies, warming pools). The
+            # node engine sends them at its first object's begin, before any
+            # request has worked (_taskMetricsObjectBegin)
             if not self._billing_gated and not self._cpu_started:
                 self._cpu_started = True
                 self._seen_busy_ms = max(self._seen_busy_ms, self._engine_block.get('busy_cpu_ms', 0.0))
@@ -1090,9 +1516,9 @@ class TaskMetrics:
         """
         Add usage that does not arrive in the node engine's snapshot to a control (the egress proxy's).
 
-        The next billing report converts it at the rates, as it does a
-        request's timers and counters, and posts it under the control's
-        paying unit with ``requests=0``. A control this engine has not yet
+        The next billing report converts it at the rates (allow-listed names
+        only, ``_priced``) and posts it under the control's paying unit with
+        ``requests=0``. A control this engine has not yet
         seen a request of (a listener whose own loop calls its provider, R90)
         is booked under the control's own attribution (``attribute_control``);
         the usage is dropped only when nobody can say who the control is.
@@ -1151,6 +1577,198 @@ class TaskMetrics:
         if control is not None:
             control.ended = False
 
+    def _record(self, control_key: str) -> InFlightTime:
+        """
+        One control's in-flight figures, created on first use.
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            The control's figures.
+        """
+        record = self._in_flight.get(control_key)
+        if record is None:
+            record = self._in_flight[control_key] = InFlightTime(since=time.monotonic())
+        return record
+
+    def open_binding(self, control_key: str, attribution: Optional[TraceUsage] = None) -> None:
+        """
+        The server admitted a binding of a control on this engine (``TaskEngine.admit_binding``): one request of it.
+
+        From the server's own records, never the engine process's: the
+        binding is one request of the control, posted with its CPU share at
+        the next report. Admitting a binding makes nothing busy; a request is
+        billable CPU only while one of its frames is in flight
+        (``request_began``).
+
+        Args:
+            control_key: The registry key of the control the binding runs under.
+            attribution: Who the control is, as the server knows it now: the
+                request is counted under it even when the control is gone by
+                the report (a control released and unregistered meanwhile).
+        """
+        record = self._record(control_key)
+        record.requests += 1
+        if attribution is not None:
+            record.attribution = attribution
+
+    def request_began(self, control_key: str) -> None:
+        """
+        The server sent one of a control's frames to this engine and awaits the answer (``TaskEngine.request_in_flight``).
+
+        The samples from now until the answer comes back are busy (their CPU
+        is billable), and the control's in-flight time runs: the weight
+        gate of its thread CPU, the fallback split weight and its per-control
+        bound.
+
+        Args:
+            control_key: The registry key of the control the frame came through.
+        """
+        now = time.monotonic()
+        record = self._record(control_key)
+        self._advance(record, now)
+        record.in_flight += 1
+        self._in_flight_seen = True
+
+    def request_ended(self, control_key: str) -> None:
+        """
+        The engine answered a frame ``request_began`` counted (or the send failed).
+
+        Args:
+            control_key: The registry key of the control the frame came through.
+        """
+        record = self._in_flight.get(control_key)
+        if record is None or record.in_flight <= 0:
+            return
+        self._advance(record, time.monotonic())
+        record.in_flight -= 1
+
+    @staticmethod
+    def _advance(record: InFlightTime, now: float) -> None:
+        """
+        Bring one control's in-flight figures up to ``now``.
+
+        Wall time with at least one request in flight counts once, however
+        many are: two requests of one control in flight for 1 s are 1000 ms.
+
+        Args:
+            record: The control's in-flight figures.
+            now: ``time.monotonic`` seconds.
+        """
+        elapsed_ms = max(0.0, now - record.since) * 1000.0
+        if record.in_flight > 0:
+            record.window_ms += elapsed_ms
+            record.in_flight_ms += elapsed_ms
+        record.since = now
+
+    def _read_window(self) -> Tuple[Dict[str, float], Dict[str, int]]:
+        """
+        Each control's in-flight milliseconds and admitted bindings since the last report, read but not yet taken.
+
+        ``_take_window`` takes them once the report's charges are worked out,
+        so a report that fails on the way leaves them for the next one.
+
+        Returns:
+            ``(in_flight_ms, requests)`` by control key, each holding only the
+            controls with a positive figure.
+        """
+        now = time.monotonic()
+        in_flight_ms: Dict[str, float] = {}
+        requests: Dict[str, int] = {}
+        for key, record in self._in_flight.items():
+            self._advance(record, now)
+            if record.window_ms > 0:
+                in_flight_ms[key] = record.window_ms
+            if record.requests > 0:
+                requests[key] = record.requests
+        return in_flight_ms, requests
+
+    def _take_window(self, busy_ms: float, in_flight_ms: Dict[str, float], requests: Dict[str, int]) -> None:
+        """
+        Take what ``_read_window`` read, and the window's busy CPU, off the running figures.
+
+        Only what was read is taken: anything added since stays for the next report.
+
+        Args:
+            busy_ms: The busy CPU the report charges.
+            in_flight_ms: The in-flight milliseconds it read.
+            requests: The admitted bindings it read.
+        """
+        self._busy_cpu_ms = max(0.0, self._busy_cpu_ms - busy_ms)
+        self._idle_cpu_ms = 0.0
+        for key, record in self._in_flight.items():
+            record.window_ms = max(0.0, record.window_ms - in_flight_ms.get(key, 0.0))
+            record.requests = max(0, record.requests - requests.get(key, 0))
+
+    def _headroom(self, control_key: str) -> float:
+        """
+        How much more CPU (ms) a control may be charged on this engine (the per-control bound).
+
+        A control's cumulative CPU charge here is at most its cumulative
+        in-flight wall time times the engine's logical CPU count: no control
+        can use more of the machine than every core for as long as one of
+        its requests was in flight, so a forged split weight shifts at most
+        that much onto it from a neighbour, and an idle open pipe adds
+        nothing to it.
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            Milliseconds, never negative; 0 for a control that never had a request in flight here.
+        """
+        record = self._in_flight.get(control_key)
+        if record is None:
+            return 0.0
+        self._advance(record, time.monotonic())
+        return max(0.0, record.in_flight_ms * self._cpu_count - record.charged_ms)
+
+    def _bounded(self, shares: Dict[str, float], weights: Dict[str, float]) -> Dict[str, float]:
+        """
+        CPU shares held to the per-control bound, the excess moved to the controls with headroom.
+
+        Each control keeps what fits its headroom (``_headroom``); what is
+        over goes to the other controls of the same split that still have
+        headroom, in proportion to their weights, round after round until
+        it is placed or no control has headroom left. What no control can
+        take is charged to nobody.
+
+        Args:
+            shares: CPU ms per control key, as the split computed them.
+            weights: The controls' weights in that split.
+
+        Returns:
+            The bounded CPU ms per control key (the same keys).
+        """
+        room = {key: self._headroom(key) for key in shares}
+        bounded: Dict[str, float] = {}
+        excess = 0.0
+        for key, ms in shares.items():
+            take = min(max(0.0, ms), room[key])
+            bounded[key] = take
+            room[key] -= take
+            excess += max(0.0, ms) - take
+        # Each round fills at least one control's headroom or places all of the excess
+        for _round in range(len(shares)):
+            if excess <= 1e-9:
+                break
+            open_weights = {
+                key: weights.get(key, 0.0) for key in shares if room[key] > 1e-9 and weights.get(key, 0.0) > 0
+            }
+            total = sum(open_weights.values())
+            if total <= 0:
+                break
+            left = 0.0
+            for key, weight in open_weights.items():
+                part = excess * weight / total
+                take = min(part, room[key])
+                bounded[key] += take
+                room[key] -= take
+                left += part - take
+            excess = left
+        return bounded
+
     def _prune_controls(self) -> None:
         """
         Forget the controls that released this engine once a report has posted everything they used.
@@ -1171,20 +1789,32 @@ class TaskMetrics:
         window = CONST_ORPHAN_BUCKET_SECONDS + CONST_CLOSED_TREE_SECONDS
         for key in [key for key, ended in self._ended.items() if now - ended >= window]:
             del self._ended[key]
-        # A control a window still names, or a tree still owes a part to, keeps its entry: its part of a tree given
-        # up later is not posted yet
-        windowed = {key for parties in self._windows.values() for key in parties['controls']}
-        windowed.update(key for owed in self._owed.values() for key in owed)
+        # A control with a request still in flight keeps its entry and its in-flight figures
+        busy = {key for key, record in self._in_flight.items() if record.in_flight > 0}
         for key in [
             key
             for key, control in self._controls.items()
             if control.ended
             and key not in self._open_controls
-            and key not in windowed
+            and key not in busy
             and not control.timers
             and not control.counters
         ]:
             del self._controls[key]
+        # In-flight figures go once nothing can read them again: no entry, nothing in flight or left to post, and
+        # no late claim of one of the control's trees still to land (its end is remembered, _ended): a share
+        # reserved for such a tree is held to the control's bound when the claim lands (_settle_claim), so the
+        # control's in-flight total stays until then
+        for key in [
+            key
+            for key, record in self._in_flight.items()
+            if key not in self._controls
+            and key not in self._ended
+            and record.in_flight <= 0
+            and record.window_ms <= 0
+            and record.requests <= 0
+        ]:
+            del self._in_flight[key]
 
     @staticmethod
     def _status_tokens(priced: List[Tuple[str, str, float]]) -> Tuple[Dict[str, float], Dict[str, float]]:
@@ -1233,23 +1863,74 @@ class TaskMetrics:
             control.shown_custom[name] = control.shown_custom.get(name, 0.0) + tokens
             self._posted_custom[name] = self._posted_custom.get(name, 0.0) + tokens
 
-    def _post_cpu_share(self, control: ControlUsage, ms: float, rate: float) -> None:
+    def _post_cpu_share(self, control: ControlUsage, ms: float, rate: float, requests: int = 0) -> None:
         """
         Post a control's share of a shared engine's CPU, and count it where the task and the control show it.
 
         A share the usage sink drops for want of an org is charged to nobody,
         so neither the task's tokens nor the control's status count it (R107).
+        The share counts against the control's per-control bound
+        (``_headroom``) either way.
 
         Args:
             control: The control charged.
             ms: Its share, in ms.
             rate: The ``cpu_compute`` rate, tokens per ms.
+            requests: The bindings the server admitted for the control since
+                the last report, counted with the share.
         """
         tokens = ms * rate
-        self.usage_sink.post(control.attribution, {'tokens': tokens}, requests=0)
+        self.usage_sink.post(control.attribution, {'tokens': tokens}, requests=requests)
+        record = self._in_flight.get(control.attribution.control_key)
+        if record is not None:
+            record.charged_ms += ms
         if has_payer(control.attribution):
             self._shared_cpu_tokens += tokens
             control.shown['cpu_utilization'] = control.shown.get('cpu_utilization', 0.0) + tokens
+
+    def _post_requests(self, control_key: str, requests: int) -> None:
+        """
+        Post a control's requests with no CPU share: a row with amount 0, so each request is counted.
+
+        Args:
+            control_key: The control's registry key.
+            requests: The bindings the server admitted for it since the last report.
+        """
+        control = self._known_control(control_key)
+        if control is None:
+            # Not silent: a count lost here is missing from the earnings' request counts (no money moves)
+            warning(
+                f'[TaskMetrics] {requests} request(s) of control {control_key} not counted: '
+                'the control is not known and its admission named nobody'
+            )
+            return
+        self.usage_sink.post(control.attribution, {'tokens': 0.0}, requests=requests)
+
+    def _known_control(self, control_key: str) -> Optional[ControlUsage]:
+        """
+        A control's entry, made from its own attribution when it has none yet.
+
+        A control whose binding opened before any of its trees reached a
+        snapshot has no entry; the server knows who it is all the same: from
+        the registry (``attribute_control``) while the control is there, or
+        from what the server knew when it admitted the control's binding
+        (``open_binding``), so a control released and unregistered before the
+        report still has its requests counted.
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            The entry, or None when nobody can say who the control is.
+        """
+        control = self._controls.get(control_key)
+        if control is not None:
+            return control
+        usage = self._attribute_control(control_key) if self._attribute_control is not None else None
+        if usage is None:
+            record = self._in_flight.get(control_key)
+            usage = record.attribution if record is not None else None
+        return self._control(usage) if usage is not None else None
 
     def control_tokens(self, control_key: str) -> Optional[Dict[str, Any]]:
         """
@@ -1306,12 +1987,15 @@ class TaskMetrics:
 
     def _engine_cpu_since_report(self) -> Optional[Tuple[float, float]]:
         """
-        The CPU the engine used since the last report: its busy CPU and its children's, in ms.
+        The CPU the engine block says the engine used since the last report: its busy CPU and its children's, in ms.
+
+        A diagnostic only (the health lines): the block is reported from
+        inside the engine process.
 
         Returns:
             ``(busy_ms, children_ms)``, or None when the node engine reports no
-            busy CPU (an engine that predates the counter): billing then keeps
-            the process-tree sample.
+            busy CPU (an engine that predates the counter): no health line is
+            judged then.
         """
         block = self._engine_block
         if 'busy_cpu_ms' not in block:
@@ -1335,38 +2019,56 @@ class TaskMetrics:
         self._seen_unheld_ms = max(self._seen_unheld_ms, unheld)
         return since
 
-    def _bill_cpu(self) -> bool:
+    def _bill_cpu(self) -> None:
         """
         Charge the engine's CPU since the last report: all to the owner of a private engine, split on a shared one.
 
-        On a shared engine the CPU the engine block reports for the window,
-        its busy CPU and all of its child processes' CPU, is split over the
-        window's controls (and the trees nobody has claimed yet) in
-        proportion to their requests' thread CPU (their hold time when no
-        request measured any). A request's children's CPU is split with the
-        rest by the same weights, not charged to the request that ran the
-        child: the per-trace figures come from inside the engine process,
-        where node code runs and can post any figure, on its own trace or on
-        another caller's, so a per-trace child figure moves no charge in
-        either direction. A window with any split weight charges its whole
-        busy plus children CPU, as before; only who pays the children's part
-        changed. A window with no split weight (no request's thread CPU or
-        hold advanced in it) charges all of it to nobody, its children's CPU
-        included: a request whose only work in the window was a child process
-        used to be charged its own reported child figure, and is no longer,
-        an undercount until the server's own held-binding time (R190 v3) can
-        name the payer. It is never carried to a later window's callers. The
-        engine block and the weights are in-process figures too; the server's
-        own measurement (R190 v3) closes that. A control with no request in
-        the window has no weight and is charged nothing. CPU from before the pipeline came up (its
-        starting point, ``set_service_up``) is charged to nobody either. Usage
-        added with ``add_control_usage`` is posted here too, and the health
-        lines (plan 4.4, and the busy window of R106) are noted for the report
-        to send.
+        What is charged is ``S``, the server's own measurement of the
+        window: the engine's process-tree CPU in the samples that were busy
+        (``_accumulate_sample``: a request the server forwarded to the engine
+        was in flight, or a private engine runs its own source), from
+        service-up on. Idle samples are never charged, an open pipe with
+        nothing in flight included, and neither is the engine block, which
+        is reported from inside the engine process and feeds the health
+        lines only.
 
-        Returns:
-            True when the engine's CPU was billed from its own figures; False
-            when the node engine reports none (billing keeps the sample).
+        A private engine's owner pays ``S``. On a shared engine ``S`` is split
+        over the window's controls (and the trees nobody has claimed yet) by
+        their requests' thread CPU (``cpu_thread``), an in-process figure used
+        as a weight only, and only for a control that had a request in flight
+        in the window (a figure of a control with none is dropped: deltas are
+        taken once, so it never weighs later either): a control with weight
+        ``t`` of a total ``T`` pays ``S * t / T``. That is its own measured
+        ``t`` plus its share of the unmeasured remainder when ``T < S``, and
+        ``t`` scaled down when ``T > S``, so the window's charges total ``S``
+        and never more. A window in which no request measured any thread CPU
+        is split by each control's in-flight milliseconds in the window, from
+        the server's own records (``request_began``). A control with no
+        weight in the window pays nothing. Each control's cumulative charge
+        is bounded by its in-flight wall time times the engine's logical CPU
+        count (``_bounded``): the excess goes to the window's other controls
+        with headroom, by weight, else to nobody. A tree nobody has claimed
+        yet weighs in like a control, its share reserved until its claim
+        lands (``_settle_claim``); a tree given up is charged to nobody
+        (``_give_up``), never to another caller.
+
+        The bindings the server admitted for each control in the window are
+        its requests, posted with its CPU share (``requests=n``), or alone
+        with no tokens when it has no share (every control of a private
+        engine). Usage added with ``add_control_usage`` is posted here too,
+        and the health lines (plan 4.4, and the busy window of R106) are noted
+        for the report to send.
+
+        The window (its busy CPU, in-flight time and admitted bindings) is
+        read first and taken only once its charges are worked out
+        (``_take_window``): a failure on the way leaves all of it for the
+        next report, never lost.
+
+        Residuals: on Windows, a child process that starts and exits between
+        two samples is not measured, and on Linux a direct child reaped
+        between two samples is not either (both under-charge); and a node can
+        skew the split among one engine's callers through the in-process
+        weights, within the per-control bound.
         """
         from ai.account import account
 
@@ -1385,7 +2087,9 @@ class TaskMetrics:
             deltas[key] = {name: now[name] - control.seen.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
             control.seen = now
 
-        # Step 2: usage added from outside the snapshot, at the rates
+        # Step 2: usage added from outside the snapshot, at the rates. What is
+        # posted here comes off the owner's lines of a private engine, so no
+        # metered name is charged twice (_less_attributed)
         for control in self._controls.values():
             if control.timers or control.counters:
                 extra = TraceUsage(
@@ -1399,32 +2103,120 @@ class TaskMetrics:
                 if tokens:
                     self.usage_sink.post(control.attribution, tokens, requests=0)
                     self._show(control, extra, priced)
+                    self._attribute_posted(control.attribution, tokens)
                 control.timers, control.counters = {}, {}
 
-        # Step 3: the engine's own CPU since the last report; before its
-        # starting point it is startup, taken as seen and never charged
+        # Step 3: the window's billable CPU (the busy samples'), and the
+        # controls' in-flight time and admitted bindings in it, all from the
+        # server's own records: read now, taken below once the charges are
+        # worked out
+        busy_ms = self._busy_cpu_ms
+        in_flight_ms, requests = self._read_window()
+        # A control the server admitted a binding for, or forwarded a frame
+        # of, is known by its own attribution, though none of its trees has
+        # reached a snapshot yet
+        for key in {*in_flight_ms, *requests}:
+            if key not in deltas and self._known_control(key) is not None:
+                deltas[key] = {name: 0.0 for name in CONST_SPLIT_TIMERS}
+
+        # Step 4: the health lines, diagnostics only, from the engine block
+        self._note_health(deltas)
+
+        # Step 5: one payer (a @spec run, a listener, a scan) takes all of the
+        # window's billable CPU; its requests are counted with no tokens
+        if self.debit_remainder:
+            self._take_window(busy_ms, in_flight_ms, requests)
+            self._owner_cpu_ms += busy_ms
+            for key, count in requests.items():
+                self._post_requests(key, count)
+            return
+
+        # Step 6: a shared engine: S split by thread CPU (the controls' and
+        # the unclaimed trees'). A tree nobody has claimed yet weighs in by
+        # what it measured since it was last weighed: its share is reserved,
+        # posted to its control when the claim lands (_settle_claim), or
+        # charged to nobody when the tree is given up (_give_up)
+        trees = self._unclaimed_trees()
+        tree_weights: Dict[int, float] = {}
+        tree_weighed: Dict[int, float] = {}
+        for trace_id, timers in trees.items():
+            seen = self._weighed.get(trace_id, {}).get('cpu_thread', 0.0)
+            tree_weights[trace_id] = max(0.0, timers.get('cpu_thread', 0.0) - seen)
+            tree_weighed[trace_id] = max(seen, timers.get('cpu_thread', 0.0))
+        # A control's thread CPU weighs only in a window it had a request in
+        # flight in: a figure a node posts for a control with nothing in
+        # flight moves no charge onto it
+        weights = {
+            key: max(0.0, delta['cpu_thread']) if in_flight_ms.get(key, 0.0) > 0 else 0.0
+            for key, delta in deltas.items()
+        }
+        if sum(weights.values()) + sum(tree_weights.values()) <= 0:
+            # No request measured any thread CPU: the server's in-flight time
+            # names the payers. A tree's request is its control's, so the
+            # trees weigh nothing here
+            weights = {key: in_flight_ms.get(key, 0.0) for key in deltas}
+            tree_weights = {trace_id: 0.0 for trace_id in tree_weights}
+        total_weight = sum(weights.values()) + sum(tree_weights.values())
+        shares = {
+            key: busy_ms * weight / total_weight for key, weight in weights.items() if weight > 0 and total_weight > 0
+        }
+        shares = self._bounded(shares, weights)
+
+        # Step 7: the charges are worked out: the window is taken, then posted
+        self._take_window(busy_ms, in_flight_ms, requests)
+        for trace_id, cpu_thread in tree_weighed.items():
+            self._weighed.setdefault(trace_id, {})['cpu_thread'] = cpu_thread
+        for key in deltas:
+            ms = shares.get(key, 0.0)
+            count = requests.get(key, 0)
+            if ms > 0 and rate > 0:
+                self._post_cpu_share(self._controls[key], ms, rate, requests=count)
+            elif count > 0:
+                self._post_requests(key, count)
+        # A control's requests with no entry and no attribution: not silent
+        for key, count in requests.items():
+            if key not in deltas:
+                self._post_requests(key, count)
+        # What each tree holds from this window: its reserved share, posted to
+        # its claimer when the claim lands, charged to nobody if it never does
+        for trace_id, weight in tree_weights.items():
+            held = busy_ms * weight / total_weight if weight > 0 and total_weight > 0 else 0.0
+            if held > 0:
+                self._reserved[trace_id] = self._reserved.get(trace_id, 0.0) + held
+
+    def _note_health(self, deltas: Dict[str, Dict[str, float]]) -> None:
+        """
+        Note the health lines of the window for the report to send, from the engine block.
+
+        Diagnostics only, never a charge: the engine block is reported from
+        inside the engine process. Nothing is judged before the block's
+        starting point (the first figures once the pipeline was up), nor by
+        a node engine that reports no block.
+
+        Args:
+            deltas: What each control's requests measured in the window
+                (``cpu_thread``, ``cpu_child``).
+        """
         engine = self._engine_cpu_since_report()
         if engine is None:
-            return False
+            return
         unheld = self._unheld_since_report()
         if not self._cpu_started:
-            return True
+            return
         busy, children = engine
         used = busy + children
 
-        # Step 3a: the busy window (R106), a diagnostic only: busy CPU the
-        # engine counted while it held no pipe for a request. On an engine
-        # whose every pipe is a request's, that is a pipe nobody put back
-        # keeping the window open, its idle CPU counted as busy. A listener's
-        # or a scan's engine takes pipes of its own, and is not judged
+        # The busy window (R106): busy CPU the engine counted while it held no
+        # pipe for a request. On an engine whose every pipe is a request's,
+        # that is a pipe nobody put back keeping the window open, its idle CPU
+        # counted as busy. A listener's or a scan's engine takes pipes of its
+        # own, and is not judged
         if not self._own_pipes and unheld > CONST_HEALTH_MIN_UNHELD_MS:
             self._unheld = {'unheldBusyMs': round(unheld, 1), 'engineCpuMs': round(used, 1)}
 
-        # Step 4: how much of it the requests measured (their threads and
-        # children), on any engine: a shape that measures little does most of
-        # its work where no stopwatch or child link reaches. A diagnostic
-        # only: the requests' child figures (direct) charge nothing, here or
-        # in the split below
+        # How much of it the requests measured (their threads and children),
+        # on any engine: a shape that measures little does most of its work
+        # where no stopwatch or child link reaches
         direct = sum(max(0.0, delta['cpu_child']) for delta in deltas.values())
         measured = direct + sum(max(0.0, delta['cpu_thread']) for delta in deltas.values())
         if used > CONST_HEALTH_MIN_ENGINE_MS and measured < used * CONST_HEALTH_MIN_MEASURED:
@@ -1434,77 +2226,22 @@ class TaskMetrics:
                 'measured': round(measured / used, 3),
             }
 
-        # Step 5: one payer (a @spec run, a listener, a scan) takes all of the
-        # engine's CPU that counts: its own CPU while at least one pipe was out
-        # (rule 4, on a private listener engine too: its connection loop
-        # between bindings is not charged) and all of its children's
-        if self.debit_remainder:
-            self._owner_cpu_ms += used
-            return True
+    def _attribute_posted(self, usage: TraceUsage, tokens: Dict[str, float]) -> None:
+        """
+        Count tokens just posted to a caller as attributed: they come off a private engine's owner lines.
 
-        # Step 6: a shared engine: the busy CPU and all of the children's CPU,
-        # as the engine block reports them, split by thread-CPU share
-        # (hold-time share when none was measured). A request's children's CPU
-        # is split with the rest by the same weights, not charged to the
-        # request that ran the child: the per-trace child figure is reported
-        # from inside the engine process, where node code can forge it (on its
-        # own trace or another caller's), so it moves no charge either way.
-        # A window with any weight charges its whole busy plus children; one
-        # with none charges it to nobody (an undercount until R190 v3 names a
-        # payer from held-binding time). The engine block and the weights are
-        # in-process figures too, closed by the server's own measurement
-        # (R190 v3)
-        trees = self._unclaimed_trees()
-        rest = busy + children
-        # A tree nobody has claimed yet weighs in the split like a control,
-        # by what it measured since it was last weighed: its share is
-        # reserved, posted to its control when the claim lands
-        # (_settle_claim), or charged to this window's callers when the tree
-        # is given up (_give_up)
-        tree_deltas: Dict[int, Dict[str, float]] = {}
-        for trace_id, timers in trees.items():
-            weighed = self._weighed.setdefault(trace_id, {})
-            tree_deltas[trace_id] = {
-                name: max(0.0, timers.get(name, 0.0) - weighed.get(name, 0.0)) for name in ('cpu_thread', 'hold_time')
-            }
-            for name in ('cpu_thread', 'hold_time'):
-                weighed[name] = max(weighed.get(name, 0.0), timers.get(name, 0.0))
-        weights = {key: max(0.0, delta['cpu_thread']) for key, delta in deltas.items()}
-        tree_weights = {trace_id: delta['cpu_thread'] for trace_id, delta in tree_deltas.items()}
-        if sum(weights.values()) + sum(tree_weights.values()) <= 0:
-            weights = {key: max(0.0, delta['hold_time']) for key, delta in deltas.items()}
-            tree_weights = {trace_id: delta['hold_time'] for trace_id, delta in tree_deltas.items()}
-        total_weight = sum(weights.values()) + sum(tree_weights.values())
-        for key in deltas:
-            ms = rest * weights[key] / total_weight if total_weight > 0 else 0.0
-            if ms > 0 and rate > 0:
-                self._post_cpu_share(self._controls[key], ms, rate)
-        # What each tree holds from this window (its reserved share): a tree given up is the engine's own work,
-        # split over the other parties of the windows it ran in (_give_up), never over a later window's. With no
-        # other unclaimed tree weighed here those parties are this window's controls alone and never change, so
-        # each control's part is noted now, summed per control (_owed); beside other unclaimed trees, whose claims
-        # may land later, it is noted by window with the window's parties (R238)
-        self._window_seq += 1
-        window = self._window_seq
-        controls = {key: weight for key, weight in weights.items() if weight > 0}
-        weighed = {trace_id: weight for trace_id, weight in tree_weights.items() if weight > 0}
-        control_total = sum(controls.values())
-        noted = False
-        for trace_id, weight in tree_weights.items():
-            held = rest * weight / total_weight if weight > 0 and total_weight > 0 else 0.0
-            if held <= 0:
-                continue
-            self._reserved[trace_id] = self._reserved.get(trace_id, 0.0) + held
-            if any(other != trace_id for other in weighed):
-                self._held.setdefault(trace_id, {})[window] = held
-                noted = True
-            elif control_total > 0:
-                owed = self._owed.setdefault(trace_id, {})
-                for key, control_weight in controls.items():
-                    owed[key] = owed.get(key, 0.0) + held * control_weight / control_total
-        if noted:
-            self._windows[window] = {'controls': controls, 'trees': weighed}
-        return True
+        Only usage the sink actually queues counts (``has_payer``, as
+        ``UsageSink.post`` decides): usage it drops for want of an org is
+        charged to nobody, so taking it off the owner too would leave it unpaid.
+
+        Args:
+            usage: The attribution the tokens were posted under.
+            tokens: Tokens per resource, as posted.
+        """
+        if not has_payer(usage):
+            return
+        for resource, amount in tokens.items():
+            self._attributed[resource] = self._attributed.get(resource, 0.0) + float(amount)
 
     def _less_attributed(self, totals: List[Tuple[str, str, float]]) -> List[Tuple[str, str, float]]:
         """
@@ -1535,52 +2272,77 @@ class TaskMetrics:
         (not an incremental delta), so repeated calls update the row in-place.
 
         In OSS mode (no SaaS extension), ``account.apply_debit()`` is a no-op.
+
+        The report's figures are worked out first (``_prepare_report``), then
+        written (``_write_report``). The monitoring loop runs the two apart,
+        the writes beside sampling (``_monitoring_loop``); the final report
+        and the tests run them together here.
         """
+        await self._write_report(self._prepare_report())
+
+    def _prepare_report(self) -> ReportWrites:
+        """
+        Work out one billing report under the metrics lock: settle, split and post, and say what to write.
+
+        Every charge is taken here, synchronously: the trees made final, the
+        engine CPU split and posted to the usage sink (in memory), the task
+        tokens, the health lines, and the owner's cumulative debit lines.
+        Nothing here waits on the ledger.
+
+        Returns:
+            The report's writes, for ``_write_report``.
+        """
+        writes = ReportWrites()
+
         # ── The engine's CPU since the last report ──────────────────────
-        # Charged from the node engine's own figures: all of it to a private
-        # engine's owner (the line below), split across the controls of a
-        # shared one (posted to their usage rows here)
+        # The server's own measurement of the busy samples: all of it to a
+        # private engine's owner (the line below), split across the controls
+        # of a shared one (posted to their usage rows here)
         try:
-            from_engine = self._bill_cpu()
+            # A tree the server ended whose wait for the engine's last copy is
+            # over is final first: its GPU is posted, its figures its control's
+            self._settle_trees()
+            self._bill_cpu()
             # Everything a control that released the engine used is posted
             # now: its entry goes (never after a split that failed part way)
             self._prune_controls()
         except Exception as e:
             error(f'[TaskMetrics] Error splitting the engine CPU: {e}')
-            from_engine = False
 
         # ── The task's tokens, as this report billed them ───────────────
         # The split moved the billed CPU: the status, the debit's context and
         # the final audit read the tokens, so they catch up now rather than
         # at the next snapshot or sample, which the final report never gets
-        if from_engine:
-            try:
-                self._update_tokens()
-            except Exception as e:
-                error(f'[TaskMetrics] Error updating the task tokens: {e}')
+        try:
+            self._update_tokens()
+        except Exception as e:
+            error(f'[TaskMetrics] Error updating the task tokens: {e}')
 
         # ── The health lines (plan 4.4; the busy window, R106) ──────────
         health, self._health = self._health, None
         unheld, self._unheld = self._unheld, None
-        for kind, line in (('cpu_measured', health), ('cpu_busy_unheld', unheld)):
-            if line is not None and self._ops is not None:
-                try:
-                    await self._ops(kind, line)
-                except Exception as e:
-                    error(f'[TaskMetrics] Error sending the CPU health line {kind}: {e}')
+        writes.lines = [
+            (kind, line) for kind, line in (('cpu_measured', health), ('cpu_busy_unheld', unheld)) if line is not None
+        ]
 
         # ── Build cumulative token totals ────────────────────────────────
         # All values are already converted to tokens by _update_tokens().
         # Each entry is (resource_bucket, description, amount).
-        # Infrastructure metrics (cpu, gpu) bill against 'tokens'; custom
-        # counters may bill against their own resource bucket. Memory is not
-        # charged.
-        if from_engine:
-            from ai.account import account
+        # Infrastructure metrics (cpu, gpu) bill against 'tokens'; a metered
+        # name of its own (the egress proxy's) against its own resource
+        # bucket. Memory is not charged.
+        from ai.account import account
 
-            owner_cpu = round(self._owner_cpu_ms * account.get_billing_rates().get('cpu_compute', 0.0), 1)
-        else:
-            owner_cpu = self._status.tokens.cpu_utilization
+        # Rates that cannot be read price no owner line: the rows keep what
+        # the last report wrote and the next report replaces them. Never
+        # raised past here, so the usage writes (and, at the engine's end,
+        # the carrier) still run
+        try:
+            cpu_rate: Optional[float] = account.get_billing_rates().get('cpu_compute', 0.0)
+        except Exception as e:
+            error(f'[TaskMetrics] Error reading the billing rates: the owner debit is not written this report: {e}')
+            cpu_rate = None
+        owner_cpu = round(self._owner_cpu_ms * (cpu_rate or 0.0), 1)
         token_totals: list[tuple[str, str, float]] = [
             ('tokens', 'gpu_memory', self._status.tokens.gpu_memory),
             ('tokens', 'gpu_inference', self._status.tokens.gpu_inference),
@@ -1589,12 +2351,13 @@ class TaskMetrics:
         for counter_name, counter_tokens in self._status.tokens.custom.items():
             token_totals.append((counter_name, counter_name, counter_tokens))
         # A caller's request is charged once: what the usage sink posted to the
-        # callers' usage rows (hold time, bytes, the trees' GPU time) comes off
-        # the engine owner's cumulative debit, per resource (dashboard totals
-        # above stay engine-wide). The CPU line is the owner's whole: no
-        # request's row carries the CPU of an engine with an owner, so the
-        # requests' GPU tokens, which share its 'tokens' resource, come off
-        # the GPU lines only
+        # callers' usage rows (the trees' GPU time, the egress proxy's usage)
+        # comes off the engine owner's cumulative debit, per resource
+        # (dashboard totals above stay engine-wide). A metered name's line is
+        # what was posted under it, so it always comes to zero. The CPU line
+        # is the owner's whole: no request's row carries the CPU of an engine
+        # with an owner, so the requests' GPU tokens, which share its 'tokens'
+        # resource, come off the GPU lines only
         token_totals = [('tokens', 'cpu_utilization', owner_cpu)] + self._less_attributed(token_totals)
         # ── Debug logging ────────────────────────────────────────────────
         try:
@@ -1620,30 +2383,51 @@ class TaskMetrics:
         # The account singleton dispatches to the SaaS implementation (UPSERT
         # into credit_ledger) or the OSS no-op depending on the active edition.
         # A SHARED engine writes NO owner debit: it has no single owner. Its
-        # CPU was split across its controls above (its busy CPU and its
-        # children's together, by thread-CPU share). A request's own figures
-        # (its GPU, its hold, its bytes, any custom metric) charge nothing
-        # there until R190 v3's server-measured allow-list (_trace_priced).
-        # What no control can carry (CPU in a window no request ran in) is
-        # charged to nobody.
-        if not self.debit_remainder or not self.org_id or not token_totals:
-            return
+        # server-measured busy CPU was split across its controls above, and a
+        # request's GPU was posted to its own caller (_trace_priced). What no
+        # control can carry (CPU over every control's bound) is charged to
+        # nobody.
+        if not self.debit_remainder or not self.org_id or not token_totals or cpu_rate is None:
+            return writes
+        writes.debits = token_totals
+        writes.context = {
+            'task_id': self.task_id,
+            'pipeline': self.pipeline_name,
+            'source': self.source_name,
+            'client_id': self.client_id,
+            'duration_seconds': round(self._duration_seconds, 1),
+            'tokens_total': round(self._status.tokens.total, 2),
+            # The app the engine's spec run was started for (None for
+            # none), as the usage rows carry it
+            'app_id': self.app_id or None,
+        }
+        return writes
 
+    async def _write_report(self, writes: ReportWrites) -> None:
+        """
+        Send what one report worked out: its ops lines, then the owner's cumulative debit lines.
+
+        Each failure is logged and the rest go on; a debit line that failed is
+        replaced by the next report's (each is a cumulative total).
+
+        Args:
+            writes: The report's writes (``_prepare_report``).
+        """
+        for kind, line in writes.lines:
+            if self._ops is None:
+                break
+            try:
+                await self._ops(kind, line)
+            except Exception as e:
+                error(f'[TaskMetrics] Error sending the CPU health line {kind}: {e}')
+
+        if not writes.debits:
+            return
         try:
             from ai.account import account
 
-            context = {
-                'task_id': self.task_id,
-                'pipeline': self.pipeline_name,
-                'source': self.source_name,
-                'client_id': self.client_id,
-                'duration_seconds': round(self._duration_seconds, 1),
-                'tokens_total': round(self._status.tokens.total, 2),
-                # The app the engine's spec run was started for (None for
-                # none), as the usage rows carry it
-                'app_id': self.app_id or None,
-            }
-            for resource, description, amount in token_totals:
+            context = writes.context
+            for resource, description, amount in writes.debits:
                 # A line attribution brought to zero still REPLACES the row an
                 # earlier report wrote, else the owner keeps paying what the
                 # caller was charged meanwhile
@@ -1683,6 +2467,15 @@ class TaskMetrics:
         Samples CPU, memory, and GPU metrics at configured interval until
         stop signal is received. Updates are written directly into the
         status metrics dict and protected by metrics lock.
+
+        A billing report due is worked out under the lock with the sample
+        (``_prepare_report``: every charge taken there, once) and its writes
+        go out on a task of their own (``_send_report``), so a slow ledger
+        never stops sampling: a sample spanning a stall would count the
+        stall's idle CPU as busy. One report's writes at a time: a report due
+        while the last one's writes are still out waits for them, so a
+        cumulative debit line is never overtaken by an older one and the
+        sink has one flush at a time.
         """
         last_sample_time = time.time()
 
@@ -1718,19 +2511,22 @@ class TaskMetrics:
                     # values in place, which are not billed again
                     if self._sampler is None or reading is not None:
                         self._accumulate_sample(interval)
+                    self._last_sample_time = current_time
 
-                    # Check if 5 minutes have elapsed since last billing report
+                    # A report is due (the interval since the last one) and the
+                    # last one's writes are through: worked out now, written beside
+                    sending = self._report_task is not None and not self._report_task.done()
                     time_since_last_report = current_time - self._last_report_time
-                    if time_since_last_report >= self._report_interval_seconds:
+                    if time_since_last_report >= self._report_interval_seconds and not sending:
+                        # Updated whatever the report does, to avoid continuous retry
+                        self._last_report_time = current_time
                         try:
-                            await self._report_to_billing_system()
-                            await self.usage_sink.flush()
-                            self._last_report_time = current_time
+                            writes = self._prepare_report()
                         except Exception as e:
                             # Log error but don't crash monitoring loop
-                            debug(f'[TaskMetrics] Error sending billing report: {e}')
-                            # Still update report time to avoid continuous retry
-                            self._last_report_time = current_time
+                            debug(f'[TaskMetrics] Error preparing billing report: {e}')
+                        else:
+                            self._report_task = asyncio.create_task(self._send_report(writes))
 
                 last_sample_time = current_time
 
@@ -1749,12 +2545,58 @@ class TaskMetrics:
             except asyncio.TimeoutError:
                 continue  # Continue monitoring
 
+    async def _send_report(self, writes: ReportWrites) -> None:
+        """
+        A periodic report's writes, outside the metrics lock: the owner's debit, the usage sink's flush, the refusals.
+
+        Args:
+            writes: What the report worked out (``_prepare_report``).
+        """
+        try:
+            await self._write_report(writes)
+            await self.usage_sink.flush()
+            await self._send_refused()
+        except Exception as e:
+            # Log error but don't crash monitoring: what is unwritten waits in the sink
+            debug(f'[TaskMetrics] Error sending billing report: {e}')
+
+    async def _finish_report_task(self) -> None:
+        """
+        Let a periodic report's writes still under way finish, for ``CONST_METRICS_STOP_TIMEOUT`` at most.
+
+        Past that they are cancelled: a debit line not written is replaced by
+        the final report's (a cumulative total), and an increment whose write
+        was cut off stays unanswered under its own id, retried by the final
+        flush without being added twice.
+        """
+        task, self._report_task = self._report_task, None
+        if task is None or task.done():
+            return
+        done, _ = await asyncio.wait({task}, timeout=CONST_METRICS_STOP_TIMEOUT)
+        if task in done:
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
     def _merge_traces(self, traces: Dict[str, Dict[str, Any]]) -> None:
         """
-        Take the snapshot's per-tree buckets: cumulative while a tree is open, final when it closed.
+        Take the snapshot's per-tree buckets: cumulative running totals, kept at their highest.
 
-        A closed tree is converted to tokens at the rates and posted to the
-        usage sink as one request of its paying unit (plan 8.2), then dropped.
+        A tree is final when the server ended its binding (``end_tree``) and
+        the engine's own final copy has arrived, or the wait for it is over
+        (``_settle_trees``): its GPU is then converted at the rates and
+        posted to the usage sink under its paying unit (plan 8.2), and it is
+        dropped. The ``closed`` mark a copy carries closes nothing by itself
+        (R327): the engine writes every snapshot from its own metrics module
+        (R389), but node code runs in that process and can still reach the
+        module's private state, so it only says no later copy of that tree
+        will come. Nothing in a copy tells the engine's own mark from a
+        forged one; a later copy does (the engine never sends a tree again
+        after its real last copy), so a copy of a final tree that carries
+        more than was posted is booked then (``_top_up``).
 
         Args:
             traces: ``{traceId: {'timers', 'counters', 'closed'}}`` from the engine.
@@ -1768,9 +2610,12 @@ class TaskMetrics:
             if self._take_bucket(trace_id, bucket):
                 self._unclaimed.pop(trace_id, None)
             elif bucket.get('closed'):
-                # Nobody has claimed the tree yet: a closed bucket waits for
-                # the claim (a borrowed tool pipe's arrives with the tool
-                # response)
+                # Nobody has claimed the tree yet: its last copy waits for the
+                # claim (a borrowed tool pipe's arrives with the tool
+                # response). Forged on a tree a claim is still to come for,
+                # the mark only starts that wait early (a claim later than
+                # the grace then finds the tree given up: its reserved share
+                # is charged to nobody, never to another caller)
                 self._orphans[trace_id] = (bucket, time.time())
                 self._unclaimed.pop(trace_id, None)
             elif trace_id not in self._orphans:
@@ -1780,6 +2625,143 @@ class TaskMetrics:
                 held = self._unclaimed.setdefault(trace_id, {})
                 for name in CONST_SPLIT_TIMERS:
                     held[name] = max(float(timers.get(name, 0.0)), held.get(name, 0.0))
+        # The trees the server ended whose final copy is in now
+        self._settle_trees()
+
+    def end_tree(self, trace_id: int) -> None:
+        """
+        The server ended the binding a request tree runs under (``TaskEngine.end_binding``): the tree is final (R327).
+
+        From the server's own record of which tree a binding opened, never
+        from the snapshot: a tree closes only here, so a ``closed`` mark a
+        node forges on any tree closes nothing. The tree's figures are taken
+        as final once the engine's own last copy of it has arrived (it marks
+        that copy closed), or once ``CONST_ENDED_TREE_SECONDS`` pass with no
+        copy of it, so figures still on their way are counted, once. A mark
+        forged before the engine's last copy makes the tree final early, but
+        drops nothing: that last copy, arriving after, is booked for what it
+        adds (``_top_up``).
+
+        Args:
+            trace_id: The engine's bare traceId of the binding's tree.
+        """
+        # A tree already final (or given up) is done: an end that comes after is nothing
+        if trace_id in self._closed_trees:
+            return
+        self._ending[trace_id] = max(time.time(), self._ending.get(trace_id, 0.0))
+        # Its last copy already in: final now (the rest wait for the next snapshot or report, _settle_trees)
+        if trace_id in self.traces and trace_id in self._engine_final:
+            self._finalize_tree(trace_id)
+
+    def _settle_trees(self, final: bool = False) -> None:
+        """
+        Take the final figures of every tree the server ended that is ready: its last copy is in, or its wait is over.
+
+        A tree the server ended that nobody has claimed yet waits for its
+        claim (``_orphans``, ``_unclaimed``); one no copy of was ever seen is
+        forgotten after the wait.
+
+        Args:
+            final: The engine is ending: no later copy can come, so every
+                claimed tree is final now, the server's end or not.
+        """
+        now = time.time()
+        if final:
+            for trace_id in list(self.traces):
+                self._finalize_tree(trace_id)
+            return
+        for trace_id, since in list(self._ending.items()):
+            waited = now - since >= CONST_ENDED_TREE_SECONDS
+            if trace_id in self.traces:
+                if trace_id in self._engine_final or waited:
+                    self._finalize_tree(trace_id)
+            elif waited and trace_id not in self._orphans and trace_id not in self._unclaimed:
+                del self._ending[trace_id]
+                self._engine_final.discard(trace_id)
+
+    def _finalize_tree(self, trace_id: int) -> None:
+        """
+        A claimed tree is final: post what ``_trace_priced`` charges for it, keep its split figures with its control, drop it.
+
+        Its GPU figures at the rates, on every engine, counting no request
+        (the server counts those, one per binding it admitted). Its split
+        timers stay with its control for the shared engine's CPU split. Its
+        figures as posted are kept while a late copy can arrive, so a copy
+        with more on it is booked for what it adds (``_top_up``).
+
+        Args:
+            trace_id: The engine's bare traceId of a tree in ``traces``.
+        """
+        usage = self.traces.pop(trace_id, None)
+        self._ending.pop(trace_id, None)
+        self._engine_final.discard(trace_id)
+        if usage is None:
+            return
+        control = self._control(usage)
+        priced = self._trace_priced(usage)
+        tokens = self._by_resource(priced)
+        self.usage_sink.post(usage, tokens, requests=0)
+        self._show(control, usage, priced)
+        self._attribute_posted(usage, tokens)
+        # Its final split figures stay with its control for the reports to come
+        for name in CONST_SPLIT_TIMERS:
+            control.closed[name] = control.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
+        self._remember_closed(trace_id)
+        # A copy of its own, so nothing else that holds the accumulator moves it
+        self._final_usage[trace_id] = replace(usage, timers=dict(usage.timers), counters=dict(usage.counters))
+
+    def _top_up(self, trace_id: int, bucket: Dict[str, Any]) -> None:
+        """
+        A copy of a tree already final: book what it carries beyond the figures posted, once (R327).
+
+        The engine sends a tree's real last copy once and never sends the
+        tree again, and nothing in a copy tells that copy from a forged one
+        (``rocketlib.monitorMetrics`` takes no snapshot from node code since
+        R389, but node code can still reach the metrics module's private
+        state in the same process). A
+        forged ``closed`` copy arriving before the server ends the binding
+        makes the tree final at the end, before the engine's last copy is
+        in; that copy arrives after, and what it adds (the GPU booked since
+        the forged copy) is posted here to the same caller, at the rates now,
+        instead of dropped. An older copy (built before the close, sent
+        after) carries no more than was posted and adds nothing; a figure only
+        ever rises, so each part is booked once. Its split timers' rise joins
+        its control's closed figures for the next split.
+
+        Args:
+            trace_id: The engine's bare traceId of a final tree.
+            bucket: The late copy (``{'timers', 'counters', 'closed'}``).
+        """
+        final = self._final_usage.get(trace_id)
+        if final is None:
+            # Given up, or past the window: nothing of it is booked again
+            return
+        timers = {str(k): float(v) for k, v in (bucket.get('timers') or {}).items()}
+        risen = {name: ms for name, ms in timers.items() if ms > float(final.timers.get(name, 0.0))}
+        if not risen:
+            return
+        # What was posted for it and what it comes to now, both at today's
+        # rates: the difference is what the copy adds. The risen figures are
+        # kept only once priced, so a pricing failure leaves the next copy to
+        # book them
+        grown = replace(final, timers={**final.timers, **risen})
+        before = {name: amount for name, _resource, amount in self._trace_priced(final)}
+        added = [
+            (name, resource, round(amount - before.get(name, 0.0), 4))
+            for name, resource, amount in self._trace_priced(grown)
+        ]
+        added = [(name, resource, amount) for name, resource, amount in added if amount > 0]
+        self._final_usage[trace_id] = grown
+        control = self._control(grown)
+        tokens = self._by_resource(added)
+        if tokens:
+            self.usage_sink.post(grown, tokens, requests=0)
+            self._show(control, grown, added)
+            self._attribute_posted(grown, tokens)
+        for name in CONST_SPLIT_TIMERS:
+            rise = float(grown.timers.get(name, 0.0)) - float(final.timers.get(name, 0.0))
+            if rise > 0:
+                control.closed[name] = control.closed.get(name, 0.0) + rise
 
     def _unclaimed_trees(self) -> Dict[int, Dict[str, float]]:
         """
@@ -1798,9 +2780,6 @@ class TaskMetrics:
         """
         A tree's claim landed: post its reserved share to its control, and never weigh what was weighed again.
 
-        In every window it ran in, it is its control from now on: a tree of
-        that window given up later is split with that control (_give_up).
-
         Args:
             trace_id: The engine's bare traceId.
             control: The control that claimed it.
@@ -1810,13 +2789,6 @@ class TaskMetrics:
         # already weighed for it is counted as seen, so it is not weighed twice
         for name, ms in (self._weighed.pop(trace_id, None) or {}).items():
             control.seen[name] = control.seen.get(name, 0.0) + ms
-        self._held.pop(trace_id, None)
-        self._owed.pop(trace_id, None)
-        for parties in self._windows.values():
-            weight = parties['trees'].pop(trace_id, None)
-            if weight is not None:
-                parties['controls'][key] = parties['controls'].get(key, 0.0) + weight
-        self._forget_windows()
         reserved = self._reserved.pop(trace_id, 0.0)
         if reserved <= 0:
             return
@@ -1824,81 +2796,43 @@ class TaskMetrics:
         from ai.account import account
 
         rate = account.get_billing_rates().get('cpu_compute', 0.0)
-        if rate > 0:
+        # Held to the control's bound like any share; what it cannot take is charged to nobody
+        reserved = self._bounded({key: reserved}, {key: 1.0}).get(key, 0.0)
+        if rate > 0 and reserved > 0:
             self._post_cpu_share(control, reserved, rate)
 
     def _give_up(self, trace_id: int) -> None:
         """
-        Nobody will claim a tree: it is the engine's own work, split over the other parties of the windows it ran in.
+        Nobody claimed a tree by its grace (or the engine is ending): the share reserved for it is charged to nobody.
 
-        What each window held for it (the share reserved for it, which
-        includes its weight's part of that window's children's CPU) is split
-        over that window's other parties by their weights in that window
-        (_bill_cpu), never over a later window's, whose parties were not
-        there. A control is charged its part now. A tree nobody has claimed
-        yet takes its part into its reserved share (its claimer pays it) and
-        into what that window holds for it (split again if it is given up
-        too). A tree claimed since counts as its control (_settle_claim), so
-        when a claim lands does not change who pays. A window with no other
-        party charges it to nobody, as _bill_cpu charges CPU with nobody to
-        split it.
+        A tree nobody claimed may be another caller's request whose claim was
+        lost (a tool call whose response never reached the server, so its
+        ``traceId`` never named its caller), or the engine's own work: the
+        server cannot tell which, so no caller pays for it. Charging it to the
+        other controls of the windows it ran in (within their bound) would
+        bill one caller for another caller's tool call. Its reserved share
+        (its weight's part of those windows' busy and children's CPU) is
+        dropped, as ``_bill_cpu`` charges CPU no control can carry to nobody.
 
         Args:
             trace_id: The engine's bare traceId.
         """
-        # Step 1: what was held for it, and its place in every window, go
+        # What was held for it goes; an end the server sent for it is done
         self._reserved.pop(trace_id, None)
         self._weighed.pop(trace_id, None)
-        held = self._held.pop(trace_id, None) or {}
-        for parties in self._windows.values():
-            parties['trees'].pop(trace_id, None)
+        self._ending.pop(trace_id, None)
+        self._engine_final.discard(trace_id)
         # A late copy of its bucket is a copy of a tree already settled: never taken, so never billed again
         self._remember_closed(trace_id)
 
-        # Step 2: what its windows alone with controls noted they owe, then each overlapping window's part split
-        # over its other parties: the controls' parts owed now, the trees' carried
-        owed: Dict[str, float] = dict(self._owed.pop(trace_id, None) or {})
-        for window, ms in held.items():
-            parties = self._windows.get(window)
-            total = sum(parties['controls'].values()) + sum(parties['trees'].values()) if parties else 0.0
-            if ms <= 0 or total <= 0:
-                continue
-            for key, weight in parties['controls'].items():
-                owed[key] = owed.get(key, 0.0) + ms * weight / total
-            for other, weight in parties['trees'].items():
-                part = ms * weight / total
-                self._reserved[other] = self._reserved.get(other, 0.0) + part
-                carried = self._held.setdefault(other, {})
-                carried[window] = carried.get(window, 0.0) + part
-        self._forget_windows()
-
-        # Step 3: the controls are charged their parts, at the rate in force now (not the window's: a rate that
-        # changed since moves only this late part, as a claim's reserved share does in _settle_claim)
-        if not owed:
-            return
-        from ai.account import account
-
-        rate = account.get_billing_rates().get('cpu_compute', 0.0)
-        if rate <= 0:
-            return
-        for key, ms in owed.items():
-            if ms > 0:
-                self._post_cpu_share(self._controls[key], ms, rate)
-
-    def _forget_windows(self) -> None:
-        """Forget the windows no unclaimed tree holds CPU from any more."""
-        held = {window for windows in self._held.values() for window in windows}
-        for window in [window for window in self._windows if window not in held]:
-            del self._windows[window]
-
     def _take_bucket(self, trace_id: int, bucket: Dict[str, Any]) -> bool:
         """
-        Merge one tree's bucket into its accumulator; post and drop it when closed.
+        Merge one tree's bucket into its accumulator, its figures kept at their highest.
 
-        A closed tree posts what ``_trace_priced`` charges for it: its figures
-        at the rates on a private engine, nothing on a shared one. Its
-        accumulator keeps the figures either way, and its split timers stay
-        with its control for the shared engine's CPU split.
+        Nothing is posted here: a tree is final only when the server ended
+        its binding (``end_tree``, ``_finalize_tree``). A copy the engine
+        marked closed is noted as its last one (``_engine_final``), and a
+        copy of a tree the server ended restarts that tree's wait for it.
 
         Args:
             trace_id: The engine's bare traceId.
@@ -1906,13 +2840,17 @@ class TaskMetrics:
 
         Returns:
             False when the tree has no owner yet (nothing taken); True when
-            taken, or when the tree already closed (a late copy, ignored).
+            taken, or when the tree already closed (a late copy: only what it
+            adds to the final figures is booked, ``_top_up``).
         """
         # Its final figures are already taken: this is an older copy, built
         # before the close and sent after it (snapshots have several
-        # writers). Taken, it would open the tree again, and its figures would
-        # join its control's split on top of the final ones
+        # writers), or the engine's own last copy after a forged mark made the
+        # tree final early. Taken, it would open the tree again, and its
+        # figures would join its control's split on top of the final ones; so
+        # only what it carries beyond them is booked (_top_up)
         if trace_id in self._closed_trees:
+            self._top_up(trace_id, bucket)
             return True
         usage = self.traces.get(trace_id)
         claimed = usage is None
@@ -1940,28 +2878,28 @@ class TaskMetrics:
         control = self._control(usage)
         if claimed:
             self._settle_claim(trace_id, control, usage.control_key)
+        # The engine's last copy of the tree (a mark node code can forge: it
+        # closes nothing, R327). An open copy after a marked one shows that
+        # mark was not the last, so the end waits for the next one; a copy of
+        # a tree the server ended means more may follow, so its wait starts
+        # again
         if bucket.get('closed'):
-            # Nothing on a shared engine: the tree's figures come from inside the engine process (_trace_priced)
-            priced = self._trace_priced(usage)
-            tokens = self._by_resource(priced)
-            self.usage_sink.post(usage, tokens)
-            self._show(control, usage, priced)
-            for resource, amount in tokens.items():
-                self._attributed[resource] = self._attributed.get(resource, 0.0) + float(amount)
-            # Its final split figures stay with its control for the reports to come
-            for name in CONST_SPLIT_TIMERS:
-                control.closed[name] = control.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
-            self.traces.pop(trace_id, None)
-            self._remember_closed(trace_id)
+            self._engine_final.add(trace_id)
+        else:
+            self._engine_final.discard(trace_id)
+        if trace_id in self._ending:
+            self._ending[trace_id] = max(self._ending[trace_id], time.time())
         return True
 
     def _remember_closed(self, trace_id: int) -> None:
-        """Remember a tree that is done (taken closed, or given up) while a late copy could still arrive; forget older ones."""
+        """Remember a tree that is done (final, or given up) while a late copy could still arrive; forget older ones."""
         now = time.time()
         self._closed_trees.add(trace_id)
         self._closed_order.append((now, trace_id))
         while now - self._closed_order[0][0] >= CONST_CLOSED_TREE_SECONDS:
-            self._closed_trees.discard(self._closed_order.popleft()[1])
+            forgotten = self._closed_order.popleft()[1]
+            self._closed_trees.discard(forgotten)
+            self._final_usage.pop(forgotten, None)
 
     def _adopt_orphans(self) -> None:
         """Attribute the closed buckets that arrived before their claim; drop those past the grace."""
@@ -1979,13 +2917,11 @@ class TaskMetrics:
         """
         One tree's usage as tokens per resource, at the current rates, as a closed tree posts it.
 
-        The same conversion ``_update_tokens`` applies engine-wide: a timer
-        or counter bills only against a ``metrics_conversions`` row of its
-        own name; GPU inference and memory bill under ``tokens`` like the
-        engine totals, every other metered key under its own resource. Each
-        metric's amount is rounded to 4 places before the sum (``_priced``),
-        as the status shows it. On a shared engine a tree's own figures
-        charge nothing (``_trace_priced``), so this is empty there.
+        A tree's own figures are priced for its GPU alone
+        (``_trace_priced``): GPU inference and memory bill under ``tokens``
+        like the engine totals, against the ``metrics_conversions`` row of
+        their own name. Each metric's amount is rounded to 4 places before
+        the sum (``_priced``), as the status shows it.
 
         Args:
             usage: The tree's accumulator.
@@ -1997,31 +2933,36 @@ class TaskMetrics:
 
     def _trace_priced(self, usage: TraceUsage) -> List[Tuple[str, str, float]]:
         """
-        What a request tree's own figures are charged: ``_priced`` on a private engine, nothing on a shared one.
+        What a request tree's own figures are charged: its GPU time and memory alone, on every engine.
 
-        Every figure a tree's bucket carries (its hold, its GPU time and
-        memory, its bytes, any custom timer or counter) is reported from
-        inside the engine process, where node code runs and can post any
-        figure on any trace, its own or another caller's (trace ids are
-        sequential). On a shared engine that would let one caller's node
-        charge the others, so a tree's figures charge NOTHING there until
-        R190 v3's allow-list of server-measured metrics; the tree's
-        accumulator still keeps them. A private engine's trees are its
-        owner's run: what a request posts comes off the owner's lines
-        (``_less_attributed``), unchanged. Neither the shared engine's CPU
-        split (``_bill_cpu``) nor the usage the egress proxy adds for a
-        control (``add_control_usage``, measured by the server) is a tree's
-        figure: both still charge.
+        Every figure a tree's bucket carries is reported from inside the
+        engine process, where node code runs. Its GPU figures
+        (``CONST_TREE_PRICED``) are booked by ``ai.common.models`` on the
+        calling request's own context (``metrics.add_time``), and nodes are
+        approved, so they charge the request's caller, on a private engine
+        and a shared one alike; ``metrics._add_time_to`` books no GPU onto a
+        named tree, only the engine binds a context to a tree, and the
+        engine writes each snapshot itself (R389), so no node can name a
+        neighbour's tree for it. Every
+        other figure (its hold, its bytes, a custom timer or counter, a
+        name the egress proxy also uses) is recorded in the accumulator and
+        never priced. On a private engine what a request posts comes off
+        the owner's GPU lines (``_less_attributed``). Neither the CPU
+        (``_bill_cpu``) nor the usage the egress proxy adds for a control
+        (``add_control_usage``) is a tree's figure.
 
         Args:
             usage: The tree's accumulator.
 
         Returns:
-            ``_priced``'s list on a private engine; an empty one on a shared engine.
+            ``_priced``'s list for the tree's GPU figures.
         """
-        if not self.debit_remainder:
-            return []
-        return self._priced(usage)
+        gpu = TraceUsage(
+            control_key=usage.control_key,
+            timers={name: ms for name, ms in usage.timers.items() if name in CONST_TREE_PRICED},
+            billing=usage.billing,
+        )
+        return self._priced(gpu)
 
     @staticmethod
     def _priced(usage: TraceUsage) -> List[Tuple[str, str, float]]:
@@ -2032,8 +2973,9 @@ class TaskMetrics:
         status shows of it (``_show``), so a status never shows an amount no
         post carried (R235): each name's amount is rounded to 4 places, and
         one that rounds to nothing is charged nothing and shown nowhere. A
-        GPU timer is posted under ``tokens``, every other metered name under
-        its own resource.
+        name off the allow-list (``is_billable``) is never priced, whatever
+        rate row matches it. A GPU timer is posted under ``tokens``, every
+        other metered name under its own resource.
 
         Args:
             usage: The tree's accumulator, or the usage added to a control.
@@ -2047,6 +2989,8 @@ class TaskMetrics:
         priced: List[Tuple[str, str, float]] = []
 
         def _add(name: str, resource: str, value: float) -> None:
+            if not is_billable(name):
+                return
             rate = rates.get(name, 0.0)
             if rate <= 0:
                 return
@@ -2149,6 +3093,8 @@ class TaskMetrics:
         Signals the monitoring task to stop and waits for it to complete.
         Sends a final billing report for any remaining incremental usage.
         All metrics and tokens are preserved until start_monitoring() is called again.
+        The last usage writes, and the hand-off of what they leave unwritten
+        to the carrier, run whatever the final report does (``_final_flush``).
         """
         if self._monitoring_task and not self._monitoring_task.done():
             self._stop_monitoring.set()
@@ -2161,24 +3107,105 @@ class TaskMetrics:
                 except asyncio.CancelledError:
                     pass
 
+        # A periodic report's writes still out finish first: the final
+        # report's cumulative debit lines are the last ones written, and the
+        # sink has one flush at a time
+        await self._finish_report_task()
+
         # Send final billing report on shutdown (captures any remaining incremental
         # usage), and the last request increments with it
         async with self._metrics_lock:
-            # A closed bucket still waiting for its claim is attributed now,
-            # before the owner's final report subtracts it
-            self._adopt_orphans()
-            # No claim can land after the final report: a tree still unclaimed
-            # is the engine's own work, and the share reserved for it goes to
-            # the callers of the windows it ran in
-            for trace_id in {*self._orphans, *self._unclaimed}:
-                self._give_up(trace_id)
-            self._orphans.clear()
-            self._unclaimed.clear()
-            await self._report_to_billing_system()
-            await self.usage_sink.flush()
+            try:
+                # The interval since the loop's last sample is billed as any other:
+                # its busy CPU is the run's last work, never left unsampled
+                await self._final_sample()
+                # A closed bucket still waiting for its claim is attributed now,
+                # before the owner's final report subtracts it
+                self._adopt_orphans()
+                # No claim can land after the final report: a tree still
+                # unclaimed is given up, its reserved share charged to nobody
+                for trace_id in {*self._orphans, *self._unclaimed}:
+                    self._give_up(trace_id)
+                self._orphans.clear()
+                self._unclaimed.clear()
+                # No later copy can come either: every claimed tree is final now,
+                # whether or not the server ended its binding (R327)
+                self._settle_trees(final=True)
+                await self._report_to_billing_system()
+            except Exception as e:
+                # What the sink holds is still written or carried on below: an operator must see what failed
+                error(f'[TaskMetrics] Error in the final billing report: {e}')
+            finally:
+                await self._final_flush()
 
         # Audit the final frozen usage totals for this task
         await self._audit_task_usage()
+
+    async def _final_flush(self) -> None:
+        """
+        The engine's last usage writes: tried at once whatever the backoff, then whatever is unwritten is carried on (R308).
+
+        The writes get ``CONST_USAGE_FINAL_FLUSH_SECONDS``: an engine's end
+        never waits on a ledger that is down. A write cut off by that wait
+        stays unanswered under its own id, so carrying it on never adds it
+        twice. What the sink still holds then goes to the server process's
+        carrier (``carry_unwritten``), which retries it until written: the
+        engine's end drops no usage.
+        """
+        try:
+            await asyncio.wait_for(self.usage_sink.flush(force=True), CONST_USAGE_FINAL_FLUSH_SECONDS)
+        except asyncio.TimeoutError:
+            debug('[TaskMetrics] The last usage writes did not finish in time: what is unwritten is carried on')
+        except Exception as e:
+            error(f'[TaskMetrics] Error writing the last usage: {e}')
+        await self._send_refused()
+        if self.usage_sink.waiting:
+            try:
+                carry_unwritten(self.usage_sink)
+            except Exception as e:
+                # Kept in this sink, unwritten: an operator must see it
+                error(f'[TaskMetrics] Usage not written by the end of the engine could not be carried on: {e}')
+
+    async def _send_refused(self) -> None:
+        """
+        Name every increment the ledger refused for good on the ops stream (``usage_refused``), once each.
+
+        The sink logged each and dropped it (``UsageSink._write``): this is
+        the line operations watch for usage that was charged to nobody.
+        """
+        for refused in self.usage_sink.take_refused():
+            if self._ops is None:
+                continue
+            try:
+                await self._ops('usage_refused', refused)
+            except Exception as e:
+                error(f'[TaskMetrics] Error sending the refused usage line for {refused["key"]}: {e}')
+
+    async def _final_sample(self) -> None:
+        """
+        One last sample at the engine's end, covering the interval since the monitoring loop's last one.
+
+        Taken only when the loop took a sample (that is its starting point),
+        and once. A runtime's sampler is read as the loop reads it, and no
+        reading bills nothing; a process that has already exited cannot be
+        read by psutil and measures nothing: an under-charge, never more.
+        """
+        last, self._last_sample_time = self._last_sample_time, None
+        if last is None:
+            return
+        try:
+            reading = await self._sampler.sample() if self._sampler is not None else None
+            interval = max(0.0, time.time() - last)
+            if self._sampler is not None:
+                if reading is None:
+                    return
+                self._apply_sampler_reading(reading)
+            else:
+                self._sample_cpu_memory()
+            self._accumulate_sample(interval)
+        except Exception as e:
+            # The final report still runs on what was sampled before
+            debug(f'[TaskMetrics] The final sample failed: {e}')
 
     async def _audit_task_usage(self) -> None:
         """

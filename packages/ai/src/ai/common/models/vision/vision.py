@@ -13,7 +13,7 @@ import time
 from types import MappingProxyType
 from typing import Any, Dict, List, Optional, Tuple
 
-from ai.web.metrics import metrics
+from ai.web.metrics import metrics as _metrics  # the engine's own reference (R389)
 from ai.common.utils.image_utils import image_to_bytes
 from ai.common.utils.cuda_utils import model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
@@ -213,7 +213,7 @@ def _extract_embedding_from_bundle(bundle: Any, image: Any, metadata: Dict) -> L
     """
     Run loader pipeline for a single image (local facade helper).
 
-    Times each phase for billing — reports perf counters via metrics.add_time().
+    Times each phase for billing — reports perf counters via _metrics._add_engine_time().
     """
     # Preprocess phase — convert image to model input tensors
     t0 = time.perf_counter()
@@ -234,7 +234,7 @@ def _extract_embedding_from_bundle(bundle: Any, image: Any, metadata: Dict) -> L
     # (pending_request.py build_dap_result).
     # gpu_memory is in GB-sec (model_gb * inference_sec).
     inference_sec = (t_pre + t_gpu + t_post) / 1000.0
-    metrics.add_time(
+    _metrics._add_engine_time(
         {
             'gpu_preprocess': t_pre,
             'gpu_compute': t_gpu,
@@ -299,7 +299,7 @@ class CLIPModel:
     def get_image_features(self, image: Any) -> List[float]:
         """Expects PIL Image or image bytes. Returns normalized embedding list."""
         # Count inference call
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         if self._proxy_mode:
             # Model server mode — ModelClient.send_command handles perf timing
@@ -384,7 +384,7 @@ class ViTModel:
     def __call__(self, image: Any) -> List[float]:
         """Expects PIL Image or image bytes. Returns normalized embedding list."""
         # Count inference call
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         if self._proxy_mode:
             # Model server mode — ModelClient.send_command handles perf timing
