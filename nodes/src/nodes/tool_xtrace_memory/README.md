@@ -23,7 +23,7 @@ The prefix defaults to `xtrace`.
 
 ## Configuration
 
-Set the API key and organization ID first. The remaining defaults work for a basic per-user memory; use the advanced controls only when you need intentional sharing, a narrower scope, or different ingest and recall behavior.
+Choose an xTrace connection for the node first (see Authentication). The remaining defaults work for a basic per-user memory; use the advanced controls only when you need intentional sharing, a narrower scope, or different ingest and recall behavior.
 
 ### User id and Group ids (shared memory)
 
@@ -43,7 +43,31 @@ Optional agent and app IDs are attached at ingest and both narrow recall. Use th
 
 ## Authentication
 
-Set `api_key` and `org_id`. Requests carry them in the `x-api-key` and `X-Org-Id` headers. Failed HTTP requests are returned to the tool as failed result objects; idempotent retrieval retries rate limits, server errors, and timeouts, while ingestion avoids ambiguous retries that could duplicate memory.
+The node has no API key, org id or base URL field and holds none of them. Its service
+declares an `xtrace` credential, so they are held by an **Agent Connections** connection
+of the xTrace type: add one in Settings → Agent Connections with your xTrace API key
+(`xtk_...`) and the org id it belongs to (`org_...`), both from the Developer Portal at
+[app.xtrace.ai](https://app.xtrace.ai) → Settings → API Keys, then choose it for the node
+(for yourself, your team or the workspace). The connection's **Region** picks the API:
+**Production** (`https://api.production.xtrace.ai`, the default) or **Staging**
+(`https://api.staging.xtrace.ai`); its **Custom endpoint**, when filled, names another
+deployment and is used in place of the region. The node reaches xTrace
+through the egress proxy, which writes the connection's key into the `x-api-key` header
+and its org id into `X-Org-Id`; the node's requests carry neither, and
+`ROCKETRIDE_XTRACE_APIKEY` is not read. A pipeline started with no connection chosen for
+the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+A pipe saved before connections existed still opens: the `api_key` it stored is dropped
+when it is converted, and the `org_id` and `base_url` it stored are named in warnings so
+the connection chosen holds that org id and reaches that endpoint: the Production region
+for production, the Staging region for staging, and that endpoint as its custom endpoint
+for any other.
+
+Failed HTTP requests are returned to the tool as failed result objects; idempotent retrieval retries rate limits, server errors, and timeouts, while ingestion avoids ambiguous retries that could duplicate memory. A redirect is not followed. The `error` field names what is wrong and where to fix it, never the key, the org id, a host or xTrace's own text:
+
+- a key (or org id) xTrace refuses (401 or 403): `xTrace Memory: xTrace refused the key: check the connection chosen for this node in Agent Connections`;
+- the egress proxy out of reach: `xTrace Memory: could not reach xTrace (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`;
+- a request the egress proxy refuses itself (no connection, a request its rules do not allow, xTrace out of its reach): `xTrace request refused by the egress proxy: <reason>`, the proxy's own sentence;
+- any other status keeps its message, naming the status only: `xtrace_memory: request failed (HTTP <status>): HTTPError`.
 
 ## Upstream docs
 
@@ -57,13 +81,10 @@ Set `api_key` and `org_id`. Requests carry them in the `x-api-key` and `X-Org-Id
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `xtrace_memory.agent_id` | `string` | **Agent id**<br/>Optional agent scope stamped on ingested memories and AND-narrowed on recall. | `""` |
-| `xtrace_memory.api_key` | `string` | **API Key**<br/>xTrace API key (xtk_...). Get it from the <b>Developer Portal</b>: <a href='https://app.xtrace.ai' target='_blank'>app.xtrace.ai</a> → Settings → API Keys (not in mem.xtrace.ai). | `""` |
 | `xtrace_memory.app_id` | `string` | **App id**<br/>Optional app scope stamped on ingested memories and AND-narrowed on recall. | `""` |
-| `xtrace_memory.base_url` | `string` | **Base URL**<br/>xTrace Memory API base URL. Production by default; use https://api.staging.xtrace.ai for staging. | `"https://api.production.xtrace.ai"` |
 | `xtrace_memory.extract_artifacts` | `boolean` | **Extract artifacts**<br/>Opt into artifact extraction (the most expensive stage). Facts and episodes are always extracted. Leave off unless you need it. | `false` |
 | `xtrace_memory.group_ids` | `string` | **Group ids (shared memory)**<br/>Optional. Comma-separated group ids (grp_...) to share memory across users/agents. Leave empty for private memory. | `""` |
 | `xtrace_memory.ingest_timeout` | `integer` | **Ingest timeout (s)**<br/>Max seconds to wait/poll for an ingest job to reach a terminal state. | `30` |
-| `xtrace_memory.org_id` | `string` | **Org id**<br/>xTrace organization id (org_...). Same place as the API key: <a href='https://app.xtrace.ai' target='_blank'>app.xtrace.ai</a> → Settings → API Keys. | `""` |
 | `xtrace_memory.search_limit` | `integer` | **Recall limit**<br/>Maximum number of memory rows to retrieve per recall. | `10` |
 | `xtrace_memory.search_mode` | `string` | **Recall mode**<br/>'compose' returns a ready-to-inject markdown context block (LLM-selected); 'retrieve' returns ranked rows only. | `"compose"` |
 | `xtrace_memory.show_advanced` | `boolean` | **Advanced settings**<br/>Show advanced options. The defaults work for most cases, leave off for a simple setup. | `false` |
@@ -72,7 +93,7 @@ Set `api_key` and `org_id`. Requests carry them in the `x-api-key` and `X-Org-Id
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 - `tenacity`
 
 ## Source

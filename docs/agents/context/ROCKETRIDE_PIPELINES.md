@@ -1086,13 +1086,14 @@ chat → agent_rocketride → response_answers
 `http://localhost:8000`, or Cognee Cloud) and gives the agent graph-backed semantic memory as
 tools: `<nodeId>.remember` (store text — turned into a knowledge graph + embeddings),
 `<nodeId>.recall` (natural-language query, default strategy
-`GRAPH_COMPLETION_DECOMPOSITION`), and `<nodeId>.memory_status` (poll processing state). Config
-is flat (other fields: `search_type`, `top_k`, `request_timeout`, `allow_dataset_override`):
+`GRAPH_COMPLETION_DECOMPOSITION`), and `<nodeId>.memory_status` (poll processing state). The
+server's URL and its optional key are the node's Cognee connection's (Settings > Agent
+Connections), never its config. Config is flat (other fields: `search_type`, `top_k`,
+`request_timeout`, `allow_dataset_override`):
 
 ```json
 { "id": "tool_cognee_1", "provider": "tool_cognee",
-  "config": { "type": "tool_cognee", "base_url": "${ROCKETRIDE_COGNEE_URL}",
-    "api_key": "${ROCKETRIDE_COGNEE_KEY}", "dataset": "shared-research" },
+  "config": { "type": "tool_cognee", "dataset": "shared-research" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 

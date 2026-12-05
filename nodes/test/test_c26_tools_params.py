@@ -277,7 +277,7 @@ SCHEMAS = {
     'tool_gohighlevel': (
         _CRM_GATES,
         _CRM_GATES,
-        {'privateIntegrationToken': 'pit-1', 'locationId': 'loc1'},
+        {'locationId': 'loc1'},
     ),
     'tool_pipedrive': (_CRM_GATES, _CRM_GATES, {'apiToken': 'k1'}),
     'tool_laserdata_memory': (
@@ -300,7 +300,7 @@ SCHEMAS = {
         ['user_id', 'group_ids', 'agent_id', 'app_id', 'wait', 'ingest_timeout']
         + ['extract_artifacts', 'search_mode', 'search_limit'],
         ['agent_id', 'app_id', 'wait', 'ingest_timeout'],
-        {'api_key': 'k1', 'org_id': 'o1'},
+        {},
     ),
     'reducto': (
         ['parse_mode', 'Contains_Handwritten_Text', 'Contains_Non_English_Text', 'Summarize_Text']

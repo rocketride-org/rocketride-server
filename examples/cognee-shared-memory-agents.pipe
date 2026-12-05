@@ -86,8 +86,6 @@
 			"provider": "tool_cognee",
 			"name": "Shared Cognee memory",
 			"config": {
-				"base_url": "${COGNEE_BASE_URL}",
-				"api_key": "${COGNEE_API_KEY}",
 				"dataset": "shared-research",
 				"allow_dataset_override": false,
 				"search_type": "GRAPH_COMPLETION_DECOMPOSITION",

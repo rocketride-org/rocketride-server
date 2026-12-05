@@ -11,31 +11,18 @@
 	"documentation": "https://docs.rocketride.ai/nodes/tool_cognee",
 	"description": [
 		"Persistent semantic memory backed by a Cognee server, exposed as three agent tools. ",
-		"Remember plain text, recall memory results while requesting references, and check background processing. The knowledge graph captures semantic relationships; it is not an AST, import graph, or call graph."
+		"Remember plain text, recall memory results while requesting references, and check background processing. The knowledge graph captures semantic relationships; it is not an AST, import graph, or call graph.",
+		"The server's URL and its API key, if it takes one, are the node's Cognee connection's (Agent Connections); the egress proxy sends each request to that URL and writes the key into it."
 	],
 	"tile": ["Dataset: ${parameters.cognee.dataset}"],
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The API key is an optional secret the account
-	//		variable supplies (a self-hosted server with access control off needs none).
+	//		Local property definitions: the dataset scope and the recall
+	//		defaults, each call's. The server's URL and its key are the node's
+	//		connection's (see "credentials"), never its config's.
 	//
 	"propertyDefinitions": {
-		"cognee.base_url": {
-			"type": "string",
-			"title": "Server URL",
-			"description": "Base URL of the Cognee server. Self-hosted Cognee defaults to <b>http://localhost:8000</b>. For Cognee Cloud, use the instance URL from <a href='https://platform.cognee.ai' target='_blank'>platform.cognee.ai</a>.",
-			"default": "http://localhost:8000",
-			"minLength": 1
-		},
-		"cognee.api_key": {
-			"type": "string",
-			"optional": true,
-			"title": "API Key",
-			"description": "Cognee API key sent as the <code>X-Api-Key</code> header. Self-hosted servers with access control disabled can leave this blank.",
-			"secret": true,
-			"env": "ROCKETRIDE_COGNEE_APIKEY"
-		},
 		"cognee.dataset": {
 			"param": true,
 			"type": "string",
@@ -89,16 +76,34 @@
 	},
 	"properties": [
 		"type",
-		"cognee.base_url",
-		"cognee.api_key",
 		"cognee.dataset",
 		"cognee.allow_dataset_override",
 		"cognee.search_type",
 		"cognee.top_k",
 		"cognee.request_timeout"
 	],
+	//
+	// Optional:
+	//		The connection this node reaches Cognee with: a keyring connection
+	//		of the shared "cognee" type (core/services.credentials.json), which
+	//		holds the server's URL (self-hosted, such as http://localhost:8000,
+	//		or a Cognee Cloud instance's) and its API key, if it takes one. The
+	//		node's config names none and holds neither: each level (a person, a
+	//		team, the workspace) chooses a connection for the node, and the
+	//		egress proxy sends each request to its URL with its key in
+	//		X-Api-Key (no header at all for a keyless server).
+	//
+	"credentials": { "type": "cognee" },
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its fields and secret fields, as rrext_credentials create takes them.
+	//
 	"test": {
 		"profiles": ["default"],
+		// No key: the case only starts the node, it sends no request
+		"connection": { "fields": { "url": "http://localhost:8000" } },
 		"outputs": [],
 		"cases": [
 			{
@@ -107,14 +112,19 @@
 			}
 		]
 	},
+	//
+	// Optional:
+	//		A pipe saved with a URL and a key converts: the key is dropped with
+	//		a warning (a person chooses a connection for the node), and the
+	//		server's URL it stored is named, so the connection chosen is one
+	//		for that server.
+	//
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
 				"title": "Cognee",
-				"base_url": "http://localhost:8000",
-				"api_key": "",
 				"dataset": "main",
 				"allow_dataset_override": false,
 				"search_type": "GRAPH_COMPLETION_DECOMPOSITION",
@@ -122,6 +132,12 @@
 				"request_timeout": 120
 			}
 		},
-		"dropped": []
+		"dropped": ["api_key", "base_url"],
+		"warn": [
+			{
+				"key": "base_url",
+				"message": "this pipe used the Cognee server {value}: choose a Cognee connection with that server's URL for this node in Settings > Agent Connections"
+			}
+		]
 	}
 }
