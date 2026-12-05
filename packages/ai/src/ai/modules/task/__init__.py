@@ -56,7 +56,9 @@ def initModule(server: WebServer, config: Dict[str, Any]):
         # stop with no bound of their own, and a run in flight must not lose
         # its tail behind them. ONE deadline for the whole stop: the second
         # seal in task_server.shutdown() (for a run the scheduler started
-        # meanwhile) spends what is left of it, never a fresh bound. No
+        # meanwhile) spends what is left of it, and never less than a 2 s
+        # floor (run_log._STOP_SEAL_FLOOR_SECONDS) once the deadline has
+        # passed, so such a run still gets its end; never a fresh bound. No
         # listener restarts behind either seal. A failure never stops the
         # shutdown
         from ai.constants import CONST_LOG_STOP_SEAL_SECONDS

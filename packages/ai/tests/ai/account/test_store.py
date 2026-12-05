@@ -501,7 +501,7 @@ class TestFilesystemStore(BaseStoreTest):
     async def test_the_store_never_lists_its_own_temporary_files(self, store, temp_dir):
         """A write in flight, or one a crash left, is not a file of the store."""
         await store.write_object('runs/catalog.json', b'{}')
-        (Path(temp_dir) / 'runs' / '.rr-create-abc123').write_bytes(b'half a catalog')
+        (Path(temp_dir) / 'runs' / '.rr-create-abc123.new').write_bytes(b'half a catalog')
         assert await store.list_files('runs') == ['runs/catalog.json']
         assert await store.list_entries('runs', include_dirs=False) == ['runs/catalog.json']
 

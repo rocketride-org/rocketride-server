@@ -1364,6 +1364,54 @@ async def test_a_segment_retention_evicts_leaves_the_upload_queue(istore, spool_
 
 
 @pytest.mark.asyncio
+async def test_a_head_evicted_while_its_upload_is_awaited_never_costs_the_next_segment(istore, spool_root, monkeypatch):
+    """Retention runs on append while the drain awaits the head's upload: the next segment is still uploaded and listed."""
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 256)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    original = istore.write_object
+
+    async def down(*args, **kwargs):
+        raise RuntimeError('the store is down')
+
+    # Two or more sealed segments queue up behind a store that is down
+    monkeypatch.setattr(istore, 'write_object', down)
+    for _ in range(10):
+        writer.append(stamp(output_event('r' * 64)))
+    await writer._drain_uploads()
+    queued = list(writer._upload_queue)
+    assert len(queued) >= 2
+    head = queued[0]
+
+    # The store is back; while the head's upload is in flight, retention evicts the head
+    monkeypatch.setattr(istore, 'write_object', original)
+    real_put = writer._store.put_bytes
+    evicted = []
+
+    async def put_while_retention_runs(path, data):
+        if path == writer._segment_path(head) and not evicted:
+            cutoff_shift = run_log.history_seconds(KIND) + 1000
+            entry = next(seg for seg in writer._control['segments'] if seg['id'] == head)
+            entry['startTime'] -= cutoff_shift
+            entry['endTime'] -= cutoff_shift
+            writer._apply_retention()
+            evicted.append(head)
+        return await real_put(path, data)
+
+    monkeypatch.setattr(writer._store, 'put_bytes', put_while_retention_runs)
+    assert await writer._drain_uploads() is True
+    assert evicted == [head]
+    assert head not in [seg['id'] for seg in writer._control['segments']]
+
+    # Every segment the queue held besides the evicted head is in the store and listed so
+    states = {seg['id']: seg['state'] for seg in writer._control['segments']}
+    for seg_id in queued[1:]:
+        assert states[seg_id] == 'uploaded', seg_id
+    assert writer._upload_queue == []
+    await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
 async def test_a_graceful_stop_with_no_live_run_does_nothing(monkeypatch):
     monkeypatch.setattr(run_log, 'WRITERS', {})
     assert await run_log.end_live_runs() == 0

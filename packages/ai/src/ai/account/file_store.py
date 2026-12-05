@@ -1260,7 +1260,9 @@ class FileStore:
         # so 'kb/' would also list 'kbx/...' and the loop below would delete it
         # (and _full_path normalizes the separator away too, so it is restored)
         directory = full_prefix.rstrip('/') + '/'
-        all_files = [f for f in await self._store.list_files(full_prefix) if f.startswith(directory)]
+        # Every stored file, the store's own temporaries included: one a crash
+        # left must go with the folder, not keep it alive
+        all_files = [f for f in await self._store.list_stored_files(full_prefix) if f.startswith(directory)]
 
         # Ignore the dirmarker sentinel when checking emptiness
         non_marker = [f for f in all_files if not f.endswith('/' + DIR_MARKER)]
@@ -1317,7 +1319,9 @@ class FileStore:
         # Listing a prefix also returns the file at that path; counting it would send every
         # plain file down the directory branch. Same test stat() uses.
         dir_prefix = old_full.rstrip('/') + '/'
-        listed = await self._store.list_files(dir_prefix)
+        # Every stored file, the store's own temporaries included: one a crash
+        # left moves with the folder instead of keeping the old one alive
+        listed = await self._store.list_stored_files(dir_prefix)
         all_files = [f for f in listed if f != old_full and f.startswith(dir_prefix)]
 
         # stat()'s 'both': neither branch covers it, and the directory one would move the

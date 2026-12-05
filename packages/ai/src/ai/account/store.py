@@ -463,6 +463,26 @@ class IStore(ABC):
         """
         pass
 
+    async def list_stored_files(self, prefix: str = '') -> list:
+        """
+        List every stored file under the prefix, the store's own temporary files included.
+
+        ``list_files`` leaves out a store's own temporaries (the filesystem
+        store's write-in-flight files). A whole-folder delete or move must
+        not: a temporary a crash left would keep the folder alive. A store
+        with no such files lists the same as ``list_files``.
+
+        Args:
+            prefix: Path prefix to filter files
+
+        Returns:
+            List of relative file paths
+
+        Raises:
+            StorageError: If listing fails
+        """
+        return await self.list_files(prefix)
+
     @abstractmethod
     async def list_entries(
         self,

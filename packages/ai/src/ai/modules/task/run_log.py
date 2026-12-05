@@ -1426,7 +1426,11 @@ class RunLogWriter:
             if not await self._write_control():
                 return False
             LEASES.delete(path)
-            self._upload_queue.pop(0)
+            # Only this segment leaves the queue: retention may have evicted it
+            # (and dropped it from the queue) while the upload or the catalog
+            # was awaited, and the head is then the NEXT segment, not uploaded
+            if self._upload_queue and self._upload_queue[0] == seg_id:
+                self._upload_queue.pop(0)
         return True
 
     def _maybe_backstop_seal(self) -> bool:

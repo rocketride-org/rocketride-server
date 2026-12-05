@@ -23,6 +23,9 @@ else:
 # filesystem's filename limit whatever the target's own name is
 _CREATE_PREFIX = '.rr-create-'
 
+# ... and ends with: the pair names ONLY this store's own temporaries, never a user's file that happens to share the prefix
+_CREATE_SUFFIX = '.new'
+
 
 def _read_umask() -> int:
     """The process's umask, read once at import (os.umask can only be read by setting it)."""
@@ -45,8 +48,18 @@ _REPLACE_RETRY_SECONDS = 0.025
 
 
 def _is_temporary(path: Path) -> bool:
-    """Whether a name is one of this store's own temporary files (a write in flight, or left by a crash): never listed."""
-    return path.name.startswith(_CREATE_PREFIX)
+    """
+    Whether a name is one of this store's own temporary files (a write in flight, or left by a crash).
+
+    ``list_files`` and ``list_entries`` never show one; ``list_stored_files``
+    does, so a whole-folder delete or move takes it with the folder.
+    """
+    name = path.name
+    return (
+        name.startswith(_CREATE_PREFIX)
+        and name.endswith(_CREATE_SUFFIX)
+        and len(name) > len(_CREATE_PREFIX) + len(_CREATE_SUFFIX)
+    )
 
 
 def _write_in_place(target: Path, data: bytes) -> None:
@@ -416,7 +429,9 @@ class FilesystemStore(IStore):
         def replace(target: Path) -> None:
             """Write the bytes aside, then give them the target's name: one blocking unit."""
             target.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary = tempfile.mkstemp(dir=str(target.parent), prefix=_CREATE_PREFIX, suffix='.new')
+            descriptor, temporary = tempfile.mkstemp(
+                dir=str(target.parent), prefix=_CREATE_PREFIX, suffix=_CREATE_SUFFIX
+            )
             try:
                 with os.fdopen(descriptor, 'wb') as f:
                     f.write(data)
@@ -475,7 +490,9 @@ class FilesystemStore(IStore):
             #    the link or rename stays atomic), under a short name of its own: a name built from the target's
             #    would pass the 255-byte filename limit for a long target the write itself supports
             target.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary = tempfile.mkstemp(dir=str(target.parent), prefix=_CREATE_PREFIX, suffix='.new')
+            descriptor, temporary = tempfile.mkstemp(
+                dir=str(target.parent), prefix=_CREATE_PREFIX, suffix=_CREATE_SUFFIX
+            )
             try:
                 with os.fdopen(descriptor, 'wb') as f:
                     f.write(data)
@@ -547,7 +564,20 @@ class FilesystemStore(IStore):
             raise StorageError(f'Failed to read file {filename}: {e}') from e
 
     async def list_files(self, prefix: str = '') -> list:
-        """List all files with given prefix."""
+        """List all files with given prefix (this store's own temporary files left out)."""
+        return await self._list_files(prefix, temporaries=False)
+
+    async def list_stored_files(self, prefix: str = '') -> list:
+        """
+        List every file under the prefix, this store's own temporary files included.
+
+        What a whole-folder delete or move enumerates: a temporary a crash
+        left goes with its folder, instead of keeping the folder alive.
+        """
+        return await self._list_files(prefix, temporaries=True)
+
+    async def _list_files(self, prefix: str, *, temporaries: bool) -> list:
+        """List the files under the prefix, with or without this store's own temporary files."""
         try:
             if prefix:
                 search_path = self._get_full_path(prefix)
@@ -564,7 +594,7 @@ class FilesystemStore(IStore):
                 elif search_path.is_dir():
                     # If prefix points to a directory, list all files recursively
                     for item in search_path.rglob('*'):
-                        if item.is_file() and not _is_temporary(item):
+                        if item.is_file() and (temporaries or not _is_temporary(item)):
                             relative_path = str(item.relative_to(self._root_path))
                             files.append(relative_path.replace('\\', '/'))
 
