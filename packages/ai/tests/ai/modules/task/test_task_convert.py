@@ -1344,6 +1344,23 @@ def test_every_shipped_refuse_rule_is_well_formed():
     assert not problems, '\n'.join(problems)
 
 
+def test_a_trailing_dot_names_the_same_store():
+    """A fully qualified host keeps its store: s3.us-east-1.amazonaws.com. is s3.us-east-1.amazonaws.com."""
+    assert task_convert.store_pattern('https://s3.us-east-1.amazonaws.com./') == 's3.us-east-1.amazonaws.com'
+    assert task_convert.store_pattern('minio.example.com.:9000') == 'minio.example.com:9000'
+    assert task_convert.store_pattern('.') == ''
+
+
+def test_a_sync_node_has_no_state_key_rule_at_run_time(monkeypatch):
+    """A deployed node outside the shipped files that declares sync gets no rule, so its pin fills nothing."""
+    rule = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}'}
+    raw = {'capabilities': ['internal', 'network', 'sync'], 'legacy': {'stateKey': rule}}
+    monkeypatch.setattr(task_convert, 'default_schema_lookup', lambda provider: ({}, raw))
+    assert task_convert.state_key_rule('custom_store') is None
+    raw['capabilities'] = ['internal', 'network']
+    assert task_convert.state_key_rule('custom_store') == rule
+
+
 def test_a_pinned_node_that_declares_sync_is_refused():
     """A stateKey pin is safe only while no pinned node opens the shared key store ("sync"): CI says so."""
     rule = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}'}

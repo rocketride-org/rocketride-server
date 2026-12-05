@@ -572,6 +572,8 @@ def store_pattern(address: str) -> str:
         host, port = (parts.hostname or '').lower(), parts.port
     except ValueError:
         return ''
+    # A fully qualified name's one trailing dot names the same host (s3.us-east-1.amazonaws.com.)
+    host = host[:-1] if host.endswith('.') else host
     if not host:
         return ''
     return f'{host}:{port}' if port is not None and str(port) not in _DEFAULT_PORTS else host
@@ -1632,11 +1634,18 @@ def state_key_rule(provider: Any) -> Optional[Dict[str, Any]]:
     """
     The ``legacy.stateKey`` rule of a node's service, or None (no provider, no rule, or a node the server cannot read).
 
+    A node that declares ``"sync"`` has no rule here: a pin carries a
+    caller-typed accessKeyId into the endpoint subkey, which is harmless only
+    while the node never opens the key store every caller shares (the engine
+    opens it for sync endpoints alone). CI refuses such a rule in a shipped
+    services file (test_task_convert's _state_key_rule_problems); this refuses
+    it at run time for a node deployed outside them, so its pin fills nothing.
+
     Args:
         provider: The component's provider.
 
     Returns:
-        The rule as the services file declares it.
+        The rule as the services file declares it; None for a sync node.
     """
     if not isinstance(provider, str) or not provider:
         return None
@@ -1646,6 +1655,9 @@ def state_key_rule(provider: Any) -> Optional[Dict[str, Any]]:
         return None
     legacy = raw.get('legacy') if isinstance(raw, dict) else None
     rule = legacy.get('stateKey') if isinstance(legacy, dict) else None
+    capabilities = raw.get('capabilities') if isinstance(raw, dict) else None
+    if isinstance(capabilities, list) and 'sync' in capabilities:
+        return None
     return rule if isinstance(rule, dict) else None
 
 
