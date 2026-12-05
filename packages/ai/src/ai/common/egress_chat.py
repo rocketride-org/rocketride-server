@@ -44,21 +44,69 @@ Three things every such chat needs, so no node copies them:
 
 And :meth:`EgressChat.first_use_error`, the one sentence an OpenAI-SDK call's
 failure is shown as (the save-time probe that used to say it is gone, R418),
-and :meth:`EgressChat.close`, which the IGlobal's ``endGlobal`` calls.
+with :func:`sanitize_provider_message` for the provider's own words every
+answer but a refused key shows, and :meth:`EgressChat.close`, which the IGlobal's ``endGlobal`` calls.
 """
 
 from __future__ import annotations
 
+import re
 import ssl
 from typing import Any, Dict, Optional, Tuple
 
 from rocketlib import debug
 
-from ai.egress.client import PLACEHOLDER_KEY, Credential, proxy_refusal
+from ai.egress.client import PLACEHOLDER_KEY, Credential, _folded, proxy_refusal
 from ai.egress.sdk import UNSET, chat_openai_kwargs, sdk_http2_clients, sdk_http_clients
 
 #: Where a converted node's key, region and host are fixed: its connection, never a field of its own.
 CONNECTION_FIX = 'check the connection chosen for this node in Agent Connections'
+
+#: What an answer's sentence ends with when the provider gave no words of its own.
+_SEE_THE_LOG = 'the run log holds its message'
+
+#: A refused key's statuses: the provider's words are never shown for them, since its body can echo the key.
+_KEY_REFUSED = frozenset({401, 403})
+
+#: The most of a provider's raw text the sanitizer is given, so a huge error page costs little to scan.
+_RAW_SCAN_LIMIT = 4000
+
+#: The most of the provider's message a sentence carries, the ellipsis included.
+PROVIDER_MESSAGE_LIMIT = 300
+
+#: The prefix the openai SDK puts on a status error's message ("Error code: 400 - {...}").
+_SDK_PREFIX = re.compile(r'^Error code: \d{3}(?: - )?')
+
+#: A URL with a scheme, or a bare host (a dotted name or an IPv4 address, a port allowed) followed by a path.
+_URL = re.compile(
+    r'(?:\b(?:https?|wss?)://[^\s\'"<>]*'
+    r'|(?<![\w.\-@])(?:(?:[A-Za-z0-9\-]+\.)+[A-Za-z][A-Za-z0-9\-]*|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?/[^\s\'"<>]*)',
+    re.IGNORECASE,
+)
+
+#: A bare host with no path: an IPv4 address, or a dotted name ending in a common top-level domain. A dotted word
+#: that ends otherwise (a parameter path such as messages.0.content, a file name, a model id) is left alone, since
+#: a 400's message often names one and the caller needs it.
+_HOST = re.compile(
+    r'(?<![\w.\-@/])(?:(?:[A-Za-z0-9\-]+\.)+'
+    r'(?:com|net|org|io|ai|cn|cloud|dev|co|us|uk|de|jp|kr|eu|info|biz|tech|xyz|gg|site|online|local|internal'
+    r'|example)'
+    r'|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?(?![\w\-]|\.[A-Za-z0-9])',
+    re.IGNORECASE,
+)
+
+#: A bearer token, as an Authorization header carries it.
+_BEARER = re.compile(r'\bBearer\s+[^\s\'"<>,;]+', re.IGNORECASE)
+
+#: A key by its vendor prefix (OpenAI and others sk-, xAI xai-, Google AIza, pk-, Luxor lx_, Tenki tk_), a masked
+#: one (sk-abc***xyz) included.
+_PREFIXED_KEY = re.compile(r'(?<![A-Za-z0-9_\-])(?:sk-|xai-|AIza|pk-|lx_|tk_)[A-Za-z0-9_\-*]+')
+
+#: Any run of 24 or more key characters: a key, token or id no prefix gives away.
+_LONG_RUN = re.compile(r'[A-Za-z0-9_\-]{24,}')
+
+#: Characters a URL match gives back: sentence punctuation after a URL is not part of it.
+_URL_TAIL = '.,;:!?)]}'
 
 
 class EgressChat:
@@ -155,9 +203,17 @@ class EgressChat:
         proxy words it: the connection's type and what was refused, never a
         value), a refused key, a model that does not exist, or a service that
         could not be reached (timed out, TLS refused, unreachable); then a
-        rate limit, and any other answer with an HTTP status (a 400, a 5xx),
-        which names its status and points to the run log. The sentence names
-        no host, URL or key and none of the provider's own text, which stays
+        rate limit, and any other answer with an HTTP status (a 400, a 422, a
+        5xx), which names its status.
+
+        Every answer but a refused key (401, 403) carries the provider's own
+        message, through :func:`sanitize_provider_message`, so a caller
+        learns why (a context too long, an unknown parameter, an exhausted
+        balance): a missing model's sentence adds it in parentheses, a rate
+        limit's replaces "try again later" with it, and any other answer's
+        follows its status, or points to the run log when the provider gave
+        none. A refused key's sentence never does: its body can echo the key.
+        No sentence names a host, URL or key; the provider's whole error stays
         in the log through the error's ``__cause__``.
 
         Retries are not affected: ``ChatBase._with_retries`` asks
@@ -192,24 +248,31 @@ class EgressChat:
 
         # The proxy's own refusal (no connection grant, a rule) is not the provider's: its sentence is safe to show
         refused = proxy_refusal(getattr(error, 'response', None)) if isinstance(error, APIStatusError) else None
+        # The provider's own words, sanitized (no URL, no key, one bounded line), for every answer but a refused key:
+        # they say why (a context too long, an unknown parameter, an exhausted balance), which the caller needs to
+        # fix it, and the nodes before E3a showed them. A 401/403 body can echo the key it refused (OpenAI's names a
+        # masked one), so a refused key's sentence never carries them.
+        answered = isinstance(error, APIStatusError)
+        said = _provider_message(error) if answered and error.status_code not in _KEY_REFUSED else None
         if refused:
             message = f'{node}: {refused}'
         elif isinstance(error, (AuthenticationError, PermissionDeniedError)):
             message = f'{node}: {service} refused the key: {CONNECTION_FIX}'
         elif isinstance(error, NotFoundError):
-            message = f'{node}: the model does not exist at {service}: {model_fix}'
+            message = f'{node}: the model does not exist at {service}: {model_fix}' + (f' ({said})' if said else '')
         # A timeout is a connection error too, so it is told apart first
         elif isinstance(error, APITimeoutError):
             message = f'{node}: could not reach {service} (timed out): {CONNECTION_FIX}'
         elif isinstance(error, APIConnectionError):
             reason = 'TLS refused' if _caused_by_tls(error) else 'unreachable'
             message = f'{node}: could not reach {service} ({reason}): {CONNECTION_FIX}'
+        # Some providers answer 429 for an exhausted balance or quota, which waiting does not cure: their words
+        # replace the advice when they give any
         elif isinstance(error, RateLimitError):
-            message = f'{node}: {service} is limiting requests (rate limit): try again later'
-        # Any other answer (a 400, a 5xx): its status only, never its body's text
+            message = f'{node}: {service} is limiting requests (rate limit): {said or "try again later"}'
+        # Any other answer, a 4xx or a 5xx: its status, then the provider's words, or where they are
         elif isinstance(error, APIStatusError):
-            status = error.status_code
-            message = f'{node}: {service} answered with an error (HTTP {status}): the run log holds its message'
+            message = f'{node}: {service} answered with an error (HTTP {error.status_code}): {said or _SEE_THE_LOG}'
         else:
             return None
 
@@ -228,6 +291,106 @@ class EgressChat:
         client = getattr(self, '_http_client', None)
         if client is not None:
             client.close()
+
+
+def sanitize_provider_message(text: str) -> str:
+    """
+    Make a provider's error text safe to show a caller: no URL, host or key, one line, bounded.
+
+    The rules, in order:
+
+    - a bearer token (``Bearer <token>``) becomes ``Bearer <redacted>``;
+    - a URL becomes ``<url>``: one with an http, https, ws or wss scheme, or
+      a bare host (a dotted name or an IPv4 address, a port allowed) followed
+      by a path; sentence punctuation after it is kept;
+    - a bare host with no path becomes ``<host>``: an IPv4 address (a port
+      allowed), or a dotted name ending in a common top-level domain
+      (``.com``, ``.ai``, ``.cn``, ``.cloud`` and the like);
+    - a key by its prefix (``sk-``, ``xai-``, ``AIza``, ``pk-``, ``lx_``,
+      ``tk_``, then key characters, a masked ``***`` included) becomes
+      ``<redacted>``;
+    - any other run of 24 or more ``[A-Za-z0-9_-]`` characters (a key, token
+      or id with no telling prefix) becomes ``<redacted>``;
+    - whitespace runs collapse to one space, the ends stripped;
+    - text longer than :data:`PROVIDER_MESSAGE_LIMIT` is cut to fit with
+      ``…`` as its last character, a placeholder the cut split dropped.
+
+    A dotted word ending otherwise (``messages.0.content``, ``config.json``,
+    ``gpt-4.1``) is kept: a 400's message often names a parameter path the
+    caller needs, and telling such a word from a host takes more than shape.
+
+    Args:
+        text: The provider's own message.
+
+    Returns:
+        The sanitized message; empty when nothing is left.
+    """
+    text = _BEARER.sub('Bearer <redacted>', text)
+    text = _URL.sub(_url_placeholder, text)
+    text = _HOST.sub('<host>', text)
+    text = _PREFIXED_KEY.sub('<redacted>', text)
+    text = _LONG_RUN.sub('<redacted>', text)
+    text = ' '.join(text.split())
+    if len(text) > PROVIDER_MESSAGE_LIMIT:
+        cut = text[: PROVIDER_MESSAGE_LIMIT - 1]
+        # A placeholder the cut split in two (``<redac``) would read as the provider's text
+        cut = re.sub(r'<[a-z]*$', '', cut).rstrip()
+        text = f'{cut}…'  # the ellipsis
+    return text
+
+
+def _url_placeholder(match: re.Match) -> str:
+    """
+    Replace one URL match with ``<url>``, giving back the sentence punctuation the match swallowed.
+
+    Args:
+        match: A match of the URL pattern.
+
+    Returns:
+        ``<url>`` followed by the trailing punctuation.
+    """
+    url = match.group(0)
+    kept = url.rstrip(_URL_TAIL)
+    return '<url>' + url[len(kept) :]
+
+
+def _provider_message(error: Any) -> Optional[str]:
+    """
+    The provider's own message on an openai status error, sanitized, or None when it gave none.
+
+    Read from the error's parsed body first (the openai SDK keeps the body's
+    ``error`` object as ``body``, so ``body['message']`` is the usual place;
+    ``body['error']['message']`` and a plain ``body['error']`` string are read
+    too, for a body kept whole), else from the error's message with the SDK's
+    ``Error code: NNN - `` prefix removed.
+
+    The text is sanitized before ``_folded`` (the egress client's one-line,
+    bounded form) sees it: a bound applied first could cut a key short of the
+    sanitizer's 24-character rule and leave its head showing. The raw text is
+    cut to :data:`_RAW_SCAN_LIMIT` first, its last partial run of key
+    characters dropped for the same reason.
+
+    Args:
+        error: The ``APIStatusError`` the call raised.
+
+    Returns:
+        The sanitized one-line message, or None when there is none.
+    """
+    body = getattr(error, 'body', None)
+    text = ''
+    if isinstance(body, dict):
+        inner = body.get('error')
+        if isinstance(inner, dict) and isinstance(inner.get('message'), str):
+            text = inner['message']
+        elif isinstance(body.get('message'), str):
+            text = body['message']
+        elif isinstance(inner, str):
+            text = inner
+    if not text.strip():
+        text = _SDK_PREFIX.sub('', str(getattr(error, 'message', '') or ''), count=1)
+    if len(text) > _RAW_SCAN_LIMIT:
+        text = re.sub(r'[A-Za-z0-9_\-*]+$', '', text[:_RAW_SCAN_LIMIT])
+    return _folded(sanitize_provider_message(text))
 
 
 def _caused_by_tls(error: BaseException) -> bool:

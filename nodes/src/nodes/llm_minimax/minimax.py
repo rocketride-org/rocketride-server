@@ -106,7 +106,8 @@ class Chat(EgressChat, ChatBase):
         (``EgressChat.first_use_error``: the proxy's own refusal, a refused
         key, a model that does not exist, an unreachable / timed-out /
         TLS-refused API, a rate limit, or any other answer named by its HTTP
-        status; never a host, URL, key or the provider's own text). It is
+        status; every answer but a refused key adds the provider's own
+        message, sanitized; never a host, URL or key). It is
         asked for only after the base's retries are spent. An error that is
         not an answer from the API keeps the base's handling.
 

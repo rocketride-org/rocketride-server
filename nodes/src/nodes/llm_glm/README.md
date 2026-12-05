@@ -81,13 +81,15 @@ A pipeline started with no connection chosen for the node is refused with
 `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 
 A call that fails says so in one sentence naming the cause and where to fix it, never
-a key, a host or the provider's own text (which stays in the log):
+a key or a host. Every answer but a refused key carries Z.ai's own message on one line
+of at most 300 characters, with any URL or host replaced by `<url>` / `<host>` and
+anything shaped like a key by `<redacted>`; the whole error stays in the log:
 
 - `GLM (Z.ai): Z.ai refused the key: check the connection chosen for this node in Agent Connections`
-- `GLM (Z.ai): the model does not exist at Z.ai: check the node's Model`
+- `GLM (Z.ai): the model does not exist at Z.ai: check the node's Model (<Z.ai's message>)`
 - `GLM (Z.ai): could not reach Z.ai (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`
-- `GLM (Z.ai): Z.ai is limiting requests (rate limit): try again later`
-- Any other API error names its HTTP status: `GLM (Z.ai): Z.ai answered with an error (HTTP 502): the run log holds its message`
+- `GLM (Z.ai): Z.ai is limiting requests (rate limit): <Z.ai's message>`, or `try again later` when it gave none
+- Any other API error, a 400 or a 5xx, names its HTTP status: `GLM (Z.ai): Z.ai answered with an error (HTTP 400): <Z.ai's message>`, or `the run log holds its message` when it gave none
 
 A refusal by the egress proxy itself is shown as the proxy words it, after `GLM (Z.ai): `.
 Rate-limit and connection errors are retried first; the sentence is shown once the retries

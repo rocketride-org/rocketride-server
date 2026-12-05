@@ -360,13 +360,22 @@ def test_an_international_connection_reaches_the_international_v1_api():
 
 _REQUEST = httpx.Request('POST', 'https://api.baiduqianfan.ai/v1/chat/completions')
 
-#: The provider's own text, which no sentence may carry.
+#: The provider's own text, which no refused key's or connection failure's sentence carries.
 _PROVIDER_TEXT = 'provider says: key qianfan-REAL-key at api.baiduqianfan.ai is bad'
 
+#: An answer's own words, naming a URL, the API's host and a key, as a 400 or a 5xx might.
+_ANSWER_TEXT = (
+    'the prompt is longer than the model accepts at api.baiduqianfan.ai '
+    '(see https://api.baiduqianfan.ai/v1/docs; key bce-v3/ALTAK-REALkey0123456789abcdefXYZ)'
+)
 
-def _status_error(cls, status):
+#: _ANSWER_TEXT as an answer's sentence shows it.
+_SAID = 'the prompt is longer than the model accepts at <host> (see <url>; key bce-v3/<redacted>)'
+
+
+def _status_error(cls, status, text=_PROVIDER_TEXT):
     """An SDK status error as the client raises it, carrying the provider's own text."""
-    return cls(_PROVIDER_TEXT, response=httpx.Response(status, request=_REQUEST), body=None)
+    return cls(text, response=httpx.Response(status, request=_REQUEST), body=None)
 
 
 @pytest.mark.parametrize(
@@ -383,11 +392,6 @@ def _status_error(cls, status):
             'check the connection chosen for this node in Agent Connections',
         ),
         (
-            _status_error(openai.NotFoundError, 404),
-            "Baidu Qianfan: the model does not exist at Baidu Qianfan: check the node's Model, "
-            'and the region of the connection chosen for this node in Agent Connections',
-        ),
-        (
             openai.APITimeoutError(request=_REQUEST),
             'Baidu Qianfan: could not reach Baidu Qianfan (timed out): '
             'check the connection chosen for this node in Agent Connections',
@@ -397,16 +401,8 @@ def _status_error(cls, status):
             'Baidu Qianfan: could not reach Baidu Qianfan (unreachable): '
             'check the connection chosen for this node in Agent Connections',
         ),
-        (
-            _status_error(openai.RateLimitError, 429),
-            'Baidu Qianfan: Baidu Qianfan is limiting requests (rate limit): try again later',
-        ),
-        (
-            _status_error(openai.InternalServerError, 502),
-            'Baidu Qianfan: Baidu Qianfan answered with an error (HTTP 502): the run log holds its message',
-        ),
     ],
-    ids=['key', 'forbidden', 'model', 'timeout', 'unreachable', 'rate-limit', 'other'],
+    ids=['key', 'forbidden', 'timeout', 'unreachable'],
 )
 def test_each_provider_error_is_one_fixed_sentence_with_the_error_as_its_cause(error, sentence):
     with StandInProxy(_COMPLETION) as proxy:
@@ -418,6 +414,45 @@ def test_each_provider_error_is_one_fixed_sentence_with_the_error_as_its_cause(e
     assert mapped.__cause__ is error
     # No host, no key, none of the provider's text
     assert 'baiduqianfan.ai' not in str(mapped) and 'REAL' not in str(mapped) and 'provider says' not in str(mapped)
+
+
+@pytest.mark.parametrize(
+    'error, sentence',
+    [
+        (
+            _status_error(openai.BadRequestError, 400, _ANSWER_TEXT),
+            f'Baidu Qianfan: Baidu Qianfan answered with an error (HTTP 400): {_SAID}',
+        ),
+        (
+            _status_error(openai.NotFoundError, 404, _ANSWER_TEXT),
+            "Baidu Qianfan: the model does not exist at Baidu Qianfan: check the node's Model, "
+            f'and the region of the connection chosen for this node in Agent Connections ({_SAID})',
+        ),
+        (
+            _status_error(openai.RateLimitError, 429, _ANSWER_TEXT),
+            f'Baidu Qianfan: Baidu Qianfan is limiting requests (rate limit): {_SAID}',
+        ),
+        (
+            _status_error(openai.InternalServerError, 502, _ANSWER_TEXT),
+            f'Baidu Qianfan: Baidu Qianfan answered with an error (HTTP 502): {_SAID}',
+        ),
+        (
+            _status_error(openai.InternalServerError, 502, 'Error code: 502'),
+            'Baidu Qianfan: Baidu Qianfan answered with an error (HTTP 502): the run log holds its message',
+        ),
+    ],
+    ids=['bad-request', 'model', 'rate-limit', 'other', 'other-no-words'],
+)
+def test_an_answer_carries_the_providers_words_without_host_url_or_key(error, sentence):
+    """Any answer but a refused key shows why, as Baidu Qianfan said it, sanitized."""
+    with StandInProxy(_COMPLETION) as proxy:
+        chat, _ = _chat(proxy.url(_BASE))
+
+    mapped = chat.map_exception(error)
+
+    assert str(mapped) == sentence
+    assert mapped.__cause__ is error
+    assert 'baiduqianfan.ai' not in str(mapped) and 'REAL' not in str(mapped)
 
 
 def test_an_error_that_is_not_an_answer_from_the_api_is_left_to_the_base():

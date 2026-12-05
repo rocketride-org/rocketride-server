@@ -366,13 +366,22 @@ def test_a_connection_naming_a_deployment_reaches_that_hosts_v1_api():
 
 _REQUEST = httpx.Request('POST', 'https://my-deploy.gmi-serving.com/v1/chat/completions')
 
-#: The provider's own text, which no sentence may carry.
+#: The provider's own text, which no refused key's or connection failure's sentence carries.
 _PROVIDER_TEXT = 'provider says: key gmi-REAL-key at my-deploy.gmi-serving.com is bad'
 
+#: An answer's own words, naming a URL, the deployment's host and a key, as a 400 or a 5xx might.
+_ANSWER_TEXT = (
+    'max_tokens exceeds the limit for this deployment at my-deploy.gmi-serving.com '
+    '(see https://my-deploy.gmi-serving.com/v1/docs; key gmiREALkey0123456789abcdefXYZ)'
+)
 
-def _status_error(cls, status):
+#: _ANSWER_TEXT as an answer's sentence shows it.
+_SAID = 'max_tokens exceeds the limit for this deployment at <host> (see <url>; key <redacted>)'
+
+
+def _status_error(cls, status, text=_PROVIDER_TEXT):
     """An SDK status error as the client raises it, carrying the provider's own text."""
-    return cls(_PROVIDER_TEXT, response=httpx.Response(status, request=_REQUEST), body=None)
+    return cls(text, response=httpx.Response(status, request=_REQUEST), body=None)
 
 
 @pytest.mark.parametrize(
@@ -387,11 +396,6 @@ def _status_error(cls, status):
             'GMI Cloud: GMI Cloud refused the key: check the connection chosen for this node in Agent Connections',
         ),
         (
-            _status_error(openai.NotFoundError, 404),
-            "GMI Cloud: the model does not exist at GMI Cloud: check the node's Model, and that the "
-            'endpoint host of the connection chosen for this node in Agent Connections serves it',
-        ),
-        (
             openai.APITimeoutError(request=_REQUEST),
             'GMI Cloud: could not reach GMI Cloud (timed out): '
             'check the connection chosen for this node in Agent Connections',
@@ -401,16 +405,8 @@ def _status_error(cls, status):
             'GMI Cloud: could not reach GMI Cloud (unreachable): '
             'check the connection chosen for this node in Agent Connections',
         ),
-        (
-            _status_error(openai.RateLimitError, 429),
-            'GMI Cloud: GMI Cloud is limiting requests (rate limit): try again later',
-        ),
-        (
-            _status_error(openai.InternalServerError, 502),
-            'GMI Cloud: GMI Cloud answered with an error (HTTP 502): the run log holds its message',
-        ),
     ],
-    ids=['key', 'forbidden', 'model', 'timeout', 'unreachable', 'rate-limit', 'other'],
+    ids=['key', 'forbidden', 'timeout', 'unreachable'],
 )
 def test_each_provider_error_is_one_fixed_sentence_with_the_error_as_its_cause(error, sentence):
     with StandInProxy(_COMPLETION) as proxy:
@@ -422,6 +418,45 @@ def test_each_provider_error_is_one_fixed_sentence_with_the_error_as_its_cause(e
     assert mapped.__cause__ is error
     # No host, no key, none of the provider's text
     assert 'gmi-serving.com' not in str(mapped) and 'REAL' not in str(mapped) and 'provider says' not in str(mapped)
+
+
+@pytest.mark.parametrize(
+    'error, sentence',
+    [
+        (
+            _status_error(openai.BadRequestError, 400, _ANSWER_TEXT),
+            f'GMI Cloud: GMI Cloud answered with an error (HTTP 400): {_SAID}',
+        ),
+        (
+            _status_error(openai.NotFoundError, 404, _ANSWER_TEXT),
+            "GMI Cloud: the model does not exist at GMI Cloud: check the node's Model, and that the "
+            f'endpoint host of the connection chosen for this node in Agent Connections serves it ({_SAID})',
+        ),
+        (
+            _status_error(openai.RateLimitError, 429, _ANSWER_TEXT),
+            f'GMI Cloud: GMI Cloud is limiting requests (rate limit): {_SAID}',
+        ),
+        (
+            _status_error(openai.InternalServerError, 502, _ANSWER_TEXT),
+            f'GMI Cloud: GMI Cloud answered with an error (HTTP 502): {_SAID}',
+        ),
+        (
+            _status_error(openai.InternalServerError, 502, 'Error code: 502'),
+            'GMI Cloud: GMI Cloud answered with an error (HTTP 502): the run log holds its message',
+        ),
+    ],
+    ids=['bad-request', 'model', 'rate-limit', 'other', 'other-no-words'],
+)
+def test_an_answer_carries_the_providers_words_without_host_url_or_key(error, sentence):
+    """Any answer but a refused key shows why, as GMI Cloud said it, sanitized (the node showed {error} before E3a)."""
+    with StandInProxy(_COMPLETION) as proxy:
+        chat, _ = _chat(proxy.url(_BASE))
+
+    mapped = chat.map_exception(error)
+
+    assert str(mapped) == sentence
+    assert mapped.__cause__ is error
+    assert 'gmi-serving.com' not in str(mapped) and 'REAL' not in str(mapped)
 
 
 def test_an_error_that_is_not_an_answer_from_the_api_is_left_to_the_base():

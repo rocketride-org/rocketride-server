@@ -397,8 +397,8 @@ def _mapped(error):
 
 
 def _assert_names_nothing(message):
-    """A first-use sentence names no host, URL, key or provider text."""
-    for leak in ('127.0.0.1', 'http', 'api.z.ai', 'bigmodel', 'sk-leak', 'provider text'):
+    """A first-use sentence names no host, URL or key (an answer's may carry the provider's sanitized words)."""
+    for leak in ('127.0.0.1', 'http', 'api.z.ai', 'bigmodel', 'sk-leak'):
         assert leak not in message, leak
 
 
@@ -407,10 +407,6 @@ def _assert_names_nothing(message):
     [
         (_status_error(openai.AuthenticationError, 401), f'GLM (Z.ai): Z.ai refused the key: {_FIX}'),
         (_status_error(openai.PermissionDeniedError, 403), f'GLM (Z.ai): Z.ai refused the key: {_FIX}'),
-        (
-            _status_error(openai.NotFoundError, 404),
-            "GLM (Z.ai): the model does not exist at Z.ai: check the node's Model",
-        ),
         (openai.APITimeoutError(request=_REQUEST), f'GLM (Z.ai): could not reach Z.ai (timed out): {_FIX}'),
         (openai.APIConnectionError(request=_REQUEST), f'GLM (Z.ai): could not reach Z.ai (unreachable): {_FIX}'),
     ],
@@ -420,6 +416,7 @@ def test_a_failed_call_names_the_cause_and_the_fix_and_keeps_the_driver_text_as_
 
     assert isinstance(mapped, ValueError) and str(mapped) == expected
     _assert_names_nothing(str(mapped))
+    assert 'provider text' not in str(mapped)  # a refused key or a connection failure: none of the provider's words
     assert mapped.__cause__ is error
 
 
@@ -452,22 +449,37 @@ def test_the_proxys_own_refusal_is_shown_as_the_proxy_words_it():
     assert mapped.__cause__ is error
 
 
+#: The provider's text as an answer's sentence shows it: its words with the key taken out.
+_SAID = 'provider text <redacted>'
+
+
 @pytest.mark.parametrize(
     'error, expected',
     [
         (
+            _status_error(openai.BadRequestError, 400),
+            f'GLM (Z.ai): Z.ai answered with an error (HTTP 400): {_SAID}',
+        ),
+        (
+            _status_error(openai.NotFoundError, 404),
+            f"GLM (Z.ai): the model does not exist at Z.ai: check the node's Model ({_SAID})",
+        ),
+        (
             _status_error(openai.RateLimitError, 429),
-            'GLM (Z.ai): Z.ai is limiting requests (rate limit): try again later',
+            f'GLM (Z.ai): Z.ai is limiting requests (rate limit): {_SAID}',
         ),
         (
             _status_error(openai.InternalServerError, 502),
-            'GLM (Z.ai): Z.ai answered with an error (HTTP 502): the run log holds its message',
+            f'GLM (Z.ai): Z.ai answered with an error (HTTP 502): {_SAID}',
         ),
     ],
-    ids=['rate-limit', 'server-error'],
+    ids=['bad-request', '404', 'rate-limit', 'server-error'],
 )
-def test_a_rate_limit_or_a_server_error_is_named_after_the_retries_are_spent(error, expected):
-    """The base retries the raw error first; once it gives up, the sentence names the status, never the text."""
+def test_map_exception_names_an_answer_with_the_providers_sanitized_words(error, expected):
+    """map_exception's sentence for an answer other than a refused key: its classification, then the provider's words.
+
+    (The base retries a rate limit or a server error before it asks map_exception; this calls map_exception directly.)
+    """
     mapped = _mapped(error)
 
     assert isinstance(mapped, ValueError) and str(mapped) == expected

@@ -86,24 +86,28 @@ use the OpenAI-compatible node with an OpenAI-compatible connection", and moves 
 
 ### Error handling
 
-A call that fails for a known reason is shown as one fixed sentence that names the cause and
-where to fix it, never a host, a key or the provider's own text (the provider's error stays
-in the log):
+A call that fails for a known reason is shown as one sentence that names the cause and
+where to fix it, never a host or a key. Every answer but a refused key carries Baidu
+Qianfan's own message on one line of at most 300 characters, with any URL or host replaced
+by `<url>` / `<host>` and anything shaped like a key by `<redacted>`; the whole error stays
+in the log:
 
 - A refused key (HTTP 401 or 403): "Baidu Qianfan: Baidu Qianfan refused the key: check the
-  connection chosen for this node in Agent Connections".
+  connection chosen for this node in Agent Connections". Baidu Qianfan's message is never
+  shown here: it can echo the key.
 - A model the region does not serve (HTTP 404): "Baidu Qianfan: the model does not exist at
   Baidu Qianfan: check the node's Model, and the region of the connection chosen for this
-  node in Agent Connections".
+  node in Agent Connections (<Baidu Qianfan's message>)".
 - A timeout, a refused TLS handshake or an unreachable host: "Baidu Qianfan: could not reach
   Baidu Qianfan (timed out)", "(TLS refused)" or "(unreachable)", then "check the connection
   chosen for this node in Agent Connections".
 - A request the egress proxy itself refused (no connection chosen, a rule): "Baidu Qianfan: "
   and the proxy's own sentence, which names the connection's type and what was refused.
-- A rate limit: "Baidu Qianfan: Baidu Qianfan is limiting requests (rate limit): try again
-  later".
-- Any other API error names its HTTP status and points to the run log: "Baidu Qianfan:
-  Baidu Qianfan answered with an error (HTTP 502): the run log holds its message".
+- A rate limit: "Baidu Qianfan: Baidu Qianfan is limiting requests (rate limit): <Baidu
+  Qianfan's message>", or "try again later" when it gave none.
+- Any other API error, a 400 or a 5xx, names its HTTP status and Baidu Qianfan's message:
+  "Baidu Qianfan: Baidu Qianfan answered with an error (HTTP 400): <Baidu Qianfan's
+  message>", or "the run log holds its message" when it gave none.
 
 A rate limit and a connection error are retried first; the sentence is shown once the
 retries are spent.

@@ -121,23 +121,28 @@ OpenAI-compatible connection to that server.
 
 ### Error handling
 
-A call that fails for a known reason is shown as one fixed sentence that names the cause and
-where to fix it, never a host, a key or the provider's own text (the provider's error stays
-in the log):
+A call that fails for a known reason is shown as one sentence that names the cause and
+where to fix it, never a host or a key. Every answer but a refused key carries GMI Cloud's
+own message on one line of at most 300 characters, with any URL or host replaced by
+`<url>` / `<host>` and anything shaped like a key by `<redacted>`; the whole error stays in
+the log:
 
 - A refused key (HTTP 401 or 403): "GMI Cloud: GMI Cloud refused the key: check the
-  connection chosen for this node in Agent Connections".
+  connection chosen for this node in Agent Connections". GMI Cloud's message is never
+  shown here: it can echo the key.
 - A model the endpoint does not serve (HTTP 404): "GMI Cloud: the model does not exist at
   GMI Cloud: check the node's Model, and that the endpoint host of the connection chosen
-  for this node in Agent Connections serves it".
+  for this node in Agent Connections serves it (<GMI Cloud's message>)".
 - A timeout, a refused TLS handshake or an unreachable host: "GMI Cloud: could not reach
   GMI Cloud (timed out)", "(TLS refused)" or "(unreachable)", then "check the connection
   chosen for this node in Agent Connections".
 - A request the egress proxy itself refused (no connection chosen, a rule): "GMI Cloud: "
   and the proxy's own sentence, which names the connection's type and what was refused.
-- A rate limit: "GMI Cloud: GMI Cloud is limiting requests (rate limit): try again later".
-- Any other API error names its HTTP status and points to the run log: "GMI Cloud: GMI
-  Cloud answered with an error (HTTP 502): the run log holds its message".
+- A rate limit: "GMI Cloud: GMI Cloud is limiting requests (rate limit): <GMI Cloud's
+  message>", or "try again later" when it gave none.
+- Any other API error, a 400 or a 5xx, names its HTTP status and GMI Cloud's message: "GMI
+  Cloud: GMI Cloud answered with an error (HTTP 400): <GMI Cloud's message>", or "the run
+  log holds its message" when it gave none.
 
 Rate-limit and connection errors (timeouts included) are retried first, and the sentence
 is shown once the retries are spent; the others fail at once.

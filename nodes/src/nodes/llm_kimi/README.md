@@ -74,17 +74,21 @@ into each request; the node's client carries only a placeholder key. A pipeline 
 with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the
 node ("no connection chosen").
 
-When a call fails, the error names what went wrong and where to fix it, without the
-provider's own text (which stays in the log): "Kimi (Moonshot): Moonshot AI refused the
-key: check the connection chosen for this node in Agent Connections"; "Kimi (Moonshot):
-could not reach Moonshot AI (unreachable / timed out / TLS refused): check the connection
-chosen for this node in Agent Connections"; "Kimi (Moonshot): the model does not exist at
-Moonshot AI: check the node's Model"; "Kimi (Moonshot): Moonshot AI is limiting requests
-(rate limit): try again later"; any other API error names its HTTP status: "Kimi
-(Moonshot): Moonshot AI answered with an error (HTTP 502): the run log holds its message".
-A request the egress proxy itself refused shows the proxy's own sentence after "Kimi
-(Moonshot): ". Rate-limit and connection errors are retried first; the sentence is shown
-once the retries are spent.
+When a call fails, the error names what went wrong and where to fix it: "Kimi (Moonshot):
+Moonshot AI refused the key: check the connection chosen for this node in Agent
+Connections"; "Kimi (Moonshot): could not reach Moonshot AI (unreachable / timed out / TLS
+refused): check the connection chosen for this node in Agent Connections"; "Kimi
+(Moonshot): the model does not exist at Moonshot AI: check the node's Model (<Moonshot's
+message>)"; "Kimi (Moonshot): Moonshot AI is limiting requests (rate limit): <Moonshot's
+message>", or "try again later" when it gave none; any other API error, a 400 or a 5xx,
+names its HTTP status and Moonshot's message: "Kimi (Moonshot): Moonshot AI answered with
+an error (HTTP 400): <Moonshot's message>", or "the run log holds its message" when it gave
+none. Moonshot's message is shown on one line of at most 300 characters, with any URL or
+host replaced by `<url>` / `<host>` and anything shaped like a key by `<redacted>`; a
+refused key's sentence never carries it. The whole error stays in the log. A request the
+egress proxy itself refused shows the proxy's own sentence after "Kimi (Moonshot): ".
+Rate-limit and connection errors are retried first; the sentence is shown once the retries
+are spent.
 
 ## Notes
 

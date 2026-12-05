@@ -13,10 +13,13 @@ shows these sentences through its ``map_exception``. Each names the node,
 the service and the fix by a fixed classification: the egress proxy's own
 refusal, a refused key, a model that does not exist, a service that could
 not be reached (timed out, TLS refused, unreachable), a rate limit, or any
-other answer named by its HTTP status. None carries a host, a URL, a key or
-the provider's own text; the provider's error rides as the sentence's
-``__cause__``, so the log keeps it. An error that is not an answer from the
-API (no status, or not the SDK's) is None: the node's base handles it.
+other answer named by its HTTP status. Every answer but a refused key (401,
+403) carries the provider's own message, sanitized by
+``sanitize_provider_message`` (no URL, no key, one line of at most 300
+characters), so a caller learns why. None carries a host, a URL or a key; the
+provider's error rides as the sentence's ``__cause__``, so the log keeps it.
+An error that is not an answer from the API (no status, or not the SDK's) is
+None: the node's base handles it.
 """
 
 import ssl
@@ -24,7 +27,7 @@ import ssl
 import httpx
 import pytest
 
-from ai.common.egress_chat import CONNECTION_FIX, EgressChat
+from ai.common.egress_chat import CONNECTION_FIX, PROVIDER_MESSAGE_LIMIT, EgressChat, sanitize_provider_message
 
 openai = pytest.importorskip('openai')
 
@@ -47,6 +50,20 @@ def _status_error(cls, status, headers=None, body=None, content=None):
         payload = body if body is not None else {'error': {'message': RAW}}
         response = httpx.Response(status, request=REQUEST, headers=headers or {}, json=payload)
     return cls(RAW, response=response, body=body)
+
+
+def _answer(status, payload=None, content=b''):
+    """
+    The status error the openai SDK itself makes of an answer: its class by status, its body's ``error`` as ``body``.
+
+    ``payload`` is the JSON body; with none, the body is ``content`` (empty by default: an answer with no words).
+    """
+    if payload is not None:
+        response = httpx.Response(status, request=REQUEST, json=payload)
+    else:
+        response = httpx.Response(status, request=REQUEST, content=content)
+    client = openai.OpenAI(api_key='sk-test-placeholder', base_url='http://127.0.0.1:1/v1')
+    return client._make_status_error_from_response(response)
 
 
 def _first_use(error, **kwargs):
@@ -77,7 +94,7 @@ def _assert_names_nothing(sentence):
             f'Test Node: Test Service refused the key: {CONNECTION_FIX}',
         ),
         (
-            _status_error(openai.NotFoundError, 404),
+            _answer(404),
             "Test Node: the model does not exist at Test Service: check the node's Model",
         ),
         (
@@ -89,15 +106,15 @@ def _assert_names_nothing(sentence):
             f'Test Node: could not reach Test Service (unreachable): {CONNECTION_FIX}',
         ),
         (
-            _status_error(openai.RateLimitError, 429),
+            _answer(429),
             'Test Node: Test Service is limiting requests (rate limit): try again later',
         ),
         (
-            _status_error(openai.InternalServerError, 502),
+            _answer(502),
             'Test Node: Test Service answered with an error (HTTP 502): the run log holds its message',
         ),
         (
-            _status_error(openai.BadRequestError, 400),
+            _answer(400),
             'Test Node: Test Service answered with an error (HTTP 400): the run log holds its message',
         ),
     ],
@@ -127,7 +144,7 @@ def test_a_timeout_is_told_apart_from_the_connection_error_it_is():
 def test_a_node_names_its_own_fix_for_a_missing_model():
     model_fix = "check the node's Model, and the region of the connection chosen for this node in Agent Connections"
 
-    mapped = _first_use(_status_error(openai.NotFoundError, 404), model_fix=model_fix)
+    mapped = _first_use(_answer(404), model_fix=model_fix)
 
     assert str(mapped) == f'Test Node: the model does not exist at Test Service: {model_fix}'
 
@@ -219,15 +236,167 @@ def test_a_header_other_than_refused_is_not_the_proxys_refusal():
     assert str(_first_use(error)) == f'Test Node: Test Service refused the key: {CONNECTION_FIX}'
 
 
-def test_a_status_with_no_class_of_its_own_is_named_by_its_status():
-    """A status the SDK has no subclass for (a 418) is still an answer: its status, never its body."""
-    error = _status_error(openai.APIStatusError, 418)
+def test_a_status_with_no_class_of_its_own_is_named_by_its_status_and_the_providers_words():
+    """A status the SDK has no subclass for (a 418) is still an answer: its status, then its sanitized message."""
+    error = _answer(418, {'error': {'message': RAW}})
+    assert type(error) is openai.APIStatusError
 
     mapped = _first_use(error)
 
-    assert str(mapped) == 'Test Node: Test Service answered with an error (HTTP 418): the run log holds its message'
-    _assert_names_nothing(str(mapped))
+    assert str(mapped) == (
+        'Test Node: Test Service answered with an error (HTTP 418): Incorrect API key provided: <redacted> at <url>'
+    )
     assert mapped.__cause__ is error
+
+
+# =============================================================================
+# The provider's own words: on every answer but a refused key, sanitized
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    'error, sentence',
+    [
+        (
+            _answer(400, {'error': {'message': "This model's maximum context length is 131072 tokens", 'type': 'x'}}),
+            "Test Node: Test Service answered with an error (HTTP 400): This model's maximum context length is "
+            '131072 tokens',
+        ),
+        (
+            _answer(422, {'message': 'temperature must be between 0 and 1'}),
+            'Test Node: Test Service answered with an error (HTTP 422): temperature must be between 0 and 1',
+        ),
+        (
+            _answer(502, {'error': {'message': 'upstream model server overloaded'}}),
+            'Test Node: Test Service answered with an error (HTTP 502): upstream model server overloaded',
+        ),
+        (
+            _answer(503, content=b'Service Unavailable'),
+            'Test Node: Test Service answered with an error (HTTP 503): Service Unavailable',
+        ),
+        (
+            _answer(404, {'error': {'message': 'Model glm-9 not found'}}),
+            "Test Node: the model does not exist at Test Service: check the node's Model (Model glm-9 not found)",
+        ),
+        (
+            _answer(429, {'error': {'message': 'Your account balance is insufficient'}}),
+            'Test Node: Test Service is limiting requests (rate limit): Your account balance is insufficient',
+        ),
+    ],
+    ids=['400', '422', '502', '503-text', '404', '429-balance'],
+)
+def test_an_answer_carries_the_providers_own_message(error, sentence):
+    mapped = _first_use(error)
+
+    assert str(mapped) == sentence
+    assert mapped.__cause__ is error
+
+
+def test_the_providers_message_is_read_from_a_body_kept_whole():
+    """A body whose ``error`` object was not unwrapped (an SDK other than openai's 2.x) is read the same way."""
+    payload = {'error': {'message': 'unknown parameter: foo'}}
+    response = httpx.Response(400, request=REQUEST, json=payload)
+    error = openai.BadRequestError('Error code: 400', response=response, body=payload)
+
+    assert str(_first_use(error)) == 'Test Node: Test Service answered with an error (HTTP 400): unknown parameter: foo'
+
+
+def test_the_providers_message_names_no_url_and_no_key():
+    said = (
+        'Unknown parameter "foo"; see https://api.provider.example/v1/docs or api.provider.example/v2/x. '
+        'Key sk-abc***xyz, header Authorization: Bearer abc.def-ghi, id 0123456789abcdefghijABCDEFGH'
+    )
+
+    mapped = _first_use(_answer(400, {'error': {'message': said}}))
+
+    assert str(mapped) == (
+        'Test Node: Test Service answered with an error (HTTP 400): Unknown parameter "foo"; see <url> or <url>. '
+        'Key <redacted>, header Authorization: Bearer <redacted>, id <redacted>'
+    )
+    _assert_names_nothing(str(mapped))
+
+
+def test_an_overlong_provider_message_is_cut_to_the_limit_with_an_ellipsis():
+    mapped = _first_use(_answer(400, {'error': {'message': 'too long ' * 100}}))
+
+    lead = 'Test Node: Test Service answered with an error (HTTP 400): '
+    said = str(mapped).removeprefix(lead)
+    assert str(mapped).startswith(lead)
+    assert len(said) <= PROVIDER_MESSAGE_LIMIT and said.endswith('…')
+    assert said.startswith('too long too long')
+
+
+@pytest.mark.parametrize('status', [400, 422, 500])
+def test_an_answer_with_no_words_points_to_the_run_log(status):
+    mapped = _first_use(_answer(status, content=b'   '))
+
+    assert str(mapped) == (
+        f'Test Node: Test Service answered with an error (HTTP {status}): the run log holds its message'
+    )
+
+
+@pytest.mark.parametrize('status', [401, 403])
+def test_a_refused_key_never_carries_the_providers_words(status):
+    """A 401/403 body can echo the key it refused (OpenAI's names a masked one): only the fixed sentence is shown."""
+    mapped = _first_use(_answer(status, {'error': {'message': 'Incorrect API key provided: sk-abc***xyz'}}))
+
+    assert str(mapped) == f'Test Node: Test Service refused the key: {CONNECTION_FIX}'
+
+
+# =============================================================================
+# sanitize_provider_message
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    'text, sanitized',
+    [
+        ('context length exceeded', 'context length exceeded'),
+        ('see https://api.example.com/v1/docs.', 'see <url>.'),
+        ('at wss://gw.example/x?k=1, or ws://a', 'at <url>, or <url>'),
+        ('(api.example.com/v1/chat)', '(<url>)'),
+        ('host 10.0.0.5:8080/v1 refused', 'host <url> refused'),
+        ('key at my-deploy.gmi-serving.com is bad', 'key at <host> is bad'),
+        ('visit platform.example.com. or 10.0.0.5:8080', 'visit <host>. or <host>'),
+        ('Invalid value at messages.0.content (config.json)', 'Invalid value at messages.0.content (config.json)'),
+        ('Authorization: Bearer eyJhbGciOi.abc_def', 'Authorization: Bearer <redacted>'),
+        ('keys sk-abc***xyz xai-AB12 AIzaSyA-1 pk-live_1 lx_abc tk_x', 'keys ' + ' '.join(['<redacted>'] * 6)),
+        ('token 0123456789abcdefghijABCD done', 'token <redacted> done'),
+        ('short 0123456789abcdefghijABC done', 'short 0123456789abcdefghijABC done'),
+        ('task-runner, gpt-4.1, glm-4.5-air, e.g. this', 'task-runner, gpt-4.1, glm-4.5-air, e.g. this'),
+        ('  many \n\t spaces  ', 'many spaces'),
+        ('', ''),
+    ],
+    ids=[
+        'plain',
+        'https-url',
+        'ws-urls',
+        'bare-host-path',
+        'ip-path',
+        'bare-host',
+        'bare-host-and-ip',
+        'parameter-path-kept',
+        'bearer',
+        'prefixed-keys',
+        'long-run',
+        '23-chars-kept',
+        'look-alikes-kept',
+        'whitespace',
+        'empty',
+    ],
+)
+def test_the_sanitizer(text, sanitized):
+    assert sanitize_provider_message(text) == sanitized
+
+
+def test_the_sanitizer_cuts_to_the_limit_and_never_leaves_half_a_placeholder():
+    # The cut at 299 characters falls inside "<redacted>": the half is dropped, never shown as text
+    text = 'a ' * 147 + 'sk-0123456789'
+    sanitized = sanitize_provider_message(text)
+
+    assert len(sanitized) <= PROVIDER_MESSAGE_LIMIT
+    assert sanitized.endswith('a…')
+    assert '<' not in sanitized
 
 
 # =============================================================================

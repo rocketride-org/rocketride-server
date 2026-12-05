@@ -398,10 +398,6 @@ def _tls_error():
             f'Kimi (Moonshot): Moonshot AI refused the key: {_FIX}',
         ),
         (
-            _status_error(openai.NotFoundError, 404),
-            "Kimi (Moonshot): the model does not exist at Moonshot AI: check the node's Model",
-        ),
-        (
             openai.APITimeoutError(request=_REQUEST),
             f'Kimi (Moonshot): could not reach Moonshot AI (timed out): {_FIX}',
         ),
@@ -411,7 +407,7 @@ def _tls_error():
         ),
         (_tls_error(), f'Kimi (Moonshot): could not reach Moonshot AI (TLS refused): {_FIX}'),
     ],
-    ids=['401', '403', '404', 'timeout', 'unreachable', 'tls'],
+    ids=['401', '403', 'timeout', 'unreachable', 'tls'],
 )
 def test_a_failed_call_names_the_problem_and_the_connection_never_the_providers_text(error, sentence):
     chat = kimi.Chat.__new__(kimi.Chat)
@@ -436,22 +432,37 @@ def test_the_proxys_own_refusal_is_shown_in_its_words():
     assert mapped.__cause__ is error
 
 
+#: _RAW as an answer's sentence shows it: the provider's words with the key and the URL taken out.
+_SAID = 'Incorrect API key provided: <redacted> at <url>'
+
+
 @pytest.mark.parametrize(
     'error, sentence',
     [
         (
+            _status_error(openai.BadRequestError, 400),
+            f'Kimi (Moonshot): Moonshot AI answered with an error (HTTP 400): {_SAID}',
+        ),
+        (
+            _status_error(openai.NotFoundError, 404),
+            f"Kimi (Moonshot): the model does not exist at Moonshot AI: check the node's Model ({_SAID})",
+        ),
+        (
             _status_error(openai.RateLimitError, 429),
-            'Kimi (Moonshot): Moonshot AI is limiting requests (rate limit): try again later',
+            f'Kimi (Moonshot): Moonshot AI is limiting requests (rate limit): {_SAID}',
         ),
         (
             _status_error(openai.InternalServerError, 502),
-            'Kimi (Moonshot): Moonshot AI answered with an error (HTTP 502): the run log holds its message',
+            f'Kimi (Moonshot): Moonshot AI answered with an error (HTTP 502): {_SAID}',
         ),
     ],
-    ids=['rate-limit', 'server-error'],
+    ids=['bad-request', '404', 'rate-limit', 'server-error'],
 )
-def test_a_rate_limit_or_a_server_error_is_named_after_the_retries_are_spent(error, sentence):
-    """The base retries the raw error first; once it gives up, the sentence names the status, never the text."""
+def test_map_exception_names_an_answer_with_the_providers_sanitized_words(error, sentence):
+    """map_exception's sentence for an answer other than a refused key: its classification, then the provider's words.
+
+    (The base retries a rate limit or a server error before it asks map_exception; this calls map_exception directly.)
+    """
     chat = kimi.Chat.__new__(kimi.Chat)
 
     mapped = chat.map_exception(error)
