@@ -105,7 +105,7 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 from .address import SEGMENT_PATTERN
@@ -1026,9 +1026,10 @@ class _Component:
         if not isinstance(rule, dict) or set(rule) - STATE_KEY_RULE_MEMBERS:
             return None
         required = rule.get('requires', [])
-        if not isinstance(required, list) or any(
-            not isinstance(_get_path(config, path), str) or not _get_path(config, path) for path in required
-        ):
+        # A malformed rule (a path that is not text) makes no pin, as state_key decides, never an error
+        if not isinstance(required, list) or not all(isinstance(path, str) for path in required):
+            return None
+        if any(not isinstance(_get_path(config, path), str) or not _get_path(config, path) for path in required):
             return None
         key_template, store_template = rule.get('key'), rule.get('store')
         if not isinstance(key_template, str) or not isinstance(store_template, str):
@@ -1068,9 +1069,10 @@ class _Component:
         if not isinstance(rule, dict) or set(rule) - STATE_KEY_RULE_MEMBERS:
             return None
         required = rule.get('requires', [])
-        if not isinstance(required, list) or any(
-            not isinstance(_get_path(config, path), str) or not _get_path(config, path) for path in required
-        ):
+        # A malformed rule (a path that is not text) makes no pin, as state_key decides, never an error
+        if not isinstance(required, list) or not all(isinstance(path, str) for path in required):
+            return None
+        if any(not isinstance(_get_path(config, path), str) or not _get_path(config, path) for path in required):
             return None
         for template in (rule.get('key'), rule.get('store')):
             if not isinstance(template, str):
@@ -1661,6 +1663,83 @@ def state_key_rule(provider: Any) -> Optional[Dict[str, Any]]:
     return rule if isinstance(rule, dict) else None
 
 
+#: The longest pin key read back: a real key is an account and a suffix, or a URL and an access key id. The bound keeps
+#: the decoding's work small whatever an author writes into the pin.
+_PIN_KEY_MAX = 2048
+
+#: The most decodings of one key tried: each is a way the template's literal text can separate its values.
+_PIN_DECODINGS_MAX = 64
+
+
+def _pin_decodings(template: str, key: str) -> Iterator[Tuple[List[str], List[str]]]:
+    """
+    Every way ``key`` reads as ``template`` filled: the paths, and a brace-free value for each, in order.
+
+    The template is literal text, ``{=field}`` tokens (literal too) and
+    ``{path}`` captures. A value may contain the very text that separates it
+    from the next (a ``/`` in an Azure ``endpointSuffix``), so no single
+    split is right in advance: each one the literals allow is yielded,
+    shortest first values first, and the caller keeps the one the rule
+    fills back into this key. A value holds no brace, so a scan stops at
+    the first ``{`` or ``}`` in the key: a key with a stray brace has no
+    decoding, at no cost beyond reading it once.
+
+    Args:
+        template: The rule's key template.
+        key: The stored pin's key.
+
+    Yields:
+        ``(paths, values)``, at most ``_PIN_DECODINGS_MAX`` of them.
+    """
+    parts: List[Tuple[str, Optional[str]]] = []  # (literal text before, the capture's path or None at the end)
+    paths: List[str] = []
+    at, literal = 0, ''
+    for match in _STATE_PLACEHOLDER.finditer(template):
+        literal += template[at : match.start()]
+        if match.group(1):
+            literal += match.group(0)
+        else:
+            parts.append((literal, match.group(2)))
+            paths.append(match.group(2))
+            literal = ''
+        at = match.end()
+    tail = literal + template[at:]
+    yielded = 0
+
+    def walk(index: int, pos: int, values: List[str]) -> Iterator[List[str]]:
+        nonlocal yielded
+        if yielded >= _PIN_DECODINGS_MAX:
+            return
+        if index == len(parts):
+            if key[pos:] == tail:
+                yielded += 1
+                yield list(values)
+            return
+        before, _path = parts[index]
+        if not key.startswith(before, pos):
+            return
+        start = pos + len(before)
+        # A value ends before a brace: it never spans one
+        brace = min((i for i in (key.find('{', start), key.find('}', start)) if i >= 0), default=len(key))
+        if index + 1 == len(parts):
+            # The last value ends where the tail begins: one place, no search
+            end = len(key) - len(tail)
+            if start <= end <= brace:
+                yield from walk(index + 1, end, values + [key[start:end]])
+            return
+        after = parts[index + 1][0]
+        # Each place the next literal begins is a possible end; with no literal between two values, each position is
+        end = start if not after or key.startswith(after, start) else key.find(after, start + 1)
+        while 0 <= end <= brace and yielded < _PIN_DECODINGS_MAX:
+            yield from walk(index + 1, end, values + [key[start:end]])
+            end = key.find(after, end + 1) if after else end + 1
+
+    if len(key) > _PIN_KEY_MAX:
+        return
+    for values in walk(0, 0, []):
+        yield paths, values
+
+
 def converter_pin(rule: Any, pin: Any) -> bool:
     """Whether a stored pin is exactly one this rule's conversion makes (:func:`pin_store` gives its store)."""
     return pin_store(rule, pin) is not None
@@ -1700,33 +1779,29 @@ def pin_store(rule: Any, pin: Any) -> Optional[List[str]]:
         return None
     if 'store' in pin and not isinstance(store, list):
         return None
-    paths: List[str] = []
-    pattern, at = '', 0
-    for match in _STATE_PLACEHOLDER.finditer(template):
-        pattern += re.escape(template[at : match.start()])
-        if match.group(1):
-            pattern += re.escape(match.group(0))
-        else:
-            pattern += f'(?P<v{len(paths)}>[^{{}}]*)'
-            paths.append(match.group(2))
-        at = match.end()
-    pattern += re.escape(template[at:])
-    found = re.fullmatch(pattern, key)
-    if found is None:
-        return None
-    config: Dict[str, Any] = {}
-    for index, path in enumerate(paths):
-        value = found.group(f'v{index}')
-        known = _get_path(config, path)
-        if known is not None and known != value:
-            return None
-        _set_path(config, path, value)
-    made = _Component('pin', 'pin', {}, {'stateKey': rule}).state_key(config)
-    if made is None or made['key'] != key:
-        return None
-    if 'store' not in pin:
-        return made['store']
-    return store if made['store'] == store else None
+    component = _Component('pin', 'pin', {}, {'stateKey': rule})
+    stores: List[List[str]] = []
+    for paths, values in _pin_decodings(template, key):
+        config: Dict[str, Any] = {}
+        consistent = True
+        for path, value in zip(paths, values):
+            known = _get_path(config, path)
+            if known is not None and known != value:
+                consistent = False
+                break
+            _set_path(config, path, value)
+        if not consistent:
+            continue
+        made = component.state_key(config)
+        if made is None or made['key'] != key:
+            continue
+        if 'store' in pin:
+            if made['store'] == store:
+                return store
+        elif made['store'] not in stores:
+            stores.append(made['store'])
+    # A pin with no store takes the store its key makes, only when every reading of the key makes the same one
+    return stores[0] if len(stores) == 1 else None
 
 
 # ============================================================================

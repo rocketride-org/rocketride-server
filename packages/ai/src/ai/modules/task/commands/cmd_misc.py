@@ -64,7 +64,7 @@ from ..task_credentials import (
     record_requirements,
 )
 from ..task_convert import convert_pipeline
-from ..types import SessionChanged, session_standing
+from ..types import SessionChanged, session_standing, standing_holds
 from ..pipeline import (
     MultipleSourcesError,
     resolve_implied_source,
@@ -742,7 +742,7 @@ class MiscCommands(DAPConn):
             True while all of them are unchanged.
         """
         info = getattr(self, '_account_info', None)
-        if standing is not None and session_standing(info) != standing:
+        if standing is not None and not standing_holds(self, standing):
             return False
         return _session_identity(info) == identity and _ladder_team(info) == team_id
 

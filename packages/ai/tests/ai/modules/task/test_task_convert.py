@@ -1994,6 +1994,47 @@ def _pin(rule, config):
     return task_convert._Component('n', 'n', {}, {'stateKey': rule}).state_key(config)
 
 
+def test_a_slash_suffixed_azure_pin_reads_back_as_the_values_it_was_made_from():
+    # The old schema took any endpointSuffix: one ending in a slash puts a slash inside the key's second value too
+    config = {'parameters': {'accountName': 'acme', 'endpointSuffix': 'blob.core.windows.net/'}}
+    pin = _pin(AZURE_RULE, config)
+    assert pin is not None and pin['key'] == 'acme/blob.core.windows.net/'
+    assert task_convert.pin_store(AZURE_RULE, pin) == pin['store']
+    # The variable form has no store to choose between the readings, and two of them make this key with
+    # different stores (acme + blob.core.windows.net/, acme/blob.core.windows.net + an empty suffix): refused
+    assert task_convert.pin_store(AZURE_RULE, {'key': pin['key']}) is None
+    # A slash-free suffix reads one way only, and the variable form takes its store
+    plain = _pin(AZURE_RULE, {'parameters': {'accountName': 'acme', 'endpointSuffix': 'blob.core.windows.net'}})
+    assert task_convert.pin_store(AZURE_RULE, {'key': plain['key']}) == plain['store']
+
+
+def test_a_crafted_pin_key_is_refused_quickly():
+    import time
+
+    started = time.perf_counter()
+    for key in ('a' + '/' * 2000 + '{', 'a' + '/' * 2000 + 'x}', '/' * 2040, 'a/' * 5000):
+        assert task_convert.pin_store(AZURE_RULE, {'key': key, 'store': ['a.b']}) is None
+        assert task_convert.pin_store(S3_RULE, {'key': key, 'store': ['a.b']}) is None
+    assert time.perf_counter() - started < 2.0
+
+
+def test_a_pin_key_longer_than_any_real_key_is_never_read():
+    long_name = 'a' * (task_convert._PIN_KEY_MAX + 1)
+    pin = _pin(AZURE_RULE, {'parameters': {'accountName': long_name}})
+    assert pin is not None
+    assert task_convert.pin_store(AZURE_RULE, pin) is None
+
+
+@pytest.mark.parametrize('requires', [[1], [None], ['parameters.accountName', 2]])
+def test_a_rule_whose_required_paths_are_not_text_makes_no_pin_and_raises_nothing(requires):
+    rule = {**AZURE_RULE, 'requires': requires}
+    component = task_convert._Component('n', 'n', {}, {'stateKey': rule})
+    config = {'parameters': {'accountName': 'acme'}}
+    assert component.state_key(config) is None
+    assert component.state_key_deferred(config) is None
+    assert component.state_key_unread(config) is None
+
+
 @pytest.mark.parametrize(
     ('address', 'pattern'),
     [

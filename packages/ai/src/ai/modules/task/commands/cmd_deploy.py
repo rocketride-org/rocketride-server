@@ -89,7 +89,7 @@ from ai.common.list_rows import paginate_rows
 
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
-from ..types import SessionChanged, require_standing, session_standing
+from ..types import SessionChanged, require_standing, session_standing, standing_holds
 
 #: The refusal of a deploy request whose session was replaced while it awaited, before it changed anything (R314)
 _DEPLOY_SESSION_CHANGED = 'The session changed while the request ran, so nothing was changed: send it again'
@@ -636,7 +636,7 @@ class _DeployBase(DAPConn):
             raise
         except Exception as e:
             self.debug_message(f'{label} operation failed: {str(e)}')
-            if session_standing(getattr(self, '_account_info', None)) != standing:
+            if not standing_holds(self, standing):
                 # Another principal holds the connection (a refresh of the same person's token is no
                 # change: the error stands as it is). Nothing tells how far the handler got before it failed: a read changed nothing, while
                 # anything else may have stored what it was writing (a version, its state, its audit)

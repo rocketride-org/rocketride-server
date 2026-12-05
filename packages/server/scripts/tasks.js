@@ -892,6 +892,19 @@ async function dynamicSymbols(nm, file, undefinedOnly) {
 async function checkRuntimeLibs() {
 	if (!isLinux()) return { checked: false, reason: 'Not Linux' };
 
+	// The runtime the loader takes: the engine's RUNPATH is $ORIGIN:$ORIGIN/lib,
+	// so a copy beside the engine wins over the one in lib/. Checked before
+	// anything else: an engine with no libc++ staged cannot load, downloaded or
+	// not, and that needs no nm to tell
+	const fs = require('fs');
+	const libDir = path.join(DIST_DIR, 'lib');
+	const runtimeNames = ['libc++.so.1', 'libc++abi.so.1', 'libunwind.so.1'];
+	const runtime = runtimeNames
+		.map((name) => [path.join(DIST_DIR, name), path.join(libDir, name)].find((file) => fs.existsSync(file)))
+		.filter(Boolean);
+	if (!runtime.some((file) => file.endsWith('libc++.so.1')))
+		throw new Error(`No libc++.so.1 staged in ${libDir}: the engine cannot load. Run server:setup-runtime-libs`);
+
 	// nm: binutils' (gcc is a build dependency on every Linux leg), else the
 	// configured compiler's llvm-nm; whichever actually runs (an LLVM release
 	// tarball's llvm-nm can need a libtinfo the host lacks)
@@ -927,17 +940,6 @@ async function checkRuntimeLibs() {
 		}
 		throw new Error(reason);
 	}
-
-	// The runtime the loader takes: the engine's RUNPATH is $ORIGIN:$ORIGIN/lib,
-	// so a copy beside the engine wins over the one in lib/
-	const fs = require('fs');
-	const libDir = path.join(DIST_DIR, 'lib');
-	const runtimeNames = ['libc++.so.1', 'libc++abi.so.1', 'libunwind.so.1'];
-	const runtime = runtimeNames
-		.map((name) => [path.join(DIST_DIR, name), path.join(libDir, name)].find((file) => fs.existsSync(file)))
-		.filter(Boolean);
-	if (!runtime.some((file) => file.endsWith('libc++.so.1')))
-		throw new Error(`No libc++.so.1 staged in ${libDir}: the engine cannot load. Run server:setup-runtime-libs`);
 
 	// The importers: the engine and its libraries, and every node library;
 	// never a copy of the runtime itself
