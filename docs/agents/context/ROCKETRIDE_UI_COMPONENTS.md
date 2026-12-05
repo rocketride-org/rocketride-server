@@ -777,13 +777,20 @@ local grids derive uniques from loaded rows.
 
 **Export** — gear menu CSV / JSON covering EVERY row matching the current
 filters AND search (remote grids walk all pages at 100 rows/request, capped
-at 10,000), restricted to visible columns in display order.
+at 10,000), restricted to visible columns in display order. CSV guards
+spreadsheet formulas: a title or cell whose text starts with `=` `+` `-` `@`,
+a tab or a CR gets a leading `'`; number values and text that reads as a
+plain number (`-5`, `-5.00`, `1e5`) are written unchanged.
 
 **Persistence** — a stable `tableId` persists layout (columns, sort, page
 size, display settings) per user automatically over the grid config channel
 (see *DataGrid helpers*): web shell answers from workspace prefs, VS Code
 from project state, no bridge = declared defaults. "Reset layout" restores
-the declared column contract.
+the declared column contract. A saved width below the column's `minWidth`,
+else `options.columnDefaults.minWidth`, is read back at that minimum. With
+neither declared, only a width crushed to Tabulator's 40 px minimum is raised,
+to 60 px (or the column's declared `width`, when narrower); a header dragged
+to 41 px or more comes back as saved.
 
 | Prop | Type | Dir | Note |
 | --- | --- | --- | --- |
