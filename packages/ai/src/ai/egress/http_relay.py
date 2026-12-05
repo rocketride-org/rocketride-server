@@ -2287,12 +2287,13 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
                     str(address), port, timeout=remaining, local_address=local_address, socket_options=socket_options
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
-                # The proxy refusing the tunnel for its own reasons (407, 403)
-                # ends the attempt, as in the gRPC relay: no later address is
-                # tried, direct or through it. Only a refusal about this
-                # address (ADDRESS_REFUSALS) tries the next
-                refused = error.status if isinstance(error, ProxyTunnelError) else None
-                if refused is not None and refused not in ADDRESS_REFUSALS:
+                # The proxy refusing the tunnel for its own reasons (407, 403),
+                # or failing with no status at all (the operator's HTTPS proxy
+                # failing TLS verification), ends the attempt, as in the gRPC
+                # relay: no later address is tried, direct or through it. Only
+                # a refusal about this address (ADDRESS_REFUSALS) tries the next;
+                # a direct connection's own error is no ProxyTunnelError and does
+                if isinstance(error, ProxyTunnelError) and error.status not in ADDRESS_REFUSALS:
                     raise
                 failure = error
         raise failure or httpcore.ConnectError(f'{host} has no address to connect to')

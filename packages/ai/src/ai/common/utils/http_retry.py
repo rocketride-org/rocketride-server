@@ -14,6 +14,7 @@ types in place of requests' (see :func:`post_with_retry`).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 import httpx
@@ -130,7 +131,8 @@ def _replayable(request: Dict[str, Any]) -> bool:
     if content is not None and not isinstance(content, (bytes, str)):
         return False
     files = request.get('files') or {}
-    parts = files.values() if isinstance(files, dict) else [part for _, part in files]
+    # Any mapping of name to part (a UserDict too), else (name, part) pairs, as httpx takes them
+    parts = files.values() if isinstance(files, Mapping) else [part for _, part in files]
     for part in parts:
         # A part is the file itself, or (filename, file[, content type[, headers]])
         file = part[1] if isinstance(part, tuple) else part

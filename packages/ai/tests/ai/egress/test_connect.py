@@ -617,9 +617,10 @@ def test_a_plain_http_request_goes_direct_when_only_https_proxy_is_set(behind_pr
     [
         (b'HTTP/1.1 407 Proxy Authentication Required\r\n\r\n', True),
         (b'HTTP/1.1 403 Forbidden\r\n\r\n', True),
+        (b'', True),
         (b'HTTP/1.1 502 Bad Gateway\r\n\r\n', False),
     ],
-    ids=['407 ends the attempt', '403 ends the attempt', '502 tries the next address'],
+    ids=['407 ends the attempt', '403 ends the attempt', 'no answer ends the attempt', '502 tries the next address'],
 )
 def test_a_proxy_refusing_a_tunnel_for_its_own_reasons_ends_the_attempt_before_the_next_address(stack, answer, ends):
     from ai.egress.upstream_proxy import UpstreamProxy

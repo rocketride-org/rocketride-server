@@ -838,9 +838,12 @@ def connect_handler(
                 except UpstreamProxyError as error:
                     failure = str(error)
                     # The proxy refusing the tunnel for its own reasons (407,
-                    # 403) ends the attempt, as in the HTTP and gRPC relays: no
-                    # later address is tried, direct or through it
-                    if isinstance(error, TunnelRefused) and error.status not in ADDRESS_REFUSALS:
+                    # 403), or failing in any other way (its TLS not verifying,
+                    # it not answering), ends the attempt, as in the HTTP and
+                    # gRPC relays: no later address is tried, direct or through
+                    # it. Only a refusal about this address (ADDRESS_REFUSALS)
+                    # tries the next
+                    if not (isinstance(error, TunnelRefused) and error.status in ADDRESS_REFUSALS):
                         break
                     continue
                 except (OSError, asyncio.TimeoutError):

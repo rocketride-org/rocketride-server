@@ -1786,6 +1786,8 @@ async def test_a_client_certificate_and_key_are_checked_as_the_connection_will_h
         secretFields={'password': APIKEY, 'sslkey': other_key},
     )
     assert keyring.rows[row_id].fields['sslcert'] == other_cert
+    # ... and the key the keyring stored is the replacement, never the pair checked and the old key kept
+    assert json.loads(keyring.updated[-1]['secret'])['sslkey'].strip() == other_key.strip()
 
 
 @pytest.mark.asyncio

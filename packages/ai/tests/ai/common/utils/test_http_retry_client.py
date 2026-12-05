@@ -20,6 +20,7 @@ always sent.
 
 from __future__ import annotations
 
+import collections
 import io
 import json as jsonlib
 
@@ -459,10 +460,12 @@ def test_a_307_is_not_followed_when_it_would_send_a_file_part_again_that_cannot_
 
 @pytest.mark.parametrize('status', [307, 308])
 @pytest.mark.parametrize('part', [lambda: b'hello', lambda: io.BytesIO(b'hello')], ids=['bytes', 'seekable'])
-def test_a_307_sends_a_bytes_or_seekable_file_part_again_whole(status, part):
+@pytest.mark.parametrize('mapping', [dict, collections.UserDict], ids=['dict', 'UserDict'])
+def test_a_307_sends_a_bytes_or_seekable_file_part_again_whole(status, part, mapping):
+    # CodeRabbit #3741 round 4: any mapping of name to part replays, not only a dict
     upstream, seen = _redirecting('/h/tavily/next', status)
     with _client(upstream) as client:
-        post_with_retry('/search', files={'file': ('a.bin', part())}, base_delay=0, client=client)
+        post_with_retry('/search', files=mapping({'file': ('a.bin', part())}), base_delay=0, client=client)
 
     assert [request.url.path for request in seen] == ['/h/tavily/search', '/h/tavily/next']
     assert b'hello' in seen[1].content
