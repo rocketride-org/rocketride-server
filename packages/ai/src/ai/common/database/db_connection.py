@@ -42,6 +42,7 @@ from contextlib import contextmanager
 from typing import Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from sqlalchemy.engine import Connection, Engine, NestedTransaction
+from sqlalchemy.exc import DBAPIError
 
 from rocketlib import error, warning
 
@@ -86,7 +87,9 @@ def exec_as_written(conn: Connection, text: str):
     ``max_execution_time`` ``read_only_connection`` sets) only from that context, so they never reached the
     server. ClickHouse's ``do_execute`` passes the context; with no values SQLAlchemy hands it an empty dict, and
     clickhouse-driver formats the text with ``%`` against it, so each literal ``%`` is doubled first and reaches
-    the server as itself.
+    the server as itself. A client with ``server_side_params`` formats nothing, so the doubled ``%`` would reach
+    the server as written: the statement is refused there, as the bound path refuses that client
+    (``_clickhouse_wire``).
 
     Args:
         conn: The connection.
@@ -94,10 +97,67 @@ def exec_as_written(conn: Connection, text: str):
 
     Returns:
         The SQLAlchemy result.
+
+    Raises:
+        StatementError: A ClickHouse client that sends params to the server; nothing is sent.
     """
     if conn.dialect.name == 'clickhouse':
+        if _clickhouse_server_side_params(conn):
+            raise StatementError(_CLICKHOUSE_SERVER_SIDE_PARAMS)
         return conn.exec_driver_sql(text.replace('%', '%%'))
     return conn.exec_driver_sql(text, execution_options=_SENT_AS_WRITTEN)
+
+
+#: The refusal of a ClickHouse client whose ``server_side_params`` is set, on every path that sends text.
+_CLICKHOUSE_SERVER_SIDE_PARAMS = (
+    'This ClickHouse client sends params to the server, which this check does not read: turn server_side_params off.'
+)
+
+
+def _clickhouse_server_side_params(conn: Connection) -> bool:
+    """Whether the connection's clickhouse-driver Client sends params to the server instead of filling them in.
+
+    clickhouse-sqlalchemy's native connector holds the Client as ``transport``; its ``server_side_params`` client
+    setting makes ``substitute_params`` give the text back unformatted. A connector without that Client (none is
+    read) answers False.
+
+    Args:
+        conn: The pipe's connection, on ClickHouse.
+
+    Returns:
+        True when the client's ``server_side_params`` is set.
+    """
+    client = getattr(conn.connection.dbapi_connection, 'transport', None)
+    context = getattr(getattr(client, 'connection', None), 'context', None)
+    settings = getattr(context, 'client_settings', None) or {}
+    return bool(settings.get('server_side_params'))
+
+
+def _db_failure(conn: Connection, failure: Exception, base: type, statement: str, params, invalidated: bool = False):
+    """A driver error raised on the raw DBAPI connection, wrapped as SQLAlchemy wraps one it runs into.
+
+    psycopg2's ``mogrify`` and PyMySQL's session read run out of SQLAlchemy's sight, so their errors arrive
+    unwrapped: no ``.orig``, unknown to the node's ``_isDbFailure``, and the caller would read the driver's raw text
+    instead of ``SQL execution failed: ...``. ``DBAPIError.instance`` makes the same exception SQLAlchemy's own
+    execute would (a psycopg2 ``ProgrammingError`` becomes SQLAlchemy's ``ProgrammingError``, the driver's in
+    ``.orig``), so it is formatted and logged as every other failure of the statement. A refusal of the check
+    (``StatementError``) never comes here.
+
+    Args:
+        conn: The pipe's connection.
+        failure: The driver's error, an instance of ``base``.
+        base: The driver's ``Error`` class.
+        statement: The text the failing call was given.
+        params: Its values, or None.
+        invalidated: Whether the connection was marked invalid for it.
+
+    Returns:
+        The wrapped exception, to raise.
+    """
+    hide = bool(getattr(getattr(conn, 'engine', None), 'hide_parameters', False))
+    return DBAPIError.instance(
+        statement, params, failure, base, hide_parameters=hide, connection_invalidated=invalidated
+    )
 
 
 #: PyMySQL's ``SERVER_STATUS_NO_BACKSLASH_ESCAPES`` (``pymysql/constants/SERVER_STATUS.py``): set in the server's
@@ -308,10 +368,15 @@ def _postgres_wire(conn: Connection, sql: str, params: list) -> str:
     # Step 3: the text exactly as psycopg2's execute would send it, and each value's own text, by the same cursor
     codec = _postgres_codec(raw)
     placeholders = [statement.span(i) for i in range(len(statement)) if statement.kind(i) == statements.PARAM]
+    import psycopg2
+
     cursor = raw.cursor()
     try:
         sent = cursor.mogrify(text, values)
         own = {key: cursor.mogrify(_ONE_VALUE, {'v': value}) for key, value in values.items()}
+    except psycopg2.Error as e:
+        # A value psycopg2 cannot quote (no adapter for its type): the driver's error, as SQLAlchemy would raise it
+        raise _db_failure(conn, e, psycopg2.Error, text, values) from e
     finally:
         cursor.close()
     wire = sent.decode(codec) if isinstance(sent, bytes) else sent
@@ -438,9 +503,17 @@ def _mysql_wire(conn: Connection, sql: str, params: list) -> str:
         raise
     except Exception as e:
         # The lookup runs on the raw PyMySQL cursor, so a driver error here never passes through SQLAlchemy, which
-        # would mark a dead connection invalid. Marked here, so the pipe replaces the connection on its next call, or
-        # reports the transaction it held as lost, instead of failing every later statement with params on it
-        conn.invalidate(e)
+        # marks a lost connection invalid (the dialect's is_disconnect: MySQL 2006, 2013, ...) and wraps the error.
+        # Both are done here: a lost connection is marked, so the pipe replaces it on its next call, or reports the
+        # transaction it held as lost; any other error (a KILL QUERY's 1317) leaves the connection and its open
+        # transaction as they are, as SQLAlchemy would
+        import pymysql
+
+        lost = conn.dialect.is_disconnect(e, raw, None)
+        if lost:
+            conn.invalidate(e)
+        if isinstance(e, pymysql.err.Error):
+            raise _db_failure(conn, e, pymysql.err.Error, _MYSQL_SESSION_QUERY, None, invalidated=lost) from e
         raise
     session = {'backslash_escapes': backslash_escapes, 'ansi_quotes': ansi_quotes}
     # Step 2: the driver's text, read in the session's sql_mode
@@ -490,10 +563,10 @@ def _clickhouse_wire(conn: Connection, sql: str, params: list) -> str:
         return bound.text
     # Step 2: the connector's transport is clickhouse-driver's Client; its substitute_params is what its execute
     # runs on a query with params, unless the client sends them to the server, which this check does not read
+    if _clickhouse_server_side_params(conn):
+        raise StatementError(_CLICKHOUSE_SERVER_SIDE_PARAMS)
     client = conn.connection.dbapi_connection.transport
     context = client.connection.context
-    if context.client_settings.get('server_side_params'):
-        raise StatementError('This ClickHouse client sends params to the server, which this check does not read.')
     wire = client.substitute_params(bound.text, bound.binds, context)
     own = {key: client.substitute_params(_ONE_VALUE, {'v': value}, context) for key, value in bound.binds.items()}
     # Step 3: read again with the values in: one statement, the node's own

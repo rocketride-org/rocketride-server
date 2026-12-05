@@ -290,15 +290,19 @@ def test_dml_returning_is_wrapped_with_a_limit_and_its_own_with_list_kept():
 # ==== The driver's text (review A3: the bind injection) ==========================
 
 
-@pytest.mark.parametrize('name, sql, params, postgres, sqlite', BINDS, ids=[case[0] for case in BINDS])
-def test_only_a_real_placeholder_is_bound_and_everything_else_is_text(name, sql, params, postgres, sqlite):
+@pytest.mark.parametrize('name, sql, params, postgres, sqlite, sqlite_values', BINDS, ids=[case[0] for case in BINDS])
+def test_only_a_real_placeholder_is_bound_and_everything_else_is_text(
+    name, sql, params, postgres, sqlite, sqlite_values
+):
     statement = parse_statement(sql)
     text, values = driver_sql(statement, params, 'postgresql')
     assert text == postgres
     assert values == {f'p{n}': params[n - 1] for n in range(1, len(params) + 1) if f'%(p{n})s' in postgres}
+    # SQLite binds each ? in order: the values themselves, so a $n out of order or used twice gets its own value
+    # (CodeRabbit round 2, #3745: the tuple's length alone passed a wrong value)
     text, values = driver_sql(parse_statement(sql, 'sqlite'), params, 'sqlite')
     assert text == sqlite
-    assert isinstance(values, tuple) and len(values) == sqlite.count('?')
+    assert values == sqlite_values
 
 
 def test_the_reviews_injection_binds_its_payload_as_one_value():
@@ -758,7 +762,10 @@ def test_live_postgres_guards_the_returning_wrappers_bytes(live_postgres):
             cur.execute(returning_statement(statement, 51, max_bytes=1000).text)
             rows = cur.fetchall()
             assert 5 <= len(rows) < 50
-            assert rows[-1][-1] > 1000 and all(row[-1] <= 1000 for row in rows[:-1])
+            # The outer query has no ORDER BY, so the crossing row need not come last: exactly one row's running size
+            # passes the cap, and every row was sent while the rows before it stayed within it (CodeRabbit round 2)
+            assert sum(1 for row in rows if row[-1] > 1000) == 1
+            assert all(row[-1] - row[-2] <= 1000 for row in rows)
             assert all(row[-2] > 100 for row in rows)
             cur.execute('SELECT count(*) FROM rr_guard')
             assert cur.fetchone()[0] == 50

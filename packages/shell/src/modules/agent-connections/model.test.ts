@@ -74,6 +74,7 @@ import {
 	usableConnection,
 	usedByWords,
 	withChoice,
+	withoutTypedSecrets,
 } from './model';
 import { AGENTS, CALLERS, CONNECTIONS, DEV, DS, TYPES } from './testSeed';
 
@@ -633,6 +634,29 @@ test('the server’s refusal of a move without the key is read from its code, ar
 	const qdrant = BY_ID.get('c3')!;
 	const moved = { ...configOfConnection(qdrant, QDRANT.fields), url: 'https://other.example:6333' };
 	assert.deepEqual(keyAgainNotes(qdrant, QDRANT.fields, moved, ['url'], sentence), { apikey: sentence });
+});
+
+test('a refused key is taken out of every branch of the form, the branch left as well as the chosen one', () => {
+	// Failing first (CodeRabbit round 2, #3745): only the chosen branch's key went, so a key typed on branch a stayed,
+	// and switching back to a could send it to a moved destination without being entered again
+	const fields = [
+		{ name: 'url', path: 'url', title: 'Server', type: 'string', required: true },
+		{
+			name: 'mode',
+			path: 'mode',
+			title: 'Mode',
+			type: 'string',
+			default: 'a',
+			enum: {
+				a: { title: 'A', properties: [{ name: 'key', path: 'a.key', title: 'Key A', type: 'string', secret: true }] },
+				b: { title: 'B', properties: [{ name: 'key', path: 'b.key', title: 'Key B', type: 'string', secret: true }] },
+			},
+		},
+	] as unknown as ServiceProperty[];
+	const kept = { secure: ['a.key'] };
+	const config = { url: 'https://other.example', mode: 'b', a: { key: 'typed-on-a' }, b: { key: 'typed-on-b' }, secureParameters: kept };
+	// Both typed keys go; the url, the choice and the kept (masked) key stay
+	assert.deepEqual(withoutTypedSecrets(fields, config), { url: 'https://other.example', mode: 'b', secureParameters: kept });
 });
 
 test('a create splits secret and non-secret fields at the panel’s level', () => {

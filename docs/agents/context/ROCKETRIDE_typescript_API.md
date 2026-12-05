@@ -1162,16 +1162,23 @@ The person's keyring, as Settings > Agent Connections uses it; no call ever retu
 
 An `update` that sends `secretFields` (a new key, or `{}` to clear one) must also send `destination`: the connection's sending fields as you read them, `{ field: value }`. The server refuses the key when the connection will send it anywhere else after this update, so a member who moved the connection after you read it never receives your key. When the same update writes `fields`, `destination` is the sending fields among those new `fields`. A type with no sending fields (`sendingFields` empty) needs none; `{}` is accepted there.
 
-A script must read the connection, take its sending fields (named by `types()`, valued by `list()`), check they point where it means the key to go, and send them back as `destination`. Echoing them unchecked states whatever someone else last set: a script that reads the connection and sends its fields back unchecked gets no protection from this rule. Check the address before you send a key, as the example below does.
+A script must read the connection, take its sending fields (named by `types()`, valued by `list()`; one the row leaves blank is read as its declared default, the `default` of its entry in the type's `fields`, so take that), check they point where it means the key to go, and send them back as `destination`. Echoing them unchecked states whatever someone else last set: a script that reads the connection and sends its fields back unchecked gets no protection from this rule. Check the address before you send a key, as the example below does.
 
 ```typescript
 import { CommandException } from 'rocketride';
 
 const row = (await client.credentials.list()).find((c) => c.id === connectionId)!;
 const kind = (await client.credentials.types()).find((t) => t.type === row.type)!;
-const destination = Object.fromEntries((kind.sendingFields ?? []).filter((n) => row.fields[n] != null && row.fields[n] !== '').map((n) => [n, row.fields[n]]));
-// EVERY sending field must be what you approved, not only the URL: an unexpected caCertificate would let whoever
-// holds that CA stand in for the server. Here the key goes to this URL, with no CA of the connection's own.
+// Each sending field as the server reads it: the row's value, or its declared default when the row leaves it blank
+const blank = (v: unknown) => v == null || v === '';
+const defaults = new Map(kind.fields.map((f) => [f.path, f.default]));
+const destination: Record<string, unknown> = {};
+for (const n of kind.sendingFields ?? []) {
+	const value = blank(row.fields[n]) ? defaults.get(n) : row.fields[n];
+	if (!blank(value)) destination[n] = value;
+}
+// EVERY sending field must be what you approved, not only the URL, defaults included: an unexpected caCertificate
+// would let whoever holds that CA stand in for the server. Here the key goes to this URL, with no CA of its own.
 const approved: Record<string, unknown> = { url: 'https://qdrant.example.com' };
 const same = Object.keys({ ...approved, ...destination }).every((n) => destination[n] === approved[n]);
 if (!same) throw new Error(`connection points at ${JSON.stringify(destination)}`);

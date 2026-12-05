@@ -37,21 +37,27 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, event
+from sqlalchemy.dialects.mysql.pymysql import MySQLDialect_pymysql
+from sqlalchemy.exc import SQLAlchemyError
 
 # The three client-side drivers' own quoting is what the binding is checked against, so they are gate requirements
-# (packages/ai/tests/requirements.txt): a missing one fails the run, never skips its tests
+# (packages/ai/tests/requirements.txt): a missing one fails the run, never skips its tests. So is the ClickHouse
+# dialect db_clickhouse runs on, whose native cursor carries a statement and its settings to clickhouse-driver
 try:
     import psycopg2
     import pymysql
+    from clickhouse_driver import Client as ClickHouseClient
     from clickhouse_driver.util import escape as clickhouse_escape
+    from clickhouse_sqlalchemy.drivers.native import connector as clickhouse_connector
     from psycopg2 import extensions as psycopg2_extensions
 except ImportError as missing:
     raise ImportError(
         f'{missing.name} is not installed: the R10 binding tests check the real drivers (psycopg2-binary, pymysql, '
-        'clickhouse-driver), installed from packages/ai/tests/requirements.txt.'
+        'clickhouse-driver, clickhouse-sqlalchemy), installed from packages/ai/tests/requirements.txt.'
     ) from missing
 
 from ai.common.database.db_connection import _run_statement
+from ai.common.database.db_instance_base import _isDbFailure
 from ai.common.database.statements import StatementError
 from ai.common.database.statements_mysql_clickhouse import driver_sql, one_wire_statement
 
@@ -196,12 +202,20 @@ class _ClickHouseClient:
         return query % {key: self.quote(value) for key, value in params.items()}
 
 
+#: SQLAlchemy's own PyMySQL dialect, for its is_disconnect: which driver errors mean the connection is lost.
+_PYMYSQL_DIALECT = MySQLDialect_pymysql(dbapi=pymysql)
+
+
 class _Conn:
     """A SQLAlchemy Connection as far as ``_run_statement`` uses it; records every exec_driver_sql."""
 
     def __init__(self, dialect, driver, raw):
-        """A connection of the dialect and driver, on the given DBAPI connection."""
-        self.dialect = SimpleNamespace(name=dialect, driver=driver)
+        """A connection of the dialect and driver, on the given DBAPI connection.
+
+        On PyMySQL the dialect tells a lost connection from any other error as SQLAlchemy's own does.
+        """
+        disconnect = _PYMYSQL_DIALECT.is_disconnect if driver == 'pymysql' else None
+        self.dialect = SimpleNamespace(name=dialect, driver=driver, is_disconnect=disconnect)
         self.connection = SimpleNamespace(dbapi_connection=raw)
         self.sent = []
         self.invalidated_by = None
@@ -908,6 +922,87 @@ def test_clickhouse_server_side_params_are_refused():
     assert client.substituted == [] and conn.sent == []
 
 
+@pytest.mark.parametrize('params', [None, ['unused']], ids=['no-params', 'no-real-placeholder'])
+def test_clickhouse_server_side_params_refuse_the_text_sent_as_written(params):
+    """A client that sends params to the server formats nothing, so the doubled % would reach the server as %%:
+    refused, as the bound path refuses it, and nothing is sent. The default client sends it (the cases above).
+
+    Before (CodeRabbit round 2, #3745): sent, and SELECT '50%' answered 50%%.
+    """
+    conn, client = _clickhouse(server_side_params=True)
+    with pytest.raises(StatementError, match='server_side_params'):
+        _run(conn, "SELECT '50%' AS label", params)
+    assert client.substituted == [] and conn.sent == []
+
+
+class _RecordingClickHouseClient(ClickHouseClient):
+    """clickhouse-driver's own Client up to the socket: what its execute would send, with the query's settings.
+
+    ``execute`` does what ``Client.execute`` and ``process_ordinary_query`` do before the wire (the settings made
+    the query's by ``make_query_settings``, the params put in by ``substitute_params``), records the text and the
+    settings, and answers one row. Nothing connects.
+    """
+
+    def __init__(self, **settings):
+        """A client of localhost that never connects; ``settings`` are its own (``server_side_params``)."""
+        super().__init__('localhost', settings=settings)
+        self.wire = []
+
+    def execute(self, query, params=None, with_column_types=False, settings=None, **kwargs):
+        """Record the text and settings the server would get; the dialect's own questions get their answers."""
+        self.make_query_settings(settings)
+        if params is not None:
+            query = self.substitute_params(query, params, self.connection.context)
+        self.wire.append((query, dict(self.connection.context.settings)))
+        if 'version()' in query:
+            return [('23.8.1.1',)], [('version()', 'String')]
+        if 'currentDatabase()' in query:
+            return [('default',)], [('currentDatabase()', 'String')]
+        return [('50%',)], [('label', 'String')]
+
+    def disconnect(self):
+        """Nothing is connected."""
+
+
+def _clickhouse_engine(**settings):
+    """A clickhouse+native engine on clickhouse-sqlalchemy's own connector and cursor, its transport recording."""
+    raw = clickhouse_connector.Connection('clickhouse://localhost/default')
+    raw.transport = _RecordingClickHouseClient(**settings)
+    return create_engine('clickhouse+native://localhost/default', creator=lambda: raw), raw.transport
+
+
+def test_clickhouse_text_and_settings_reach_clickhouse_drivers_transport():
+    """Through the pinned dialect and its native cursor: a statement holding % reaches clickhouse-driver's Client
+    as written, with the per-query readonly and max_execution_time the read-only block sets, no live server needed.
+
+    The stand-in cases above apply % {} themselves; this one fails if the connector stops passing the execution
+    context or the empty params on (CodeRabbit round 2, #3745).
+    """
+    engine, client = _clickhouse_engine()
+    try:
+        with engine.connect() as conn:
+            conn.execution_options(settings={'readonly': 1, 'max_execution_time': 2})
+            shaped = _run(conn, "SELECT '50%' AS label", None)
+    finally:
+        engine.dispose()
+    assert shaped == {'rows': [{'label': '50%'}], 'affected_rows': 0}
+    [(query, settings)] = [sent for sent in client.wire if 'label' in sent[0]]
+    assert query == "SELECT '50%' AS label"
+    assert settings['readonly'] == 1 and settings['max_execution_time'] == 2
+
+
+def test_clickhouse_server_side_params_are_read_from_clickhouse_drivers_client():
+    """The refusal reads the real Client's own setting through the native connector: nothing reaches its transport."""
+    engine, client = _clickhouse_engine(server_side_params=True)
+    try:
+        with engine.connect() as conn:
+            with pytest.raises(StatementError, match='server_side_params'):
+                _run(conn, "SELECT '50%' AS label", None)
+    finally:
+        engine.dispose()
+    assert [sent for sent in client.wire if 'label' in sent[0]] == []
+
+
 # ---------------------------------------------------------------------------
 # The real drivers' own quoting (imported at the top: a missing driver fails the run)
 # ---------------------------------------------------------------------------
@@ -946,10 +1041,17 @@ def test_postgres_with_psycopg2s_own_quoting(sql, value, wire):
 
 
 def test_postgres_psycopg2_cannot_quote_a_dict_and_nothing_is_sent():
-    """psycopg2 has no quoting for a dict (without Json registered): the driver refuses it and nothing is sent."""
+    """psycopg2 has no quoting for a dict (without Json registered): the driver refuses it and nothing is sent.
+
+    The error comes as SQLAlchemy raises a driver's, the driver's own in ``.orig``, so the node formats it as every
+    other database failure ('SQL execution failed: ...'). Before (CodeRabbit, #3745): mogrify runs on the raw cursor,
+    out of SQLAlchemy's sight, and the bare psycopg2 error reached the caller unformatted and unlogged.
+    """
     conn, _cursor = _postgres(quote=_psycopg2_adapt())
-    with pytest.raises(psycopg2.ProgrammingError):
+    with pytest.raises(SQLAlchemyError) as caught:
         _run(conn, 'SELECT $1 AS a', [{'k': 1}])
+    assert isinstance(caught.value.orig, psycopg2.ProgrammingError)
+    assert _isDbFailure(caught.value)
     assert conn.sent == []
 
 
@@ -1012,13 +1114,31 @@ def test_mysql_a_driver_error_reading_the_session_marks_the_connection_invalid()
     marked here: the pipe then replaces the connection, or reports its transaction lost, on its next call.
 
     Before (CodeRabbit, #3745): nothing marked it, and every later statement with params failed on the dead connection.
+    The error comes as SQLAlchemy raises a driver's, so the node formats it as every other database failure.
     """
     conn, cursor = _mysql()
-    lost = OSError('Lost connection to MySQL server during query')
+    lost = pymysql.err.OperationalError(2013, 'Lost connection to MySQL server during query')
     cursor.fails = lost
-    with pytest.raises(OSError):
+    with pytest.raises(SQLAlchemyError) as caught:
         _run(conn, 'SELECT $1', ['v'])
+    assert caught.value.orig is lost and caught.value.connection_invalidated and _isDbFailure(caught.value)
     assert conn.invalidated_by is lost and conn.sent == []
+
+
+def test_mysql_a_driver_error_reading_the_session_on_a_live_connection_keeps_it():
+    """An interrupted session read (a KILL QUERY's 1317) leaves the connection working: it is not marked invalid, so
+    the pipe's open transaction, and the writes already in it, stay; the error is formatted as a database failure.
+
+    Before (CodeRabbit round 2, #3745): every driver error marked it, and the transaction was rolled back with it.
+    """
+    conn, cursor = _mysql()
+    interrupted = pymysql.err.OperationalError(1317, 'Query execution was interrupted')
+    cursor.fails = interrupted
+    with pytest.raises(SQLAlchemyError) as caught:
+        _run(conn, 'SELECT $1', ['v'])
+    assert caught.value.orig is interrupted and not caught.value.connection_invalidated
+    assert _isDbFailure(caught.value)
+    assert conn.invalidated_by is None and conn.sent == []
 
 
 def test_mysql_a_session_refusal_leaves_the_connection_in_use():

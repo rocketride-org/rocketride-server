@@ -1180,16 +1180,23 @@ The person's keyring, as Settings > Agent Connections uses it; no call ever retu
 
 An `update` that sends `secret_fields` (a new key, or `{}` to clear one) must also send `destination`: the connection's sending fields as you read them, `{field: value}`. The server refuses the key when the connection will send it anywhere else after this update, so a member who moved the connection after you read it never receives your key. When the same update writes `fields`, `destination` is the sending fields among those new `fields`. A type with no sending fields (`sendingFields == []`) needs none; `{}` is accepted there.
 
-A script must read the connection, take its sending fields (named by `types()`, valued by `list()`), check they point where it means the key to go, and send them back as `destination`. Echoing them unchecked states whatever someone else last set: a script that reads the connection and sends its fields back unchecked gets no protection from this rule. Check the address before you send a key, as the example below does.
+A script must read the connection, take its sending fields (named by `types()`, valued by `list()`; one the row leaves blank is read as its declared default, the `default` of its entry in the type's `fields`, so take that), check they point where it means the key to go, and send them back as `destination`. Echoing them unchecked states whatever someone else last set: a script that reads the connection and sends its fields back unchecked gets no protection from this rule. Check the address before you send a key, as the example below does.
 
 ```python
 from rocketride.core.exceptions import CommandException
 
 row = next(c for c in await client.credentials.list() if c['id'] == connection_id)
 kind = next(t for t in await client.credentials.types() if t['type'] == row['type'])
-destination = {n: row['fields'][n] for n in kind.get('sendingFields', []) if row['fields'].get(n) not in (None, '')}
-# EVERY sending field must be what you approved, not only the URL: an unexpected caCertificate would let whoever
-# holds that CA stand in for the server. Here the key goes to this URL, with no CA of the connection's own.
+# Each sending field as the server reads it: the row's value, or its declared default when the row leaves it blank
+defaults = {f['path']: f.get('default') for f in kind['fields'] if 'path' in f}
+destination = {}
+for n in kind.get('sendingFields', []):
+    value = row['fields'].get(n)
+    value = defaults.get(n) if value in (None, '') else value
+    if value not in (None, ''):
+        destination[n] = value
+# EVERY sending field must be what you approved, not only the URL, defaults included: an unexpected caCertificate
+# would let whoever holds that CA stand in for the server. Here the key goes to this URL, with no CA of its own.
 if destination != {'url': 'https://qdrant.example.com'}:
     raise RuntimeError(f'connection points at {destination}')
 try:

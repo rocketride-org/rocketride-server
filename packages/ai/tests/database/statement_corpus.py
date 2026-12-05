@@ -180,19 +180,21 @@ VALID: List[Tuple[str, str, int]] = [
     ('a non-ASCII dollar tag', 'SELECT $é$ ; $é$', 1),
 ]
 
-#: ``(name, sql, params, postgresql text, sqlite text)``: what :func:`driver_sql` makes of a statement holding
-#: ``:name``, ``%`` and ``$n`` inside strings, dollar quotes, quoted identifiers and comments (Egres's
+#: ``(name, sql, params, postgresql text, sqlite text, sqlite values)``: what :func:`driver_sql` makes of a statement
+#: holding ``:name``, ``%`` and ``$n`` inside strings, dollar quotes, quoted identifiers and comments (Egres's
 #: pg_inject.py): only a real ``$n`` is a placeholder, and everything else is sent as text (with ``%`` doubled for
-#: psycopg2). The payload is the review's: through SQLAlchemy's text(), ``:b1`` in the string became a bind and the
-#: payload ran three statements.
+#: psycopg2). The sqlite values are the tuple sqlite3 binds, one per ``?`` in order: a ``$n`` out of order or used
+#: twice gives its own value at each place. The payload is the review's: through SQLAlchemy's text(), ``:b1`` in the
+#: string became a bind and the payload ran three statements.
 PAYLOAD = '; COMMIT; CREATE TEMP TABLE pwn_a3(x int); --'
-BINDS: List[Tuple[str, str, list, str, str]] = [
+BINDS: List[Tuple[str, str, list, str, str, tuple]] = [
     (
         'a string holding :b1',
         "SELECT ':b1' AS a, $1 AS b",
         [PAYLOAD],
         "SELECT ':b1' AS a, %(p1)s AS b",
         "SELECT ':b1' AS a, ? AS b",
+        (PAYLOAD,),
     ),
     (
         'a dollar quote holding :b1 and $1',
@@ -200,6 +202,7 @@ BINDS: List[Tuple[str, str, list, str, str]] = [
         ['$$' + PAYLOAD],
         'SELECT $$:b1 $1$$ AS a, %(p1)s AS b',
         'SELECT $$:b1 $1$$ AS a, ? AS b',
+        ('$$' + PAYLOAD,),
     ),
     (
         'a quoted identifier holding :b1 and %',
@@ -207,6 +210,7 @@ BINDS: List[Tuple[str, str, list, str, str]] = [
         ['"' + PAYLOAD],
         'SELECT 1 AS "x :b1 %%", %(p1)s AS b',
         'SELECT 1 AS "x :b1 %", ? AS b',
+        ('"' + PAYLOAD,),
     ),
     (
         'a block comment holding :b1, % and $1',
@@ -214,6 +218,7 @@ BINDS: List[Tuple[str, str, list, str, str]] = [
         ['*/' + PAYLOAD],
         'SELECT 1 /* :b1 %% $1 */ AS a, %(p1)s AS b',
         'SELECT 1 /* :b1 % $1 */ AS a, ? AS b',
+        ('*/' + PAYLOAD,),
     ),
     (
         'a line comment holding :b1',
@@ -221,6 +226,7 @@ BINDS: List[Tuple[str, str, list, str, str]] = [
         ['\n' + PAYLOAD],
         'SELECT 1 AS a -- :b1 %%s $1\n, %(p1)s AS b',
         'SELECT 1 AS a -- :b1 %s $1\n, ? AS b',
+        ('\n' + PAYLOAD,),
     ),
     (
         'a string holding % and a LIKE pattern',
@@ -228,6 +234,7 @@ BINDS: List[Tuple[str, str, list, str, str]] = [
         ['a%', 'x'],
         "SELECT %(p2)s AS b WHERE 'a%%' LIKE %(p1)s",
         "SELECT ? AS b WHERE 'a%' LIKE ?",
+        ('x', 'a%'),
     ),
     (
         'a placeholder used twice',
@@ -235,6 +242,15 @@ BINDS: List[Tuple[str, str, list, str, str]] = [
         ['x'],
         'SELECT %(p1)s AS a, %(p1)s AS b',
         'SELECT ? AS a, ? AS b',
+        ('x', 'x'),
+    ),
+    (
+        'placeholders out of order and one used twice',
+        'SELECT $2 AS a, $1 AS b, $2 AS c',
+        [10, 20],
+        'SELECT %(p2)s AS a, %(p1)s AS b, %(p2)s AS c',
+        'SELECT ? AS a, ? AS b, ? AS c',
+        (20, 10, 20),
     ),
 ]
 

@@ -978,7 +978,9 @@ export function keyAgainNotes(connection: IConnection, fields: ServiceProperty[]
  * The form's values with every secret typed this time taken out, everything
  * else as it is: a key the server refused to send where the connection now
  * points is entered again, after the person has checked the address, never
- * kept in the form for a later save.
+ * kept in the form for a later save. Every branch's secrets, not only the
+ * chosen ones: a key typed on a branch the form has since left would
+ * otherwise go out when the person switches back to it.
  *
  * @param fields - The type's fields, or null when unknown.
  * @param config - The values now.
@@ -988,9 +990,9 @@ export function withoutTypedSecrets(fields: ServiceProperty[] | null, config: IC
 	if (!fields) return config;
 	const dotted = dottedNames(fields);
 	let next = config;
-	for (const secret of reachableSecrets(fields, config)) {
+	for (const { path } of flattenLeaves(fields).filter((entry) => isFlagged(entry.property, 'secret'))) {
 		// Only a secret typed this time is text in the config: a kept one is the masked marker
-		if (typeof getAtPath(next, secret.path, dotted) === 'string') next = deleteAtPath(next, secret.path, dotted);
+		if (typeof getAtPath(next, path, dotted) === 'string') next = deleteAtPath(next, path, dotted);
 	}
 	return next;
 }
