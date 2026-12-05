@@ -117,6 +117,14 @@ describe('task error codes', () => {
 		expect(new DAPException({ message: 'boom', field: '' }).field).toBeUndefined();
 	});
 
+	it('names the argument that answers an invalid-argument refusal (T1), and nothing else', () => {
+		const e = new CommandException({ message: 'moved', code: 'TASK_INVALID_ARGUMENT', field: 'fields.url', requires: 'secretFields' });
+		expect([e.field, e.requires]).toEqual(['fields.url', 'secretFields']);
+		expect(new DAPException({ message: 'boom' }).requires).toBeUndefined();
+		expect(new DAPException({ message: 'boom', requires: 7 }).requires).toBeUndefined();
+		expect(new DAPException({ message: 'boom', requires: '' }).requires).toBeUndefined();
+	});
+
 	it('keeps only the well-formed missing entries, with only their declared fields', () => {
 		const e = new DAPException({
 			message: 'refused',

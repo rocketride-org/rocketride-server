@@ -3051,6 +3051,8 @@ async def test_a_change_to_where_the_key_goes_without_the_key_is_refused_naming_
     assert str(refused.value) == (
         f"Changing {field} needs the key entered again: a connection's key goes only where it was entered for"
     )
+    # The stable marker a form keys on, on the wire beside the field (never the words)
+    assert refused.value.wire_fields() == {'field': f'fields.{field}', 'requires': 'secretFields'}
     assert keyring.updated == [] and keyring.rows['shared'].fields == held
     _no_secret(str(refused.value))
 

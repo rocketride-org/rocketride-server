@@ -218,8 +218,11 @@ class TaskError(RuntimeError):
         ENV_CHANGED: ('names',),
         AUTH_REQUIRED: ('missing', 'pipelineKey', 'authUrl'),
         # The argument refused, by its NAME (``name``, ``scopes``, a node's id),
-        # never its value: a form shows the refusal at that field (R307)
-        INVALID_ARGUMENT: ('field',),
+        # never its value: a form shows the refusal at that field (R307). And,
+        # where a refusal is met by sending another argument, which one
+        # (``requires``: ``secretFields`` when a credential update moves where
+        # its key goes, T1), so a form acts on it without reading the prose
+        INVALID_ARGUMENT: ('field', 'requires'),
     }
 
     def __init__(self, code: str, message: str, **fields: Any):

@@ -2075,7 +2075,13 @@ class CredentialsCommands(DAPConn):
         if normalized is not None and secrets is None and set(secret_names):
             moved = _sending_changes(row.provider, held, normalized)
             if moved:
-                raise _refuse(f'fields.{moved[0]}', _KEY_AGAIN.format(' and '.join(moved)))
+                # requires: the argument that answers it, a stable marker a form keys on (never the words)
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    _KEY_AGAIN.format(' and '.join(moved)),
+                    field=f'fields.{moved[0]}',
+                    requires='secretFields',
+                )
 
         # Step 5: change it in the caller's org; one deleted meanwhile is the protocol's KeyError
         try:
