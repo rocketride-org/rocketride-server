@@ -59,9 +59,11 @@ const DOCS_DIR = '.rocketride/docs';
  * `.env` is here because connecting to a self-hosted engine writes a real
  * `ROCKETRIDE_APIKEY` into it (see `Connection.syncEnvFile`), so a fresh
  * project would otherwise be one `git add .` away from committing a live key.
- * The pattern is the exact name, so a committed `.env.example` is unaffected.
+ * The env lines are the scaffold's set (R456): every env-file spelling the
+ * deploy refuses is ignored, and `!.env.example` keeps the secret-free
+ * template committable (it must follow `.env.*`: git's last match wins).
  */
-const GITIGNORE_ENTRIES = ['.rocketride/', '.env'] as const;
+const GITIGNORE_ENTRIES = ['.rocketride/', '.env', '.env.*', '!.env.example', '*.env', '.envrc', '.flaskenv'] as const;
 
 /** Map from installer name to the integration setting key (workspace
  *  settings — read through the workspace-settings bridge, NOT VS Code
