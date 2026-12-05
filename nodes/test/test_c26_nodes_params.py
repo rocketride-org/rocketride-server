@@ -720,9 +720,16 @@ def llamaparse_node(monkeypatch):
     for name in ('nodes.llamaparse.IGlobal', 'nodes.llamaparse.parser'):
         monkeypatch.delitem(sys.modules, name, raising=False)
     _RecordingLlamaParse.built = []
-    glb = _control('nodes.llamaparse', 'llamaparse', {'api_key': 'k1'})
+    # The node's connection at the proxy: it holds no key of its own
+    iglobal_class = importlib.import_module('nodes.llamaparse.IGlobal').IGlobal
+    monkeypatch.setattr(iglobal_class, 'server', SimpleNamespace(credential=lambda: egress_credential(_LLAMAPARSE_URL)))
+    glb = _control('nodes.llamaparse', 'llamaparse')
     yield glb
     glb.endGlobal()
+
+
+#: The llamaparse connection's URL at the stand-in proxy.
+_LLAMAPARSE_URL = 'http://127.0.0.1:7480/h/llamaparse'
 
 
 def test_llamaparse_builds_one_client_per_parse_configuration(llamaparse_node):
@@ -732,8 +739,17 @@ def test_llamaparse_builds_one_client_per_parse_configuration(llamaparse_node):
 
     assert parsers[0] is parsers[2] and parsers[0] is not parsers[1]
     first, second = _RecordingLlamaParse.built
-    assert (first['parse_mode'], first['page_error_tolerance'], first['api_key']) == ('parse_page_with_lvm', 0.05, 'k1')
-    assert second == {'verbose': False, 'api_key': 'k1', 'parse_mode': 'parse_page_with_llm'}
+    assert (first['parse_mode'], first['page_error_tolerance'], first['api_key']) == (
+        'parse_page_with_lvm',
+        0.05,
+        'rr-egress',
+    )
+    assert second == {
+        'verbose': False,
+        'api_key': 'rr-egress',
+        'base_url': _LLAMAPARSE_URL,
+        'parse_mode': 'parse_page_with_llm',
+    }
 
 
 def test_llamaparse_refuses_a_call_whose_advanced_block_is_not_an_object(llamaparse_node):

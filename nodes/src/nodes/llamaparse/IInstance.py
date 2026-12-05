@@ -292,9 +292,16 @@ class IInstance(IInstanceBase):
 
         The call's parse configuration is resolved first: one that cannot build
         a client (an advanced block that is not a JSON object, an argument the
-        SDK refuses) fails the object through ``completionCode``, as ``close()``
-        reports a parse error, and nothing is emitted for it. An error past that
-        point is written to the text lane as an error report.
+        SDK refuses, an option the node does not pass) fails the object through
+        ``completionCode``, as ``close()`` reports a parse error, and nothing is
+        emitted for it. So does a parse the egress proxy or LlamaParse refused
+        (``parser.LlamaParseRefused``: the connection's key, or the proxy's
+        own reason). Any other error past that point is logged and nothing is
+        emitted.
+
+        Args:
+            document_data: The document's bytes, gathered from the tag lane.
+            mime_type: Its MIME type from the object's metadata; empty when unknown.
         """
         # Step 1: this call's parser; a configuration error fails the object, it is never parsed text
         try:
@@ -394,6 +401,16 @@ class IInstance(IInstanceBase):
                 debug('LlamaParse Instance: Sent document to documents lane')
 
         except Exception as e:
+            # A refused parse (the connection's key, or the egress proxy) fails the object with
+            # the sentence that names it, as close() does; nothing is emitted for it. The parser
+            # module is loaded by now: it built this call's parser
+            from .parser import LlamaParseRefused
+
+            if isinstance(e, LlamaParseRefused):
+                debug(f'LlamaParse Instance: Parse refused: {e}')
+                if getattr(self, '_current_object', None):
+                    self._current_object.completionCode(str(e))
+                return
             debug(f'LlamaParse Instance: LlamaParse processing failed: {type(e).__name__}: {e}')
             import traceback
 

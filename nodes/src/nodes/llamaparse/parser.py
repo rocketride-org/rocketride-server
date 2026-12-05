@@ -29,10 +29,12 @@ requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
 import copy
-import json
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
+from ai.egress.client import PLACEHOLDER_KEY, async_http_client, proxy_refusal
 from ai.web.metrics import metrics
 from rocketlib import debug
+
+from .options import option_problems, parse_advanced_block
 
 #: A file larger than this many MiB is parsed with the longer timeouts below, for its own request only.
 LARGE_FILE_MB = 50
@@ -40,35 +42,134 @@ LARGE_FILE_MB = 50
 #: The least job and poll timeout, in seconds, a large file's request runs with.
 LARGE_FILE_TIMEOUT_SECONDS = 600
 
+#: What a parse fails with when LlamaParse refused the connection's key. Fixed: the node has no key of
+#: its own, so the fix is the connection's, and the provider's own words stay in the log.
+KEY_REFUSED = 'LlamaParse: LlamaParse refused the key: check the connection chosen for this node in Agent Connections'
 
-def llama_parse_args(settings: Mapping[str, Any], api_key: str) -> Dict[str, Any]:
+#: The header the egress proxy marks its own refusals with (``ai.egress.client.REFUSED_HEADER``).
+_PROXY_REFUSED_HEADER = 'x-rr-proxy'
+
+
+class LlamaParseRefused(RuntimeError):
     """
-    The ``LlamaParse`` constructor arguments for one call's parse configuration.
+    A parse the egress proxy or LlamaParse refused: the message names why and where to fix it.
+
+    The SDK swallows a failed request (``ignore_errors``, on by default) and
+    hands back no documents, so the node would write its empty-result note as
+    though the document held no text. This error fails the object instead.
+    """
+
+
+class RefusalWatch:
+    """
+    Remembers the first refusal a parse's requests met: the egress proxy's, or LlamaParse's of the key.
+
+    It is an httpx response hook on the request's own client, so it sees the
+    answer whatever the SDK then does with it (retries it, swallows it).
+    """
+
+    def __init__(self) -> None:
+        """Start with nothing refused."""
+        self.message: Optional[str] = None
+
+    async def on_response(self, response: Any) -> None:
+        """
+        Note a refusal: the proxy's own (any status, its sentence) or a 401/403 from LlamaParse.
+
+        Args:
+            response: The answer, its body not read yet.
+        """
+        # The first refusal is the one that names the cause; a later one repeats it
+        if self.message is not None:
+            return
+        proxied = response.headers.get(_PROXY_REFUSED_HEADER) == 'refused'
+        if not proxied and response.status_code not in (401, 403):
+            return
+
+        # The proxy's sentence is in its body; read it here, as the SDK has not yet
+        await response.aread()
+        refused = proxy_refusal(response)
+        if refused:
+            self.message = f'LlamaParse request refused by the egress proxy: {refused}'
+        else:
+            self.message = KEY_REFUSED
+
+
+def refused_values(error: BaseException) -> str:
+    """
+    Why ``LlamaParse(**args)`` refused its arguments, naming the options and never their values.
+
+    The SDK is a pydantic model: its validation error quotes each refused
+    value (``input_value=...``), and the advanced block may hold a secret
+    (``options.SECRET_OPTIONS``), so the sentence is built from the error's
+    locations alone.
+
+    Args:
+        error: What the constructor raised.
+
+    Returns:
+        One sentence, without the ``LlamaParse:`` prefix.
+    """
+    # A pydantic ValidationError lists its failures; each location starts with the option's name
+    errors = getattr(error, 'errors', None)
+    names: List[str] = []
+    if callable(errors):
+        try:
+            for failure in errors():
+                location = failure.get('loc') or ()
+                if location and str(location[0]) not in names:
+                    names.append(str(location[0]))
+        except Exception:  # noqa: BLE001 - an error of another shape names no option, below
+            names = []
+    if names:
+        return f'the advanced configuration gives {", ".join(names)} a value LlamaParse does not take; correct it'
+    return f'the LlamaParse client could not be built ({type(error).__name__})'
+
+
+def llama_parse_args(settings: Mapping[str, Any], credential: Any) -> Dict[str, Any]:
+    """
+    The ``LlamaParse`` constructor arguments for one call's parse configuration, on the node's connection.
+
+    The base URL is the connection's at the egress proxy and the key is a
+    placeholder the proxy replaces, both passed explicitly so the SDK reads
+    neither ``LLAMA_CLOUD_BASE_URL`` nor ``LLAMA_CLOUD_API_KEY`` (its
+    defaults, parse/base.py ``_get_default_base_url`` and
+    ``_get_default_api_key``). ``check_for_updates`` is off explicitly (the
+    advanced block may not turn it on): it would call PyPI around the
+    connection (utils.py ``check_for_updates``). The client the requests go
+    through is each request's own (``Parser._safe_load_data``).
 
     Args:
         settings: The call's resolved settings; the mode selector decides which leaves are present.
-        api_key: The control's account key.
+        credential: The node's connection at the egress proxy (``self.server.credential()``).
 
     Returns:
-        The keyword arguments, the key included.
+        The keyword arguments.
 
     Raises:
-        RuntimeError: The advanced block is not a JSON object. The validator reports
-            it at save time; here it stops the call so no tokens are spent on an
-            unintended configuration.
+        RuntimeError: The advanced block is not a JSON object, or sets an
+            option the node does not pass (``base_url``, the LlamaParse key,
+            the SDK's client, or a name the pinned SDK does not have:
+            ``options.option_problems``).
+            The validator reports it at save time; here it stops the call so
+            no tokens are spent on an unintended configuration.
     """
-    parser_args: Dict[str, Any] = {'verbose': False, 'api_key': api_key}
+    parser_args: Dict[str, Any] = {
+        'verbose': False,
+        'api_key': PLACEHOLDER_KEY,
+        'base_url': credential.url,
+        'check_for_updates': False,
+    }
     if settings.get('configMode') == 'advanced':
-        # The raw JSON block is merged into the constructor arguments
+        # The raw JSON block is read against the allow list; what it may set is merged into the arguments
         try:
-            advanced_config = json.loads((settings.get('advanced_config') or '').strip() or '{}')
-        except json.JSONDecodeError as e:
-            raise RuntimeError(f'LlamaParse: advanced configuration is not valid JSON: {e}') from e
-        if not isinstance(advanced_config, dict):
-            raise RuntimeError('LlamaParse: advanced configuration must be a JSON object')
-        for key, value in advanced_config.items():
-            if key != 'api_key':  # Don't override API key handling
-                parser_args[key] = value
+            advanced_config = parse_advanced_block(settings.get('advanced_config'))
+        except ValueError as e:
+            raise RuntimeError(f'LlamaParse: {e}') from e
+        problems = option_problems(advanced_config)
+        if problems:
+            raise RuntimeError('LlamaParse: ' + '; '.join(problems))
+        parser_args.update(advanced_config)
         return parser_args
 
     # Each parse mode branch declares only the leaves it sends, so a leaf is
@@ -158,8 +259,9 @@ class Parser:
     # Instance variables
     _llama_parse: Any
     _process: Any
+    _credential: Any
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], llama_parse: Any, process: Any):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], llama_parse: Any, process: Any, credential: Any):
         """
         Initialize the LlamaParse parser with the given provider, connection configuration, and client.
 
@@ -168,6 +270,8 @@ class Parser:
             connConfig (Dict[str, Any]): The settings of the calls this parser serves (its client's configuration).
             llama_parse (Any): The ``LlamaParse`` client the IGlobal built for that configuration.
             process (Any): The IGlobal's ``self.process``, which starts the isolated parse thread and its event loop.
+            credential (Any): The node's connection at the egress proxy (``self.server.credential()``):
+                each request builds the httpx client it sends through from it.
         """
         # The control's client, owned and dropped by the IGlobal
         self._llama_parse = llama_parse
@@ -175,8 +279,10 @@ class Parser:
         # The IGlobal's process API: each parse's thread and event loop are charged to its request
         self._process = process
 
-        # The config carries the API key: log the provider and the chosen
-        # options below, never the raw config
+        # The connection's URL and label at the proxy; no key is in either
+        self._credential = credential
+
+        # Log the provider and the chosen options below, never the raw config
         debug(f'LlamaParse Parser: Provider: {provider}')
 
         # The resolved node configuration; the simple-mode leaves are absent in advanced mode
@@ -220,6 +326,11 @@ class Parser:
 
         Returns:
             str: Parsed text content
+
+        Raises:
+            LlamaParseRefused: The egress proxy or LlamaParse refused the
+                parse (``KEY_REFUSED``, or the proxy's own sentence). Any other
+                failure is an empty result, as before.
         """
         debug(f'Starting LlamaParse parsing for file: {file_name or "unknown"}')
 
@@ -441,6 +552,9 @@ class Parser:
                     'parsing_metadata': {},
                 }
 
+        except LlamaParseRefused:
+            # A refusal names its cause and fails the object; it is never an empty result
+            raise
         except ImportError as e:
             debug(f'Import error: {str(e)}')
             debug('Please install llama-parse: pip install llama-parse==0.3.4')
@@ -468,7 +582,12 @@ class Parser:
 
         Safely call LlamaParse load_data with proper event loop management.
 
-        Uses a completely isolated thread to avoid event loop conflicts.
+        Uses a completely isolated thread to avoid event loop conflicts. The
+        request sends through an httpx client of its own on the node's
+        connection (``ai.egress.client.async_http_client``: the proxy's label
+        and engine token, no environment proxy), built for the thread's event
+        loop and closed on it: a pooled connection must never outlive the loop
+        it was opened on.
 
         Args:
             parser: LlamaParse parser instance
@@ -477,6 +596,10 @@ class Parser:
 
         Returns:
             Parsed document result.
+
+        Raises:
+            LlamaParseRefused: The parse came back with nothing (or failed)
+                after the egress proxy or LlamaParse refused one of its requests.
         """
         # The isolation's tools: its own event loop and the queues it answers on
         import asyncio
@@ -501,6 +624,19 @@ class Parser:
                 loop = self._process.new_event_loop()
                 asyncio.set_event_loop(loop)
 
+                # This request's httpx client on the connection, watching for a refusal
+                watch = RefusalWatch()
+                http = async_http_client(self._credential, event_hooks={'response': [watch.on_response]})
+
+                def load(client):
+                    """One ``load_data``; a failure after a refusal is that refusal, named."""
+                    try:
+                        return client.load_data(file_data, extra_info=extra_info)
+                    except Exception as e:
+                        if watch.message:
+                            raise LlamaParseRefused(watch.message) from e
+                        raise
+
                 try:
                     # Debug parser configuration
                     debug(
@@ -509,21 +645,28 @@ class Parser:
                     debug(f'File data type: {type(file_data)}, size: {len(file_data)} bytes')
                     debug(f'Extra info: {extra_info}')
 
-                    # This request's client: the cached one, or for a large file a copy
-                    # with timeouts of at least 10 minutes. The cached client is shared
-                    # by every later call (and every caller of the IGlobal), so a value
-                    # this file needs must never be set on it
-                    client = parser
+                    # This request's client: a copy of the cached one carrying the
+                    # request's httpx client, and for a large file timeouts of at
+                    # least 10 minutes. The cached client is shared by every later
+                    # call (and every caller of the IGlobal), so a value this
+                    # request needs must never be set on it
+                    overrides: Dict[str, Any] = {'custom_client': http}
                     file_size_mb = len(file_data) / (1024 * 1024)
                     if file_size_mb > LARGE_FILE_MB:
                         debug(f'Large file detected ({file_size_mb:.1f}MB), raising the timeouts for this request')
-                        client = request_client(client, large_file_timeouts(client))
+                        overrides.update(large_file_timeouts(parser))
+                    client = request_client(parser, overrides)
 
                     # Run the LlamaParse call
-                    result = client.load_data(file_data, extra_info=extra_info)
+                    result = load(client)
                     debug(
                         f'LlamaParse returned: {type(result)}, length: {len(result) if hasattr(result, "__len__") else "N/A"}'
                     )
+
+                    # Nothing came back because a request was refused: the refusal is the
+                    # result, named, and a retry would only be refused again
+                    if watch.message and hasattr(result, '__len__') and len(result) == 0:
+                        raise LlamaParseRefused(watch.message)
 
                     if hasattr(result, '__len__') and len(result) == 0:
                         debug('Warning: LlamaParse returned empty result - trying alternative approach')
@@ -543,6 +686,10 @@ class Parser:
                             )
                         except Exception as alt_e:
                             debug(f'Alternative parsing also failed: {str(alt_e)}')
+
+                        # The retry came back with nothing because a request was refused: name it
+                        if watch.message and hasattr(result, '__len__') and len(result) == 0:
+                            raise LlamaParseRefused(watch.message)
 
                     result_queue.put(result)
                     debug('LlamaParse completed successfully in isolated thread')
@@ -564,7 +711,12 @@ class Parser:
                         # Re-raise other RuntimeErrors
                         raise
                 finally:
-                    # Clean up the event loop
+                    # Close the request's httpx client on the loop its connections were
+                    # opened on, then the loop. A close that fails leaves nothing to keep
+                    try:
+                        loop.run_until_complete(http.aclose())
+                    except Exception as close_e:
+                        debug(f"Could not close the request's HTTP client: {type(close_e).__name__}")
                     loop.close()
                     debug('Cleaned up isolated event loop')
 

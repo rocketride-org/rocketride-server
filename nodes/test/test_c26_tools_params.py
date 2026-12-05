@@ -162,7 +162,7 @@ SCHEMAS = {
         ['chunk_kb', 'max_input_mb'],
         {},
     ),
-    'tool_deepl': (['targetLang', 'formality', 'modelType'], [], {'apikey': 'k1'}),
+    'tool_deepl': (['targetLang', 'formality', 'modelType'], [], {}),
     'tool_tavily': (['maxResults', 'searchDepth', 'topic'], [], {}),
     'tool_exa_search': (['numResults', 'useAutoprompt', 'searchType', 'includeText'], [], {}),
     'summarization': (
@@ -258,7 +258,7 @@ SCHEMAS = {
         + ['simple.parse_page_with_lvm.system_prompt_append'],
         ['configMode', 'advanced.advanced_config', 'simple.parse_mode']
         + [f'simple.{mode}.lvm_model' for mode in ('agentic', 'agentic_plus', 'parse_page_with_lvm')],
-        {'api_key': 'k1'},
+        {},
     ),
     'tool_bland_ai': (['voice', 'maxDuration', 'language', 'record'], ['maxDuration', 'record'], {}),
     'tool_cognee': (
