@@ -524,11 +524,18 @@ export class LogEventStream {
 		}
 
 		// A pinned run's stream is its own: the rung's published-version run
-		// carries a version too, but never `pinned` (a server that predates
-		// the stamps sends neither, and the monitor's scope decides alone)
+		// carries a version too, but never `pinned`. The server stamps every
+		// control's copy of an event with its version (run_identity), so on
+		// the client's feed a body with NO version is another run's (an
+		// unpinned team monitor's on the same connection) and is refused. A
+		// host's feed is the stream's own and need not name it.
 		const bodyVersion = body.version ?? undefined;
 		if (version !== undefined) {
-			if (bodyVersion !== undefined && (bodyVersion !== version || body.pinned !== true)) return false;
+			if (bodyVersion === undefined) {
+				if (named) return false;
+			} else if (bodyVersion !== version || body.pinned !== true) {
+				return false;
+			}
 		} else if (body.pinned === true) {
 			return false;
 		}
@@ -652,6 +659,14 @@ export class LogEventStream {
 		for (;;) {
 			seg = span?.id !== undefined ? await this.ensureSegment(span.id) : null;
 			if (generation !== this.generation || this.closed) return false;
+			// "Nothing there" asked before the catalog this position was read
+			// from (another reader's fetch, joined) may predate the span's
+			// events: with it, the floor would make events at or before the
+			// position "later" ones. Asked again, once
+			if (!seg && span?.id !== undefined && (this.emptyAt.get(span.id) ?? 0) < this.catalogStoredAt) {
+				seg = await this.ensureSegment(span.id);
+				if (generation !== this.generation || this.closed) return false;
+			}
 			const now = this.coveringSpan(base);
 			if (now?.id === span?.id) break;
 			span = now;
@@ -1400,6 +1415,9 @@ export class LogEventStream {
 			// judged against the one the walk actually used
 			const walked = this.timelineStored;
 			const walkedAskedAt = this.catalogAskedAt;
+			// When this walk began: an empty answer for the last span asked
+			// before it was not this walk's read
+			const walkStartedAt = ++this.clock;
 			const spans = (this.timeline?.segments ?? []).filter((span) => span.id !== undefined);
 			let from = 0;
 			for (let i = 0; i < spans.length; i++) {
@@ -1419,7 +1437,11 @@ export class LogEventStream {
 				// span's events: the walk would pass them, and they would be
 				// below the watermark for good. It is asked again, once: the
 				// new answer is later than the catalog
-				if (!seg && i < spans.length - 1 && (this.emptyAt.get(segId) ?? 0) < this.catalogStoredAt) {
+				// The LAST span the same way, against the start of this walk: an
+				// older "nothing there" there would hand over with a recorded
+				// event still unread, until the next gap or reconnect
+				const emptyBefore = i < spans.length - 1 ? this.catalogStoredAt : walkStartedAt;
+				if (!seg && (this.emptyAt.get(segId) ?? 0) < emptyBefore) {
 					seg = await this.ensureSegment(segId);
 					if (retired()) return null;
 				}

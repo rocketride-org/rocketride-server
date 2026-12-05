@@ -204,6 +204,11 @@ class EventMixin(DAPClient):
                     self.debug_message(f'Error {e} in a connection subscriber')
                 except Exception:
                     pass
+            # A listener that ended the connection ends the notification:
+            # nothing more is told of a connection that is gone (the
+            # TypeScript client does the same)
+            if not self.is_connected():
+                return
 
         if self._caller_on_connected is not None:
             try:

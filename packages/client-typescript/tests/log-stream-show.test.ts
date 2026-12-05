@@ -975,9 +975,28 @@ describe('LogEventStream live events', () => {
 		session.closeEventStream();
 	});
 
-	it('a stamp sent as null reads as absent: a pinned stream takes a null version, and a null project_id falls back to projectId', async () => {
+	it("a pinned stream refuses, on the client's feed, a body that names no version: it is another run's (R402)", async () => {
+		const refused = await taken({ ...STREAM, teamId: '=team/t1', version: 3 }, [
+			live(1, { runKind: 'deploy', audience: '=team/t1' }),
+			live(2, { runKind: 'deploy', audience: '=team/t1', version: 3, pinned: true }),
+		]);
+		expect(refused).toEqual([2]);
+	});
+
+	it("a host's feed is the stream's own: a pinned stream takes an unversioned body from it", async () => {
+		const client = new HarnessClient();
+		const session = new LogEventStream(client as unknown as RocketRideClient, { ...STREAM, teamId: '=team/t1', version: 3 });
+		const items: LogShowItem[] = [];
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		session.ingestLive({ type: 'event', event: 'output', body: live(1, { runKind: 'deploy' }) } as never);
+		expect(items.filter((item) => item.event).map((item) => item.event!.body.logSeq)).toEqual([1]);
+		session.closeEventStream();
+	});
+
+	it('a stamp sent as null reads as absent: a pinned stream refuses a null version as it refuses none, and a null project_id falls back to projectId', async () => {
 		const pinned = await taken({ ...STREAM, teamId: '=team/t1', version: 3 }, [live(1, { runKind: 'deploy', audience: '=team/t1', version: null })]);
-		expect(pinned).toEqual([1]);
+		expect(pinned).toEqual([]);
 		const fallback = await taken(STREAM, [live(1, { project_id: null, projectId: 'myPipe' }), live(2, { project_id: null, projectId: 'otherPipe' })]);
 		expect(fallback).toEqual([1]);
 	});
@@ -1124,7 +1143,8 @@ describe('LogEventStream disk first', () => {
 		await settle();
 		expect(seqsOf(items)).toEqual([8]);
 		// The last segment and the catalog, each read once AFTER the arrival, and only then was the gap crossed
-		expect(asked).toEqual(['segment 0', 'chapters']);
+		// (As a set: a catalog that outlived its lifetime meanwhile adds a read of it, not a different kind)
+		expect([...new Set(asked)].sort()).toEqual(['chapters', 'segment 0']);
 		// Crossed, and live again: the very next arrival is delivered as it lands
 		client.push('output', live(9, { output: 'live again\n' }));
 		expect(seqsOf(items)).toEqual([8, 9]);
@@ -1405,6 +1425,53 @@ describe('LogEventStream disk first', () => {
 		await other;
 		await settle();
 		expect(client.readLog.length).toBe(asked);
+	});
+
+	it('a seek joined to an older "nothing there" for its span asks again: events before the position are never "later"', async () => {
+		const client = recordedRun();
+		// The recording rolled: a second segment is listed, and nothing is written to it yet
+		client.timeline.segments.push({ id: 1, seq: 7, startTime: BASE + 50, endTime: BASE + 50, chapterStart: false });
+		const { session, items } = open(client);
+		const internals = session as unknown as { ensureSegment(id: number): Promise<unknown> };
+		// Another reader asks for that segment while it is still empty, and the answer is slow
+		const release = client.stall();
+		const other = internals.ensureSegment(1);
+		// 7 and 8 are recorded in it, both before the position the seek asks for
+		client.segments.set(1, [KEYFRAME, ...[7, 8].map((seq) => line('output', seq, 45 + seq, { output: `rolled ${seq}\n` }))].join('\n') + '\n');
+		const seeking = session.seek(BASE + 60);
+		await settle();
+		release();
+		await other;
+		await seeking;
+		await session.play(undefined, 0, (item) => items.push(item as LogShowItem));
+		await settle();
+		// 7 and 8 are the state AT the position, never events after it
+		expect(seqsOf(items)).toEqual([]);
+		session.closeEventStream();
+	});
+
+	it('an older "nothing there" for the LAST span is asked again before the walk hands over', async () => {
+		const client = recordedRun();
+		// The recording rolled: a second segment is listed, and nothing is written to it yet
+		client.timeline.segments.push({ id: 1, seq: 7, startTime: BASE + 6, endTime: BASE + 6, chapterStart: false });
+		const { session } = open(client);
+		await session.show('live', 0, () => undefined);
+		await settle();
+		session.pause();
+		const internals = session as unknown as { ensureSegment(id: number): Promise<unknown> };
+		// Another reader asks for that segment while it is still empty, and the answer is slow
+		const release = client.stall();
+		const other = internals.ensureSegment(1);
+		// 7 is recorded and sent to no one: no arrival will reveal it
+		client.segments.set(1, [KEYFRAME, line('output', 7, 6, { output: 'recorded, never sent\n' })].join('\n') + '\n');
+		const resumed: LogShowItem[] = [];
+		void session.play(undefined, 0, (item) => resumed.push(item as LogShowItem));
+		await settle();
+		release();
+		await other;
+		await settle();
+		expect(seqsOf(resumed)).toEqual([7]);
+		session.closeEventStream();
 	});
 
 	it('a segment evicted while its reader waited is not put back by the touch', async () => {

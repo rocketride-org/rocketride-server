@@ -183,6 +183,30 @@ async def test_the_holder_that_lets_go_first_does_not_unsubscribe_the_other_spel
     assert shell.calls[2]['types'] == ['summary']
 
 
+@pytest.mark.asyncio
+async def test_a_connect_listener_that_ends_the_connection_ends_the_notification():
+    shell = _ClientShell()
+    shell._connect_subscribers = []
+    connected = [True]
+    shell.is_connected = lambda: connected[0]
+    heard = []
+
+    async def on_connected(info):
+        heard.append('caller')
+
+    shell._caller_on_connected = on_connected
+
+    def first():
+        heard.append('first')
+        # What a listener that closes the connection leaves behind
+        connected[0] = False
+
+    shell.subscribe_connected(first)
+    shell.subscribe_connected(lambda: heard.append('second'))
+    await shell.on_connected('info')
+    assert heard == ['first']
+
+
 def test_a_listener_registered_twice_is_two_registrations_and_a_disposer_removes_its_own_once():
     shell = _ClientShell()
     shell._connect_subscribers = []
