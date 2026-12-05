@@ -118,6 +118,7 @@ and ``list`` answers it both as ``scopes`` and under ``fields``.
 
 import asyncio
 import copy
+import inspect
 import json
 import re
 from dataclasses import dataclass
@@ -653,6 +654,34 @@ def _admin(verb: str, *calls: str) -> KeyringAdmin:
     if not all(callable(getattr(backend, call, None)) for call in calls):
         raise RuntimeError(f"This server's keyring cannot {verb} credentials")
     return cast(KeyringAdmin, backend)
+
+
+#: The refusal of a fields update by a keyring whose update cannot check where a connection's key goes inside its
+#: own write (a keyring of another release than the server's).
+_NO_KEY_GUARD = (
+    "This server's keyring cannot check, inside its own write, where a connection's key goes, so it cannot change "
+    'these fields without the key: enter the key again with the change, or update the keyring to this release'
+)
+
+
+def _takes_key_guard(backend: Any) -> bool:
+    """
+    Whether a keyring's ``update`` takes ``key_guard`` (T1, checked inside its own write).
+
+    A capability read from the call's signature, so a keyring of another
+    release is refused in words rather than failing with a ``TypeError``.
+
+    Args:
+        backend: The registered keyring.
+
+    Returns:
+        True when its ``update`` names ``key_guard`` or takes ``**kwargs``.
+    """
+    try:
+        parameters = inspect.signature(backend.update).parameters
+    except (TypeError, ValueError):
+        return False
+    return 'key_guard' in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
 
 
 def _scoped(kind: str) -> bool:
@@ -2110,6 +2139,10 @@ class CredentialsCommands(DAPConn):
             reading = _key_guard(row.provider, normalized)
             moved = reading.moved(row) if reading is not None else ()
             if reading is not None and not secrets:
+                # A keyring that cannot take the guard is refused in words, never a TypeError: the server and
+                # a keyring of another release (saas's, before its pointer passes this) are not hard-coupled
+                if not _takes_key_guard(backend):
+                    raise RuntimeError(_NO_KEY_GUARD)
                 changes['key_guard'] = reading
                 if secrets is None:
                     holds_key = bool(set(secret_names))

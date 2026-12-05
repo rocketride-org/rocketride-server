@@ -3312,6 +3312,51 @@ async def test_the_keyring_is_handed_the_rule_for_a_fields_update_without_a_key_
 
 
 @pytest.mark.asyncio
+async def test_a_keyring_of_another_release_without_the_guard_is_refused_in_words_never_a_type_error(
+    keyring, monkeypatch
+):
+    # A keyring whose update takes no key_guard (saas before its pointer passes 299): the fields update the guard
+    # would ride is refused in a sentence, and nothing is written; a key-carrying update needs no guard and passes
+    calls = []
+    held = keyring.update
+
+    def older_update(
+        row_id, *, org_id, name=None, secret=None, origin=None, fields=None, scopes=None, status=None, scope_edit=None
+    ):
+        calls.append(row_id)
+        return held(
+            row_id,
+            org_id=org_id,
+            name=name,
+            secret=secret,
+            origin=origin,
+            fields=fields,
+            scopes=scopes,
+            status=status,
+            scope_edit=scope_edit,
+        )
+
+    monkeypatch.setattr(keyring, 'update', older_update)
+
+    with pytest.raises(RuntimeError, match='cannot check, inside its own write, where a connection'):
+        await _call(_conn(), 'update', credentialId='own', fields={'url': 'https://own.example.com'})
+    assert calls == []
+
+    # The pair: the same keyring takes an update carrying the key, which hands it no guard
+    await _call(
+        _conn(),
+        'update',
+        credentialId='own',
+        fields={'url': 'https://own.example.com'},
+        secretFields={'apikey': ROTATED},
+    )
+    assert calls == ['own']
+    assert cmd_credentials._takes_key_guard(keyring) is False
+    monkeypatch.setattr(keyring, 'update', held)
+    assert cmd_credentials._takes_key_guard(keyring) is True
+
+
+@pytest.mark.asyncio
 async def test_a_key_stored_between_the_read_and_the_write_is_caught_inside_the_write(keyring):
     # The race: the command reads a keyless connection (nothing to move), the owner stores a key, and
     # the member's endpoint change reaches the write. The keyring checks the rule against what it holds then
