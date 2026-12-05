@@ -65,7 +65,10 @@ Per component, in order:
        keys before the branch is chosen (``auth: {enabled: true}`` drives the
        ``auth`` selector like ``auth.enabled`` would). An open group (no
        declared members) is placed whole. A key of a switched-away branch stays
-       under that branch, as does an inactive block that names a real branch.
+       under that branch, as does an inactive block that names a real branch,
+       its keys dropped, renamed and placed by the same rules, and any key it
+       holds that the schema has no place for removed: one warning names
+       every key removed from such blocks (an old ``apikey`` among them).
     5. DROP AND WARN. ``legacy.dropped`` keys (bare or profile-qualified) and
        profile metadata go silently; so do the old editor's stamps and the
        deleted combo sub-blocks (with a warning); a constant keeps its marker
@@ -227,6 +230,30 @@ class _Plan:
                 names.update(leaves)
         return names
 
+    def declares(self, path: str) -> bool:
+        """
+        Whether the schema has a place at ``path``, as the resolver reads a stored key.
+
+        A place is a leaf or a selector at that path, a branch's block (at its
+        selector's level, as the resolver keeps them), or a group or block that
+        leads to one of them. A stored key at any other path is the resolver's
+        ``unknown config key``, under a selected branch or not.
+
+        Args:
+            path: A dotted path of the stored config.
+
+        Returns:
+            True when the resolver accepts a stored key at ``path``.
+        """
+        places = {leaf.path for leaf in self.root_leaves.values()}
+        for selector in self.selectors:
+            places.add(selector.path)
+            level = selector.path.rsplit('.', 1)[0] + '.' if '.' in selector.path else ''
+            for branch, leaves in selector.branches.items():
+                places.add(f'{level}{branch}')
+                places.update(leaf.path for leaf in leaves.values())
+        return path in places or any(place.startswith(f'{path}.') for place in places)
+
     def elsewhere(self, short: str, choices: Mapping[str, Optional[str]]) -> List[_Leaf]:
         """The leaves named ``short`` in branches that were NOT chosen (a switched-away block's keys)."""
         found: List[_Leaf] = []
@@ -387,6 +414,43 @@ def _coerce(value: Any, descriptor: Mapping[str, Any]) -> Tuple[Any, Optional[st
 def _endpoint_text(value: Any) -> str:
     """A value as ``legacy.refuse`` compares it: text trimmed, lower case, no trailing slash."""
     return str(value).strip().rstrip('/').lower() if value is not None else ''
+
+
+#: A host name as ``hostNotUnder`` accepts one: dot-separated labels of
+#: letters, digits, hyphens and underscores, lower case.
+_HOST_NAME = re.compile(r'[a-z0-9_-]+(\.[a-z0-9_-]+)*')
+
+
+def _host_under(text: str, domains: List[str]) -> bool:
+    """
+    Whether a URL's host is one of the domains or under one (``legacy.refuse``'s ``hostNotUnder``).
+
+    The host is what ``urlsplit`` reads after any userinfo, so
+    ``https://<domain>@evil.io`` is evil.io's. It must be a plain host name:
+    ``urlsplit`` keeps a backslash or a percent sign inside the host, where a
+    browser-style parser ends the host at the backslash
+    (``https://evil.io\\x.<domain>`` is evil.io's there), so a host holding
+    anything but letters, digits, hyphens, underscores and dots is never
+    under a domain. An IP literal is under none either.
+
+    Args:
+        text: The stored value as ``_endpoint_text`` gives it (trimmed, lower case).
+        domains: The provider's domains, lower case, without a trailing dot.
+
+    Returns:
+        True when the value parses as a URL with a host that is a domain or a
+        subdomain of one; False for anything else (no scheme or host, a
+        ``${...}``, an unparsable URL, a look-alike such as ``evil-<domain>``,
+        a host that is no plain host name).
+    """
+    try:
+        host = urlsplit(text).hostname or ''
+    except ValueError:
+        return False
+    host = host.rstrip('.')
+    if not _HOST_NAME.fullmatch(host):
+        return False
+    return any(host == domain or host.endswith(f'.{domain}') for domain in domains)
 
 
 def _named_value(value: Any) -> str:
@@ -739,7 +803,11 @@ class _Component:
         block; a dotted key is a path, see ``_values_named``), and either the
         values that are refused (``in``) or the only ones that are not
         (``notIn``; an empty value, the default, is never refused by it). Strings compare trimmed, case-insensitive and without a
-        trailing slash. Applies to a current config and an old one alike.
+        trailing slash. A provider whose every deployment has a host of its
+        own names its domains instead (``hostNotUnder``): a non-empty value is
+        refused unless it is a URL whose host is one of them or under one
+        (a value with no host, a ``${...}`` included, is refused). Applies to a
+        current config and an old one alike.
 
         Args:
             config: The stored config.
@@ -761,13 +829,17 @@ class _Component:
             if not isinstance(key, str) or not isinstance(message, str):
                 continue
             refused_values, allowed_values = rule.get('in', []), rule.get('notIn', [])
-            if not isinstance(refused_values, list) or not isinstance(allowed_values, list):
+            domains = rule.get('hostNotUnder', [])
+            if not all(isinstance(values, list) for values in (refused_values, allowed_values, domains)):
                 continue
             refused = {_endpoint_text(value) for value in refused_values}
             allowed = {_endpoint_text(value) for value in allowed_values} if 'notIn' in rule else None
+            under = [_endpoint_text(domain).rstrip('.') for domain in domains] if 'hostNotUnder' in rule else None
             for value in _values_named(config, key, active):
                 text = _endpoint_text(value)
                 if text in refused or (allowed is not None and text and text not in allowed):
+                    return message
+                if under is not None and text and not _host_under(text, under):
                     return message
         return None
 
@@ -1265,6 +1337,50 @@ class _Component:
             if key != profile and key in branch_names and key in self.profiles and isinstance(value, dict)
         }
 
+    def place_inactive_block(self, out: Dict[str, Any], name: str, block: Mapping[str, Any]) -> List[str]:
+        """
+        Write an old inactive block that names a new branch under that branch, less what has no place there.
+
+        The old node never read a block its profile did not select, so nothing
+        that ran depends on it; it is kept so switching back finds its values
+        (plan 5.6.2). Its keys pass through the rules the active block's do: a
+        profile's metadata goes silently, a ``legacy.dropped`` key goes (an old
+        ``apikey`` or ``serverbase``: a secret or an endpoint is never carried
+        into the converted pipe), and a ``legacy.renamed`` key takes its new
+        name (the LLM ``custom.model`` is ``customModel``). A key the schema
+        has no place for under the block goes too: the resolver rejects an
+        unknown key under any branch, selected or not, so keeping it would
+        fail the whole pipe over a block it never reads. Nothing in the block
+        is refused or named: ``legacy.refuse`` and ``legacy.warn`` read only
+        the blocks that take effect (``active_blocks``).
+
+        Args:
+            out: The converted config, written in place.
+            name: The block's name, an old profile's and a new branch's.
+            block: The block as stored.
+
+        Returns:
+            The paths (``<block>.<key>``) of the keys that went, other than
+            metadata, for the conversion's one warning naming them.
+        """
+        gone: List[str] = []
+        prefix = f'{name}.'
+        for key, value in block.items():
+            if key in PROFILE_METADATA:
+                continue
+            if self._is_dropped(key, name):
+                gone.append(f'{prefix}{key}')
+                continue
+            target, value = self._rename(key, value, name)
+            path = target if target.startswith(prefix) else f'{prefix}{target}'
+            if not self.plan.declares(path):
+                gone.append(f'{prefix}{key}')
+                continue
+            # Into the block by name: a branch name may hold a dot (`gpt-5.2`), which a path split would break
+            block_out = out.setdefault(name, {})
+            _set_path(block_out, path[len(prefix) :], copy.deepcopy(value))
+        return gone
+
     def convert(self, config: Mapping[str, Any]) -> Dict[str, Any]:
         """Convert one old-shape config to the new tree; errors and warnings accumulate on self."""
         profile, user, from_profile = self.flatten(config)
@@ -1293,9 +1409,17 @@ class _Component:
             branch = choices.get(selector.name)
             if branch is not None and branch != selector.default:
                 _set_path(out, selector.path, branch)
-        # A switched-away block that names a real branch survives as it is (plan 5.6.2)
+        # A switched-away block that names a real branch survives (plan 5.6.2), less the keys
+        # that have no place under it: its old apikey and serverbase go as the active block's do,
+        # named in one warning, since the person never sees a block the pipe does not select
+        inactive_gone: List[str] = []
         for key, block in self.inactive_branch_blocks(config, profile).items():
-            out[key] = copy.deepcopy(block)
+            inactive_gone.extend(self.place_inactive_block(out, key, block))
+        if inactive_gone:
+            self.warnings.append(
+                f'removed {", ".join(inactive_gone)} from the settings of a profile the pipe does not select '
+                f'({self.provider} keeps no such setting there)'
+            )
 
         for key, value in user.items():
             if key in OWNED_KEYS:

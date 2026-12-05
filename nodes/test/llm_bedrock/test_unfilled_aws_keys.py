@@ -83,7 +83,7 @@ def test_the_chat_does_not_start_with_an_unfilled_aws_key(monkeypatch, field):
 
 
 @pytest.mark.parametrize('field', ['accessKey', 'secretKey'])
-def test_the_save_time_probe_is_not_signed_with_an_unfilled_aws_key(monkeypatch, field, _stub_sdks):
+def test_the_save_time_check_warns_of_an_unfilled_aws_key_and_builds_no_client(monkeypatch, field, _stub_sdks):
     warned = []
     monkeypatch.setattr(config_module, 'warning', warned.append)
     module = _load('_llm_bedrock_unfilled_key_validator', 'IValidator.py')

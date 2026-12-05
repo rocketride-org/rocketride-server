@@ -59,6 +59,189 @@ _REPEAT_PAUSE_SECONDS = 1.0
 # How many such pages in a row a trash update tolerates before it fails.
 _MAX_STALLS = 2
 
+# What an answer's sentence ends with when Weaviate gave no words of its own.
+_SEE_THE_LOG = 'the run log holds its message'
+
+
+def _exception_names(e: BaseException) -> tuple[list[str], list]:
+    """
+    The class names (lowercase, bases included) and HTTP statuses along an exception's cause chain.
+
+    The client wraps the real cause (a refused connection, a TLS failure, a
+    401) in its own start-up error, so the chain is read, not the top alone.
+
+    Args:
+        e: What the client raised.
+
+    Returns:
+        The names and the statuses found, in chain order.
+    """
+    names: list[str] = []
+    statuses: list = []
+    current, depth = e, 0
+    while current is not None and depth < 8:
+        names += [cls.__name__.lower() for cls in type(current).__mro__]
+        for attribute in ('status', 'status_code'):
+            # A client's status property can raise on an error that carries none
+            try:
+                statuses.append(getattr(current, attribute, None))
+            except Exception:
+                pass
+        current = current.__cause__ or current.__context__
+        depth += 1
+    return names, statuses
+
+
+def _first_use_reason(e: BaseException) -> str | None:
+    """
+    Classify a failed client start into one fixed reason, never the client's own text.
+
+    The names matched are the classes' own, checked against weaviate-client
+    4.25.1 (``weaviate/exceptions.py``, ``weaviate/connect/v4.py``): a 401 is
+    an ``UnexpectedStatusCodeError`` whose ``status_code`` is 401, and an OIDC
+    sign-in that fails is ``AuthenticationFailedError``. A 403 is not a refused
+    key: the client raises ``InsufficientPermissionsError`` (an
+    ``UnexpectedStatusCodeError`` with ``status_code`` 403, its message
+    ``forbidden``) for every 403 (``_ConnectionBase.__handle_response``), which
+    Weaviate sends for a key it knows whose roles do not permit the call, so it
+    is left unclassified and ``_answered_message`` shows Weaviate's words. No
+    weaviate class name holds ``forbidden``, so that word is not matched.
+
+    The client reaches the REST API over httpx: a refused connection or an
+    unknown host is httpx's ``ConnectError`` (wrapped in
+    ``WeaviateConnectionError``, then ``WeaviateStartUpError``), a timeout
+    httpx's ``ConnectTimeout`` or ``ReadTimeout`` (``WeaviateTimeoutError``),
+    and a failed gRPC health check ``WeaviateGRPCUnavailableError``. urllib3 is
+    not on 4.25.1's path, but an error chain that carries it is read the same
+    way as the Elasticsearch and Pinecone stores read it: urllib3 2.8's
+    ``NewConnectionError`` (and ``NameResolutionError`` under it) subclasses
+    ``ConnectTimeoutError``, so it is matched before the word ``timeout``: a
+    refused connection is unreachable, not timed out.
+
+    Args:
+        e: What the client raised.
+
+    Returns:
+        ``'refused the key'``, ``'TLS refused'``, ``'timed out'`` or
+        ``'unreachable'``; None when the failure is not about reaching
+        Weaviate or signing in.
+    """
+    names, statuses = _exception_names(e)
+
+    def named(*words: str) -> bool:
+        return any(word in name for name in names for word in words)
+
+    if 401 in statuses or named('authentic', 'unauthorized'):
+        return 'refused the key'
+    if named('ssl', 'tls', 'certificate'):
+        return 'TLS refused'
+    if named('newconnectionerror'):
+        return 'unreachable'
+    if named('timeout'):
+        return 'timed out'
+    if named('connect', 'startup', 'unavailable', 'grpc'):
+        return 'unreachable'
+    return None
+
+
+def _answered_message(e: BaseException) -> str | None:
+    """
+    The sentence for a client start Weaviate answered with an HTTP error (a 403 above all), with its own words.
+
+    The first link of the chain with an HTTP status (400 or above: a gRPC
+    status code the client also keeps as ``status_code`` is 0 to 16, never
+    taken for one) is read. Weaviate's words are its body's ``error`` list of
+    ``{'message': ...}`` items (``UnexpectedStatusCodeError.error`` keeps the
+    parsed body; for a gRPC answer it is the details text), else the
+    exception's ``message``. They pass through
+    ``ai.common.egress_chat.sanitize_provider_message``: no URL, host or key,
+    one bounded line. The raw text is cut before sanitizing, its last partial
+    run of key characters dropped, so a cut key cannot slip under the
+    sanitizer's 24-character rule.
+
+    Args:
+        e: What the client raised.
+
+    Returns:
+        ``"Weaviate: Weaviate answered with an error (HTTP <n>): <words>"``, or
+        None when no link of the chain is an HTTP answer.
+    """
+    answer, status = None, None
+    current, depth = e, 0
+    while current is not None and depth < 8:
+        # A client's status property can raise on an error that carries none
+        try:
+            status = getattr(current, 'status_code', None)
+        except Exception:
+            status = None
+        if isinstance(status, int) and not isinstance(status, bool) and status >= 400:
+            answer = current
+            break
+        current = current.__cause__ or current.__context__
+        depth += 1
+    if answer is None:
+        return None
+
+    text = ''
+    try:
+        body = getattr(answer, 'error', None)
+    except Exception:
+        body = None
+    if isinstance(body, dict):
+        inner = body.get('error', body.get('message'))
+        if isinstance(inner, list):
+            text = '; '.join(
+                item['message'] for item in inner if isinstance(item, dict) and isinstance(item.get('message'), str)
+            )
+        elif isinstance(inner, dict) and isinstance(inner.get('message'), str):
+            text = inner['message']
+        elif isinstance(inner, str):
+            text = inner
+    elif isinstance(body, str):
+        text = body
+    if not text.strip():
+        message = getattr(answer, 'message', None)
+        text = message if isinstance(message, str) else ''
+
+    said = ''
+    try:
+        # Imported here: the egress module pulls in the egress client, which only a failed start needs
+        from ai.common.egress_chat import sanitize_provider_message
+    except ImportError:
+        pass
+    else:
+        # The sanitizer bounds its own input (a key split by its cut is dropped whole)
+        said = sanitize_provider_message(text)
+    return f'Weaviate: Weaviate answered with an error (HTTP {status}): {said or _SEE_THE_LOG}'
+
+
+def _first_use_message(profile: str, reason: str, e: BaseException) -> str:
+    """
+    The sentence a failed client start raises: the cause, and the node's field to fix.
+
+    Never the host, the key or the client's text: the chained exception
+    keeps those for the log.
+
+    Args:
+        profile: The host type, ``'cloud'`` or ``'local'``.
+        reason: What ``_first_use_reason`` returned.
+        e: What the client raised (a gRPC failure names the gRPC port).
+
+    Returns:
+        The message.
+    """
+    if reason == 'refused the key':
+        # The local branch has no key field: a server that wants one is the host type's matter
+        field = 'API key' if profile == 'cloud' else 'Type of Weaviate host'
+        return f"Weaviate: Weaviate refused the key: check the node's {field}"
+    if profile == 'cloud':
+        field = 'Host'
+    elif any('grpc' in name for name in _exception_names(e)[0]):
+        field = 'gRPC Port'
+    else:
+        field = 'Host and Port'
+    return f"Weaviate: could not reach Weaviate ({reason}): check the node's {field}"
+
 
 class Store(DocumentStoreBase):
     apikey: str | None = None
@@ -118,6 +301,31 @@ class Store(DocumentStoreBase):
 
         self.similarity = self.similarityDict['cosine']
 
+        # Opening the client is the store's first call to Weaviate (the save
+        # no longer probes, R418): a failure is named here, never in the
+        # client's raw words, which can carry the address. An HTTP answer that
+        # is not a refused key (a 403: the key's roles) shows Weaviate's own
+        # words, sanitized, since they say which permission is missing
+        try:
+            self._connect(profile)
+        except Exception as e:
+            reason = _first_use_reason(e)
+            if reason is not None:
+                raise RuntimeError(_first_use_message(profile, reason, e)) from e
+            answered = _answered_message(e)
+            if answered is not None:
+                raise RuntimeError(answered) from e
+            raise
+
+        return
+
+    def _connect(self, profile: str) -> None:
+        """
+        Open the client for the node's host type; the client connects as it opens.
+
+        Args:
+            profile: The host type, ``'cloud'`` or ``'local'``.
+        """
         if profile == 'cloud':
             self.client = weaviate.connect_to_weaviate_cloud(
                 cluster_url=self.host,
@@ -146,8 +354,6 @@ class Store(DocumentStoreBase):
                         timeout=Timeout(init=30, query=60, insert=120)  # Values in seconds
                     ),
                 )
-
-        return
 
     def __del__(self):
         """

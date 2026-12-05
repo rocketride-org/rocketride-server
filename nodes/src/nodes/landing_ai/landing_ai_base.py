@@ -24,7 +24,9 @@
 """Shared helpers for the Landing.ai ADE sub-nodes (parse, extract)."""
 
 import json
-from typing import Any, Dict, Optional
+import re
+import ssl
+from typing import Any, Dict, Optional, Tuple
 
 from ai.common.utils import decode_data_url
 
@@ -60,21 +62,174 @@ def build_client(api_key: Optional[str], environment: Optional[str] = None):
     return LandingAIADE(**kwargs)
 
 
-def validate_credentials(config: Dict[str, Any]) -> Optional[str]:
-    """Validate the ADE key with a cheap read-only call.
+def require_api_key(config: Dict[str, Any], title: str) -> str:
+    """Return the config api_key, or refuse a node that has none before any client is built.
 
-    Returns a human-readable problem message (for ``warning``), or None if the
-    credentials work. ``parse_jobs.list`` is read-only, so it consumes no credits.
+    The schema refuses an empty key; this catches the one it lets through (only
+    whitespace), so the SDK constructor is never handed a blank key.
+
+    Args:
+        config: The node's resolved config.
+        title: The node's title, which starts the message.
+
+    Returns:
+        str: The key, stripped.
+
+    Raises:
+        ValueError: The key is blank.
     """
     api_key = resolve_api_key(config)
     if not api_key:
-        return 'no API key configured (set it on the node or via ROCKETRIDE_LANDING_AI_APIKEY)'
+        raise ValueError(no_api_key_sentence(title))
+    return api_key
+
+
+def no_api_key_sentence(title: str) -> str:
+    """The sentence for a node with no API key, at save (a warning) and at start (refused).
+
+    Args:
+        title: The node's title, which starts the sentence.
+
+    Returns:
+        str: The sentence; it names the node's field and never an environment variable.
+    """
+    return f"{title}: no API key: set the node's API key."
+
+
+#: What a sentence ends with when Landing.ai gave no words of its own, or its words are not shown (a 5xx).
+_SEE_THE_LOG = 'the run log holds its message'
+
+
+#: The prefix the SDK puts on a status error's message (landingai_ade/_base_client.py:518, "Error code: 422 - {...}").
+_SDK_PREFIX = re.compile(r'^Error code: \d{3}(?: - )?')
+
+
+def _provider_words(error: BaseException) -> str:
+    """Landing.ai's own message on a status error: one line, at most 300 characters, no URL, host or key.
+
+    The SDK keeps the answer's parsed JSON as ``body`` (landingai_ade/_exceptions.py:27,
+    _base_client.py:517); its ``message``, ``detail`` (a string, or a list of
+    ``{'msg': ...}`` items as a 422 gives) or ``error`` is read, else the error's
+    message without the SDK's ``Error code: NNN - `` prefix. The text goes through
+    the egress sanitizer (``ai.common.egress_chat.sanitize_provider_message``), the
+    one every converted chat node's sentence uses.
+
+    Args:
+        error: The SDK's ``APIStatusError``.
+
+    Returns:
+        str: The sanitized message; empty when there is none.
+    """
+    # Imported here: the egress module pulls in the egress client, which the validators never need
+    from ai.common.egress_chat import sanitize_provider_message
+
+    body = getattr(error, 'body', None)
+    text = ''
+    if isinstance(body, dict):
+        for key in ('message', 'detail', 'error'):
+            value = body.get(key)
+            if isinstance(value, dict):
+                value = value.get('message') or value.get('msg')
+            elif isinstance(value, list):
+                value = '; '.join(str(item.get('msg', '')) for item in value if isinstance(item, dict))
+            if isinstance(value, str) and value.strip():
+                text = value
+                break
+    elif isinstance(body, str):
+        text = body
+    if not text.strip():
+        text = _SDK_PREFIX.sub('', str(getattr(error, 'message', '') or ''), count=1)
+    # The sanitizer bounds its own input (a key split by its cut is dropped whole)
+    return sanitize_provider_message(text)
+
+
+def _caused_by_tls(error: BaseException) -> bool:
+    """Whether a TLS handshake or certificate failure lies anywhere in an error's chain.
+
+    Args:
+        error: The connection error.
+
+    Returns:
+        bool: True when an ``ssl.SSLError`` caused it.
+    """
+    seen = set()
+    current: Optional[BaseException] = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, ssl.SSLError):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def first_use_failure(title: str, error: BaseException) -> Optional[Tuple[str, str]]:
+    """Classify a failed ADE call: the fixed classification a log line names, and the sentence the person is shown.
+
+    Save time no longer calls ADE, so the first parse or extract is where a key
+    ADE refuses, a host it cannot reach, or any other answer of its shows. The
+    SDK's classes (landingai_ade/_exceptions.py: APIStatusError :55,
+    APIConnectionError :67, APITimeoutError :72, AuthenticationError :81,
+    PermissionDeniedError :85, RateLimitError :101; the status of every other
+    answer is the error's ``status_code``, _client.py:874-904) give:
+
+    - 401: Landing.ai refused the key (its words are never shown: a body can
+      echo the key); 403: the same, with Landing.ai's words, sanitized (a plan,
+      a region or a suspended account is the reason a person needs);
+    - a timeout, or a connection that failed (TLS refused, or unreachable);
+    - 429: a rate limit, with Landing.ai's words when it gave any;
+    - any other 4xx: its status and Landing.ai's words, sanitized;
+    - a 5xx: its status, and the run log for the words.
+
+    The SDK's own text stays in the debug log and on the raised error's cause.
+    The classes are looked up by name, so a release that lacks one classifies
+    nothing under it rather than failing.
+
+    Args:
+        title: The node's title, which starts the sentence.
+        error: What the ADE call raised.
+
+    Returns:
+        Optional[Tuple[str, str]]: The classification and the sentence, or None
+        when the error is not an ADE answer or connection failure.
+    """
     try:
-        client = build_client(api_key, config.get('region') or 'production')
-        client.parse_jobs.list(page=0, page_size=1)
-    except Exception as e:  # noqa: BLE001 — reported as a warning, never raised
-        return str(e)
-    return None
+        import landingai_ade
+    except ImportError:
+        return None
+
+    def sdk_class(name: str) -> Optional[type]:
+        found = getattr(landingai_ade, name, None)
+        return found if isinstance(found, type) and issubclass(found, BaseException) else None
+
+    def isa(*names: str) -> bool:
+        classes = tuple(c for c in (sdk_class(name) for name in names) if c)
+        return bool(classes) and isinstance(error, classes)
+
+    status = getattr(error, 'status_code', None) if isa('APIStatusError') else None
+
+    # 401 (unknown key) and 403 (a key without the right to call) both mean the key. A 403 says why (a plan, a
+    # region, a suspended account), so its words are shown, sanitized (masked keys included); a 401's never are
+    if isa('AuthenticationError') or status == 401:
+        return 'key refused', f"{title}: Landing.ai refused the key: check the node's API key"
+    if isa('PermissionDeniedError') or status == 403:
+        said = _provider_words(error)
+        return 'key refused', f"{title}: Landing.ai refused the key: check the node's API key" + (
+            f' ({said})' if said else ''
+        )
+    # The timeout class is a connection error too, so it is tested first
+    if isa('APITimeoutError'):
+        return 'timed out', f"{title}: could not reach Landing.ai (timed out): check the node's Region"
+    if isa('APIConnectionError'):
+        reason = 'TLS refused' if _caused_by_tls(error) else 'unreachable'
+        return reason, f"{title}: could not reach Landing.ai ({reason}): check the node's Region"
+    if not isinstance(status, int):
+        return None
+    if isa('RateLimitError') or status == 429:
+        said = _provider_words(error)
+        return 'rate limit', f'{title}: Landing.ai is limiting requests (rate limit): {said or "try again later"}'
+    # A 5xx body is the provider's internals, not a reason the person can act on
+    said = _provider_words(error) if status < 500 else ''
+    return f'HTTP {status}', f'{title}: Landing.ai answered with an error (HTTP {status}): {said or _SEE_THE_LOG}'
 
 
 def load_schema_from_data_url(value: str) -> Dict[str, Any]:

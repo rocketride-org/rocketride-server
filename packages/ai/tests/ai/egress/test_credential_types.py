@@ -143,7 +143,8 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         ('apikey',),
     )
     assert openai.fields == ('apikey',)
-    assert types.get('zai').client_base == '/api/paas/v4'
+    # zai's API path is each region's own (its Coding Plan has another), so it has no clientBase
+    assert types.get('zai').client_base == ''
     assert types.get('anthropic').auth[0].name == 'x-api-key' and types.get('anthropic').usage == 'anthropic'
     assert types.get('gemini').auth[0].name == 'x-goog-api-key' and types.get('gemini').usage == 'gemini'
     # Pipedrive's token goes in a header now, never the URL (R269)
@@ -242,9 +243,9 @@ API_KEY_TOOL_TYPES = {
         '$apikey',
         '/v1.3',
         [
-            ('^/v1\\.3/(indexes|tasks|analyze)$', {'POST'}),
-            ('^/v1\\.3/tasks/[^/]+$', {'GET'}),
-            ('^/v1\\.3/indexes/[^/]+$', {'DELETE'}),
+            ('^/v1\\.3/(assets|analyze)$', {'POST'}),
+            ('^/v1\\.3/assets/[^/]+$', {'GET'}),
+            ('^/v1\\.3/assets/[^/]+$', {'DELETE'}),
         ],
     ),
     # the raw key, with no Bearer: what Bland's API takes
@@ -1505,14 +1506,23 @@ def test_the_ported_providers_with_two_regions_default_to_their_former_origin():
     ]
     # each region's API version is its own base path, so qianfan has no clientBase
     assert qianfan.client_base == '' and qianfan.origin == ''
-    for name, default, china in (
-        ('zai', 'https://api.z.ai', 'https://open.bigmodel.cn'),
-        ('moonshot', 'https://api.moonshot.ai', 'https://api.moonshot.cn'),
-        ('minimax', 'https://api.minimax.io', 'https://api.minimaxi.com'),
-    ):
+    for name, default, china in (('minimax', 'https://api.minimax.io', 'https://api.minimaxi.com'),):
         ctype = types.get(name)
         assert [(r.id, r.origin) for r in ctype.regions] == [('global', default), ('china', china)], name
-    assert (types.get('zai').client_base, types.get('moonshot').client_base) == ('/api/paas/v4', '/v1')
+    # zai: each region's API path is its own (the GLM Coding Plan's differs), so no clientBase
+    assert [(r.id, r.origin) for r in types.get('zai').regions] == [
+        ('global', 'https://api.z.ai/api/paas/v4'),
+        ('china', 'https://open.bigmodel.cn/api/paas/v4'),
+        ('global_coding', 'https://api.z.ai/api/coding/paas/v4'),
+        ('china_coding', 'https://open.bigmodel.cn/api/coding/paas/v4'),
+    ]
+    # moonshot: Kimi Code is Moonshot's API under another host and path, the type's /v1 after it
+    assert [(r.id, r.origin) for r in types.get('moonshot').regions] == [
+        ('global', 'https://api.moonshot.ai'),
+        ('china', 'https://api.moonshot.cn'),
+        ('kimi_code', 'https://api.kimi.com/coding'),
+    ]
+    assert (types.get('zai').client_base, types.get('moonshot').client_base) == ('', '/v1')
     # every other type keeps its one origin
     assert {t.name for t in types if t.regions} == {'qianfan', 'zai', 'moonshot', 'minimax'}
 
