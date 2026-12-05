@@ -25,23 +25,42 @@ _REJECTED_REQUEST_STATUSES = (400, 422)
 _DROP_LOCK = threading.Lock()
 
 # The refusal for a node with neither a key nor a base URL, at run start and in the editor
-# (IGlobal.validateConfig). Such a node would reach OpenAI itself with OPENAI_API_KEY from the
-# engine's environment and bill the engine's own account. A keyless node with its own base URL
-# (a local vLLM, say) is allowed.
+# (IGlobal.validateConfig). Such a node has only OpenAI itself to call and nothing of its own
+# to pay with: an empty key fails in the SDK with an error that names environment variables,
+# and a missing one (None) lets the SDK read OPENAI_API_KEY from the engine's environment,
+# which on a hosted engine is the platform's own account. A keyless node with its own base URL
+# (a local vLLM, say) is allowed. The key belongs on the node, so the message names no
+# environment variable.
 NO_KEY_MESSAGE = (
-    'OpenAI-Compatible API: no API key is set. Add your OpenAI key in the node settings. To keep '
-    'the key out of the pipeline, save it in RocketRide under Settings > Variables as '
-    "ROCKETRIDE_OPENAI_KEY and enter ${ROCKETRIDE_OPENAI_KEY} as the node's API key."
+    "OpenAI-Compatible API: no API key is set. Enter your API key in the node's settings, or a "
+    'base URL alone for a self-hosted endpoint that takes no key.'
 )
+
+# The key sent to a node's own base URL when the node has none. The SDK refuses to build a
+# client on an empty key and reads OPENAI_API_KEY from the environment on a missing one, which
+# would hand the engine's key to that endpoint. Same placeholder as llm_deepseek and llm_kimi.
+KEYLESS_PLACEHOLDER = 'sk-local-dummy-key'
 
 
 def missing_key(apikey: Any, base_url: Any) -> bool:
     """
     Tell whether a node has neither a key nor a base URL of its own, so it must not run.
     """
-    has_key = isinstance(apikey, str) and bool(apikey.strip())
     has_base_url = isinstance(base_url, str) and bool(base_url.strip())
-    return not has_key and not has_base_url
+    return not _has_key(apikey) and not has_base_url
+
+
+def request_key(apikey: Any) -> str:
+    """
+    Return the key to build a client with: the node's own, or for a node that has none
+    (allowed only with its own base URL, see missing_key) KEYLESS_PLACEHOLDER.
+    """
+    return apikey if _has_key(apikey) else KEYLESS_PLACEHOLDER
+
+
+def _has_key(apikey: Any) -> bool:
+    """Tell whether ``apikey`` is a non-blank string."""
+    return isinstance(apikey, str) and bool(apikey.strip())
 
 
 def rejects_temperature(error: Exception) -> bool:
@@ -196,7 +215,7 @@ class Chat(ChatBase):
         # Build kwargs for ChatOpenAI
         kwargs = {
             'model': self._model,
-            'api_key': apikey,
+            'api_key': request_key(apikey),
             # 0 unless the node sets a value. A value the endpoint does not accept is
             # dropped by ChatOpenAI above.
             'temperature': config['temperature'] if 'temperature' in config else 0,

@@ -793,7 +793,7 @@ All three TTS nodes accept `text`, `documents`, `questions`, or `answers` and em
 | Provider | Output | Key config |
 | --- | --- | --- |
 | `audio_tts` (Kokoro-82M, on-server, no key) | WAV | profile `kokoro`; `kokoro_voice` (default `af_heart`) |
-| `tts_openai` | MP3 | profiles `gpt-4o-mini-tts` (default), `tts-1`, `tts-1-hd`; `voice` (default `alloy`); `apikey` (host fallback `OPENAI_API_KEY`) |
+| `tts_openai` | MP3 | profiles `gpt-4o-mini-tts` (default), `tts-1`, `tts-1-hd`; `voice` (default `alloy`); `apikey` (required on the node; no host fallback) |
 | `tts_elevenlabs` | MP3 | profiles `eleven_multilingual_v2` (default), `eleven_turbo_v2_5`, `eleven_flash_v2_5`, `eleven_v3`; `voice` (a voice_id); `apikey` (host fallback `ELEVENLABS_API_KEY`) |
 
 Config follows the standard profile shape — `{ "profile": "eleven_multilingual_v2",

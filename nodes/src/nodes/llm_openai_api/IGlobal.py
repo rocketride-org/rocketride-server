@@ -47,15 +47,16 @@ class IGlobal(IGlobalBase):
 
             # Neither a key nor an endpoint of its own: the run would refuse to start, so
             # say so here instead of probing
-            from .openai_client import NO_KEY_MESSAGE, missing_key
+            from .openai_client import NO_KEY_MESSAGE, missing_key, request_key
 
             if missing_key(apikey, base_url):
                 warning(NO_KEY_MESSAGE)
                 return
 
-            # Simple API validation using provider-driven exceptions
+            # Simple API validation using provider-driven exceptions. A keyless node with its
+            # own base URL probes with the placeholder, never the engine's OPENAI_API_KEY
             try:
-                kwargs = {'api_key': apikey, 'timeout': 10.0}
+                kwargs = {'api_key': request_key(apikey), 'timeout': 10.0}
                 if base_url:
                     kwargs['base_url'] = base_url
 

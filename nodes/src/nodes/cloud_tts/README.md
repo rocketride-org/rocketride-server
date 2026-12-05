@@ -49,7 +49,7 @@ Select the registration first, then choose a model profile and a compatible voic
 
 | Registration | Node | Endpoint | Key env |
 | --- | --- | --- | --- |
-| `services.tts_openai.json` | OpenAI TTS | `api.openai.com/v1/audio/speech` | `OPENAI_API_KEY` |
+| `services.tts_openai.json` | OpenAI TTS | `api.openai.com/v1/audio/speech` | none: the key is set on the node |
 | `services.tts_elevenlabs.json` | ElevenLabs TTS | `api.elevenlabs.io/v1/text-to-speech/{voice}` | `ELEVENLABS_API_KEY` |
 | `services.tts_rime.json` | Rime TTS | `users.rime.ai/v1/rime-tts` | `RIME_API_KEY` |
 
@@ -69,7 +69,7 @@ The Rime registration offers the `coda`, `arcana`, `mistv3`, and `mistv2` profil
 
 ## Authentication
 
-All three registrations require an API key at startup. Put it in the node configuration as `apikey`, or leave that value blank and set `OPENAI_API_KEY` for the OpenAI registration, `ELEVENLABS_API_KEY` for the ElevenLabs registration, or `RIME_API_KEY` for the Rime registration on the engine host. A missing key prevents startup; the requests use a bearer authorization header for OpenAI and Rime and the `xi-api-key` header for ElevenLabs.
+All three registrations require an API key at startup. Put it in the node configuration as `apikey`. The OpenAI registration takes its key only from there: with `apikey` blank it stops with `OpenAI TTS: no API key is set.` and never reads an `OPENAI_API_KEY` from the engine's environment. The ElevenLabs and Rime registrations may instead leave `apikey` blank and use `ELEVENLABS_API_KEY` or `RIME_API_KEY` on the engine host. A missing key prevents startup; the requests use a bearer authorization header for OpenAI and Rime and the `xi-api-key` header for ElevenLabs.
 
 ## Notes
 

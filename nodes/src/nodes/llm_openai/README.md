@@ -127,10 +127,9 @@ verified with a live one-word test call during pipeline validation, so a bad key
 name is reported before the pipeline runs rather than at first invoke.
 
 A node with an empty `apikey` does not run, on any engine: validation warns and the run
-stops before it sends a request, with `OpenAI: no API key is set.` followed by how to add
-one. The node never falls back to an `OPENAI_API_KEY` in the engine's environment. To keep
-the key out of the pipeline, save it under Settings > Variables as `ROCKETRIDE_OPENAI_KEY`
-and set `apikey` to `${ROCKETRIDE_OPENAI_KEY}`.
+stops before it sends a request, with `OpenAI: no API key is set. Enter your OpenAI API key
+in the node's settings.` The node never reads an `OPENAI_API_KEY` from the engine's
+environment.
 
 ## Notes
 

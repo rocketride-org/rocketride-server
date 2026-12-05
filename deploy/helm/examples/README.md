@@ -30,9 +30,10 @@ Values in later `-f` files take precedence, so put your overrides last.
 Never put real credentials in value files. Use Kubernetes Secrets:
 
 ```bash
-# Create a secret with your credentials
+# Create a secret with your credentials. A node reads a provider key only where
+# its config names it, as ${ROCKETRIDE_OPENAI_API_KEY}.
 kubectl create secret generic rocketride-secrets \
-  --from-literal=OPENAI_API_KEY='sk-...' \
+  --from-literal=ROCKETRIDE_OPENAI_API_KEY='sk-...' \
   --from-literal=POSTGRES_PASSWORD='...'
 
 # Reference it in your values

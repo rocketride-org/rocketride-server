@@ -46,8 +46,10 @@ inherit the engine's full environment, only an allowlist:
 - what nodes and the task itself use directly: `RR_STORE_URL`,
   `RR_STORE_SECRET_KEY`, `RR_SIGNING_KEY`, `RR_BASE_URL`, `RR_CORS_ORIGINS`,
   `RR_OAUTH_BROKER_URL`, `RR_PROC_PRIVATE`, `MEDIA_TOOLKIT_FFMPEG`, `AWS_*`, and
-  the API-key fallbacks individual node pages document (such as
-  `OPENAI_API_KEY`)
+  a fixed list of bare provider-key names, among them the API-key fallbacks
+  individual node pages document (such as `ELEVENLABS_API_KEY`). `OPENAI_API_KEY`
+  is on that list, but the OpenAI nodes do not fall back to it: their key is set
+  on the node
 
 Pipeline code can read everything on that list. Any other engine setting stays
 in the engine.

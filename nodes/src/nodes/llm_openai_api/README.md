@@ -92,11 +92,13 @@ For `custom`, provide the API key expected by the configured endpoint. Nebius na
 profiles use `${ROCKETRIDE_NEBIUS_KEY}` by default; replace it only when the credential
 must be supplied directly in the node configuration.
 
-A node with neither an API key nor a base URL does not run: it would reach OpenAI itself
-with whatever `OPENAI_API_KEY` the engine's environment holds. Validation warns and the run
-stops before it sends a request, with `OpenAI-Compatible API: no API key is set.` followed
-by how to add one. A node with its own base URL and no key, such as a local vLLM or Ollama
-server that takes none, runs as before.
+A node with neither an API key nor a base URL does not run: validation warns and the run
+stops before it sends a request, with `OpenAI-Compatible API: no API key is set.` followed by
+how to add a key, or a base URL alone for a self-hosted endpoint. A node with its own base
+URL and no key, such as a local vLLM or Ollama server that takes none, runs: it sends the
+placeholder key `sk-local-dummy-key` (the one `llm_deepseek` and `llm_kimi` use), because the
+OpenAI SDK refuses to build a client on an empty key. The node never reads an
+`OPENAI_API_KEY` from the engine's environment.
 
 ## Notes
 

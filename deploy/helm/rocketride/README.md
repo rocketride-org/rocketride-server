@@ -61,9 +61,14 @@ Key parameters:
 ```yaml
 engine:
   secrets:
-    OPENAI_API_KEY: 'sk-...'
+    ROCKETRIDE_OPENAI_API_KEY: 'sk-...'
     POSTGRES_PASSWORD: 'my-password'
 ```
+
+A node reads a provider key from here only where its own config names it, as
+`"apikey": "${ROCKETRIDE_OPENAI_API_KEY}"`; the name must start with `ROCKETRIDE_`. The
+OpenAI nodes take their key from their own settings and do not fall back to an
+`OPENAI_API_KEY` in the engine's environment.
 
 **Production (recommended)**: use `engine.existingSecret` to reference a Secret you manage externally (Vault, AWS Secrets Manager, Sealed Secrets, etc.):
 

@@ -100,8 +100,52 @@ class TestEngineRegistry:
     def test_entry_has_required_fields(self, engine):
         spec = _ig._ENGINES[engine]
         assert callable(spec['synthesize'])
-        for key in ('default_model', 'default_voice', 'env_key', 'label'):
+        for key in ('default_model', 'default_voice', 'label'):
             assert spec[key], f'{engine} missing {key}'
+        assert 'env_key' in spec, f'{engine} missing env_key'
+
+    def test_openai_has_no_environment_fallback(self):
+        assert _ig._ENGINES['openai']['env_key'] is None
+        assert _ig._ENGINES['elevenlabs']['env_key'] == 'ELEVENLABS_API_KEY'
+
+
+class TestApiKey:
+    """OpenAI TTS takes its key only from the node: OPENAI_API_KEY reaches every task,
+    and on a hosted engine it is the platform's own account. The other vendors keep
+    their documented environment fallback.
+    """
+
+    _REFUSAL = "OpenAI TTS: no API key is set. Enter your OpenAI API key in the node's settings."
+
+    @staticmethod
+    def _begin(monkeypatch, logical_type: str, apikey):
+        """Run beginGlobal for ``logical_type`` with ``apikey`` in the node config; return the IGlobal."""
+        config_stub = type('Config', (), {'getNodeConfig': staticmethod(lambda *_a: {'apikey': apikey})})
+        monkeypatch.setattr(_ig, 'Config', config_stub)
+        depends_module = types.ModuleType('depends')
+        depends_module.depends = lambda _requirements: None
+        monkeypatch.setitem(sys.modules, 'depends', depends_module)
+        g = _ig.IGlobal()
+        g.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode='run'))
+        g.glb = types.SimpleNamespace(logicalType=logical_type, connConfig={})
+        g.beginGlobal()
+        return g
+
+    @pytest.mark.parametrize('apikey', ['', None, '  '], ids=['empty', 'none', 'whitespace'])
+    def test_openai_blank_key_refuses_even_with_environment_key(self, monkeypatch, apikey):
+        monkeypatch.setenv('OPENAI_API_KEY', 'sk-engine-key')
+        with pytest.raises(ValueError) as refused:
+            self._begin(monkeypatch, 'tts_openai://node/1', apikey)
+        assert str(refused.value) == self._REFUSAL
+        assert _ig.NO_OPENAI_KEY_MESSAGE == self._REFUSAL
+
+    def test_openai_node_key_is_used(self, monkeypatch):
+        monkeypatch.setenv('OPENAI_API_KEY', 'sk-engine-key')
+        assert self._begin(monkeypatch, 'tts_openai://node/1', ' sk-node-key ')._api_key == 'sk-node-key'
+
+    def test_elevenlabs_keeps_its_environment_fallback(self, monkeypatch):
+        monkeypatch.setenv('ELEVENLABS_API_KEY', 'el-engine-key')
+        assert self._begin(monkeypatch, 'tts_elevenlabs://node/1', '')._api_key == 'el-engine-key'
 
 
 class TestVoiceWiredUnderProfile:

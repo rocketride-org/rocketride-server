@@ -49,10 +49,10 @@ The model value is passed to `OpenAIEmbeddings`. Keep the same profile for inges
 ## Authentication
 
 Set the secure `llm.cloud.apikey` field for the selected profile. RocketRide
-resolves this field as `apikey` and passes it to `OpenAIEmbeddings`. If no
-configured key is available, `langchain-openai` can fall back to the engine
-process's `OPENAI_API_KEY` environment variable. The startup probe fails when
-neither source provides a usable key.
+resolves this field as `apikey` and passes it to `OpenAIEmbeddings`. The key
+must be on the node: a blank key does not fall back to an `OPENAI_API_KEY` in
+the engine's environment, and the node fails at startup with the OpenAI SDK's
+`Missing credentials` error.
 
 ## Upstream docs
 

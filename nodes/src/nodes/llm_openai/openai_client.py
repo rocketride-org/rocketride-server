@@ -32,13 +32,12 @@ from langchain_openai import ChatOpenAI
 from openai import OpenAI, APIError, AuthenticationError, RateLimitError, APIConnectionError
 
 # The refusal for a node with no key, at run start and in the editor (IGlobal.validateConfig).
-# A blank key is never sent: the SDK would fall back to OPENAI_API_KEY in the engine's
-# environment and bill the engine's own account.
-NO_KEY_MESSAGE = (
-    'OpenAI: no API key is set. Add your OpenAI key in the node settings. To keep the key out of '
-    'the pipeline, save it in RocketRide under Settings > Variables as ROCKETRIDE_OPENAI_KEY and '
-    "enter ${ROCKETRIDE_OPENAI_KEY} as the node's API key."
-)
+# A blank key is never handed to the SDK. An empty string fails there with the SDK's own
+# "Missing credentials" error, which names environment variables; a missing key (None) makes
+# the raw OpenAI client read OPENAI_API_KEY from the engine's environment, which on a hosted
+# engine is the platform's own account. The key belongs on the node, so the message names
+# no environment variable.
+NO_KEY_MESSAGE = "OpenAI: no API key is set. Enter your OpenAI API key in the node's settings."
 
 
 class _ResponsesChatOpenAI(ChatOpenAI):

@@ -19,11 +19,13 @@ _MP3_MIME = 'audio/mpeg'
 # logicalType to pick the vendor. Add a vendor by adding an entry here plus its
 # <vendor>_tts.synthesize(text, model, voice, api_key) -> bytes module.
 _ENGINES = {
+    # No env_key: OPENAI_API_KEY reaches every task, and on a hosted engine it is the
+    # platform's own account, so the key must be on the node (see NO_OPENAI_KEY_MESSAGE).
     'openai': {
         'synthesize': openai_tts.synthesize,
         'default_model': 'gpt-4o-mini-tts',
         'default_voice': 'alloy',
-        'env_key': 'OPENAI_API_KEY',
+        'env_key': None,
         'label': 'OpenAI TTS',
     },
     'elevenlabs': {
@@ -43,6 +45,11 @@ _ENGINES = {
         'label': 'Rime',
     },
 }
+
+
+#: The refusal for an OpenAI TTS node with no key. The key belongs on the node, so the
+#: message names no environment variable.
+NO_OPENAI_KEY_MESSAGE = "OpenAI TTS: no API key is set. Enter your OpenAI API key in the node's settings."
 
 
 #: Vendor cap on the text of ONE request, in characters. The vendor answers a
@@ -105,9 +112,16 @@ class IGlobal(IGlobalBase):
         cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
         self._model = str(cfg.get('model') or spec['default_model']).strip()
         self._voice = str(cfg.get('voice') or spec['default_voice']).strip()
-        self._api_key = (cfg.get('apikey') or os.environ.get(spec['env_key']) or '').strip()
-        if not self._api_key:
-            raise Exception(f'{spec["label"]} requires an API key (node config or {spec["env_key"]})')
+        if not spec['env_key']:
+            # OpenAI: the node's own key or nothing
+            apikey = cfg.get('apikey')
+            self._api_key = apikey.strip() if isinstance(apikey, str) else ''
+            if not self._api_key:
+                raise ValueError(NO_OPENAI_KEY_MESSAGE)
+        else:
+            self._api_key = (cfg.get('apikey') or os.environ.get(spec['env_key']) or '').strip()
+            if not self._api_key:
+                raise Exception(f'{spec["label"]} requires an API key (node config or {spec["env_key"]})')
 
         from depends import depends  # type: ignore
 
