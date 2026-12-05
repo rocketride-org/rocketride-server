@@ -98,6 +98,13 @@ class IInstance(IInstanceBase):
         run_input = args.get('run_input') or {}
         limit = _clamp_limit(args.get('limit'), self.settings.max_items)
 
+        # call() streams the run's log and watches its status on threads of the SDK's own: they run in
+        # this call's context, so their requests name this request's binding to the egress proxy (R396).
+        # Imported here: egress_http imports apify_client, which IGlobal installs (depends) before it loads
+        from .egress_http import carry_context_into_sdk_threads
+
+        carry_context_into_sdk_threads()
+
         # Bound run time, item count and cost so an agent-chosen Actor can't hang or overspend.
         run = self.IGlobal.client.actor(actor_id).call(
             run_input=run_input,

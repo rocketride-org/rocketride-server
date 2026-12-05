@@ -130,6 +130,13 @@ Error Binder::callMethods(
     // level
     auto &pipe = pThis->m_pInstance->pipe;
 
+    // The binding this call runs for is current on this thread while it
+    // runs (R396): the C++ egress clients (the S3 and Azure blob signers,
+    // the CONNECT tunnel) name it on every request the call's nodes make,
+    // so the proxy uses a label only inside its own control's request. A
+    // nested call on the same pipe makes the same binding current again
+    egress::BindingScope bindingScope{pipe->binding()};
+
     // Recursion guard: a node that re-enters its own pipe (a sub-pipeline
     // calling itself) nests here once per level. Past the limit the call
     // fails like a node error - the entry carries the code so the caller

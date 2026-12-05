@@ -32,6 +32,7 @@
 # We now have real requirements, so load them before we start
 # loading our driver
 import base64
+import functools
 import os
 from depends import depends  # type: ignore
 
@@ -48,11 +49,12 @@ import json
 import uuid
 import random
 import engLib
+from rocketlib import warning
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
 from ai.egress.client import Credential
-from ai.egress.grpc_sdk import grpc_address, grpc_channel_options, grpc_slot_value
+from ai.egress.grpc_sdk import binding_interceptor, grpc_address, grpc_channel_options, grpc_slot_value
 
 # Default batch size for bulk upsert operations
 DEFAULT_BULK_INSERT_BATCH_SIZE = 50
@@ -74,6 +76,137 @@ STRONG_CONSISTENCY = 'Strong'
 
 # What stands in a connect error's text where the slot's label or engine token was
 SCRUBBED = '<scrubbed>'
+
+# The proxy gRPC listeners (host:port) pymilvus channels are bound to: only a
+# channel aimed at one of them gets the binding interceptor, so no correlationId
+# ever reaches a Milvus the node would dial directly
+_PROXY_TARGETS: set = set()
+
+# What is logged, once per process, when this pymilvus's channel setup is one the hook does not know (R396).
+# The node still runs: its calls go out with no binding part (unhooked), which the proxy serves and counts by
+# default (task_identity.UNHOOKED_REFUSED)
+UNHOOKABLE = (
+    "This pymilvus builds its gRPC channel in a way the egress proxy cannot add the request's binding to "
+    '(GrpcHandler._setup_grpc_channel, _final_channel and _stub), so its calls could not be checked against '
+    'the request they are made for'
+)
+
+# Whether UNHOOKABLE has been logged in this process
+_unhookable_logged = False
+
+
+def _log_unhookable() -> None:
+    """Log :data:`UNHOOKABLE` as a warning, the first time only: no address, label or token is in it."""
+    global _unhookable_logged
+    if _unhookable_logged:
+        return
+    _unhookable_logged = True
+    try:
+        warning(f'{UNHOOKABLE}; they go out unhooked')
+    except Exception:  # noqa: BLE001 - a log line never stops the node
+        pass
+
+
+def _channel_target(handler: Any, channel: Any) -> Any:
+    """
+    Where a channel ``_setup_grpc_channel`` builds on is aimed: the handler's own address, or the given channel's.
+
+    pymilvus 3 builds a reconnect's channel apart (``reconnect`` hands it in,
+    possibly for a new address) and stores it on the handler only after; grpcio
+    keeps the address a channel was made for as ``_target``. A target that
+    cannot be read is None, never the proxy's: no binding is added to it.
+    """
+    if channel is None:
+        return getattr(handler, '_address', None)
+    target = getattr(channel, '_target', None)
+    return target if isinstance(target, str) else None
+
+
+def bind_pymilvus_calls(target: str) -> None:
+    """
+    Have every pymilvus channel aimed at the proxy's gRPC listener ``target`` add the binding to each call (R396).
+
+    pymilvus carries the label and the engine's token in its token slot, fixed
+    when its client is built, and takes no per-call metadata. Every channel it
+    builds (at connect, at a reconnect, at a change of log level, in a handler
+    its connection manager makes anew) comes from
+    ``GrpcHandler._setup_grpc_channel``, so that one method is wrapped, once
+    per process: after it builds the channel, a channel aimed at a proxy
+    target gets :func:`~ai.egress.grpc_sdk.binding_interceptor` around it,
+    before any call is made on it (pymilvus's own Connect included), and the
+    identifier interceptor pymilvus adds later wraps it. Every other channel
+    is left as pymilvus built it.
+
+    Two shapes are known:
+
+    - pymilvus 2: ``_setup_grpc_channel(self)`` builds the channel from the
+      handler's own and stores ``_final_channel`` and ``_stub`` on it.
+    - pymilvus 3 (3.0.4 checked): ``_setup_grpc_channel(self, channel=None)``
+      returns ``(final_channel, stub)``; with no channel it also stores them
+      on the handler, and with one (``reconnect``) it stores nothing, the
+      caller does.
+
+    Never fails the node: a pymilvus of another shape (or none at all) is
+    logged once (:data:`UNHOOKABLE`, a warning) and its calls go out
+    unhooked, which the proxy serves and counts by default.
+
+    Args:
+        target: The proxy's gRPC listener as pymilvus addresses it (``grpc_address``).
+    """
+    # Step 1: the target, then the hook, installed once
+    _PROXY_TARGETS.add(target)
+    try:
+        import grpc
+        from pymilvus.client.grpc_handler import GrpcHandler
+        from pymilvus.grpc_gen import milvus_pb2_grpc
+    except ImportError:
+        _log_unhookable()
+        return
+    if getattr(GrpcHandler, '_rr_binding_hook', False):
+        return
+    original = getattr(GrpcHandler, '_setup_grpc_channel', None)
+    if not callable(original):
+        _log_unhookable()
+        return
+
+    def bound(channel: Any) -> Any:
+        """The channel wrapped in the binding interceptor."""
+        return grpc.intercept_channel(channel, binding_interceptor())
+
+    # Step 2: the channel as pymilvus built it, wrapped in the binding interceptor when it is the proxy's
+    @functools.wraps(original)
+    def setup_grpc_channel(handler: Any, *args: Any, **kwargs: Any) -> Any:
+        result = original(handler, *args, **kwargs)
+        given = args[0] if args else kwargs.get('channel')
+        try:
+            if _channel_target(handler, given) not in _PROXY_TARGETS:
+                return result
+
+            # pymilvus 3, a channel handed in: only the returned pair is the new channel's
+            if given is not None:
+                if not (isinstance(result, tuple) and len(result) == 2 and result[0] is not None):
+                    _log_unhookable()
+                    return result
+                final_channel = bound(result[0])
+                return final_channel, milvus_pb2_grpc.MilvusServiceStub(final_channel)
+
+            # pymilvus 2 and 3 with the handler's own channel: it is stored on the handler
+            channel = getattr(handler, '_final_channel', None)
+            if channel is None:
+                _log_unhookable()
+                return result
+            final_channel = bound(channel)
+            stub = milvus_pb2_grpc.MilvusServiceStub(final_channel)
+            handler._final_channel, handler._stub = final_channel, stub
+            if isinstance(result, tuple) and len(result) == 2:
+                return handler._final_channel, handler._stub
+            return result
+        except Exception:  # noqa: BLE001 - never fail the node: the calls go out as pymilvus built them, unhooked
+            _log_unhookable()
+            return result
+
+    GrpcHandler._setup_grpc_channel = setup_grpc_channel
+    GrpcHandler._rr_binding_hook = True
 
 
 def connect_failure(error: BaseException, credential: Credential) -> str:
@@ -208,7 +341,11 @@ class Store(DocumentStoreBase):
         # (it sends base64(token) as "authorization", which the proxy decodes,
         # checks and replaces with the connection's key, or drops for a keyless
         # one). The channel never follows the environment's HTTPS_PROXY, which
-        # names the proxy's CONNECT listener.
+        # names the proxy's CONNECT listener. The slot is fixed here, so the
+        # request each call is made for rides beside it, added per call by the
+        # hook on pymilvus's channel setup (bind_pymilvus_calls, R396). A pymilvus
+        # the hook does not know is logged once and its calls go out unhooked.
+        bind_pymilvus_calls(grpc_address(credential))
         try:
             self.client = MilvusClient(
                 uri=f'http://{grpc_address(credential)}',

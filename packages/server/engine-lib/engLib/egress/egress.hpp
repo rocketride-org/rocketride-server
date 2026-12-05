@@ -136,6 +136,18 @@ inline constexpr char CredentialHeader[] = "x-rr-credential";
 /// listener, carries the engine's token in (ai.egress.http_relay.ENGINE_HEADER)
 inline constexpr char EngineHeader[] = "x-rr-engine";
 
+/// The header a request to the proxy names its binding in: the
+/// correlationId of the request it is made for (R396;
+/// ai.egress.label.BINDING_HEADER). A header placement never names it
+inline constexpr char BindingHeader[] = "x-rr-binding";
+
+/// The binding a hooked request names when none is current (engine-level
+/// work): the explicit none (R396; ai.egress.label.NO_BINDING). Never a
+/// correlationId (32 hex digits). Every C++ egress client always sends
+/// BindingHeader, this value when it has no binding, so the proxy tells
+/// it from an unhooked request, which names no binding part at all
+inline constexpr char NoBinding[] = "-";
+
 /// Install this process's proxy from the task file, once per process: the
 /// first task decides, so a later task (an Exec job) neither clears nor
 /// replaces it, nor installs one the first task did not have. Exported, as
@@ -166,5 +178,62 @@ ROCKETRIDE_CORE_API ErrorOr<NodeCredential> nodeCredential(
 /// of each `env` object at any depth, and every leaf of each component's
 /// config, replaced (env names and config keys stay)
 json::Value redacted(const json::Value &task) noexcept;
+
+//-------------------------------------------------------------------------
+// THE BINDING (R396)
+//
+// The proxy uses a label only inside a request of the label's own control,
+// so every request a node sends it names the binding it is made for: the
+// server-minted correlationId of the request, in BindingHeader. The engine
+// makes a binding current on a thread where it dispatches that binding's
+// call (Binder::callMethods, from the pipe's binding), and the C++ egress
+// clients (the S3 and Azure blob signers, the CONNECT tunnel) read it as
+// each request is sent. A task handed to another thread carries it only
+// when it is captured at submit (BindingScope on the worker, with the
+// binding read where the task was submitted). Engine-level work (a scan, a
+// node global being built) has none, and names NoBinding (sentBinding).
+//-------------------------------------------------------------------------
+
+/// The binding current on this thread: the correlationId of the request
+/// the work on it is for, or empty for engine-level work
+ROCKETRIDE_CORE_API Text currentBinding() noexcept;
+
+/// What a C++ egress client sends in BindingHeader: the binding current on
+/// this thread, or NoBinding for engine-level work (R396)
+ROCKETRIDE_CORE_API Text sentBinding() noexcept;
+
+/// A binding as the engine holds it: immutable and shared, so making one
+/// current on a thread is a pointer swap, with no copy and no lock (every
+/// Binder::callMethods does it); null for none
+using SharedBinding = std::shared_ptr<const Text>;
+
+/// Make a binding current on this thread; returns the one it replaces
+ROCKETRIDE_CORE_API SharedBinding exchangeBinding(SharedBinding binding) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Makes a binding current on this thread for its lifetime, and puts
+///		back the one it replaced when it ends: where the engine dispatches
+///		a binding's call (the pipe's shared binding: a pointer swap), and
+///		on a worker running a task submitted under one (the binding read at
+///		submit)
+//-------------------------------------------------------------------------
+class BindingScope {
+public:
+    explicit BindingScope(SharedBinding binding) noexcept
+        : m_previous(exchangeBinding(_mv(binding))) {}
+    explicit BindingScope(Text binding)
+        : BindingScope(binding.empty()
+                           ? SharedBinding{}
+                           : std::make_shared<const Text>(_mv(binding))) {}
+    ~BindingScope() noexcept { exchangeBinding(_mv(m_previous)); }
+
+    BindingScope(const BindingScope &) = delete;
+    BindingScope &operator=(const BindingScope &) = delete;
+
+private:
+    /// The binding current before this scope, put back when it ends
+    SharedBinding m_previous;
+};
 
 }  // namespace engine::egress

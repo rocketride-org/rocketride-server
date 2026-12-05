@@ -382,6 +382,7 @@ def test_properties_are_the_expanded_fields(properties):
         ({'type': 'header', 'name': 'bad header', 'value': '$apikey'}, 'not a header name'),
         ({'type': 'header', 'name': 'Host', 'value': '$apikey'}, 'writes itself'),
         ({'type': 'header', 'name': 'x-rr-engine', 'value': '$apikey'}, 'writes itself'),
+        ({'type': 'header', 'name': 'x-rr-binding', 'value': '$apikey'}, 'writes itself'),
         ({'type': 'query', 'value': '$apikey'}, 'names its query'),
         ({'type': 'header', 'name': 'x', 'value': 'cost $5'}, 'names no field'),
         ({'type': 'header', 'name': 'x', 'value': '$'}, 'names no field'),

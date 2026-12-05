@@ -22,6 +22,7 @@ for reads. The log stream passes through chunk by chunk.
 
 from __future__ import annotations
 
+import contextvars
 import importlib
 import json
 import sys
@@ -39,7 +40,7 @@ import rocketlib  # noqa: E402
 from rocketlib import GatewayError  # noqa: E402
 from rocketlib.config import ConfigError, resolveConfig  # noqa: E402
 
-from ai.egress.client import PLACEHOLDER_KEY  # noqa: E402
+from ai.egress.client import PLACEHOLDER_KEY, set_binding_source  # noqa: E402
 from ai.egress.http_relay import CREDENTIAL_HEADER, ENGINE_HEADER  # noqa: E402
 
 from test._egress import ENGINE_TOKEN, LABEL, egress_credential  # noqa: E402
@@ -309,6 +310,73 @@ def test_the_runs_log_streams_through_the_proxy_chunk_by_chunk(node, monkeypatch
     assert request['path'].startswith(f'{_BASE}/actor-runs/run-1/log?')
     assert 'stream=true' in request['path'] and 'raw=true' in request['path']
     assert iglobal.sent == [('GET', f'{_BASE}/actor-runs/run-1/log', _NONE)]
+
+
+# =============================================================================
+# The binding (R396): the SDK's own threads name the request the call was made in
+# =============================================================================
+
+
+@pytest.fixture
+def bound():
+    """A binding source read from a context variable, as the engine's is (a request tree current in the context)."""
+    current = contextvars.ContextVar('binding', default='')
+    set_binding_source(current.get)
+    token = current.set('c' * 32)
+    try:
+        yield current.get()
+    finally:
+        current.reset(token)
+        set_binding_source(None)
+
+
+def test_every_request_of_a_run_names_the_calls_binding_the_log_streams_included(node, monkeypatch, bound):
+    # Failing first: call() streams the log and watches the status on raw threads of the SDK's own, which start
+    # in an empty context, so those requests named the explicit none instead of the call's binding
+    with _Apify() as upstream:
+        iglobal = _started(node, monkeypatch, upstream)
+        instance = bind_call(node.IInstance.IInstance(), iglobal)
+        instance.run_actor({'actor_id': 'apify/a', 'run_input': {}, 'limit': 5})
+        iglobal.endGlobal()
+
+    assert any(request['path'].startswith(f'{_BASE}/actor-runs/run-1/log') for request in upstream.requests)
+    assert {request['headers'].get('x-rr-binding') for request in upstream.requests} == {bound}
+
+
+def test_a_raw_thread_starts_with_no_request_and_a_context_thread_with_its_starters(bound):
+    # the apify-client shape: a library's raw thread names the explicit none; the same work on a ContextThread
+    # (what the SDK's modules are given) names the starter's binding
+    from ai.egress.client import sent_binding
+    from ai.egress.label import NO_BINDING
+
+    egress_http = importlib.import_module('nodes.tool_apify.egress_http')
+    seen = []
+    for kind in (threading.Thread, egress_http.ContextThread):
+        thread = kind(target=lambda: seen.append(sent_binding()), daemon=True)
+        thread.start()
+        thread.join(5)
+    assert seen == [NO_BINDING, bound]
+
+
+def test_the_sdks_modules_are_given_the_context_thread_once(monkeypatch):
+    egress_http = importlib.import_module('nodes.tool_apify.egress_http')
+    by_module = ModuleType('apify_client._test_by_module')
+    by_module.threading = threading
+    by_name = ModuleType('apify_client._test_by_name')
+    by_name.Thread = threading.Thread
+    elsewhere = ModuleType('not_apify._test')
+    elsewhere.threading = threading
+    for module in (by_module, by_name, elsewhere):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    assert egress_http.carry_context_into_sdk_threads() >= 2
+    assert by_module.threading.Thread is egress_http.ContextThread
+    assert by_module.threading.Event is threading.Event  # everything else as it is
+    assert by_name.Thread is egress_http.ContextThread
+    assert elsewhere.threading is threading  # another package's threads are left alone
+    # a second call finds nothing left to replace among these
+    egress_http.carry_context_into_sdk_threads()
+    assert by_module.threading.Thread is egress_http.ContextThread and by_name.Thread is egress_http.ContextThread
 
 
 # =============================================================================

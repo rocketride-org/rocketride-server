@@ -28,7 +28,21 @@ import rocketlib
 from rocketlib.config import CREDENTIAL_KEY, resolveConfig
 from rocketlib.gateway import NodeServer
 
-from .._login_lane import HEX, NODES_SRC, PORTS, TOKEN, bound, converted, gateway, login, service
+from ai.egress.label import NO_BINDING
+
+from .._login_lane import (
+    BINDING,
+    HEX,
+    NODES_SRC,
+    PORTS,
+    TOKEN,
+    bound,
+    converted,
+    gateway,
+    login,
+    request_current,
+    service,
+)
 
 #: The package the node's modules are loaded under.
 PACKAGE = '_store_postgres_login_lane'
@@ -189,7 +203,8 @@ def test_through_the_real_gateway_psycopg2_gets_the_login_and_under_spawn_the_to
     psycopg2.connect.assert_called_once_with(
         host='127.0.0.1',
         port=PORTS['postgres'],
-        user=f'postgres/{HEX}~db_1~write',
+        # Outside a request the login names the explicit none (R396)
+        user=f'postgres/{HEX}~db_1~write/{NO_BINDING}',
         dbname='sales',
         # Every libpq parameter the environment could set to change the target or the login, given explicitly
         hostaddr='127.0.0.1',
@@ -199,6 +214,15 @@ def test_through_the_real_gateway_psycopg2_gets_the_login_and_under_spawn_the_to
         passfile=os.devnull,
         password=TOKEN,
     )
+
+
+def test_through_the_real_gateway_a_request_current_names_its_binding_beside_the_token(node):
+    postgres, _, _, psycopg2 = node
+    with gateway(), request_current():
+        postgres.Store(LOGICAL_TYPE, _settings(), {}, NodeServer(login()))
+
+    assert psycopg2.connect.call_args.kwargs['user'] == f'postgres/{HEX}~db_1~write/{BINDING}'
+    assert psycopg2.connect.call_args.kwargs['password'] == TOKEN
 
 
 def test_under_docker_psycopg2_gets_no_password(node):
@@ -216,8 +240,13 @@ def test_the_iglobal_opens_each_store_on_its_own_connection(node):
         store = iglobal._open_store(LOGICAL_TYPE, _settings(), {})
 
     assert store.server.account == login()
-    assert psycopg2.connect.call_args.kwargs['user'] == f'postgres/{HEX}~db_1~write'
+    assert psycopg2.connect.call_args.kwargs['user'] == f'postgres/{HEX}~db_1~write/{NO_BINDING}'
     assert psycopg2.connect.call_args.kwargs['password'] == TOKEN
+
+    # A store opened inside a request names the request's binding
+    with gateway(), request_current():
+        iglobal._open_store(LOGICAL_TYPE, _settings(), {})
+    assert psycopg2.connect.call_args.kwargs['user'] == f'postgres/{HEX}~db_1~write/{BINDING}'
 
 
 def test_with_no_connection_chosen_the_store_is_refused(node):

@@ -87,7 +87,7 @@ from .http_relay import (
     render_auth,
 )
 from .identity import EngineRef, Grant, Identity, IdentityError
-from .label import LabelError, parse_label
+from .label import BINDING_HEADER, LabelError, parse_binding, parse_label
 
 _log = logging.getLogger(__name__)
 
@@ -397,14 +397,20 @@ def install_websocket_relay(
             await websocket.close(code=POLICY_VIOLATION, reason='bad_path')
             return
 
-        # Step 3: the calling engine. A handshake placement also needs its label
+        # Step 3: the calling engine, with the binding part its handshake names
+        # (R396: a binding, the explicit none, or absent for a socket opened
+        # without the hooks), which every frame's label is checked against too: the socket
+        # is opened for one request. A handshake placement also needs its label
         # and grant now, before anything reaches the provider; a frame type's
         # socket opens to its fixed origin, and each frame is checked as it comes.
         # A cut of the engine, the control or the row while these are looked up
         # refuses the handshake: the grant may be the one the cut withdrew
         since = cuts.epoch if cuts is not None else 0
         try:
-            engine = await identity.engine_for(websocket.headers.get(ENGINE_HEADER), peer_of(websocket))
+            binding = parse_binding(websocket.headers.get(BINDING_HEADER))
+            engine = (await identity.engine_for(websocket.headers.get(ENGINE_HEADER), peer_of(websocket))).with_binding(
+                binding, provider.name
+            )
             grant: Optional[Grant] = None
             if not provider.frames:
                 if not text:

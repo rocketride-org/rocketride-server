@@ -2499,6 +2499,46 @@ class TaskEngine(DAPBase):
         except TaskError:
             return None
 
+    def binding_control_key(self, correlation_id: Any) -> Optional[str]:
+        """
+        The key of the control a binding of THIS engine works for, safe to ask from another thread (R396).
+
+        ``binding_control``'s answer for the egress proxy, which asks on its
+        own thread for every request with a label (``TaskServer._egress_binding``):
+        the label's control must be the binding's, so node code serving one
+        holder of the engine never spends another holder's credential. It
+        only reads: one lookup in the bindings, or one copy of the holds'
+        keys (a single C-level step the server's loop cannot tear, where
+        iterating the holds could meet a change of their size). It takes no
+        lock and never waits.
+
+        Args:
+            correlation_id: The binding the egress request names (its
+                ``correlationId``); empty for engine-level work.
+
+        Returns:
+            The control's key (its ``=control/<hex>`` id): an open binding's
+            control. Engine-level work, and work naming a binding that is not
+            open here (one that has ended: a client or a connection kept past
+            its request; one never minted here), speaks for the one control
+            holding a private engine. None on a shared engine and on one more
+            than one control holds: there such work speaks for nobody.
+            Reading a binding that is not open as engine-level work is no
+            weaker than reading it as none, which any request may name.
+        """
+        # Step 1: a binding EaaS sent is its control's while it is open
+        if correlation_id and isinstance(correlation_id, str):
+            binding = self._bindings.get(correlation_id)
+            if binding is not None:
+                return binding.control_key
+
+        # Step 2: engine-level work (and work past its binding) speaks for the
+        # one control holding a private engine, and nobody else
+        holders = list(self._holds)
+        if self.shared or len(holders) != 1:
+            return None
+        return holders[0]
+
     def binding_caller(self, correlation_id: Any) -> Optional['AccountInfo']:
         """
         The caller of a binding of THIS engine: the account of the request that opened it (plan 5.7).

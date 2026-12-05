@@ -645,8 +645,16 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
         if (pipe->pipeId < m_instanceStacks.size())
             instances = m_instanceStacks[pipe->pipeId];
     }
-    for (auto &instance : instances)
-        if (auto rc = instance->releaseBinding(); rc && !ccode) ccode = rc;
+    // The pass is the request's own work (R396): a node's endInstance may
+    // still reach its provider (a last upload, a flush), and the C++ egress
+    // clients name the binding current on this thread, so the pass runs
+    // inside the request's binding, as its calls did (Binder::callMethods),
+    // never as the explicit none. setBinding({}) below ends it for the slot
+    _block() {
+        egress::BindingScope teardown{pipe->binding()};
+        for (auto &instance : instances)
+            if (auto rc = instance->releaseBinding(); rc && !ccode) ccode = rc;
+    }
 
     // The caller context dies with the binding
     _block() {
@@ -654,6 +662,11 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
 
         pipe->caller = {};
     }
+
+    // And its binding (R396): a call a node's handle still makes from
+    // another thread names no binding, so the proxy reads it as
+    // engine-level work, never as this request's
+    pipe->setBinding({});
 
     // A call a node's handle started on another thread during this binding
     // finishes before the pipe can serve another binding (R325): new calls

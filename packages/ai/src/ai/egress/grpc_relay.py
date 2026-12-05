@@ -114,7 +114,7 @@ from .http_relay import (
     secret_texts,
 )
 from .identity import EngineRef, Grant, Identity, IdentityError
-from .label import LabelError, parse_label
+from .label import BINDING_HEADER, LabelError, parse_binding, parse_label
 
 _log = logging.getLogger(__name__)
 
@@ -1033,12 +1033,15 @@ class _Stream:
         # "<label>:<token>" in the type's own slot
         label_text, token = self._label_and_token(provider, first)
 
-        # Step 4: the calling engine, then what its label may reach, in a bounded time.
+        # Step 4: the calling engine, then what its label may reach inside the
+        # call's binding (its x-rr-binding metadata, R396), in a bounded time.
         # A keyring row cut during the lookup refuses the stream: the grant
         # may be the row's old one; from here a cut resets it (close_row)
         since = relay.epoch
         try:
-            engine, grant = await asyncio.wait_for(self._grant(provider, label_text, token), GRANT_TIMEOUT)
+            engine, grant = await asyncio.wait_for(
+                self._grant(provider, label_text, token, first(BINDING_HEADER.encode())), GRANT_TIMEOUT
+            )
         except asyncio.TimeoutError:
             raise _Refusal(UNAVAILABLE, f'The {provider.name} credential could not be checked in time') from None
         self.control_id = grant.control_id
@@ -1130,18 +1133,32 @@ class _Stream:
             return label_text, slot_token
         raise _Refusal(UNAUTHENTICATED, 'The request carries no credential label')
 
-    async def _grant(self, provider: CredentialType, label_text: str, token: Optional[str]) -> Tuple[EngineRef, Grant]:
+    async def _grant(
+        self, provider: CredentialType, label_text: str, token: Optional[str], binding_text: Optional[str] = None
+    ) -> Tuple[EngineRef, Grant]:
         """
-        The engine's proof and the label's grant.
+        The engine's proof and the label's grant, inside the call's binding (R396).
+
+        Args:
+            provider: The credential type serving the call's service.
+            label_text: The label the call carries.
+            token: The engine's token beside it.
+            binding_text: The call's ``x-rr-binding`` metadata: a binding, the
+                explicit none (``-``, a hook outside a request), or None for a
+                call made without the hooks (static metadata), which is
+                unhooked (R396).
 
         Raises:
-            _Refusal: The label is malformed, the engine or the grant is refused,
-                the grant is another type's, or the connection serves another engine.
+            _Refusal: The label or the binding is malformed, the engine or the
+                grant is refused (a binding that is not the label's control's
+                among it), the grant is another type's, or the connection
+                serves another engine.
         """
         try:
             label = parse_label(label_text)
+            binding = parse_binding(binding_text)
         except LabelError:
-            raise _Refusal(UNAUTHENTICATED, 'The request carries a malformed credential label') from None
+            raise _Refusal(UNAUTHENTICATED, 'The request carries a malformed credential label or binding') from None
         # The stream answers for its label's control from here, before any
         # lookup: a control released (or its accounts changed) while the
         # engine or the grant is looked up resets it (cut cancels the await)
@@ -1153,7 +1170,7 @@ class _Stream:
             if self.down.engine_id and engine.engine_id != self.down.engine_id:
                 raise _Refusal(UNAUTHENTICATED, 'This connection serves another engine')
             self.down.proven(engine)
-            grant = await relay.identity.grant(engine, label, provider.name)
+            grant = await relay.identity.grant(engine.with_binding(binding, provider.name), label, provider.name)
         except IdentityError as error:
             raise _refusal_of(error.status, str(error)) from None
         if grant.provider != provider.name:
