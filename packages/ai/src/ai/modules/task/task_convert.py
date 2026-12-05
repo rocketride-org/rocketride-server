@@ -413,6 +413,32 @@ def _list_item_host(item: str) -> bool:
     return bool(_HOST_PORT.fullmatch(netloc))
 
 
+def _last_at_may_be_query(rest: str) -> bool:
+    """
+    Whether the last ``@`` after a URL's ``://`` may sit in its query or fragment rather than end its userinfo.
+
+    Cutting to that ``@`` would then name query text as the host
+    (``https://host/v1?token=a@secret`` named ``https://secret``). Only a
+    ``?`` or ``#`` before it can open a query or fragment. It still ends the
+    userinfo when it is the only ``@`` and what comes before the first ``/``,
+    ``?`` or ``#`` is a user and the start of a password that is no port
+    (``user:p?secret@host``): that text is no authority of its own, so the
+    ``?`` is the password's.
+
+    Args:
+        rest: The text after the ``://``, holding at least one ``@``.
+
+    Returns:
+        True when the ``@`` cannot be told from a query's or a fragment's.
+    """
+    before = rest[: rest.rfind('@')]
+    if '?' not in before and '#' not in before:
+        return False
+    authority = re.split(r'[/?#]', rest, maxsplit=1)[0]
+    password_start = bool(_USER_PASSWORD_START.fullmatch(authority)) and not _HOST_PORT.fullmatch(authority)
+    return not (rest.count('@') == 1 and password_start)
+
+
 def _named_value(value: Any) -> str:
     """
     A stored value as a ``legacy.warn`` message names it: trimmed, and a URL without what could be a secret.
@@ -433,7 +459,9 @@ def _named_value(value: Any) -> str:
     starts with a scheme (an ArangoDB cluster's coordinators) is named URL by
     URL; and whatever is left, a list run together with spaces included,
     loses the userinfo after every ``://``. A comma inside one URL (in its
-    query) never makes part of it stand alone.
+    query or fragment) never makes part of it stand alone, and an ``@`` that
+    may be a query's or a fragment's never makes what follows it the host:
+    when it cannot be told from a password's, the fixed marker is named.
 
     Args:
         value: The stored value.
@@ -451,17 +479,24 @@ def _named_value(value: Any) -> str:
     # its '@' in what reads as a later item's path (https://user:123,x://h2/p@host/db)
     scheme_at = text.find('://')
     userinfo_somewhere = scheme_at > 0 and '@' in text[scheme_at + 3 :]
+    # Never a list when an item but the last opens a query or fragment: the separator after it may be
+    # that query's own text (https://host/v1?key=sk-123,https://sk-456), never a boundary to trust
+    query_inside = any('?' in item or '#' in item for item in items[:-1])
     if (
         len(items) > 1
         and not userinfo_somewhere
+        and not query_inside
         and all(_URL_SCHEME.match(item) and _list_item_host(item) for item in items)
     ):
         return ','.join(_named_value(item) for item in items)
     # The userinfo goes BEFORE the URL is parsed: a '/', '?' or '#' inside a password
     # (https://user:pa/ss@host) ends urlsplit's host early, so splitting on its '@'
-    # stripped nothing. Everything between '://' and the LAST '@' is cut first
+    # stripped nothing. Everything between '://' and the LAST '@' is cut first, unless that '@'
+    # may be a query's or a fragment's: what follows it is then never named as the host
     scheme_end = text.find('://')
     if scheme_end > 0 and '@' in text[scheme_end + 3 :]:
+        if _last_at_may_be_query(text[scheme_end + 3 :]):
+            return _UNPARSABLE_URL
         text = text[: scheme_end + 3] + text[scheme_end + 3 :].rsplit('@', 1)[1]
     try:
         parts = urlsplit(text)
@@ -485,6 +520,10 @@ _URL_SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*://')
 #: A URL's host and port alone, no userinfo: what each item of a URL list must hold. A password
 #: holding ",<scheme>://" (https://user:p,x://q@host) splits into items whose first has none
 _HOST_PORT = re.compile(r'(\[[0-9A-Fa-f:.]+\]|[^@:/\[\]\s]+)(:[0-9]*)?')
+
+#: A user, a ':' and what may start a password, up to a '/', '?' or '#' inside it (``user:p`` of
+#: ``https://user:p?secret@host``): with no port there, it is no authority of its own
+_USER_PASSWORD_START = re.compile(r'[^@:/?#\[\]\s]+:[^@/?#\s]*')
 
 #: The userinfo right after a ``://`` anywhere in a named value (``user:secret@``), up to its last ``@``.
 _USERINFO = re.compile(r'(?<=://)[^/?#\s]*@')

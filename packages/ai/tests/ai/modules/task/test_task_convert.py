@@ -862,13 +862,31 @@ def test_a_named_url_never_carries_its_credentials():
         ('https://user:pa/secret@host.example/x', 'https://host.example/x'),
         ('https://user:pa#secret@host.example', 'https://host.example'),
         ('https://user:p?secret@host.example/v1?key=sk-123', 'https://host.example/v1'),
+        # CodeRabbit on #3745: a comma inside a query or fragment is no list boundary, so the
+        # text after it never stands alone as a URL of its own
+        ('https://host.example/v1?key=sk-123,https://sk-456', 'https://host.example/v1'),
+        ('https://host.example/v1#sk-123,https://sk-456', 'https://host.example/v1'),
+        # CodeRabbit on #3745: an '@' that may sit in a query or fragment never makes what follows
+        # it the host; when it cannot be told from a password's '?' or '#', the marker is named
+        (
+            'https://host.example/v1?token=prefix@private-token',
+            '(a URL that could not be parsed; open the pipe to see it)',
+        ),
+        ('https://host.example/v1#part@private-token', '(a URL that could not be parsed; open the pipe to see it)'),
+        (
+            'https://user:pw@host.example/v1?t=a@private-token',
+            '(a URL that could not be parsed; open the pipe to see it)',
+        ),
+        ('https://user:1234?secret@host.example', '(a URL that could not be parsed; open the pipe to see it)'),
     ):
         result, _ = _provider({'model': 'm', 'base_url': stored}, **rules)
         messages = [w['message'] for w in result.warnings]
         assert f'this pipe used the server {named}' in messages, stored
         assert not any(
-            secret in message for message in messages for secret in ('secret', 'sk-123', 'sk-456', 'token@', 'part')
-        )
+            secret in message
+            for message in messages
+            for secret in ('secret', 'sk-123', 'sk-456', 'token@', 'part', 'private')
+        ), stored
 
 
 def test_a_block_an_earlier_selection_left_behind_never_refuses_or_is_named():

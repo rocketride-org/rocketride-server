@@ -93,6 +93,9 @@ _epochs: Dict[Tuple[str, str], int] = {}
 _run_started: Set[Tuple[str, str, str]] = set()
 #: (org, artifact, publisher) whose first run's recompute is under way, so concurrent first runs start one
 _run_pending: Set[Tuple[str, str, str]] = set()
+#: How many serve changes each (publisher, artifact) has had: a first run's recompute that one overtook
+#: (it read the versions served before it) is never marked done
+_serve_gens: Dict[Tuple[str, str], int] = {}
 _tasks: Set['asyncio.Task[Any]'] = set()
 
 #: Every key of an app: one of its served versions names no pipes (deployed before R303)
@@ -113,6 +116,7 @@ def reset() -> None:
     _epochs.clear()
     _run_started.clear()
     _run_pending.clear()
+    _serve_gens.clear()
 
 
 # ==== The served versions =========================================================
@@ -153,14 +157,15 @@ async def _served(
             scope names are never written into that caller's rows.
         caller_org: The run's org, when ``public_only``: a public version of a
             subscription app (``app_rows.needs_subscription``) counts only when
-            that org holds the subscription (``app_deploy.org_subscribed``), as
-            the bundle gate serves it; a free version beside it always counts.
+            that org holds the subscription (``account.has_subscription``, the
+            question ``app_deploy.org_subscribed`` asks for the bundle gate); a
+            free version beside it always counts.
 
     Raises:
-        Exception: The registry could not be read (never read as "nothing served").
+        Exception: The registry, or a subscription, could not be read (never
+            read as "nothing served" or "not subscribed").
     """
     from ai.account import account
-    from ai.account.app_deploy import org_subscribed
     from ai.account.app_rows import needs_subscription, serving_block_of
     from ai.account.audience import PUBLIC_AUDIENCE, audience_of_fields
     from ai.account.pipe_deploy import pipe_serving_block_of
@@ -183,7 +188,9 @@ async def _served(
             and needs_subscription({**row, 'orgId': row.get('orgId') or org_id}, caller_org)
         ):
             if subscribed is None:
-                subscribed = await org_subscribed(caller_org, artifact_id)
+                # Asked directly, never through org_subscribed, which reads a failed lookup as "no":
+                # a failure raises, so the rows stay and the run's next start asks again
+                subscribed = bool(await account.has_subscription(caller_org, artifact_id))
             if not subscribed:
                 continue
         if kind == 'app':
@@ -426,12 +433,15 @@ def _forget_runs(artifact_id: str, publisher: str) -> None:
     the artifact (a public pipe or app) recomputed its rows from what the
     publisher served at its first run, and was marked done; without this it
     would keep a withdrawn or changed version's node titles and scope names
-    until the process restarts.
+    until the process restarts. A first run still recomputing may have read
+    what was served before this change: the publisher's serve generation
+    moves on, so that run is not marked done when it ends (:func:`on_run`).
 
     Args:
         artifact_id: The registry name the change was to.
         publisher: The org whose serve changed.
     """
+    _serve_gens[(publisher, artifact_id)] = _serve_gens.get((publisher, artifact_id), 0) + 1
     for slot in [slot for slot in _run_started if slot[1] == artifact_id and slot[2] == publisher]:
         _run_started.discard(slot)
 
@@ -489,11 +499,20 @@ async def on_run(org_id: str, key: str, served_org: str = '') -> None:
     if slot in _run_started or slot in _run_pending:
         return
     _run_pending.add(slot)
+    # The publisher's serve generation before the recompute reads what it serves
+    serves = (served_org or org_id, artifact_id)
+    generation = _serve_gens.get(serves, 0)
 
     def settled(done: 'asyncio.Task[bool]') -> None:
-        # Marked done only on success; a failure or a cancel leaves the key to the next run
+        # Marked done only on success, and only when the publisher's serve did not change meanwhile
+        # (the recompute may have read the versions served before it); else the key is the next run's
         _run_pending.discard(slot)
-        if not done.cancelled() and done.exception() is None and done.result():
+        if (
+            not done.cancelled()
+            and done.exception() is None
+            and done.result()
+            and _serve_gens.get(serves, 0) == generation
+        ):
             _run_started.add(slot)
 
     task = asyncio.ensure_future(on_serve_change(org_id, artifact_id, 'run-start', served_org))

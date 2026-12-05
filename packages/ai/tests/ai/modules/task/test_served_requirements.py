@@ -109,6 +109,10 @@ class _Registry:
         return list(self.publishes.get(artifact_id, []))
 
     async def deployments_artifact(self, org_id, project_id, version):
+        # The artifacts are the publisher's (ORG): a read from any other org finds none
+        # (CodeRabbit on #3745: a cross-org run must read the content from the publisher too)
+        if org_id != ORG:
+            raise KeyError(f'{org_id} holds no version {version} of {project_id}')
         return self.artifacts[version]
 
 
@@ -323,12 +327,13 @@ def test_the_artifact_of_a_key():
 
 
 def _app_version(monkeypatch, entries: Dict[int, Any], files: Dict[str, bytes]):
-    """An app's registry entries by version and its source files by path."""
+    """An app's registry entries by version and its source files by path, all the publisher's (ORG)."""
     import ai.account.app_deploy as app_deploy
     import ai.modules.task.app_pipe as app_pipe
 
     async def entry_of(org_id, artifact_id, version):
-        return entries.get(version)
+        # A read from any org but the publisher's finds no entry (CodeRabbit on #3745)
+        return entries.get(version) if org_id == ORG else None
 
     async def read(path):
         return files[path]
@@ -497,14 +502,55 @@ async def test_a_publishers_serve_change_makes_another_orgs_next_run_recompute(w
 
 
 @pytest.mark.asyncio
-async def test_another_orgs_member_reads_a_subscription_apps_version_only_with_the_subscription(world, monkeypatch):
-    # Review 2 of 299, item 6: a free and a subscriber-only public version of one app at once. Across orgs
-    # the subscriber-only one counts only for an org that holds the subscription (app_rows.needs_subscription
-    # and app_deploy.org_subscribed, the bundle gate's own rule): never its titles to a non-subscriber
-    import ai.account.app_deploy as app_deploy
-
+async def test_a_publishers_serve_change_during_another_orgs_first_run_leaves_that_run_to_recompute_again(
+    world, monkeypatch
+):
+    # CodeRabbit on #3745: the test above lets B's recompute end before A's serve change. Here B's first
+    # run has read A's old versions when A serves new ones: A's change forgot only B's DONE runs, and B's
+    # run, still pending, was then marked done with the old rows, so B's next run never recomputed
     ring, registry = world
     caller = 'org-b'
+    registry.artifacts[1] = {'needs': [_need('store_old')]}
+    registry.artifacts[2] = {'needs': [_need('store_new')]}
+    _serve(registry, 1, _row(1, PUBLIC, review='ready'))
+    _cross_org(registry)
+    real_needs = served._pipe_needs
+    reached, gate = asyncio.Event(), asyncio.Event()
+
+    async def paused(org_id, pipe_id, versions):
+        # B's first recompute holds here, its served versions (A's v1) read
+        if not reached.is_set():
+            reached.set()
+            await gate.wait()
+        return await real_needs(org_id, pipe_id, versions)
+
+    monkeypatch.setattr(served, '_pipe_needs', paused)
+    first = asyncio.ensure_future(served.on_run(caller, PIPE, served_org=ORG))
+    await asyncio.wait_for(reached.wait(), 1.0)
+
+    # A withdraws v1 and serves v2 publicly while B's recompute is under way
+    _serve(registry, 1, _row(1, PUBLIC, state='disabled', review='ready'))
+    _serve(registry, 2, _row(2, PUBLIC, review='ready'))
+    pending = set(served._tasks)
+    served.schedule_serve_change(ORG, PIPE, 'publish')
+    await asyncio.wait_for(asyncio.gather(*(served._tasks - pending)), 1.0)
+
+    gate.set()
+    await asyncio.wait_for(first, 1.0)
+    await asyncio.wait_for(asyncio.gather(*list(served._tasks)), 1.0)
+    # B's recompute wrote what it read before the change; its next run reads A's serve again
+    assert ring.needs[(caller, PIPE, None)] == [_need('store_old')]
+    await served.on_run(caller, PIPE, served_org=ORG)
+    assert ring.needs[(caller, PIPE, None)] == [_need('store_new')]
+
+
+def _subscription_app(registry, monkeypatch) -> Dict[str, Any]:
+    """
+    ORG's app with a free public v1 and a subscriber-only public v2, read from org B.
+
+    Returns:
+        Whether each org holds the subscription; an exception there is the lookup failing.
+    """
     free_raw, free_digest = _pipe_file([_need('store_free')])
     paid_raw, paid_digest = _pipe_file([_need('store_paid')])
     entries, files = {}, {}
@@ -520,12 +566,27 @@ async def test_another_orgs_member_reads_a_subscription_apps_version_only_with_t
     paid = {**_row(2, PUBLIC, review='ready', build='ok'), 'snapshot': {'mode': 'subscription'}}
     registry.publishes[APP] = [free, paid]
     _cross_org(registry)
-    holds = {'org-b': False}
+    holds: Dict[str, Any] = {'org-b': False}
 
-    async def org_subscribed(org_id, artifact_id):
-        return holds.get(org_id, False)
+    async def has_subscription(org_id, registry_name):
+        # The account's own question, as app_deploy.org_subscribed asks it of the store gate
+        held = holds.get(org_id, False)
+        if isinstance(held, Exception):
+            raise held
+        return held
 
-    monkeypatch.setattr(app_deploy, 'org_subscribed', org_subscribed)
+    registry.has_subscription = has_subscription
+    return holds
+
+
+@pytest.mark.asyncio
+async def test_another_orgs_member_reads_a_subscription_apps_version_only_with_the_subscription(world, monkeypatch):
+    # Review 2 of 299, item 6: a free and a subscriber-only public version of one app at once. Across orgs
+    # the subscriber-only one counts only for an org that holds the subscription (app_rows.needs_subscription
+    # and app_deploy.org_subscribed, the bundle gate's own rule): never its titles to a non-subscriber
+    ring, registry = world
+    caller = 'org-b'
+    holds = _subscription_app(registry, monkeypatch)
 
     await served.recompute(caller, APP, served_org=ORG)
     assert ring.needs[(caller, f'app:{APP}/doc', None)] == [_need('store_free')]
@@ -534,6 +595,27 @@ async def test_another_orgs_member_reads_a_subscription_apps_version_only_with_t
     await served.recompute(caller, APP, served_org=ORG)
     rows = ring.needs[(caller, f'app:{APP}/doc', None)]
     assert _need('store_paid') in rows
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_lookup_that_fails_keeps_the_rows_and_is_asked_again_on_the_next_run(world, monkeypatch):
+    # CodeRabbit on #3745: app_deploy.org_subscribed reads a failed lookup as "not subscribed", so the
+    # recompute dropped the subscriber-only version, emptied its rows and marked the run done. A lookup
+    # that fails is unknown: the rows stay and the next run asks again; a lookup that answers no drops it
+    ring, registry = world
+    caller = 'org-b'
+    holds = _subscription_app(registry, monkeypatch)
+    registry.publishes[APP] = [row for row in registry.publishes[APP] if row['version'] == 2]
+    ring.needs[(caller, f'app:{APP}/doc', None)] = [_need('store_paid')]
+    monkeypatch.setattr(served, 'warning', lambda text: None)
+
+    holds['org-b'] = OSError('the billing store is down')
+    await served.on_run(caller, f'app:{APP}/doc', served_org=ORG)
+    assert ring.needs[(caller, f'app:{APP}/doc', None)] == [_need('store_paid')]
+
+    holds['org-b'] = False
+    await served.on_run(caller, f'app:{APP}/doc', served_org=ORG)
+    assert ring.needs[(caller, f'app:{APP}/doc', None)] == []
 
 
 @pytest.mark.asyncio
