@@ -42,17 +42,23 @@ Three things every such chat needs, so no node copies them:
   from the LangChain object's base URL and key, WITHOUT the proxy's hooks, so
   the proxy would refuse it; this one sends through the chat's clients.
 
-And :meth:`EgressChat.close`, which the IGlobal's ``endGlobal`` calls.
+And :meth:`EgressChat.first_use_error`, the one sentence an OpenAI-SDK call's
+failure is shown as (the save-time probe that used to say it is gone, R418),
+and :meth:`EgressChat.close`, which the IGlobal's ``endGlobal`` calls.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, Tuple
+import ssl
+from typing import Any, Dict, Optional, Tuple
 
 from rocketlib import debug
 
-from ai.egress.client import PLACEHOLDER_KEY, Credential
+from ai.egress.client import PLACEHOLDER_KEY, Credential, proxy_refusal
 from ai.egress.sdk import UNSET, chat_openai_kwargs, sdk_http2_clients, sdk_http_clients
+
+#: Where a converted node's key, region and host are fixed: its connection, never a field of its own.
+CONNECTION_FIX = 'check the connection chosen for this node in Agent Connections'
 
 
 class EgressChat:
@@ -137,6 +143,67 @@ class EgressChat:
         client = self._keyed_handle(('raw_openai', url), build)  # type: ignore[attr-defined]
         return client or None
 
+    def first_use_error(
+        self, error: Exception, node: str, service: str, model_fix: str = "check the node's Model"
+    ) -> Optional[Exception]:
+        """
+        Name what went wrong on an OpenAI-SDK call in one sentence, and where to fix it.
+
+        The save-time probe that used to report a refused key or an
+        unreachable API is gone (R418), so the first call says it instead, by
+        a fixed classification: the egress proxy's own refusal (shown as the
+        proxy words it: the connection's type and what was refused, never a
+        value), a refused key, a model that does not exist, or a service that
+        could not be reached (timed out, TLS refused, unreachable). The
+        sentence names no host, URL or key and none of the provider's own
+        text, which stays in the log through the error's ``__cause__``.
+
+        A node's ``map_exception`` returns this, or the base's mapping when it
+        is None (a rate limit, a provider's 5xx, anything else: those keep
+        the base's handling).
+
+        Args:
+            error: The exception the call raised.
+            node: The node's title, which starts the sentence.
+            service: The service the node reaches, as the sentence names it.
+            model_fix: Where to fix a model the service does not have.
+
+        Returns:
+            A ``ValueError`` with the sentence, caused by ``error``; None for an
+            error with no fixed classification.
+        """
+        # Imported here, so this module stays importable without the openai SDK
+        from openai import (
+            APIConnectionError,
+            APIStatusError,
+            APITimeoutError,
+            AuthenticationError,
+            NotFoundError,
+            PermissionDeniedError,
+        )
+
+        # The proxy's own refusal (no connection grant, a rule) is not the provider's: its sentence is safe to show
+        refused = proxy_refusal(getattr(error, 'response', None)) if isinstance(error, APIStatusError) else None
+        if refused:
+            message = f'{node}: {refused}'
+        elif isinstance(error, (AuthenticationError, PermissionDeniedError)):
+            message = f'{node}: {service} refused the key: {CONNECTION_FIX}'
+        elif isinstance(error, NotFoundError):
+            message = f'{node}: the model does not exist at {service}: {model_fix}'
+        # A timeout is a connection error too, so it is told apart first
+        elif isinstance(error, APITimeoutError):
+            message = f'{node}: could not reach {service} (timed out): {CONNECTION_FIX}'
+        elif isinstance(error, APIConnectionError):
+            reason = 'TLS refused' if _caused_by_tls(error) else 'unreachable'
+            message = f'{node}: could not reach {service} ({reason}): {CONNECTION_FIX}'
+        else:
+            return None
+
+        mapped = ValueError(message)
+        # Raised by ChatBase as `raise self.map_exception(e)`: the cause keeps the driver's text in the log
+        mapped.__cause__ = error
+        return mapped
+
     def close(self) -> None:
         """
         Close the sync client, which every SDK client of the chat sends through.
@@ -147,3 +214,26 @@ class EgressChat:
         client = getattr(self, '_http_client', None)
         if client is not None:
             client.close()
+
+
+def _caused_by_tls(error: BaseException) -> bool:
+    """
+    Whether a TLS handshake or certificate failure lies anywhere in an error's chain.
+
+    Follows ``__cause__``, else ``__context__``, and stops at an error it has
+    already seen, so a chain that loops back on itself ends.
+
+    Args:
+        error: The connection error.
+
+    Returns:
+        True when an ``ssl.SSLError`` caused it.
+    """
+    seen = set()
+    current: Optional[BaseException] = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, ssl.SSLError):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
