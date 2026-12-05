@@ -56,7 +56,23 @@ from ai.egress.trust import (
     verified_context,
 )
 
-EVERY_NAME = (OPERATOR_BUNDLE, *LEGACY_BUNDLES)
+#: The names an operator may have set, as documented (trust's module text), pinned here on their own and not
+#: read from the loader's constants: a name dropped from the loader fails the cases below, never leaves them
+#: with it (CodeRabbit #3741 round 2, 4808983897)
+DOCUMENTED_LEGACY = (
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+    'REQUESTS_CA_BUNDLE',
+    'CURL_CA_BUNDLE',
+    'AWS_CA_BUNDLE',
+    'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
+)
+EVERY_NAME = ('RR_EGRESS_CA_BUNDLE', *DOCUMENTED_LEGACY)
+
+
+def test_the_loader_reads_every_documented_name():
+    assert OPERATOR_BUNDLE == 'RR_EGRESS_CA_BUNDLE'
+    assert set(DOCUMENTED_LEGACY) <= set(LEGACY_BUNDLES)
 
 
 def _pki(folder: Path, label: str):
@@ -121,6 +137,16 @@ async def _handshake(client: ssl.SSLContext, leaf: Path) -> bool:
         return True
 
 
+def _ders(context: ssl.SSLContext) -> set:
+    """The CA certificates a context trusts, each by its DER bytes."""
+    return {bytes(certificate) for certificate in context.get_ca_certs(binary_form=True)}
+
+
+def _der(pem_path: Path) -> bytes:
+    """A PEM certificate file's DER bytes."""
+    return ssl.PEM_cert_to_DER_cert(pem_path.read_text())
+
+
 def _verifies(client: ssl.SSLContext, leaf: Path) -> bool:
     client.set_alpn_protocols(['h2', 'http/1.1'])  # the stand-in server speaks no h2
     return asyncio.run(_handshake(client, leaf))
@@ -147,7 +173,7 @@ def test_the_operators_bundle_that_does_not_load_stops_the_start_naming_it(tmp_p
         operator_roots({OPERATOR_BUNDLE: str(junk)})
 
 
-@pytest.mark.parametrize('name', LEGACY_BUNDLES)
+@pytest.mark.parametrize('name', DOCUMENTED_LEGACY)
 def test_a_stale_legacy_bundle_is_a_loud_error_and_the_service_starts_without_it(tmp_path, caplog, name):
     # a stale AWS_CA_BUNDLE on a deployment that never used S3 did nothing before: it must not stop the engine
     missing = tmp_path / 'stale.pem'
@@ -204,6 +230,30 @@ def test_a_bundle_rotated_or_removed_after_the_start_changes_nothing(pki, tmp_pa
         assert _verifies(verified_context(roots), leaf), 'login lane'
 
 
+def test_the_bundle_checked_at_the_start_is_the_bundle_trusted(pki, monkeypatch):
+    """
+    CodeRabbit #3741 round 2 (4808979207): the bundle was checked on one read and trusted from a second.
+
+    A file replaced between the two (by one holding no certificate) passed the
+    check and left the roots empty. One read now: the text checked is the text kept.
+    """
+    from ai.egress import trust
+
+    ca, leaf = pki
+    real = trust._certificates
+    reads = []
+
+    def replaced_after_the_first_read(path):
+        reads.append(path)
+        return real(path) if len(reads) == 1 else ''
+
+    monkeypatch.setattr(trust, '_certificates', replaced_after_the_first_read)
+    roots = operator_roots({OPERATOR_BUNDLE: str(ca)})
+    assert reads == [str(ca)]
+    assert roots.pem.count('-----BEGIN CERTIFICATE-----') == 1
+    assert _verifies(verified_context(roots), leaf)
+
+
 def test_each_certificate_is_loaded_once_however_many_names_hold_it(pki, tmp_path):
     """Egres's note on item 9: a hashed directory holds each certificate twice (its name, its hash); every context loads them."""
     ca, leaf = pki
@@ -250,12 +300,14 @@ def test_without_a_bundle_neither_relay_trusts_a_private_ca(pki):
 @pytest.mark.parametrize('name', EVERY_NAME)
 def test_a_bundle_never_removes_a_root(pki, tmp_path, name):
     # Every root trusted without the variable is trusted with it: the bundle is only added
+    # by each certificate's DER, never its subject: two CAs may share one, and a lost one would hide behind
+    # the other (CodeRabbit #3741 round 2, 4808983905)
     ca, _ = pki
     roots = operator_roots({name: str(ca)})
     for build in (http_context, grpc_context, verified_context):
-        before = {c['subject'] for c in build(OperatorRoots()).get_ca_certs()}
-        after = {c['subject'] for c in build(roots).get_ca_certs()}
-        assert before <= after and len(after) == len(before) + 1, build.__name__
+        before = _ders(build(OperatorRoots()))
+        after = _ders(build(roots))
+        assert before <= after and after - before == {_der(ca)}, build.__name__
     # ... and a server another CA signed, trusted through a connection's own CA, still verifies beside it
     other_ca, other_leaf = _pki(tmp_path, 'connection')
     assert _verifies(http_context(roots, ca_pem=other_ca.read_text()), other_leaf)
@@ -276,12 +328,12 @@ def test_the_environment_never_replaces_the_system_roots(pki, monkeypatch):
     ca, _ = pki
     for name in ('SSL_CERT_FILE', 'SSL_CERT_DIR', 'ssl_cert_file'):
         monkeypatch.delenv(name, raising=False)
-    before = {c['subject'] for c in verified_context(OperatorRoots()).get_ca_certs()}
+    before = _ders(verified_context(OperatorRoots()))
     monkeypatch.setenv('SSL_CERT_FILE', str(ca))
-    assert {c['subject'] for c in verified_context(OperatorRoots()).get_ca_certs()} == before
-    # read as the operator's bundle (R365's legacy name), it is added beside them
-    added = {c['subject'] for c in verified_context(operator_roots({'SSL_CERT_FILE': str(ca)})).get_ca_certs()}
-    assert before < added and len(added) == len(before) + 1
+    assert _ders(verified_context(OperatorRoots())) == before
+    # read as the operator's bundle (R365's legacy name), it is added beside them, and it alone
+    added = _ders(verified_context(operator_roots({'SSL_CERT_FILE': str(ca)})))
+    assert before < added and added - before == {_der(ca)}
 
 
 def test_a_connection_with_the_check_off_trusts_nothing_and_checks_nothing(pki):

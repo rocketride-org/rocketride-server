@@ -65,6 +65,7 @@ import base64
 import ipaddress
 import logging
 import os
+import re
 import ssl
 import time
 from dataclasses import dataclass
@@ -100,6 +101,10 @@ MAX_ANSWER = 16 * 1024
 #: still. Any other refusal (407, 403) ends the attempt.
 ADDRESS_REFUSALS = frozenset({502, 503, 504})
 
+#: A status line's version (RFC 9112: ``HTTP/`` DIGIT ``.`` DIGIT) and its status code (three digits), ASCII only.
+_VERSION = re.compile(r'HTTP/[0-9]\.[0-9]')
+_STATUS = re.compile(r'[0-9]{3}')
+
 
 class UpstreamProxyError(OSError):
     """The operator's proxy did not open a tunnel; its message is the cause, naming the proxy as ``scheme://host:port``."""
@@ -129,6 +134,18 @@ class ProxyTunnelError(httpcore.ConnectError):
     """
 
 
+class ProxyTunnelTimeout(httpcore.ConnectTimeout):
+    """
+    httpcore's connect timeout for a tunnel the proxy did not open in time: its message names the proxy.
+
+    The proxy took the connection (or never took it) and said nothing before
+    the connect timeout ran out: a timeout, as a direct connection's would
+    be, so httpx maps it to its ConnectTimeout by type (a 504, not the 502 of
+    a proxy that refused). Its words ride in the exception itself, as
+    :class:`ProxyTunnelError`'s do.
+    """
+
+
 @dataclass(frozen=True)
 class UpstreamProxy:
     """
@@ -142,8 +159,8 @@ class UpstreamProxy:
         authorization: ``Basic ...`` from the URL's user part, sent on CONNECT only; None without one.
         no_proxy: NO_PROXY's entries, lower case.
         by_name: :data:`PROXY_RESOLVES` is on: CONNECT names the provider's host.
-        problem: Why the proxy cannot be used (an unsupported scheme, a URL with no host or a port
-            out of range); None when it can.
+        problem: Why the proxy cannot be used (an unsupported scheme, a URL with no host, a port
+            out of range, or one that does not parse); None when it can.
     """
 
     variable: str
@@ -208,8 +225,24 @@ def proxy_settings(environ: Optional[Mapping[str, str]] = None, for_scheme: str 
         _log.error('NO_PROXY entries %s are malformed: they send nothing direct', ', '.join(bad))
     by_name = (environ.get(PROXY_RESOLVES) or '').strip().lower() in ('1', 'true', 'yes', 'on')
 
-    # As requests reads one: a value with no scheme is an http proxy
-    parts = urlsplit(value if '://' in value else f'http://{value}')
+    # As requests reads one: a value with no scheme is an http proxy. One that
+    # does not parse (an unclosed IPv6 bracket) is a proxy the relays cannot
+    # use, never a crash at the start: named by its variable, never its value,
+    # which may hold the proxy's credentials
+    try:
+        parts = urlsplit(value if '://' in value else f'http://{value}')
+    except ValueError:
+        problem = f'the proxy in {variable} is not a URL that parses'
+        _log.error('%s: the egress proxy refuses every request that proxy would carry', problem)
+        return UpstreamProxy(
+            variable=variable.upper(),
+            scheme='http',
+            host='',
+            port=80,
+            no_proxy=entries,
+            by_name=by_name,
+            problem=problem,
+        )
     scheme = parts.scheme.lower()
     # A port the URL names but no proxy listens on (99999, 0, letters) is
     # refused, never read as the scheme's default: that is another endpoint
@@ -446,7 +479,9 @@ def tunnel_answer(proxy: UpstreamProxy, answer: bytes) -> None:
     line = answer.split(b'\r\n', 1)[0].decode('latin-1', 'replace')
     version, _, rest = line.partition(' ')
     code, _, reason = rest.partition(' ')
-    if not version.startswith('HTTP/') or not code.isdigit():
+    # RFC 9112's status line: HTTP/DIGIT.DIGIT, then exactly three ASCII digits
+    # (``20`` or ``2000`` is no status, and ``isdigit`` alone took a superscript digit)
+    if not _VERSION.fullmatch(version) or not _STATUS.fullmatch(code):
         raise UpstreamProxyError(f'the proxy at {proxy.display} answered the tunnel with no HTTP status')
     if not code.startswith('2'):
         reason = ''.join(c for c in reason if c.isprintable())[:80]
@@ -535,18 +570,35 @@ async def tunnel_streams(
         proxy: The proxy.
         target: The checked address, or the provider's host under :data:`PROXY_RESOLVES`.
         port: The provider's port.
-        timeout: The connect timeout, the tunnel's answer included.
+        timeout: The connect timeout, one deadline for the whole tunnel: the
+            connection to the proxy, the CONNECT's write and the answer's read
+            get what is left of it, never the whole again.
         roots: The operator's bundles, for an ``https://`` proxy.
 
     Raises:
         UpstreamProxyError: The proxy did not answer, its certificate is not
-            trusted, or it refused the tunnel.
+            trusted, or it refused the tunnel. The connection to the proxy is
+            closed on every way out but a tunnel returned, a cancellation
+            included (the caller never received it, so could not close it).
     """
+    loop = asyncio.get_running_loop()
+    deadline = None if timeout is None else loop.time() + timeout
+
+    def left() -> Optional[float]:
+        # What is left of the one timeout; none left is the proxy not answering
+        if deadline is None:
+            return None
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise UpstreamProxyError(f'the proxy at {proxy.display} did not answer the tunnel')
+        return remaining
+
     reader, writer = await open_proxy(proxy, timeout, roots)
+    opened = False
     try:
         writer.write(connect_request(proxy, target, port))
-        await writer.drain()
-        answer = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), timeout)
+        await asyncio.wait_for(writer.drain(), left())
+        answer = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), left())
         tunnel_answer(proxy, answer)
         # Bytes after the answer's head came from the proxy, not the provider: fed
         # to the TLS handshake or HTTP/2's preface they would pass as the
@@ -554,11 +606,14 @@ async def tunnel_streams(
         # tunnel is refused, as tunnel_httpcore refuses it
         if buffered(reader):
             raise UpstreamProxyError(f'the proxy at {proxy.display} sent data before the tunnel opened')
+        opened = True
     except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError, OSError) as error:
-        writer.close()
         if isinstance(error, UpstreamProxyError):
             raise
         raise UpstreamProxyError(f'the proxy at {proxy.display} did not answer the tunnel') from None
+    finally:
+        if not opened:
+            writer.close()
     return reader, writer
 
 
@@ -586,28 +641,39 @@ async def tunnel_httpcore(
         socket_options: Options for the socket.
 
     Raises:
-        ProxyTunnelError: Naming why (the relay names it through ``unreachable_cause``).
+        ProxyTunnelTimeout: The proxy was silent until the timeout ran out
+            (its connection, its TLS handshake, the CONNECT or its answer):
+            a timeout, as a direct connection's is.
+        ProxyTunnelError: Any other cause, named (the relay names it through
+            ``unreachable_cause``): a proxy that refused the connection or the
+            tunnel, closed it, or is not trusted. The stream to the proxy is
+            closed on every way out but a tunnel returned, a cancellation
+            included (the connection pool never received it, so could not).
     """
     deadline = None if timeout is None else time.monotonic() + timeout
 
     def left() -> Optional[float]:
-        # What is left of the one timeout; none left is the proxy not answering
+        # What is left of the one timeout; none left is the proxy silent past it
         if deadline is None:
             return None
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise UpstreamProxyError(f'the proxy at {proxy.display} did not answer the tunnel')
+            raise ProxyTunnelTimeout(f'the proxy at {proxy.display} did not answer the tunnel')
         return remaining
 
     try:
         stream = await backend.connect_tcp(proxy.host, proxy.port, timeout=left(), socket_options=socket_options)
-    except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError):
+    except httpcore.ConnectTimeout:
+        raise ProxyTunnelTimeout(f'the proxy at {proxy.display} did not answer') from None
+    except (httpcore.ConnectError, OSError):
         raise ProxyTunnelError(f'the proxy at {proxy.display} did not answer') from None
     try:
         if proxy.scheme == 'https':
             handshake = left()
             try:
                 stream = await stream.start_tls(_proxy_context(roots), server_hostname=proxy.host, timeout=handshake)
+            except httpcore.ConnectTimeout:
+                raise ProxyTunnelTimeout(f'the proxy at {proxy.display} did not answer the tunnel') from None
             except Exception as error:  # noqa: BLE001 - its cause named below
                 trusted = 'certificate verify failed' not in str(error).lower()
                 cause = 'refused its TLS handshake' if trusted else 'has a certificate that is not trusted'
@@ -624,9 +690,26 @@ async def tunnel_httpcore(
         if rest:
             raise UpstreamProxyError(f'the proxy at {proxy.display} sent data before the tunnel opened')
     except UpstreamProxyError as error:
-        await stream.aclose()
+        await _close(stream)
         raise ProxyTunnelError(str(error)) from None
-    except (httpcore.ReadError, httpcore.WriteError, httpcore.ReadTimeout, httpcore.WriteTimeout):
-        await stream.aclose()
+    except (httpcore.ReadTimeout, httpcore.WriteTimeout):
+        await _close(stream)
+        raise ProxyTunnelTimeout(f'the proxy at {proxy.display} did not answer the tunnel') from None
+    except (httpcore.ReadError, httpcore.WriteError):
+        await _close(stream)
         raise ProxyTunnelError(f'the proxy at {proxy.display} did not answer the tunnel') from None
+    except BaseException:
+        # A ProxyTunnelTimeout from left(), or a cancellation (the request
+        # cancelled while the proxy had not answered): closed here, then the
+        # same exception goes on
+        await _close(stream)
+        raise
     return stream
+
+
+async def _close(stream: httpcore.AsyncNetworkStream) -> None:
+    """Close a stream on the way out of a failed tunnel: an error closing it is never the one reported."""
+    try:
+        await stream.aclose()
+    except Exception:  # noqa: BLE001 - the tunnel's own failure is the one raised
+        pass

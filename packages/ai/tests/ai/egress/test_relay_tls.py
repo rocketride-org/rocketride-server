@@ -143,14 +143,23 @@ async def _relay(origin, fields, *, schema=None, requests=1):
 
     hooks = {'x-rr-credential': str(Label(CONTROL, 'n1')), 'x-rr-engine': ENGINE, 'x-ms-version': VERSION}
     async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as client:
-        app = create_http_app(
-            identity=Identity(),
-            types=types_of(azure_blob=schema or fixture_schemas()['azure_blob']),
-            client=client,
-            tls_factory=_service_factory,
-        )
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://proxy.test') as engine:
-            return [await engine.get('/h/azure_blob/photos/a.txt', headers=hooks) for _ in range(requests)]
+        # The test owns the clients a connection's own TLS gets (its CA, its check off), and closes
+        # them however it ends: the ASGI transport runs no shutdown that would (CodeRabbit #3741
+        # round 2, 4808983887)
+        tls_clients = TlsClients(client, _service_factory)
+        try:
+            app = create_http_app(
+                identity=Identity(),
+                types=types_of(azure_blob=schema or fixture_schemas()['azure_blob']),
+                client=client,
+                tls_clients=tls_clients,
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url='http://proxy.test'
+            ) as engine:
+                return [await engine.get('/h/azure_blob/photos/a.txt', headers=hooks) for _ in range(requests)]
+        finally:
+            await tls_clients.aclose()
 
 
 def _service_factory(verify):
@@ -256,11 +265,16 @@ def test_the_check_turned_off_in_a_stored_row_reaches_the_relay_through_the_real
         try:
             hooks = {'x-rr-credential': str(Label(CONTROL, 'n1')), 'x-rr-engine': ENGINE, 'x-ms-version': VERSION}
             async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as client:
-                app = create_http_app(identity=Identity(), types=types, client=client, tls_factory=_service_factory)
-                async with httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=app), base_url='http://proxy.test'
-                ) as engine:
-                    return await engine.get('/h/azure_blob/photos/a.txt', headers=hooks)
+                # verifyCertificate false gets a client of its own: the test's to close, pass or fail
+                tls_clients = TlsClients(client, _service_factory)
+                try:
+                    app = create_http_app(identity=Identity(), types=types, client=client, tls_clients=tls_clients)
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app), base_url='http://proxy.test'
+                    ) as engine:
+                        return await engine.get('/h/azure_blob/photos/a.txt', headers=hooks)
+                finally:
+                    await tls_clients.aclose()
         finally:
             set_keyring_backend(None)
 
@@ -574,8 +588,11 @@ def test_a_types_own_timeouts_ride_on_its_requests_and_a_type_without_keeps_the_
 
 def test_an_answer_cut_mid_stream_is_an_error_at_the_engine_never_a_short_body():
     # reducto's parse came back EMPTY when its answer was cut: a cut is an error, never an ending
+    yielded = []
+
     class Cut(httpx.AsyncByteStream):
         async def __aiter__(self):
+            yielded.append(b'<partial')
             yield b'<partial'
             raise httpx.ReadTimeout('the provider went silent')
 
@@ -584,4 +601,21 @@ def test_an_answer_cut_mid_stream_is_an_error_at_the_engine_never_a_short_body()
 
     with pytest.raises(Exception) as cut:
         _timed_relay(fixture_schemas()['azure_blob'], store)
-    assert not isinstance(cut.value, AssertionError)
+    # the cut itself, after the first chunk went out: not a schema error or a failure before the
+    # answer began (CodeRabbit #3741 round 2, 4808983892)
+    assert yielded == [b'<partial']
+    assert _carries(cut.value, httpx.ReadTimeout, 'the provider went silent'), repr(cut.value)
+
+
+def _carries(error: BaseException, kind: type, text: str) -> bool:
+    """Whether ``error`` is, or carries (its cause, its context, an exception group's members), a ``kind`` saying ``text``."""
+    pending, seen = [error], set()
+    while pending:
+        item = pending.pop()
+        if item is None or id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, kind) and str(item) == text:
+            return True
+        pending.extend([item.__cause__, item.__context__, *getattr(item, 'exceptions', ())])
+    return False

@@ -114,22 +114,10 @@ class OperatorRoots:
     pem: str = field(default='', compare=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Read the bundles' certificates once, each certificate once (by its DER's SHA-256)."""
+        """Read the bundles' certificates once, each certificate once (by its DER's SHA-256), unless given them."""
         if not self.pem and (self.files or self.directories):
             found = [*(_certificates(path) for path in self.files), *(_certificates(path) for path in self.directories)]
-            # A directory of hashed certificates (SSL_CERT_DIR=/etc/ssl/certs) holds each under
-            # its name and its hash: every context loads this, so each is parsed there once
-            seen: set = set()
-            unique = []
-            for block in _PEM_CERTIFICATE.findall('\n'.join(found)):
-                try:
-                    fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(block)).digest()
-                except ValueError:
-                    continue
-                if fingerprint not in seen:
-                    seen.add(fingerprint)
-                    unique.append(block)
-            object.__setattr__(self, 'pem', '\n'.join(unique))
+            object.__setattr__(self, 'pem', _unique('\n'.join(found)))
 
     def add_to(self, context: ssl.SSLContext) -> None:
         """
@@ -143,6 +131,27 @@ class OperatorRoots:
         """
         if self.pem:
             context.load_verify_locations(cadata=self.pem)
+
+
+def _unique(text: str) -> str:
+    """
+    The PEM certificates in ``text``, each once (by its DER's SHA-256), in the order first met.
+
+    A directory of hashed certificates (SSL_CERT_DIR=/etc/ssl/certs) holds each
+    under its name and its hash: every context loads the result, so each is
+    parsed there once.
+    """
+    seen: set = set()
+    unique = []
+    for block in _PEM_CERTIFICATE.findall(text):
+        try:
+            fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(block)).digest()
+        except ValueError:
+            continue
+        if fingerprint not in seen:
+            seen.add(fingerprint)
+            unique.append(block)
+    return '\n'.join(unique)
 
 
 def _certificates(path: str) -> str:
@@ -172,18 +181,26 @@ def _certificates(path: str) -> str:
 _MAX_BUNDLE = 16 * 1024 * 1024
 
 
-def _load_problem(path: str) -> Optional[str]:
-    """Why a bundle's path cannot be trusted, as a phrase; None when it loads: a file or a directory alike."""
+def _load(path: str) -> Tuple[Optional[str], str]:
+    """
+    A bundle's certificates, read once and checked as read: a file or a directory alike.
+
+    Returns:
+        ``(problem, pem)``: why the path cannot be trusted, as a phrase, and
+        ``''``; or None and the certificates' PEM text, the very text checked,
+        which is what the relays trust (never a second read, which a file
+        replaced in between would make another).
+    """
     if not os.path.isdir(path) and not os.path.isfile(path):
-        return 'does not exist'
+        return 'does not exist', ''
     try:
         pem = _certificates(path)
         if not pem:
             raise ValueError('no certificate')
         ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=pem)
     except (ssl.SSLError, OSError, ValueError):
-        return 'holds no certificate the proxy can load'
-    return None
+        return 'holds no certificate the proxy can load', ''
+    return None, pem
 
 
 def operator_roots(environ: Optional[Mapping[str, str]] = None) -> OperatorRoots:
@@ -207,13 +224,17 @@ def operator_roots(environ: Optional[Mapping[str, str]] = None) -> OperatorRoots
     environ = os.environ if environ is None else environ
     files: list = []
     directories: list = []
+    # Each path's certificates as read and checked, once: the roots hold these,
+    # so a bundle replaced after its check (by one holding no certificate)
+    # cannot slip an empty snapshot past it
+    pems: dict = {}
     for name in (OPERATOR_BUNDLE, *LEGACY_BUNDLES):
         value = (environ.get(name) or '').strip()
         paths = value.split(os.pathsep) if name in _PATH_LISTS else [value]
         for path in (path.strip() for path in paths):
             if not path:
                 continue
-            problem = _load_problem(path)
+            problem, pem = _load(path)
             if problem is not None:
                 if name == OPERATOR_BUNDLE:
                     raise OperatorBundleError(f'{name} names {path}, which {problem}: the egress proxy does not start')
@@ -222,7 +243,10 @@ def operator_roots(environ: Optional[Mapping[str, str]] = None) -> OperatorRoots
             found = directories if os.path.isdir(path) else files
             if path not in found:
                 found.append(path)
-    return OperatorRoots(tuple(files), tuple(directories))
+                pems[path] = pem
+    # in the order OperatorRoots would read them: the files, then the directories
+    pem = _unique('\n'.join(pems[path] for path in (*files, *directories)))
+    return OperatorRoots(tuple(files), tuple(directories), pem=pem)
 
 
 def http_context(roots: OperatorRoots, ca_pem: str = '', verify: bool = True) -> ssl.SSLContext:

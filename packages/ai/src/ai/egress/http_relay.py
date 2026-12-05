@@ -130,6 +130,7 @@ from .signers import SigningError
 from .trust import OperatorRoots, http_context
 from .upstream_proxy import (
     ProxyTunnelError,
+    ProxyTunnelTimeout,
     UpstreamProxy,
     UpstreamProxyError,
     bypasses,
@@ -1448,7 +1449,7 @@ def unreachable_cause(error: BaseException) -> str:
         current = current.__cause__ or current.__context__
     # The operator's proxy (R368): its own words, naming it as scheme://host:port only
     for item in seen:
-        if isinstance(item, (UpstreamProxyError, ProxyTunnelError)):
+        if isinstance(item, (UpstreamProxyError, ProxyTunnelError, ProxyTunnelTimeout)):
             return str(item)
     for item in seen:
         if isinstance(item, ssl.SSLCertVerificationError):
@@ -1870,9 +1871,11 @@ def create_http_app(
         # Whether the request reached the provider decides the code, so a node can tell a
         # request safe to send again (nothing went out) from one that may have been acted on:
         # its own client before the conversion retried a POST only when it never connected
-        except (httpx.ConnectTimeout, httpx.PoolTimeout):
+        except (httpx.ConnectTimeout, httpx.PoolTimeout) as error:
             lease.done()
-            return unreached(_error(504, 'upstream_timeout', f'{provider.name} did not answer in time'))
+            # A silent upstream proxy is a timeout too (504), and says which proxy (CodeRabbit round 2)
+            silent = f': {error.__cause__}' if isinstance(error.__cause__, ProxyTunnelTimeout) else ''
+            return unreached(_error(504, 'upstream_timeout', f'{provider.name} did not answer in time{silent}'))
         except httpx.TimeoutException:
             lease.done()
             # Read or write: the request had begun to go out

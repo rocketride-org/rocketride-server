@@ -43,6 +43,7 @@ import threading
 from pathlib import Path
 
 import grpc
+import httpcore
 import httpx
 import pytest
 from cryptography import x509
@@ -50,13 +51,15 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from ai.egress import destination, http_relay
+from ai.egress import destination, http_relay, upstream_proxy
 from ai.egress.destination import DestinationRefused
 from ai.egress.http_relay import create_upstream_client, unreachable_cause
 from ai.egress.trust import OperatorRoots, http_context
 from ai.egress.upstream_proxy import (
     PRIVATE_GOES_DIRECT,
     ProxyTunnelError,
+    ProxyTunnelTimeout,
+    TunnelRefused,
     UpstreamProxy,
     UpstreamProxyError,
     bypasses,
@@ -135,6 +138,22 @@ def test_a_proxy_the_relays_cannot_use_is_an_error_line_and_its_destinations_are
         through_proxy(proxy, 'api.example.com', 443, ipaddress.ip_address(PUBLIC))
     # ... though NO_PROXY's and private destinations still go direct
     assert through_proxy(proxy, 'api.example.com', 443, ipaddress.ip_address('10.1.2.3')) is False
+
+
+def test_a_proxy_url_that_does_not_parse_is_refused_in_words_never_a_crash_and_never_its_value(caplog):
+    """CodeRabbit #3741 round 2 (4808979214): an unclosed IPv6 bracket made urlsplit raise out of proxy_settings."""
+    environ = {'HTTPS_PROXY': 'http://me:secret@[fd00::1:3128', 'NO_PROXY': 'direct.example'}
+    with caplog.at_level(logging.ERROR, logger='ai.egress.upstream_proxy'):
+        proxy = proxy_settings(environ)
+    assert proxy.problem == 'the proxy in HTTPS_PROXY is not a URL that parses'
+    # the value holds the proxy's credentials: never logged, kept or shown
+    assert 'secret' not in caplog.text and 'secret' not in repr(proxy) and proxy.authorization is None
+    # what it would carry is refused, never sent around it; NO_PROXY's destinations still go direct
+    with pytest.raises(UpstreamProxyError, match='not a URL that parses'):
+        through_proxy(proxy, 'api.example.com', 443, ipaddress.ip_address(PUBLIC))
+    assert through_proxy(proxy, 'direct.example', 443, ipaddress.ip_address(PUBLIC)) is False
+    # a bracket that closes parses as before
+    assert proxy_settings({'HTTPS_PROXY': 'http://me:secret@[fd00::1]:3128'}).problem is None
 
 
 # ==== NO_PROXY, as requests reads it ====================================================
@@ -238,6 +257,14 @@ def test_connect_names_the_checked_address_and_carries_the_proxys_credentials_on
         ),
         (b'HTTP/1.1 403 Forbidden\r\n\r\n', 'refused the tunnel: 403 Forbidden'),
         (b'SSH-2.0-OpenSSH\r\n\r\n', 'answered the tunnel with no HTTP status'),
+        # CodeRabbit #3741 round 2 (4808979219): RFC 9112's status line, exactly: HTTP/DIGIT.DIGIT and
+        # three ASCII digits. "20" passed as a 2xx; a superscript digit passed isdigit and broke int()
+        (b'HTTP/1.1 200\r\n\r\n', None),
+        (b'HTTP/1.1 20 OK\r\n\r\n', 'answered the tunnel with no HTTP status'),
+        (b'HTTP/1.1 2000 OK\r\n\r\n', 'answered the tunnel with no HTTP status'),
+        (b'HTTP/1.1 \xb200 OK\r\n\r\n', 'answered the tunnel with no HTTP status'),
+        (b'HTTP/x 200 OK\r\n\r\n', 'answered the tunnel with no HTTP status'),
+        (b'HTTP/1.1  200 OK\r\n\r\n', 'answered the tunnel with no HTTP status'),
     ],
 )
 def test_the_proxys_answer_opens_the_tunnel_or_is_named(answer, refusal):
@@ -247,6 +274,14 @@ def test_the_proxys_answer_opens_the_tunnel_or_is_named(answer, refusal):
     with pytest.raises(UpstreamProxyError, match=refusal) as refused:
         tunnel_answer(_proxy(), answer)
     assert str(refused.value).startswith('the proxy at http://127.0.0.1:3128 ')
+
+
+@pytest.mark.parametrize('status', [502, 503, 504, 407])
+def test_a_valid_refusal_keeps_its_status_for_the_next_address_decision(status):
+    # the strict status line still reads a refusal's status, which the gRPC relay's retry decides on
+    with pytest.raises(TunnelRefused) as refused:
+        tunnel_answer(_proxy(), f'HTTP/1.1 {status} Whatever\r\n\r\n'.encode('ascii'))
+    assert refused.value.status == status
 
 
 # ==== Through a stand-in proxy ==========================================================
@@ -292,19 +327,64 @@ def _pki(folder: Path, name: str):
 
 
 class _Background:
-    """An asyncio loop of its own on a thread, for servers the tests' clients reach."""
+    """
+    An asyncio loop of its own on a thread, for servers the tests' clients reach.
+
+    Its servers are started through :meth:`start_server`, so :meth:`stop` can
+    end them on the running loop: the listeners closed, every handler still
+    running cancelled and awaited, its connection closed, and only then the
+    loop stopped, joined and closed (CodeRabbit #3741 round 2, 4808983914).
+    """
 
     def __init__(self):
         self.loop = asyncio.new_event_loop()
+        self.servers = []
+        # (task, writer) for each connection a handler is serving
+        self.handlers = set()
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.thread.start()
 
     def run(self, coroutine):
         return asyncio.run_coroutine_threadsafe(coroutine, self.loop).result(10)
 
+    def start_server(self, handle, *args, **kwargs):
+        """``asyncio.start_server`` on this loop, its listener and handlers kept for :meth:`stop`."""
+
+        async def tracked(reader, writer):
+            entry = (asyncio.current_task(), writer)
+            self.handlers.add(entry)
+            try:
+                await handle(reader, writer)
+            finally:
+                self.handlers.discard(entry)
+
+        server = self.run(asyncio.start_server(tracked, *args, **kwargs))
+        self.servers.append(server)
+        return server
+
+    async def _shutdown(self):
+        for server in self.servers:
+            server.close()
+        running = list(self.handlers)
+        for task, _ in running:
+            task.cancel()
+        await asyncio.gather(*(task for task, _ in running), return_exceptions=True)
+        for _, writer in running:
+            writer.close()
+        # one turn of the loop, so the closes just started finish on it
+        await asyncio.sleep(0)
+        for server in self.servers:
+            await asyncio.wait_for(server.wait_closed(), 5)
+
     def stop(self):
-        self.loop.call_soon_threadsafe(self.loop.stop)
-        self.thread.join(5)
+        try:
+            if self.thread.is_alive():
+                self.run(self._shutdown())
+        finally:
+            self.loop.call_soon_threadsafe(self.loop.stop)
+            self.thread.join(5)
+            if not self.thread.is_alive():
+                self.loop.close()
 
 
 class _ConnectProxy:
@@ -326,7 +406,7 @@ class _ConnectProxy:
         # the first tunnels are answered with these, in order (a refusal), then with ``answer``
         self.refuse_first = list(refuse_first)
         self.heads = []
-        self.server = background.run(asyncio.start_server(self._handle, '127.0.0.1', 0))
+        self.server = background.start_server(self._handle, '127.0.0.1', 0)
         self.port = self.server.sockets[0].getsockname()[1]
 
     async def _handle(self, reader, writer):
@@ -367,7 +447,7 @@ class _TlsHttpServer:
         context.load_cert_chain(leaf)
         context.set_alpn_protocols(['http/1.1'])
         self.heads = []
-        self.server = background.run(asyncio.start_server(self._handle, '127.0.0.1', 0, ssl=context))
+        self.server = background.start_server(self._handle, '127.0.0.1', 0, ssl=context)
         self.port = self.server.sockets[0].getsockname()[1]
 
     async def _handle(self, reader, writer):
@@ -463,10 +543,105 @@ def test_a_proxy_that_refuses_the_tunnel_is_named_and_nothing_goes_around_it(wor
 
 
 def test_a_proxy_that_does_not_answer_is_named(world):
-    closed = _proxy(port=1)
-    with pytest.raises(httpx.ConnectError) as refused:
-        _get(world, closed, 443)
-    assert unreachable_cause(refused.value) == 'the proxy at http://127.0.0.1:1 did not answer'
+    # A port held bound and not listening for the test's length (CodeRabbit #3741 round 2,
+    # 4808983923): nothing answers there, where port 1 may be some local service's
+    with socket.socket() as held:
+        held.bind(('127.0.0.1', 0))
+        port = held.getsockname()[1]
+        with pytest.raises(httpx.ConnectError) as refused:
+            _get(world, _proxy(port=port), 443)
+    assert unreachable_cause(refused.value) == f'the proxy at http://127.0.0.1:{port} did not answer'
+
+
+def test_a_proxy_silent_past_the_connect_timeout_is_a_timeout_naming_it(world):
+    """
+    CodeRabbit #3741 round 2 (4808983847): a proxy that took the CONNECT and said nothing was a connect error (502).
+
+    A timeout, as a direct connection's is (httpx's ConnectTimeout: the relay's
+    504 upstream_timeout), its words still naming the proxy.
+    """
+    stand_in = _ConnectProxy(world['background'], 9, hang_first=1)
+    context = http_context(OperatorRoots((str(world['ca']),)))
+
+    async def go():
+        proxy = _proxy(port=stand_in.port)
+        async with create_upstream_client(public_only=True, verify=context, proxy=proxy, http2=False) as client:
+            return await client.get('https://store.example.com:443/x', timeout=0.5)
+
+    with pytest.raises(httpx.ConnectTimeout) as silent:
+        asyncio.run(go())
+    assert str(silent.value) == f'the proxy at http://127.0.0.1:{stand_in.port} did not answer the tunnel'
+    assert len(stand_in.heads) == 1
+
+
+@pytest.mark.parametrize(
+    'failure, kind',
+    [(httpcore.ReadTimeout, ProxyTunnelTimeout), (httpcore.ReadError, ProxyTunnelError)],
+    ids=['silent until the timeout', 'closed'],
+)
+def test_a_tunnels_timeout_is_a_timeout_and_its_other_failures_are_not(failure, kind):
+    """A proxy silent until the budget ends is a connect timeout; one that closed or broke stays a connect error."""
+    stream = _ProxyStream(failure=failure)
+    with pytest.raises(kind, match='^the proxy at http://127.0.0.1:3128 did not answer the tunnel$') as caught:
+        asyncio.run(tunnel_httpcore(_proxy(), _Backend(stream), PUBLIC, 443, 5.0, OperatorRoots()))
+    assert isinstance(caught.value, httpcore.ConnectTimeout) is (kind is ProxyTunnelTimeout)
+    assert stream.closed
+
+
+class _ProxyStream(httpcore.AsyncNetworkStream):
+    """A stand-in proxy connection: answers CONNECT with ``answer``, or fails its read with ``failure``, or is silent."""
+
+    def __init__(self, answer=None, failure=None):
+        self.answer = answer
+        self.failure = failure
+        self.closed = False
+        self.reading = None
+
+    async def write(self, buffer, timeout=None):
+        pass
+
+    async def read(self, max_bytes, timeout=None):
+        if self.answer is not None:
+            answer, self.answer = self.answer, b''
+            return answer
+        if self.failure is not None:
+            raise self.failure('stand-in')
+        # silent: held until cancelled
+        self.reading.set()
+        await asyncio.sleep(3600)
+
+    async def aclose(self):
+        self.closed = True
+
+
+class _Backend(httpcore.AsyncNetworkBackend):
+    """Hands out one stand-in proxy connection."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        return self.stream
+
+
+def test_an_http_tunnel_cancelled_while_the_proxy_is_silent_closes_its_stream():
+    """CodeRabbit #3741 round 2 (4808979252): a cancellation passed both handlers; the pool never had the stream to close."""
+    silent = _ProxyStream()
+
+    async def cancelled():
+        silent.reading = asyncio.Event()
+        task = asyncio.ensure_future(tunnel_httpcore(_proxy(), _Backend(silent), PUBLIC, 443, 30.0, OperatorRoots()))
+        await asyncio.wait_for(silent.reading.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancelled())
+    assert silent.closed
+    # a tunnel that opens is the caller's, open
+    opened = _ProxyStream(answer=b'HTTP/1.1 200 Connection established\r\n\r\n')
+    stream = asyncio.run(tunnel_httpcore(_proxy(), _Backend(opened), PUBLIC, 443, 5.0, OperatorRoots()))
+    assert stream is opened and not opened.closed
 
 
 def test_a_socks_proxy_refuses_the_request_never_sends_it_direct(world):
@@ -631,8 +806,12 @@ def test_the_grpc_relay_by_name_refuses_a_name_resolving_here_to_a_metadata_addr
         label = str(Label('0123456789abcdef0123456789abcdef', 'store'))
         with grpc.insecure_channel(f'127.0.0.1:{port}') as channel:
             call = channel.unary_unary('/pkg.Echo/Unary')
-            with pytest.raises(grpc.RpcError):
+            with pytest.raises(grpc.RpcError) as refused:
                 call(b'hi', metadata=(('x-rr-credential', label), ('x-rr-engine', 'token')), timeout=20)
+        # the destination rule's refusal, not any RPC error (a relay that is down records no CONNECT
+        # either): CodeRabbit #3741 round 2, 4808983929
+        assert refused.value.code() == grpc.StatusCode.PERMISSION_DENIED
+        assert 'Open egress does not reach milvus.example.com (169.254.169.254 is' in refused.value.details()
         assert stand_in.heads == []
     finally:
         core.stop()
@@ -706,10 +885,9 @@ def test_a_hung_proxy_fails_one_grpc_attempt_in_time_and_the_next_stream_connect
             assert call(b'again', metadata=metadata, timeout=20) == b'echo:again'
         assert len(stand_in.heads) == 2
     finally:
-        # the provider and the relay first, so the stand-in's tunnels see their ends before its loop stops
+        # the provider and the relay first; then the stand-in's stop ends its tunnels on its loop
         server.stop(0).wait(5)
         core.stop()
-        background.run(asyncio.sleep(0.2))
         background.stop()
 
 
@@ -737,6 +915,89 @@ def test_a_proxy_sending_bytes_after_its_answer_has_the_tunnel_refused():
     with pytest.raises(UpstreamProxyError, match='sent data before the tunnel opened'):
         asyncio.run(scenario(b'HTTP/1.1 200 Connection established\r\n\r\n\x16\x03\x01forged'))
     asyncio.run(scenario(b'HTTP/1.1 200 Connection established\r\n\r\n'))
+
+
+async def _answering_proxy(delay):
+    """A proxy on this machine answering CONNECT 200 after ``delay`` seconds; (server, port)."""
+
+    async def serve(reader, writer):
+        await reader.readuntil(b'\r\n\r\n')
+        await asyncio.sleep(delay)
+        writer.write(b'HTTP/1.1 200 Connection established\r\n\r\n')
+        await writer.drain()
+        await reader.read()
+        writer.close()
+
+    server = await asyncio.start_server(serve, '127.0.0.1', 0)
+    return server, server.sockets[0].getsockname()[1]
+
+
+def test_the_grpc_tunnel_has_one_deadline_from_the_dial_to_the_answer(monkeypatch):
+    """CodeRabbit #3741 round 2 (4808979238): the dial and the CONNECT's answer each got the whole timeout."""
+    real_open = upstream_proxy.open_proxy
+
+    async def slow_open(proxy, timeout, roots):
+        # the dial takes most of the timeout, inside it
+        await asyncio.sleep(0.3)
+        return await real_open(proxy, timeout, roots)
+
+    monkeypatch.setattr(upstream_proxy, 'open_proxy', slow_open)
+
+    async def scenario(delay):
+        server, port = await _answering_proxy(delay)
+        try:
+            _, writer = await upstream_proxy.tunnel_streams(_proxy(port=port), PUBLIC, 443, 0.5, OperatorRoots())
+            writer.close()
+        finally:
+            server.close()
+
+    # 0.3 s to dial and 0.3 s to answer: each inside 0.5 s, the two together past it
+    with pytest.raises(UpstreamProxyError, match='did not answer the tunnel'):
+        asyncio.run(scenario(0.3))
+    # an answer inside what is left opens the tunnel
+    asyncio.run(scenario(0.0))
+
+
+def test_a_grpc_tunnel_cancelled_while_the_proxy_is_silent_closes_its_connection(monkeypatch):
+    """CodeRabbit #3741 round 2 (4808979245): a cancellation passed the handler, and the caller never had the writer."""
+    real_open = upstream_proxy.open_proxy
+    opened = []
+
+    async def recording_open(proxy, timeout, roots):
+        reader, writer = await real_open(proxy, timeout, roots)
+        opened.append(writer)
+        return reader, writer
+
+    monkeypatch.setattr(upstream_proxy, 'open_proxy', recording_open)
+
+    async def cancelled():
+        server, port = await _answering_proxy(3600)
+        try:
+            task = asyncio.ensure_future(
+                upstream_proxy.tunnel_streams(_proxy(port=port), PUBLIC, 443, 30.0, OperatorRoots())
+            )
+            while not opened:
+                await asyncio.sleep(0.01)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            server.close()
+
+    async def answered():
+        server, port = await _answering_proxy(0.0)
+        try:
+            _, writer = await upstream_proxy.tunnel_streams(_proxy(port=port), PUBLIC, 443, 5.0, OperatorRoots())
+            # a tunnel that opens is the caller's, open
+            assert writer is opened[1] and not writer.is_closing()
+            writer.close()
+        finally:
+            server.close()
+
+    asyncio.run(cancelled())
+    (writer,) = opened
+    assert writer.is_closing()
+    asyncio.run(answered())
 
 
 def test_a_dead_address_is_given_up_on_within_the_attempt_and_the_next_one_reached(tmp_path, monkeypatch):
@@ -843,7 +1104,8 @@ def test_a_proxy_answering_in_slow_fragments_fails_at_the_one_connect_timeout():
             server.close()
 
     started = time.monotonic()
-    with pytest.raises(ProxyTunnelError, match='did not answer the tunnel'):
+    # the timeout ran out while the proxy was still answering: a timeout (4808983847)
+    with pytest.raises(ProxyTunnelTimeout, match='did not answer the tunnel'):
         asyncio.run(scenario())
     assert time.monotonic() - started < 1.0
 
@@ -931,5 +1193,4 @@ def test_the_grpc_relay_tries_the_next_address_after_a_refusal_of_this_one_and_s
     finally:
         server.stop(0).wait(5)
         core.stop()
-        background.run(asyncio.sleep(0.2))
         background.stop()

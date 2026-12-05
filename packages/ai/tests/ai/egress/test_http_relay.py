@@ -1523,13 +1523,21 @@ def test_a_provider_that_took_the_request_is_told_apart_from_one_never_reached(m
             return create_upstream_client(http2=False)
 
         client = core.call(make_client(), 5)
-        app = create_http_app(
-            identity=_Identity(f'http://127.0.0.1:{listener.getsockname()[1]}'), types=TYPES, client=client
-        )
-        port = core.add_http_app('http', app, '127.0.0.1').port
-        response = httpx.get(f'http://127.0.0.1:{port}/h/openai/v1/models', headers=_hooks(), timeout=20)
-        assert (response.status_code, response.json()['error']) == (status, code)
-        core.call(client.aclose(), 5)
+        try:
+            app = create_http_app(
+                identity=_Identity(f'http://127.0.0.1:{listener.getsockname()[1]}'), types=TYPES, client=client
+            )
+            port = core.add_http_app('http', app, '127.0.0.1').port
+            # trust_env off: a proxy in this machine's environment never takes the loopback request
+            # away from the relay (CodeRabbit #3741 round 2, 4808983868)
+            response = httpx.get(
+                f'http://127.0.0.1:{port}/h/openai/v1/models', headers=_hooks(), timeout=20, trust_env=False
+            )
+            assert (response.status_code, response.json()['error']) == (status, code)
+        finally:
+            # closed on its own loop whether the assertion passed or not, before the core stops
+            # (CodeRabbit #3741 round 2, 4808983872)
+            core.call(client.aclose(), 5)
     finally:
         release.set()
         core.stop()
@@ -1613,18 +1621,22 @@ def test_a_names_addresses_share_one_connect_timeout_never_each_the_whole_of_it(
 
     class Dead(httpcore.AsyncNetworkBackend):
         def __init__(self):
+            self.hosts = []
             self.timeouts = []
 
         async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            self.hosts.append(host)
             self.timeouts.append(timeout)
-            await asyncio.sleep(timeout)
+            # each fails well inside what it is given, so every address is dialled (CodeRabbit
+            # #3741 round 2, 4808983881: one sleeping its whole budget left a single dial, and
+            # the comparison below passed on nothing)
+            await asyncio.sleep(min(0.15, timeout))
             raise httpcore.ConnectTimeout(f'{host} did not answer')
 
+    addresses = ['93.184.216.34', '93.184.216.35', '93.184.216.36']
+
     def resolve(host, port, type=0):
-        return [
-            (socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port))
-            for address in ('93.184.216.34', '93.184.216.35', '93.184.216.36')
-        ]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port)) for address in addresses]
 
     dead = Dead()
     backend = _PublicBackend(resolver=resolve, inner=dead)
@@ -1632,8 +1644,10 @@ def test_a_names_addresses_share_one_connect_timeout_never_each_the_whole_of_it(
     with pytest.raises(httpcore.ConnectTimeout):
         asyncio.run(backend.connect_tcp('provider.example', 443, timeout=0.6))
     assert time.monotonic() - started < 1.2
-    # each address given what was left: never the whole timeout again
-    assert dead.timeouts[0] <= 0.6 and all(later < earlier for earlier, later in zip(dead.timeouts, dead.timeouts[1:]))
+    # every address, in order, each given what was left: never the whole timeout again
+    assert dead.hosts == addresses and len(dead.timeouts) == 3
+    assert dead.timeouts[0] <= 0.6
+    assert all(later <= earlier - 0.1 for earlier, later in zip(dead.timeouts, dead.timeouts[1:]))
 
 
 def test_a_public_only_connection_to_a_private_answer_is_never_opened():
