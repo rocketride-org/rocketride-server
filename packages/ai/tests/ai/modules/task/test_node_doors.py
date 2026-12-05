@@ -44,12 +44,14 @@ from ai.account.models import AccountInfo
 from ai.account.state_store import MemoryStateStore, install_state_store, state_key
 from ai.account.store import Store
 from ai.account.store_providers.filesystem import FilesystemStore
+from ai.account.store_providers.memory import MemoryStore
 from ai.constants import CONST_STATE_MAX_KEYS_PER_SCOPE, CONST_STATE_MAX_TTL_SECONDS
 from ai.modules.task import node_doors
 from ai.modules.task.task_channel import ChannelStreams, handle
 from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import TaskError
+from rocketlib.doors import DoorError, NodeFiles, setNodeChannel
 
 # ==== Who calls, through what ====================================================
 
@@ -779,6 +781,115 @@ async def test_a_late_open_for_write_no_longer_truncates_the_existing_file(files
     assert (files.disk / ALICE_DOC).read_bytes() == b'the old content, whole'
     assert _on_disk(files) == [ALICE_DOC]
     assert not files._shared_handles and not files._shared_write_locks
+    await node_doors.release_engine(engine)
+
+
+# ==== fs_discard: a write the node gives up on ===================================
+
+
+@pytest.fixture(params=['filesystem', 'memory'])
+def any_files(request, monkeypatch):
+    """The server's file store over each backend a node's write lands on: a filesystem directory, and memory."""
+    if request.param == 'filesystem':
+        yield request.getfixturevalue('files')
+        return
+    store = Store(MemoryStore())
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
+    yield store
+
+
+async def _node_write(engine, cid, path, data, fail_at_write=None):
+    """
+    ``self.files.write`` run as a node runs it: rocketlib's door on a worker thread, each request answered by the
+    server's real dispatch on this loop, four bytes a chunk.
+
+    Args:
+        engine: The engine the node runs in.
+        cid: The node's binding.
+        path: The file.
+        data: Its bytes.
+        fail_at_write: The fs_write (counted from 1) the channel loses before it reaches the server; None for none.
+    """
+    loop = asyncio.get_running_loop()
+    writes = []
+
+    def send(command, arguments, payload):
+        """The data channel: one request through the server's dispatch, answered back on the node's thread."""
+        if command == 'fs_write':
+            writes.append(payload)
+            if len(writes) == fail_at_write:
+                raise ConnectionError('the data channel was lost')
+        return asyncio.run_coroutine_threadsafe(_ask(engine, command, payload, **arguments), loop).result()
+
+    setNodeChannel(send, chunk=4)
+    try:
+        await asyncio.to_thread(NodeFiles(cid).write, path, data)
+    finally:
+        setNodeChannel(None)
+
+
+async def test_fs_discard_leaves_the_files_old_content(any_files):
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=16)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'half of the n', correlationId='c-alice', handle=handle_id)
+
+    # Discarded: the old content stands, the handle and its write lock are gone
+    assert (await _ask(engine, 'fs_discard', correlationId='c-alice', handle=handle_id))[0] == {}
+    assert await any_files._store.read_bytes(ALICE_DOC) == b'the old content, whole'
+    assert not any_files._shared_handles and not any_files._shared_write_locks
+    with pytest.raises(RuntimeError, match='fs_discard: Invalid handle'):
+        await _ask(engine, 'fs_discard', correlationId='c-alice', handle=handle_id)
+    await node_doors.release_engine(engine)
+
+
+async def test_only_the_binding_that_opened_a_write_handle_may_discard_it(files):
+    # DA-6 for fs_discard: Bob's call (another org) and Alice's own next call are refused, and Alice's write survives
+    engine = _Engine({'c-alice': (PUBLIC, ALICE), 'c-bob': (PUBLIC, BOB), 'c-alice-2': (PUBLIC, ALICE)}, engine_id=17)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    handle_id = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'the new one', correlationId='c-alice', handle=handle_id)
+    for cid in ('c-bob', 'c-alice-2'):
+        with pytest.raises(RuntimeError, match=f'fs_discard: {NOT_THIS_CALLS}'):
+            await _ask(engine, 'fs_discard', correlationId=cid, handle=handle_id)
+
+    # The handle is still Alice's, and her close commits it
+    await _ask(engine, 'fs_close', correlationId='c-alice', handle=handle_id, mode='w')
+    assert (files.disk / ALICE_DOC).read_bytes() == b'the new one'
+    await node_doors.release_engine(engine)
+
+
+async def test_fs_discard_of_a_read_handle_is_refused_and_leaves_it_open(files):
+    # A read handle has nothing to discard: the refusal names the mode, and the handle still reads and closes
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=18)
+    await _write(engine, 'c-alice', 'doc.txt', b'abc')
+    opened = (await _ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='r'))[0]
+    with pytest.raises(RuntimeError, match='fs_discard: Wrong handle mode: expected w, got r'):
+        await _ask(engine, 'fs_discard', correlationId='c-alice', handle=opened['handle'])
+    assert (await _ask(engine, 'fs_read', correlationId='c-alice', handle=opened['handle']))[1] == b'abc'
+    await _ask(engine, 'fs_close', correlationId='c-alice', handle=opened['handle'], mode='r')
+    assert not files._shared_handles
+    await node_doors.release_engine(engine)
+
+
+async def test_a_node_write_that_fails_partway_keeps_the_files_old_content(any_files):
+    # End to end: rocketlib's self.files.write loses its channel at the second chunk; it discards the handle, never
+    # commits it, and the node sees its own failure
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=19)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    with pytest.raises(DoorError, match='the data channel was lost'):
+        await _node_write(engine, 'c-alice', 'doc.txt', b'0123456789abcdef', fail_at_write=2)
+    assert await any_files._store.read_bytes(ALICE_DOC) == b'the old content, whole'
+    assert not any_files._shared_handles and not any_files._shared_write_locks
+    await node_doors.release_engine(engine)
+
+
+async def test_a_node_write_that_completes_still_commits(any_files):
+    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=20)
+    await _write(engine, 'c-alice', 'doc.txt', b'the old content, whole')
+    await _node_write(engine, 'c-alice', 'doc.txt', b'0123456789abcdef')
+    assert await any_files._store.read_bytes(ALICE_DOC) == b'0123456789abcdef'
+    assert not any_files._shared_handles and not any_files._shared_write_locks
     await node_doors.release_engine(engine)
 
 

@@ -827,6 +827,29 @@ class FileStore:
         finally:
             self._release_handle(handle)
 
+    async def discard_write(self, handle_id: str) -> None:
+        """
+        Close a write handle WITHOUT committing it: the file keeps the content it had before the open.
+
+        For a writer whose source failed partway: what it wrote so far never
+        reaches the file (``IStore.discard_write``). The handle is checked as
+        ``close_write`` checks it (a write handle, of this context's
+        connection), and is released, with its write lock, whatever the
+        backend answers.
+
+        Args:
+            handle_id: Handle returned by open_write.
+
+        Raises:
+            StorageError: If the handle is unknown, closed, a read handle or another
+                connection's, or the backend cannot clean up (the file is untouched either way).
+        """
+        handle = self._get_handle(handle_id, FileHandleMode.WRITE)
+        try:
+            await self._store.discard_write(handle.path, handle.context)
+        finally:
+            self._release_handle(handle)
+
     # =========================================================================
     # Handle-Based Read Operations
     # =========================================================================

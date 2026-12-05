@@ -49,6 +49,8 @@ logs and nothing else.
   channel slot the holder needs.
 - ``fs_open`` / ``fs_read`` / ``fs_write`` / ``fs_close`` and the whole-path
   operations, with the same arguments ``rrext_store`` takes from a client,
+  plus ``fs_discard``, a write handle closed uncommitted (the node's write
+  failed partway, so the file keeps its old content),
   inside the ``.node-storage`` folder of the resolved scope's file space and
   nowhere else. A path may begin with a scope word (``@team/x``) on the
   unscoped door; every other root, ``..`` and every escape is refused here
@@ -556,6 +558,26 @@ async def _fs_close(task: 'TaskEngine', arguments: Dict[str, Any], data: Optiona
     return ChannelReply(body={})
 
 
+async def _fs_discard(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
+    """
+    Close a write handle without committing it: the file keeps its old content.
+
+    What a node's write sends when its source fails partway (``FilesDoor.write``):
+    the bytes written so far never reach the file. Only the binding that
+    opened the handle may discard it, as only it may close it (DA-6); a read
+    handle is refused (``Wrong handle mode``) and stays open.
+    """
+    # Step 1: the store the handle is looked up in
+    store, _ = _files(task, arguments, 'fs_discard')
+
+    # Step 2: drop the write, release the handle and its write lock
+    try:
+        await store.discard_write(str(arguments.get('handle') or ''))
+    except _NODE_ERRORS as e:
+        raise ChannelRefused(f'fs_discard: {_handle_refusal(e)}') from None
+    return ChannelReply(body={})
+
+
 async def _fs_delete(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Delete a file."""
     # Step 1: the scope's store and the path
@@ -735,6 +757,7 @@ for _name, _handler in (
     ('fs_read', _fs_read),
     ('fs_write', _fs_write),
     ('fs_close', _fs_close),
+    ('fs_discard', _fs_discard),
     ('fs_delete', _fs_delete),
     ('fs_list_dir', _fs_list_dir),
     ('fs_mkdir', _fs_mkdir),
