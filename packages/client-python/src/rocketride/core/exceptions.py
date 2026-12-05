@@ -291,6 +291,20 @@ class DAPException(Exception):
         requires = self.dap_result.get('requires')
         return requires if isinstance(requires, str) and requires else None
 
+    @property
+    def fields(self) -> Optional[List[str]]:
+        """
+        Every argument a ``TASK_INVALID_ARGUMENT`` refusal names, when it names several, or None.
+
+        Each field a connection update moved without the key; ``field`` is
+        the first. A form marks them all at once.
+        """
+        fields = self.dap_result.get('fields')
+        if not isinstance(fields, list):
+            return None
+        named = [name for name in fields if isinstance(name, str) and name]
+        return named or None
+
 
 class RocketRideException(DAPException):
     """

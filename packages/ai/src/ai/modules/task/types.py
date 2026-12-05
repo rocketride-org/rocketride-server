@@ -222,7 +222,9 @@ class TaskError(RuntimeError):
         # where a refusal is met by sending another argument, which one
         # (``requires``: ``secretFields`` when a credential update moves where
         # its key goes, T1), so a form acts on it without reading the prose
-        INVALID_ARGUMENT: ('field', 'requires'),
+        # ``fields`` lists every argument a refusal names when it names
+        # several (T1: each field an update moved), ``field`` the first
+        INVALID_ARGUMENT: ('field', 'fields', 'requires'),
     }
 
     def __init__(self, code: str, message: str, **fields: Any):

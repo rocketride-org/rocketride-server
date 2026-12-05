@@ -123,6 +123,10 @@ describe('task error codes', () => {
 		expect(new DAPException({ message: 'boom' }).requires).toBeUndefined();
 		expect(new DAPException({ message: 'boom', requires: 7 }).requires).toBeUndefined();
 		expect(new DAPException({ message: 'boom', requires: '' }).requires).toBeUndefined();
+		const moved = new CommandException({ message: 'moved', code: 'TASK_INVALID_ARGUMENT', field: 'fields.url', fields: ['fields.url', 'fields.caCertificate', 7, ''] });
+		expect(moved.fields).toEqual(['fields.url', 'fields.caCertificate']);
+		expect(new DAPException({ message: 'boom' }).fields).toBeUndefined();
+		expect(new DAPException({ message: 'boom', fields: 'fields.url' }).fields).toBeUndefined();
 	});
 
 	it('keeps only the well-formed missing entries, with only their declared fields', () => {

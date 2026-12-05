@@ -2080,6 +2080,8 @@ class CredentialsCommands(DAPConn):
                     TaskError.INVALID_ARGUMENT,
                     _KEY_AGAIN.format(' and '.join(moved)),
                     field=f'fields.{moved[0]}',
+                    # every field the update moved, so a form marks them all at once (field stays the first)
+                    fields=[f'fields.{name}' for name in moved],
                     requires='secretFields',
                 )
 

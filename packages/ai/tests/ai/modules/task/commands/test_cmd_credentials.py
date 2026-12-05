@@ -3052,7 +3052,11 @@ async def test_a_change_to_where_the_key_goes_without_the_key_is_refused_naming_
         f"Changing {field} needs the key entered again: a connection's key goes only where it was entered for"
     )
     # The stable marker a form keys on, on the wire beside the field (never the words)
-    assert refused.value.wire_fields() == {'field': f'fields.{field}', 'requires': 'secretFields'}
+    assert refused.value.wire_fields() == {
+        'field': f'fields.{field}',
+        'fields': [f'fields.{field}'],
+        'requires': 'secretFields',
+    }
     assert keyring.updated == [] and keyring.rows['shared'].fields == held
     _no_secret(str(refused.value))
 
@@ -3160,6 +3164,8 @@ async def test_every_place_a_change_moves_is_named_the_first_as_the_field(keyrin
         )
 
     assert refused.value.field == 'fields.endpoint'
+    # Every moved field rides the wire, so a form marks them all in one save (T1 marker, review finding 8)
+    assert refused.value.wire_fields()['fields'] == ['fields.endpoint', 'fields.verifyCertificate']
     assert str(refused.value).startswith('Changing endpoint and verifyCertificate needs the key entered again')
 
 

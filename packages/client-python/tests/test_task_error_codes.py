@@ -331,6 +331,10 @@ def test_an_invalid_argument_names_the_argument_that_answers_it():
     assert DAPException({'message': 'boom'}).requires is None
     assert DAPException({'message': 'boom', 'requires': 7}).requires is None
     assert DAPException({'message': 'boom', 'requires': ''}).requires is None
+    moved = CommandException({**packet, 'fields': ['fields.url', 'fields.caCertificate', 7, '']})
+    assert moved.fields == ['fields.url', 'fields.caCertificate']
+    assert DAPException({'message': 'boom'}).fields is None
+    assert DAPException({'message': 'boom', 'fields': 'fields.url'}).fields is None
 
 
 def test_the_settings_sections_an_auth_url_opens_are_the_servers():
