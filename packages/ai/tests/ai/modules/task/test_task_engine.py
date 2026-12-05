@@ -2324,7 +2324,13 @@ def _trace_task(level):
         }
     )
     t._accumulate_analytics = MagicMock()
-    t._forward_task_event = AsyncMock()
+
+    async def forward(event_type, message=None, numbered=None):
+        """The forwarder's contract the trace relies on: the caller's step runs on the numbered body."""
+        if numbered is not None and isinstance((message or {}).get('body'), dict):
+            numbered(message['body'])
+
+    t._forward_task_event = AsyncMock(side_effect=forward)
     return t
 
 

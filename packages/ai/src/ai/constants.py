@@ -131,6 +131,11 @@ CONST_LOG_HISTORY_SECONDS_DEPLOY = 30 * 24 * 60 * 60  # 30 days
 # many seconds (coarse post-hoc metrics without bloating the log).
 CONST_LOG_STATUS_SAMPLE_SECONDS = 5.0
 
+# Graceful stop: the total time the server spends completing live runs'
+# recordings (run-end, seal, upload) before it goes on stopping. A run not
+# ended in the bound is closed as interrupted by its stream's next open.
+CONST_LOG_STOP_SEAL_SECONDS = 10.0
+
 # rrext_log read paging defaults (callers may lower, never raise).
 CONST_LOG_READ_MAX_EVENTS = 2000
 CONST_LOG_READ_MAX_BYTES = 4 * 1024 * 1024  # 4 MB
