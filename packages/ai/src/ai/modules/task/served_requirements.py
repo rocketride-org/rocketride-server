@@ -137,7 +137,9 @@ def artifact_of_key(key: str) -> Optional[str]:
     return key
 
 
-async def _served(org_id: str, artifact_id: str, *, public_only: bool = False) -> Tuple[str, Dict[int, int]]:
+async def _served(
+    org_id: str, artifact_id: str, *, public_only: bool = False, caller_org: str = ''
+) -> Tuple[str, Dict[int, int]]:
     """
     The artifact's kind and its served versions, each with how many audiences serve it.
 
@@ -149,17 +151,23 @@ async def _served(org_id: str, artifact_id: str, *, public_only: bool = False) -
             Step 3). A version served to the publisher's own team, org or a
             person is never a cross-org caller's, so its nodes, titles and
             scope names are never written into that caller's rows.
+        caller_org: The run's org, when ``public_only``: a public version of a
+            subscription app (``app_rows.needs_subscription``) counts only when
+            that org holds the subscription (``app_deploy.org_subscribed``), as
+            the bundle gate serves it; a free version beside it always counts.
 
     Raises:
         Exception: The registry could not be read (never read as "nothing served").
     """
     from ai.account import account
-    from ai.account.app_rows import serving_block_of
+    from ai.account.app_deploy import org_subscribed
+    from ai.account.app_rows import needs_subscription, serving_block_of
     from ai.account.audience import PUBLIC_AUDIENCE, audience_of_fields
     from ai.account.pipe_deploy import pipe_serving_block_of
 
     kind = (await account.deployments_kinds(org_id, [artifact_id])).get(artifact_id) or 'pipe'
     served: Dict[int, int] = {}
+    subscribed: Optional[bool] = None
     for row in await account.publish_of_app(org_id, kind, artifact_id):
         version = row.get('version')
         if not isinstance(version, int):
@@ -167,6 +175,17 @@ async def _served(org_id: str, artifact_id: str, *, public_only: bool = False) -
         public = audience_of_fields(row.get('audience') or {}) == PUBLIC_AUDIENCE
         if public_only and not public:
             continue
+        # A subscription app's version, for a caller outside its publisher: only with the
+        # subscription, as the bundle gate serves it (the row's org is the publisher's)
+        if (
+            public_only
+            and kind == 'app'
+            and needs_subscription({**row, 'orgId': row.get('orgId') or org_id}, caller_org)
+        ):
+            if subscribed is None:
+                subscribed = await org_subscribed(caller_org, artifact_id)
+            if not subscribed:
+                continue
         if kind == 'app':
             blocked = serving_block_of(row, bool(account.review_ladder))
         else:
@@ -326,7 +345,7 @@ async def recompute(org_id: str, artifact_id: str, served_org: str = '') -> None
 
     # Step 1: what the publisher serves THIS org, and each served version's needs per key: in
     # another org, only its @public versions (a team-only version is never the caller's)
-    kind, audiences = await _served(publisher, artifact_id, public_only=publisher != org_id)
+    kind, audiences = await _served(publisher, artifact_id, public_only=publisher != org_id, caller_org=org_id)
     if kind == 'app':
         wanted, unknown = await _app_needs(publisher, artifact_id, sorted(audiences))
         prefix = f'{APP_KEY_PREFIX}{artifact_id}/'
@@ -399,6 +418,24 @@ async def _recompute_logged(org_id: str, artifact_id: str, served_org: str = '')
     return True
 
 
+def _forget_runs(artifact_id: str, publisher: str) -> None:
+    """
+    Forget that runs of a publisher's artifact recomputed, in every org, so each org's next run recomputes again.
+
+    A serve change recomputes only the publisher's own rows. An org that ran
+    the artifact (a public pipe or app) recomputed its rows from what the
+    publisher served at its first run, and was marked done; without this it
+    would keep a withdrawn or changed version's node titles and scope names
+    until the process restarts.
+
+    Args:
+        artifact_id: The registry name the change was to.
+        publisher: The org whose serve changed.
+    """
+    for slot in [slot for slot in _run_started if slot[1] == artifact_id and slot[2] == publisher]:
+        _run_started.discard(slot)
+
+
 def schedule_serve_change(org_id: str, artifact_id: str, action: str = '') -> None:
     """
     :func:`on_serve_change` as its own task: the deploy event's broadcast never waits for it.
@@ -417,6 +454,9 @@ def schedule_serve_change(org_id: str, artifact_id: str, action: str = '') -> No
         return
     slot = (org_id, artifact_id)
     _epochs[slot] = _epochs.get(slot, 0) + 1
+    # Another org that ran this publisher's artifact kept rows from what it served then:
+    # its next run recomputes them, never a withdrawn version's titles and scope names
+    _forget_runs(artifact_id, org_id)
     task = asyncio.get_running_loop().create_task(_recompute_logged(org_id, artifact_id))
     # A reference held until it ends, so the loop never drops a task still running
     _tasks.add(task)

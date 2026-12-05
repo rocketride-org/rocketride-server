@@ -472,6 +472,70 @@ async def test_another_orgs_member_never_gets_the_nodes_of_a_version_served_only
 
 
 @pytest.mark.asyncio
+async def test_a_publishers_serve_change_makes_another_orgs_next_run_recompute(world):
+    # Review 2 of 299, item 4: a serve change recomputed only the publisher's rows; org B's run of the
+    # public pipe was marked done, so B kept a withdrawn version's titles and scope names until a restart
+    ring, registry = world
+    caller = 'org-b'
+    registry.artifacts[1] = {'needs': [_need('store_old')]}
+    registry.artifacts[2] = {'needs': [_need('store_new')]}
+    _serve(registry, 1, _row(1, PUBLIC))
+    _cross_org(registry)
+
+    await served.on_run(caller, PIPE, served_org=ORG)
+    assert ring.needs[(caller, PIPE, None)] == [_need('store_old')]
+
+    # A withdraws v1 and serves v2 publicly
+    _serve(registry, 1, _row(1, PUBLIC, state='disabled'))
+    _serve(registry, 2, _row(2, PUBLIC))
+    served.schedule_serve_change(ORG, PIPE, 'publish')
+    await asyncio.gather(*list(served._tasks))
+
+    await served.on_run(caller, PIPE, served_org=ORG)
+    assert ring.needs[(caller, PIPE, None)] == [_need('store_new')]
+
+
+@pytest.mark.asyncio
+async def test_another_orgs_member_reads_a_subscription_apps_version_only_with_the_subscription(world, monkeypatch):
+    # Review 2 of 299, item 6: a free and a subscriber-only public version of one app at once. Across orgs
+    # the subscriber-only one counts only for an org that holds the subscription (app_rows.needs_subscription
+    # and app_deploy.org_subscribed, the bundle gate's own rule): never its titles to a non-subscriber
+    import ai.account.app_deploy as app_deploy
+
+    ring, registry = world
+    caller = 'org-b'
+    free_raw, free_digest = _pipe_file([_need('store_free')])
+    paid_raw, paid_digest = _pipe_file([_need('store_paid')])
+    entries, files = {}, {}
+    for version, raw, digest in ((1, free_raw, free_digest), (2, paid_raw, paid_digest)):
+        path = f'orgs/{ORG}/files/.deployments/{APP}/v00000{version}'
+        entries[version] = {
+            'artifactPath': f'{path}.json',
+            'metadata': {'pipes': [{'path': 'p/doc.pipe', 'projectId': 'doc', 'sha256': digest}]},
+        }
+        files[f'{path}/source/p/doc.pipe'] = raw
+    _app_version(monkeypatch, entries, files)
+    free = {**_row(1, PUBLIC, review='ready', build='ok'), 'snapshot': {'mode': 'free'}}
+    paid = {**_row(2, PUBLIC, review='ready', build='ok'), 'snapshot': {'mode': 'subscription'}}
+    registry.publishes[APP] = [free, paid]
+    _cross_org(registry)
+    holds = {'org-b': False}
+
+    async def org_subscribed(org_id, artifact_id):
+        return holds.get(org_id, False)
+
+    monkeypatch.setattr(app_deploy, 'org_subscribed', org_subscribed)
+
+    await served.recompute(caller, APP, served_org=ORG)
+    assert ring.needs[(caller, f'app:{APP}/doc', None)] == [_need('store_free')]
+
+    holds['org-b'] = True
+    await served.recompute(caller, APP, served_org=ORG)
+    rows = ring.needs[(caller, f'app:{APP}/doc', None)]
+    assert _need('store_paid') in rows
+
+
+@pytest.mark.asyncio
 async def test_a_validation_by_reference_before_the_run_never_marks_the_publishers_recompute_done(world):
     # Review of 12d54546c8, HIGH 2: B validated A's public pipe with no served_org; that recompute read B's
     # empty registry, succeeded and marked (B, pipe) done, so the run's own (served_org=A) never ran

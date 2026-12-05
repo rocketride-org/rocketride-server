@@ -447,7 +447,15 @@ def _named_value(value: Any) -> str:
         return _LIST_VALUE
     text = str(value).strip() if value is not None else ''
     items = [item for item in re.split(r'[\s,]+', text) if item]
-    if len(items) > 1 and all(_URL_SCHEME.match(item) and _list_item_host(item) for item in items):
+    # Never a list when an '@' follows a '://' anywhere: a password holding ",<scheme>://" may put
+    # its '@' in what reads as a later item's path (https://user:123,x://h2/p@host/db)
+    scheme_at = text.find('://')
+    userinfo_somewhere = scheme_at > 0 and '@' in text[scheme_at + 3 :]
+    if (
+        len(items) > 1
+        and not userinfo_somewhere
+        and all(_URL_SCHEME.match(item) and _list_item_host(item) for item in items)
+    ):
         return ','.join(_named_value(item) for item in items)
     # The userinfo goes BEFORE the URL is parsed: a '/', '?' or '#' inside a password
     # (https://user:pa/ss@host) ends urlsplit's host early, so splitting on its '@'

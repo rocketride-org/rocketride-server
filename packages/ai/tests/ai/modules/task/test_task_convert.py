@@ -853,6 +853,8 @@ def test_a_named_url_never_carries_its_credentials():
         # The review's input: a password holding ",x://" never prints the user or the password's start
         ('https://user:p,x://secret@host.example/db', 'https://host.example/db'),
         ('https://user:123,x://secret@host.example/db', 'https://host.example/db'),
+        # Review 2: the '@' in what reads as the second item's path; any '@' after '://' is never a list
+        ('https://user:123,x://h2/secret@host.example/db', 'https://host.example/db'),
         # A comma inside one URL's query never makes its tail stand alone
         ('https://host.example/v1?key=sk-123,sk-456', 'https://host.example/v1'),
         # A '/', '#' or '?' inside the password ended urlsplit's host early, so its '@' stripped nothing:
