@@ -3545,7 +3545,8 @@ async def test_a_key_or_a_key_cleared_without_its_destination_is_refused_naming_
         assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'destination')
         assert refused.value.wire_fields()['requires'] == 'destination'
         assert str(refused.value) == (
-            "Say where this key goes: send destination with the connection's sending fields as you see them"
+            'Say where this key goes: read the connection (credentials list) and send destination with its sending fields '
+            '(credentials types names them as sendingFields), as you checked them'
         )
     assert keyring.updated == [] and 'own' not in keyring.secrets
 

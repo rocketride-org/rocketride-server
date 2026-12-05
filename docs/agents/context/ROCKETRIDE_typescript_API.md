@@ -1180,9 +1180,9 @@ try {
 
 The refusals (`CommandException`, `code` `'TASK_INVALID_ARGUMENT'`, `requires` `'destination'`; the words name fields, never values):
 
-- no `destination`: `field` `'destination'`, "Say where this key goes: send destination with the connection's sending fields as you see them";
+- no `destination`: `field` `'destination'`, "Say where this key goes: read the connection (credentials list) and send destination with its sending fields (credentials types names them as sendingFields), as you checked them";
 - not an object, or naming a field that is not a sending field: `field` `'destination'`, "destination is an object of the connection's sending fields by name" / "destination names apikey: no field deciding where a qdrant connection's key goes, which are url, caCertificate";
-- not where the connection points (it was moved after you read it): `field` `'destination.url'`, `fields` `['destination.url', ...]`, "This key would go elsewhere than you see: the connection's url is not what destination says. Load the connection again, check where it points, and enter the key again". Nothing was written: read the connection again, check it, and resend.
+- not where the connection points (it was moved after you read it): `field` `'destination.url'`, `fields` `['destination.url', ...]`, "This key would go elsewhere than you see: the connection's url is not what destination says. Read the connection again, check where it points, and send the key again with its sending fields as destination". Nothing was written: read the connection again, check it, and resend.
 
 ---
 

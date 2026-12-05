@@ -324,7 +324,7 @@ KEY_AGAIN = "Changing {} needs the key entered again: a connection's key goes on
 #: sends it: ``{}`` is the fields that differ. Names only, never a value.
 KEY_ELSEWHERE = (
     "This key would go elsewhere than you see: the connection's {} is not what destination says. "
-    'Load the connection again, check where it points, and enter the key again'
+    'Read the connection again, check where it points, and send the key again with its sending fields as destination'
 )
 
 

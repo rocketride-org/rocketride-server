@@ -274,7 +274,10 @@ _NO_DESTINATION_GUARD = (
 )
 
 #: The refusal of a key (or a key cleared) that states no destination, on a type whose sending fields decide where it goes.
-_SAY_WHERE = "Say where this key goes: send destination with the connection's sending fields as you see them"
+_SAY_WHERE = (
+    'Say where this key goes: read the connection (credentials list) and send destination with its sending fields '
+    '(credentials types names them as sendingFields), as you checked them'
+)
 
 
 # =============================================================================
