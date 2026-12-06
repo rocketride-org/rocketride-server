@@ -1220,6 +1220,7 @@ class _Component:
         # From the selectors themselves, never from any other root text: active_blocks
         # counts every root string as a block name (right for a refuse rule's fail-closed
         # reading), but a drop must not reach a block another setting's text happens to name
+        current = self._reads_as_current(config)
         names = set(self.plan.groups)
         for selector in self.plan.selectors:
             if '.' in selector.path:
@@ -1227,15 +1228,58 @@ class _Component:
             value = config.get(selector.path)
             if isinstance(value, str):
                 names.add(value)
-            elif selector.path not in config and isinstance(selector.default, str):
+            elif current and selector.path not in config and isinstance(selector.default, str):
+                # A current config never writes a root selector's default; an old one selects by its profile
                 names.add(selector.default)
-        # An old pipe's profile, or the legacy default when it stores none
+        # An OLD pipe's profile, or the legacy default when it stores none. Never for a current
+        # config: there a block of the legacy default's name is a branch kept for a switch back
+        # (a chunker's sentence block beside strategy: token), whose settings stay
+        if current:
+            return names
         profile = config.get(self.selector_key)
         if isinstance(profile, str):
             names.add(profile)
         elif self.selector_key not in config and isinstance(self.legacy.get('default'), str):
             names.add(self.legacy['default'])
         return names
+
+    def _holds_an_encrypted_dropped_key(self, config: Mapping[str, Any]) -> bool:
+        """
+        Whether the config holds, encrypted, a key the node drops: a sign it was saved before the conversion.
+
+        A listed path a plain ``legacy.dropped`` entry names (whole or by its last
+        segment), or one a conditional entry drops in this config
+        (:meth:`conditional_secure_paths`, read after :meth:`settle_dropped`).
+        The encrypted twin of :meth:`current_less_dropped`'s plaintext evidence.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            True when such a path is listed.
+        """
+        listed = _secure_list(config)
+        if any(path in self.always or path.split('.')[-1] in self.always for path in listed):
+            return True
+        return bool(self.conditional_secure_paths(config))
+
+    def _reads_as_current(self, config: Mapping[str, Any]) -> bool:
+        """
+        Whether a config is current: it resolves as written, or once its plainly dropped keys are gone.
+
+        The first two steps of :meth:`is_old_shape`, without its later ones, which read the
+        conditional drops (and so this method's caller): a config that passes is current.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            True when the config is current.
+        """
+        if _resolves(self.schema, dict(config)) is None:
+            return True
+        kept, gone = self._without_dropped(config, set(self.always))
+        return bool(gone) and _resolves(self.schema, kept) is None
 
     def _warn_blocks(self, config: Mapping[str, Any]) -> Set[str]:
         """
@@ -1344,7 +1388,11 @@ class _Component:
             # the key cannot be told from one saved after the node lost it
             absent = rule.get('absent')
             if not values and isinstance(absent, str) and absent.strip():
-                if self.is_old_shape(config) or self.current_less_dropped(config) is not None:
+                if (
+                    self.is_old_shape(config)
+                    or self.current_less_dropped(config) is not None
+                    or self._holds_an_encrypted_dropped_key(config)
+                ):
                     values = [absent]
             for value in values:
                 text = _endpoint_text(value)

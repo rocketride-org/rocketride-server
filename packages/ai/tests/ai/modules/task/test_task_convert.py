@@ -3854,9 +3854,54 @@ def test_a_refuse_rule_reads_a_key_dropped_on_its_condition_as_evidence_of_a_pip
     refuse[0]['message'] = 'this pipe ran on the retired GitHub Enterprise host'
     result, _ = _github({'pat': {'token': 'ghp_x'}}, refuse=refuse)
     assert [entry['message'] for entry in result.errors] == ['this pipe ran on the retired GitHub Enterprise host']
+    # The same token held only ENCRYPTED (a listed pat.token) is the same sign of an earlier save
+    sealed = {'secureParameters': {'secure': ['pat.token'], 'token': 'ZW5j'}}
+    result, _ = _github(sealed, refuse=refuse)
+    assert [entry['message'] for entry in result.errors] == ['this pipe ran on the retired GitHub Enterprise host']
     # No token, so no sign of an earlier save: the existing no-evidence path, no refusal
     result, _ = _github({}, refuse=refuse)
     assert result.errors == []
+
+
+def test_a_current_config_never_reads_the_legacy_default_profile_as_a_block_to_drop_from():
+    """
+    A current chunker on strategy token keeps its sentence block's chunk_size, though sentence is the legacy default.
+
+    The legacy default profile is an OLD config's selection; in a current config a block of that name is the
+    branch kept for a switch back, and a conditional drop (chunk_size when strategy is token) never reaches it.
+    """
+    schema = {
+        'capabilities': 0,
+        'params': [],
+        'properties': [
+            {
+                'name': 'strategy',
+                'path': 'strategy',
+                'type': 'string',
+                'default': 'token',
+                'enum': {
+                    'token': {'properties': [{'name': 'size', 'path': 'token.size', 'type': 'number'}]},
+                    'sentence': {
+                        'properties': [{'name': 'chunk_size', 'path': 'sentence.chunk_size', 'type': 'number'}]
+                    },
+                },
+            }
+        ],
+    }
+    legacy = {
+        'selector': 'profile',
+        'default': 'sentence',
+        'profiles': {'sentence': {}, 'token': {}},
+        'dropped': [{'key': 'chunk_size', 'when': {'strategy': ['token']}}],
+    }
+    config = {'strategy': 'token', 'sentence': {'chunk_size': 10}}
+    result = convert_pipeline(
+        pipe(copy.deepcopy(config), provider='fixture_chunker'),
+        lambda p: (schema, {'title': 'Chunker', 'legacy': legacy}) if p == 'fixture_chunker' else (None, None),
+    )
+
+    assert result.errors == [] and result.warnings == [] and not result.touched
+    assert config_of(result) == config
 
 
 def test_a_key_two_conditional_entries_name_goes_where_either_holds():

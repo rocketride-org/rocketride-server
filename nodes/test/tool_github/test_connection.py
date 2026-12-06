@@ -321,6 +321,41 @@ def test_the_sessions_own_refusals_are_named_without_where_they_pointed(github, 
     assert raised.value.__cause__ is None and raised.value.__context__ is None
 
 
+#: The proxy's answer when GitHub broke off a request that had begun to go out: GitHub may have applied it.
+_BROKEN_OFF = 'GitHub broke off the request: the connection was reset'
+
+
+@pytest.mark.parametrize('code', ['upstream_broken', 'upstream_slow'])
+def test_a_write_github_broke_off_after_sending_says_it_may_have_been_applied(github, code):
+    """Never reported as refused (which says nothing was applied): the uncertain-outcome text, not retried."""
+    broken = response({'error': code, 'message': _BROKEN_OFF}, 502, headers={'x-rr-proxy': 'refused'})
+    github.routes[('POST', '/repos/acme/api/issues/7/labels')] = broken
+    with real_node({}) as inst:
+        written = dispatch(inst, 'issue_add_labels', {'repo': 'acme/api', 'issue_number': 7, 'labels': ['bug']})
+    assert 'may or may not have been applied' in written['message']
+    assert 'refused by the egress proxy' not in written['message']
+    assert len(github.calls) == 1
+
+
+def test_the_sessions_broken_off_answer_is_an_unknown_outcome_too():
+    """The egress session raises ProxyRefused with the proxy's code: a code for a request already sent is no refusal."""
+    from ai.egress.sdk import ProxyRefused
+
+    from tool_github.github_client import ProxyRefusal, ProxyUnknownOutcome
+
+    error = ProxyRefused(_BROKEN_OFF)
+    error.code = 'upstream_broken'
+
+    def raising(session, method, url, **kwargs):
+        raise error
+
+    with real_node({}) as inst:
+        with patch.object(requests.Session, 'request', raising):
+            result = dispatch(inst, 'issue_add_labels', {'repo': 'acme/api', 'issue_number': 7, 'labels': ['bug']})
+    assert 'may or may not have been applied' in result['message']
+    assert issubclass(ProxyUnknownOutcome, ValueError) and not issubclass(ProxyUnknownOutcome, ProxyRefusal)
+
+
 def test_a_401_on_the_connection_is_returned_not_retried(github):
     github.routes[('GET', '/repos/acme/api/languages')] = response({'message': 'Bad credentials'}, 401)
     with real_node({}) as inst:

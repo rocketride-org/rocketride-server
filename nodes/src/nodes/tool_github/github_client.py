@@ -206,6 +206,18 @@ class ProxyRefusal(ValueError):
 
 
 _REFUSED = 'GitHub request refused by the egress proxy'
+_BROKEN_OFF = 'GitHub request broken off after it had begun to go out through the egress proxy'
+
+
+class ProxyUnknownOutcome(ValueError):
+    """The egress proxy sent the request on, and GitHub failed it midway: a write may have been applied.
+
+    A ``ValueError`` that is NOT a ``ProxyRefusal``, so the write paths give their
+    uncertain-outcome message (the write may have been applied: check before trying
+    again) and never retry, as for any other transport failure after sending.
+    """
+
+
 _OFF_PROXY = (
     'GitHub request not sent: it was redirected away from the egress proxy, and this node reaches '
     'GitHub only through its connection.'
@@ -235,26 +247,32 @@ class ConnectionRoute(str):
     def send(self, method: str, path: str, **kwargs) -> requests.Response:
         """Send one request through the proxy; its refusal raises ``ProxyRefusal``, before any answer is read."""
         # The engine's, imported where they are used: the stubbed unit suite loads this module without them
-        from ai.egress.client import proxy_refusal
+        from ai.egress.client import SENT_ERROR_CODES, proxy_error_code, proxy_refusal
         from ai.egress.sdk import OffProxyRequest, ProxyRefused
 
-        reason = None
+        reason, code = None, None
         try:
             resp = self.session.request(method, self.base_url + path, headers=dict(_API_HEADERS), **kwargs)
         except ProxyRefused as exc:
-            reason = str(exc)
+            reason, code = str(exc), getattr(exc, 'code', None)
             resp = None
         except OffProxyRequest:
             resp = None
         if resp is None:
             # Raised outside the handler, so nothing is chained: an OffProxyRequest names
-            # where the redirect pointed, which is not repeated
+            # where the redirect pointed, which is not repeated. A request GitHub failed after
+            # it had begun to go out may have been applied: never reported as refused
+            if code in SENT_ERROR_CODES:
+                raise ProxyUnknownOutcome(f'{_BROKEN_OFF}: {reason}')
             raise ProxyRefusal(_OFF_PROXY if reason is None else f'{_REFUSED}: {reason}')
         # The session's hook raises the proxy's refusal; read here as well, so a refusal
         # (a 403) can never reach the rate-limit reader, whichever session sent it
         reason = proxy_refusal(resp)
         if reason is not None:
+            code = proxy_error_code(resp)
             resp.close()
+            if code in SENT_ERROR_CODES:
+                raise ProxyUnknownOutcome(f'{_BROKEN_OFF}: {reason}')
             raise ProxyRefusal(f'{_REFUSED}: {reason}')
         return resp
 

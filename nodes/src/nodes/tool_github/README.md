@@ -570,8 +570,11 @@ before.
 - **A refusal by the proxy** is named in the proxy's own words (`GitHub request refused by
   the egress proxy: ...`), which name the connection's type and what was refused, never a
   value. It is read before anything else in the answer, so it is never taken for a GitHub
-  rate limit and never retried; a write the proxy refused was not applied. A redirect to
-  another host than the proxy is not followed (`GitHub request not sent: ...`).
+  rate limit and never retried; a write the proxy refused was not applied. A request GitHub
+  broke off after the proxy had begun to send it (the proxy's `upstream_broken` or
+  `upstream_slow`) is no refusal: a write then says it may or may not have been applied, and
+  is not retried. A redirect to another host than the proxy is not followed (`GitHub request
+  not sent: ...`).
 - **A ref with a slash or a `%`** (`release/next`, `100%`) on `repo_tree`: the proxy refuses
   an escaped `/` or `%` in a path, so the node first resolves the ref to its commit SHA and
   reads the tree by that SHA (one request more; `data.sha` is that commit SHA, as before): a
