@@ -174,8 +174,7 @@ def _env_refusal(path):
         'apps\\clock\\.env',
         'cfg/.env/x',
         'cfg/.env/.env.example',
-        # The credential files beside them (R469): exact names, any case, trailing dots/spaces trimmed
-        '.npmrc',
+        # The credentials files beside them (R469): exact names, any case, trailing dots/spaces trimmed
         'apps/clock/.Dev.Vars ',
         '.netrc.',
     ],
@@ -187,6 +186,8 @@ def test_is_env_file_names_every_spelling_of_a_env_file(path):
 @pytest.mark.parametrize(
     'path',
     [
+        # A token-free .npmrc is legitimate registry config, not refused by name (R469)
+        '.npmrc',
         '.env.example',
         '.env.sample',
         '.ENV.TEMPLATE',
@@ -200,6 +201,16 @@ def test_is_env_file_names_every_spelling_of_a_env_file(path):
 )
 def test_is_env_file_allows_the_templates_and_lookalikes(path):
     assert _app_pack.is_env_file(path) is False
+
+
+@pytest.mark.parametrize('path', ['apps/clock/.Dev.Vars ', '.netrc.', '.netrc'])
+def test_a_credentials_file_is_refused_as_what_it_is(path):
+    """``.dev.vars`` and ``.netrc`` are refused by name, but the refusal never calls them .env files (R469)."""
+    assert _app_pack.env_file_refusal(path) == (
+        f'{path} is a credentials file: uploads never include it. Remove it or add it to .gitignore. '
+        'Credentials live in Agent Connections.'
+    )
+    assert _app_pack.env_file_refusal('.env.local') == _env_refusal('.env.local')
 
 
 @pytest.mark.parametrize('name', ['.env', '.env.local', '.env.production', 'prod.env', '.flaskenv', 'cfg/.env/x'])

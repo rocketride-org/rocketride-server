@@ -110,13 +110,41 @@ _BASELINE_PATTERNS = ['node_modules/', 'dist/', '.git/']
 # Name prefixes that make a file a .env file (`.env.local`, `.env-production`, `.env_local`, `.env~`)
 _ENV_FILE_PREFIXES = ('.env.', '.env-', '.env_', '.env~')
 
-# Whole names that are .env files without the `.env` stem's prefixes or suffix,
-# plus the credential files that sit beside them (`.npmrc` registry tokens,
-# Wrangler's `.dev.vars`, `.netrc` logins) (R469)
-_ENV_FILE_NAMES = frozenset({'.env', '.envrc', '.flaskenv', '.npmrc', '.dev.vars', '.netrc'})
+# Whole names that are .env files without the `.env` stem's prefixes or suffix
+_ENV_FILE_NAMES = frozenset({'.env', '.envrc', '.flaskenv'})
+
+# Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins (R469)
+_CREDENTIALS_FILE_NAMES = frozenset({'.dev.vars', '.netrc'})
 
 # The conventionally secret-free templates a project commits beside its .env files
 _ENV_FILE_TEMPLATES = frozenset({'.env.example', '.env.sample', '.env.template'})
+
+
+def _path_segments(path: str) -> list[str]:
+    """Split a path on ``/`` or ``\\``, each segment without trailing dots and spaces, lowercased, empties dropped."""
+    segments = [segment.rstrip('. ').lower() for segment in re.split(r'[\\/]', path)]
+    return [segment for segment in segments if segment]
+
+
+def is_credentials_file(path: str) -> bool:
+    """
+    Whether a path's file name is ``.dev.vars`` or ``.netrc``, a credentials file no upload carries (R469).
+
+    Exact names, read as :func:`is_env_file` reads them (any case, trailing
+    dots and spaces dropped). :func:`is_env_file` refuses these too; this
+    test only picks the wording, since neither is a ``.env`` file. A
+    token-free ``.npmrc`` is legitimate registry config and is not refused
+    by name; a token-bearing one is a follow-up content check. Mirrors the
+    TypeScript ``isCredentialsFile`` and the server's ``is_credentials_file``.
+
+    Args:
+        path: A file path, relative or absolute, with either separator.
+
+    Returns:
+        True when the file name is a credentials file name.
+    """
+    segments = _path_segments(path)
+    return bool(segments) and segments[-1] in _CREDENTIALS_FILE_NAMES
 
 
 def is_env_file(path: str) -> bool:
@@ -139,23 +167,22 @@ def is_env_file(path: str) -> bool:
     (outside a ``.env`` folder). ``.environment``, ``.envoy.yaml`` and
     ``environment.ts`` are not env files either.
 
-    The credential files ``.npmrc``, ``.dev.vars`` and ``.netrc`` count as env
-    files too (exact names, R469). ``.npmrc`` is often committed for registry
-    config, so the scaffold's ``.gitignore`` does not list it: only this
-    refusal keeps it out of an upload.
+    The credentials files ``.dev.vars`` and ``.netrc`` are refused too (exact
+    names, R469; :func:`is_credentials_file` words their refusal). A token-free
+    ``.npmrc`` is legitimate registry config and is not refused by name; a
+    token-bearing one is a follow-up content check.
 
     Args:
         path: A file path, relative or absolute, with either separator.
 
     Returns:
-        True when the path is a ``.env`` file or lies under a ``.env`` folder.
+        True when the path is a ``.env`` file, a credentials file, or lies under a ``.env`` folder.
     """
-    segments = [segment.rstrip('. ').lower() for segment in re.split(r'[\\/]', path)]
-    segments = [segment for segment in segments if segment]
+    segments = _path_segments(path)
     if not segments:
         return False
     name = segments.pop()
-    if '.env' in segments:
+    if '.env' in segments or name in _CREDENTIALS_FILE_NAMES:
         return True
     if name in _ENV_FILE_TEMPLATES:
         return False
@@ -166,12 +193,20 @@ def env_file_refusal(path: str) -> str:
     """
     The refusal for a pack that would carry a ``.env`` file, worded as the server's deploy door words its own.
 
+    A credentials file (``.dev.vars``, ``.netrc``; R469) is not a ``.env``
+    file and is named as what it is.
+
     Args:
-        path: The packed path that is a ``.env`` file.
+        path: The packed path that ``is_env_file`` refuses.
 
     Returns:
         The message, naming the file.
     """
+    if is_credentials_file(path):
+        return (
+            f'{path} is a credentials file: uploads never include it. Remove it or add it to .gitignore. '
+            'Credentials live in Agent Connections.'
+        )
     return (
         f'{path} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
         'Credentials live in Agent Connections; public build-time settings do not come from .env files; '

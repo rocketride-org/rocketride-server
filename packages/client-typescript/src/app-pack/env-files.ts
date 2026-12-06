@@ -38,12 +38,11 @@ const WINDOWS_TRAILING = /[. ]+$/;
 /** Name prefixes that make a file a `.env` file (`.env.local`, `.env-production`, `.env_local`, `.env~`). */
 const ENV_FILE_PREFIXES = ['.env.', '.env-', '.env_', '.env~'] as const;
 
-/**
- * Whole names that are `.env` files without the `.env` stem's prefixes or suffix, plus the
- * credential files that sit beside them (`.npmrc` registry tokens, Wrangler's `.dev.vars`,
- * `.netrc` logins) (R469).
- */
-const ENV_FILE_NAMES = new Set(['.env', '.envrc', '.flaskenv', '.npmrc', '.dev.vars', '.netrc']);
+/** Whole names that are `.env` files without the `.env` stem's prefixes or suffix. */
+const ENV_FILE_NAMES = new Set(['.env', '.envrc', '.flaskenv']);
+
+/** Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins (R469). */
+const CREDENTIALS_FILE_NAMES = new Set(['.dev.vars', '.netrc']);
 
 /** The conventionally secret-free templates a project commits beside its `.env` files. */
 const ENV_FILE_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template']);
@@ -59,33 +58,57 @@ const ENV_FILE_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.templat
  * `.env.template` are not env files (outside a `.env` folder). `.environment`,
  * `.envoy.yaml` and `environment.ts` are not env files either.
  *
- * The credential files `.npmrc`, `.dev.vars` and `.netrc` count as env files
- * too (exact names, R469). `.npmrc` is often committed for registry config, so
- * the scaffold's `.gitignore` does not list it: only this refusal keeps it out
- * of an upload.
+ * The credentials files `.dev.vars` and `.netrc` are refused too (exact
+ * names, R469; `isCredentialsFile` words their refusal). A token-free `.npmrc`
+ * is legitimate registry config and is not refused by name; a token-bearing
+ * one is a follow-up content check.
  *
  * @param path - A file path, relative or absolute, with `/` or `\` separators.
- * @returns True when the path is a `.env` file or lies under a `.env` folder.
+ * @returns True when the path is a `.env` file, a credentials file, or lies under a `.env` folder.
  */
 export function isEnvFile(path: string): boolean {
-	const segments = path
-		.split(/[\\/]/)
-		.map((segment) => segment.replace(WINDOWS_TRAILING, '').toLowerCase())
-		.filter((segment) => segment.length > 0);
+	const segments = pathSegments(path);
 	const name = segments.pop();
 	if (name === undefined) return false;
-	if (segments.includes('.env')) return true;
+	if (segments.includes('.env') || CREDENTIALS_FILE_NAMES.has(name)) return true;
 	if (ENV_FILE_TEMPLATES.has(name)) return false;
 	return ENV_FILE_NAMES.has(name) || ENV_FILE_PREFIXES.some((prefix) => name.startsWith(prefix)) || name.endsWith('.env');
 }
 
 /**
- * The refusal for a pack that would carry a `.env` file, worded as the
- * server's deploy door words its own.
+ * Whether a path's file name is `.dev.vars` or `.netrc`, a credentials file no
+ * upload carries (R469).
  *
- * @param path - The packed path that is a `.env` file.
+ * Exact names, read as `isEnvFile` reads them (any case, trailing dots and
+ * spaces dropped). `isEnvFile` refuses these too; this test only picks the
+ * wording, since neither is a `.env` file. A token-free `.npmrc` is legitimate
+ * registry config and is not refused by name.
+ *
+ * @param path - A file path, relative or absolute, with `/` or `\` separators.
+ * @returns True when the file name is a credentials file name.
+ */
+export function isCredentialsFile(path: string): boolean {
+	const name = pathSegments(path).pop();
+	return name !== undefined && CREDENTIALS_FILE_NAMES.has(name);
+}
+
+/** A path's segments, split on `/` or `\`, each without trailing dots and spaces, lowercased, empties dropped. */
+function pathSegments(path: string): string[] {
+	return path
+		.split(/[\\/]/)
+		.map((segment) => segment.replace(WINDOWS_TRAILING, '').toLowerCase())
+		.filter((segment) => segment.length > 0);
+}
+
+/**
+ * The refusal for a pack that would carry a `.env` file, worded as the
+ * server's deploy door words its own. A credentials file (`.dev.vars`,
+ * `.netrc`; R469) is not a `.env` file and is named as what it is.
+ *
+ * @param path - The packed path that `isEnvFile` refuses.
  * @returns The message, naming the file.
  */
 export function envFileRefusal(path: string): string {
+	if (isCredentialsFile(path)) return `${path} is a credentials file: uploads never include it. Remove it or add it to .gitignore. Credentials live in Agent Connections.`;
 	return `${path} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. Credentials live in Agent Connections; public build-time settings do not come from .env files; put them in the app's own source (a config module).`;
 }

@@ -53,7 +53,7 @@ toolchain never touches it. Each job:
                format is a runtime contract with the shell — never the
                user's bundler), run with ``--no-env``: no .env file is
                ever loaded into the bundle
-  HARVEST     dist tree + manifest-referenced assets (icon/readme) ->
+  HARVEST      dist tree + manifest-referenced assets (icon/readme) ->
                store dist/; full output -> build.log
   FINALIZE     metadata.build ok|failed (review state is NEVER touched — a
                failed build stays 'private' on the rail), deploy event,

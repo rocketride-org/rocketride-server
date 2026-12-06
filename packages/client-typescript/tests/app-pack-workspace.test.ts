@@ -39,6 +39,7 @@ import {
 	ensureProjectId,
 	ensureWorkspaceFile,
 	ensureWorkspaceGitignore,
+	envFileRefusal,
 	isEnvFile,
 	packAppSource,
 	preflightApp,
@@ -260,12 +261,23 @@ describe('ensureGitignore (client-common provisioning)', () => {
 });
 
 describe('isEnvFile', () => {
-	it.each(['.env', '.env.local', '.env.production', '.ENV', '.env ', '.env.', 'prod.env', '.flaskenv', '.envrc', '.env-production', '.env_local', '.env~', 'apps/clock/.env.local', 'apps\\clock\\.env', 'cfg/.env/x', 'cfg/.env/.env.example', '.npmrc', 'apps/clock/.Dev.Vars ', '.netrc.'])('refuses %j', (name) => {
+	it.each(['.env', '.env.local', '.env.production', '.ENV', '.env ', '.env.', 'prod.env', '.flaskenv', '.envrc', '.env-production', '.env_local', '.env~', 'apps/clock/.env.local', 'apps\\clock\\.env', 'cfg/.env/x', 'cfg/.env/.env.example', 'apps/clock/.Dev.Vars ', '.netrc.'])('refuses %j', (name) => {
 		expect(isEnvFile(name)).toBe(true);
 	});
 
-	it.each(['.env.example', '.env.sample', '.ENV.TEMPLATE', 'apps/clock/.env.example', '.environment', '.envoy.yaml', 'environment.ts', 'src/env.ts', ''])('allows %j', (name) => {
+	// A token-free .npmrc is legitimate registry config, not refused by name (R469).
+	it.each(['.npmrc', '.env.example', '.env.sample', '.ENV.TEMPLATE', 'apps/clock/.env.example', '.environment', '.envoy.yaml', 'environment.ts', 'src/env.ts', ''])('allows %j', (name) => {
 		expect(isEnvFile(name)).toBe(false);
+	});
+});
+
+describe('envFileRefusal', () => {
+	it.each(['apps/clock/.Dev.Vars ', '.netrc.', '.netrc'])('names %j a credentials file, never a .env file (R469)', (name) => {
+		expect(envFileRefusal(name)).toBe(`${name} is a credentials file: uploads never include it. Remove it or add it to .gitignore. Credentials live in Agent Connections.`);
+	});
+
+	it('keeps the .env wording for the .env family', () => {
+		expect(envFileRefusal('.env.local')).toMatch(/^\.env\.local is a \.env file: uploads never include \.env files\./);
 	});
 });
 

@@ -966,14 +966,23 @@ def env_file_refusal(entry: str) -> str:
     Shared by the deploy door (``_zip_guard``) and the build worker, worded
     as the SDK packers word theirs, so the developer reads the same sentence
     whichever door refused. The SDK packers honour ``.gitignore``, so an
-    ignored file is a fix as good as a removed one.
+    ignored file is a fix as good as a removed one. A credentials file
+    (``.dev.vars``, ``.netrc``; R469) is not a ``.env`` file and is named as
+    what it is.
 
     Args:
-        entry: The zip entry (or packed path) that is a ``.env`` file.
+        entry: The zip entry (or packed path) that ``is_env_file`` refuses.
 
     Returns:
         The message, naming the entry.
     """
+    from ai.account.file_store import is_credentials_file
+
+    if is_credentials_file(entry):
+        return (
+            f'{entry} is a credentials file: uploads never include it. Remove it or add it to .gitignore. '
+            'Credentials live in Agent Connections.'
+        )
     return (
         f'{entry} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
         'Credentials live in Agent Connections; public build-time settings do not come from .env files; '

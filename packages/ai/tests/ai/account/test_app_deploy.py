@@ -40,6 +40,7 @@ target resolution, the scope walk, the entitlement checks) runs for real.
 
 import io
 import json
+import re
 import zipfile
 from types import SimpleNamespace
 
@@ -644,14 +645,15 @@ _ENV_FILES = (
     'cfg/.env/x',
     'cfg/.ENV/settings.json',
     'cfg/.env/.env.example',
-    # The credential files beside them (R469): exact names, any case, trailing dots/spaces trimmed
-    '.npmrc',
+    # The credentials files beside them (R469): exact names, any case, trailing dots/spaces trimmed
     'apps/brandy-ui/.Dev.Vars ',
     '.netrc.',
 )
 
 #: Paths the rule allows: the secret-free templates and names that only resemble an env file
 _NOT_ENV_FILES = (
+    # A token-free .npmrc is legitimate registry config, not refused by name (R469)
+    '.npmrc',
     '.env.example',
     '.env.sample',
     '.ENV.TEMPLATE',
@@ -681,8 +683,34 @@ def test_is_env_file_allows_the_templates_and_lookalikes(path):
     assert is_env_file(path) is False
 
 
+@pytest.mark.parametrize('entry', ['apps/brandy-ui/.Dev.Vars ', '.netrc.', '.netrc'])
+def test_a_credentials_file_is_refused_as_what_it_is(entry):
+    """``.dev.vars`` and ``.netrc`` are refused by name, but the refusal never calls them .env files (R469)."""
+    from ai.account.app_deploy import env_file_refusal
+
+    assert env_file_refusal(entry) == (
+        f'{entry} is a credentials file: uploads never include it. Remove it or add it to .gitignore. '
+        'Credentials live in Agent Connections.'
+    )
+
+
+def test_a_env_file_keeps_the_env_file_refusal():
+    """The .env family keeps its own wording (R456)."""
+    from ai.account.app_deploy import env_file_refusal
+
+    assert env_file_refusal('apps/brandy-ui/.env.local') == _env_refusal('apps/brandy-ui/.env.local')
+
+
 def _env_refusal(entry):
-    """The refusal every door and packer words for an upload carrying a .env file (R456)."""
+    """The refusal every door and packer words for an upload carrying a .env file (R456).
+
+    A credentials file (``.dev.vars``, ``.netrc``) gets its own wording (R469).
+    """
+    if re.split(r'[\\/]', entry)[-1].rstrip('. ').lower() in ('.dev.vars', '.netrc'):
+        return (
+            f'{entry} is a credentials file: uploads never include it. Remove it or add it to .gitignore. '
+            'Credentials live in Agent Connections.'
+        )
     return (
         f'{entry} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
         'Credentials live in Agent Connections; public build-time settings do not come from .env files; '
