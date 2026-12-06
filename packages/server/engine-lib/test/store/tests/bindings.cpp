@@ -23,6 +23,8 @@
 
 #include <pybind11/embed.h>
 
+#include <pybind11/embed.h>
+
 #include <set>
 
 #include "../store.h"
@@ -74,6 +76,64 @@ TEST_CASE("store::bindings") {
     REQUIRE_NO_ERROR(first);
     auto endpoint = (*first)->endpoint;
     REQUIRE_NO_ERROR(test.putPipe(*first));
+
+    SECTION("the caller's correlationId is the pipe's binding, current in its scope, cleared by putPipe (R396)") {
+        // The chain Binder::callMethods runs: the opener sets the caller (the
+        // instance API's setter, IPipe::setCaller), the pipe holds its
+        // binding, the dispatch makes it current (BindingScope from
+        // pipe->binding()), and putPipe clears it
+        const std::string id = "0123456789abcdef0123456789abcdef";
+        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(pipe);
+        REQUIRE(!(*pipe)->binding());
+        {
+            engine::python::LockPython lock;
+            pybind11::dict caller;
+            caller["correlationId"] = id;
+            caller["controlId"] = "control-a";
+            (*pipe)->setCaller(caller);
+        }
+        REQUIRE((*pipe)->binding());
+        REQUIRE(*(*pipe)->binding() == Text{id});
+        {
+            egress::BindingScope scope{(*pipe)->binding()};
+            REQUIRE(egress::currentBinding() == Text{id});
+            REQUIRE(egress::sentBinding() == Text{id});
+        }
+        // The scope ended: engine-level work again, which names NoBinding
+        REQUIRE(egress::currentBinding().empty());
+        REQUIRE(egress::sentBinding() == Text{egress::NoBinding});
+
+        // A frozen Caller's attribute reads the same; no text there is none
+        {
+            engine::python::LockPython lock;
+            auto frozen = pybind11::module_::import("types").attr("SimpleNamespace")(
+                pybind11::arg("correlationId") = "fedcba9876543210fedcba9876543210");
+            (*pipe)->setCaller(frozen);
+        }
+        REQUIRE(*(*pipe)->binding() == Text{"fedcba9876543210fedcba9876543210"});
+        {
+            engine::python::LockPython lock;
+            pybind11::dict caller;
+            caller["correlationId"] = 7;
+            (*pipe)->setCaller(caller);
+        }
+        REQUIRE(!(*pipe)->binding());
+
+        // putPipe clears it with the caller: the slot's next holder names none
+        {
+            engine::python::LockPython lock;
+            pybind11::dict caller;
+            caller["correlationId"] = id;
+            (*pipe)->setCaller(caller);
+        }
+        REQUIRE((*pipe)->binding());
+        REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
+        auto next = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(next);
+        REQUIRE(!(*next)->binding());
+        REQUIRE_NO_ERROR(endpoint->putPipe(*next));
+    }
 
     SECTION("traceId is monotonic and never reused across 10,000 cycles") {
         std::set<uint64_t> seen{(*first)->traceId};
@@ -637,6 +697,23 @@ void raiseIn(const std::vector<std::string> &hooks) {
 
 using Log = std::vector<std::string>;
 using Flags = std::vector<bool>;
+
+// The binding current on the thread each time fp_neither's binding ended
+// (its endInstance), in order
+std::vector<Text> endedIn;
+
+// fp_neither's instance: the Python filter's own, recording the binding
+// current on the thread as its binding ends (R396)
+class RecordingInstance : public engine::store::filter::python::IFilterInstance {
+public:
+    using Parent = engine::store::filter::python::IFilterInstance;
+    using Parent::Parent;
+
+    Error endBinding() noexcept override {
+        endedIn.push_back(egress::currentBinding());
+        return Parent::endBinding();
+    }
+};
 }  // namespace flushpass
 
 TEST_CASE("store::flushPass") {
@@ -673,7 +750,7 @@ TEST_CASE("store::flushPass") {
     auto neitherGlobal = Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>(
         "fp_neither"_itv);
     auto neitherInstance =
-        Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>(
+        Factory::makeFactory<RecordingInstance, IPythonInstanceBase>(
             "fp_neither"_itv);
     REQUIRE_NO_ERROR(Factory::registerFactory(
         flushGlobal, flushInstance, closingGlobal, closingInstance, bothGlobal,
@@ -699,9 +776,18 @@ TEST_CASE("store::flushPass") {
     IFilterTest test({"pipe", "bottom"}, taskConfig);
     REQUIRE_NO_ERROR(test.connect());
 
-    // One request: a pipe with its object open
+    // One request: a pipe with its object open, inside the request's binding
+    // as its opener sets it (R396; checked once the binding ends, below)
     auto pipe = test.getPipe();
     REQUIRE_NO_ERROR(pipe);
+    const std::string binding = "0123456789abcdef0123456789abcdef";
+    {
+        engine::python::LockPython lock;
+        pybind11::dict caller;
+        caller["correlationId"] = binding;
+        (*pipe)->setCaller(caller);
+    }
+    endedIn.clear();
     auto entry = test.getDummyEntry("flush.txt");
     REQUIRE_NO_ERROR((*pipe)->open(entry));
 
@@ -809,5 +895,10 @@ TEST_CASE("store::flushPass") {
 
     // The binding ends; the endpoint goes
     REQUIRE_NO_ERROR(test.putPipe(*pipe));
+
+    // putPipe's endInstance pass ran inside the request's binding (R396), as
+    // its calls did, never as the explicit none; and only for the pass
+    REQUIRE(endedIn == std::vector<Text>{Text{binding}});
+    REQUIRE(egress::currentBinding().empty());
     REQUIRE_NO_ERROR(test.disconnect());
 }

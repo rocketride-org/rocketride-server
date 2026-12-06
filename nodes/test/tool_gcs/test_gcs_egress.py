@@ -136,6 +136,23 @@ def test_a_pipe_that_stored_adc_is_refused_with_rods_sentence(definition):
     assert [entry['message'] for entry in result.errors] == [ADC_REFUSED]
 
 
+def test_a_pipe_saved_before_the_conversion_with_no_auth_type_ran_on_adc_and_is_refused(definition):
+    """ADC was authType's default, never written: a key file stored with no authType was ignored for ADC."""
+    saved = {'serviceAccountKey': '{"private_key": "k"}', 'projectId': 'acme-prod', 'bucketName': 'docs'}
+    result, kept = _convert(definition, saved)
+
+    assert [entry['message'] for entry in result.errors] == [ADC_REFUSED]
+    # Refused, the pipe is left as saved
+    assert kept == saved
+
+
+def test_a_current_pipe_with_no_auth_type_is_not_judged_by_the_old_default(definition):
+    """No sign of a pipe saved before the conversion: it cannot be told from a new one (refused at start)."""
+    result, _ = _convert(definition, {'projectId': 'acme-prod', 'bucketName': 'docs'})
+
+    assert result.errors == []
+
+
 def test_a_service_account_pipe_drops_its_key_says_what_to_do_and_keeps_its_project(definition):
     saved = {'authType': 'service_account', 'serviceAccountKey': '{"private_key": "k"}', 'projectId': 'acme-prod'}
     result, kept = _convert(definition, {**saved, 'bucketName': 'docs', 'prefix': 'data'})

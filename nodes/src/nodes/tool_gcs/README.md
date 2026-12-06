@@ -128,9 +128,18 @@ list) fails with the proxy's own sentence, which never names the key.
 **Application Default Credentials are not supported.** The engine host's own
 Google identity is not a connection, and a node no longer holds credentials. A
 pipe saved with `authType: adc` is refused when it is converted, saying so;
-create a Google Cloud Storage connection with a service account key instead. A
-pipe saved with a service account key in the node's settings converts with a
-notice saying to make the connection from that key file.
+create a Google Cloud Storage connection with a service account key instead.
+Application Default Credentials were also the Authentication Type's default,
+which was never written to the pipe, so a pipe saved before the change that
+stores no `authType` is refused the same way: an old profile, or a service
+account key stored with no `authType` (the old node ignored that key and ran on
+Application Default Credentials). A pipe that shows no sign of its age (no
+`authType`, no key, a current shape) cannot be told from a pipe saved after the
+change: it converts with no message and is refused at start for having no
+connection chosen for the node, naming the node. Only a pipe saved with
+`authType: service_account` and a service account key in the node's settings
+converts, with a notice saying to make the connection from that key file; the
+key is dropped from the node.
 
 **An emulator or a private endpoint** is the connection's **Custom endpoint**,
 which may carry a base path. `STORAGE_EMULATOR_HOST` and `API_ENDPOINT_OVERRIDE`

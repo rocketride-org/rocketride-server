@@ -70,11 +70,17 @@
 		// is the key); projectId stays
 		"dropped": ["authType", "serviceAccountKey"],
 		// Rod's ruling (2026-12-03): Application Default Credentials (the engine
-		// host's own identity) are not supported, and fail loudly
+		// host's own identity) are not supported, and fail loudly. ADC was
+		// authType's default, never written ("absent"): a pipe saved before the
+		// conversion (an old shape, or one still holding a dropped key, such as a
+		// key file stored with no authType, which the old node ignored for ADC)
+		// that stores no authType is refused as one that stored adc; one with
+		// neither signal is refused at start for having no connection
 		"refuse": [
 			{
 				"key": "authType",
 				"in": ["adc"],
+				"absent": "adc",
 				"message": "this node used the engine host's own Google credentials (ADC), which a node no longer holds; create a Google Cloud Storage connection with a service account key and choose it (Settings > Agent Connections)"
 			}
 		],
