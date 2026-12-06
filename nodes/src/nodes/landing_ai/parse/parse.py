@@ -24,35 +24,44 @@
 import traceback
 from typing import Any, Dict, List, Optional, Tuple
 
+from ai.common.egress_chat import sanitize_provider_message
 from ai.common.utils import guess_filename
 from rocketlib import debug, warning, error
 
-from ..landing_ai_base import build_client, resolve_api_key
+from ..landing_ai_base import build_client, first_use_failure
 
 
 class Parser:
     """Wraps the ADE ``parse`` API: document bytes -> (Markdown text, tables)."""
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
-        """Build the parser from the control's config (api_key, region).
+    def __init__(self, provider: str, bag: Dict[str, Any], credential: Any, http_client: Any):
+        """
+        Build the parser on the control's connection at the egress proxy.
 
         ``model`` is a per-call parameter: ``parse()`` takes it from the caller.
+        The key and the region are the connection's, so the config holds neither.
+
+        Args:
+            provider: The node's logical type.
+            bag: The endpoint bag.
+            credential: The node's connection at the proxy (``self.server.credential()``).
+            http_client: The control's httpx client carrying the proxy's hooks
+                (``ai.egress.sdk.sdk_http_client``), shared by every parse's client.
         """
         self.bag = bag
 
-        # The control's config: the key and the region (a schema enum with a default)
-        config = connConfig
-        self._api_key: Optional[str] = resolve_api_key(config)
-        self._region: str = config['region']
+        # The connection's URL at the proxy and the client the SDK sends through; no key is in either
+        self._credential = credential
+        self._http_client = http_client
 
-        debug(f'Landing.ai Parse: initialized (region={self._region}, api_key={"set" if self._api_key else "not set"})')
+        debug('Landing.ai Parse: initialized on its connection')
 
     def parse(self, file_data: bytes, model: str, file_name: Optional[str] = None) -> Tuple[str, List[str]]:
         """Parse ``file_data`` with ADE -> (markdown, tables).
 
-        Returns ("", []) when no key is configured or the document is empty; a
-        parse failure is logged and re-raised. ADE infers the type from
-        ``file_name``; a name is sniffed from the bytes when absent.
+        Returns ("", []) when the document is empty; a parse failure is logged
+        and re-raised. ADE infers the type from ``file_name``; a name is sniffed
+        from the bytes when absent.
 
         Args:
             file_data: The document's bytes.
@@ -61,10 +70,14 @@ class Parser:
 
         Returns:
             The Markdown text and the Markdown of every table chunk.
+
+        Raises:
+            ValueError: The egress proxy refused the call, or ADE refused the
+                connection's key, could not be reached, or answered with any
+                other HTTP error (one sentence naming the connection as the place
+                to fix it, or the status; the SDK's error is its cause).
+            Exception: Any other failure, as the SDK raised it.
         """
-        if not self._api_key:
-            error('Landing.ai Parse: no API key configured')
-            return '', []
         if not file_data:
             debug('Landing.ai Parse: empty document data; nothing to parse')
             return '', []
@@ -74,13 +87,22 @@ class Parser:
             file_name = guess_filename(file_data, 'pdf')
 
         try:
-            client = build_client(self._api_key, self._region)
+            # A fresh ADE client per parse (safe concurrency); every one sends through the one httpx client
+            client = build_client(self._credential, self._http_client)
             debug(f'Landing.ai Parse: calling client.parse() ({len(file_data)} bytes, name={file_name})')
             response = client.parse(document=(file_name, file_data), model=model)
             return self._map_response(response)
         except Exception as e:  # noqa: BLE001 — log, then re-raise so the failure isn't silently empty
-            error(f'Landing.ai Parse: error parsing document: {e}')
-            debug(f'Landing.ai Parse: traceback: {traceback.format_exc()}')
+            # The proxy's refusal and every ADE answer and connection failure is said
+            # in one sentence naming the connection or the status; the error log line
+            # names only the classification, the SDK's own text goes to the debug log
+            # sanitized (its type named) and stays on the raised error's cause
+            failure = first_use_failure('Landing.ai Parse', e)
+            error(f'Landing.ai Parse: error parsing document ({failure[0] if failure else type(e).__name__})')
+            debug(f'Landing.ai Parse: error parsing document ({type(e).__name__}): {sanitize_provider_message(str(e))}')
+            debug(f'Landing.ai Parse: traceback (frames only): {"".join(traceback.format_tb(e.__traceback__))}')
+            if failure is not None:
+                raise ValueError(failure[1]) from e
             raise
 
     def _map_response(self, response: Any) -> Tuple[str, List[str]]:

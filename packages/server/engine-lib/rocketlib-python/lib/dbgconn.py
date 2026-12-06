@@ -31,5 +31,15 @@
 import sys
 import rocketlib
 
+# The engine's metrics bind first, as ai.node binds them (R389): the engine
+# starts no pipeline task until they are bound. Guarded: this debug entry
+# also runs engine commands that need no ai at all, where ai (its web
+# package's dependencies, psutil) may not be installed, or their install
+# may fail (depends raises more than ImportError)
+try:
+    import ai.web.metrics  # noqa: F401
+except Exception as e:
+    print(f'dbgconn: ai.web.metrics is not importable ({e}); a pipeline task will refuse to start', file=sys.stderr)
+
 # Call the engine to process any other commands
 rocketlib.processArguments(sys.argv)

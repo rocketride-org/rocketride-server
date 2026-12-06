@@ -73,8 +73,8 @@
 		// as rrext_credentials create takes them
 		//
 		"connection": {
-			"fields": { "url": "http://localhost:6333", "scopes": ["ROCKETRIDE"] },
-			"secretFields": { "apikey": "test-key" } // gitleaks:allow (a dummy key: the local test Qdrant has no auth)
+			// No key: the local test Qdrant takes none, and the connection sends none
+			"fields": { "url": "http://localhost:6333", "scopes": ["ROCKETRIDE"] }
 		},
 		"cases": [
 			{
@@ -146,20 +146,22 @@
 	// Required:
 	//     Defines the fields shown in the node's config panel, in order
 	//
-	"properties": [{ "base": "vector.score", "param": true }, "vector.collection", "qdrant.serverName"],
+	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "qdrant.serverName"],
 	//
 	// Optional:
 	//     The connection this node reaches Qdrant with: a keyring connection
 	//     of the shared "qdrant" type (core/services.credentials.json), which
-	//     holds the server's URL, its API key and the collections it may
-	//     reach. The node's config names none: each level (a person, a team,
-	//     the workspace) chooses one for the node. The collection is the
-	//     node's scope, so it is configuration, never a per-call parameter,
-	//     and the connection must list it.
+	//     holds the server's URL, its API key (if it takes one) and the
+	//     collections it may reach. The node's config names none: each level
+	//     (a person, a team, the workspace) chooses one for the node. The
+	//     collection is chosen per call, as before the connection existed
+	//     (a parameter, never a tool argument): the node is granted every
+	//     collection its connection lists, and the proxy refuses a request
+	//     for any other.
 	//
 	"credentials": {
 		"type": "qdrant",
-		"scopes": [{ "field": "collection" }]
+		"scopes": [{ "field": "collection", "perCall": true }]
 	},
 	"legacy": {
 		"selector": "profile",

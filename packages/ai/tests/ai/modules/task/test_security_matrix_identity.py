@@ -910,9 +910,12 @@ async def test_s13_dev_launch_requires_a_developer_id():
         )
     assert err.value.code == TaskError.INVALID_ARGUMENT
     assert err.value.field == 'developerId'
+    # What the account LACKS, on the wire: a client tells this refusal apart
+    # by it, never by the field (a malformed developer segment names it too)
+    assert err.value.wire_fields() == {'field': 'developerId', 'requires': 'developerId'}
     message = str(err.value)
     assert message.startswith('Running a pipeline requires a registered developer id')
-    assert 'Deploy tab' in message
+    assert 'Rocket Builder or the VS Code extension' in message
     assert 'rocketride app developer register <id>' in message
     assert 'register_developer(id)' in message
     assert 'rrext_' not in message

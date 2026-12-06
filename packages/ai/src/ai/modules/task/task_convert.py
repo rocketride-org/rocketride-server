@@ -65,7 +65,10 @@ Per component, in order:
        keys before the branch is chosen (``auth: {enabled: true}`` drives the
        ``auth`` selector like ``auth.enabled`` would). An open group (no
        declared members) is placed whole. A key of a switched-away branch stays
-       under that branch, as does an inactive block that names a real branch.
+       under that branch, as does an inactive block that names a real branch,
+       its keys dropped, renamed and placed by the same rules, and any key it
+       holds that the schema has no place for removed: one warning names
+       every key removed from such blocks (an old ``apikey`` among them).
     5. DROP AND WARN. ``legacy.dropped`` keys (bare or profile-qualified) and
        profile metadata go silently; so do the old editor's stamps and the
        deleted combo sub-blocks (with a warning); a constant keeps its marker
@@ -80,6 +83,13 @@ Before any of that, ``legacy.refuse`` (E3a): a node that now reaches only its
 provider's own API refuses, with its own fixed message, a stored config saved
 against another endpoint (a self-hosted profile, a custom server URL), current
 or old, rather than dropping the endpoint and running on the provider.
+
+In every shape, a key ``legacy.dropped`` drops that the pipe holds encrypted
+(a path its ``secureParameters.secure`` lists, which the engine restores
+into the node's config at a run) leaves that list, named in the same
+``removed`` warning, with one notice to make a connection with the key and
+rotate it. The whole block goes unless a secret the node still declares is
+left in it (``_strip_secure_paths``).
 
 After it, ``legacy.scopeFromPaths`` (E5 D2): a store node whose credential
 scope is a field of its own (``containers``, ``buckets``) has that field
@@ -105,10 +115,12 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 from .address import SEGMENT_PATTERN
+from .pipeline import ALLOWED_ENV_PREFIX
+from .pipeline import PLACEHOLDER as ENV_PLACEHOLDER
 
 # ============================================================================
 # Constants
@@ -227,6 +239,30 @@ class _Plan:
                 names.update(leaves)
         return names
 
+    def declares(self, path: str) -> bool:
+        """
+        Whether the schema has a place at ``path``, as the resolver reads a stored key.
+
+        A place is a leaf or a selector at that path, a branch's block (at its
+        selector's level, as the resolver keeps them), or a group or block that
+        leads to one of them. A stored key at any other path is the resolver's
+        ``unknown config key``, under a selected branch or not.
+
+        Args:
+            path: A dotted path of the stored config.
+
+        Returns:
+            True when the resolver accepts a stored key at ``path``.
+        """
+        places = {leaf.path for leaf in self.root_leaves.values()}
+        for selector in self.selectors:
+            places.add(selector.path)
+            level = selector.path.rsplit('.', 1)[0] + '.' if '.' in selector.path else ''
+            for branch, leaves in selector.branches.items():
+                places.add(f'{level}{branch}')
+                places.update(leaf.path for leaf in leaves.values())
+        return path in places or any(place.startswith(f'{path}.') for place in places)
+
     def elsewhere(self, short: str, choices: Mapping[str, Optional[str]]) -> List[_Leaf]:
         """The leaves named ``short`` in branches that were NOT chosen (a switched-away block's keys)."""
         found: List[_Leaf] = []
@@ -342,6 +378,144 @@ def _get_path(tree: Mapping[str, Any], path: str) -> Any:
     return node
 
 
+def _strip_secure_paths(
+    config: Mapping[str, Any],
+    dropped_paths: Iterable[str],
+    kept_secret_paths: Iterable[str],
+    declared_paths: Optional[Iterable[str]] = None,
+) -> Tuple[Dict[str, Any], List[str]]:
+    """
+    A config less the dropped keys its ``secureParameters`` block holds encrypted, and their paths.
+
+    The engine's encrypt moves each ``"secret": true`` value out of the stored
+    config into ``secureParameters`` (``{"secure": [<paths>], "token": ...}``),
+    and its decrypt restores EVERY listed path into the node's config before
+    the node starts. The resolver skips the block, so a key the node dropped
+    while the pipe held it encrypted would come back at the run: an unknown
+    config key to a node that reads its config, a stale secret in the raw
+    config of one that does not. A listed path is dropped as a plaintext key
+    is (``_Component._is_dropped``): when ``dropped_paths`` names it whole
+    (bare or profile-qualified) or by its last segment. A path the schema
+    still declares secret is never dropped, whatever its name.
+
+    A listed path is held by the schema when it is a declared setting's, or
+    holds one or sits inside one (``auth`` and ``auth.password``, either way
+    round): the engine restores a listed path whole at its nesting, so an
+    object leaf the schema now declares as a group of settings, or a group
+    setting it now declares inside one object leaf, keeps its saved value.
+    A held path the schema does not declare exactly is removed only when
+    ``legacy.dropped`` names it whole (an old object shape the node retired,
+    objstore's ``include.path`` inside today's ``include`` array); its last
+    segment, or its being undeclared, does not remove it. A path the schema
+    declares exactly is never removed.
+
+    A kept container is restored whole, so a member it holds that the node
+    retired (an encrypted ``auth`` holding ``auth.password`` beside today's
+    ``auth.user``) comes back with it: the ciphertext cannot be edited here,
+    and dropping the container would lose the members the node still takes.
+    Restoring only the declared members of a restored object is the
+    engine's decrypt's to do (F26). No shipped node has a secret object leaf.
+
+    A listed path the schema no longer declares at all, and that
+    ``legacy.dropped`` does not name, goes too and is returned with the
+    dropped ones, so the warning names it: restored at a run it would be an
+    unknown config key.
+
+    When no path the schema still declares (a secret, or a setting it no
+    longer marks secret) is left in the list, the whole block goes, token
+    and list: nothing in it is the node's any more. Otherwise the block stays
+    with only the removed paths taken out of its list, so a still-declared
+    setting keeps its value; the token is ciphertext and cannot be rewritten
+    here, and the decrypt restores only what the list names.
+
+    Args:
+        config: A component's config, as it will be written.
+        dropped_paths: The keys the node dropped, as ``legacy.dropped`` lists
+            them (bare, or ``<profile>.<key>``).
+        kept_secret_paths: The paths of every ``"secret": true`` setting the
+            node's schema still declares (``_Component.secret_paths``).
+        declared_paths: The paths of every setting the node's schema still
+            declares, secret or not (``_Component.declared_paths``); None
+            treats only the secret ones as declared.
+
+    Returns:
+        ``(the config, a new dict when anything was removed; the removed
+        paths, in the list's order)``. A config with no well-formed block, or
+        none of whose listed paths is removed, comes back as given with no
+        paths.
+    """
+    # Step 1: a block the engine would read: an object with a list of paths
+    block = config.get('secureParameters')
+    if not isinstance(block, Mapping) or not isinstance(block.get('secure'), list):
+        return dict(config), []
+    # A malformed list (an entry that is no path) is left as stored: the engine's decrypt names it
+    if not all(isinstance(path, str) and path for path in block['secure']):
+        return dict(config), []
+    dropped = {name for name in dropped_paths if isinstance(name, str)}
+    kept = set(kept_secret_paths)
+    declared = kept | (set(declared_paths) if declared_paths is not None else set())
+
+    def held(path: str) -> bool:
+        # A declared setting's path, one that holds a declared setting, or one inside a declared setting
+        return path in declared or any(d.startswith(path + '.') or path.startswith(d + '.') for d in declared)
+
+    # Step 2: the listed paths the node dropped, matched as a plaintext key is, and
+    # those the node no longer declares at all (an unknown key at a run)
+    listed = block['secure']
+    stripped = [
+        path
+        for path in listed
+        if isinstance(path, str)
+        and path not in declared
+        and (path in dropped or (not held(path) and (path.split('.')[-1] in dropped or declared_paths is not None)))
+    ]
+    if not stripped:
+        return dict(config), []
+
+    # Step 3: the block goes whole unless a setting the node still declares is left in it
+    out = copy.deepcopy(dict(config))
+    remaining = [path for path in listed if path not in stripped]
+    if any(held(path) for path in remaining):
+        out['secureParameters'] = {**copy.deepcopy(dict(block)), 'secure': remaining}
+    else:
+        del out['secureParameters']
+    return out, stripped
+
+
+#: What a conversion says of the encrypted secrets it removed (``_strip_secure_paths``),
+#: naming the settings, never a value. The block went whole: nothing of it is stored.
+_SECURE_REMOVED = (
+    '{provider} no longer holds {keys}: make a {connection} connection with that key and choose it for this '
+    'node (Settings > Agent Connections), and rotate the key if this pipe was shared'
+)
+
+#: The same, when the block stays for a secret the node still has: the token cannot be
+#: rewritten here, so the old value stays in it until the engine encrypts the pipe again.
+_SECURE_KEPT = (
+    _SECURE_REMOVED + '. The old value stays, encrypted and unused, in the stored pipe until the pipe is saved again'
+)
+
+
+def _secure_notices(provider: str, connection: str, config: Mapping[str, Any], stripped: List[str]) -> List[str]:
+    """
+    The one notice for the encrypted secrets a component's conversion removed, or none.
+
+    Args:
+        provider: The component's provider.
+        connection: The connection type the node takes now (its service's
+            ``credentials.type``), else its provider.
+        config: The component's config after ``_strip_secure_paths``.
+        stripped: The paths it removed.
+
+    Returns:
+        ``[the notice]``, or ``[]`` when nothing was removed.
+    """
+    if not stripped:
+        return []
+    message = _SECURE_KEPT if 'secureParameters' in config else _SECURE_REMOVED
+    return [message.format(provider=provider, keys=', '.join(stripped), connection=connection)]
+
+
 #: What a path's first segment cannot hold to be derived as a scope name: a
 #: wildcard (``*``, ``?``, ``[``), a placeholder (``${...}``), a scheme or a
 #: drive (``s3://``, ``C:\``), or whitespace at either edge; nor can it be
@@ -389,6 +563,95 @@ def _endpoint_text(value: Any) -> str:
     return str(value).strip().rstrip('/').lower() if value is not None else ''
 
 
+def _list_item_host(item: str) -> bool:
+    """
+    Whether one item of a URL list names a host and port alone, so it is a URL of its own.
+
+    An item whose authority holds anything else (``user:p`` of
+    ``https://user:p,x://q@host``: a password that held ``,x://``) is the
+    start of a URL the split cut, so the text is not read as a list and the
+    whole value is cut to its last ``@``.
+
+    Args:
+        item: One item, which starts with a scheme.
+
+    Returns:
+        True when its authority is ``host[:port]``.
+    """
+    try:
+        netloc = urlsplit(item).netloc
+    except ValueError:
+        return False
+    return bool(_HOST_PORT.fullmatch(netloc))
+
+
+def _last_at_may_be_query(rest: str) -> bool:
+    """
+    Whether the last ``@`` after a URL's ``://`` may sit in its query or fragment rather than end its userinfo.
+
+    Cutting to that ``@`` would then name query text as the host
+    (``https://host/v1?token=a@secret`` named ``https://secret``). Only a
+    ``?`` or ``#`` before it can open a query or fragment. It still ends the
+    userinfo when it is the only ``@`` and what comes before the first ``/``,
+    ``?`` or ``#`` is a user and the start of a password that is no port
+    (``user:p?secret@host``): that text is no authority of its own, so the
+    ``?`` is the password's.
+
+    Args:
+        rest: The text after the ``://``, holding at least one ``@``.
+
+    Returns:
+        True when the ``@`` cannot be told from a query's or a fragment's.
+    """
+    before = rest[: rest.rfind('@')]
+    if '?' not in before and '#' not in before:
+        return False
+    authority = re.split(r'[/?#]', rest, maxsplit=1)[0]
+    # A ${...} in the authority (a port or a host from the environment) is no password: the '@' after
+    # the '?' or '#' may then be the query's, and cannot be told from a password's
+    if '${' in authority:
+        return True
+    password_start = bool(_USER_PASSWORD_START.fullmatch(authority)) and not _HOST_PORT.fullmatch(authority)
+    return not (rest.count('@') == 1 and password_start)
+
+
+#: A host name as ``hostNotUnder`` accepts one: dot-separated labels of
+#: letters, digits, hyphens and underscores, lower case.
+_HOST_NAME = re.compile(r'[a-z0-9_-]+(\.[a-z0-9_-]+)*')
+
+
+def _host_under(text: str, domains: List[str]) -> bool:
+    """
+    Whether a URL's host is one of the domains or under one (``legacy.refuse``'s ``hostNotUnder``).
+
+    The host is what ``urlsplit`` reads after any userinfo, so
+    ``https://<domain>@evil.io`` is evil.io's. It must be a plain host name:
+    ``urlsplit`` keeps a backslash or a percent sign inside the host, where a
+    browser-style parser ends the host at the backslash
+    (``https://evil.io\\x.<domain>`` is evil.io's there), so a host holding
+    anything but letters, digits, hyphens, underscores and dots is never
+    under a domain. An IP literal is under none either.
+
+    Args:
+        text: The stored value as ``_endpoint_text`` gives it (trimmed, lower case).
+        domains: The provider's domains, lower case, without a trailing dot.
+
+    Returns:
+        True when the value parses as a URL with a host that is a domain or a
+        subdomain of one; False for anything else (no scheme or host, a
+        ``${...}``, an unparsable URL, a look-alike such as ``evil-<domain>``,
+        a host that is no plain host name).
+    """
+    try:
+        host = urlsplit(text).hostname or ''
+    except ValueError:
+        return False
+    host = host.rstrip('.')
+    if not _HOST_NAME.fullmatch(host):
+        return False
+    return any(host == domain or host.endswith(f'.{domain}') for domain in domains)
+
+
 def _named_value(value: Any) -> str:
     """
     A stored value as a ``legacy.warn`` message names it: trimmed, and a URL without what could be a secret.
@@ -402,6 +665,17 @@ def _named_value(value: Any) -> str:
     never by its contents. Any other value (a region, a ``${...}``) is named
     as written.
 
+    Several URLs in one value never carry a later one's userinfo out. Read
+    as one URL, ``http://a,http://user:secret@b`` has the host ``a,http:``
+    and the path ``//user:secret@b``, so stripping the host's userinfo alone
+    named the second URL's password. A comma-separated list whose every item
+    starts with a scheme (an ArangoDB cluster's coordinators) is named URL by
+    URL; and whatever is left, a list run together with spaces included,
+    loses the userinfo after every ``://``. A comma inside one URL (in its
+    query or fragment) never makes part of it stand alone, and an ``@`` that
+    may be a query's or a fragment's never makes what follows it the host:
+    when it cannot be told from a password's, the fixed marker is named.
+
     Args:
         value: The stored value.
 
@@ -413,12 +687,44 @@ def _named_value(value: Any) -> str:
     if isinstance(value, (list, tuple, set)):
         return _LIST_VALUE
     text = str(value).strip() if value is not None else ''
+    items = [item for item in re.split(r'[\s,]+', text) if item]
+    # Never a list when an '@' follows a '://' anywhere: a password holding ",<scheme>://" may put
+    # its '@' in what reads as a later item's path (https://user:123,x://h2/p@host/db)
+    scheme_at = text.find('://')
+    userinfo_somewhere = scheme_at > 0 and '@' in text[scheme_at + 3 :]
+    # Never a list when an item but the last opens a query or fragment: the separator after it may be
+    # that query's own text (https://host/v1?key=sk-123,https://sk-456), never a boundary to trust
+    query_inside = any('?' in item or '#' in item for item in items[:-1])
+    if (
+        len(items) > 1
+        and not userinfo_somewhere
+        and not query_inside
+        and all(_URL_SCHEME.match(item) and _list_item_host(item) for item in items)
+    ):
+        return ','.join(_named_value(item) for item in items)
+    # The userinfo goes BEFORE the URL is parsed: a '/', '?' or '#' inside a password
+    # (https://user:pa/ss@host) ends urlsplit's host early, so splitting on its '@'
+    # stripped nothing. Everything between '://' and the LAST '@' is cut first, unless that '@'
+    # may be a query's or a fragment's: what follows it is then never named as the host
+    scheme_end = text.find('://')
+    if scheme_end > 0 and '@' in text[scheme_end + 3 :]:
+        rest = text[scheme_end + 3 :]
+        if _last_at_may_be_query(rest):
+            return _UNPARSABLE_URL
+        # A whole authority before the first '/' and an '@' after it (https://host.example/team@site): that '@'
+        # is the path's or a password's holding a '/', which cannot be told apart, so no host is chosen
+        slash = rest.find('/')
+        if 0 <= slash < rest.rfind('@') and _AUTHORITY.fullmatch(rest[:slash]):
+            return _UNPARSABLE_URL
+        text = text[: scheme_end + 3] + rest.rsplit('@', 1)[1]
     try:
         parts = urlsplit(text)
     except ValueError:
         return _UNPARSABLE_URL
     if parts.scheme and parts.netloc:
-        return urlunsplit((parts.scheme, parts.netloc.rsplit('@', 1)[-1], parts.path, '', ''))
+        named = _USERINFO.sub('', urlunsplit((parts.scheme, parts.netloc.rsplit('@', 1)[-1], parts.path, '', '')))
+        # Never a value in which an '@' remains: what is left of a userinfo cannot be told apart
+        return _UNPARSABLE_URL if '@' in named else named
     if '@' in text or '?' in text or '#' in text:
         return _UNPARSABLE_URL
     return text
@@ -426,6 +732,23 @@ def _named_value(value: Any) -> str:
 
 #: What a warning names in place of a URL-like value that cannot be parsed (and so cannot be redacted).
 _UNPARSABLE_URL = '(a URL that could not be parsed; open the pipe to see it)'
+
+#: The start of a URL with a scheme (``http://``): an item of a comma-separated URL list starts so.
+_URL_SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*://')
+
+#: A URL's host and port alone, no userinfo: what each item of a URL list must hold. A password
+#: holding ",<scheme>://" (https://user:p,x://q@host) splits into items whose first has none
+_HOST_PORT = re.compile(r'(\[[0-9A-Fa-f:.]+\]|[^@:/\[\]\s]+)(:[0-9]*)?')
+
+#: A URL's whole authority: userinfo with no '/', '?' or '#' in it, if any, then a host and port (:data:`_HOST_PORT`)
+_AUTHORITY = re.compile(r'(?:[^@/?#\s]*@)?' + _HOST_PORT.pattern)
+
+#: A user, a ':' and what may start a password, up to a '/', '?' or '#' inside it (``user:p`` of
+#: ``https://user:p?secret@host``): with no port there, it is no authority of its own
+_USER_PASSWORD_START = re.compile(r'[^@:/?#\[\]\s]+:[^@/?#\s]*')
+
+#: The userinfo right after a ``://`` anywhere in a named value (``user:secret@``), up to its last ``@``.
+_USERINFO = re.compile(r'(?<=://)[^/?#\s]*@')
 
 #: What a warning names in place of an object or a list value, whose contents it never prints.
 _OBJECT_VALUE = '<object>'
@@ -469,6 +792,164 @@ def _values_named(config: Mapping[str, Any], key: str, active: Set[str]) -> List
         elif isinstance(value, dict) and name in active:
             found.extend(inner for inner_name, inner in value.items() if inner_name == key)
     return found
+
+
+#: The node field a converted store node pins its old endpoint key in (O14/A9, ``legacy.stateKey``).
+STATE_KEY_FIELD = 'stateKey'
+
+#: The members a ``legacy.stateKey`` rule has.
+STATE_KEY_RULE_MEMBERS = frozenset({'key', 'store', 'storeWhenEmpty', 'requires'})
+
+#: A placeholder of a ``legacy.stateKey`` template: ``{path}`` or ``{path|default}`` reads the stored
+#: config at ``path`` (the default when the key is absent), ``{=field}`` is a connection field the server
+#: fills at a run (``task_credentials.fill_state_key``).
+_STATE_PLACEHOLDER = re.compile(r'\{(=?)([^{}|]+)(?:\|([^{}]*))?\}')
+
+#: The ports a store's address is the same with and without.
+_DEFAULT_PORTS = frozenset({'80', '443'})
+
+
+def store_pattern(address: str) -> str:
+    """
+    A store's address as the ``stateKey`` store rule compares it: ``host[:port][/path]``, the host lower case.
+
+    The scheme and a port it implies (80, 443) are dropped: the old node chose
+    its scheme from ``useSSL`` and a connection's endpoint always names one, so
+    only the host and an explicit other port say which store it is. A base
+    path stays, as written, its trailing slashes trimmed and a root path
+    dropped: an S3 store off AWS may sit at one (MinIO behind a proxy at
+    ``/live``), and the relay sends every request under it
+    (``AwsSigV4Signer.check_origin``), so ``/archive`` on the same host is
+    another store (CodeRabbit T24 on #3745). The query and fragment go.
+
+    Args:
+        address: A URL (``https://s3.example.com:9000/``), or a bare host or ``host:port``.
+
+    Returns:
+        The pattern, or '' when the address names no host.
+    """
+    text = address.strip()
+    if not text:
+        return ''
+    try:
+        # A malformed address (an unmatched '[' raises in urlsplit itself, a port that is not
+        # a number in .port) names no store
+        parts = urlsplit(text if '//' in text else f'//{text}')
+        host, port = (parts.hostname or '').lower(), parts.port
+    except ValueError:
+        return ''
+    # A fully qualified name's one trailing dot names the same host (s3.us-east-1.amazonaws.com.)
+    host = host[:-1] if host.endswith('.') else host
+    if not host:
+        return ''
+    authority = f'{host}:{port}' if port is not None and str(port) not in _DEFAULT_PORTS else host
+    return authority + parts.path.rstrip('/')
+
+
+#: The domains S3's service endpoints sit under. A ``stateKey`` store pattern that is one of them as a suffix
+#: (``storeWhenEmpty``: the old node with no url reached AWS) holds only for a host :data:`_S3_SERVICE_ENDPOINT`
+#: names, never for any other host AWS serves.
+_AWS_SUFFIXES = frozenset({'.amazonaws.com', '.amazonaws.com.cn'})
+
+#: An S3 service endpoint's host, the only kind the old node's AWS default reached: ``s3``, ``s3-fips`` or
+#: ``s3-external-1``, optionally ``.dualstack``, then ``.<region>`` or the legacy ``-<region>`` (none for the global
+#: ``s3.amazonaws.com``), under amazonaws.com or amazonaws.com.cn; or an S3 interface endpoint (PrivateLink,
+#: ``bucket.vpce-<id>.s3.<region>.vpce.amazonaws.com``). A load balancer, an EC2 name, an access point or a bucket's
+#: own virtual host is none of these, whatever its first label says.
+_S3_SERVICE_ENDPOINT = re.compile(
+    r'(?:s3|s3-fips|s3-external-1)(?:\.dualstack)?(?:[.-][a-z]{2}(?:-[a-z]+)+-\d+)?\.amazonaws\.com(?:\.cn)?'
+    r'|bucket\.vpce-[a-z0-9-]+\.s3\.[a-z]{2}(?:-[a-z]+)+-\d+\.vpce\.amazonaws\.com(?:\.cn)?'
+)
+
+
+def store_holds(store: str, pattern: str) -> bool:
+    """
+    Whether a ``stateKey`` store pattern holds for a connection's store (:func:`store_pattern`).
+
+    A pattern holds for the store it names exactly. One that starts with ``.``
+    holds for a store under that domain, except AWS's own domains: there it
+    holds only for an S3 service endpoint (:data:`_S3_SERVICE_ENDPOINT`),
+    the one kind of host the old node's AWS default reached, so a host of
+    the caller's own naming under amazonaws.com (a load balancer called
+    ``s3-x``) keeps no old key.
+
+    Args:
+        store: The connection's store, ``host`` or ``host:port``.
+        pattern: One of the pin's store patterns.
+
+    Returns:
+        True when the pattern holds.
+    """
+    if not isinstance(pattern, str) or not pattern or not store:
+        return False
+    if store == pattern:
+        return True
+    if not pattern.startswith('.') or not store.endswith(pattern):
+        return False
+    return pattern not in _AWS_SUFFIXES or bool(_S3_SERVICE_ENDPOINT.fullmatch(store))
+
+
+def _run_filled(value: Any) -> bool:
+    """
+    Whether a stored value is text whose only braces are ``${ROCKETRIDE_*}`` references a run fills.
+
+    A run fills them with ``pipeline.resolve_pipeline_env``, the substitution
+    every node's config gets (``TaskControl.caller_config``), so the value the
+    old node ran with is the one a run makes from them again.
+
+    Args:
+        value: A value the stored config holds.
+
+    Returns:
+        True for text holding at least one such reference and no other brace.
+    """
+    if not isinstance(value, str):
+        return False
+    names = ENV_PLACEHOLDER.findall(value)
+    if not names or not all(name.startswith(ALLOWED_ENV_PREFIX) for name in names):
+        return False
+    rest = ENV_PLACEHOLDER.sub('', value)
+    return '{' not in rest and '}' not in rest
+
+
+def _state_template(template: Any, config: Mapping[str, Any], keep_references: bool = False) -> Optional[str]:
+    """
+    A ``legacy.stateKey`` template filled from the stored config; its ``{=field}`` placeholders are left for the server.
+
+    A path holds a string or nothing: anything else, or a string that holds a
+    brace (it could pass for a placeholder the server fills), makes no key.
+    With ``keep_references``, a value whose only braces are ``${ROCKETRIDE_*}``
+    references (:func:`_run_filled`) is kept as written, for a run to fill.
+
+    Args:
+        template: The rule's template.
+        config: The stored (old) config.
+        keep_references: Keep a run-filled value's references as written.
+
+    Returns:
+        The text, or None when the template is no string or a value cannot be read as one.
+    """
+    if not isinstance(template, str):
+        return None
+    failed = False
+
+    def fill(match: 're.Match[str]') -> str:
+        nonlocal failed
+        connection, path, default = match.group(1), match.group(2), match.group(3)
+        if connection:
+            return match.group(0)
+        value = _get_path(config, path)
+        if value is None:
+            return default or ''
+        if keep_references and _run_filled(value):
+            return value
+        if not isinstance(value, str) or '{' in value or '}' in value:
+            failed = True
+            return ''
+        return value
+
+    text = _STATE_PLACEHOLDER.sub(fill, template)
+    return None if failed else text
 
 
 #: The members a ``legacy.scopeFromPaths`` rule has.
@@ -660,7 +1141,17 @@ class _Component:
         block; a dotted key is a path, see ``_values_named``), and either the
         values that are refused (``in``) or the only ones that are not
         (``notIn``; an empty value, the default, is never refused by it). Strings compare trimmed, case-insensitive and without a
-        trailing slash. Applies to a current config and an old one alike.
+        trailing slash. A provider whose every deployment has a host of its
+        own names its domains instead (``hostNotUnder``): a non-empty value is
+        refused unless it is a URL whose host is one of them or under one
+        (a value with no host, a ``${...}`` included, is refused). Applies to a
+        current config and an old one alike. A rule's ``absent`` is the value
+        the OLD node ran on when the key was not stored (its default, which
+        the editor never wrote): a config saved before the conversion (an old
+        shape, or a current one still holding a dropped key) that stores no
+        value for the key is judged as holding it. A config with neither
+        signal is not, since it cannot be told from one saved after the
+        node lost the key.
 
         Args:
             config: The stored config.
@@ -682,13 +1173,25 @@ class _Component:
             if not isinstance(key, str) or not isinstance(message, str):
                 continue
             refused_values, allowed_values = rule.get('in', []), rule.get('notIn', [])
-            if not isinstance(refused_values, list) or not isinstance(allowed_values, list):
+            domains = rule.get('hostNotUnder', [])
+            if not all(isinstance(values, list) for values in (refused_values, allowed_values, domains)):
                 continue
             refused = {_endpoint_text(value) for value in refused_values}
             allowed = {_endpoint_text(value) for value in allowed_values} if 'notIn' in rule else None
-            for value in _values_named(config, key, active):
+            under = [_endpoint_text(domain).rstrip('.') for domain in domains] if 'hostNotUnder' in rule else None
+            values = list(_values_named(config, key, active))
+            # "absent": what the OLD node ran on when the key was not stored (its default, never
+            # written). Read only for a config saved before the conversion: a current one without
+            # the key cannot be told from one saved after the node lost it
+            absent = rule.get('absent')
+            if not values and isinstance(absent, str) and absent.strip():
+                if self.is_old_shape(config) or self.current_less_dropped(config) is not None:
+                    values = [absent]
+            for value in values:
                 text = _endpoint_text(value)
                 if text in refused or (allowed is not None and text and text not in allowed):
+                    return message
+                if under is not None and text and not _host_under(text, under):
                     return message
         return None
 
@@ -703,9 +1206,14 @@ class _Component:
         (a dotted key is a path, see ``_values_named``),
         and a ``message`` in which ``{value}`` stands for the stored value
         (trimmed; a URL without its userinfo, query or fragment, see
-        ``_named_value``). One message per distinct non-empty value. Applies
-        to a current config and an old one alike, reading only the blocks
-        that take effect (``active_blocks``).
+        ``_named_value``). One message per distinct non-empty value. A rule
+        marked ``"secret": true`` is on a key that held a secret (a key the
+        node dropped for its connection): its message names nothing of the
+        value, so it holds no ``{value}``, and it is given once when the key
+        holds any non-empty value. It is how a notice reaches exactly the
+        pipes saved before a conversion when the only key they all hold is
+        the secret itself. Applies to a current config and an old one alike,
+        reading only the blocks that take effect (``active_blocks``).
 
         Args:
             config: The stored config.
@@ -721,7 +1229,15 @@ class _Component:
             if not isinstance(rule, dict):
                 continue
             key, message = rule.get('key'), rule.get('message')
-            if not isinstance(key, str) or not isinstance(message, str) or '{value}' not in message:
+            if not isinstance(key, str) or not isinstance(message, str):
+                continue
+            if rule.get('secret') is True:
+                # Never the value: the fixed message, once, when the key holds one
+                if '{value}' not in message and message not in found:
+                    if any(_named_value(value) for value in _values_named(config, key, active)):
+                        found.append(message)
+                continue
+            if '{value}' not in message:
                 continue
             for value in _values_named(config, key, active):
                 text = _named_value(value)
@@ -729,6 +1245,140 @@ class _Component:
                 if text and notice not in found:
                     found.append(notice)
         return found
+
+    def state_key(self, config: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        """
+        The old endpoint key a converted store node keeps (``legacy.stateKey``, O14/A9), or None.
+
+        A store node's endpoint key named both its delta state (the key store)
+        and the authority of every object URL it produced. The converted node
+        keys by its connection, so without this it would scan everything once
+        and every object would come out under a new URL. The rule rebuilds
+        the OLD key, byte for byte, from the old config's values: ``key`` is a
+        template (``{path}``, ``{path|default}``, and ``{=field}`` for a
+        connection field the server fills at a run), and ``store`` (else
+        ``storeWhenEmpty`` when it fills to nothing: the old node's default
+        store, AWS) says which store that key belongs to, as the patterns a
+        run's connection must match for the pin to hold. ``requires`` lists
+        the paths the old node refused to run without: a config missing one
+        never ran, so it has no old key to keep.
+
+        Args:
+            config: The stored (old) config.
+
+        Returns:
+            ``{"key": template, "store": [patterns]}``, or None when the node
+            has no rule, the rule is malformed, a required value is missing,
+            or a value it reads is no string.
+        """
+        rule = self.legacy.get('stateKey')
+        if not isinstance(rule, dict) or set(rule) - STATE_KEY_RULE_MEMBERS:
+            return None
+        required = rule.get('requires', [])
+        if not isinstance(required, list) or not all(isinstance(path, str) for path in required):
+            return None
+        if any(not isinstance(_get_path(config, path), str) or not _get_path(config, path) for path in required):
+            return None
+        key = _state_template(rule.get('key'), config)
+        store = _state_template(rule.get('store'), config)
+        if not key or store is None:
+            return None
+        if store_pattern(store):
+            patterns = [store_pattern(store)]
+        else:
+            fallback = rule.get('storeWhenEmpty')
+            if not isinstance(fallback, list) or not all(isinstance(entry, str) and entry for entry in fallback):
+                return None
+            patterns = [entry.lower() for entry in fallback]
+        return {'key': key, 'store': patterns}
+
+    def state_key_deferred(self, config: Mapping[str, Any]) -> Optional[Tuple[Dict[str, Any], str]]:
+        """
+        The old endpoint key kept for a run to finish, when a value it reads was set from a ``${ROCKETRIDE_*}`` variable.
+
+        The conversion cannot read the variable, but the old node never did
+        either: the server filled it (``resolve_pipeline_env``) before the
+        node made its key. A run fills it the same way, so the pin keeps the
+        reference as written, ``{"key": template}`` with no ``store``: a run
+        derives the store from the key it resolves, through this very rule
+        (``converter_pin``). While the variable holds the value it had, the
+        key is the old one, byte for byte; a changed value gives a new key,
+        and the old node would have rescanned too. Only when every value the
+        store template reads is one the key template reads too, so the
+        resolved key alone names the store.
+
+        Args:
+            config: The stored (old) config.
+
+        Returns:
+            ``(pin, path)``: the pin and the first path read from a variable;
+            None when :meth:`state_key` makes the pin itself, or no run can.
+        """
+        rule = self.legacy.get('stateKey')
+        if not isinstance(rule, dict) or set(rule) - STATE_KEY_RULE_MEMBERS:
+            return None
+        required = rule.get('requires', [])
+        # A malformed rule (a path that is not text) makes no pin, as state_key decides, never an error
+        if not isinstance(required, list) or not all(isinstance(path, str) for path in required):
+            return None
+        if any(not isinstance(_get_path(config, path), str) or not _get_path(config, path) for path in required):
+            return None
+        key_template, store_template = rule.get('key'), rule.get('store')
+        if not isinstance(key_template, str) or not isinstance(store_template, str):
+            return None
+
+        def read(template: str) -> List[str]:
+            return [match.group(2) for match in _STATE_PLACEHOLDER.finditer(template) if not match.group(1)]
+
+        if not set(read(store_template)) <= set(read(key_template)):
+            return None
+        filled = [path for path in read(key_template) if _run_filled(_get_path(config, path))]
+        key = _state_template(key_template, config, keep_references=True)
+        if not filled or not key or _state_template(store_template, config, keep_references=True) is None:
+            return None
+        return {'key': key}, filled[0]
+
+    def state_key_unread(self, config: Mapping[str, Any]) -> Optional[str]:
+        """
+        Why no old endpoint key could be kept for a config the old node did run with, or None.
+
+        A value the key or store template reads that holds a brace no run
+        fills (a placeholder the server would read as its own, a variable
+        outside ``ROCKETRIDE_*``) makes no pin (:func:`_state_template`), and
+        neither does :meth:`state_key_deferred`. The node then keys by its
+        connection: one full scan, and every object under a new URL. That is
+        said, never left silent.
+
+        Args:
+            config: The stored (old) config.
+
+        Returns:
+            The notice, naming the path; None when the node has no rule, the
+            old node never ran (a required value is missing), or every value
+            the templates read is readable.
+        """
+        rule = self.legacy.get('stateKey')
+        if not isinstance(rule, dict) or set(rule) - STATE_KEY_RULE_MEMBERS:
+            return None
+        required = rule.get('requires', [])
+        # A malformed rule (a path that is not text) makes no pin, as state_key decides, never an error
+        if not isinstance(required, list) or not all(isinstance(path, str) for path in required):
+            return None
+        if any(not isinstance(_get_path(config, path), str) or not _get_path(config, path) for path in required):
+            return None
+        for template in (rule.get('key'), rule.get('store')):
+            if not isinstance(template, str):
+                continue
+            for match in _STATE_PLACEHOLDER.finditer(template):
+                if match.group(1):
+                    continue
+                value = _get_path(config, match.group(2))
+                if isinstance(value, str) and ('{' in value or '}' in value):
+                    return (
+                        f'its old endpoint key was not kept: {match.group(2)} is set from a variable the conversion '
+                        'cannot read, so the node scans its store in full once and its objects get new URLs'
+                    )
+        return None
 
     # ---- scope from paths ---------------------------------------------------
 
@@ -836,8 +1486,20 @@ class _Component:
             ]
             return None, [], errors
 
-        # Step 4: none listed, so derive them, and say what was derived
+        # Step 4: none listed, so derive them, and say what was derived. More than the field
+        # holds is refused here, naming it, never left for the resolver to fail on (R322)
         derived = sorted({first for _, first in segments})
+        target = _root_array_leaf(self.plan, field_name)
+        most = target.descriptor.get('maxItems') if target is not None else None
+        if isinstance(most, int) and not isinstance(most, bool) and len(derived) > most:
+            return (
+                None,
+                [],
+                [
+                    f'the {source} paths name {len(derived)} {field_name} ({", ".join(derived)}), more than the '
+                    f'{most} {field_name} holds: split the pipe, or name fewer'
+                ],
+            )
         out = copy.deepcopy(dict(config))
         out[field_name] = derived
         named = ', '.join(_named_value(name) for name in derived)
@@ -991,8 +1653,10 @@ class _Component:
             value = user[key]
             if not isinstance(value, dict) or not value:
                 continue
-            if key in COMBO_BLOCKS or key.split('.')[-1] in leaves or key in self.profiles:
-                continue  # a block with its own meaning: a deleted combo, an object/open-group leaf, a profile
+            if key in COMBO_BLOCKS or key.split('.')[-1] in leaves or key in self.profiles or key in OWNED_KEYS:
+                # A block with its own meaning: a deleted combo, an object/open-group leaf, a
+                # profile, or the engine's secureParameters, which is copied as stored
+                continue
             del user[key]
             for inner, inner_value in value.items():
                 dotted = f'{key}.{inner}'
@@ -1113,6 +1777,19 @@ class _Component:
 
     # ---- place --------------------------------------------------------------
 
+    def secret_paths(self) -> Set[str]:
+        """The paths of every ``"secret": true`` setting the node's schema declares, root and branch alike."""
+        leaves = [*self.plan.root_leaves.values()]
+        leaves.extend(leaf for s in self.plan.selectors for branch in s.branches.values() for leaf in branch.values())
+        return {leaf.path for leaf in leaves if leaf.descriptor.get('secret') is True}
+
+    def declared_paths(self) -> Set[str]:
+        """The paths of every setting the node's schema declares, root and branch alike, secret or not, selectors too."""
+        leaves = [*self.plan.root_leaves.values()]
+        leaves.extend(leaf for s in self.plan.selectors for branch in s.branches.values() for leaf in branch.values())
+        # A selector is a setting too: a formerly encrypted one (a stored mode) keeps its value
+        return {leaf.path for leaf in leaves} | {selector.path for selector in self.plan.selectors}
+
     def _is_dropped(self, key: str, profile: Optional[str]) -> bool:
         short = key.split('.')[-1]
         return (
@@ -1127,6 +1804,50 @@ class _Component:
             for key, value in config.items()
             if key != profile and key in branch_names and key in self.profiles and isinstance(value, dict)
         }
+
+    def place_inactive_block(self, out: Dict[str, Any], name: str, block: Mapping[str, Any]) -> List[str]:
+        """
+        Write an old inactive block that names a new branch under that branch, less what has no place there.
+
+        The old node never read a block its profile did not select, so nothing
+        that ran depends on it; it is kept so switching back finds its values
+        (plan 5.6.2). Its keys pass through the rules the active block's do: a
+        profile's metadata goes silently, a ``legacy.dropped`` key goes (an old
+        ``apikey`` or ``serverbase``: a secret or an endpoint is never carried
+        into the converted pipe), and a ``legacy.renamed`` key takes its new
+        name (the LLM ``custom.model`` is ``customModel``). A key the schema
+        has no place for under the block goes too: the resolver rejects an
+        unknown key under any branch, selected or not, so keeping it would
+        fail the whole pipe over a block it never reads. Nothing in the block
+        is refused or named: ``legacy.refuse`` and ``legacy.warn`` read only
+        the blocks that take effect (``active_blocks``).
+
+        Args:
+            out: The converted config, written in place.
+            name: The block's name, an old profile's and a new branch's.
+            block: The block as stored.
+
+        Returns:
+            The paths (``<block>.<key>``) of the keys that went, other than
+            metadata, for the conversion's one warning naming them.
+        """
+        gone: List[str] = []
+        prefix = f'{name}.'
+        for key, value in block.items():
+            if key in PROFILE_METADATA:
+                continue
+            if self._is_dropped(key, name):
+                gone.append(f'{prefix}{key}')
+                continue
+            target, value = self._rename(key, value, name)
+            path = target if target.startswith(prefix) else f'{prefix}{target}'
+            if not self.plan.declares(path):
+                gone.append(f'{prefix}{key}')
+                continue
+            # Into the block by name: a branch name may hold a dot (`gpt-5.2`), which a path split would break
+            block_out = out.setdefault(name, {})
+            _set_path(block_out, path[len(prefix) :], copy.deepcopy(value))
+        return gone
 
     def convert(self, config: Mapping[str, Any]) -> Dict[str, Any]:
         """Convert one old-shape config to the new tree; errors and warnings accumulate on self."""
@@ -1144,8 +1865,11 @@ class _Component:
         # scope and the paths the pipe was saved with, never deriving a scope in place of the
         # saved one nor finding no paths where the pipe has some. Other defaults still go.
         # A second, different value landing on one of them is refused (scope_written)
+        # Only names: a field or from that is no string (a list) is a malformed rule, refused as
+        # one when the scope is read, never a TypeError here first (R322)
         rule = self.legacy.get('scopeFromPaths')
-        scope_arrays = {rule.get('field'), rule.get('from')} - {None} if isinstance(rule, dict) else set()
+        named = (rule.get('field'), rule.get('from')) if isinstance(rule, dict) else ()
+        scope_arrays = {name for name in named if isinstance(name, str)}
         scope_written: Dict[str, Any] = {}
 
         # Every selector whose chosen branch is not its default
@@ -1153,9 +1877,17 @@ class _Component:
             branch = choices.get(selector.name)
             if branch is not None and branch != selector.default:
                 _set_path(out, selector.path, branch)
-        # A switched-away block that names a real branch survives as it is (plan 5.6.2)
+        # A switched-away block that names a real branch survives (plan 5.6.2), less the keys
+        # that have no place under it: its old apikey and serverbase go as the active block's do,
+        # named in one warning, since the person never sees a block the pipe does not select
+        inactive_gone: List[str] = []
         for key, block in self.inactive_branch_blocks(config, profile).items():
-            out[key] = copy.deepcopy(block)
+            inactive_gone.extend(self.place_inactive_block(out, key, block))
+        if inactive_gone:
+            self.warnings.append(
+                f'removed {", ".join(inactive_gone)} from the settings of a profile the pipe does not select '
+                f'({self.provider} keeps no such setting there)'
+            )
 
         for key, value in user.items():
             if key in OWNED_KEYS:
@@ -1255,6 +1987,229 @@ class _Component:
 
 
 # ============================================================================
+# A stored pin, checked at a run (O14/A9)
+# ============================================================================
+
+
+def state_key_rule(provider: Any) -> Optional[Dict[str, Any]]:
+    """
+    The ``legacy.stateKey`` rule of a node's service, or None (no provider, no rule, or a node the server cannot read).
+
+    A node that declares ``"sync"`` has no rule here: a pin carries a
+    caller-typed accessKeyId into the endpoint subkey, which is harmless only
+    while the node never opens the key store every caller shares (the engine
+    opens it for sync endpoints alone). CI refuses such a rule in a shipped
+    services file (test_task_convert's _state_key_rule_problems); this refuses
+    it at run time for a node deployed outside them, so its pin fills nothing.
+
+    Args:
+        provider: The component's provider.
+
+    Returns:
+        The rule as the services file declares it; None for a sync node.
+    """
+    if not isinstance(provider, str) or not provider:
+        return None
+    try:
+        _schema, raw = default_schema_lookup(provider)
+    except Exception:
+        return None
+    legacy = raw.get('legacy') if isinstance(raw, dict) else None
+    rule = legacy.get('stateKey') if isinstance(legacy, dict) else None
+    capabilities = raw.get('capabilities') if isinstance(raw, dict) else None
+    if isinstance(capabilities, list) and 'sync' in capabilities:
+        return None
+    return rule if isinstance(rule, dict) else None
+
+
+#: The longest pin key read back by a template of several captures: a real one is an account and a suffix. The bound
+#: keeps the decoding's search small whatever an author writes into the pin; a one-capture key (a URL) needs no search.
+_PIN_KEY_MAX = 2048
+
+#: The most decodings of one key tried: each is a way the template's literal text can separate its values.
+_PIN_DECODINGS_MAX = 64
+
+
+def _pin_decodings(template: str, key: str) -> Iterator[Tuple[List[str], List[str]]]:
+    """
+    Every way ``key`` reads as ``template`` filled: the paths, and a brace-free value for each, in order.
+
+    The template is literal text, ``{=field}`` tokens (literal too) and
+    ``{path}`` captures. A value may contain the very text that separates it
+    from the next (a ``/`` in an Azure ``endpointSuffix``), so no single
+    split is right in advance: each one the literals allow is yielded,
+    shortest first values first, and the caller keeps the one the rule
+    fills back into this key. A value holds no brace, so a scan stops at
+    the first ``{`` or ``}`` in the key: a key with a stray brace has no
+    decoding, at no cost beyond reading it once.
+
+    Args:
+        template: The rule's key template.
+        key: The stored pin's key.
+
+    Yields:
+        ``(paths, values)``, at most ``_PIN_DECODINGS_MAX`` of them.
+    """
+    parts: List[Tuple[str, Optional[str]]] = []  # (literal text before, the capture's path or None at the end)
+    paths: List[str] = []
+    at, literal = 0, ''
+    for match in _STATE_PLACEHOLDER.finditer(template):
+        literal += template[at : match.start()]
+        if match.group(1):
+            literal += match.group(0)
+        else:
+            parts.append((literal, match.group(2)))
+            paths.append(match.group(2))
+            literal = ''
+        at = match.end()
+    tail = literal + template[at:]
+    yielded = 0
+
+    def walk(index: int, pos: int, values: List[str]) -> Iterator[List[str]]:
+        nonlocal yielded
+        if yielded >= _PIN_DECODINGS_MAX:
+            return
+        if index == len(parts):
+            if key[pos:] == tail:
+                yielded += 1
+                yield list(values)
+            return
+        before, _path = parts[index]
+        if not key.startswith(before, pos):
+            return
+        start = pos + len(before)
+        # A value ends before a brace: it never spans one
+        brace = min((i for i in (key.find('{', start), key.find('}', start)) if i >= 0), default=len(key))
+        if index + 1 == len(parts):
+            # The last value ends where the tail begins: one place, no search
+            end = len(key) - len(tail)
+            if start <= end <= brace:
+                yield from walk(index + 1, end, values + [key[start:end]])
+            return
+        after = parts[index + 1][0]
+        # Each place the next literal begins is a possible end; with no literal between two values, each position is
+        end = start if not after or key.startswith(after, start) else key.find(after, start + 1)
+        while 0 <= end <= brace and yielded < _PIN_DECODINGS_MAX:
+            yield from walk(index + 1, end, values + [key[start:end]])
+            end = key.find(after, end + 1) if after else end + 1
+
+    # One capture reads in one place, at no cost beyond reading the key (an S3 url of any length); only a
+    # search between several captures is bounded by the key's length
+    if len(parts) > 1 and len(key) > _PIN_KEY_MAX:
+        return
+    for values in walk(0, 0, []):
+        yield paths, values
+
+
+#: What a run logs when a stored pin is not one the conversion makes (``task_credentials.fill_state_key``); a
+#: conversion notice quotes it for a kept key the run will refuse
+PIN_NOT_CONVERTERS = 'A stored endpoint key pin is not one the conversion makes; the node keys by its connection'
+
+
+def _capture_separators(template: str) -> List[str]:
+    """
+    The literal text between two consecutive ``{path}`` captures of a key template, each once, in order.
+
+    A value holding one of them can split at it another way (:func:`_pin_decodings`), so the key may read back more
+    than one way. A template of one capture has none.
+
+    Args:
+        template: The rule's key template.
+
+    Returns:
+        The separators; empty for a template of one capture.
+    """
+    separators: List[str] = []
+    literal, seen, at = '', False, 0
+    for match in _STATE_PLACEHOLDER.finditer(template):
+        literal += template[at : match.start()]
+        at = match.end()
+        if match.group(1):
+            literal += match.group(0)
+            continue
+        if seen and literal and literal not in separators:
+            separators.append(literal)
+        seen, literal = True, ''
+    return separators
+
+
+def converter_pin(rule: Any, pin: Any) -> bool:
+    """Whether a stored pin is exactly one this rule's conversion makes (:func:`pin_store` gives its store)."""
+    return pin_store(rule, pin) is not None
+
+
+def pin_store(rule: Any, pin: Any) -> Optional[List[str]]:
+    """
+    The store patterns a stored pin holds for, when the pin is exactly one this rule's conversion makes (O14/A9).
+
+    A pin sits in the node's config, which a pipe's author can write. The
+    key it fills is the endpoint's subkey: the authority of every object URL
+    the node makes and the service's ``key``. (The converted store nodes,
+    objstore and azure, declare no ``sync`` capability, so the engine opens
+    no key store under it.) A pin of the author's own making could name
+    another store's key while matching the author's own connection. Only the
+    conversion's own pins are taken: the key is parsed back through the
+    rule's key template (each ``{path}`` a brace-free value, each
+    ``{=field}`` as written), and the rule's own ``state_key`` over those
+    values must give this very key and these very store patterns. A pin with
+    no ``store`` (:meth:`_Component.state_key_deferred`: a key a run filled
+    from a variable) takes the store the rule makes from its key; its key
+    must still be exactly the rule's, and a reference a run left unfilled
+    (the variable unset) holds a brace, so it parses as no key.
+
+    Args:
+        rule: The node's ``legacy.stateKey`` rule (:func:`state_key_rule`).
+        pin: The stored pin: ``{"key": template, "store": [patterns]}``.
+
+    Returns:
+        The patterns for a pin the rule makes; None for anything else, a
+        missing rule included.
+    """
+    if not isinstance(rule, dict) or not isinstance(pin, Mapping):
+        return None
+    template, key, store = rule.get('key'), pin.get('key'), pin.get('store')
+    if not isinstance(template, str) or not isinstance(key, str):
+        return None
+    if 'store' in pin and not isinstance(store, list):
+        return None
+    if isinstance(store, list):
+        # An exact host saved before store_pattern dropped a trailing dot (minio.example.com.) reads as it reads
+        # now; a .suffix entry is compared as saved, so a saved pin never widens its store
+        store = [
+            (store_pattern(entry) or entry) if isinstance(entry, str) and not entry.startswith('.') else entry
+            for entry in store
+        ]
+    component = _Component('pin', 'pin', {}, {'stateKey': rule})
+    stores: List[List[str]] = []
+    readings = 0
+    for paths, values in _pin_decodings(template, key):
+        readings += 1
+        config: Dict[str, Any] = {}
+        consistent = True
+        for path, value in zip(paths, values):
+            known = _get_path(config, path)
+            if known is not None and known != value:
+                consistent = False
+                break
+            _set_path(config, path, value)
+        if not consistent:
+            continue
+        made = component.state_key(config)
+        if made is None or made['key'] != key:
+            continue
+        if 'store' in pin:
+            if made['store'] == store:
+                return store
+        elif made['store'] not in stores:
+            stores.append(made['store'])
+    # A pin with no store takes the store its key makes, only when every reading of the key makes the same one: a
+    # key whose readings reached the cap may have one never read that makes another store, so it takes none
+    if readings >= _PIN_DECODINGS_MAX:
+        return None
+    return stores[0] if len(stores) == 1 else None
+
+
+# ============================================================================
 # The pipeline
 # ============================================================================
 
@@ -1264,6 +2219,54 @@ def _note(entries: List[Dict[str, Any]], component_id: Optional[str], message: s
     if component_id is not None:
         entry['id'] = component_id
     entries.append(entry)
+
+
+def _pinned(
+    converted: Dict[str, Any], worker: _Component, stored: Mapping[str, Any]
+) -> Tuple[Dict[str, Any], List[str]]:
+    """
+    A converted config with the old endpoint key its node kept (``_Component.state_key``), when it has one.
+
+    Only a conversion pins: a pipe saved current never ran the old node, so it
+    has no old key to keep. A pin already in the config stays as it is: it was
+    made from the first conversion's values, which a later one no longer has.
+
+    Args:
+        converted: The converted config, changed in place.
+        worker: Its conversion.
+        stored: The config as saved, which the old node ran with.
+
+    Returns:
+        ``(converted, notes)``: the notes say why a node that had an old key
+        keeps none (:meth:`_Component.state_key_unread`).
+    """
+    notes: List[str] = []
+    if STATE_KEY_FIELD not in converted:
+        pin = worker.state_key(stored)
+        if pin is not None:
+            converted[STATE_KEY_FIELD] = pin
+        elif (deferred := worker.state_key_deferred(stored)) is not None:
+            converted[STATE_KEY_FIELD], path = deferred
+            note = (
+                f'its old endpoint key is kept while {path} holds the value it had: it is set from a variable a run '
+                'fills, and if that value changes the node scans its store in full once and its objects get new '
+                'URLs, as the old node would have'
+            )
+            # A value holding the text between two of the key's values reads back more than one way, and the run
+            # refuses the key (R507: Azure's endpointSuffix with a '/'): said, never "kept" when it is not
+            separators = _capture_separators(worker.legacy['stateKey']['key'])
+            if separators:
+                named = ' or '.join(f"'{text}'" for text in separators)
+                note += (
+                    f', and only while that value holds no {named}: one holding it reads back more than one way, '
+                    f'so the run refuses the key ("{PIN_NOT_CONVERTERS}") and the node scans its store in full once'
+                )
+            notes.append(note)
+        else:
+            unread = worker.state_key_unread(stored)
+            if unread is not None:
+                notes.append(unread)
+    return converted, notes
 
 
 def _settle(
@@ -1395,9 +2398,17 @@ def convert_pipeline(
         # The config
         legacy = (raw or {}).get('legacy') if isinstance(raw, dict) else None
         config = component.get('config')
-        if not isinstance(legacy, dict) or not isinstance(config, dict) or not config:
+        if not isinstance(legacy, dict) or not isinstance(config, dict):
             continue
         worker = _Component(component_id, provider, schema, legacy)
+        if not config:
+            # Nothing to convert, and no paths to scope; a malformed scope rule (null included)
+            # is still refused, as for any config, since the scope cannot be checked (R322)
+            if 'scopeFromPaths' in legacy and scope_rule_problems(
+                legacy['scopeFromPaths'], worker.plan, worker.dropped
+            ):
+                _note(result.errors, component_id, _MALFORMED_SCOPE_RULE.format(provider=provider))
+            continue
         # A pipe saved against an endpoint the node no longer reaches is refused with the
         # node's own message, before anything is dropped: it never runs somewhere else
         refusal = worker.refusal(config)
@@ -1406,19 +2417,41 @@ def convert_pipeline(
             continue
         # A dropped key that said where requests went is named, in either shape, never dropped silently
         notices = worker.notices(config)
+        # A dropped key the pipe holds encrypted goes from its secureParameters too, in every
+        # shape: the engine restores each listed path into the node's config at a run
+        secrets, declared = worker.secret_paths(), worker.declared_paths()
+        credentials = (raw or {}).get('credentials') if isinstance(raw, dict) else None
+        connection = credentials.get('type') if isinstance(credentials, dict) else None
+        connection = connection if isinstance(connection, str) and connection else provider
         less = worker.current_less_dropped(config)
         if less is not None:
             # Current but for keys the node dropped: they go, and nothing else changes
             kept, gone = less
+            kept, secured = _strip_secure_paths(kept, worker.dropped, secrets, declared)
             messages = [
-                f'removed {", ".join(gone)}, which {provider} no longer takes; the rest of its config is kept as written',
+                f'removed {", ".join([*gone, *secured])}, which {provider} no longer takes; '
+                'the rest of its config is kept as written',
                 *notices,
+                *_secure_notices(provider, connection, kept, secured),
             ]
-            _settle(result, component, component_id, worker, kept, messages)
+            kept, pin_notes = _pinned(kept, worker, config)
+            _settle(result, component, component_id, worker, kept, [*messages, *pin_notes])
             continue
         if not worker.is_old_shape(config):
-            # Current: only a scope read from its paths can change it
-            _settle(result, component, component_id, worker, config, [])
+            # Current: only a scope read from its paths, or a dropped key it holds encrypted,
+            # can change it. Its warn notices are noted as for any other config: legacy.warn
+            # reads current and old alike (R322)
+            current, secured = _strip_secure_paths(config, worker.dropped, secrets, declared)
+            messages = (
+                [
+                    f'removed {", ".join(secured)}, which {provider} no longer takes; '
+                    'the rest of its config is kept as written'
+                ]
+                if secured
+                else []
+            )
+            messages.extend([*notices, *_secure_notices(provider, connection, current, secured)])
+            _settle(result, component, component_id, worker, current, messages)
             continue
         converted = worker.convert(config)
         if worker.errors:
@@ -1427,7 +2460,15 @@ def convert_pipeline(
             for message in worker.errors:
                 _note(result.errors, component_id, message)
             continue
-        _settle(result, component, component_id, worker, converted, [*worker.warnings, *notices])
+        # The old block was copied as stored (OWNED_KEYS); its dropped keys go as the plaintext ones did,
+        # then the pin is read: the messages in one order, the pin's last as on every other path
+        converted, secured = _strip_secure_paths(converted, worker.dropped, secrets, declared)
+        messages = [*worker.warnings]
+        if secured:
+            messages.append(f'removed {", ".join(secured)}, which {provider} no longer takes')
+        messages.extend([*notices, *_secure_notices(provider, connection, converted, secured)])
+        converted, pin_notes = _pinned(converted, worker, config)
+        _settle(result, component, component_id, worker, converted, [*messages, *pin_notes])
 
     # The names: filled in a converted pipeline, reported otherwise
     if pipeline_nameless:

@@ -1200,9 +1200,9 @@ class _RaisingDatabase:
             conn: The pipe's connection; not used.
 
         Yields:
-            A connection whose ``execute`` raises.
+            A connection whose ``execute`` and ``exec_driver_sql`` raise (generated SQL is sent as written).
         """
-        yield SimpleNamespace(execute=self._fail)
+        yield SimpleNamespace(execute=self._fail, exec_driver_sql=self._fail, dialect=SimpleNamespace(name='sqlite'))
 
     def _fail(self, *_args, **_kwargs):
         """Raise the configured exception."""

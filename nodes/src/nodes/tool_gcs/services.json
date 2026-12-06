@@ -14,14 +14,14 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. Authentication comes from the shared GCP
-	//		definitions (gcp.authType selects ADC or a service account key).
+	//		Local property definitions. The node holds no key: it reads Cloud
+	//		Storage through a Google Cloud Storage connection (see "credentials").
 	//
 	"propertyDefinitions": {
 		"gcs.bucketName": {
 			"type": "string",
 			"title": "Bucket Name",
-			"description": "The Google Cloud Storage bucket name. Leave empty to let the agent name the bucket per call.",
+			"description": "The Google Cloud Storage bucket name, per call. It must be one of the buckets the node's Google Cloud Storage connection lists.",
 			"param": true,
 			"tool": false,
 			"default": ""
@@ -44,7 +44,19 @@
 			"description": "Reject downloads larger than this many bytes (default 50 MiB). Protects server disk from oversized objects."
 		}
 	},
-	"properties": ["type", "gcp.authType", "gcp.projectId", "gcs.bucketName", "gcs.prefix", "gcs.maxDownloadBytes"],
+	"properties": ["type", "gcp.projectId", "gcs.bucketName", "gcs.prefix", "gcs.maxDownloadBytes"],
+	//
+	// Optional:
+	//		The connection this node reads Cloud Storage with: a keyring connection
+	//		of the shared "google_storage" type (core/services.credentials.json), a
+	//		service account's key and the buckets it may read. The bucket is chosen
+	//		per call, so the grant is every bucket the connection lists, and the
+	//		proxy refuses a call naming one it does not list.
+	//
+	"credentials": {
+		"type": "google_storage",
+		"scopes": [{ "field": "bucketName", "perCall": true }]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
@@ -53,6 +65,32 @@
 				"maxDownloadBytes": 52428800
 			}
 		},
-		"dropped": []
+		// The node signed in itself before (gcp.authType). The key file moves to
+		// the connection and is dropped from the node with no message (its value
+		// is the key); projectId stays
+		"dropped": ["authType", "serviceAccountKey"],
+		// Rod's ruling (2026-12-03): Application Default Credentials (the engine
+		// host's own identity) are not supported, and fail loudly. ADC was
+		// authType's default, never written ("absent"): a pipe saved before the
+		// conversion (an old shape, or one still holding a dropped key, such as a
+		// key file stored with no authType, which the old node ignored for ADC)
+		// that stores no authType is refused as one that stored adc; one with
+		// neither signal is refused at start for having no connection. This one
+		// rule also covers an old profile-shaped pipe (gcp) that stored no
+		// authType: it is an old shape, so it is refused once, as one on adc
+		"refuse": [
+			{
+				"key": "authType",
+				"in": ["adc"],
+				"absent": "adc",
+				"message": "this node used the engine host's own Google credentials (ADC), which a node no longer holds; create a Google Cloud Storage connection with a service account key and choose it (Settings > Agent Connections)"
+			}
+		],
+		"warn": [
+			{
+				"key": "authType",
+				"message": "this pipe signed in to Google Cloud with {value} (a service account key file in the node's settings), which tool_gcs no longer holds: create a Google Cloud Storage connection from that key file, list the buckets it may read, and choose it for this node (Settings > Agent Connections). An emulator or private endpoint is now the connection's Custom endpoint, not STORAGE_EMULATOR_HOST or API_ENDPOINT_OVERRIDE"
+			}
+		]
 	}
 }

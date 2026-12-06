@@ -83,15 +83,33 @@ def _resp(body: dict, status: int = 200, headers: dict | None = None):
     return m
 
 
+def _set_oauth_broker(monkeypatch, value):
+    """Put ``--oauth-broker=<value>`` (the server's RR_OAUTH_BROKER_URL) on the command line; None takes it off."""
+    argv = [a for a in sys.argv if not a.startswith('--oauth-broker=')]
+    monkeypatch.setattr(sys, 'argv', argv + ([f'--oauth-broker={value}'] if value else []))
+
+
 class TestHostValidation:
     def test_refresh_url_rejects_untrusted_host(self):
         with pytest.raises(ValueError, match='not a trusted OAuth broker'):
             gc.resolve_refresh_url(SVC, 'https://evil.example.com/refresh')
 
-    def test_refresh_url_accepts_builtin_and_env(self, monkeypatch):
+    def test_refresh_url_accepts_builtin_and_server_broker(self, monkeypatch):
         assert gc.resolve_refresh_url(SVC, 'https://oauth2.rocketride.ai/microsoft/refresh')
-        monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'https://broker.corp.local')
+        # The server hands its RR_OAUTH_BROKER_URL to the task as --oauth-broker
+        _set_oauth_broker(monkeypatch, 'https://broker.corp.local')
         assert gc.resolve_refresh_url(SVC, 'https://broker.corp.local/refresh')
+
+    def test_refresh_url_accepts_schemeless_server_broker(self, monkeypatch):
+        _set_oauth_broker(monkeypatch, 'broker.corp.local')
+        assert gc.resolve_refresh_url(SVC, 'https://broker.corp.local/refresh')
+
+    def test_refresh_url_ignores_the_broker_variable_in_the_environment(self, monkeypatch):
+        # The node reads the task's command line, never the environment
+        _set_oauth_broker(monkeypatch, None)
+        monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'https://broker.corp.local')
+        with pytest.raises(ValueError, match='operator sets RR_OAUTH_BROKER_URL on the RocketRide server'):
+            gc.resolve_refresh_url(SVC, 'https://broker.corp.local/refresh')
 
     def test_refresh_url_rejects_http_scheme(self):
         with pytest.raises(ValueError):

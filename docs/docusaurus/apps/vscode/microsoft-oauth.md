@@ -109,7 +109,9 @@ means editing the `.pipe` by hand.
 The saved token carries an `oauth_server_url` pointing at the broker's
 `/refresh` endpoint. At runtime the engine only honors that URL when it is
 `https` and its host is a known broker host; self-hosted deployments can add
-their own broker host with the `RR_OAUTH_BROKER_URL` environment variable.
+their own broker host by setting `RR_OAUTH_BROKER_URL` on the RocketRide
+server, which hands it to each task it starts; the node reads it from there,
+never from the engine's environment.
 
 ## App authentication (client credentials)
 
