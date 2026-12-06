@@ -24,16 +24,9 @@
 // SQL BRIDGE — the tool's channel protocol (controller ↔ document views)
 // =============================================================================
 //
-// sql-ui on the ToolChannel (the reference tool for the sidebar-as-controller
-// architecture). The protocol is the shared explorer bridge's
+// sql-ui on the ToolChannel. The protocol is the shared explorer bridge's
 // (shared/explorer/bridge.ts): the retained 'connections' state, the
-// 'openError' and 'active' events, and the app's ops — here sql.* ENDPOINT
-// LIFECYCLE (resolve/release), because refcounted direct-mode temp pipelines
-// must be managed in ONE realm, and SAVES (sql.saveConnection: a full
-// record, id minted by the editor, answered once its write landed).
-// Statement traffic runs on each frame's own realm client (sqlEnv.ts). The
-// topics, events and ops are typed in ops/types.ts.
-//
+// 'openError' and 'active' events, and the sql.* ops typed in ops/types.ts.
 // This module creates the app's one bridge over its saved-connection store
 // and its active-key store, and keeps the names the app imports.
 // =============================================================================
@@ -96,11 +89,8 @@ export const localSidebarBridge: SqlSidebarBridge = bridge.createLocalSidebarBri
 });
 
 /**
- * Builds the CONTROLLER's bridge and wires its channel duties: serve the
- * sql.* ops (endpoint lifecycle, and saves, committed here because this realm
- * owns the list), and publish
- * the list as retained state on every change. Call once per sidebar mount
- * lifetime.
+ * Builds the controller's bridge: serves the sql.* ops and publishes the list
+ * as retained state on every change. Call once per sidebar mount lifetime.
  */
 export const createSidebarToolBridge = bridge.createSidebarBridge;
 
@@ -113,9 +103,8 @@ export const createSidebarToolBridge = bridge.createSidebarBridge;
 export const attachSqlDocumentHost = bridge.attachDocumentHost;
 
 /**
- * Commits an editor document's save in the controller realm, and waits for
- * it: the reply comes once the store write landed, and a failed write is a
- * rejection carrying its message, so the editor reports a save only once it
- * is durable (R313).
+ * Commits an editor document's save in the controller realm and waits for
+ * the store write: a failed write rejects with its message, so the editor
+ * reports a save only once it is durable.
  */
 export const sendConnectionSave = bridge.sendConnectionSave;

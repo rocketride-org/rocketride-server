@@ -141,9 +141,9 @@ describe('classifyStatement', () => {
 	});
 
 	it('agrees with the pattern check about read-only WITH chains', () => {
-		// The two judgements disagreeing is what this whole review round is
-		// about: one said write while the other said there was nothing to
-		// confirm. On a read-only chain both must be quiet.
+		// The two judgements must not disagree, with one saying write while
+		// the other says there is nothing to confirm. On a read-only chain
+		// both must be quiet.
 		const chains: [string, SqlDialect][] = [
 			["WITH d AS (SELECT 'delete me' AS t) SELECT * FROM d", 'unknown'],
 			['WITH d AS (SELECT 1) SELECT * FROM "delete"', 'unknown'],

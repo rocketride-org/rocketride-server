@@ -12,7 +12,7 @@
 // realm that owns the saved-connection list. Statement traffic never
 // arrives here: frames run it on their own realm client (sqlEnv.ts).
 // A resolve's refusal answers as a value carrying its code, and a save
-// answers once its store write landed (R313); both in shared/explorer/ops.ts.
+// answers once its store write landed; both in shared/explorer/ops.ts.
 // =============================================================================
 
 import { serveEndpointOps } from 'shared/explorer';

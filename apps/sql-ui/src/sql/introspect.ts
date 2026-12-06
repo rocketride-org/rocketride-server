@@ -32,12 +32,9 @@
 
 import type { SqlSession, SqlDialect } from '../connect';
 
-// NOTE: the table name below is DATA (compared against INFORMATION_SCHEMA
-// columns), not an identifier, so it rides as a `$1` BIND on both dialects.
-// Quoting it into the text would leave the predicate's shape depending on the
-// connection's escape rules — a MySQL server that honours backslash escapes
-// reads `\'` inside a literal as an escaped quote, which a doubling quoter
-// cannot neutralise. The driver never sees a bound value as syntax.
+// NOTE: the table name below is DATA, not an identifier, so it rides as a `$1`
+// bind on both dialects: a MySQL server honouring backslash escapes reads `\'`
+// in a literal as an escaped quote, which a doubling quoter cannot neutralise.
 
 // =============================================================================
 // FOREIGN KEY NAMES

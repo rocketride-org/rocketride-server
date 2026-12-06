@@ -24,12 +24,10 @@
 // SQL-UI — SIDEBAR (the saved-connection list: the tool's CONTROLLER)
 // =============================================================================
 //
-// The saved-connection list IS the whole sidebar: every connection the user
-// has made renders as a row with hover edit/delete actions, "+ New
-// Connection" opens the editor document, and clicking a row opens the
-// connection's workbench document (direct mode materialises its temp tool
-// pipeline). Deliberately NO schema tree here (2026-10-16) — tables belong
-// to the workbench documents.
+// The saved-connection list is the whole sidebar: each connection is a row
+// with hover edit/delete actions, "+ New Connection" opens the editor
+// document, and clicking a row opens the connection's workbench (direct mode
+// starts its temp tool pipeline). Tables belong to the workbench documents.
 //
 // All frame-owned effects (documents, overlays) go through the
 // SqlSidebarBridge: straight calls in the full app, the tool channel in the
@@ -197,20 +195,16 @@ export interface SqlSidebarProps {
 	/** The frame bridge (in-document calls by default; peer in a tool mount). */
 	bridge?: SqlSidebarBridge;
 	/**
-	 * Host-tracked selection (DevToolProps.activeDocKey): the fronted SQL
-	 * document's key — a saved connection id highlights that row and shows
-	 * its schema; any other value (an editor doc, null for a non-SQL tab)
-	 * clears both. undefined = the host cannot tell; the sidebar falls back
+	 * Host-tracked selection (DevToolProps.activeDocKey): a saved connection id
+	 * highlights that row; any other value (an editor doc, null for a non-SQL
+	 * tab) clears it. undefined = the host cannot tell; the sidebar falls back
 	 * to the frames' own active pushes.
 	 */
 	hostActiveDoc?: string | null;
 }
 
 /**
- * SQL Explorer sidebar: the saved-connection list (with add/edit/delete) on
- * top, and — while a connection document is active — the stock Explorer tree
- * showing that connection's tables. Clicking a table opens its record drawer
- * in the active workbench's Overview page.
+ * SQL Explorer sidebar: the saved-connection list, with add, edit and delete.
  *
  * Two mounts, one sidebar: AppLayout's `sidebar` slot in the full app (local
  * bridge), and the host's sidebar panel as a devToolSidebar (peer bridge).
@@ -298,7 +292,7 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 	// The selection this sidebar follows. The host's signal wins when it has
 	// one: a saved connection's docKey maps to its endpoint key; anything
 	// else fronted (an editor doc, another tool, a text file) clears the
-	// selection outright — highlight AND schema tree.
+	// selection outright.
 	const hostConnection = useMemo(
 		() => (typeof hostActiveDoc === 'string' ? connections.find((c) => c.id === hostActiveDoc) ?? null : null),
 		[connections, hostActiveDoc],
@@ -508,14 +502,9 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 				)}
 			</div>
 
-			{/* No schema tree here by design (2026-10-16): the sidebar is the
-			    connection list alone — tables live in the workbench documents
-			    (Overview, Query autocomplete, Diagram).
-
-			    Add/edit opens the connection-editor DOCUMENT (a top-level tab);
-			    delete confirms inline on the row. No overlays are raised from
-			    this subtree — it has no overlay-safe host (compact drawer
-			    transform in-app, a ~300px webview as a tool). */}
+			{/* No overlays are raised from this subtree: it has no overlay-safe
+			    host (a compact drawer in-app, a ~300px webview as a tool), so
+			    add/edit opens the editor document and delete confirms inline. */}
 		</>
 	);
 };
@@ -527,12 +516,9 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 /**
  * The host's active app id, or undefined on a host that has no workspace.
  *
- * As a dev tool the SQL surface runs inside a HOST app, and the temp
- * pipelines it starts are attributed to that app (the one the user opened).
- * The VS Code sidebar mounts this component outside a `WorkspaceProvider`,
- * where `useWorkspace()` throws, so the read goes through the shell's
- * `useOptionalWorkspace()`: null there, and a host without a workspace has
- * no active app, which sends no `appId`.
+ * The temp pipelines a dev tool starts are attributed to its host app. The
+ * VS Code sidebar mounts outside a `WorkspaceProvider`, where `useWorkspace()`
+ * throws, so this reads `useOptionalWorkspace()`: no workspace, no `appId`.
  *
  * @returns The active app id, or undefined.
  */

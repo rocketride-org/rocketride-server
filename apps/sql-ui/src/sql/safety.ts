@@ -32,9 +32,9 @@
 //   default — the pattern hits of `patternCheck` only.
 //   off     — nothing.
 //
-// The level is stored per connection in the `sql.patternChecks` pref, which
-// used to hold a boolean. It only decides what is asked; it never touches the
-// execute gate.
+// The level is stored per connection in the `sql.patternChecks` pref, where a
+// stored boolean `false` still reads as `off`. It only decides what is asked;
+// it never touches the execute gate.
 // =============================================================================
 
 import type { SqlDialect } from '../connect';

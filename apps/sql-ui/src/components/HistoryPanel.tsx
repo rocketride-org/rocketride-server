@@ -102,9 +102,9 @@ type HistoryFilter = 'all' | 'reads' | 'writes' | 'errors' | 'pinned';
 // =============================================================================
 
 /**
- * Where history is stored, said plainly. Approved wording — the statement
- * text leaves the browser, and a person deserves to know that before they
- * type a password into a WHERE clause.
+ * Where history is stored, said plainly: the statement text leaves the
+ * browser, and a person deserves to know that before typing a password into
+ * a WHERE clause.
  */
 const PRIVACY_NOTICE = 'Saved in your RocketRide workspace file on the server, not in this browser. Statements are stored as typed, including literal values.';
 
@@ -181,9 +181,8 @@ const styles = {
 	} as CSSProperties,
 
 	rowSql: {
-		// Block, because `overflow`, `textOverflow` and vertical margins do
-		// nothing on an inline box: as a span the statement overflowed the
-		// drawer instead of ending in an ellipsis.
+		// Block: `overflow`, `textOverflow` and vertical margins do nothing on
+		// an inline box, so a span would overflow instead of ending in an ellipsis.
 		display: 'block',
 		marginTop: 4,
 		fontFamily: 'var(--rr-font-mono, monospace)',
@@ -494,11 +493,8 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = (props) => {
 							</label>
 
 							<div style={styles.actions}>
-								{/* No announcement here: the query view may raise a
-								    "Replace editor text?" confirm that the user
-								    cancels, and it announces the load that does
-								    happen. Announcing both would be wrong once
-								    and duplicated the rest of the time. */}
+								{/* No announcement here: the query view announces the load,
+								    and may raise a confirm the user cancels. */}
 								<Button variant="secondary" small onClick={() => onLoadIntoEditor(entry.sql)}>
 									Load into editor
 								</Button>
@@ -568,9 +564,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = (props) => {
 				subtitle={`${endpoint.nodeName} · this connection`}
 				footer={
 					<>
-						{/* The label carries the state in TEXT. `pressed` alone
-						    left on and off separated by colour, which is no
-						    difference at all to a reader who cannot see it. */}
+						{/* The label carries the state in text: `pressed` alone shows it by colour only. */}
 						<Button
 							variant="ghost"
 							small

@@ -611,13 +611,12 @@ describe('applyRowLimit', () => {
 		});
 
 		it('defers to the same-line # ambiguity guard for its OWN limit clause, on both spellings, everywhere but mysql', () => {
-			// CodeRabbit 5253101335 (thread r4051099532): on `unknown` — where the
-			// app lands when the dialect probe fails, and a MySQL server is a live
-			// possibility behind that failure — an unmasked `#` on the same line as
-			// the statement's own LIMIT/FETCH clause makes the clause ambiguous:
-			// on MySQL, that text is a comment and the SELECT runs unbounded, so
-			// reporting `limit in statement` would claim a bound that does not
-			// exist. Both spellings now defer to the existing
+			// On `unknown` — where the app lands when the dialect probe fails, and
+			// a MySQL server is a live possibility behind that failure — an
+			// unmasked `#` on the same line as the statement's own LIMIT/FETCH
+			// clause makes the clause ambiguous: on MySQL, that text is a comment
+			// and the SELECT runs unbounded, so reporting `limit in statement`
+			// would claim a bound that does not exist. Both spellings now defer to the existing
 			// `hashCommentPrecedesClause` guard and report `none` instead — the
 			// same ruling the locking-clause case already uses. Nothing is
 			// rewritten either way: the guard returns before the append path, so

@@ -20,7 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 // =============================================================================
-// DIRECT PIPE — the names of a direct connection's temp pipeline (R315)
+// DIRECT PIPE — the names of a direct connection's temp pipeline
 //
 // A direct record's temp pipeline runs under a project id that names BOTH the
 // record and the keyring connection it was started with:
@@ -189,7 +189,7 @@ export function retiredPairs(before: ReadonlyArray<ListedRecord>, after: Readonl
  * Whether a list still has a direct record on this pair: its record, direct,
  * naming the same connection and provider. A pair one write retired and a
  * later write brought back (a record moved A -> B -> A) is current again, and
- * its keyring choice must not be forgotten (R351).
+ * its keyring choice must not be forgotten.
  *
  * @param pair - The pair.
  * @param list - The list.

@@ -113,8 +113,6 @@ export interface IOrientation {
  * tell the user more paths exist — the list is never silently reduced to one.
  */
 export const MAX_JOIN_PATHS = 25;
-// Exported because the drawer compares against it: at the cap the list is a
-// sample, and only the caller can say so on screen.
 
 /** Default ceiling on joins in a path (5 tables). */
 const DEFAULT_MAX_DEPTH = 4;
@@ -361,11 +359,9 @@ function buildAdjacency(graph: RelationGraph): Map<string, IAdjacency[]> {
  * Find EVERY shortest join path between two tables over declared foreign keys,
  * treating each key as undirected.
  *
- * Two tables are often joinable in several equally short ways — through
- * parallel keys, or through different intermediate tables. Which one is
- * correct depends on what the caller means, and this module cannot know that,
- * so it returns all of them and leaves the choice to the person. The result is
- * capped at {@link MAX_JOIN_PATHS}; a caller seeing that many should say so.
+ * Two tables are often joinable in several equally short ways (parallel keys,
+ * different intermediate tables); which is correct depends on intent, so all
+ * are returned, capped at {@link MAX_JOIN_PATHS}.
  *
  * @param graph - The relation graph.
  * @param from - The starting table.
@@ -478,10 +474,8 @@ function aliasesFor(tables: string[]): string[] {
 /**
  * Render a join path as a runnable SELECT.
  *
- * The statement is a PREVIEW: it selects every column of the first and last
- * table and caps the result at 100 rows. It is generated from declared keys
- * alone, which is exactly what the header comment says — nothing about it is
- * inferred, and nothing about it is verified against the data.
+ * A preview: every column of the first and last table, capped at 100 rows,
+ * generated from declared keys alone, as its header comment says.
  *
  * @param dialect - The engine dialect (drives identifier quoting).
  * @param path - The path to render.

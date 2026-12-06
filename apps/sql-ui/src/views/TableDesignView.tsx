@@ -368,9 +368,7 @@ function describeApplyFailure(failure: NonNullable<PendingApply['failure']>): { 
 		parts.push(`Statements 1–${committed} of ${total} ran and are committed; statement ${failedAt} failed.`);
 	}
 
-	// A node that predates the error-text fix returns its own placeholder. Say
-	// the message is missing rather than quoting the placeholder as if the
-	// database had said it.
+	// An old node's placeholder is reported as a missing message, never quoted.
 	const notice = describeFailure(message);
 	parts.push(notice.generic ? GENERIC_ERROR_TEXT : notice.headline);
 
@@ -463,9 +461,7 @@ export const TableDesignView: React.FC<TableDesignViewProps> = ({ endpoint, tabl
 	const [fkError, setFkError] = useState<string | null>(null);
 	const [fkDraft, setFkDraft] = useState({ name: '', column: '', refTable: '', refColumn: '', onUpdate: 'CASCADE', onDelete: 'RESTRICT' });
 
-	// Apply lifecycle. The outcome banner is composed only AFTER the snapshot
-	// refresh lands, because what it may honestly claim depends on whether the
-	// node re-read the database or served its task-start reflection again.
+	// Apply lifecycle; the outcome banner is composed once the snapshot refresh lands.
 	const [confirmOpen, setConfirmOpen] = useState(false);
 	const [applying, setApplying] = useState(false);
 	const [pendingApply, setPendingApply] = useState<PendingApply | null>(null);
@@ -526,9 +522,7 @@ export const TableDesignView: React.FC<TableDesignViewProps> = ({ endpoint, tabl
 
 	// ── Gestures ─────────────────────────────────────────────────────────────
 
-	/**
-	 * Stage the add-column form (alter mode) or append to the draft (create).
-	 */
+	/** Stage the add-column form (alter mode) or append to the draft (create). */
 	const addColumn = useCallback((): void => {
 		if (!draft.name.trim() || !draft.type.trim()) return;
 		const spec = { ...draft, name: draft.name.trim(), type: draft.type.trim() };
@@ -552,9 +546,7 @@ export const TableDesignView: React.FC<TableDesignViewProps> = ({ endpoint, tabl
 		setEditType(col.type);
 	}, [createMode]);
 
-	/**
-	 * Stage rename/retype for the selected column (alter mode).
-	 */
+	/** Stage rename/retype for the selected column (alter mode). */
 	const applyEdit = useCallback((): void => {
 		if (!selected) return;
 		const next: AlterOp[] = [];
@@ -575,10 +567,8 @@ export const TableDesignView: React.FC<TableDesignViewProps> = ({ endpoint, tabl
 	/**
 	 * Execute the staged statements in order, then ask the node to re-reflect.
 	 *
-	 * The outcome banner is NOT written here: what it may claim depends on the
-	 * snapshot that comes back, which this closure cannot see. Apply records
-	 * what happened in `pendingApply`; the effect below describes it against
-	 * the snapshot the refresh produced.
+	 * The outcome banner is not written here: what it may claim depends on the
+	 * snapshot the refresh returns, so the effect below describes `pendingApply`.
 	 */
 	const apply = useCallback(async (): Promise<void> => {
 		if (!env.ready || statements.length === 0 || executeGate(endpoint.key).off) return;
@@ -629,10 +619,8 @@ export const TableDesignView: React.FC<TableDesignViewProps> = ({ endpoint, tabl
 	useEffect(() => {
 		if (!pendingApply) return;
 		const time = clockTime(pendingApply.at);
-		// A snapshot is trustworthy only when a fresh reflection actually came
-		// back. A fallback (`stale`) or a failed re-read both mean the tree and
-		// diagram still show the pre-DDL structure — say so, do not imply the
-		// change is invisible for some other reason.
+		// Only a fresh reflection is trustworthy: a fallback (`stale`) or a
+		// failed re-read means the tree and diagram still show the pre-DDL structure.
 		const reReadWorked = snapshot.status === 'ready' && !snapshot.stale;
 		if (pendingApply.failure) {
 			const detail = describeApplyFailure(pendingApply.failure);
@@ -653,10 +641,9 @@ export const TableDesignView: React.FC<TableDesignViewProps> = ({ endpoint, tabl
 
 	// ── Page menu ────────────────────────────────────────────────────────────
 
-	// FK badge follows the Columns badge's Apply-projection contract: the
-	// keys the table declares AFTER Apply — fetched names (falling back to
-	// the snapshot before the first FK-page visit) minus staged drops plus
-	// staged adds.
+	// The FK badge counts the keys the table declares after Apply: fetched
+	// names (or the snapshot before the first FK-page visit), minus staged
+	// drops, plus staged adds.
 	const fkCount =
 		(fkNames?.length ?? tableDef?.foreign_keys?.length ?? 0) -
 		ops.filter((op) => op.kind === 'dropForeignKey').length +

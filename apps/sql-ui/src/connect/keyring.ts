@@ -72,15 +72,9 @@ const CONNECTION_NAME_MAX = 64;
 const MASK = '***';
 
 /**
- * The names a create may take: the record's own, then `-2` up to this. A
- * connection made for a record whose rewrite never landed keeps the
- * record's name, so the next move takes the next free one.
- *
- * The free name is found by listing the person's connections, never by
- * reading a refusal: a taken name reaches the client with no code or field
- * of its own on either server (TASK_INVALID_ARGUMENT, the command's own
- * words; on the hosted keyring not even a name), so no wording can be
- * relied on.
+ * The names a create may take: the record's own, then `-2` up to this. The
+ * free name is found by listing, never by reading a refusal: a taken name
+ * comes back with no code or field of its own, so no wording can be relied on.
  */
 const MAX_NAME_ATTEMPTS = 9;
 
@@ -423,11 +417,11 @@ export async function connectionForSave(
 /**
  * Creates a record's connection under the first name the person does not
  * already have among their connections of the type: the record's own, then
- * `-2`, `-3` … A name is taken when an earlier create succeeded and its
+ * `-2`, `-3` … A name is taken when an earlier create succeeded but the
  * record's rewrite never landed (the store write failed, the tab closed, two
- * realms raced). The existing connection is never reused: its password
- * cannot be compared with the record's. A refusal is thrown as it is: should
- * another realm take the name between the listing and the create, this move
+ * realms raced). An existing connection is never reused, since its password
+ * cannot be compared with the record's. A refusal is thrown as it is: if
+ * another realm takes the name between the listing and the create, this move
  * fails once and the next one lists again.
  *
  * @param keyring - The keyring calls.

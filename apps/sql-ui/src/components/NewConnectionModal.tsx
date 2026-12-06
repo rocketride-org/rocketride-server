@@ -24,25 +24,18 @@
 // NEW CONNECTION MODAL — add or edit a saved connection, two paths
 // =============================================================================
 //
-// "From pipeline": the shared pipe picker (plan 3.6): the pipelines
-// published to the caller and their teams, a store search, or a typed
-// address, then the picked pipe's `database` nodes from `interfaces()`.
-// Never the running tasks. The choice binds the saved connection, so the
-// picker writes nothing into the URL here.
+// "From pipeline": the shared pipe picker: the pipelines published to the
+// caller and their teams, a store search, or a typed address, then the picked
+// pipe's `database` nodes from `interfaces()` (never the running tasks).
 //
-// "Direct": pick a database node type from the services catalog, then
-// configure it with the shared NodeConfigForm — the pipeline editor's own
-// config form (schema-driven). The full Pipe schema is fetched on demand
-// (the cached services summary may not carry it); the form mounts once it
-// resolves. The node holds no login: the record names a keyring connection
-// of the node's credential type, one of the person's own picked here or a
-// new one created from the host, port, user and password typed here (scope
-// user, allowing the write tier and the record's database). Only a
-// connection that allows the write tier can be picked: this editor never
-// grants it. A picked connection that does not allow the database is
-// allowed it first. Save
-// validates the single component server-side before persisting, and the
-// record stores no secret.
+// "Direct": pick a database node type from the services catalog and configure
+// it with the shared NodeConfigForm (the full Pipe schema is fetched on demand;
+// the form mounts once it resolves). The node holds no login: the record names
+// one of the person's own keyring connections of the node's credential type,
+// or a new one made from the host, port, user and password typed here. Only a
+// connection allowing the write tier can be picked (this editor never grants
+// it); a picked one not allowing the database is allowed it first. Save
+// validates the component server-side, and the record stores no secret.
 // =============================================================================
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -68,7 +61,7 @@ import { DatabaseIcon } from '../icons';
 /**
  * The catalog nodes a direct connection may configure: every service carrying
  * the `database` classType — the catalog is the word for what a node is, never
- * a list kept here (plan 3.6).
+ * a list kept here.
  *
  * @param services - The services summary map (name -> entry).
  * @returns The provider names, sorted.
@@ -294,13 +287,10 @@ export interface NewConnectionModalProps {
 	/** Called with the saved record (id included) after a save. */
 	onSaved?: (saved: SavedSqlConnection) => void;
 	/**
-	 * Commits the record to the saved-connection list, settling with the
-	 * write: the editor reports a save and closes only once it is through,
-	 * and a rejection keeps it open with the error. Defaults to the local
-	 * store (owner realms). Isolated editor documents pass the controller's
-	 * `sql.saveConnection` op, so the commit executes in the OWNER realm
-	 * (see savedConnections.ts ownership) and its reply carries the write's
-	 * outcome back.
+	 * Commits the record to the saved-connection list, settling with the write:
+	 * the editor closes only once it is through, and a rejection keeps it open.
+	 * Defaults to the local store; isolated editor documents pass the
+	 * controller's `sql.saveConnection` op, so the commit runs in the owner realm.
 	 */
 	commit?: (conn: SavedSqlConnection) => Promise<void>;
 	/** Render as a full document page (ContentHeader + body) instead of a
@@ -580,11 +570,8 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 	// for the person's connections, which the choice is made from.
 	const saveReady = path === 'pipeline' ? chosen !== null || savedBinding !== null : provider !== null && service !== null && ownConnections !== null;
 
-	// Database providers, stable order. Direct connections configure a node of their own: every catalog node
-	// carrying the `database` classType is offered — the catalog is the word
-	// for what a node is, never a list kept here (plan 3.6).
-	// Read now and again whenever the catalog is (re)delivered: the modal can
-	// mount before the first services response, when the cache is empty.
+	// Database providers (see databaseProviders), read again whenever the
+	// catalog is delivered: the modal can mount before the first services response.
 	const [dbProviders, setDbProviders] = useState<string[]>(() => databaseProviders(ConnectionManager.getInstance().getCachedServices().services));
 	useEffect(() => {
 		const cm = ConnectionManager.getInstance();
@@ -606,7 +593,6 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 
 	const body = (
 		<>
-			{/* Path switch. */}
 			<div style={styles.pathRow}>
 				<div role="button" tabIndex={0} style={styles.pathChip(path === 'pipeline')} onClick={() => setPath('pipeline')} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setPath('pipeline'); }}>
 					From pipeline
@@ -653,7 +639,6 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 				</div>
 			) : (
 				<>
-					{/* Provider picker. */}
 					<div style={styles.field}>
 						<span style={styles.fieldLabel}>Database type</span>
 						<div style={styles.list}>

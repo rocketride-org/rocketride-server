@@ -24,19 +24,15 @@
 // SQL-UI PROTOCOL — frames ask, the controller executes
 // =============================================================================
 //
-// The tool's wire vocabulary as protocol maps (shell ToolOpMap / ToolStateMap
-// / ToolEventMap pattern): the ops a DOCUMENT FRAME calls, the state topics
-// the controller publishes, and the events either side sends. What remains
-// here is COORDINATION of shared state, never transport: statement traffic
-// runs on each frame's own realm client (sqlEnv.ts), while ENDPOINT LIFECYCLE
-// stays controller-owned — direct-mode temp pipelines are refcounted, and two
-// realms refcounting independently would tear down each other's endpoints —
-// and SAVES commit in the controller realm, which owns the saved-connection
-// list.
-//
-// Own module (the vocabulary only) so sqlEnv and sqlBridge can both import
-// it without a cycle. The state topics and events are the shared explorer
-// bridge's.
+// The tool's wire vocabulary as protocol maps (shell ToolOpMap pattern): the
+// ops a document frame calls. Only coordination of shared state lives here:
+// endpoint lifecycle stays in the controller realm, since direct-mode temp
+// pipelines are refcounted and two realms refcounting independently would
+// tear down each other's endpoints, and saves commit there because it owns
+// the saved-connection list. Statement traffic runs on each frame's own realm
+// client (sqlEnv.ts). The state topics and events are the shared explorer
+// bridge's; this module holds only the vocabulary, so sqlEnv and sqlBridge
+// both import it without a cycle.
 // =============================================================================
 
 import type { ToolOpMap, ToolOpSpec } from 'shell';
@@ -64,8 +60,7 @@ export interface SqlOps extends ToolOpMap {
 
 	// ── Saves (the controller realm owns the list) ──────────────────────────
 	/** Commit an editor document's save: answers once the store write landed,
-	 *  and rejects with the write's error when it failed, so the editor
-	 *  reports a save only once it is durable (R313). */
+	 *  and rejects with the write's error when it failed. */
 	'sql.saveConnection': ToolOpSpec<{ conn: SavedSqlConnection }, void>;
 }
 
