@@ -166,7 +166,8 @@ export function secretKind(name: string): SecretKind | null {
 /** Copies a value, hiding its strings when `secret` (a secret-named key sits above it). */
 function redactValue(value: unknown, secret: boolean, hide: (text: string) => string): unknown {
 	if (typeof value === 'string') {
-		if (!secret || PLACEHOLDER.test(value)) return value;
+		// a control id (a task row's `token`) is a handle the model passes back, not a secret
+		if (!secret || PLACEHOLDER.test(value) || isControlId(value)) return value;
 		// a marker stands for the value as its file wrote it, which a .pipe writes JSON-escaped
 		const marked = hide(JSON.stringify(value).slice(1, -1));
 		return MARKER.test(marked) ? marked : REDACTED;
@@ -184,7 +185,7 @@ function redactValue(value: unknown, secret: boolean, hide: (text: string) => st
 /**
  * Copies a value with every string under a secret-named key (see `secretKind`) replaced by
  * `[redacted]`. That includes `token`: node configs use it for real secrets. `${NAME}`
- * placeholders and file markers stay, and a value `hide` turns into a marker shows as that
+ * placeholders, control ids (getTasks and task-status rows carry one as `token`), and file markers stay, and a value `hide` turns into a marker shows as that
  * marker: `[redacted]` copied into a file would be saved over the key. Returns a deep copy;
  * the input is not changed.
  *
@@ -255,8 +256,21 @@ const JSON_FIELD = /"((?:[^"\\\n]|\\.){1,100})"\s*:\s*(?:"((?:[^"\\\n]|\\.)*)"|(
 /** A plain number. Under a token name it is a count or a limit (`"max_token": "4096"`), not a secret. */
 const NUMBER = /^-?\d+(?:\.\d+)?$/;
 
-/** The run token's prefix. `use` and `deploy.run` hand the run token to the model on purpose (`./rocketrideClient.ts`). */
-const RUN_TOKEN_PREFIX = 'tk_';
+/**
+ * A control id: `=control/` and 32 lowercase hex characters (the server's `mint_control_id`). It rides
+ * the `token` slot of `use`, `submit` and `deploy.run` results and of getTasks rows, and the model
+ * passes it back to send, terminate and getTaskStatus, so it is a handle, never redacted.
+ */
+const CONTROL_ID = /^=control\/[0-9a-f]{32}$/;
+
+/**
+ * Whether a value is a control id (see CONTROL_ID).
+ *
+ * @param value - A string from a result or a text.
+ */
+export function isControlId(value: string): boolean {
+	return CONTROL_ID.test(value);
+}
 
 /**
  * Whether a value under a secret-named field holds no secret: it is empty, a
@@ -304,8 +318,8 @@ function credentials(text: string): SecretSpan[] {
 		const named = secretKind(unescapeJson(key));
 		const raw = quoted ?? number;
 		const value = quoted === undefined ? number : unescapeJson(quoted);
-		// The run token is the one secret-named value the model is meant to read. A key that holds a marker is not a key the file had.
-		if (!named || holdsNoSecret(value, named) || (key === 'token' && value.startsWith(RUN_TOKEN_PREFIX)) || touchesMarker(m.index, m.index + whole.length)) continue;
+		// A control id (a run's `token`) is the one secret-named value the model is meant to read. A key that holds a marker is not a key the file had.
+		if (!named || holdsNoSecret(value, named) || isControlId(value) || touchesMarker(m.index, m.index + whole.length)) continue;
 		const end = m.index + whole.length - (quoted === undefined ? 0 : 1);
 		spans.push({ start: end - raw.length, end, kind: `the "${key}" field`, sure: false });
 	}
@@ -517,15 +531,37 @@ export function messageOf(err: unknown): string {
 }
 
 /**
+ * Printable characters no agent path may hold: the ones the platform store refuses (a client-side
+ * mirror), and `:`, which on a Windows store names a file's data stream (`.env::$DATA` is `.env`) or
+ * a drive, so a path holding one could reach a file under another name.
+ */
+const REFUSED_PRINTABLE_CHARS = /[*?<>|":]/;
+
+/**
+ * Whether an agent path holds a character no agent path may: REFUSED_PRINTABLE_CHARS, or a C0 control
+ * (checked by char code: a control-range regex trips eslint's no-control-regex). The file tools'
+ * `normalizePath` and `workspacePath` (a pipeline's `path` and rocketride_client's `filepath`) both refuse it.
+ */
+export function hasRefusedPathChar(path: string): boolean {
+	if (REFUSED_PRINTABLE_CHARS.test(path)) return true;
+	for (let i = 0; i < path.length; i += 1) {
+		if (path.charCodeAt(i) < 0x20) return true;
+	}
+	return false;
+}
+
+/**
  * Spells a workspace path the one way the workspace stores it, so `./pipelines/x.pipe`,
  * `/pipelines/x.pipe` and `pipelines\x.pipe` all name `pipelines/x.pipe`. Unlike the
  * file tools' `normalizePath` (`./filesystem.ts`), which refuses a `.` segment,
  * this drops it, because a leading `./` is how people write a relative path.
  *
  * @param raw - The path as the model passed it.
- * @throws When a segment is `..`, or no segment is left; the message says what to pass instead.
+ * @throws When a segment is `..`, a character no agent path may hold is in it (hasRefusedPathChar), or no
+ *   segment is left; the message says what to pass instead.
  */
 export function workspacePath(raw: string): string {
+	if (hasRefusedPathChar(raw)) throw new Error(`Path contains characters the store refuses: '${raw}'. ${FROM_ROOT}`);
 	const segments = raw
 		.replace(/\\/g, '/')
 		.split('/')

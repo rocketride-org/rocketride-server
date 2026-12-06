@@ -31,13 +31,10 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import type { ChatMessage } from 'shell';
-import { TurnController } from 'shell/src/components/chat/turns/turnController';
-import type { ChatTurn } from 'shell/src/components/chat/types';
-import { CachedVfs } from 'shell/src/modules/explorer/CachedVfs';
-import type { IVirtualFileSystem } from 'shell/src/modules/explorer/types';
+import { CachedVfs, TurnController } from 'shell';
+import type { ChatMessage, ChatTurn, IVirtualFileSystem } from 'shell';
 
-import { agentConnectionsSection, PipeException } from 'rocketride';
+import { agentConnectionsSection, CONNECTIONS_LANDING_SECTION, PipeException } from 'rocketride';
 import { StagedFileSystem } from '../vfs/stagedFileSystem';
 import { AgentSession } from './agent';
 import { setAgentHost, type AgentHost } from './host';
@@ -46,7 +43,7 @@ import { openChatModel, providersOf, readModelOffers } from './modelEngine';
 import type { AgentSessionFile } from './sessions';
 import { FilesystemTools } from './toolkits/filesystem';
 import type { UndoRecord } from './toolkits/undo';
-import { CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, ownName, TurnError, turnReport, UNDO, usageMeta, type AgentReport } from './turn';
+import { CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, ownName, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
 
 // =============================================================================
 // HELPERS
@@ -116,6 +113,7 @@ const SAVED_SESSION = '55555555-5555-4555-8555-555555555555';
 const MODEL_SESSION = '66666666-6666-4666-8666-666666666666';
 const DROPPED_MODEL_SESSION = '88888888-8888-4888-8888-888888888888';
 const OPEN_SESSION = '77777777-7777-4777-8777-777777777777';
+const CLOSED_SESSION = '99999999-9999-4999-8999-999999999999';
 
 /** Where a conversation is saved. */
 const sessionPath = (sessionId: string): string => `.agents/agent.test/${sessionId}.json`;
@@ -310,7 +308,7 @@ test("Undo on the latest turn's card outlives a refused message, puts the file b
 	await until(() => chat.snapshot().phase === 'idle' && chat.snapshot().messages.some((m) => m.isError));
 	assert.ok(closingRows(session, chat)[0].card?.actions, 'the refused message took the Undo');
 	const notes: string[] = [];
-	const press = { openFile: () => undefined, openVariables: () => undefined, openSettings: () => undefined, send: () => undefined, note: (text: string) => void notes.push(text) };
+	const press = { openFile: () => undefined, openSettings: () => undefined, send: () => undefined, note: (text: string) => void notes.push(text) };
 	// step: after a team switch the host has another workspace, and the turn's changes are not in it
 	setAgentHost(hostOver(workspace({}).vfs));
 	assert.equal(closingRows(session, chat)[0].card?.actions, undefined);
@@ -359,6 +357,23 @@ test('a running turn belongs to the conversation: a second look-up gets the same
 		saved()?.messages.map((m) => m.text)
 	);
 	assert.equal(backend.files.get('b.txt'), 'beta');
+});
+
+test('a conversation whose chat closed refuses a late request before a turn starts: nothing is counted, reported or sent to the model', async () => {
+	let submits = 0;
+	store({
+		submit: async () => {
+			submits++;
+			throw new Error('no engine in this test');
+		},
+	});
+	const events: string[] = [];
+	let close = (): void => undefined;
+	setAgentHost({ ...hostOver(workspace({}).vfs), onChatClosed: (_id, closed) => ((close = closed), () => undefined), report: (event) => void events.push(event) });
+	const session = await AgentSession.getSession(CLOSED_SESSION);
+	close();
+	await assert.rejects(session.execute('Build it.', undefined, turn()), { message: 'Refused: the Agent tab closed.' });
+	assert.deepEqual({ turns: session.turns.length, events, submits }, { turns: 0, events: [], submits: 0 });
 });
 
 /** The agent's file tools over a view, as one run has them, and their Undo record. A delete's approval is the loop's; these let it through. */
@@ -482,11 +497,49 @@ test("with no connection the turn ends on the connection card: Choose connection
 	assert.equal(session.turns[0].outcome, 'needs_input');
 	const opened: string[] = [];
 	const sent: string[] = [];
-	const press = { openFile: () => undefined, openVariables: () => undefined, openSettings: (section: string) => void opened.push(section), send: (text: string) => void sent.push(text) };
+	const press = { openFile: () => undefined, openSettings: (section: string) => void opened.push(section), send: (text: string) => void sent.push(text) };
 	assert.equal(session.cardAction(row.id, { kind: 'action', id: OPEN_CONNECTIONS }, press), true);
 	assert.deepEqual(opened, [agentConnectionsSection('dev:rocket-agent-anthropic')]);
 	assert.equal(session.cardAction(row.id, { kind: 'action', id: CONTINUE }, press), true);
 	assert.deepEqual(sent, [CONTINUE_TEXT]);
+});
+
+test("ask_user kind connection ends the turn on the connection card naming the node, and an agent Agent Connections doesn't list opens the landing", async () => {
+	const question = 'llm_openai_1 has no OpenAI connection it may use. Choose one, then press Continue.';
+	store(scripted([planReply(['ask_user', { question, kind: 'connection', node: 'llm_openai_1', agent: 'dev:not-listed' }])]));
+	setAgentHost(hostOver(workspace({}).vfs));
+	const session = AgentSession.newSession();
+	const { turn: asked } = await session.execute('Build the support bot.', undefined, turn());
+	assert.deepEqual(
+		{ outcome: asked.outcome, kind: asked.request?.kind, node: asked.request?.node, section: asked.request?.section },
+		{ outcome: 'needs_input', kind: 'connection', node: 'llm_openai_1', section: CONNECTIONS_LANDING_SECTION }
+	);
+	assert.ok(asked.finalText.startsWith(question), 'the question is the answer the row shows');
+	const card = turnCard(asked);
+	assert.deepEqual(card.lines, ['llm_openai_1 needs a connection']);
+	assert.deepEqual(
+		card.actions?.map((action) => [action.id, action.label]),
+		[
+			[OPEN_CONNECTIONS, 'Choose connections'],
+			[CONTINUE, 'Continue'],
+		]
+	);
+});
+
+test("a saved turn whose request is of a kind no longer asked (ask_user's old variable) still shows Continue, with where credentials live now, disabled once answered", () => {
+	const saved = { kind: 'variable', id: 'v1', question: 'Set ROCKETRIDE_OPENAI_KEY in Variables, then press Continue.', variable: 'ROCKETRIDE_OPENAI_KEY' } as unknown as NonNullable<TurnResult['request']>;
+	const base = { outcome: 'needs_input', files: [], checks: [], finalText: saved.question, request: saved } as unknown as TurnResult;
+	const card = turnCard(base);
+	assert.deepEqual(card.lines, ['Credentials now live in Agent Connections: choose one there for the agent or the node that needs it, then press Continue.']);
+	assert.deepEqual(
+		card.actions?.map((action) => [action.id, action.label, action.disabled ?? false]),
+		[[CONTINUE, 'Continue', false]]
+	);
+	const answered = turnCard({ ...base, request: { ...saved, answeredBy: 'user' } } as TurnResult);
+	assert.deepEqual(
+		answered.actions?.map((action) => action.disabled ?? false),
+		[true]
+	);
 });
 
 test("a server refusal with a code, such as out of credit, is sent once, keeps nothing on the meter, and the turn shows the server's own words", async () => {

@@ -29,9 +29,10 @@
  * here and installs it right after the workspace is created.
  */
 
-import { scopedPrefs, type PrefsStore, type RocketRideClient } from 'shell';
+import { appSlugOf } from 'rocketride';
+import { scopedPrefs, type Documents, type PrefsStore, type RocketRideClient } from 'shell';
 import { DEFAULT_MODEL, modelSetting, parseModelChoice, type ModelChoice } from 'shared/modules/agent/model';
-import { GRANTS, grantsFrom, type AgentDevSession, type AgentHost, type ApprovalControls, type ApprovalPrefs, type ApprovalSettings } from 'shared/modules/agent/host';
+import { GRANTS, grantsFrom, type AgentDevSession, type AgentHost, type ApprovalControls, type ApprovalPrefs, type ApprovalSettings, type PreviewApp } from 'shared/modules/agent/host';
 import { messageOf } from 'shared/modules/agent/toolkits/common';
 import type { AgentReport } from 'shared/modules/agent/turn';
 import type { AppBuilderStage, FrameOptions } from 'shared/tools/appdev';
@@ -40,14 +41,14 @@ import { AGENT_MODEL_KEY, APPROVAL_SETTING_KEYS } from 'shared/tools/toolSetting
 import { getDocs } from '../docs';
 import { appPrefsStore } from '../surfaces/devtools/devToolPins';
 import { scaffoldApp } from '../surfaces/preview/session/appStore';
-import { findDevSession, type WebDevSession } from '../surfaces/preview/session/devSession';
+import { findAgentOpenedSession, findDevSession, holdAgentOpenedBuilder, isAgentOpenedBuilder, renewAgentOpenedBuilder, type WebDevSession } from '../surfaces/preview/session/devSession';
 import { packAppSource } from '../surfaces/preview/session/pack';
 import { openWorkspaceFile } from '../surfaces/workspace/vfs/openWorkspaceFile';
-import { getWorkspace, type Workspace } from '../surfaces/workspace/vfs/workspace';
+import { getWorkspace, listStoredDir, type Workspace } from '../surfaces/workspace/vfs/workspace';
 import { openAppPage, RunRecorder, STOP_RUNS_LIMIT_MS } from './appPage';
 import { editorControl } from './editorControls';
 import { bootHiddenPreview } from './hiddenPreview';
-import { showBeside } from './userView';
+import { builderUri, showBeside } from './userView';
 import { watchPlace } from './watch';
 
 // =============================================================================
@@ -67,6 +68,80 @@ function builderPrefs(appId: string): PrefsStore {
 }
 
 // =============================================================================
+// BUILDERS THE AGENT OPENS (show_view)
+// =============================================================================
+
+/** The longest show_view waits for a builder it opened to finish its first build, in milliseconds. */
+const FIRST_BUILD_LIMIT_MS = 30_000;
+
+/** How often show_view looks for the session of a builder it opened, in milliseconds. */
+const SESSION_POLL_MS = 100;
+
+/**
+ * Holds an app folder's builder as one the agent opened (holdAgentOpenedBuilder) from before its document
+ * (`uri`, the open by folder) opens until the document closes, or the editor area goes. Call settle() once
+ * the open is done: a document that did not open lets the hold go at once.
+ */
+function holdUntilClosed(docs: Documents, uri: string, hold: () => () => void): { settle(): void } {
+	const release = hold();
+	let opened = false;
+	let stop = (): void => undefined;
+	const check = (): void => {
+		const open = docs.destroyed !== true && docs.getState().documents[uri] !== undefined;
+		if (open) {
+			opened = true;
+			return;
+		}
+		if (!opened && docs.destroyed !== true) return;
+		stop();
+		release();
+	};
+	stop = docs.subscribe(check);
+	return {
+		settle: () => {
+			check();
+			// step: the open is done; a document that is not there now never opened
+			if (!opened) {
+				stop();
+				release();
+			}
+		},
+	};
+}
+
+/**
+ * Waits, at most `limitMs`, until the builder show_view opened for an app folder has attached its preview
+ * and settled its first build, so an edit the agent planned after show_view in the same step usually lands
+ * after it, and the builder holds it back. The wait is only for the user's view: that build asks the
+ * folder's boot approval right before it reads the files (WebDevSession.confirmFiles), however late it runs.
+ */
+async function firstBuild(app: PreviewApp, ws: Workspace, limitMs: number): Promise<void> {
+	const deadline = Date.now() + limitMs;
+	while (Date.now() < deadline) {
+		const session = findAgentOpenedSession(ws.view, app.folder);
+		if (session?.previewAttached) {
+			await session.settled({ limitMs: Math.max(1, deadline - Date.now()) });
+			return;
+		}
+		await new Promise((resolve) => setTimeout(resolve, SESSION_POLL_MS));
+	}
+}
+
+/**
+ * The user's own builder document already showing the app's folder, opened by id (the Apps list, the
+ * Explorer): open, with a session of that folder the agent did not open. Showing it adopts nothing: such a
+ * session holds every change the agent wrote until the user's Reload preview (holdsAgentChanges). Null
+ * when there is none, and show_view opens the folder's own (by folder).
+ */
+function usersBuilder(docs: Documents, app: PreviewApp, ws: Workspace): string | null {
+	const slug = appSlugOf(app.id);
+	const uri = builderUri(slug);
+	if (docs.getState().documents[uri] === undefined) return null;
+	const session = findDevSession(slug, ws.view, app.folder);
+	return session && !session.agentOpened && session.appId === slug ? uri : null;
+}
+
+// =============================================================================
 // DEV SESSIONS
 // =============================================================================
 
@@ -74,10 +149,14 @@ function builderPrefs(appId: string): PrefsStore {
 export function agentDevSession(session: WebDevSession): AgentDevSession {
 	return {
 		appId: session.appId,
+		folder: session.folder,
 		get previewAttached() {
 			return session.previewAttached;
 		},
-		rebuild: () => session.rebuild(),
+		// step: a hidden preview adopts no change on its own, so the check's rebuild first waits for the changes
+		// being read in, and asks the boot approval again (confirm) right before it reads them; the build then
+		// asks once more at its read and compares the folder after it, so a later edit is never built unasked
+		rebuild: (confirm) => session.catchUp({ force: true, confirm }),
 		subscribeConsole: (l) => session.subscribeConsole(l),
 		subscribeErrors: (l) => session.subscribeErrors(l),
 		subscribeWatch: (l) => session.subscribeWatch(l),
@@ -198,6 +277,8 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 				},
 				ws
 			),
+		// step: the store's own listing, inside the build trees the view does not walk, for the file tools' .env check
+		listStored: (dir) => listStoredDir(ws, dir),
 		packApp: (folder) => packAppSource(client, folder, ws),
 		devSession: (appId) => {
 			if (!current()) return null;
@@ -205,13 +286,16 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 			return session ? agentDevSession(session) : null;
 		},
 		// step: the user's attached preview when there is one, else a hidden one that lives only for the check
-		leasePreview: async (app, signal) => {
+		leasePreview: async (app, signal, confirm) => {
 			if (!current()) return { ok: false, why: 'the team changed while the check was starting' };
-			const open = findDevSession(app.id, ws.view);
-			if (open?.previewAttached) return { ok: true, session: agentDevSession(open), release: () => {} };
+			// step: by folder too: two folders may share a manifest id, and the check must build the folder it names
+			const open = findDevSession(app.id, ws.view, app.folder);
+			// step: not a user's builder holding the agent's changes: it builds nothing of them until the user's Reload preview
+			if (open?.previewAttached && !open.holdsAgentChanges) return { ok: true, session: agentDevSession(open), release: () => {} };
 			try {
 				const runs = new RunRecorder();
-				const hidden = await bootHiddenPreview(client, app, { signal, onDevReady: (win) => runs.watch(win) });
+				// step: its first build asks the check's boot approval at its read, as the check's rebuild does after
+				const hidden = await bootHiddenPreview(client, app, { signal, onDevReady: (win) => runs.watch(win), confirm });
 				// the runs are stopped before the frame goes, so the preview's own connection can stop what it started
 				const release = (): void => void runs.stopAll(hidden.frame.contentWindow, client, STOP_RUNS_LIMIT_MS).finally(hidden.dispose);
 				return { ok: true, session: agentDevSession(hidden.session), release };
@@ -224,13 +308,42 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		// step: the chat's live view of those copies; UI only, a run never reads it
 		watchFor: (conversationId) => watchPlace({ kind: 'chat', conversationId }),
 		// step: the user's own builder or canvas beside this turn's chat, in this host's team only. A builder
-		// goes to Design first through its stage pref: one opening reads it, an open one follows it live
-		showView: async (view, { conversationId }) => {
+		// goes to Design first through its stage pref: one opening reads it, an open one follows it live.
+		// A builder opens by its FOLDER (two folders may share a manifest id). One the agent opens holds back the
+		// agent's later edits and asks the folder's boot approval before any build from the files, its first
+		// included (holdAgentOpenedBuilder, keyed by folder, so a split's or a re-scan's new session is held
+		// too), and the call returns once its first build settled, so an edit planned after it in the same step
+		// is held back too. A builder the user already had open on that folder is shown as it is: it holds the
+		// agent's changes until the user's Reload preview (WebDevSession.holdsAgentChanges), so showing it adopts none.
+		showView: async (view, { conversationId, confirmBuild }) => {
 			if (!current()) throw new Error('the team changed before the view opened');
 			const docs = getDocs();
 			if (!docs) throw new Error('the editor area is not open');
-			if (view.kind === 'app') builderPrefs(view.app.id).set(STAGE_PREF_KEY, 'design' satisfies AppBuilderStage);
-			await showBeside(docs, view, conversationId);
+			if (view.kind !== 'app') return showBeside(docs, view, conversationId);
+			const { app } = view;
+			builderPrefs(appSlugOf(app.id)).set(STAGE_PREF_KEY, 'design' satisfies AppBuilderStage);
+			const users = usersBuilder(docs, app, ws);
+			if (users) return showBeside(docs, view, conversationId, users);
+			const uri = builderUri(app.id, app.folder);
+			const open = docs.getState().documents[uri] !== undefined;
+			const held = isAgentOpenedBuilder(ws.view, app.folder);
+			// step: the agent's builder of the folder, open from an earlier call, asks this chat from now on
+			if (open && held) renewAgentOpenedBuilder(ws.view, app.folder, confirmBuild);
+			// step: a builder open with no hold (restored after a page reload or a team switch: the record is memory
+			// only) is held again until its document closes, so its builds ask this chat
+			const opening = open && held ? null : holdUntilClosed(docs, uri, () => holdAgentOpenedBuilder(ws.view, app.folder, confirmBuild));
+			try {
+				await showBeside(docs, view, conversationId, uri);
+			} finally {
+				opening?.settle();
+			}
+			if (!open) {
+				await firstBuild(app, ws, FIRST_BUILD_LIMIT_MS);
+				return;
+			}
+			// step: a restored builder waiting with nothing approved builds now, through the approval just handed it
+			const waiting = held ? null : findAgentOpenedSession(ws.view, app.folder);
+			if (waiting?.awaitingApproval) void waiting.rebuild();
 		},
 		// step: a conversation's chat is gone when its last tab closes or this team's editor area goes. A tab a
 		// layout change draws again keeps its document in Documents, so that is no close (the canvas tells the
@@ -268,7 +381,8 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 			return { save: (stored) => whileCurrent(() => control.save(stored)), discard: () => whileCurrent(control.discard) };
 		},
 		// step: a file link on a turn's card opens the file the way the Explorer does, in this host's team only
-		openFile: async (path) => current() && openWorkspaceFile(path),
+		// an app's .rrapp opens the builder of exactly its folder, which the agent may have given another app's id
+		openFile: async (path) => current() && openWorkspaceFile(path, { appByFolder: true }),
 		report,
 	};
 }

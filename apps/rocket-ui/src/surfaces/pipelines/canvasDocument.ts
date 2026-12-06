@@ -270,6 +270,59 @@ export function canvasDocument(view: IWorkspaceFileSystem, docs: CanvasDocs, pat
 	return doc;
 }
 
+// =============================================================================
+// UNTITLED CANVASES
+// =============================================================================
+
+/**
+ * The Save As of each untitled canvas, by its document's URI, newest last. An
+ * untitled pipeline has no file, so it puts no editor on the view (its
+ * overlay would show the agent an unsaved file that does not exist); Ctrl+S
+ * reaches its Save As here instead.
+ */
+const untitledSaves = new Map<string, Array<UntitledSave>>();
+
+/** One untitled canvas's Save As, and whether that canvas is on screen now. */
+interface UntitledSave {
+	readonly saveAs: () => void;
+	readonly shown: () => boolean;
+}
+
+/**
+ * Registers an untitled canvas's Save As under its document's URI.
+ *
+ * @param uri - The untitled document's URI.
+ * @param saveAs - Opens the canvas's Save As dialog.
+ * @param shown - Whether the canvas is on screen now: a split's canvas behind another tab is not, and its
+ *   dialog would open where nobody sees it.
+ * @returns Removes the registration.
+ */
+export function registerUntitledSave(uri: string, saveAs: () => void, shown: () => boolean = () => true): () => void {
+	const saves = untitledSaves.get(uri) ?? [];
+	untitledSaves.set(uri, saves);
+	const entry: UntitledSave = { saveAs, shown };
+	saves.push(entry);
+	return () => {
+		const at = saves.lastIndexOf(entry);
+		if (at >= 0) saves.splice(at, 1);
+		if (saves.length === 0 && untitledSaves.get(uri) === saves) untitledSaves.delete(uri);
+	};
+}
+
+/**
+ * Opens the Save As of the newest canvas on screen showing an untitled pipeline, else of the newest one.
+ *
+ * @param uri - The document's URI.
+ * @returns False when no untitled canvas shows `uri`.
+ */
+export function saveUntitledCanvas(uri: string): boolean {
+	const saves = untitledSaves.get(uri) ?? [];
+	const entry = [...saves].reverse().find((save) => save.shown()) ?? saves[saves.length - 1];
+	if (!entry) return false;
+	entry.saveAs();
+	return true;
+}
+
 /** Joins the document of a pipeline while the calling canvas is mounted; `tracked` is false for a new or read-only pipeline. */
 export function useCanvasDocument(view: IWorkspaceFileSystem, docs: CanvasDocs, path: string, uri: string, projectVfs: ProjectVfs, save: () => Promise<void>, tracked: boolean): CanvasDocument {
 	// step: found at render, so the canvas's callbacks see it from the first render

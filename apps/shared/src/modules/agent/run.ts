@@ -34,24 +34,23 @@
  * rates every tool act; the model's own calls never pass through it.
  */
 
-import type { ChatMessage } from 'shell';
-import type { ChatAskCard, ChatAsking } from 'shell/src/components/chat/types';
+import type { ChatAskCard, ChatAsking, ChatMessage } from 'shell';
 
-import { findAgentHost, type AgentHost } from './host';
+import { findAgentHost, type AgentHost, type UserView } from './host';
 import type { ChatModel, KeyTrouble } from './model';
 import { CORE_PROMPT } from './prompts';
 import { APP_CHECK_TOOL, AppCheckToolkit, monacoMarkerSource, reportPassed, typesNote } from './toolkits/appCheck';
 import type { CheckReport, MarkerSource } from './toolkits/appCheck';
 import { Approvals } from './toolkits/approval';
 import { AppToolkit, DEPLOY_APP_TIMEOUT_MS } from './toolkits/appTools';
-import { AppUseToolkit } from './toolkits/appUse';
+import { AppUseToolkit, USE_APP_TOOL } from './toolkits/appUse';
 import { AskUserToolkit } from './toolkits/askUser';
-import { redactDeep, redactText, shellChoice, type ChoiceFn, type ClientGetter } from './toolkits/common';
+import { redactDeep, redactText, requireClient, shellChoice, type ChoiceFn, type ClientGetter } from './toolkits/common';
 import { FilesystemTools, normalizePath, type FileTracker } from './toolkits/filesystem';
 import { findApp, InventoryToolkit, readApps } from './toolkits/inventory';
 import { validateNote, validateSaved, type SaveValidation } from './toolkits/pipelineValidate';
 import { RocketRideClientToolkit, RunLedger } from './toolkits/rocketrideClient';
-import { ShowViewToolkit } from './toolkits/showView';
+import { SHOW_VIEW_TOOL, ShowViewToolkit } from './toolkits/showView';
 import { UNDO_ROW, type UndoRecord } from './toolkits/undo';
 import { composeToolkits, UserTime } from './tools';
 import { keyRequest, outcomeOf, TurnError, type NeedsInputRequest, type RunRecord, type TurnCheck, type TurnReport, type TurnResult, type TurnUsage } from './turn';
@@ -72,6 +71,9 @@ export const CHANGE_TOOLS: ReadonlySet<string> = new Set(['write_file', 'edit_fi
 const MARKERS_LOAD_LIMIT_MS = 10_000;
 
 const NOT_CHECKED = 'Not checked: the run stopped before a check passed after the last change.';
+
+/** Why an App Builder show_view opened builds nothing new once the turn that opened it has ended: no chat to ask its boot approval in. */
+const SHOWN_BUILDER_ENDED = "The turn that opened this App Builder has ended, so it runs no newer code of the app. Use Reload preview in this builder to run the current files of its folder.";
 
 /** A path inside an app: the app's folder under `apps/`, then at least one more segment. */
 const APP_PATH = /^apps\/([^/]+)\/./;
@@ -182,10 +184,11 @@ function validateSummary(v: SaveValidation): string {
  * Every check result the run saw, and the finish rule the loop asks before it
  * accepts an answer. Only tool results write to it. Per target:
  * - A changed app needs a passing check_app in a wave after its last change. A
- *   failed, errored or late check_app leaves it unchecked; a step that did not
- *   run counts as a pass.
+ *   failed, errored or late check_app leaves it unchecked, and so does one
+ *   whose types or build step did not run (see reportPassed).
  * - A changed pipeline must not have failed validate on its latest save (every
- *   save validates). Delete drops it; rename carries its result.
+ *   save validates; a node with no usable connection fails it). Delete drops
+ *   it; rename carries its result.
  * - Any other change needs nothing.
  * A change is any CHANGE_TOOLS call, even a failed one, since a write may land
  * before its error. Deleting an app folder drops its record; renaming moves it.
@@ -259,7 +262,7 @@ export class CheckRecord implements FinishRule {
 		const pipes = [...this.pipelines].filter(([, v]) => 'errors' in v && v.errors.length > 0).map(([path]) => path);
 		const parts: string[] = [];
 		if (apps.length > 0) parts.push(`call ${APP_CHECK_TOOL} on ${apps.length > 1 ? 'each of ' : ''}${apps.join(', ')} on its own, after your last change to it, and fix what it reports`);
-		if (pipes.length > 0) parts.push(`${pipes.join(', ')} failed validation on ${pipes.length > 1 ? 'their' : 'its'} last save: fix ${pipes.length > 1 ? 'them' : 'it'} and save again`);
+		if (pipes.length > 0) parts.push(`${pipes.join(', ')} failed validation on ${pipes.length > 1 ? 'their' : 'its'} last save: fix ${pipes.length > 1 ? 'them' : 'it'} and save again (for a node with no usable connection, ask the user with ask_user kind "connection")`);
 		return parts.length > 0 ? `Not finished: ${parts.join('; ')} before you finish.` : null;
 	}
 
@@ -451,8 +454,8 @@ function redactCard(card: ChatAskCard, shown: (text: string) => string): ChatAsk
 /**
  * A needs-you request with its question and choices passed through `hide`, so a
  * value the file tools hid shows as its marker on the card and in the session.
- * The kind, id and a Variable's name stay as they are: the card acts on them,
- * and a hidden value can be any word.
+ * The kind, id, node and Settings section stay as they are: the card acts on
+ * them, and a hidden value can be any word.
  */
 function hideRequest(request: NeedsInputRequest, hide: (text: string) => string): NeedsInputRequest {
 	return { ...request, question: hide(request.question), ...(request.choices ? { choices: request.choices.map((choice) => hide(choice)) } : {}) };
@@ -496,13 +499,14 @@ export async function runAgent(request: string, callback: (type: string, content
 	const markers = deps.markers ?? editorMarkers;
 
 	// step: the record of check results, which is also the loop's finish rule; it names an app the way check_app does
-	const checks = new CheckRecord(async (ref) => {
+	const appFolderOf = async (ref: string): Promise<string | null> => {
 		try {
 			return findApp(await readApps(host.vfs, () => false), ref.trim()).folder;
 		} catch {
 			return null;
 		}
-	});
+	};
+	const checks = new CheckRecord(appFolderOf);
 
 	// step: the workspace; every save that works returns the types of an app's TypeScript file
 	// or the validate of a pipeline, and the validate is recorded for the finish rule
@@ -510,11 +514,20 @@ export async function runAgent(request: string, callback: (type: string, content
 	// step: the runs the conversation started; a fresh use adds one, and Auto stops or restarts only those
 	const scopeKey = host.scopeKey ?? '';
 	const currentScope = deps.currentScope ?? (() => findAgentHost()?.scopeKey);
-	const ledger = new RunLedger(options.runs ?? [], { client, scopeKey, currentScope: () => currentScope() ?? '', conversationId: options.conversationId ?? '' });
+	// a superseded run is stopped through the approvals' checked client, and only when they let the terminate through with no card
+	const terminate = (token: string): Promise<boolean> =>
+		approvals.runUnasked({ name: 'terminate', params: [token] }, async () => {
+			await requireClient(approvals.client).terminate(token);
+			return '';
+		});
+	const ledger = new RunLedger(options.runs ?? [], { client, scopeKey, currentScope: () => currentScope() ?? '', conversationId: options.conversationId ?? '', terminate });
 	// step: the run's approvals; the toolkits and the save hook below get its checked client,
 	// and every card it shows is redacted on its way to the chat
+	// step: the run's tool clocks, which a question to the user holds: an unsaved-changes question, and a boot
+	// card a check, a use or a shown builder asks while it builds (Approvals.confirmBoot)
+	const userTime = new UserTime();
 	const { ask } = options;
-	const approvals = new Approvals({ client, vfs, ask: ask && ((card) => ask(redactCard(card, shown))), settings: host.approvals?.run, signal: options.signal, runs: ledger });
+	const approvals = new Approvals({ client, vfs, ask: ask && ((card) => ask(redactCard(card, shown))), settings: host.approvals?.run, signal: options.signal, runs: ledger, userTime });
 	const afterSave = async (path: string): Promise<string> => {
 		const appFile = APP_TYPESCRIPT_FILE.exec(path);
 		if (appFile) return typesNote(vfs, markers, appFile[1], appFile[2], hide);
@@ -527,32 +540,44 @@ export async function runAgent(request: string, callback: (type: string, content
 	// step: the toolkits in mount order; one file toolkit per run, so reads never carry over. An
 	// unsaved-changes question pauses tool time limits and closes as Keep mine when the run ends
 	const editor = host.editor?.bind(host);
-	const userTime = new UserTime();
 	const runEnded = new AbortController();
 	const endOnStop = (): void => runEnded.abort();
 	options.signal.addEventListener('abort', endOnStop, { once: true });
 	if (options.signal.aborted) runEnded.abort();
 	const askUnsaved: ChoiceFn = (title, message) => userTime.during(choose(title, message, runEnded.signal));
-	const files = new FilesystemTools(vfs, afterSave, editor ? { choose: askUnsaved, editor } : undefined);
+	// step: the store's own listing, so a folder move or delete sees a .env file inside the build trees the view does not list
+	const files = new FilesystemTools(vfs, afterSave, editor ? { choose: askUnsaved, editor } : undefined, host.listStored?.bind(host));
 	// step: a toolkit cuts a long text before the loop sees it, and a cut value no longer matches,
 	// so each one, and the save hook above, hides the values the file tools hid before it cuts
 	const hide = (text: string): string => files.secrets.hideKnown(text);
 	// step: use_app's pages live for this turn: each closes when runEnded aborts (finish, Stop, or the
 	// chat closing: its last tab, or a team switch), so the finally below closes them all
-	const appUse = new AppUseToolkit(host, { ended: runEnded.signal, conversationId: options.conversationId ?? '', hide });
+	// step: a page asks the folder's boot approval again right before it builds, so a change that landed after the approval asks again
+	const appUse = new AppUseToolkit(host, { ended: runEnded.signal, conversationId: options.conversationId ?? '', hide, confirmBuild: (appId, folder) => approvals.confirmBoot(USE_APP_TOOL, appId, folder) });
 	const askUser = new AskUserToolkit(approvals.client);
-	// step: show_view only where the host has an editor area, each view beside this turn's chat
+	// step: show_view only where the host has an editor area, each view beside this turn's chat. A builder it
+	// opens builds only once the folder's boot approval is asked again (confirmBuild), the first build
+	// included; once this turn has ended there is no chat to ask in, so the builder builds nothing new
 	const showView = host.showView?.bind(host);
+	const showFor = (show: NonNullable<AgentHost['showView']>) => (view: UserView): Promise<void> =>
+		show(view, {
+			conversationId: options.conversationId ?? '',
+			confirmBuild: () => {
+				if (runEnded.signal.aborted || view.kind !== 'app') return Promise.reject(new Error(SHOWN_BUILDER_ENDED));
+				return approvals.confirmBoot(SHOW_VIEW_TOOL, view.app.id, `apps/${view.app.folder}`);
+			},
+		});
 	const composed = composeToolkits([
 		files,
 		new InventoryToolkit(vfs, (id) => host.devSession(id) !== null),
 		new RocketRideClientToolkit(approvals.client, vfs, hide, ledger),
 		// a scaffold writes files the Undo record does not hold, so a turn that creates an app cannot be undone
 		new AppToolkit(approvals.client, host, { signal: options.signal, hide, created: (path) => files.tracker.created(path), onScaffold: () => files.undo.unavailable('this turn created an app') }),
-		// a check borrows this turn's use_app page of the app when the user has no preview open
-		new AppCheckToolkit(host, markers, (folder, report) => checks.appChecked(folder, report), { signal: options.signal, hide, lease: appUse.leaseForCheck }),
+		// a check borrows this turn's use_app page of the app when the user has no preview open, and asks the
+		// folder's boot approval again right before it builds
+		new AppCheckToolkit(host, markers, (folder, report) => checks.appChecked(folder, report), { signal: options.signal, hide, lease: appUse.leaseForCheck, confirmBuild: (appId, folder) => approvals.confirmBoot(APP_CHECK_TOOL, appId, folder) }),
 		appUse,
-		...(showView ? [new ShowViewToolkit(vfs, (view) => showView(view, { conversationId: options.conversationId ?? '' }))] : []),
+		...(showView ? [new ShowViewToolkit(vfs, showFor(showView))] : []),
 		askUser,
 	]);
 	// step: cards and the answer hold text the loop never saw (a server's names, check_app's summaries),
@@ -623,6 +648,8 @@ export async function runAgent(request: string, callback: (type: string, content
 			signal: options.signal,
 			takeQueued: options.takeQueued,
 			approve: (act, run) => approvals.approve(act, run),
+			// check_app, deploy_app and publish_app may name the app by id or name; ordered by its folder, like an edit under it
+			appFolder: appFolderOf,
 			secrets: files.secrets,
 			notes: changedFilesNote(files.tracker, vfs),
 			userTime,

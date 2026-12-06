@@ -25,12 +25,14 @@
 // =============================================================================
 
 /**
- * `ask_user`: the model asks the user something no tool can answer (a decision, a missing Variable). The turn
- * ends after that wave with the question as its answer and outcome needs_input; the user's next message
- * answers it. For a Variable it reads the account's Variable names (names only) to say whether it is set,
- * never whether a key works.
+ * `ask_user`: the model asks the user something no tool can answer (a decision, a connection a node needs).
+ * The turn ends after that wave with the question as its answer and outcome needs_input; the user's next
+ * message answers it. A connection is chosen by the user in Agent Connections, so the card's button opens
+ * Settings there: at the pipeline's own page when the model names an agent Agent Connections lists, else at
+ * the landing. The agent never sees or asks for the key itself.
  */
 
+import { connectionsSectionOf } from '../../../tools/pipelines/authRequired';
 import { AgentTool, AgentToolkit } from '../tools';
 import type { NeedsInputRequest } from '../turn';
 import { messageOf, requireClient, textArg, type ClientGetter } from './common';
@@ -39,8 +41,11 @@ import { messageOf, requireClient, textArg, type ClientGetter } from './common';
 // CONSTANTS
 // =============================================================================
 
-/** The shape of a Variable the server fills in. */
-const VARIABLE_NAME = /^ROCKETRIDE_[A-Z0-9_]+$/;
+/**
+ * The shape of the node a connection request names: a component id (letters, digits, `_`, `.` and `-`,
+ * 1 to 64 characters, such as llm_openai_1). The card shows it, so free text from the model never does.
+ */
+const NODE_ID = /^[A-Za-z0-9_.-]{1,64}$/;
 
 /** The most choices a question offers. */
 const MAX_CHOICES = 4;
@@ -51,17 +56,18 @@ const MAX_CHOICE_CHARS = 80;
 /** What the model reads about asking the user, joined into the prompt with the toolkit. */
 const INSTRUCTIONS = `## Asking the user
 
-- When you need something only the user can give, such as a decision or a missing Variable, call ask_user, because the turn then ends with your question and their reply comes as the next message.
-- For a Variable the work needs, use kind "variable" with its ROCKETRIDE_ name, because the chat then offers to open Variables. Never ask for the value itself.
+- When you need something only the user can give, such as a decision or a connection for a node, call ask_user, because the turn then ends with your question and their reply comes as the next message.
+- When a node has no usable connection (validate reports it unbound or insufficient), use kind "connection" with the node's id, because the chat then offers to open Agent Connections, where the user chooses one. Never ask for a key or password itself.
 - Give choices when the answer is one of a few, because each becomes a button.`;
 
 /** What the model reads about the tool. */
 const DESCRIPTION = `Ask the user a question and end the turn. Their reply comes as the next message.
 
 - question: what you need from them, in a sentence or two.
-- kind: "question" (default) or "variable" for a Variable they must add.
+- kind: "question" (default) or "connection" for a node they must choose a connection for in Agent Connections.
 - choices: for a question, up to ${MAX_CHOICES} short answers to offer as buttons.
-- variable: for kind "variable", its name, such as ROCKETRIDE_OPENAI_KEY.
+- node: for kind "connection", the node's component id as the pipeline names it, such as llm_openai_1 (letters, digits, _ . and -, at most 64 characters).
+- agent: for kind "connection", optional: the pipeline's agent key as rocketride_client's credentials.agents() lists it, so the button opens that pipeline's own page.
 
 Call it alone or last in a step, because nothing after it in the turn runs.`;
 
@@ -80,7 +86,7 @@ export class AskUserToolkit extends AgentToolkit {
 	request: NeedsInputRequest | null = null;
 
 	/**
-	 * @param client - The host's client getter, for the account's Variable names.
+	 * @param client - The host's client getter, for the agents Agent Connections lists.
 	 */
 	constructor(private readonly client: ClientGetter) {
 		super();
@@ -95,9 +101,10 @@ export class AskUserToolkit extends AgentToolkit {
 					type: 'object',
 					properties: {
 						question: { type: 'string', description: 'What you need from the user' },
-						kind: { type: 'string', enum: ['question', 'variable'], description: 'question (default) or variable' },
+						kind: { type: 'string', enum: ['question', 'connection'], description: 'question (default) or connection' },
 						choices: { type: 'array', items: { type: 'string' }, description: `Up to ${MAX_CHOICES} short answers to offer` },
-						variable: { type: 'string', description: 'For kind variable: its name, such as ROCKETRIDE_OPENAI_KEY' },
+						node: { type: 'string', description: 'For kind connection: the node that needs one, such as llm_openai_1' },
+						agent: { type: 'string', description: "For kind connection, optional: the pipeline's agent key as credentials.agents() lists it" },
 					},
 					required: ['question'],
 					additionalProperties: false,
@@ -117,14 +124,14 @@ export class AskUserToolkit extends AgentToolkit {
 		const question = textArg(args, 'question');
 		if (!question) throw new Error('Pass question: what you need from the user.');
 		const kind = args.kind ?? 'question';
-		if (kind !== 'question' && kind !== 'variable') throw new Error('kind must be "question" or "variable".');
+		if (kind !== 'question' && kind !== 'connection') throw new Error('kind must be "question" or "connection".');
 		const id = crypto.randomUUID().slice(0, 8);
 
-		if (kind === 'variable') {
-			const variable = textArg(args, 'variable');
-			if (!VARIABLE_NAME.test(variable)) throw new Error('For kind "variable", pass variable: its name, such as ROCKETRIDE_OPENAI_KEY. Only ROCKETRIDE_ names are filled in.');
-			const set = await this.isSet(variable);
-			this.request = { id, kind, question, variable, ...(set === undefined ? {} : { variableSet: set }) };
+		if (kind === 'connection') {
+			const node = textArg(args, 'node');
+			if (!NODE_ID.test(node)) throw new Error('For kind "connection", pass node: the component id of the node that needs one, as the pipeline names it, such as llm_openai_1 (letters, digits, _ . and -, at most 64 characters).');
+			const section = connectionsSectionOf(await this.listedAgent(textArg(args, 'agent')));
+			this.request = { id, kind, question, node, section };
 			return ASKED;
 		}
 
@@ -134,13 +141,17 @@ export class AskUserToolkit extends AgentToolkit {
 		return ASKED;
 	}
 
-	/** Whether a Variable's name is among the account's Variables; undefined when the names cannot be read. */
-	private async isSet(name: string): Promise<boolean | undefined> {
+	/**
+	 * The agent key the model named, when Agent Connections lists it, so the button opens a page that exists;
+	 * '' for none named, one not listed, or a list that cannot be read (the button then opens the landing).
+	 */
+	private async listedAgent(key: string): Promise<string> {
+		if (!key) return '';
 		try {
-			return (await requireClient(this.client).account.getEnvironmentKeys()).includes(name);
+			return (await requireClient(this.client).credentials.agents()).some((agent) => agent.key === key) ? key : '';
 		} catch (err) {
-			console.log(`[agent] could not read the Variable names: ${messageOf(err)}`);
-			return undefined;
+			console.log(`[agent] could not read the agents Agent Connections lists: ${messageOf(err)}`);
+			return '';
 		}
 	}
 }

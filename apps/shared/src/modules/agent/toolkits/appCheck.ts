@@ -33,7 +33,7 @@
 import type { AppErrorRow, ConsoleRow, WatchStatus } from '../../../tools/appdev/types';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import type { AgentDevSession, AgentHost, PreviewApp, PreviewLease } from '../host';
-import { AgentTool, AgentToolkit } from '../tools';
+import { AgentTool, AgentToolkit, type ToolStep } from '../tools';
 import { brief, clip, messageOf } from './common';
 import { findApp, readApps } from './inventory';
 import type { AppEntry } from './inventory';
@@ -67,12 +67,14 @@ export interface CheckReport {
 }
 
 /**
- * Whether a report counts as passing. A step that did not run is not a
- * failure; only a step that ran and failed is. The finish rule
- * (run.ts appChecked) reads this; the tool result reads reportVerdict.
+ * Whether a report counts as passing: no step failed and every required step
+ * (types and build, see REQUIRED_STEPS) ran. A required step that did not run
+ * is not a pass, so its app stays unchecked; an advisory step (runtime,
+ * console) that did not run does not block. The finish rule (run.ts
+ * appChecked) reads this; the tool result reads reportVerdict.
  */
 export function reportPassed(report: CheckReport): boolean {
-	return report.evidence.every((e) => e.status !== 'fail');
+	return reportVerdict(report) === 'passed';
 }
 
 /** What a report says as a whole. */
@@ -121,7 +123,8 @@ function formatReport(report: CheckReport): string {
 
 /**
  * The type half of an app check. It reads the TypeScript errors Monaco keeps as markers on each app file's
- * model (`file:///${appId}/${relPath}`), so it costs no build. Only `typescript` Error markers count; the
+ * model (`file:///apps/${folder}/${relPath}`, keyed by FOLDER as the dev session names them, since two
+ * folders may share a manifest id), so it costs no build. Only `typescript` Error markers count; the
  * `rr-appdev` link errors belong to the build evidence. An app with no models is `not_run` (no models means
  * no markers, not no errors), and a file with no model is named so a clean result never hides it. A model
  * with no markers yet looks clean, so callers wait on `settleMarkers` first. Only `monacoMarkerSource` needs
@@ -159,7 +162,7 @@ export const ERRORS_MAX_CHARS = 32_000;
 
 /** One diagnostic Monaco holds for a model. */
 export interface MarkerInfo {
-	/** The model uri, unencoded (`file:///${appId}/${relPath}` for an app file). */
+	/** The model uri, unencoded (`file:///apps/${folder}/${relPath}` for an app file). */
 	uri: string;
 	/** The 1-based line the diagnostic starts on. */
 	line: number;
@@ -177,8 +180,10 @@ export interface MarkerSource {
 	/**
 	 * The model uri of an app file, spelled the way `modelUris()` and the markers spell it. Absent, the
 	 * path is used as it is.
+	 *
+	 * @param folder - The app's folder under `apps/`.
 	 */
-	modelUri?(appId: string, relPath: string): string;
+	modelUri?(folder: string, relPath: string): string;
 	/** Every marker Monaco holds, for every model. */
 	markers(): MarkerInfo[];
 	/**
@@ -213,10 +218,10 @@ export async function monacoMarkerSource(): Promise<MarkerSource> {
 	const { loadMonaco } = await import('../../../components/monaco/loader');
 	const monaco = await loadMonaco();
 	return {
-		// step: skipEncoding keeps the uri as `file:///${appId}/${relPath}`, even for names that need escaping
+		// step: skipEncoding keeps the uri as `file:///apps/${folder}/${relPath}`, even for names that need escaping
 		modelUris: () => monaco.editor.getModels().map((model) => model.uri.toString(true)),
 		// step: the dev session names a model with Uri.parse (devSession.ts), which decodes each %XX: src/foo%20bar.ts is src/foo bar.ts
-		modelUri: (appId, relPath) => monaco.Uri.parse(`${prefixOf(appId)}${relPath}`).toString(true),
+		modelUri: (folder, relPath) => monaco.Uri.parse(`${prefixOf(folder)}${relPath}`).toString(true),
 		markers: () =>
 			monaco.editor.getModelMarkers({}).map((m) => ({
 				uri: m.resource.toString(true),
@@ -291,18 +296,22 @@ function settleMarkers(src: MarkerSource, opts: { quietMs?: number; maxMs?: numb
 // READING
 // =============================================================================
 
-/** The uri prefix of an app's models; the closing slash keeps `app` apart from `app-two`. */
-function prefixOf(appId: string): string {
-	return `file:///${appId}/`;
+/**
+ * The uri prefix of an app folder's models, as the dev session names them (devSession.ts appModelUri): by
+ * folder, so a folder that claims another's manifest id never reads as it. The closing slash keeps `app-ui`
+ * apart from `app-ui-two`.
+ */
+function prefixOf(folder: string): string {
+	return `file:///apps/${folder}/`;
 }
 
 function isTypeError(marker: MarkerInfo): boolean {
 	return marker.owner === TYPESCRIPT_OWNER && marker.severity === SEVERITY_ERROR;
 }
 
-/** The app's loaded models as paths inside the app (e.g. `src/App.tsx`); empty when the app is not open. */
-function appModelPaths(src: MarkerSource, appId: string): string[] {
-	const prefix = prefixOf(appId);
+/** The app folder's loaded models as paths inside the app (e.g. `src/App.tsx`); empty when the app is not open. */
+function appModelPaths(src: MarkerSource, folder: string): string[] {
+	const prefix = prefixOf(folder);
 	return src
 		.modelUris()
 		.filter((uri) => uri.startsWith(prefix))
@@ -328,9 +337,9 @@ interface TypeErrorEntry {
 	message: string;
 }
 
-/** The app's type errors, with the build config's (BUILD_CONFIG) apart, since they say nothing about the app. */
-function typeErrorsOf(src: MarkerSource, appId: string): { errors: TypeErrorEntry[]; config: TypeErrorEntry[] } {
-	const prefix = prefixOf(appId);
+/** The app folder's type errors, with the build config's (BUILD_CONFIG) apart, since they say nothing about the app. */
+function typeErrorsOf(src: MarkerSource, folder: string): { errors: TypeErrorEntry[]; config: TypeErrorEntry[] } {
+	const prefix = prefixOf(folder);
 	const all = src
 		.markers()
 		.filter((m) => m.uri.startsWith(prefix) && isTypeError(m))
@@ -345,15 +354,15 @@ function typeErrorsOf(src: MarkerSource, appId: string): { errors: TypeErrorEntr
  * because the editor keeps a deleted file's model, and so are the build config's (BUILD_CONFIG).
  */
 async function appTypeEvidence(src: MarkerSource, app: AppEntry, tsFiles: string[], hide: (text: string) => string): Promise<CheckEvidence> {
-	const appId = app.id;
-	const prefix = appId ? prefixOf(appId) : undefined;
-	const models = new Set(prefix ? src.modelUris().filter((uri) => uri.startsWith(prefix)) : []);
-	if (!appId || !prefix || models.size === 0) return NOT_OPEN_EVIDENCE;
+	// step: the models are the FOLDER's (a dev session opens only a folder with a manifest id)
+	const prefix = prefixOf(app.folder);
+	const models = new Set(src.modelUris().filter((uri) => uri.startsWith(prefix)));
+	if (!app.id || models.size === 0) return NOT_OPEN_EVIDENCE;
 
 	// step: a TypeScript file whose model no live file would get was deleted; its stale errors prove nothing
-	const uriOf = (file: string): string => src.modelUri?.(appId, file) ?? `${prefix}${file}`;
+	const uriOf = (file: string): string => src.modelUri?.(app.folder, file) ?? `${prefix}${file}`;
 	const live = new Set(tsFiles.map(uriOf));
-	const { errors: found, config } = typeErrorsOf(src, appId);
+	const { errors: found, config } = typeErrorsOf(src, app.folder);
 	const gone = found.filter((e) => TYPESCRIPT_FILE.test(e.relPath) && !live.has(e.uri));
 	const errors = found.filter((e) => !gone.includes(e)).sort((a, b) => (a.relPath === b.relPath ? a.line - b.line : a.relPath < b.relPath ? -1 : 1));
 	const checked = tsFiles.filter((file) => models.has(uriOf(file)));
@@ -414,13 +423,13 @@ export async function typesNote(vfs: IWorkspaceFileSystem, markers: () => Promis
 		}
 
 		// step: an app with no models is not open; there is nothing to settle, so do not wait
-		if (!src || appModelPaths(src, app.id).length === 0) return NOT_OPEN;
+		if (!src || appModelPaths(src, folder).length === 0) return NOT_OPEN;
 		await settleMarkers(src);
 
 		// step: the file's own model may only have appeared while settling, so look for it now
-		if (!appModelPaths(src, app.id).includes(relPath)) return NOT_OPEN;
+		if (!appModelPaths(src, folder).includes(relPath)) return NOT_OPEN;
 
-		const all = typeErrorsOf(src, app.id).errors;
+		const all = typeErrorsOf(src, folder).errors;
 		const errors = all.filter((e) => e.relPath === relPath).sort((a, b) => a.line - b.line);
 		const total = all.length;
 		if (errors.length === 0) return `\n\nType errors in this file: none. App total: ${total}.`;
@@ -461,8 +470,8 @@ const TYPESCRIPT_FILE = /\.tsx?$/;
 
 /** The timings of the app checker. */
 export interface AppCheckOptions {
-	/** The build step's timings (defaults: 60 000, 300 and 1500 ms). */
-	build?: AppBuildOptions;
+	/** The build step's timings (defaults: 60 000, 300 and 1500 ms). Its approval is confirmBuild and its stop is signal, below. */
+	build?: Omit<AppBuildOptions, 'confirm' | 'signal'>;
 	/** How long Monaco's markers must be quiet, and the longest the wait runs, in milliseconds (defaults: 1500 and 10 000). */
 	types?: { quietMs?: number; maxMs?: number };
 	/** Aborted when the user stops the run: the marker settle and the build wait end at once. */
@@ -473,7 +482,17 @@ export interface AppCheckOptions {
 	 * Where a check gets its preview. A run passes use_app's leaseForCheck, which can lend the turn's page
 	 * of the app. Absent: the host's leasePreview.
 	 */
-	lease?: (app: PreviewApp, signal?: AbortSignal) => Promise<PreviewLease>;
+	lease?: (app: PreviewApp, signal?: AbortSignal, confirm?: () => Promise<void>) => Promise<PreviewLease>;
+	/**
+	 * The boot approval again (Approvals.confirmBoot), right before a preview builds the app's current files:
+	 * before a preview is leased (a hidden one builds as it boots), and inside the rebuild once the changes
+	 * being read in are in. An agent change under the folder since the approval asks again; a no stops the
+	 * build. Absent: nothing is asked again (a check outside a run).
+	 *
+	 * @param appId - The app's manifest id.
+	 * @param folder - The app folder's workspace path (apps/<folder>).
+	 */
+	confirmBuild?: (appId: string, folder: string) => Promise<void>;
 }
 
 // =============================================================================
@@ -497,6 +516,20 @@ async function typeScriptFiles(vfs: IWorkspaceFileSystem, dir: string, base = ''
 // =============================================================================
 // STEPS
 // =============================================================================
+
+/** Type evidence read before an app's TypeScript files changed under the check: it may not describe the code the rebuild built. */
+const CHANGED_DURING_CHECK: CheckEvidence = {
+	step: TYPES_STEP,
+	ran: TYPES_RAN,
+	output: "The app's TypeScript files changed while the check ran, after their types were read, so the types may not match the code that was built. Run check_app again.",
+	status: 'not_run',
+	summary: 'types not checked: the files changed during the check',
+};
+
+/** The app's TypeScript files and each one's version in the workspace view, as one comparable text: which code a check read. */
+async function typeScriptRevision(vfs: IWorkspaceFileSystem, appPath: string): Promise<string> {
+	return (await typeScriptFiles(vfs, appPath)).map((file) => `${file}@${vfs.version(`${appPath}/${file}`)}`).join('\n');
+}
 
 /** The app's type evidence; `not_run` when the editor is missing, did not load, or holds none of its files. */
 async function typesStep(app: AppEntry, markers: () => Promise<MarkerSource | null>, settle: { quietMs?: number; maxMs?: number; signal?: AbortSignal } | undefined, files: string[], hide: (text: string) => string): Promise<CheckEvidence> {
@@ -538,12 +571,22 @@ async function checkApp(host: AgentHost, markers: () => Promise<MarkerSource | n
 
 	const hide = opts.hide ?? ((text: string) => text);
 	const files = await typeScriptFiles(host.vfs, app.path);
-	const lease = await (opts.lease ?? ((a, s) => host.leasePreview(a, s)))({ id: app.id, folder: app.folder, name: app.name ?? app.folder }, opts.signal);
+	// step: the boot approval again before a preview is leased, since a hidden one builds the files as it boots
+	const appId = app.id;
+	const confirm = opts.confirmBuild ? (): Promise<void> => opts.confirmBuild?.(appId, app.path) ?? Promise.resolve() : undefined;
+	await confirm?.();
+	// step: a preview booted for the check asks the same approval at its first build's read (U17)
+	const lease = await (opts.lease ?? ((a, s, c) => host.leasePreview(a, s, c)))({ id: app.id, folder: app.folder, name: app.name ?? app.folder }, opts.signal, confirm);
 	try {
-		// step: the lease's session has loaded the app's files as models, which the types step reads
+		// step: the lease's session has loaded the app's files as models, which the types step reads. The rebuild
+		// reads the files again, later (after an approval card, maybe), so the TypeScript files' revision is taken
+		// before the types and compared once the build is in: a change between the two means the types may not
+		// describe the code that was built, and they count as not checked
+		const before = await typeScriptRevision(host.vfs, app.path);
 		const types = await typesStep(app, markers, { ...opts.types, signal: opts.signal }, files, hide);
-		const build = lease.ok ? await appBuildEvidence(lease.session, { ...opts.build, signal: opts.signal }, hide) : [notRun('build', BUILD_RAN, previewFailedOutput(hide(lease.why)), `build not checked: ${brief(hide(lease.why))}`)];
-		return [types, ...build];
+		const build = lease.ok ? await appBuildEvidence(lease.session, { ...opts.build, signal: opts.signal, confirm }, hide) : [notRun('build', BUILD_RAN, previewFailedOutput(hide(lease.why)), `build not checked: ${brief(hide(lease.why))}`)];
+		const moved = types.status !== 'not_run' && lease.ok && (await typeScriptRevision(host.vfs, app.path)) !== before;
+		return [moved ? CHANGED_DURING_CHECK : types, ...build];
 	} finally {
 		if (lease.ok) lease.release();
 	}
@@ -560,6 +603,10 @@ async function checkApp(host: AgentHost, markers: () => Promise<MarkerSource | n
  *   `error` that no `building`/`installing` follows within `settleMs`.
  * - Every feed replays its backlog on subscribe; the replay is dropped so an earlier build is never this
  *   result. A rebuild that never starts a build times out as `not_run`.
+ * - While the boot approval is asked again (`confirm`), the requested build has not read the files yet: a
+ *   build already running that ends meanwhile is not this result, and the wait does not run. Once approved,
+ *   the wait starts over, so an approved rebuild that never starts still times out. A refusal is the
+ *   result at once (`not_run`), however the session reports it.
  * - A hot refresh reports `ok` with no `building` and can land mid-build, so it is never the result.
  * - No settle within `buildWaitMs` is `not_run`, not `fail`: the app may be fine.
  * - Runtime errors are error rows from this rebuild's first `building` until `runtimeGraceMs` after it
@@ -604,6 +651,8 @@ interface AppBuildOptions {
 	runtimeGraceMs?: number;
 	/** Aborted when the user stops the run: the build wait ends at once. */
 	signal?: AbortSignal;
+	/** The boot approval again, which the session's rebuild calls right before it reads the files (AppCheckOptions.confirmBuild). */
+	confirm?: () => Promise<void>;
 }
 
 /** How the wait for the build ended. */
@@ -665,10 +714,17 @@ async function appBuildEvidence(session: AgentDevSession, opts: AppBuildOptions,
 	let building = false;
 	// step: whether any build status has come in since the replay, for naming a timeout
 	let started = false;
+	// step: false until the boot approval (when one is asked) is given, and while it is asked again: the requested
+	// build has not read the files yet, so a build already running that settles then is not this check's result
+	let approved = opts.confirm === undefined;
 
 	try {
 		const outcome = await new Promise<BuildOutcome>((resolve) => {
-			capTimer = setTimeout(() => resolve({ kind: 'timeout', started }), buildWaitMs);
+			const startWait = (): void => {
+				clearTimeout(capTimer);
+				capTimer = setTimeout(() => resolve({ kind: 'timeout', started }), buildWaitMs);
+			};
+			startWait();
 			// a run stopped during the types step asks for no rebuild
 			if (opts.signal?.aborted) return resolve({ kind: 'stopped' });
 			opts.signal?.addEventListener('abort', () => resolve({ kind: 'stopped' }), { once: true });
@@ -685,8 +741,9 @@ async function appBuildEvidence(session: AgentDevSession, opts: AppBuildOptions,
 			);
 			stops.push(
 				session.subscribeWatch((status) => {
-					// step: a hot refresh lands mid-build with no building before it; it is no build result
-					if (replaying || status.target === HOT_REFRESH_TARGET) return;
+					// step: a hot refresh lands mid-build with no building before it; it is no build result, and nor
+					// is anything while the approval is asked again, since the requested build has not read the files
+					if (replaying || !approved || status.target === HOT_REFRESH_TARGET) return;
 					// step: an ok or error stands only if no new build starts within settleMs; a queued rebuild starts right after the running one
 					if (status.state === 'ok' || status.state === 'error') {
 						started = true;
@@ -700,9 +757,27 @@ async function appBuildEvidence(session: AgentDevSession, opts: AppBuildOptions,
 				})
 			);
 			replaying = false;
+			// step: the approval wait is the user's, not the build's: the wait stops while it is asked and starts
+			// over once it is given; a build that settled meanwhile is not the requested one; a no ends the check
+			const ask = opts.confirm;
+			const confirm = ask
+				? async (): Promise<void> => {
+						approved = false;
+						clearTimeout(capTimer);
+						clearTimeout(quietTimer);
+						try {
+							await ask();
+						} catch (err) {
+							resolve({ kind: 'unstarted', message: messageOf(err) });
+							throw err;
+						}
+						approved = true;
+						startWait();
+					}
+				: undefined;
 			// step: its promise is no signal, because a rebuild that only queues resolves at once
 			Promise.resolve()
-				.then(() => session.rebuild())
+				.then(() => session.rebuild(confirm))
 				.catch((err: unknown) => resolve({ kind: 'unstarted', message: messageOf(err) }));
 		});
 
@@ -763,6 +838,8 @@ const INSTRUCTIONS = `## Checking apps
 /** What the model reads about the tool: when to use it, when not to, one example. */
 const DESCRIPTION = `Run the full check on an app and record what it saw: its TypeScript errors, then a rebuild in its Design preview with the build, runtime and console errors. The result lists every step that ran, its output, and whether it passed.
 
+The user is asked first, because the app's code runs in a preview signed in as them; once they approve, checking or using the same app again in this turn doesn't ask, until you change a file in its folder. If they say no, don't retry; ask what they want instead.
+
 It doesn't run the app's pipelines. You can test one with rocketride_client: start it with use on its .pipe file, give it a realistic input, read what comes back, then terminate it.
 
 Use it:
@@ -819,19 +896,31 @@ export class AppCheckToolkit extends AgentToolkit {
 	}
 
 	/**
-	 * Runs one check.
+	 * Gets one check ready: finds the app and names the act, so the approvals ask before the app's code
+	 * runs in a preview signed in as the user (their boot approval, one per app folder per turn). Only reads.
 	 *
 	 * @param args - The model's arguments: the app, by folder, manifest id or name.
-	 * @returns The evidence, written for the model.
+	 * @returns The step: its act (`check_app` on `[appId, folder path]`; none for an app with no id, which
+	 *   boots nothing: checkApp reports its manifest) and its run.
 	 * @throws When no app is named or none matches (the message names the apps that exist), or when the app's package.json cannot be read; the listener hears nothing then.
 	 */
-	private async run(args: Record<string, unknown>): Promise<string> {
+	private async prepare(args: Record<string, unknown>): Promise<ToolStep> {
 		// step: refuse a call that names no app, saying how to fix it
 		const ref = typeof args.app === 'string' ? args.app.trim() : '';
 		if (!ref) throw new Error('app is required: pass the app id or its folder under apps/ to check.');
 		const app = findApp(await readApps(this.host.vfs, (id) => this.host.devSession(id) !== null), ref);
+		const target = app.id ?? app.folder;
+		const run = (): Promise<string> => this.run(app, target);
+		return app.id && !app.unreadable ? { act: { name: APP_CHECK_TOOL, params: [app.id, app.path] }, run } : { run };
+	}
 
-		const report: CheckReport = { target: app.id ?? app.folder, evidence: await checkApp(this.host, this.markers, app, this.opts) };
+	/**
+	 * Runs one check, once its act is let through.
+	 *
+	 * @returns The evidence, written for the model.
+	 */
+	private async run(app: AppEntry, target: string): Promise<string> {
+		const report: CheckReport = { target, evidence: await checkApp(this.host, this.markers, app, this.opts) };
 		this.onResult(app.folder, report);
 		return formatReport(report);
 	}
@@ -849,7 +938,7 @@ export class AppCheckToolkit extends AgentToolkit {
 					required: ['app'],
 					additionalProperties: false,
 				},
-				execute: (a) => this.run(a),
+				prepare: (a) => this.prepare(a),
 			}),
 		];
 	}

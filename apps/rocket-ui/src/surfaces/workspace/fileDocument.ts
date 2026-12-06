@@ -206,17 +206,29 @@ export class FileDocument {
 		if (!this.dirty) return;
 		const text = this.text ?? '';
 		try {
+			// The stored text at the version the write names, which a write the user drops meanwhile puts back
+			let priorBase = this.base;
 			if (overwrite) {
 				const version = await adoptStoredVersion(this.view, this.path);
-				// step: Discard mine or Reload during the read dropped this text
+				// step: an Overwrite replaces the newer stored text, not the base: read it at the adopted version (cached
+				// by the adopt), or nothing goes back
+				const stored = await this.view.readVersioned(this.path, { stored: true }).catch(() => null);
+				priorBase = stored?.version === version ? (typeof stored.content === 'string' ? stored.content : JSON.stringify(stored.content, null, 2)) : null;
+				// step: Discard mine or Reload during the reads dropped this text
 				if (generation !== this.generation) throw new SaveDroppedError(this.path);
 				this.version = version;
 			}
 			const writing = this.view.write(this.path, text, 'editor', this.version);
 			const mine = this.view.version(this.path);
 			await writing;
-			// step: text dropped while the write was on its way shows the stored text it had, which is not at the version written
-			if (generation !== this.generation && this.text !== text) return;
+			// step: text dropped while the write was on its way: the write already landed, so the stored
+			// text it replaced goes back. At the version written, so a writer since keeps its text, and a
+			// write equal to the layer below drops the staged entry: the dropped text leaves nothing staged
+			if (generation !== this.generation && this.text !== text) {
+				// step: a put-back that fails leaves the dropped text stored; logged, the drop still stands
+				if (priorBase !== null) await this.view.write(this.path, priorBase, 'editor', mine).catch((err: unknown) => console.log(`[fileDocument] putting back ${this.path} after a dropped save failed:`, err));
+				throw new SaveDroppedError(this.path);
+			}
 			this.version = mine;
 			this.base = text;
 			this.stale = false;

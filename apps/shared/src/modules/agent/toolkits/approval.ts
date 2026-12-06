@@ -38,16 +38,20 @@
  * checked client (`Approvals.client`) refuses an ask method the running call did
  * not announce, so a tool that forgets stays fail closed. This checks the agent's
  * own calls, not a security boundary: the app preview holds the user's token.
+ * Two checks sit on top of the list: a pipeline run of code the user never let
+ * run asks (runsCode), and a tool that boots an app's code in a preview asks once
+ * per app folder per turn (Approvals.bootApproved).
  */
 
-import type { RocketRideClient } from 'rocketride';
-import type { ChatAskAnswer, ChatAskCard, ChatAsking } from 'shell/src/components/chat/types';
+import { appSlugOf, type RocketRideClient } from 'rocketride';
+import type { ChatAskAnswer, ChatAskCard, ChatAsking } from 'shell';
 
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { grantsFrom, type ApprovalPrefs, type ApprovalSettings, type Grant } from '../host';
-import { RefusedError, type ToolAct } from '../tools';
+import { RefusedError, type ToolAct, type UserTime } from '../tools';
 import type { RunRecord } from '../turn';
-import { brief, isJsonObject, requireClient, type ClientGetter } from './common';
+import { brief, isJsonObject, messageOf, requireClient, type ClientGetter } from './common';
+import { AGENT_ORIGIN, agentMarkedUnder, markAgentPath } from './filesystem';
 import { readApps } from './inventory';
 import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
 
@@ -72,15 +76,18 @@ type MethodAt<M extends string> = M extends `${infer S extends SubClient}.${infe
 
 /** The display names a card uses. Each falls back to the id it was given, and waits at most LOOKUP_LIMIT_MS. */
 interface Names {
-	/** `Daybook (acme.daybook)`, or the id. */
-	app(appId: unknown): Promise<string>;
+	/**
+	 * `Daybook (acme.daybook)`, or the id. With `folder` (a folder-targeted act: a boot or a deploy) the name is
+	 * that folder's app's own, and the id alone when that folder has no name; never another folder's.
+	 */
+	app(appId: unknown, folder?: unknown): Promise<string>;
 	/** `Staging`, or the id. */
 	team(teamId: unknown): Promise<string>;
 	/** The deployed pipeline's name, or the project id. */
 	deployment(projectId: unknown, teamId: unknown): Promise<string>;
 	/** A schedule's next few runs, as dates, or '' when the server can't say. */
 	nextRuns(schedule: string): Promise<string>;
-	/** A pipeline run: `chat_1 (tk_3f1c09ab…)` from its status, or its token, project and source. */
+	/** A pipeline run: `chat_1 (=control/3f1c09ab…)` from its status, or its token, project and source. */
 	run(target: RunTarget): Promise<string>;
 }
 
@@ -132,6 +139,11 @@ export interface ApprovalsOptions {
 	signal: AbortSignal;
 	/** Which pipeline runs this conversation started. Absent: none, so every call on a run asks, and Auto refuses it. */
 	runs?: RunOwnership;
+	/**
+	 * The run's tool clocks: a card asked from inside a running tool (confirmBoot) holds them while it waits
+	 * for the user, as an unsaved-changes question does, so the wait is not the tool's time. Absent: they run on.
+	 */
+	userTime?: UserTime;
 }
 
 // =============================================================================
@@ -157,6 +169,33 @@ const ALWAYS_LABELS: Readonly<Record<Grant, string>> = {
 	logSaves: 'Always allow saving run logs',
 	sqlQueries: 'Always allow running SQL on pipeline databases',
 };
+
+/** The act that runs an app's code in a preview signed in as the user (Approvals.bootApproved). No tool names it; its params are [appId, folder]. */
+const BOOT_ACT = 'boot_app';
+
+/** The tools whose act boots an app's code under the user's token; their params start [appId, folder] (appCheck.ts, appUse.ts, showView.ts). */
+const BOOT_TOOLS = new Set(['check_app', 'use_app', 'show_view']);
+
+/**
+ * The boot tools that open the user's own App Builder (show_view): the user's own code runs there as it
+ * does whenever they open it, so the boot asks only when the folder's code is the agent's (agentMade).
+ */
+const OPENS_USER_VIEW = new Set(['show_view']);
+
+/** The tool act that clicks and types in an app's preview (appUse.ts); its params start [appId, folder], as a boot's do. */
+const USE_APP = 'use_app';
+
+/** The tool act that scaffolds an app; one the approvals let through marks its folder as the agent's (markAgentPath). Its params are [folder path]. */
+const CREATE_APP = 'create_app';
+
+/** The client methods that run a pipeline: from a workspace file (the act carries it as `filepath`, rocketrideClient.ts) or an app's pipe by reference (`{ app }`). */
+const PIPELINE_RUNS = new Set(['use', 'submit', 'restart']);
+
+/** The tool act that deploys an app; one the approvals let through marks the app as the agent's (deployedBy). */
+const DEPLOY_APP = 'deploy_app';
+
+/** The app slugs the agent deployed (deploy_app) in this workspace view's life, the session: a grant never covers running their code. */
+const deployedBy = new WeakMap<IWorkspaceFileSystem, Set<string>>();
 
 /** The longest a card waits for one name lookup, in milliseconds. */
 const LOOKUP_LIMIT_MS = 2_000;
@@ -258,7 +297,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	detach: never(CONNECTION),
 	_dapConnect: never(CONNECTION),
 	identify: never(CONNECTION),
-	setEnv: never("pass values as ${ROCKETRIDE_<NAME>} placeholders; setEnv changes the open app's client"),
+	setEnv: never("credentials come from Agent Connections (a node with a credentials block takes no key); setEnv changes the open app's client"),
 	getAccountInfo: never(ACCOUNT_DETAILS),
 	getApiKey: never('the client is already signed in as the user, so you never need the key'),
 	call: never(RAW),
@@ -289,7 +328,8 @@ const CLIENT_POLICY: ClientPolicy = {
 	validate: FREE,
 	convert: FREE,
 	interfaces: FREE,
-	// rocketride_client refuses a use, submit or restart with an inline pipeline, so they run only workspace files.
+	// rocketride_client refuses a use, submit or restart with an inline pipeline, so they run only workspace files or a deployed app's pipe.
+	// On top of these rows, a use, submit or restart of a file the agent wrote or edited (a user save over it does not clear that), or of an app's pipe by reference, asks (runsCode).
 	// A submit by name runs whatever the address resolves to: a card in Ask, refused in Auto.
 	// A submit of a file that lands on a live run this conversation did not start is rated as that send (Approvals.foreignSend)
 	use: FREE,
@@ -381,9 +421,9 @@ const CLIENT_POLICY: ClientPolicy = {
 	'account.getEnvironmentKeys': FREE,
 	'account.deleteOrgPrecheck': FREE,
 	'account.getProfile': never(ACCOUNT_DETAILS),
-	'account.getEnv': never('use account.getEnvironmentKeys for the names, and ${ROCKETRIDE_<NAME>} placeholders in pipelines'),
+	'account.getEnv': never('use account.getEnvironmentKeys for the names; credentials come from Agent Connections (a node with a credentials block takes no key)'),
 	'account.createKey': never('ask the user to create API keys in their settings'),
-	'account.setDevTeam': ask(async ([teamId], n) => ({ title: `Make team ${await n.team(teamId)} your development team`, detail: 'Dev runs bill to it and use its environment, and the workspace reloads.' })),
+	'account.setDevTeam': ask(async ([teamId], n) => ({ title: `Make team ${await n.team(teamId)} your home team`, detail: 'It moves to the front of your team order: dev runs bill to it and use its environment, and the workspace reloads.' })),
 	'account.updateProfile': never(ACCOUNT),
 	'account.setDefaultOrg': never(ACCOUNT),
 	'account.deleteAccount': never(ACCOUNT),
@@ -456,7 +496,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'deploy.add': ask(deployToCard, { freeWhen: ([o]) => !isJsonObject(o) || o.deployTo === undefined }),
 	'deploy.addApp': FREE,
 	'deploy.createApp': FREE,
-	'deploy.addPipe': ask(async ([pipePath, o], n) => ({ title: `Deploy a new version of ${text(pipePath)} to team ${await n.team(isJsonObject(o) ? o.deployTo : undefined)}`, detail: 'That team runs this version from now on.' }), { freeWhen: ([, o]) => !isJsonObject(o) || o.deployTo === undefined }),
+	'deploy.addPipe': ask(async ([pipePath, o], n) => deployAndPublish(text(pipePath), isJsonObject(o) ? o.deployTo : undefined, n), { freeWhen: ([, o]) => !isJsonObject(o) || o.deployTo === undefined }),
 	'deploy.createPipe': FREE,
 	'deploy.verifyApp': FREE,
 	'deploy.list': FREE,
@@ -465,7 +505,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'deploy.artifact': FREE,
 	'deploy.history': FREE,
 	'deploy.preview': FREE,
-	'deploy.deploy': ask(async ([projectId, version, teamId], n) => ({ title: `Point team ${await n.team(teamId)} at v${text(version)} of ${await n.deployment(projectId, teamId)}`, detail: 'That team runs this version from now on.' })),
+	'deploy.deploy': ask(publishVersionCard),
 	'deploy.delete': ask(async ([projectId, version], n) => ({ title: `Delete v${text(version)} of ${await n.deployment(projectId, undefined)}`, detail: 'The version is gone from the server for good.' })),
 	'deploy.remove': ask(async ([projectId, teamId], n) => ({ title: `Remove ${await n.deployment(projectId, teamId)} from team ${await n.team(teamId)}`, detail: 'Its schedules stop and it no longer runs there.' })),
 	'deploy.enable': ask(async ([projectId, teamId], n) => ({ title: `Turn on ${await n.deployment(projectId, teamId)} for team ${await n.team(teamId)}` }), { grant: 'deploymentToggles' }),
@@ -492,11 +532,22 @@ const TOOL_LIST: Readonly<Record<string, Rule>> = {
 	// the turn's Undo puts a deleted file back, but a turn that deletes a folder can't be undone (undo.ts), so a folder has no grant
 	delete_file: ask(async ([path]) => ({ title: `Delete ${text(path)}`, detail: "The turn's Undo can put it back." }), { grant: 'fileDeletes' }),
 	delete_folder: ask(async ([path]) => ({ title: `Delete the folder ${text(path)} and everything in it`, detail: 'There is no undo.' })),
-	deploy_app: ask(async ([appId], n) => ({ title: `Deploy ${await n.app(appId)} as a new version`, detail: 'The server builds it.' }), { grant: 'appDeploys' }),
-	// params are [appId, ...action kinds] (appUse.ts actOf): a read (no kinds), or only waiting for text, changes nothing on the page, so it is free; a click, type, select or press asks
-	use_app: ask(async ([appId], n) => ({ title: `Use ${await n.app(appId)}`, detail: 'Rocket will click and type in its own copy of the app. Buttons run your real pipelines and can change your data.' }), {
+	// params are [appId, folder] (appTools.ts): the card names the exact folder that is packed. A folder whose id another folder also claims asks even under the grant (Approvals.rated)
+	deploy_app: ask(async ([appId, folder], n) => ({ title: `Deploy ${text(folder)} as a new version of ${await n.app(appId, folder)}`, detail: 'The server builds it.' }), { grant: 'appDeploys' }),
+	// params are [appId, folder] (Approvals.bootApproved): check_app and use_app run the app's code in a preview signed in as the user; one approval per folder
+	// holds for the turn until anything under the folder changes. The grant never covers an app the agent wrote or deployed (Approvals.rated)
+	[BOOT_ACT]: ask(async ([appId, folder], n) => ({ title: `Run ${await n.app(appId, folder)}'s code in a preview signed in as you`, detail: `The code in ${text(folder)} can run your pipelines, read your files and change your data.` }), { grant: 'appUse' }),
+	// params are [appId, folder] (appCheck.ts): the boot approval above is its only card
+	check_app: FREE,
+	// params are [appId, folder] (showView.ts): the user's own builder; the boot approval above asks only for code the agent wrote or made (OPENS_USER_VIEW)
+	show_view: FREE,
+	// params are [folder path] (appTools.ts): free; letting it through marks the folder as the agent's (Approvals.approve)
+	[CREATE_APP]: FREE,
+	// params are [appId, folder, ...action kinds] (appUse.ts actOf), after the boot approval above: a read (no kinds), or only waiting for text, changes nothing on the page, so it is free; a click, type, select or press asks.
+	// As for the boot, the grant never covers clicking in an app the agent wrote or deployed (Approvals.rated)
+	[USE_APP]: ask(async ([appId, folder], n) => ({ title: `Use ${await n.app(appId, folder)}`, detail: 'Rocket will click and type in its own copy of the app. Buttons run your real pipelines and can change your data.' }), {
 		grant: 'appUse',
-		freeWhen: ([, ...kinds]) => kinds.every((kind) => kind === 'wait_for'),
+		freeWhen: ([, , ...kinds]) => kinds.every((kind) => kind === 'wait_for'),
 	}),
 };
 
@@ -512,9 +563,119 @@ function unlisted(name: string): AskRule {
  * @param acts - Whether a tool act may match (the approve step); the checked client only rates client methods.
  * @returns Its rule for these arguments; an ask whose arguments make it free is free.
  */
-function rate(name: string, params: readonly unknown[], acts: boolean, runs: RunOwnership | undefined): Rule {
+function rate(name: string, params: readonly unknown[], acts: boolean, runs: RunOwnership | undefined, vfs: IWorkspaceFileSystem | undefined): Rule {
 	const rule = listedRule(name, acts);
-	return rule !== FREE && rule.tier === 'ask' && rule.freeWhen?.(params, runs) ? FREE : rule;
+	const listed = rule !== FREE && rule.tier === 'ask' && rule.freeWhen?.(params, runs) ? FREE : rule;
+	const code = runsCode(name, params, vfs);
+	return code ? onTopOf(listed, code) : listed;
+}
+
+/** The ask a pipeline run adds for the code it runs, on top of its method's own rule. */
+interface CodeAsk {
+	readonly card: CardBuilder;
+	/** The grant that covers it, when the code is not the agent's (Approvals.rated takes it away when it is). */
+	readonly grant?: Grant;
+}
+
+/**
+ * The one place that decides whether a pipeline run (use, submit, restart) runs code the user has not
+ * let run: a workspace file the agent wrote or edited last, or wrote or edited before a user save over
+ * it (agentMarkedUnder), or an app's deployed pipe by reference.
+ * Only the act carries `filepath` (rocketrideClient.ts); the client call carries the pipeline read from
+ * it, so on the checked client's backstop a file run rates as its method does and the approve step is
+ * where it asks. An app reference rides the client call too, so the backstop asks for its pass as well.
+ *
+ * @returns The ask to add, or null when the run's code adds none (validate never runs one, so it is not here).
+ */
+function runsCode(name: string, params: readonly unknown[], vfs: IWorkspaceFileSystem | undefined): CodeAsk | null {
+	const [o] = params;
+	if (!PIPELINE_RUNS.has(name) || !isJsonObject(o)) return null;
+	if (o.app !== undefined && o.app !== null) {
+		return {
+			card: async ([given], n) => {
+				const app = isJsonObject(given) ? given.app : undefined;
+				return { title: `Run ${field(app, 'pipe')} from ${await n.app(isJsonObject(app) ? app.appId : undefined)} v${field(app, 'version')}`, detail: "It runs the app's deployed pipe as you, and can call services and change your data." };
+			},
+			grant: 'appUse',
+		};
+	}
+	// step: the agent's mark (markAgentPath) stays after a user saves over its edit, since the agent's change is still in the file
+	if (typeof o.filepath === 'string' && vfs && (vfs.lastWriter(o.filepath) === AGENT_ORIGIN || agentMarkedUnder(vfs, o.filepath))) {
+		const file = o.filepath;
+		return { card: async () => ({ title: `Run the pipeline ${file}`, detail: `Rocket wrote or edited ${file}; it runs as you and can call services and change your data.` }) };
+	}
+	return null;
+}
+
+/**
+ * A method's rule with a code ask on top: a never stays never; a free call takes the code's card and
+ * grant; an ask keeps its own card, target and Auto rule, adds the code's detail, and loses its grant
+ * (a grant for a routine restart does not cover code the user never let run).
+ */
+function onTopOf(rule: Rule, code: CodeAsk): Rule {
+	if (rule === FREE) return ask(code.card, { grant: code.grant });
+	if (rule.tier === 'never') return rule;
+	const own = rule;
+	return ask(
+		async (params, n) => {
+			const [base, extra] = await Promise.all([own.card(params, n), code.card(params, n)]);
+			return { title: base.title, detail: [base.detail, `${extra.title}.`, extra.detail].filter(Boolean).join(' ') };
+		},
+		{ target: own.target }
+	);
+}
+
+/** A workspace path spelled one way: `/` separators, no slash at either end. */
+function normPath(path: string): string {
+	return path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
+/** The folder and every path the view lists under it. */
+function pathsUnder(vfs: IWorkspaceFileSystem, folder: string): string[] {
+	const root = normPath(folder);
+	return [root, ...vfs.listEntries().map((entry) => normPath(entry.path)).filter((path) => path.startsWith(`${root}/`))];
+}
+
+/**
+ * Whether the folder's code is the agent's: it changed a listed path under the folder last (a write, edit,
+ * new folder, or a move into it; lastWriter covers a renamed folder above a path), or it scaffolded the
+ * folder, deleted or moved away something under it (agentMarkedUnder: a deleted path is no longer listed).
+ */
+function agentTouched(vfs: IWorkspaceFileSystem, folder: string): boolean {
+	return agentMarkedUnder(vfs, folder) || pathsUnder(vfs, folder).some((path) => vfs.lastWriter(path) === AGENT_ORIGIN);
+}
+
+/** A folder's fingerprint when its code was let run: each listed path's version. */
+type FolderStamp = ReadonlyMap<string, number>;
+
+function folderStamp(vfs: IWorkspaceFileSystem, folder: string): FolderStamp {
+	return new Map(pathsUnder(vfs, folder).map((path) => [path, vfs.version(path)]));
+}
+
+/**
+ * Whether anything under a folder changed since its stamp: a path, stamped or listed now, whose version
+ * moved, whoever wrote it. A version counts every write, delete and rename of the path and of the folders
+ * above it, and a deleted path keeps its count. The last writer can't decide it: an agent edit that the
+ * user then saves over leaves the user as the last writer with the agent's change still in the file.
+ */
+function changedSince(vfs: IWorkspaceFileSystem, folder: string, stamp: FolderStamp): boolean {
+	const paths = new Set([...stamp.keys(), ...pathsUnder(vfs, folder)]);
+	for (const path of paths) {
+		if (vfs.version(path) !== stamp.get(path)) return true;
+	}
+	return false;
+}
+
+/**
+ * The arguments the client call gets, for the pass: a run's act carries the file it read as
+ * `filepath` (rocketrideClient.ts), which the call does not; withPipelineFile never passes a string
+ * `filepath` on to the client, so dropping it is exact.
+ */
+function callParams(act: ToolAct): readonly unknown[] {
+	const [o, ...rest] = act.params;
+	if (!PIPELINE_RUNS.has(act.name) || !isJsonObject(o) || typeof o.filepath !== 'string') return act.params;
+	const { filepath: _filepath, ...call } = o;
+	return [call, ...rest];
 }
 
 /** A call's rule as listed, before its arguments can make an ask free. */
@@ -537,10 +698,22 @@ async function publishCard([appId, version, target]: readonly unknown[], names: 
 	return { title: `Publish ${await names.app(appId)} v${text(version)} to ${to.words}`, detail: to.effect };
 }
 
-/** deploy.add({ pipeline, deployTo }) with deployTo: the new version goes live on that team. */
+/** deploy.add({ pipeline, deployTo }) with deployTo: the deploy creates a version, and the publish makes it available to deployTo's audience. */
 async function deployToCard([o]: readonly unknown[], names: Names): Promise<Card> {
 	const pipeline = isJsonObject(o) && isJsonObject(o.pipeline) && typeof o.pipeline.name === 'string' ? o.pipeline.name : 'the pipeline';
-	return { title: `Deploy a new version of ${pipeline} to team ${await names.team(isJsonObject(o) ? o.deployTo : undefined)}`, detail: 'That team runs this version from now on.' };
+	return deployAndPublish(pipeline, isJsonObject(o) ? o.deployTo : undefined, names);
+}
+
+/** deploy.deploy(projectId, version, target): the version already exists; publishing makes it available to the target's audience. */
+async function publishVersionCard([projectId, version, target]: readonly unknown[], names: Names): Promise<Card> {
+	const to = await audience(target, names);
+	return { title: `Publish v${text(version)} of ${await names.deployment(projectId, target)} to ${to.words}`, detail: `Publishing makes this version available to ${to.words} from now on.` };
+}
+
+/** A one-step deploy and publish (deploy.add, deploy.addPipe with deployTo): the deploy creates a version; publishing makes it available to the audience. */
+async function deployAndPublish(pipeline: string, deployTo: unknown, names: Names): Promise<Card> {
+	const to = await audience(deployTo, names);
+	return { title: `Deploy a new version of ${pipeline} and publish it to ${to.words}`, detail: `Deploying creates the version; publishing makes it available to ${to.words} from now on.` };
 }
 
 /**
@@ -596,9 +769,10 @@ function questionOf(o: unknown): string {
 	return questions.map((q) => field(q, 'text')).join(' ');
 }
 
-/** A run token cut short for a card: its prefix and first 8 characters. */
+/** A control id (`=control/<32 hex>`) cut short for a card: its prefix and first 8 characters. */
 function shortToken(token: string): string {
-	return token.length > 11 ? `${token.slice(0, 11)}…` : token;
+	const keep = (token.startsWith('=control/') ? '=control/'.length : 0) + 8;
+	return token.length > keep ? `${token.slice(0, keep)}…` : token;
 }
 
 /** A message as a quoted, short card detail. */
@@ -640,10 +814,19 @@ function cardNames(client: ClientGetter, vfs: IWorkspaceFileSystem, signal: Abor
 		return (teams = new Map((await real.account.listTeams(org)).map((team) => [team.id, team.name])));
 	};
 	return {
-		app: (appId) =>
+		app: (appId, folder) =>
 			capped(
 				async () => {
-					const found = (await readApps(vfs, () => false)).find((app) => app.id === appId);
+					const apps = await readApps(vfs, () => false);
+					// a folder-targeted act names its folder's own app: another folder may share the id, and its name must not stand for this one
+					if (typeof folder === 'string') {
+						const own = apps.find((app) => normPath(app.path) === normPath(folder));
+						return own?.name ? `${own.name} (${text(appId)})` : text(appId);
+					}
+					// a rail verb names the app by its registry id (`<developerId>.<slug>`), the manifest by its slug. The
+					// exact id first: another folder may share the slug, and its name must not stand for this app's
+					const slug = typeof appId === 'string' ? appSlugOf(appId) : '';
+					const found = apps.find((app) => app.id === appId) ?? apps.find((app) => slug !== '' && appSlugOf(app.id) === slug);
 					return found?.name ? `${found.name} (${text(appId)})` : text(appId);
 				},
 				text(appId),
@@ -684,6 +867,10 @@ export class Approvals {
 
 	/** The passes of asked calls let through and still running, by `name(params)`. One pass is one call. */
 	private readonly passes = new Map<string, Set<object>>();
+	/** The app folders whose code was let run in a preview this turn, each with its stamp then; any change under one ends it (bootApproved). */
+	private readonly booted = new Map<string, FolderStamp>();
+	/** The boot approvals still waiting, by folder, so two calls on one app share one card. */
+	private readonly booting = new Map<string, Promise<void>>();
 	/** The checked view of each client object, so identity holds within a run. */
 	private readonly views = new WeakMap<object, object>();
 	private readonly names: Names;
@@ -705,20 +892,81 @@ export class Approvals {
 	 * @throws The refusal the model reads: blocked, declined, or not answered.
 	 */
 	async approve(act: ToolAct, run: () => Promise<string>): Promise<() => Promise<string>> {
+		// step: a submit that lands on a live run it did not start is asked as that send, but the call is still the
+		// submit, which starts a run of its pipeline when the live run's configuration differs: so the code ask of
+		// the submit (an agent-written file, an app's pipe) rides on the send's card, built from the submit's params
 		const send = await this.foreignSend(act);
-		if (send) return this.approve(send, run);
+		if (send) {
+			const code = runsCode(act.name, act.params, this.o.vfs);
+			return this.decide(send, run, code ? { ...code, card: (_params, n) => code.card(act.params, n) } : undefined);
+		}
+		// step: a tool that runs an app's code in a preview signed in as the user needs that folder's boot approval first
+		await this.bootApproved(act);
+		const go = await this.decide(act, run);
+		// step: a deploy the agent makes marks the app as its own, so no grant covers running its code later in the session
+		if (act.name === DEPLOY_APP) {
+			return () => {
+				this.noteDeployed(act.params[0]);
+				return go();
+			};
+		}
+		// step: so does an app it scaffolds: the scaffold writes as 'scaffold', not as the agent, so no last writer shows it
+		if (act.name === CREATE_APP) {
+			return () => {
+				if (typeof act.params[0] === 'string') markAgentPath(this.o.vfs, act.params[0]);
+				return go();
+			};
+		}
+		return go;
+	}
+
+	/**
+	 * The boot approval again, right before a preview builds the app's current files (check_app's rebuild,
+	 * use_app's catch-up, and before either boots a preview): a change under the folder since the
+	 * approval (an agent write planned beside the call in the same step, or any write landing while it
+	 * ran) asks again, and a no stops the build.
+	 *
+	 * @param tool - The tool that builds (check_app, use_app), whose boot rule applies.
+	 * @param appId - The app's manifest id, for the card.
+	 * @param folder - The app folder's workspace path (apps/<folder>).
+	 * @throws The refusal approve() throws for the boot: declined, not answered, or no chat to ask in.
+	 */
+	confirmBoot(tool: string, appId: string, folder: string): Promise<void> {
+		return this.bootApproved({ name: tool, params: [appId, folder] }, true);
+	}
+
+	/**
+	 * Runs an act only when the approvals let it through with no card: free, or an ask that Auto or its
+	 * grant lets through (on a pipeline run, only one this conversation started, rechecked first). Never
+	 * shows a card, so a call made inside another tool's run (RunLedger's superseded terminate) can use it.
+	 *
+	 * @returns True once `run` ran; false when the act would need a card, or is refused.
+	 * @throws What `run` throws, including the recheck's refusal.
+	 */
+	async runUnasked(act: ToolAct, run: () => Promise<string>): Promise<boolean> {
 		const rule = await this.rated(act);
+		if (rule !== FREE && rule.tier === 'never') return false;
+		const go = rule === FREE ? run : this.letThrough(rule, act, run);
+		if (!go) return false;
+		await go();
+		return true;
+	}
+
+	/**
+	 * approve() past the foreign send and the boot: the card, or Auto or the grant.
+	 *
+	 * @param code - The code ask of the submit a foreign send stands for (approve), put on top of the act's rule.
+	 * @param inTool - Asked from inside a running tool (confirmBoot): the card's wait holds the tool clocks (userTime).
+	 */
+	private async decide(act: ToolAct, run: () => Promise<string>, code?: CodeAsk, inTool = false): Promise<() => Promise<string>> {
+		const rated = await this.rated(act);
+		const rule = code ? onTopOf(rated, code) : rated;
 		if (rule === FREE) return run;
 		if (rule.tier === 'never') throw new Error(blocked(act.name, rule.why));
 		// step: Auto, or a grant, lets an ask through; on a pipeline run only when this conversation started it. Auto refuses any other run; a grant asks
 		const target = rule.target?.(act.params);
 		const own = (): RunRecord | undefined => (target ? this.o.runs?.owned(target) : undefined);
-		const unasked = (): (() => Promise<string>) | null => {
-			if (!allowed(rule, this.prefs())) return null;
-			if (!target) return this.withPass(act, run);
-			const record = own();
-			return record ? this.withPass(act, this.rechecked(act.name, target, record, run)) : null;
-		};
+		const unasked = (): (() => Promise<string>) | null => this.letThrough(rule, act, run);
 		const refuseForeign = async (): Promise<never> => {
 			throw new Error(notOwned(act.name, await this.names.run(target ?? {})));
 		};
@@ -750,7 +998,8 @@ export class Approvals {
 		});
 		let answer: ChatAskAnswer;
 		try {
-			answer = await untilStopped(asking.answer, this.o.signal);
+			const answered = untilStopped(asking.answer, this.o.signal);
+			answer = await (inTool && this.o.userTime ? this.o.userTime.during(answered) : answered);
 		} finally {
 			off?.();
 		}
@@ -764,14 +1013,154 @@ export class Approvals {
 	}
 
 	/**
-	 * rate() for the approve step. A call that a matching run record made free
-	 * gets its listed ask back when the run's status no longer matches the
-	 * record (a canvas Restart, or a crashed run woken, gives the token a later
-	 * start), so Ask shows the card and Auto refuses. A live run the canvas
-	 * reuses keeps its start time, so no status read can tell it apart.
+	 * The run an ask starts with no card, when Auto or its grant lets it through: on a pipeline run only
+	 * one this conversation started, rechecked right before the call. Null when it needs a card (or, in
+	 * Auto, is refused for a run this conversation did not start).
+	 */
+	private letThrough(rule: AskRule, act: ToolAct, run: () => Promise<string>): (() => Promise<string>) | null {
+		if (!allowed(rule, this.prefs())) return null;
+		const target = rule.target?.(act.params);
+		if (!target) return this.withPass(act, run);
+		const record = this.o.runs?.owned(target);
+		return record ? this.withPass(act, this.rechecked(act.name, target, record, run)) : null;
+	}
+
+	/**
+	 * The boot approval of check_app, use_app and show_view (BOOT_TOOLS): their act's params start
+	 * [appId, folder], and the app's code runs in a preview signed in as the user, whatever the actions.
+	 * show_view opens the user's own builder, so it asks only for code the agent wrote or made
+	 * (OPENS_USER_VIEW, agentMade). One approval of the BOOT_ACT holds for the folder for the rest of the
+	 * turn, until anything under it is written, edited, renamed or deleted, by the agent or anyone else
+	 * (changedSince: a user save over an agent edit must not bring the approval back); then the next call
+	 * asks again. The stamp is taken before the card, and once the card is answered the folder is checked
+	 * against it again, so a change while it waits asks again before this call returns, for the call that
+	 * asked and every call that shared its card.
+	 *
+	 * @param inTool - Asked from inside a running tool (confirmBoot): waiting on a card holds the tool clocks.
+	 * @throws The refusal approve() throws for the boot: declined, not answered, or no chat to ask in.
+	 */
+	private async bootApproved(act: ToolAct, inTool = false): Promise<void> {
+		if (!BOOT_TOOLS.has(act.name)) return;
+		const [appId, folder] = act.params;
+		if (typeof folder !== 'string' || !normPath(folder)) throw new Error(`${act.name} names no app folder, so it can't ask to run the app's code.`);
+		const key = normPath(folder);
+		const held = this.booted.get(key);
+		if (held && !changedSince(this.o.vfs, key, held)) return;
+		// step: the user's own builder runs their own code as it always does; only the agent's code asks there
+		if (OPENS_USER_VIEW.has(act.name) && !(await this.agentMade({ name: BOOT_ACT, params: [appId, key] }))) return;
+		// step: the check above may have waited; an approval that landed meanwhile still holds
+		const now = this.booted.get(key);
+		if (now && !changedSince(this.o.vfs, key, now)) return;
+		this.booted.delete(key);
+		// step: a card already waiting for the folder is shared, but it approves the folder as it was when it
+		// was asked: once it is answered, each caller (the one that asked it too) checks the folder again, so
+		// a change that landed while it waited asks again before the build reads it
+		const waiting = this.booting.get(key);
+		if (waiting) {
+			await (inTool && this.o.userTime ? this.o.userTime.during(waiting) : waiting);
+			return this.bootApproved(act, inTool);
+		}
+		const stamp = folderStamp(this.o.vfs, key);
+		const done = this.decide({ name: BOOT_ACT, params: [appId, key] }, async () => '', undefined, inTool)
+			.then(() => {
+				this.booted.set(key, stamp);
+			})
+			.finally(() => {
+				if (this.booting.get(key) === done) this.booting.delete(key);
+			});
+		this.booting.set(key, done);
+		await done;
+		return this.bootApproved(act, inTool);
+	}
+
+	/** Marks an app the agent deployed (deploy_app's act names its manifest id), for the rest of the session. */
+	private noteDeployed(appId: unknown): void {
+		const slug = typeof appId === 'string' ? appSlugOf(appId) : '';
+		if (!slug) return;
+		const slugs = deployedBy.get(this.o.vfs) ?? new Set<string>();
+		deployedBy.set(this.o.vfs, slugs.add(slug));
+	}
+
+	/**
+	 * Whether the code a boot, a use_app click or a by-reference pipe run would run is the agent's: an
+	 * app folder it changed (agentTouched), or an app it deployed this session. Every folder whose
+	 * manifest has the app's slug counts too (slugTouched): a by-reference run names the app by its
+	 * registry id, and a boot's preview registers the app under its id, which a folder the agent wrote
+	 * can claim for the user's untouched one.
+	 */
+	private async agentMade(act: ToolAct): Promise<boolean> {
+		const deployed = (appId: unknown): boolean => typeof appId === 'string' && (deployedBy.get(this.o.vfs)?.has(appSlugOf(appId)) ?? false);
+		if (act.name === BOOT_ACT || act.name === USE_APP) {
+			const [appId, folder] = act.params;
+			if (deployed(appId) || typeof folder !== 'string' || agentTouched(this.o.vfs, folder)) return true;
+			return this.slugTouched(appId);
+		}
+		const [o] = act.params;
+		if (!PIPELINE_RUNS.has(act.name) || !isJsonObject(o) || !isJsonObject(o.app)) return false;
+		const appId = o.app.appId;
+		return deployed(appId) || this.slugTouched(appId);
+	}
+
+	/**
+	 * The other app folders whose manifest id has the slug of `appId`, besides `folder` (deploy_app's act
+	 * params): each would be shipped over by a deploy of `folder`. A folder or id that is not text, or apps
+	 * that can't be listed, count as claimed (`['another folder']`), so the deploy asks; so does another
+	 * folder whose package.json could not be read, since it may claim the slug.
+	 */
+	private async otherClaimants(appId: unknown, folder: unknown): Promise<string[]> {
+		const slug = typeof appId === 'string' ? appSlugOf(appId) : '';
+		if (!slug || typeof folder !== 'string') return ['another folder'];
+		const own = normPath(folder);
+		try {
+			const apps = await readApps(this.o.vfs, () => false);
+			return apps.filter((app) => normPath(app.path) !== own && (app.unreadable === true || (app.id !== undefined && appSlugOf(app.id) === slug))).map((app) => app.path);
+		} catch (err) {
+			console.log(`[agent] the apps could not be listed, so another folder may claim ${text(appId)}: ${messageOf(err)}`);
+			return ['another folder'];
+		}
+	}
+
+	/**
+	 * Whether the agent touched any app folder whose manifest has the slug of `appId` (agentTouched); apps
+	 * that can't be listed count as touched, and so does a touched folder whose package.json can't be read,
+	 * since it may claim the slug.
+	 */
+	private async slugTouched(appId: unknown): Promise<boolean> {
+		const slug = typeof appId === 'string' ? appSlugOf(appId) : '';
+		try {
+			const apps = await readApps(this.o.vfs, () => false);
+			return apps.some((app) => (app.unreadable === true || (app.id !== undefined && appSlugOf(app.id) === slug)) && agentTouched(this.o.vfs, app.path));
+		} catch (err) {
+			console.log(`[agent] the apps could not be listed, so ${text(appId)} counts as the agent's: ${messageOf(err)}`);
+			return true;
+		}
+	}
+
+	/**
+	 * rate() for the approve step. A grant never covers running the code of an app the agent wrote or
+	 * deployed (agentMade): booting it, clicking in it (use_app), or running its pipe by reference. A
+	 * call that a matching run record made free gets its listed ask back when the run's control is gone
+	 * or the workspace switched scope (RunLedger.recheck), so Ask shows the card and Auto refuses.
 	 */
 	private async rated(act: ToolAct): Promise<Rule> {
-		const rule = rate(act.name, act.params, true, this.o.runs);
+		const rule = rate(act.name, act.params, true, this.o.runs, this.o.vfs);
+		if (rule !== FREE && rule.tier === 'ask' && rule.grant && (act.name === BOOT_ACT || act.name === USE_APP || PIPELINE_RUNS.has(act.name)) && (await this.agentMade(act))) return { ...rule, grant: undefined };
+		// step: a deploy of a folder whose app id another folder also claims ships this folder as that app's next version, so it asks with no grant
+		if (rule !== FREE && rule.tier === 'ask' && act.name === DEPLOY_APP) {
+			const others = await this.otherClaimants(act.params[0], act.params[1]);
+			if (others.length > 0) {
+				const own = rule.card;
+				const note = `Another folder also claims this app id (${others.join(', ')}), so this replaces what that app ships as its next version.`;
+				return {
+					...rule,
+					grant: undefined,
+					card: async (params, n) => {
+						const base = await own(params, n);
+						return { ...base, detail: [base.detail, note].filter(Boolean).join(' ') };
+					},
+				};
+			}
+		}
 		const listed = listedRule(act.name, true);
 		if (rule !== FREE || listed === FREE || listed.tier !== 'ask' || !listed.target) return rule;
 		return (await this.moved(listed.target(act.params))) === null ? rule : listed;
@@ -829,8 +1218,8 @@ export class Approvals {
 
 	/**
 	 * Who started the run, for an Ask card, after the status read Auto's run
-	 * step makes: the engine gives a later run on the same project and source
-	 * the same token.
+	 * step makes: a control this conversation started that is gone, or seen
+	 * from another scope, is not confirmed.
 	 */
 	private async startedBy(target: RunTarget): Promise<string> {
 		if (!this.o.runs?.owned(target)) return 'This conversation did not start it.';
@@ -848,7 +1237,7 @@ export class Approvals {
 	 * settles, used or not.
 	 */
 	private withPass(act: ToolAct, run: () => Promise<string>): () => Promise<string> {
-		const key = passKey(act.name, act.params);
+		const key = passKey(act.name, callParams(act));
 		return async () => {
 			const pass = {};
 			const held = this.passes.get(key) ?? new Set<object>();
@@ -905,7 +1294,7 @@ export class Approvals {
 	 * @throws blocked for a never method; afterStop for an ask method once the run is stopped; unannounced for an ask method with no pass.
 	 */
 	private check(name: string, params: readonly unknown[]): void {
-		const rule = rate(name, params, false, this.o.runs);
+		const rule = rate(name, params, false, this.o.runs, this.o.vfs);
 		if (rule === FREE) return;
 		if (rule.tier === 'never') throw new Error(blocked(name, rule.why));
 		if (this.o.signal.aborted) throw new Error(afterStop(name));

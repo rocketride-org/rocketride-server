@@ -25,7 +25,9 @@ import { test } from 'node:test';
 import { ConnectionManager, Documents } from 'shell';
 import type { RocketRideClient, WorkspaceBinding } from 'shell';
 import { StagingStore } from 'shared/modules/vfs/staging';
+import { createDocs, destroyDocs } from '../../../docs';
 import { fileDocument } from '../fileDocument';
+import { openWorkspaceFile } from './openWorkspaceFile';
 import { createWorkspace, documentsBinding, isWritable, stagingScopeKey } from './workspace';
 import type { Workspace, WorkspaceScope } from './workspace';
 
@@ -133,4 +135,22 @@ test('unsaved typing in a text tab comes back after a team switch as a pending c
 	const reloaded = await switchTo(TEAM_A);
 	assert.notEqual(reloaded.view, back.view, 'a fresh workspace');
 	assert.deepEqual(await openTab(reloaded), { text: 'typed', dirty: false, stale: false, pending: true }, 'after a reload the typing is still a pending change');
+});
+
+test("a card's .rrapp link opens the builder of its folder by the manifest id's slug, as the Apps list's scan does, so a prefix holding a '/' does not refuse it; a slug holding one, and an open by id holding one, open nothing", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'rrapp-link' } });
+	const app = (folder: string, id: string) => ws.view.write(`apps/${folder}/package.json`, JSON.stringify({ name: folder, appManifest: { id, name: 'Daybook' } }));
+	await app('legacy-ui', 'legacy/team.daybook');
+	await app('bad-ui', 'team.day/book');
+	const docs = createDocs(null as never);
+	try {
+		assert.equal(await openWorkspaceFile('apps/legacy-ui/legacy-ui.rrapp', { appByFolder: true }), true);
+		assert.ok(docs.getState().documents['tool:apps/daybook/legacy-ui'], 'the folder opened under its slug');
+		assert.equal(await openWorkspaceFile('apps/legacy-ui/legacy-ui.rrapp'), false, "an open by id keys on the id, whose '/' would read as a folder");
+		assert.equal(await openWorkspaceFile('apps/bad-ui/bad-ui.rrapp', { appByFolder: true }), false, "a slug holding a '/'");
+	} finally {
+		destroyDocs();
+	}
 });

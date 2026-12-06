@@ -53,8 +53,7 @@
 import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { Button, ChatView, ConnectionManager, getClient, useChatMessages, useShellConnection, useWorkspace, commonStyles } from 'shell';
-import type { DevToolProps } from 'shell';
-import type { ChatCardAction } from 'shell/src/components/chat/types';
+import type { ChatCardAction, DevToolProps } from 'shell';
 import { AgentWatchSlot } from '../../components/agent-watch/AgentWatchSlot';
 import { AgentSession } from '../../modules/agent/agent';
 import { findAgentHost, type ApprovalControls, type ApprovalMode } from '../../modules/agent/host';
@@ -201,9 +200,6 @@ const ApprovalModeSwitch: React.FC<{ controls: ApprovalControls }> = ({ controls
 	);
 };
 
-/** Opens the Variables overlay, from an ask_user card. */
-const openVariables = (): void => ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'environment' });
-
 /** Opens Settings at a section (the agent's Agent Connections page, or the Connections page), from a card or the model picker. */
 const openSettings = (section: string): void => openSettingsAt(ConnectionManager.getInstance(), section);
 
@@ -325,14 +321,13 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		[session, sendMessage, addSystemMessage, isTyping]
 	);
 
-	/** A press on a turn's card: a file opens in its editor, Open Variables opens the overlay, Choose connections opens Settings, a choice or Continue is sent as the reply, and Undo adds a note row saying what it did. */
+	/** A press on a turn's card: a file opens in its editor, Choose connections opens Settings at Agent Connections, a choice or Continue is sent as the reply, and Undo adds a note row saying what it did. */
 	const handleCardAction = useCallback(
 		(messageId: number, action: ChatCardAction) => {
 			const done = session.cardAction(messageId, action, {
 				openFile: (path) => {
 					void findAgentHost()?.openFile?.(path);
 				},
-				openVariables,
 				openSettings,
 				send: handleSend,
 				note: addSystemMessage,

@@ -221,13 +221,21 @@ async function readNodes(vfs: IWorkspaceFileSystem): Promise<NodeEntry[]> {
 	);
 }
 
+/** The `.pipe` files among one folder's listed entries. */
+function pipeFiles(entries: ReadonlyArray<{ name: string; type: 'file' | 'dir' }>, folder: string): PipelineEntry[] {
+	return entries.filter((e) => e.type === 'file' && e.name.endsWith('.pipe')).map((e) => ({ path: `${folder}/${e.name}`, name: e.name }));
+}
+
 /**
- * Reads every pipeline file on the `pipelines/` mount.
+ * Reads every pipeline file on the `pipelines/` mount: the ones at its top, and the ones one folder
+ * down, where the New Pipeline form writes `pipelines/<name>/<name>.pipe`.
  *
- * @returns One entry per `.pipe` file; empty when `pipelines/` does not exist.
+ * @returns One entry per `.pipe` file, top level first; empty when `pipelines/` does not exist.
  */
 async function readPipelines(vfs: IWorkspaceFileSystem): Promise<PipelineEntry[]> {
-	return (await vfs.list('pipelines')).filter((e) => e.type === 'file' && e.name.endsWith('.pipe')).map((e) => ({ path: `pipelines/${e.name}`, name: e.name }));
+	const entries = await vfs.list('pipelines');
+	const nested = await Promise.all(entries.filter((e) => e.type === 'dir').map(async (e) => pipeFiles(await vfs.list(`pipelines/${e.name}`), `pipelines/${e.name}`)));
+	return [...pipeFiles(entries, 'pipelines'), ...nested.flat()];
 }
 
 // =============================================================================
