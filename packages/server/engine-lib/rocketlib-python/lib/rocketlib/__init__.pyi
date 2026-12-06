@@ -813,6 +813,9 @@ class NodeFiles:
 class GatewayError(RuntimeError):
     """This engine has no egress proxy, so self.server has nothing to build clients from."""
 
+class NoConnectionError(GatewayError):
+    """The node has no connection of its own: its service declares none, or its config selects a mode that uses none."""
+
 def setNodeGateway(gateway: Optional[Any]) -> None:
     """Install what self.server builds clients with (the task's data server does this, from the task file)."""
     ...

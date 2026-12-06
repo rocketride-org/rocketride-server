@@ -116,7 +116,16 @@ def tree_options(args: dict) -> dict:
     }
 
 
-def repo_tree(read, repo: str, *, ref: str, walk: bool, max_requests: int, max_entries: int) -> dict:
+def repo_tree(
+    read,
+    repo: str,
+    *,
+    ref: str,
+    walk: bool,
+    max_requests: int,
+    max_entries: int,
+    resolve_slashed_ref: bool = False,
+) -> dict:
     """Read a recursive tree sorted by path, optionally completing a truncated one from subtrees.
 
     ``ref`` is the branch, tag or SHA to read (``HEAD`` is the default branch). The first
@@ -125,8 +134,19 @@ def repo_tree(read, repo: str, *, ref: str, walk: bool, max_requests: int, max_e
     mix revisions. ``truncated`` keeps GitHub's flag for the first response; ``complete``
     says whether every path came back. A bounded walk never claims completeness after a
     stop. The options come typed from ``tree_options``.
+
+    A ref with a slash (``release/next``) is one path segment of the tree URL, its slash
+    escaped. With ``resolve_slashed_ref`` (the node's connection: the egress proxy refuses
+    an escaped slash or ``%`` in any path, since a server may decode it before routing)
+    such a ref, and one holding a ``%`` (``feature/100%``), is first resolved to its commit
+    SHA (``_commit_sha``) and the tree is read by that SHA.
     """
     path = repository_path(repo, 'repo_tree')
+    if resolve_slashed_ref and ('/' in ref or '%' in ref):
+        resolved = _commit_sha(read, path, ref)
+        if not isinstance(resolved, str):
+            return resolved
+        ref = resolved
     result = read(f'{path}/git/trees/{quote(ref, safe="")}', params={'recursive': '1'})
     if 'data' not in result:
         return result
@@ -149,6 +169,38 @@ def repo_tree(read, repo: str, *, ref: str, walk: bool, max_requests: int, max_e
         return result
     _TreeWalk(read, path, raw['sha'], max_requests, max_entries, result).run()
     return result
+
+
+_SHA_RE = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
+
+
+def _commit_sha(read, path: str, ref: str) -> str | dict:
+    """The commit SHA ``ref`` names, or the failure result of reading it.
+
+    A ref without a ``%`` is read with ``GET .../commits/<ref>``: the slash stays a slash
+    (``_checked_path`` still refuses a dot or empty segment), any other reserved character
+    is escaped, and ``per_page`` 1 keeps the commit's changed-file list, which the answer
+    pages, to one entry. A ``%`` would be sent as ``%25``, which the proxy refuses in a
+    path, so a ref holding one goes in the query instead: ``GET .../commits?sha=<ref>``
+    lists the history from that ref, and its first entry, the only one asked for, is the
+    commit the ref names. A query value is never a path segment, so it cannot move the
+    request; the SHA that comes back is checked before it enters the tree path.
+    """
+    if '%' in ref:
+        result = read(f'{path}/commits', params={'sha': ref, 'per_page': '1'})
+        if 'data' not in result:
+            return result
+        listed = result['data']
+        commit = listed[0] if isinstance(listed, list) and listed else None
+    else:
+        result = read(f'{path}/commits/{quote(ref, safe="/")}', params={'per_page': '1'})
+        if 'data' not in result:
+            return result
+        commit = result['data']
+    sha = commit.get('sha') if isinstance(commit, dict) else None
+    if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha):
+        return github_client.shape_failure(result, 'a commit naming its SHA')
+    return sha
 
 
 class _TreeWalk:
