@@ -208,6 +208,30 @@ def test_the_gate_names_the_bindings_caller_and_remembers_the_allow_per_paying_u
         set_pending_caller(None)
 
 
+def test_the_table_of_allows_holds_only_the_allows_of_the_last_window(channel, monkeypatch):
+    """R525 (CodeRabbit AZoMF): an allow is remembered per control, so expired allows are forgotten as a new one is added.
+
+    Two controls are allowed at t=0; past the window a third is: only the
+    third is left, and the table never holds a control served longer ago.
+    """
+    from ai.modules.data.caller_context import set_pending_caller
+
+    clock = [100.0]
+    monkeypatch.setattr(data_server.time, 'monotonic', lambda: clock[0])
+    stamp = {'userId': 'u-a', 'orgId': 'org-a', 'address': 'acme.docBrain.chat', 'rung': 'public'}
+    try:
+        for control in ('c-1', 'c-2'):
+            set_pending_caller({**stamp, 'controlId': control, 'correlationId': control * 16})
+            data_server.require_credit()
+        assert len(data_server._allowed_units) == 2
+        clock[0] += data_server.CONST_SPEND_ALLOW_SECONDS + 1.0
+        set_pending_caller({**stamp, 'controlId': 'c-3', 'correlationId': 'c3' * 16})
+        data_server.require_credit()
+        assert list(data_server._allowed_units) == [('org-a', 'acme.docBrain.chat', 'c-3')]
+    finally:
+        set_pending_caller(None)
+
+
 def test_an_allow_for_one_control_never_answers_for_another_with_the_same_org_and_address(channel):
     """R525: EaaS checks the org a binding's control pays from, which the caller's orgId does not name.
 

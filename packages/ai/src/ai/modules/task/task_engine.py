@@ -1248,9 +1248,14 @@ CONST_ENGINE_ENV_REFUSALS = (
 #: private deployment the start is refused rather than risk sending the key's memories to the public API.
 CONST_HYDRADB_DEFAULT_BASE_URL = 'https://api.hydradb.com'
 
-# What the credit gate answers a binding that names no caller on a shared
-# engine: the engine has no owner, so nobody would pay for the work
-CONST_NO_PAYING_UNIT = 'This pipe was opened for no caller; a shared engine opens pipes for its callers only'
+# What the credit gate answers when nobody can be named to pay for a pipe
+# (R525): a binding the server holds no record of, a check naming another
+# org than the one stamped for its binding, a payer with no organization, or
+# engine-level work on a shared engine, which has no owner
+CONST_NO_PAYING_UNIT = (
+    'No paying unit can be named for this pipe: it was opened for no caller the server recorded, '
+    'or its payer has no organization'
+)
 
 # What a self-driven start answers when a component's config carries secure
 # parameters: its task file would carry their values (decrypted, with the

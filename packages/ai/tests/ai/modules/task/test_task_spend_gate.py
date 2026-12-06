@@ -398,3 +398,9 @@ async def test_a_caller_who_switched_active_org_is_checked_on_the_org_their_cont
 
     assert reply.body == {'refusal': None}
     assert _asked(ledger) == ['org-old']
+
+
+def test_the_no_paying_unit_refusal_names_no_engine_kind():
+    """R525 (CodeRabbit AZcgW): the one refusal also answers a private engine's binding, so it says nobody can pay, not why on a shared engine."""
+    assert CONST_NO_PAYING_UNIT.startswith('No paying unit can be named for this pipe')
+    assert 'shared engine' not in CONST_NO_PAYING_UNIT

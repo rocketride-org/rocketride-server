@@ -344,9 +344,14 @@ def require_credit() -> None:
             if reply.body.get('code') == SubscriptionRequiredError.code:
                 raise SubscriptionRequiredError(reply.body['refusal'], address=unit[1] if unit else '')
             raise OutOfCreditsError(reply.body['refusal'])
-        # Step 3: remember the allow for this unit only
+        # Step 3: remember the allow for this unit only, and forget every allow whose window has
+        # passed: the key names a control, so without this the table would keep one entry per control
+        # the engine ever served
         if unit is not None:
-            _allowed_units[unit] = time.monotonic() + CONST_SPEND_ALLOW_SECONDS
+            now = time.monotonic()
+            for expired in [key for key, until in _allowed_units.items() if until <= now]:
+                del _allowed_units[expired]
+            _allowed_units[unit] = now + CONST_SPEND_ALLOW_SECONDS
         else:
             _allowed_until = time.monotonic() + CONST_SPEND_ALLOW_SECONDS
 
