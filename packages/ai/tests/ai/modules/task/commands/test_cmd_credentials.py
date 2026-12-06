@@ -1819,6 +1819,7 @@ async def test_a_client_certificate_and_key_are_checked_as_the_connection_will_h
         credentialId=row_id,
         fields={**base, 'sslcert': other_cert},
         secretFields={'password': APIKEY, 'sslkey': other_key},
+        destination={'host': 'db.example.com', 'port': 5432},
     )
     assert keyring.rows[row_id].fields['sslcert'] == other_cert
     # ... and the key the keyring stored is the replacement, never the pair checked and the old key kept
@@ -2039,7 +2040,11 @@ async def test_a_connection_holding_one_way_in_is_kept_and_an_update_keeps_it_to
     # A token beside the user it keeps: both groups. Its fields without the user, the password it
     # keeps (read by name only): neither. A new user holding ":": refused, naming the field
     for arguments, field, said in (
-        ({'secretFields': {'token': ROTATED}}, 'fields', 'holds user and token together'),
+        (
+            {'secretFields': {'token': ROTATED}, 'destination': {'url': ARANGO_URL}},
+            'fields',
+            'holds user and token together',
+        ),
         ({'fields': {'url': ARANGO_URL}}, 'fields', 'holds none of user or token'),
         ({'fields': {'url': ARANGO_URL, 'user': 'ro:ot'}}, 'fields.user', 'user holds a ":"'),
     ):
@@ -2051,7 +2056,14 @@ async def test_a_connection_holding_one_way_in_is_kept_and_an_update_keeps_it_to
     assert keyring.updated == []
 
     # Moving from the user to a JWT in one update, the user's field and the secrets replaced together, is kept
-    await _call(conn, 'update', credentialId='new-2', fields={'url': ARANGO_URL}, secretFields={'token': ROTATED})
+    await _call(
+        conn,
+        'update',
+        credentialId='new-2',
+        fields={'url': ARANGO_URL},
+        secretFields={'token': ROTATED},
+        destination={'url': ARANGO_URL},
+    )
     assert keyring.rows['new-2'].fields == {'url': ARANGO_URL}
     assert secret_fields(keyring.secrets['new-2']) == {'token': ROTATED}
 
@@ -5276,7 +5288,13 @@ async def test_a_key_pasted_with_whitespace_is_saved_and_placed_without_it_on_an
     assert render_auth(credential_types().get('qdrant'), grant).headers == (('api-key', APIKEY),)
 
     # An update trims as a create does
-    await _call(conn, 'update', credentialId=created['id'], secretFields={'apikey': ROTATED + '\n'})
+    await _call(
+        conn,
+        'update',
+        credentialId=created['id'],
+        secretFields={'apikey': ROTATED + '\n'},
+        destination={'url': 'https://q.example.com'},
+    )
     assert secret_fields(file_keyring.secret(created['id'])) == {'apikey': ROTATED}
 
 

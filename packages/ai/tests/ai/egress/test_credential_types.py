@@ -895,7 +895,7 @@ SENDING_FIELDS = {
     'discord': set(),
     # origin "$url", and a CA
     'qdrant': {'url', 'caCertificate'},
-    'milvus': {'url'},
+    'milvus': {'url', 'caCertificate'},
     # customOrigin
     'reducto': {'customEndpoint'},
     'google_storage': {'customEndpoint'},
