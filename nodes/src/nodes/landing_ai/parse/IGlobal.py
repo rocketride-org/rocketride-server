@@ -23,7 +23,7 @@
 
 from rocketlib import IGlobalBase, debug
 
-from ..landing_ai_base import ensure_dependencies
+from ..landing_ai_base import ensure_dependencies, require_api_key
 
 
 class IGlobal(IGlobalBase):
@@ -35,8 +35,17 @@ class IGlobal(IGlobalBase):
         self._parser = None
 
     def beginGlobal(self):
-        """Install dependencies and build the shared parser instance from the resolved config."""
+        """
+        Install dependencies and build the shared parser instance from the resolved config.
+
+        Raises:
+            ValueError: The node has no API key.
+        """
         debug('Landing.ai Parse Global: starting global initialization')
+
+        # Save time no longer calls ADE, so a node without a key is refused here,
+        # at start, before anything is installed or any client is built
+        require_api_key(self.config, 'Landing.ai Parse')
 
         ensure_dependencies()
 

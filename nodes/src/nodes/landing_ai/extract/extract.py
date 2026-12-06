@@ -27,7 +27,7 @@ from typing import Any, Dict, Optional
 
 from rocketlib import debug, warning, error
 
-from ..landing_ai_base import build_client, load_schema_from_data_url, resolve_api_key
+from ..landing_ai_base import build_client, first_use_failure, load_schema_from_data_url, resolve_api_key
 
 
 class Extractor:
@@ -70,6 +70,13 @@ class Extractor:
 
         Returns:
             The extracted data, or ``{}`` when there was nothing to extract.
+
+        Raises:
+            ValueError: The uploaded schema is unusable, or ADE refused the key,
+                could not be reached, or answered with any other HTTP error (one
+                sentence naming the field to fix or the status; the SDK's error
+                is its cause).
+            Exception: Any other failure, as the SDK raised it.
         """
         if self._schema_error:
             raise ValueError(f'Landing.ai Extract: {self._schema_error}')
@@ -87,8 +94,16 @@ class Extractor:
             response = client.extract(markdown=markdown, schema=json.dumps(self._schema), strict=bool(strict))
             return self._map_response(response)
         except Exception as e:  # noqa: BLE001 — log, then re-raise so the failure isn't silently empty
-            error(f'Landing.ai Extract: extraction failed: {e}')
+            # Every ADE answer and connection failure is said in one sentence that
+            # names the field or the status; the error log line names only the
+            # classification, and the SDK's own text goes to the debug log and
+            # stays on the raised error's cause
+            failure = first_use_failure('Landing.ai Extract', e)
+            error(f'Landing.ai Extract: extraction failed ({failure[0] if failure else type(e).__name__})')
+            debug(f'Landing.ai Extract: extraction failed: {e}')
             debug(f'Landing.ai Extract: traceback: {traceback.format_exc()}')
+            if failure is not None:
+                raise ValueError(failure[1]) from e
             raise
 
     def _map_response(self, response: Any) -> Any:

@@ -27,13 +27,33 @@ from __future__ import annotations
 
 from typing import Any
 
-from rocketlib import IInstanceBase, tool_function
+from rocketlib import IInstanceBase, debug, tool_function
 
-from .IGlobal import IGlobal
+from nodes.core.google_errors import sentence
+from .IGlobal import IGlobal, NOT_FOUND, TITLE
 
 
 def _as_dict(args: Any) -> dict:
     return args if isinstance(args, dict) else {}
+
+
+def _failure(glb: IGlobal, what: str, error: Exception) -> str:
+    """
+    Log a failed Firestore call and return the one sentence the caller is shown.
+
+    The SDK's text goes to the debug log only; the sentence names the cause and
+    the node's field to fix (see ``google_errors``), never a host, key or value.
+
+    Args:
+        glb: The node's global state (its authentication type picks whose credentials were refused).
+        what: The tool's own words for the failed operation, which start the sentence.
+        error: What the SDK raised.
+
+    Returns:
+        str: ``<what>: <sentence>``.
+    """
+    debug(f'db_firestore: {what}: {type(error).__name__}: {error}')
+    return f'{what}: {sentence(TITLE, error, NOT_FOUND, getattr(glb, "auth_type", "service_account"))}'
 
 
 class IInstance(IInstanceBase):
@@ -82,7 +102,7 @@ class IInstance(IInstanceBase):
                 _, doc_ref = coll_ref.add(data)
                 return f'Successfully added document with ID {doc_ref.id} to {collection}.'
         except Exception as e:
-            return f'Failed to set document: {e}'
+            return _failure(self.IGlobal, 'Failed to set document', e)
 
     @tool_function(
         description='Get a single document from a Firestore collection.',
@@ -114,4 +134,4 @@ class IInstance(IInstanceBase):
             else:
                 return {'error': f'Document {document_id} not found.'}
         except Exception as e:
-            return {'error': f'Failed to get document: {e}'}
+            return {'error': _failure(self.IGlobal, 'Failed to get document', e)}

@@ -32,7 +32,7 @@ Parses PDFs, images, and spreadsheets (XLSX/CSV) into Markdown and tables.
 
 | Field   | Description                                          |
 | ------- | ---------------------------------------------------- |
-| API Key | ADE API key, normally `${ROCKETRIDE_LANDING_AI_APIKEY}` |
+| API Key | ADE API key                                          |
 | Model   | Parse model (default `dpt-2-latest`)                 |
 | Region  | `US (production)` or `EU (eu-west-1)` deployment      |
 

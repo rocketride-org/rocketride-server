@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from ai.common.utils import guess_filename
 from rocketlib import debug, warning, error
 
-from ..landing_ai_base import build_client, resolve_api_key
+from ..landing_ai_base import build_client, first_use_failure, resolve_api_key
 
 
 class Parser:
@@ -61,6 +61,12 @@ class Parser:
 
         Returns:
             The Markdown text and the Markdown of every table chunk.
+
+        Raises:
+            ValueError: ADE refused the key, could not be reached, or answered
+                with any other HTTP error (one sentence naming the field to fix
+                or the status; the SDK's error is its cause).
+            Exception: Any other failure, as the SDK raised it.
         """
         if not self._api_key:
             error('Landing.ai Parse: no API key configured')
@@ -79,8 +85,16 @@ class Parser:
             response = client.parse(document=(file_name, file_data), model=model)
             return self._map_response(response)
         except Exception as e:  # noqa: BLE001 — log, then re-raise so the failure isn't silently empty
-            error(f'Landing.ai Parse: error parsing document: {e}')
+            # Every ADE answer and connection failure is said in one sentence that
+            # names the field or the status; the error log line names only the
+            # classification, and the SDK's own text goes to the debug log and
+            # stays on the raised error's cause
+            failure = first_use_failure('Landing.ai Parse', e)
+            error(f'Landing.ai Parse: error parsing document ({failure[0] if failure else type(e).__name__})')
+            debug(f'Landing.ai Parse: error parsing document: {e}')
             debug(f'Landing.ai Parse: traceback: {traceback.format_exc()}')
+            if failure is not None:
+                raise ValueError(failure[1]) from e
             raise
 
     def _map_response(self, response: Any) -> Tuple[str, List[str]]:
