@@ -55,6 +55,7 @@ import pytest
 engLib = pytest.importorskip('engLib')
 
 from ai.common.dap.transport_stdio import TransportStdio  # noqa: E402
+from ai.constants import CONST_CANCEL_WAIT_TIMEOUT_SECONDS  # noqa: E402
 
 # Node text that would start a forged frame if it reached stdout raw
 EVIL = ['x\n>EXIT*0*bye', 'x\r\n>SSE*{"traceId":8}']
@@ -624,7 +625,8 @@ if sys.platform == 'win32':
     err = crt.__acrt_iob_func(2)
 else:
     crt = ctypes.CDLL(None)
-    err = ctypes.c_void_p.in_dll(crt, 'stderr').value
+    # Apple's libc exports stderr as __stderrp (stderr is a macro for it)
+    err = ctypes.c_void_p.in_dll(crt, '__stderrp' if sys.platform == 'darwin' else 'stderr').value
 crt.fwrite.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p]
 """
 
@@ -783,19 +785,25 @@ def test_a_real_stderr_read_late_during_the_run_loses_nothing(tmp_path):
 
     The stall rule applies only once the exit has begun: before it a slow
     reader is back-pressure, as a node's own write to the real stderr was
-    before the sink. Here stderr is not read for 4 s (twice StallMs) while
-    the node writes 3 MB to it; once it is read, every line arrives, in order,
-    and nothing says a drop.
+    before the sink. Here stderr is not read for 4 s (twice StallMs) from when
+    the node starts writing 3 MB to it; once it is read, every line arrives,
+    in order, and nothing says a drop.
     """
     child = _Child(
         tmp_path,
         """
 import os
+print('WRITING', flush=True)
 for i in range(3000):
     os.write(2, (f'L{i:05d} ' + 'x' * 993 + '\\n').encode())
 print('WROTE', flush=True)
 """,
     )
+    # The unread interval starts when the node reaches its writes, not at launch
+    deadline = time.monotonic() + 30
+    while 'WRITING' not in child.lines and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert 'WRITING' in child.lines, child.lines[-15:]
     time.sleep(4.0)
     assert 'WROTE' not in child.lines, 'the node was not held back: stderr took 3 MB unread'
     child.read_stderr()
@@ -814,10 +822,12 @@ def test_a_stop_while_stderr_is_stalled_still_ends_the_engine(tmp_path):
     server stops an engine with ``terminate()``, then ``kill()`` after
     CONST_CANCEL_WAIT_TIMEOUT_SECONDS (task_engine.py ``stop_task``), and this
     sends the same ``terminate()``. On POSIX that is SIGTERM, a global cancel,
-    which counts as the exit's start: the real stderr's stall is dropped, and
-    the engine ends within the failsafe's 10 s. On Windows it is
-    TerminateProcess, which ends the process with no engine code running, so
-    there the stop does not depend on the mark at all.
+    which counts as the exit's start: the real stderr stalls after StallMs and
+    what follows is dropped, so the node's blocked 8 MB write completes (it
+    says so) before the server's kill, and the engine ends within the
+    failsafe's 10 s. On Windows it is TerminateProcess, which ends the process
+    with no engine code running, so there the stop does not depend on the
+    mark at all.
     """
     child = _Child(
         tmp_path,
@@ -826,8 +836,10 @@ def test_a_stop_while_stderr_is_stalled_still_ends_the_engine(tmp_path):
 import threading, time
 chunk = b'e' * 65536
 def flood():
-    while True:
+    # 8 MB: far past what the pipes and the sink hold, so it blocks until the stall
+    for _ in range(128):
         crt.fwrite(chunk, 1, len(chunk), err)
+    print('FLOOD WRITTEN', flush=True)
 threading.Thread(target=flood, daemon=True).start()
 time.sleep(2)
 print('FLOODING', flush=True)
@@ -838,8 +850,15 @@ time.sleep(600)
     while 'FLOODING' not in child.lines and time.monotonic() < deadline:
         time.sleep(0.1)
     assert 'FLOODING' in child.lines, child.lines[-15:]
+    assert 'FLOOD WRITTEN' not in child.lines, 'the write was not blocked: stderr took 8 MB unread'
     stopped_at = time.monotonic()
     child.process.terminate()
+    if sys.platform != 'win32':
+        # The stop releases the blocked write within the server's grace before its kill
+        released_by = stopped_at + CONST_CANCEL_WAIT_TIMEOUT_SECONDS
+        while 'FLOOD WRITTEN' not in child.lines and time.monotonic() < released_by:
+            time.sleep(0.05)
+        assert 'FLOOD WRITTEN' in child.lines, f'the stop did not release the blocked write: {child.lines[-10:]}'
     code = child.wait(timeout=30)
     assert code is not None, f'the stop did not end the engine: {child.lines[-10:]}'
     assert child.ended_at - stopped_at < 15.0, f'it ended {child.ended_at - stopped_at:.1f} s after the stop'

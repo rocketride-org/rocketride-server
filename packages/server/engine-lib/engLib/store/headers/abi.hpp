@@ -75,9 +75,13 @@ inline constexpr uint64_t ENGINE_ABI_VERSION = 1;
 /// @details
 ///		The engine's layout stamp, as the headers compiling it lay the
 ///		classes out: FNV-1a over ENGINE_ABI_VERSION, the headers' content hash
-///		and the sizes of the classes a node module derives from or reads
+///		and the sizes of the classes a node module derives from or reads.
+///		Internal linkage (review of #3750): an unoptimised module calls it
+///		rather than folding it, and an external symbol could bind that call
+///		to the engine's own copy (exported, -export-dynamic), so the module
+///		would report the engine's stamp, not its own
 //-------------------------------------------------------------------------
-constexpr uint64_t abiStamp() noexcept {
+static constexpr uint64_t abiStamp() noexcept {
     const uint64_t parts[] = {
         ENGINE_ABI_VERSION,
         uint64_t(ROCKETRIDE_ENGINE_HEADERS_HASH),

@@ -378,16 +378,16 @@ private:
     /// (takeQuarantine: a count-out that stalled past the pipe's next
     /// quarantine takes nothing, R351 item 8). The endpoint is the call's
     /// own reference, so nothing is read here that the endpoint's teardown
-    /// resets
+    /// resets. What the pass could not end, this call's build among them, is
+    /// ended before the pipe goes back (third round, item 2), all of it
+    /// counted on the endpoint, so its teardown waits for it (givePipeBack)
     void countOut() noexcept {
         if (!m_pipe) return;
-        if (m_pipe->inflight.fetch_sub(1) == 1 && m_pipe->takeQuarantine() &&
-            m_endpoint) {
-            // What the pass could not end, this call's build among them, is
-            // ended before the pipe goes back (third round, item 2)
-            m_pipe->endUnended();
-            m_endpoint->releasePipe(m_pipe);
-        }
+        if (m_pipe->inflight.fetch_sub(1) != 1) return;
+        if (m_endpoint)
+            m_endpoint->givePipeBack(m_pipe);
+        else
+            (void)m_pipe->takeQuarantine();
     }
 
     ServiceInstance m_instance;
@@ -421,6 +421,35 @@ py::object makeBoundInstance(IServiceFilterInstance *instance,
     state->endpoint = instance->endpoint;
     state->generation = generation;
     state->node = std::string(instance->pipeType.id);
+    return py::cast(BoundInstance{state});
+}
+
+//-----------------------------------------------------------------------------
+/// @details
+///		Make the handle a getPipe() from Python returns, from the pipe and
+///		the endpoint the get holds, never from the pipe filter's own links
+///		(instance, pipe, endpoint): the get has counted out, so the
+///		endpoint's teardown may reset those on its thread while they were
+///		copied (review of #3750). A handle made as the teardown runs is
+///		refused on its first use, as any handle past its binding is
+///	@param[in]	pipe
+///		The pipe the get returned
+///	@param[in]	endpoint
+///		The endpoint that gave it
+///	@param[in]	generation
+///		The pipe generation of the binding
+///	@returns
+///		The handle, as a Python object
+///----------------------------------------------------------------------------
+static py::object makeBoundPipe(const ServicePipe &pipe,
+                                const ServiceEndpointWeak &endpoint,
+                                uint64_t generation) {
+    auto state = std::make_shared<BoundState>();
+    state->instance = pipe;
+    state->pipe = pipe;
+    state->endpoint = endpoint;
+    state->generation = generation;
+    state->node = std::string(pipe->pipeType.id);
     return py::cast(BoundInstance{state});
 }
 
@@ -1755,7 +1784,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 auto pipe = *result;
                 const uint64_t generation = pipe->generation.load();
                 pipe->pythonGeneration.store(generation);
-                return makeBoundInstance(pipe.get(), generation);
+                return makeBoundPipe(pipe, self.endpoint, generation);
             },
             py::arg("traceLevel") = py::none(), py::arg("parent") = py::none())
 
@@ -1790,7 +1819,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                         generation = pipe->generation.load();
                     }
                 } else {
-                    throw py::type_error(
+                    throw std::runtime_error(
                         "putPipe: pipe must be a pipe getPipe returned");
                 }
 

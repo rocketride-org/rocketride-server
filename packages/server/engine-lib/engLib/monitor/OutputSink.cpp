@@ -395,18 +395,28 @@ public:
         return m_started;
     }
 
-    /// Write data on (it is taken; data is left empty). False when the
-    /// stream is stalled: data was not written, or not all of it
-    bool write(std::string &data) noexcept {
+    /// What became of a batch handed to write()
+    enum class Wrote {
+        /// Written out whole
+        Out,
+        /// The stream stalled on it: it is left with the writer, which may
+        /// still get it out
+        Kept,
+        /// The stream had stalled already: dropped, never written
+        Dropped,
+    };
+
+    /// Write data on (it is taken; data is left empty)
+    Wrote write(std::string &data) noexcept {
         if (!m_started) {
             writeAll(m_fd, data);
             data.clear();
-            return true;
+            return Wrote::Out;
         }
         std::unique_lock lock(m_lock);
         if (m_stalled) {
             data.clear();
-            return false;
+            return Wrote::Dropped;
         }
         m_job.swap(data);
         data.clear();
@@ -429,10 +439,10 @@ public:
             }
             if (now - since >= std::chrono::milliseconds(StallMs)) {
                 m_stalled = true;
-                return false;
+                return Wrote::Kept;
             }
         }
-        return true;
+        return Wrote::Out;
     }
 
 private:
@@ -495,6 +505,8 @@ struct Stream {
     Forwarder forwarder;
     /// Bytes dropped once the real stream stalled after the exit began
     std::atomic<uint64_t> dropped{0};
+    /// The stall has been warned of (once)
+    std::atomic<bool> stallWarned{false};
 };
 
 /// The two streams, made once and never destroyed. Their readers and the
@@ -524,14 +536,27 @@ void forward(Stream &stream, std::string &out) noexcept {
         } else {
             // stderr: through its writer, which gives up only once the exit
             // has begun and the real stream takes nothing for StallMs (R352
-            // item 9); from then on the batches are dropped and counted
+            // item 9); from then on the batches are dropped and counted. The
+            // batch it stalled on is left with the writer, which may still
+            // get it out, so it is not counted (review of #3750). The stall
+            // is warned of once, under the console lock close() stops under
+            // (recursive, as the log takes it too), with the stop looked at
+            // again: a write that stalled across close() logs nothing after
+            // the exit frame
             const auto size = out.size();
-            if (!stream.forwarder.write(out) &&
-                stream.dropped.fetch_add(size) == 0)
-                LOG(Always, "Warning: the real stderr took nothing for",
-                    StallMs,
-                    "ms after the exit began; what is written to stderr is "
-                    "dropped from now on, so the exit is not held on it");
+            const auto wrote = stream.forwarder.write(out);
+            if (wrote == Forwarder::Wrote::Dropped)
+                stream.dropped.fetch_add(size);
+            if (wrote != Forwarder::Wrote::Out &&
+                !stream.stallWarned.exchange(true)) {
+                auto guard = ap::log::consoleLock();
+                if (!g_stopped.load())
+                    LOG(Always, "Warning: the real stderr took nothing for",
+                        StallMs,
+                        "ms after the exit began; what is written to stderr "
+                        "is dropped from now on, so the exit is not held on "
+                        "it");
+            }
         }
     }
     out.clear();

@@ -468,8 +468,15 @@ TEST_CASE("store::bindings") {
 namespace {
 // Count a stand-in call out, as BoundCall does
 void countOut(const ServiceEndpoint &endpoint, const ServicePipe &pipe) {
-    if (pipe->inflight.fetch_sub(1) == 1 && pipe->takeQuarantine())
-        endpoint->releasePipe(pipe);
+    if (pipe->inflight.fetch_sub(1) == 1) endpoint->givePipeBack(pipe);
+}
+
+// A filter of a pipe's stack whose end shows: the first under the pipe
+// head. The stack's last filter is the bottom one, whose endFilterInstance
+// resets nothing (bottom.hpp), so its links read whole after any end
+ServiceInstance endedFilter(const ServiceEndpoint &endpoint,
+                            const ServicePipe &pipe) {
+    return endpoint->m_instanceStacks[pipe->pipeId].at(1);
 }
 
 // The state putPipe() leaves a pipe in when its wait for a call timed out
@@ -504,6 +511,9 @@ TEST_CASE("store::calls from another thread") {
         std::atomic<int> bindResult{-1};
         std::atomic<bool> boundWhenEnded{false};
         std::thread call;
+        util::Guard joinCall{[] {}, [&] {
+                                 if (call.joinable()) call.join();
+                             }};
         util::Guard noHook{[] {}, [] {
                                IServiceEndpoint::putPipeBeforeMark = nullptr;
                            }};
@@ -535,7 +545,7 @@ TEST_CASE("store::calls from another thread") {
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);
         ServicePipe held = *pipe;
-        ServiceInstance node = endpoint->m_instanceStacks[held->pipeId].back();
+        ServiceInstance node = endedFilter(endpoint, held);
 
         // A late call still inside the chain of a pipe put back quarantined
         // when the end begins. Before, the end reset the filters' pipe,
@@ -548,6 +558,9 @@ TEST_CASE("store::calls from another thread") {
             wholeWhenEnded = node->pipe && node->endpoint;
             countOut(endpoint, held);
         });
+        util::Guard joinCall{[] {}, [&] {
+                                 if (call.joinable()) call.join();
+                             }};
         REQUIRE_NO_ERROR(test.disconnect());
         call.join();
 
@@ -563,7 +576,7 @@ TEST_CASE("store::calls from another thread") {
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);
         ServicePipe held = *pipe;
-        ServiceInstance node = endpoint->m_instanceStacks[held->pipeId].back();
+        ServiceInstance node = endedFilter(endpoint, held);
 
         // Still in flight when the end's 5 s are up: nothing is ended, and
         // the end says so (review of #3710 item 6: it returned success)
@@ -1006,10 +1019,11 @@ kept = {}     # the handles the nodes kept
 state = {
     'begin_sleep': 0.0, 'write_sleep': 0.0, 'end_sleep': 0.0, 'put_in_open': None, 'touch_in_end': None,
     'endpoint': None, 'first_raw': None, 'last_raw': None, 'touch_target': None, 'cycle': False,
-    'touch_last_in_begin': None, 'last_global_sleep': 0.0,
+    'touch_last_in_begin': None, 'last_global_sleep': 0.0, 'end_hold': False, 'controls_stop': False,
 }
 writing = threading.Event()  # cc_last's writeText has begun
 ending = threading.Event()   # cc_last's endInstance has begun
+end_gate = threading.Event() # cc_last's endInstance, held (end_hold), is let go
 threads = []
 held = {}     # pipes Python took (getPipe from Python), by name
 counts = {'control': 0}      # cc_last's controls run
@@ -1033,9 +1047,19 @@ def in_thread(name, use):
 
 
 def join():
-    # Every thread started so far has ended
+    # Every thread started so far has ended; one still running after 30 s is
+    # kept for a later join, and the join fails rather than going on without it
     while threads:
-        threads.pop().join(30)
+        thread = threads.pop()
+        thread.join(30)
+        if thread.is_alive():
+            threads.append(thread)
+            raise RuntimeError(thread.name + ' did not end in 30 s')
+
+
+def release_end():
+    # cc_last's endInstance, held (end_hold), goes on
+    end_gate.set()
 
 
 def write_kept(name, text):
@@ -1086,10 +1110,14 @@ def get_in_thread(result):
 
 def control_loop(name, times):
     # A Python thread runs controls through cc_first's raw instance, as a
-    # tool call does, while other pipes are built (review of 262 item 1)
+    # tool call does, while other pipes are built (review of 262 item 1): at
+    # least the given number, and on until the test says the pipes are built
+    # (controls_stop), so the controls span the stacks' whole growth
     def run():
-        for i in range(times):
+        i = 0
+        while i < times or not state['controls_stop']:
             state['first_raw'].control('cc_tool', {'n': i})
+            i += 1
 
     in_thread(name, run)
 
@@ -1110,14 +1138,26 @@ class LastGlobal(IGlobalBase):
         log.append('endGlobal')
 
 
+def cycle_touch(name, raw):
+    # One builder, inside its node's beginInstance, touches the node the other
+    # builds, then waits, its own build still held, until the other's touch
+    # has its outcome too (at most 10 s). Each touch's bindWait runs from its
+    # own start: a build let go as soon as its touch is refused could free its
+    # node within the other touch's bindWait, and that touch would succeed
+    cycle_barrier.wait(10)
+    record(name, lambda: state[raw].pyInstance)
+    until = time.monotonic() + 10
+    while time.monotonic() < until and not ('cycle:first' in results and 'cycle:last' in results):
+        time.sleep(0.001)
+
+
 class First(IInstanceBase):
     def beginInstance(self):
         log.append('begin:cc_first:start')
         if state['cycle']:
             # Both nodes are being built, each on its own thread; each then
             # touches the other: a cycle of builders (third round, item 10)
-            cycle_barrier.wait(10)
-            record('cycle:first', lambda: state['last_raw'].pyInstance)
+            cycle_touch('cycle:first', 'last_raw')
         if state['touch_last_in_begin']:
             record(state['touch_last_in_begin'], lambda: state['last_raw'].pyInstance)
         time.sleep(state['begin_sleep'])
@@ -1140,8 +1180,7 @@ class Last(IInstanceBase):
         log.append('begin:cc_last')
         kept['last'] = self.instance
         if state['cycle']:
-            cycle_barrier.wait(10)
-            record('cycle:last', lambda: state['first_raw'].pyInstance)
+            cycle_touch('cycle:last', 'first_raw')
 
     def endInstance(self):
         log.append('end:cc_last:begin')
@@ -1153,6 +1192,8 @@ class Last(IInstanceBase):
             target = state['touch_target'] or kept['last']
             in_thread(state['touch_in_end'], lambda: target.pyInstance)
             join()
+        if state['end_hold']:
+            end_gate.wait(10)
         time.sleep(state['end_sleep'])
         log.append('end:cc_last:done')
 
@@ -1180,6 +1221,7 @@ _module(
     'cctest', log=log, results=results, kept=kept, state=state, writing=writing, ending=ending,
     write_kept=write_kept, put_kept=put_kept, join=join, hammer_put=hammer_put, take=take, bind_last=bind_last,
     put_held_in_thread=put_held_in_thread, get_in_thread=get_in_thread, control_loop=control_loop, counts=counts,
+    release_end=release_end,
 ).__path__ = []
 for name, glb, cls in (('cc_first', IGlobal, First), ('cc_last', LastGlobal, Last)):
     _module(name).__path__ = []
@@ -1284,12 +1326,13 @@ size_t indexOf(const std::vector<std::string> &log, const std::string &entry) {
     return size_t(std::find(log.begin(), log.end(), entry) - log.begin());
 }
 
-// Waits, at most 10 s, until the log holds an entry
-bool waitLogged(const std::string &entry) {
+// Waits, at most 10 s, until the log holds an entry, at least the given
+// number of times
+bool waitLogged(const std::string &entry, size_t times = 1) {
     const auto until =
         std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (std::chrono::steady_clock::now() < until) {
-        if (count(entry)) return true;
+        if (count(entry) >= times) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return false;
@@ -1301,6 +1344,51 @@ std::string result(const char *name) {
     auto results = records().attr("results");
     return results.contains(name) ? py::cast<std::string>(results[name])
                                   : std::string{};
+}
+
+// Waits, at most 10 s, until one use has its outcome
+bool waitResult(const char *name) {
+    const auto until =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < until) {
+        if (!result(name).empty()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+
+// The controls cc_last has run
+int controls() {
+    engine::python::LockPython lock;
+    return py::cast<int>(records().attr("counts")["control"]);
+}
+
+// A pipe gate holding a get, once admitted, until the endpoint's end has
+// begun, at most 10 s: the end marks every pipe closing under the lock it
+// sets the ending mark under, so the get then finds the mark. The given pipe
+// is idle, its mark left set by its last put, and is cleared first
+std::function<Error()> gateUntilEnding(const ServicePipe &pipe,
+                                       std::atomic<bool> &inGate,
+                                       std::atomic<bool> &gateDone) {
+    pipe->closing = false;
+    return [pipe, &inGate, &gateDone]() -> Error {
+        inGate = true;
+        const auto until =
+            std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!pipe->closing.load() && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        gateDone = true;
+        return {};
+    };
+}
+
+// Lets cc_last's held endInstance (end_hold) go on; from a guard's exit
+// too, so nothing it raises leaves it
+void releaseEnd() noexcept {
+    try {
+        call("release_end");
+    } catch (...) {
+    }
 }
 
 // The filter instance of a node on a pipe's stack
@@ -1395,14 +1483,23 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE(waitFor("writing"));
 
         // The put, on a thread of its own, waits for the write before its
-        // pass. During the pass (cc_last's endInstance holds it 0.5 s) a
-        // second Python thread writes through the same handle: counted in
-        // after the put's last wait, it is refused by the binding's ending
-        // mark (live), never let into a node the pass is ending
+        // pass. During the pass (cc_last's endInstance is held until the
+        // test lets it go) a second Python thread writes through the same
+        // handle: counted in after the put's last wait, it is refused by the
+        // binding's ending mark (live), never let into a node the pass is
+        // ending. Its outcome is in before the pass goes on, so it was
+        // refused in the pass, not by a put that had already returned
+        setState("end_hold", true);
         Error putResult;
         std::thread put([&] { putResult = endpoint->putPipe(held); });
+        util::Guard joinPut{[] {}, [&] {
+                                releaseEnd();
+                                if (put.joinable()) put.join();
+                            }};
         REQUIRE(waitFor("ending"));
         call("write_kept", "write-in-pass", "pass");
+        REQUIRE(waitResult("write-in-pass"));
+        releaseEnd();
         put.join();
         call("join");
 
@@ -1437,6 +1534,9 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         // endInstance, and the put then released a slot of a freed global
         Error putResult;
         std::thread put([&] { putResult = endpoint->putPipe(held); });
+        util::Guard joinPut{[] {}, [&] {
+                                if (put.joinable()) put.join();
+                            }};
         REQUIRE(waitLogged("end:cc_last:begin"));
         REQUIRE_NO_ERROR(test.disconnect());
         put.join();
@@ -1454,31 +1554,44 @@ TEST_CASE("store::concurrent calls over Python nodes") {
     }
 
     SECTION("a getPipe in progress when the endpoint ends is refused, and nothing is handed out (review item 2)") {
-        // The get is held inside, after its admission, by the pipe gate
+        // The get is held inside, after its admission, by the pipe gate,
+        // until the end has begun
         std::atomic<bool> inGate{false};
         std::atomic<bool> gateDone{false};
         util::Guard noGate{[] {}, [] { IServiceEndpoint::pipeGate = nullptr; }};
-        IServiceEndpoint::pipeGate = [&]() -> Error {
-            inGate = true;
-            std::this_thread::sleep_for(std::chrono::milliseconds(300));
-            gateDone = true;
-            return {};
-        };
+        IServiceEndpoint::pipeGate = gateUntilEnding(*built, inGate, gateDone);
 
         // Before, the end did not wait for it: it took the stacks down while
         // the get stamped the free pipe (clearing the closing mark the end
         // had set) and handed it out of an endpoint being freed
         bool gotPipe = false;
         Error getError;
+        std::atomic<bool> getReturned{false};
         std::thread get([&] {
             auto got = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
             if (got)
                 gotPipe = true;
             else
                 getError = got.ccode();
+            getReturned = true;
         });
-        while (!inGate.load())
+        util::Guard joinGet{[] {}, [&] {
+                                if (get.joinable()) get.join();
+                            }};
+
+        // The get in the gate, or returned before it (then reported), at
+        // most 10 s
+        const auto until =
+            std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!inGate.load() && !getReturned.load() &&
+               std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!inGate.load() && getReturned.load()) {
+            get.join();
+            FAIL("the get returned before the pipe gate; it "
+                 << (gotPipe ? "got a pipe" : "was refused"));
+        }
+        REQUIRE(inGate.load());
         REQUIRE_NO_ERROR(test.disconnect());
         const bool waited = gateDone.load();
         get.join();
@@ -1607,6 +1720,9 @@ TEST_CASE("store::concurrent calls over Python nodes") {
             if (!count("begin:cc_first:done")) wholeOnReturn = false;
         };
         std::thread a(touch);
+        util::Guard joinA{[] {}, [&] {
+                              if (a.joinable()) a.join();
+                          }};
         REQUIRE(waitLogged("begin:cc_first:start"));
         std::thread b(touch);
         a.join();
@@ -1681,16 +1797,22 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         std::atomic<bool> inGate{false};
         std::atomic<bool> gateDone{false};
         util::Guard noGate{[] {}, [] { IServiceEndpoint::pipeGate = nullptr; }};
-        IServiceEndpoint::pipeGate = [&]() -> Error {
-            inGate = true;
-            std::this_thread::sleep_for(std::chrono::milliseconds(300));
-            gateDone = true;
-            return {};
-        };
+        IServiceEndpoint::pipeGate = gateUntilEnding(*built, inGate, gateDone);
 
+        // The get in the gate, or returned before it (then reported), at
+        // most 10 s
         call("get_in_thread", "get-racing-the-end");
-        while (!inGate.load())
+        const auto until =
+            std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!inGate.load() && result("get-racing-the-end").empty() &&
+               std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!inGate.load() && !result("get-racing-the-end").empty()) {
+            call("join");
+            FAIL("the get returned before the pipe gate: "
+                 << result("get-racing-the-end"));
+        }
+        REQUIRE(inGate.load());
         REQUIRE_NO_ERROR(test.disconnect());
         const bool waited = gateDone.load();
         call("join");
@@ -1825,13 +1947,36 @@ TEST_CASE("store::concurrent calls over Python nodes") {
                 reads++;
             }
         });
+        util::Guard stopAll{[] {}, [&] {
+                                stop = true;
+                                if (reader.joinable()) reader.join();
+                                try {
+                                    setState("controls_stop", true);
+                                } catch (...) {
+                                }
+                            }};
+
+        // The controls span the growth: one has run before the first pipe
+        // is built, and one after the last, before they are stopped (the
+        // loop runs at least 300, as a stress)
+        const auto waitControls = [](int above) {
+            const auto until =
+                std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (controls() <= above &&
+                   std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return controls() > above;
+        };
         call("control_loop", "controls", 300);
+        REQUIRE(waitControls(0));
         std::vector<ServicePipe> taken;
         for (int i = 0; i < 199; i++) {
             auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
             REQUIRE_NO_ERROR(pipe);
             taken.push_back(*pipe);
         }
+        REQUIRE(waitControls(controls()));
+        setState("controls_stop", true);
         call("join");
         stop = true;
         reader.join();
@@ -1840,10 +1985,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE(reads.load() > 0);
         REQUIRE(wrong.load() == 0);
         REQUIRE(result("controls") == "written");
-        _block() {
-            engine::python::LockPython lock;
-            REQUIRE(py::cast<int>(records().attr("counts")["control"]) == 300);
-        }
+        REQUIRE(controls() >= 300);
         REQUIRE(endpoint->getPipeCount() == 200);
         REQUIRE_FALSE(endpoint->stackFilter(200, 0));
         for (auto &pipe : taken) REQUIRE_NO_ERROR(endpoint->putPipe(pipe));
@@ -1943,6 +2085,9 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         std::thread a([&] {
             if (lastNode->bindToGeneration()) failed++;
         });
+        util::Guard joinA{[] {}, [&] {
+                              if (a.joinable()) a.join();
+                          }};
         REQUIRE(waitLogged("global:cc_last:start"));
         std::thread b([&] {
             if (firstNode->bindToGeneration()) failed++;
@@ -1963,7 +2108,13 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         std::thread c([&] {
             if (firstNode->bindToGeneration()) failed++;
         });
-        REQUIRE(waitLogged("begin:cc_first:start"));
+        util::Guard joinC{[] {}, [&] {
+                              if (c.joinable()) c.join();
+                          }};
+
+        // This generation's build begun (the second start logged: the first
+        // phase logged one), so d finds it being built and waits
+        REQUIRE(waitLogged("begin:cc_first:start", 2));
         std::atomic<bool> wholeOnReturn{false};
         std::thread d([&] {
             if (firstNode->bindToGeneration()) failed++;
@@ -1973,6 +2124,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         d.join();
         REQUIRE(failed.load() == 0);
         REQUIRE(wholeOnReturn.load());
+        REQUIRE(count("begin:cc_first:start") == 2);
         REQUIRE_NO_ERROR(endpoint->putPipe(*again));
     }
 
@@ -1990,7 +2142,10 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         // Each thread holds its node's bind lock inside beginInstance and
         // waits for the other's: a cycle. Both waiters are builders, so both
         // waits are timed, and the cycle breaks (Ec::Timeout) instead of
-        // holding both threads for ever
+        // holding both threads for ever. Each builder holds its build until
+        // both touches have their outcome (cycle_touch): each bindWait runs
+        // from its own touch, so a build let go at its touch's refusal could
+        // free its node within the other's bindWait, and that touch succeed
         std::atomic<int> failed{0};
         const auto started = std::chrono::steady_clock::now();
         std::thread a([&] {
@@ -2063,6 +2218,9 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         std::thread builder([&] {
             (void)lastNode->bindToGeneration();
         });
+        util::Guard joinBuilder{[] {}, [&] {
+                                    if (builder.joinable()) builder.join();
+                                }};
         REQUIRE(waitLogged("global:cc_last:start"));
 
         // The put: the pass gives the build a second, records cc_last, and
@@ -2088,7 +2246,6 @@ TEST_CASE("store::concurrent calls over Python nodes") {
     }
 
     SECTION("a second end of a binding waits for the first one's endInstance (third round, item 6)") {
-        setState("end_sleep", 0.5);
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);
         ServicePipe held = *pipe;
@@ -2099,15 +2256,40 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         auto lastNode = nodeOf(endpoint, held, "cc_last");
         REQUIRE(lastNode->isBound());
 
-        // One thread ends the binding (its endInstance takes 0.5 s); a
-        // second end, started meanwhile, returns only once the first is
-        // done, so nothing resets the filter under that endInstance
+        // One thread ends the binding, its endInstance held until the test
+        // lets it go; a second end, started meanwhile, does not return while
+        // it is held, and returns only once the first is done, so nothing
+        // resets the filter under that endInstance
+        setState("end_hold", true);
         std::thread first([&] { (void)lastNode->releaseBinding(); });
+        util::Guard joinFirst{[] {}, [&] {
+                                  releaseEnd();
+                                  if (first.joinable()) first.join();
+                              }};
         REQUIRE(waitLogged("end:cc_last:begin"));
-        REQUIRE_NO_ERROR(lastNode->releaseBinding());
-        const bool doneWhenSecondReturned = count("end:cc_last:done") == 1;
+        Error secondResult;
+        std::atomic<bool> secondReturned{false};
+        std::atomic<bool> doneWhenSecondReturned{false};
+        std::thread second([&] {
+            secondResult = lastNode->releaseBinding();
+            doneWhenSecondReturned = count("end:cc_last:done") == 1;
+            secondReturned = true;
+        });
+        util::Guard joinSecond{[] {}, [&] {
+                                   releaseEnd();
+                                   if (second.joinable()) second.join();
+                               }};
+
+        // Time for the second end to return early, were it to; then the
+        // first is let go
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        const bool returnedWhileHeld = secondReturned.load();
+        releaseEnd();
+        second.join();
         first.join();
-        REQUIRE(doneWhenSecondReturned);
+        REQUIRE_FALSE(returnedWhileHeld);
+        REQUIRE_NO_ERROR(secondResult);
+        REQUIRE(doneWhenSecondReturned.load());
         REQUIRE(count("end:cc_last:begin") == 1);
         REQUIRE_NO_ERROR(endpoint->putPipe(held));
     }

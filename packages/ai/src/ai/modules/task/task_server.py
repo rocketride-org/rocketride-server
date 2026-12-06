@@ -81,6 +81,7 @@ import heapq
 import os
 import socket
 import sys
+import threading
 import asyncio
 import copy
 import uuid
@@ -791,6 +792,9 @@ class TaskServer(DAPBase):
     # so it skips its own messages (R320): minted on first use, one per
     # server process. A class default for the same reason
     _bus_sender: Optional[str] = None
+    # Guards that first use: forgets publish from worker threads
+    # (cmd_credentials runs egress_forget_row in asyncio.to_thread)
+    _bus_sender_lock = threading.Lock()
 
     # Ends this process's subscription to keyring row forgets, taken by
     # subscribe_egress_bus() and called by _stop_egress(); a class default for the same reason
@@ -3836,12 +3840,17 @@ class TaskServer(DAPBase):
         """
         This process's id on the server bus, minted on first use.
 
+        Minted under a lock: two threads at first use would otherwise each
+        mint one, and the message sent under the id replaced would come back
+        as another process's.
+
         Returns:
             A random id, the same for every message this server process sends.
         """
-        if self._bus_sender is None:
-            self._bus_sender = uuid.uuid4().hex
-        return self._bus_sender
+        with self._bus_sender_lock:
+            if self._bus_sender is None:
+                self._bus_sender = uuid.uuid4().hex
+            return self._bus_sender
 
     def _on_bus_forget_row(self, message: BusMessage) -> None:
         """

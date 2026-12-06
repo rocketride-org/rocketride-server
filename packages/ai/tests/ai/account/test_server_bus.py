@@ -24,6 +24,7 @@
 """The server bus (R320): a closed set of topics, messages checked as data, in-process delivery, the gap hook, the install."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -271,6 +272,31 @@ def test_a_received_envelope_that_is_not_one_is_dropped_with_a_warning_quoting_n
     assert heard == []
     assert len(said) == 1 and said[0].startswith('The server bus dropped')
     assert SECRET not in said[0]
+
+
+def test_a_received_envelope_nested_past_the_decoders_depth_is_dropped_never_raised(said, monkeypatch):
+    """
+    JSON nested deeper than the decoder recurses raises RecursionError, not a ValueError: it is dropped all the same.
+
+    The deepest nesting that fits the size bound reaches the decoder for
+    real; whether it recurses past the limit depends on the interpreter, so
+    the decoder's own RecursionError is also raised directly.
+    """
+    subscribers = Subscribers()
+    heard, handler = _recorder()
+    subscribers.add(TOPIC_EGRESS_FORGET_ROW, handler)
+    depth = (CONST_SERVER_BUS_MAX_MESSAGE_BYTES - 1) // 2
+
+    assert subscribers.deliver_encoded('[' * depth + ']' * depth) == 0
+
+    def recursing(data):
+        raise RecursionError('maximum recursion depth exceeded while decoding a JSON array')
+
+    monkeypatch.setattr(server_bus, 'json', SimpleNamespace(loads=recursing, dumps=json.dumps))
+    assert subscribers.deliver_encoded('[[[0]]]') == 0
+
+    assert heard == []
+    assert len(said) == 2 and all(line.startswith('The server bus dropped') for line in said)
 
 
 # ==== The gap ====================================================================

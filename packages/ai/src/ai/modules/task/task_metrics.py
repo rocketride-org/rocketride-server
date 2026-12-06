@@ -2649,9 +2649,14 @@ class TaskMetrics:
         if trace_id in self._closed_trees:
             return
         self._ending[trace_id] = max(time.time(), self._ending.get(trace_id, 0.0))
-        # Its last copy already in: final now (the rest wait for the next snapshot or report, _settle_trees)
+        # Its last copy already in: final now (the rest wait for the next snapshot or report, _settle_trees).
+        # The caller is a binding's close (end_binding): a failure here is
+        # logged and never interrupts that close
         if trace_id in self.traces and trace_id in self._engine_final:
-            self._finalize_tree(trace_id)
+            try:
+                self._finalize_tree(trace_id)
+            except Exception as e:  # noqa: BLE001 - the binding's close goes on; an operator sees what failed
+                error(f'[TaskMetrics] Error finalizing request tree {trace_id} at the end of its binding: {e}')
 
     def _settle_trees(self, final: bool = False) -> None:
         """
@@ -3150,7 +3155,9 @@ class TaskMetrics:
         stays unanswered under its own id, so carrying it on never adds it
         twice. What the sink still holds then goes to the server process's
         carrier (``carry_unwritten``), which retries it until written: the
-        engine's end drops no usage.
+        engine's end drops no usage. The hand-off comes before the refusals
+        are named on the ops stream, whose delivery has no bound of its own:
+        a stalled stream never keeps the unwritten usage in the engine.
         """
         try:
             await asyncio.wait_for(self.usage_sink.flush(force=True), CONST_USAGE_FINAL_FLUSH_SECONDS)
@@ -3158,13 +3165,13 @@ class TaskMetrics:
             debug('[TaskMetrics] The last usage writes did not finish in time: what is unwritten is carried on')
         except Exception as e:
             error(f'[TaskMetrics] Error writing the last usage: {e}')
-        await self._send_refused()
         if self.usage_sink.waiting:
             try:
                 carry_unwritten(self.usage_sink)
             except Exception as e:
                 # Kept in this sink, unwritten: an operator must see it
                 error(f'[TaskMetrics] Usage not written by the end of the engine could not be carried on: {e}')
+        await self._send_refused()
 
     async def _send_refused(self) -> None:
         """
