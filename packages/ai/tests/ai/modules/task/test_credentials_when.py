@@ -486,7 +486,10 @@ async def test_a_validation_asks_no_connection_of_a_node_whose_declaration_does_
 
     assert [entry['id'] for entry in check.bindings] == ['store_2']
     assert check.errors == [
-        {'id': 'store_2', 'message': f'The pipeline needs a credential for "store_2" (qdrant: {REASON_NOT_CHOSEN})'}
+        {
+            'id': 'store_2',
+            'message': f'The pipeline needs a credential for "store_2" (qdrant: {REASON_NOT_CHOSEN}: choose a Qdrant connection)',
+        }
     ]
 
 

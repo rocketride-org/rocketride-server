@@ -1497,11 +1497,32 @@ class CredentialMissing(Exception):
         return self.entry
 
 
+def _type_label(kind: Any) -> str:
+    """
+    A credential type's name for people (its ``label``), or the type's own name when it has none or is unknown.
+
+    Args:
+        kind: The type's name, as a ``missing`` entry carries it.
+
+    Returns:
+        The label.
+    """
+    try:
+        ctype = credential_types().get(kind)
+    except Exception:
+        ctype = None
+    label = getattr(ctype, 'label', None)
+    return label if isinstance(label, str) and label.strip() else str(kind)
+
+
 def missing_text(entry: Mapping[str, Any]) -> str:
     """
     How one node a run cannot start is named in the refusal's message: ``"<node>" (<type>: <reason>)``.
 
-    The one text the run's ``TASK_AUTH_REQUIRED`` and a validation's error both use.
+    The one text the run's ``TASK_AUTH_REQUIRED`` and a validation's error both use. The entry's ``reason`` is
+    machine-readable and stays as it is; the sentence says what to do for the two reasons a person fixes by
+    choosing or creating a connection, naming the type by its label ("choose a Neo4J connection"). It names no
+    place to do it: where connections live differs between the web app, VS Code and the desktop.
 
     Args:
         entry: A ``missing`` entry (:class:`CredentialMissing`).
@@ -1509,7 +1530,12 @@ def missing_text(entry: Mapping[str, Any]) -> str:
     Returns:
         The text.
     """
-    return f'"{entry["node"]}" ({entry["type"]}: {entry["reason"]})'
+    reason = entry['reason']
+    if reason == REASON_NOT_CHOSEN:
+        reason = f'{REASON_NOT_CHOSEN}: choose a {_type_label(entry["type"])} connection'
+    elif reason == REASON_NONE:
+        reason = f'no {_type_label(entry["type"])} connection yet: create one'
+    return f'"{entry["node"]}" ({entry["type"]}: {reason})'
 
 
 def needs_beyond(ctype: CredentialType, allowed: Iterable[str], scopes: NodeScopes) -> List[str]:
