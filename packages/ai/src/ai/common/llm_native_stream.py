@@ -20,7 +20,14 @@ from typing import Any, Callable, Dict, List, Optional
 
 from rocketlib import debug, warning
 
-from ai.common.llm_adapter import Event, drive_adapter, is_stop_rejection, is_usage_flag_rejection, report_llm_tokens
+from ai.common.llm_adapter import (
+    Event,
+    drive_adapter,
+    is_stop_rejection,
+    is_usage_flag_rejection,
+    llm_provider_name,
+    report_llm_tokens,
+)
 
 # Per-call carrier for API-level stop sequences (e.g. CrewAI's ReAct "\nObservation:").
 # Set on the ask path in llm_base._question and read at every model sink so the stop
@@ -371,6 +378,7 @@ class NativeAnthropicAdapter:
                 input_tokens,
                 output_tokens,
                 model=model,
+                provider='anthropic',
                 cache_read_tokens=cache_read,
                 cache_creation_tokens=cache_creation,
             )
@@ -409,6 +417,14 @@ def try_anthropic_native_chat_stream(
 # --- OpenAI-compatible Chat Completions with reasoning_content ---
 # langchain-openai drops delta.reasoning_content, so we stream via the raw openai
 # SDK (DeepSeek, Qwen, xAI, GMI, Ollama, …). ChatBase auto-wires this in chat_string.
+
+
+def _compat_provider(chat: Any) -> str:
+    """The provider an OpenAI-compatible call goes to: the chat's own LangChain model names it, else openai."""
+    try:
+        return llm_provider_name(chat._llm_for())
+    except Exception:
+        return 'openai'
 
 
 def try_openai_compat_reasoning_stream(
@@ -521,6 +537,7 @@ def try_openai_compat_reasoning_stream(
             max(0, int(getattr(usage, 'prompt_tokens', 0) or 0) - cached),
             int(getattr(usage, 'completion_tokens', 0) or 0),
             model=model,
+            provider=_compat_provider(chat),
             cache_read_tokens=cached,
         )
     # A reasoning-only turn (budget spent on reasoning, empty content) is a real completion: it

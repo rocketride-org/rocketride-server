@@ -54,56 +54,49 @@ test('resourceRows: a figure the server did not send stays undefined, so its bar
 // USAGE (NOT CHARGED), R520
 // =============================================================================
 
-test('usageRows: a model is one row of its token counts in a fixed order, its traffic another row of bytes', () => {
+test('usageRows: a model is one row of its token counts, in a fixed order', () => {
 	const rows = usageRows({
 		'llm.output:openai:gpt-4o': 2210,
 		'llm.input:openai:gpt-4o': 18234,
 		'llm.cache_read:openai:gpt-4o': 900,
-		'egress.bytes_in:openai': 391022,
-		'egress.bytes_out:openai': 12288,
 	});
 	assert.deepEqual(rows, [
 		{
 			id: 'usage:llm:openai:gpt-4o',
 			label: 'openai · gpt-4o',
 			parts: [
-				{ name: 'input', count: 18234, bytes: false },
-				{ name: 'output', count: 2210, bytes: false },
-				{ name: 'cache read', count: 900, bytes: false },
-			],
-		},
-		{
-			id: 'usage:egress:openai',
-			label: 'openai · data',
-			parts: [
-				{ name: 'in', count: 391022, bytes: true },
-				{ name: 'out', count: 12288, bytes: true },
+				{ name: 'input', count: 18234 },
+				{ name: 'output', count: 2210 },
+				{ name: 'cache read', count: 900 },
 			],
 		},
 	]);
 });
 
-test('usageRows: models before traffic, each sorted; a model name with colons stays whole', () => {
+test('usageRows: models sorted by label; a model name with colons stays whole', () => {
 	const rows = usageRows({
-		'egress.bytes_in:anthropic': 10,
 		'llm.input:openai:ft:gpt-4o:acme': 5,
 		'llm.input:anthropic:claude': 7,
+		'llm.cache_write:anthropic:claude': 2,
 	});
 	assert.deepEqual(
-		rows.map((row) => row.label),
-		['anthropic · claude', 'openai · ft:gpt-4o:acme', 'anthropic · data']
+		rows.map((row) => [row.label, row.parts.map((part) => part.name)]),
+		[
+			['anthropic · claude', ['input', 'cache write']],
+			['openai · ft:gpt-4o:acme', ['input']],
+		]
 	);
 });
 
 test('usageRows: a name of another form is its own row, so nothing the server sends is hidden', () => {
 	assert.deepEqual(usageRows({ 'llm.reasoning:openai:o3': 4, pages: 2 }), [
-		{ id: 'usage:llm.reasoning:openai:o3', label: 'llm.reasoning:openai:o3', parts: [{ name: 'count', count: 4, bytes: false }] },
-		{ id: 'usage:pages', label: 'pages', parts: [{ name: 'count', count: 2, bytes: false }] },
+		{ id: 'usage:llm.reasoning:openai:o3', label: 'llm.reasoning:openai:o3', parts: [{ name: 'count', count: 4 }] },
+		{ id: 'usage:pages', label: 'pages', parts: [{ name: 'count', count: 2 }] },
 	]);
 });
 
 test('usageRows: nothing measured, a zero or bad figure, or an older server that sends no map, has no rows', () => {
 	assert.deepEqual(usageRows(undefined), []);
 	assert.deepEqual(usageRows({}), []);
-	assert.deepEqual(usageRows({ 'llm.input:openai:gpt-4o': 0, 'egress.bytes_in:openai': Number.NaN }), []);
+	assert.deepEqual(usageRows({ 'llm.input:openai:gpt-4o': 0, 'llm.output:openai:gpt-4o': Number.NaN }), []);
 });

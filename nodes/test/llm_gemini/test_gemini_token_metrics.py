@@ -139,6 +139,9 @@ def test_chat_reports_the_four_counters():
     assert c['llm_input_tokens'] == 200
     assert c['llm_output_tokens'] == 40
     assert c['llm_cache_read_tokens'] == 800
+    # The same counts per provider and model, for the request's own status (R520)
+    assert c[f'llm.input:gemini:{_MODEL}'] == 200
+    assert c[f'llm.cache_read:gemini:{_MODEL}'] == 800
     # Gemini bills cache creation through a separate caches.create call, not this response.
     assert 'llm_cache_creation_tokens' not in c
 

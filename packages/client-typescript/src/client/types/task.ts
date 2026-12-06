@@ -331,9 +331,9 @@ export interface TASK_STATUS {
 	tokens: TASK_TOKENS;
 
 	/**
-	 * Counts measured for this caller and not charged, by counter name (R520): the egress proxy's LLM tokens
-	 * (`llm.input:<provider>:<model>`, `llm.output`, `llm.cache_read`, `llm.cache_write`) and egress bytes
-	 * (`egress.bytes_in:<provider>`, `egress.bytes_out`). Cumulative for the run like `tokens`; only the
+	 * Counts measured for this caller and not charged, by counter name (R520): the LLM tokens its requests'
+	 * model calls reported (`llm.input:<provider>:<model>`, `llm.output`, `llm.cache_read`, `llm.cache_write`).
+	 * Cumulative for the run like `tokens`; only the
 	 * caller's own control, never an engine-wide total. Absent from an older server.
 	 */
 	advisoryUsage?: Record<string, number>;

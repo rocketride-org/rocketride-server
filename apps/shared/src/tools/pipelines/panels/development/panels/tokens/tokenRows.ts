@@ -85,17 +85,15 @@ export function customRows(tokens: TokenData): TokenRow[] {
 // USAGE (NOT CHARGED)
 // =============================================================================
 
-/** One measured figure of a usage row: a count, or a number of bytes. */
+/** One measured figure of a usage row: a count. */
 export interface UsagePart {
-	/** What the figure is, e.g. "input", "cache read", "in". */
+	/** What the figure is, e.g. "input", "cache read". */
 	name: string;
-	/** The count (tokens of a model, or bytes moved). */
+	/** The count (tokens a model read or wrote). */
 	count: number;
-	/** True when the count is bytes, to be shown as a size. */
-	bytes: boolean;
 }
 
-/** One row of the "Usage (not charged)" section: a provider's model, a provider's traffic, or a name the pane does not know. */
+/** One row of the "Usage (not charged)" section: a provider's model, or a name the pane does not know. */
 export interface UsageRow {
 	/** Stable identity, for React keys. */
 	id: string;
@@ -113,55 +111,39 @@ const LLM_KINDS: ReadonlyArray<[string, string]> = [
 	['cache_write', 'cache write'],
 ];
 
-/** The egress counter kinds, in the order a row shows them, with their names on screen. */
-const EGRESS_KINDS: ReadonlyArray<[string, string]> = [
-	['bytes_in', 'in'],
-	['bytes_out', 'out'],
-];
-
 /**
  * The measured usage a status carries (`advisoryUsage`), grouped into the rows the pane shows (R520).
  *
- * The server sends counter names as the egress proxy names them:
- * `llm.<kind>:<provider>:<model>` (tokens a model read or wrote) and
- * `egress.<kind>:<provider>` (bytes sent and received). Each provider's
- * model is one row and each provider's traffic another; a name of any other
- * form is a row of its own, so nothing the server sends is hidden. These are
- * counts and bytes, never tokens charged: none of it is in the total.
+ * The server sends the LLM tokens each request's model calls reported, named
+ * `llm.<kind>:<provider>:<model>`. Each provider's model is one row; a name of
+ * any other form is a row of its own, so nothing the server sends is hidden.
+ * These are counts, never tokens charged: none of it is in the total.
  *
  * @param usage - A status body's `advisoryUsage` (absent from an older server).
- * @returns The model rows, then the traffic rows, then any other names, each group sorted by label; empty when nothing was measured.
+ * @returns The model rows, then any other names, each group sorted by label; empty when nothing was measured.
  */
 export function usageRows(usage: Record<string, number> | undefined): UsageRow[] {
 	const models = new Map<string, { label: string; counts: Record<string, number> }>();
-	const traffic = new Map<string, { label: string; counts: Record<string, number> }>();
 	const others: UsageRow[] = [];
 	for (const [name, count] of Object.entries(usage ?? {})) {
 		// A figure that is not a positive count says nothing measured
 		if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) continue;
 		const llm = /^llm\.([a-z_]+):([^:]+):(.+)$/.exec(name);
-		const egress = /^egress\.([a-z_]+):(.+)$/.exec(name);
 		if (llm && LLM_KINDS.some(([kind]) => kind === llm[1])) {
 			const key = `llm:${llm[2]}:${llm[3]}`;
 			const row = models.get(key) ?? { label: `${llm[2]} · ${llm[3]}`, counts: {} };
 			row.counts[llm[1]] = (row.counts[llm[1]] ?? 0) + count;
 			models.set(key, row);
-		} else if (egress && EGRESS_KINDS.some(([kind]) => kind === egress[1])) {
-			const key = `egress:${egress[2]}`;
-			const row = traffic.get(key) ?? { label: `${egress[2]} · data`, counts: {} };
-			row.counts[egress[1]] = (row.counts[egress[1]] ?? 0) + count;
-			traffic.set(key, row);
 		} else {
-			others.push({ id: `usage:${name}`, label: name, parts: [{ name: 'count', count, bytes: false }] });
+			others.push({ id: `usage:${name}`, label: name, parts: [{ name: 'count', count }] });
 		}
 	}
-	const grouped = (rows: Map<string, { label: string; counts: Record<string, number> }>, kinds: ReadonlyArray<[string, string]>, bytes: boolean): UsageRow[] =>
-		[...rows.entries()]
-			.map(([key, row]) => ({
-				id: `usage:${key}`,
-				label: row.label,
-				parts: kinds.filter(([kind]) => row.counts[kind] !== undefined).map(([kind, shown]) => ({ name: shown, count: row.counts[kind], bytes })),
-			}))
-			.sort((a, b) => a.label.localeCompare(b.label));
-	return [...grouped(models, LLM_KINDS, false), ...grouped(traffic, EGRESS_KINDS, true), ...others.sort((a, b) => a.label.localeCompare(b.label))];
+	const grouped = [...models.entries()]
+		.map(([key, row]) => ({
+			id: `usage:${key}`,
+			label: row.label,
+			parts: LLM_KINDS.filter(([kind]) => row.counts[kind] !== undefined).map(([kind, shown]) => ({ name: shown, count: row.counts[kind] })),
+		}))
+		.sort((a, b) => a.label.localeCompare(b.label));
+	return [...grouped, ...others.sort((a, b) => a.label.localeCompare(b.label))];
 }

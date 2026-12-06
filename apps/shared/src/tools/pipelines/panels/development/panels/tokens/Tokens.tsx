@@ -14,9 +14,9 @@
  * a node reported that holds tokens), so the pane adds up to its total.
  *
  * Below them, "Usage (not charged)" lists what was measured for this caller
- * and is in no total: the LLM tokens a model read and wrote, and the bytes
- * sent to and received from each provider (the status's `advisoryUsage`,
- * R520). Counts and bytes only, never tokens.
+ * and is in no total: the LLM tokens each provider's model read and wrote
+ * for this caller's requests (the status's `advisoryUsage`, R520). Counts
+ * only, never tokens charged.
  *
  * Plain React + inline styles using --rr-* theme tokens. No MUI.
  */
@@ -26,7 +26,6 @@ import type { CSSProperties } from 'react';
 import { commonStyles } from 'shell';
 import { EmptyState } from 'shell';
 import { LabelValue, MiniCard, MiniContainer, Section } from 'shell';
-import { formatBytes } from 'shell';
 
 import { customRows, resourceRows, usageRows } from './tokenRows';
 import type { TokenData, UsagePart, UsageRow } from './tokenRows';
@@ -102,9 +101,9 @@ function fmt(v: number | undefined): string {
 	return v !== undefined ? v.toFixed(1) : '—';
 }
 
-/** A usage row's figures on one line: "input 18,234 · output 2,210", sizes for bytes. */
+/** A usage row's figures on one line: "input 18,234 · output 2,210". */
 function usageText(parts: UsagePart[]): string {
-	return parts.map((part) => `${part.name} ${part.bytes ? formatBytes(part.count) : part.count.toLocaleString()}`).join(' · ');
+	return parts.map((part) => `${part.name} ${part.count.toLocaleString()}`).join(' · ');
 }
 
 /** The "Usage (not charged)" section, in the shell's section and label/value rows. */
@@ -154,7 +153,7 @@ export interface SourceTokensContentProps {
  * Used by SourceTokensPane in ProjectView (mirrors SourceStatusPane pattern).
  *
  * The empty state shows only when there is neither: a run that only called a
- * model through the egress proxy charges no tokens, and its usage still shows.
+ * model charges no tokens, and its usage still shows.
  */
 export const SourceTokensContent: React.FC<SourceTokensContentProps> = ({ tokens, usage }) => {
 	const measured = usageRows(usage);

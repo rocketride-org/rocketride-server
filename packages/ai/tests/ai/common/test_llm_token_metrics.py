@@ -63,6 +63,42 @@ def test_reports_cache_counters_separately():
     assert c['llm_cache_creation_tokens'] == 20
 
 
+def test_the_same_counts_are_booked_per_provider_and_model():
+    """R520: beside the plain totals, each count is booked as llm.<kind>:<provider>:<model> for the control's own status."""
+    report_llm_tokens(10, 4, model='gpt-4o', provider='openai', cache_read_tokens=100, cache_creation_tokens=20)
+    report_llm_tokens(5, 0, model='gpt-4o', provider='openai')
+    c = _counters()
+    assert c['llm.input:openai:gpt-4o'] == 15
+    assert c['llm.output:openai:gpt-4o'] == 4
+    assert c['llm.cache_read:openai:gpt-4o'] == 100
+    assert c['llm.cache_write:openai:gpt-4o'] == 20
+    assert c['llm_input_tokens'] == 15
+
+
+def test_a_provider_or_model_not_known_is_booked_as_unknown():
+    report_llm_tokens(3, 0)
+    report_llm_tokens(2, 0, model='  ', provider='anthropic')
+    c = _counters()
+    assert c['llm.input:unknown:unknown'] == 3
+    assert c['llm.input:anthropic:unknown'] == 2
+
+
+def test_the_provider_of_a_langchain_model_is_its_integration_package():
+    """R520: langchain_openai is openai; a binding names the model it wraps; anything else its class."""
+    from ai.common.llm_adapter import llm_provider_name
+
+    openai_cls = type('ChatOpenAI', (), {'__module__': 'langchain_openai.chat_models.base'})
+    genai_cls = type('ChatGoogleGenerativeAI', (), {'__module__': 'langchain_google_genai.chat_models'})
+    other_cls = type('HomeMadeChat', (), {'__module__': 'nodes.llm_custom.chat'})
+    binding = type('RunnableBinding', (), {'__module__': 'langchain_core.runnables.base'})()
+    binding.bound = openai_cls()
+
+    assert llm_provider_name(openai_cls()) == 'openai'
+    assert llm_provider_name(genai_cls()) == 'google_genai'
+    assert llm_provider_name(binding) == 'openai'
+    assert llm_provider_name(other_cls()) == 'homemadechat'
+
+
 def test_zero_usage_is_a_noop():
     report_llm_tokens(0, 0)
     assert _counters() == {}

@@ -63,7 +63,7 @@ def _report_gemini_usage(response: Any, model: str) -> None:
     except Exception as exc:
         debug_usage_failure(exc)
         return
-    report_llm_tokens(fresh_input, output, model=model, cache_read_tokens=cache_read)
+    report_llm_tokens(fresh_input, output, model=model, provider='gemini', cache_read_tokens=cache_read)
 
 
 class GeminiNoTextError(Exception):

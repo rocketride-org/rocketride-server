@@ -64,7 +64,12 @@ def _report_mistral_usage(response: Any, model: str) -> None:
         return
     # Passed through raw: report_llm_tokens coerces inside its own best-effort try, so a
     # non-numeric count is swallowed there rather than costing this turn its answer.
-    report_llm_tokens(getattr(usage, 'prompt_tokens', None), getattr(usage, 'completion_tokens', None), model=model)
+    report_llm_tokens(
+        getattr(usage, 'prompt_tokens', None),
+        getattr(usage, 'completion_tokens', None),
+        model=model,
+        provider='mistral',
+    )
 
 
 class Chat(EgressChat, ChatBase):

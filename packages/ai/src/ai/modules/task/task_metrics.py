@@ -136,6 +136,13 @@ CONST_BILLABLE_METRICS = BillableMetrics(
 #: request's context. Everything else a tree carries is recorded, never priced
 CONST_TREE_PRICED = ('gpu_compute', 'gpu_memory')
 
+#: The counter names a request tree carries that its control's status shows
+#: as usage not charged (``advisoryUsage``, R520): the LLM tokens the engine's
+#: ``report_llm_tokens`` books per provider and model
+#: (``llm.<kind>:<provider>:<model>``). The engine alone books ``llm.`` names
+#: (``ai.web.metrics.CONST_ENGINE_PREFIXES``); none is on the billable list
+CONST_ADVISORY_PREFIXES = ('llm.',)
+
 
 def is_billable(name: str) -> bool:
     """
@@ -219,12 +226,13 @@ class ControlUsage:
             request's own figures post its GPU alone
             (``TaskMetrics._trace_priced``).
         shown_custom: The same, for every other metered name.
-        advisory: Every count added for it from outside the snapshot
-            (``add_control_usage``: the egress proxy's LLM tokens and egress
-            bytes), by counter name, for as long as the entry lives: what its
-            own status shows as ``advisoryUsage`` (R520). Counts, never
-            tokens: they only grow, and pricing never reads them (it reads
-            ``counters``, which each report empties).
+        advisory: The LLM tokens its requests' trees reported, by counter
+            name (``llm.<kind>:<provider>:<model>``, booked by the engine's
+            own ``report_llm_tokens``), for as long as the entry lives: what
+            its own status shows as ``advisoryUsage`` (R520). Added when a
+            tree is final (``_finalize_tree``) and when a late copy of it
+            carries more (``_top_up``). Counts, never tokens: they only grow,
+            and pricing never reads them.
         ended: Its control released this engine: the entry is dropped once
             everything it used is posted.
     """
@@ -1529,9 +1537,7 @@ class TaskMetrics:
 
         The next billing report converts it at the rates (allow-listed names
         only, ``_priced``) and posts it under the control's paying unit with
-        ``requests=0``. The counters are also kept, as counts, in what the
-        control's own status shows (``ControlUsage.advisory``, R520), whether
-        or not a rate prices them. A control this engine has not yet
+        ``requests=0``. A control this engine has not yet
         seen a request of (a listener whose own loop calls its provider, R90)
         is booked under the control's own attribution (``attribute_control``);
         the usage is dropped only when nobody can say who the control is.
@@ -1555,11 +1561,6 @@ class TaskMetrics:
             control.timers[name] = control.timers.get(name, 0.0) + float(value)
         for name, value in (counters or {}).items():
             control.counters[name] = control.counters.get(name, 0.0) + float(value)
-            # Shown as measured, never priced from here; a count that is not positive adds nothing to a figure
-            # that only grows
-            count = int(value)
-            if count > 0:
-                control.advisory[name] = control.advisory.get(name, 0) + count
         return True
 
     def _control(self, usage: TraceUsage) -> ControlUsage:
@@ -1977,13 +1978,30 @@ class TaskMetrics:
         )
         return body
 
+    @staticmethod
+    def _add_advisory(control: ControlUsage, counts: Dict[str, int]) -> None:
+        """
+        Add a tree's LLM token counts to what its control shows as usage not charged (R520).
+
+        Only names under ``CONST_ADVISORY_PREFIXES``, and only positive
+        counts: the figures only grow. Nothing here is priced or posted.
+
+        Args:
+            control: The tree's control.
+            counts: Counts by counter name.
+        """
+        for name, count in counts.items():
+            if count > 0 and str(name).startswith(CONST_ADVISORY_PREFIXES):
+                control.advisory[name] = control.advisory.get(name, 0) + int(count)
+
     def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
         """
         The counts measured for one control on this engine so far, by counter name (R520).
 
-        The egress proxy's LLM tokens and egress bytes, as ``add_control_usage``
-        booked them: shown, never charged. Each holder sees its own control's
-        counts only, the engine's owner included, so nothing crosses an org.
+        The LLM tokens its requests' trees reported, per provider and model
+        (``ControlUsage.advisory``): shown, never charged. Each holder sees its
+        own control's counts only, the engine's owner included, so nothing
+        crosses an org.
 
         Args:
             control_key: The control's registry key.
@@ -2772,6 +2790,8 @@ class TaskMetrics:
         self.usage_sink.post(usage, tokens, requests=0)
         self._show(control, usage, priced)
         self._attribute_posted(usage, tokens)
+        # The LLM tokens it reported, shown on its control as usage not charged (R520)
+        self._add_advisory(control, {name: int(count) for name, count in usage.counters.items()})
         # Its final split figures stay with its control for the reports to come
         for name in CONST_SPLIT_TIMERS:
             control.closed[name] = control.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
@@ -2805,6 +2825,18 @@ class TaskMetrics:
         if final is None:
             # Given up, or past the window: nothing of it is booked again
             return
+        # The LLM tokens it carries beyond what its control already shows, once (R520): a count only rises
+        counts = {
+            str(k): int(v)
+            for k, v in (bucket.get('counters') or {}).items()
+            if str(k).startswith(CONST_ADVISORY_PREFIXES)
+        }
+        rises = {name: count - int(final.counters.get(name, 0)) for name, count in counts.items()}
+        rises = {name: rise for name, rise in rises.items() if rise > 0}
+        if rises:
+            self._add_advisory(self._control(final), rises)
+            final = replace(final, counters={**final.counters, **{name: counts[name] for name in rises}})
+            self._final_usage[trace_id] = final
         timers = {str(k): float(v) for k, v in (bucket.get('timers') or {}).items()}
         risen = {name: ms for name, ms in timers.items() if ms > float(final.timers.get(name, 0.0))}
         if not risen:

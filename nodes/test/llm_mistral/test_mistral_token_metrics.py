@@ -130,6 +130,9 @@ def test_chat_reports_input_and_output():
     c = _counters()
     assert c['llm_input_tokens'] == 310
     assert c['llm_output_tokens'] == 90
+    # The same counts per provider and model, for the request's own status (R520)
+    assert c[f'llm.input:mistral:{_MODEL}'] == 310
+    assert c[f'llm.output:mistral:{_MODEL}'] == 90
     # The SDK's UsageInfo carries no cache detail, so those counters stay absent.
     assert 'llm_cache_read_tokens' not in c
     assert 'llm_cache_creation_tokens' not in c

@@ -435,10 +435,9 @@ class TASK_STATUS(BaseModel):
     advisoryUsage: Dict[str, int] = Field(
         default_factory=dict,
         description=(
-            "Counts measured for this caller and not charged, by counter name: the egress proxy's LLM tokens "
-            '(llm.input:<provider>:<model>, llm.output, llm.cache_read, llm.cache_write) and egress bytes '
-            '(egress.bytes_in:<provider>, egress.bytes_out). Cumulative for the run like tokens; only the '
-            "caller's own control, never an engine-wide total"
+            'Counts measured for this caller and not charged, by counter name: the LLM tokens reported by '
+            'the model calls of its requests (llm.input:<provider>:<model>, llm.output, llm.cache_read, llm.cache_write). '
+            "Cumulative for the run like tokens; only the caller's own control, never an engine-wide total"
         ),
     )
 

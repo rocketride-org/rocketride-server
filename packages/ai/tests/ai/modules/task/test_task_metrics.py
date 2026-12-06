@@ -3525,8 +3525,18 @@ def test_llm_egress_and_cpu_memory_post_nothing_while_cpu_time_gpu_time_and_gpu_
 
 
 # ---------------------------------------------------------------------------
-# R520: the egress proxy's counts, kept for each control's own status and never priced
+# R520: the LLM tokens a request's tree reports, kept for its control's own status and never priced
 # ---------------------------------------------------------------------------
+
+_LLM_OUTPUT = 'llm.output:openai:gpt-4o'
+
+
+def _tree_copy(trace_id, counters, closed=True, gpu_ms=0.0):
+    """A snapshot carrying one tree's copy with these counters (and GPU), marked closed or not."""
+    snapshot = _snapshot(0.0, 0.0)
+    timers = {'gpu_compute': gpu_ms} if gpu_ms else {}
+    snapshot['traces'] = {str(trace_id): {'timers': timers, 'counters': dict(counters), 'closed': closed}}
+    return snapshot
 
 
 def _known_controls(tm, *keys):
@@ -3535,65 +3545,75 @@ def _known_controls(tm, *keys):
 
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
-def test_the_proxys_counts_grow_across_reports_and_a_rate_row_on_them_still_posts_nothing(
+def test_a_trees_own_llm_counts_show_on_its_control_and_a_rate_row_on_them_still_posts_nothing(
     fake_psutil, no_gpu, monkeypatch, shared
 ):
-    """R520 (Status's condition): the counts only grow while the metrics live, and pricing never reads them.
+    """R520 (Status's conditions): the counts come from the tree's own report, with no proxy involved, and are never priced.
 
-    Each count name has a rate row, and two reports run: nothing is posted,
-    no owner line names them, no token field shows them, and the control's
-    own counts hold everything the proxy added, while the pricing buffer
-    (``counters``) is empty after each report.
+    Each count name has a rate row. Two of A's trees end: the control's
+    counts hold both trees' llm.* figures, summed, and nothing else the
+    trees carried (the plain llm_*_tokens totals, a node's own counter).
+    Only the GPU is posted; no owner line or token field names a count.
     """
-    rates = {**_TEST_BILLING_RATES, _LLM_INPUT: 0.001, _EGRESS_IN: 0.001}
+    rates = {**_TEST_BILLING_RATES, _LLM_INPUT: 0.001, _LLM_OUTPUT: 0.001}
     monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
-    tm, status, posts = _engine_metrics(fake_psutil, {}, shared=shared)
-    _known_controls(tm, 'a')
+    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'a'}, shared=shared)
 
-    assert tm.add_control_usage('a', counters={_LLM_INPUT: 1500, _EGRESS_IN: 4096}) is True
-    first = _report(tm, monkeypatch)
-    assert tm.control_advisory('a') == {_LLM_INPUT: 1500, _EGRESS_IN: 4096}
-    assert tm._controls['a'].counters == {}
+    first = {_LLM_INPUT: 1500, _LLM_OUTPUT: 200, 'llm_input_tokens': 1500, 'pages': 3}
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, first, gpu_ms=200.0)))
+    assert tm.control_advisory('a') == {_LLM_INPUT: 1500, _LLM_OUTPUT: 200}
 
-    tm.add_control_usage('a', counters={_LLM_INPUT: 500})
-    second = _report(tm, monkeypatch)
-    assert tm.control_advisory('a') == {_LLM_INPUT: 2000, _EGRESS_IN: 4096}
-    assert tm._controls['a'].counters == {}
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(2, {_LLM_INPUT: 500})))
+    debit = _report(tm, monkeypatch)
+    assert tm.control_advisory('a') == {_LLM_INPUT: 2000, _LLM_OUTPUT: 200}
 
-    assert posts == []
-    lines = {call.kwargs['description'] for debit in (first, second) for call in debit.await_args_list}
-    assert not lines & {_LLM_INPUT, _EGRESS_IN}, lines
+    # 200 ms of GPU at 0.005 tokens/ms is the one post that carries anything (a tree with nothing priced posts {})
+    assert [post for post in posts if post[1]] == [('a', {'tokens': 1.0}, 0)]
+    lines = {call.kwargs['description'] for call in debit.await_args_list}
+    assert not lines & {_LLM_INPUT, _LLM_OUTPUT}, lines
     assert status.tokens.custom == {} and tm.control_tokens('a')['custom'] == {}
 
 
-def test_a_count_that_is_not_positive_adds_nothing_to_what_only_grows(fake_psutil, no_gpu):
-    tm, _status = _make_metrics(fake_psutil)
-    _known_controls(tm, 'a')
-    tm.add_control_usage('a', counters={_LLM_INPUT: 10})
-    tm.add_control_usage('a', counters={_LLM_INPUT: 0, _EGRESS_IN: -5})
+def test_a_late_copy_adds_what_it_carries_beyond_the_count_shown_once(fake_psutil, no_gpu, monkeypatch):
+    """A tree final at 600 input tokens; the engine's last copy says 800: the control shows 800, once, and an older copy adds nothing."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 600}))
+    tm.end_tree(1)
+    assert tm.control_advisory('a') == {_LLM_INPUT: 600}
+
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 800}))
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 800}))
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 700}, closed=False))
+    assert tm.control_advisory('a') == {_LLM_INPUT: 800}
+    assert [post for post in posts if post[1]] == []
+
+
+def test_each_control_reads_only_its_own_trees_counts_and_a_copy_of_them(fake_psutil, no_gpu, monkeypatch):
+    """Nothing crosses a control (so nothing crosses an org): a holder's counts are its own trees', handed out as copies."""
+    tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, {_LLM_INPUT: 7})))
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(2, {_LLM_OUTPUT: 9})))
+
+    assert tm.control_advisory('a') == {_LLM_INPUT: 7}
+    assert tm.control_advisory('b') == {_LLM_OUTPUT: 9}
+    assert tm.control_advisory('nobody') is None
+    tm.control_advisory('a')[_LLM_INPUT] = 1000
+    tm.all_control_advisory()['b'][_LLM_OUTPUT] = 1000
+    assert tm.all_control_advisory() == {'a': {_LLM_INPUT: 7}, 'b': {_LLM_OUTPUT: 9}}
+
+
+def test_a_count_that_is_not_positive_adds_nothing_to_what_only_grows(fake_psutil, no_gpu, monkeypatch):
+    tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, {_LLM_INPUT: 10, _LLM_OUTPUT: 0})))
     assert tm.control_advisory('a') == {_LLM_INPUT: 10}
 
 
-def test_each_control_reads_only_its_own_counts_and_a_copy_of_them(fake_psutil, no_gpu):
-    """Nothing crosses a control (so nothing crosses an org): a holder's counts are its own, and handed out as copies."""
-    tm, _status = _make_metrics(fake_psutil)
-    _known_controls(tm, 'a', 'b')
-    tm.add_control_usage('a', counters={_LLM_INPUT: 7})
-    tm.add_control_usage('b', counters={_EGRESS_IN: 9})
-
-    assert tm.control_advisory('a') == {_LLM_INPUT: 7}
-    assert tm.control_advisory('b') == {_EGRESS_IN: 9}
-    assert tm.control_advisory('nobody') is None
-    tm.control_advisory('a')[_LLM_INPUT] = 1000
-    tm.all_control_advisory()['b'][_EGRESS_IN] = 1000
-    assert tm.all_control_advisory() == {'a': {_LLM_INPUT: 7}, 'b': {_EGRESS_IN: 9}}
-
-
-def test_counts_dropped_for_a_control_nobody_can_name_are_counted_nowhere(fake_psutil, no_gpu):
+def test_the_proxys_counts_are_no_longer_what_the_control_shows(fake_psutil, no_gpu, monkeypatch):
+    """The proxy's feed (add_control_usage) still books for pricing, but the counts shown come from the trees alone (R520)."""
     tm, _status = _make_metrics(fake_psutil)
     _known_controls(tm, 'a')
-    assert tm.add_control_usage('nobody', counters={_LLM_INPUT: 7}) is False
-    assert tm.all_control_advisory() == {}
+    assert tm.add_control_usage('a', counters={_LLM_INPUT: 1500, _EGRESS_IN: 4096}) is True
+    assert tm.control_advisory('a') == {}
 
 
 def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake_psutil, no_gpu, monkeypatch):

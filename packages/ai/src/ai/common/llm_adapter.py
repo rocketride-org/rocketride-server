@@ -324,11 +324,33 @@ def debug_usage_failure(exc: BaseException) -> None:
         pass
 
 
+def llm_provider_name(llm: Any) -> str:
+    """Return the provider a LangChain chat model calls, for the per-model usage counters (R520).
+
+    The integration package names it: ``langchain_openai`` is ``openai``,
+    ``langchain_anthropic`` is ``anthropic``, ``langchain_google_genai`` is
+    ``google_genai``. A binding (``llm.bind(...)``) names the model it wraps.
+    An object from no ``langchain_*`` package is named by its class.
+    """
+    target = getattr(llm, 'bound', None) or llm
+    root = str(getattr(type(target), '__module__', '') or '').split('.')[0]
+    if root.startswith('langchain_') and len(root) > len('langchain_'):
+        return root[len('langchain_') :]
+    return type(target).__name__.lower() or 'unknown'
+
+
+def _usage_label(value: Any) -> str:
+    """A provider or model as it rides a counter name: the text, or ``unknown`` when there is none."""
+    text = str(value or '').strip()
+    return text or 'unknown'
+
+
 def report_llm_tokens(
     input_tokens: int = 0,
     output_tokens: int = 0,
     *,
     model: str = '',
+    provider: str = '',
     cache_read_tokens: int = 0,
     cache_creation_tokens: int = 0,
 ) -> None:
@@ -342,6 +364,12 @@ def report_llm_tokens(
     ``input_tokens`` is fresh (non-cached) input. Cache-read and cache-creation tokens
     ride their own counters because providers bill them at rates distinct from fresh
     input; the four counters are disjoint. Best-effort: never break a chat turn.
+
+    The same counts are also booked per provider and model,
+    ``llm.{input,output,cache_read,cache_write}:<provider>:<model>``: the
+    request's own control shows them as usage that is not charged
+    (``advisoryUsage``, R520). ``llm.`` is a name only the engine books, so
+    node code cannot write those counters itself.
     """
     try:
         it = int(input_tokens or 0)
@@ -353,14 +381,16 @@ def report_llm_tokens(
         # The engine's own reference: rebinding the public name redirects nothing (R389)
         from ai.web.metrics import _metrics
 
-        if it:
-            _metrics._count_engine('llm_input_tokens', it)
-        if ot:
-            _metrics._count_engine('llm_output_tokens', ot)
-        if cr:
-            _metrics._count_engine('llm_cache_read_tokens', cr)
-        if cc:
-            _metrics._count_engine('llm_cache_creation_tokens', cc)
+        suffix = f'{_usage_label(provider)}:{_usage_label(model)}'
+        for count, plain, named in (
+            (it, 'llm_input_tokens', 'llm.input'),
+            (ot, 'llm_output_tokens', 'llm.output'),
+            (cr, 'llm_cache_read_tokens', 'llm.cache_read'),
+            (cc, 'llm_cache_creation_tokens', 'llm.cache_write'),
+        ):
+            if count:
+                _metrics._count_engine(plain, count)
+                _metrics._count_engine(f'{named}:{suffix}', count)
         # The counters (above) carry the billable totals; task_metrics rolls them up.
         # Record the per-call detail on the turn collector for the Trace instead of a
         # per-call metrics.event — that fed an unbounded events list re-serialized in
@@ -447,11 +477,12 @@ def report_usage_metadata(usage: Any, llm: Any) -> None:
     # response into a failed turn (a retry loop reads the raise as a provider error).
     try:
         model = llm_model_name(llm)
+        provider = llm_provider_name(llm)
         fresh, out, cr, cc = _split_input_cache(usage)
     except Exception as exc:
         debug_usage_failure(exc)
         return
-    report_llm_tokens(fresh, out, model=str(model), cache_read_tokens=cr, cache_creation_tokens=cc)
+    report_llm_tokens(fresh, out, model=str(model), provider=provider, cache_read_tokens=cr, cache_creation_tokens=cc)
 
 
 class LangChainAdapter:
@@ -586,6 +617,7 @@ class LangChainAdapter:
                 max(0, total_in - cache_read - cache_creation),
                 out_toks,
                 model=llm_model_name(self.llm),
+                provider=llm_provider_name(self.llm),
                 cache_read_tokens=cache_read,
                 cache_creation_tokens=cache_creation,
             )
@@ -701,6 +733,7 @@ class NativeOpenAIResponsesAdapter:
                 max(0, input_tokens - cache_read),
                 output_tokens,
                 model=str(call.model or ''),
+                provider='openai',
                 cache_read_tokens=cache_read,
             )
         assistant = {'role': 'assistant', 'content': ''.join(parts)}
