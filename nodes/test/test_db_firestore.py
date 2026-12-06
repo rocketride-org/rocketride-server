@@ -30,6 +30,9 @@ def IInstance():
     package.__path__ = [str(NODE_DIR)]
     iglobal = types.ModuleType('db_firestore.IGlobal')
     iglobal.IGlobal = type('IGlobal', (), {})
+    # The constants IInstance takes from IGlobal, as IGlobal states them
+    iglobal.TITLE = 'Firestore'
+    iglobal.NOT_FOUND = "the database does not exist: check the node's Database ID and Project ID"
     sys.modules['db_firestore'] = package
     sys.modules['db_firestore.IGlobal'] = iglobal
     try:

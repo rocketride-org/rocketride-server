@@ -26,18 +26,17 @@ PostgreSQL vector store save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the table's name. The node holds no address,
-user or password: its service declares a ``postgres`` credential. A save has
-no connection to open (a connection is tested from the Agent Connections
-screens), so nothing is probed then; when the validator does run with the
-node's connection bound to ``self.server``, it probes through the egress
-proxy's login lane: connect with a short timeout, ``SELECT 1`` and a pgvector
-type check. psycopg2 is imported inside the probe so this module stays
-import-light.
+user or password: its service declares a ``postgres`` credential, and a
+connection is tested from the Agent Connections screens. A save runs on the
+server's event loop, so nothing here opens a database connection (R418), even
+when the node's connection is bound: the login and the pgvector extension are
+checked when the store opens (``postgres.Store.__init__``).
+
+``VALID_TABLE`` is shared with the store, which refuses the same names.
 """
 
-import os
 import re
-from typing import Any, Mapping
+from typing import Mapping
 
 from rocketlib import IValidatorBase, warning
 
@@ -68,87 +67,25 @@ def check_table(config: Mapping) -> bool:
     return False
 
 
-def probe_connection(config: Mapping, server: Any) -> None:
-    """
-    Probe the node's connection with fast, read-only checks, through the egress proxy's login lane.
-
-    - Connect with a short timeout; run SELECT 1
-    - Verify pgvector availability via a ``NULL::vector`` cast
-    - Surface raw provider errors without truncation
-
-    Reports problems with ``warning()`` and never raises: the user is still
-    editing the node.
-
-    Args:
-        config: The resolved node config (``database``).
-        server: The node's ``self.server``, bound to its connection.
-    """
-    try:
-        from depends import depends  # type: ignore
-
-        depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
-
-        import psycopg2  # type: ignore
-
-        conn = None
-        try:
-            # Connect quickly on the login lane; surface login/database errors
-            conn = server.db_connect(psycopg2.connect, (config['database'] or '').strip(), connect_timeout=3)
-            with conn.cursor() as cur:
-                cur.execute('SELECT 1')
-                # Explicit type check - surfaces the provider error if pgvector is not installed
-                cur.execute('SELECT NULL::vector')
-                cur.fetchone()
-        finally:
-            try:
-                if conn is not None:
-                    conn.close()
-            except Exception:
-                pass
-    except Exception as e:
-        warning(_format_error(e))
-
-
-def _format_error(e: Exception) -> str:
-    """Concise error string for psycopg2 exceptions.
-
-    psycopg2 errors carry SQL fragment + caret context on subsequent lines
-    that are noisy in an LLM transcript, so we keep only the first line of
-    the message. Anything else (including the case where ``psycopg2`` is
-    not installed) falls back to ``str(e).strip()``.
-    """
-    try:
-        from psycopg2 import OperationalError, ProgrammingError  # type: ignore
-        import socket
-
-        if isinstance(e, (OperationalError, ProgrammingError, socket.timeout)):
-            msg = str(e).strip()
-            return msg.splitlines()[0] if msg else msg
-    except Exception:
-        pass
-    return str(e).strip()
-
-
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, the table's name, then the connection's probe when one is bound."""
+    """Schema check through the resolver, then the table's name."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, probe the node's connection when it has one.
+        Validate the stored config: its shape, then, unless ``syntaxOnly``, the table's name.
+
+        Nothing here leaves the process (R418): a save runs on the server's
+        event loop, so the node's connection is not opened even when it is bound.
 
         Args:
-            syntaxOnly (bool): True checks the shape only; no network.
+            syntaxOnly (bool): True checks the shape only.
 
         Raises:
             ConfigError: The stored configuration does not fit the schema.
         """
-        # Step 1: the stored values, parameters included: a save-time check
-        # reads what the form holds (the collection a call may override is one of them)
+        # The stored values, parameters included: a save-time check reads what
+        # the form holds (the collection a call may override is one of them)
         config = self._resolved()
-        if syntaxOnly or not check_table(config):
+        if syntaxOnly:
             return
-
-        # Step 2: a save names no connection, so there is nothing to probe; a
-        # validator run with the node's connection probes through the login lane
-        if self.server.account is not None:
-            probe_connection(config, self.server)
+        check_table(config)

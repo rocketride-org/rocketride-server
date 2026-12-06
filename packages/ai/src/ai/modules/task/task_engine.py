@@ -111,7 +111,8 @@ from rocketride import (
 )
 from .dbg_stdio import DbgStdio
 from .launcher import Launch, Launcher, LaunchSpec
-from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS
+from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAUNCH_LINE_FLAG
+from .launcher.base import LAUNCH_LINE_VERSION, LaunchLine, check_launch_line, is_secret_egress_key
 from .engine_key import (
     IndexMap,
     index_map_of,
@@ -946,8 +947,8 @@ HOSTED_PIPELINE_NON_OPTION_REFUSED = (
 # '-' is another task file it runs (engLib's executeArguments); ``ai.node``'s
 # argparse takes the next token as the value. So one of these written as two
 # tokens ('--media-ffmpeg', '/x'; '--data_host', '10.0.0.9') is skipped with
-# its value token, on every engine. '--dumps' and '--autoterm' take none.
-CONST_VALUE_ARGS = frozenset(CONST_SHARED_ENGINE_ONLY_ARGS - {'--dumps', CONST_AUTOTERM_FLAG})
+# its value token, on every engine. '--dumps', '--autoterm' and '--launch-line' take none.
+CONST_VALUE_ARGS = frozenset(CONST_SHARED_ENGINE_ONLY_ARGS - {'--dumps', CONST_AUTOTERM_FLAG, CONST_LAUNCH_LINE_FLAG})
 
 # A pipeline's own trace level, on a hosted or shared-host engine: the engine
 # makes the value its %trace% variable (engLib/core/init.cpp:136), which its
@@ -1179,9 +1180,9 @@ CONST_ENGINE_ENV_REFUSALS = (
     (
         CONST_HYDRADB_NODE_PATH,
         'HYDRA_DB_BASE_URL',
-        'HYDRA_DB_BASE_URL is set on this engine, but the node no longer reads it: set the '
-        "node's API URL (hydradb.base_url) to that endpoint, or unset the variable to use "
-        'the public HydraDB API',
+        'HYDRA_DB_BASE_URL is set on this engine, but the node no longer reads it: set that endpoint as the '
+        "Custom endpoint of the node's HydraDB connection (Settings > Agent Connections), then unset the "
+        'variable; or unset it to use the public HydraDB API (https://api.hydradb.com)',
     ),
     (
         'nodes.reducto',
@@ -1208,10 +1209,10 @@ CONST_ENGINE_ENV_REFUSALS = (
     ),
 )
 
-#: The HydraDB node's public API: DEFAULT_BASE_URL in nodes/src/nodes/graph_hydradb/hydradb_client.py, which is
-#: also the schema default of hydradb.base_url in its services.json. The engine does not import the node; a test
-#: pins this equal to the node's own. HYDRA_DB_BASE_URL is refused only when it names another endpoint while the
-#: component is left at this one, as the node itself refused it.
+#: The HydraDB node's public API: DEFAULT_BASE_URL in nodes/src/nodes/graph_hydradb/hydradb_client.py. The engine
+#: does not import the node; a test pins this equal to the node's own. HYDRA_DB_BASE_URL is refused only when it
+#: names another endpoint: the node cannot see which endpoint its connection names, so while the variable names a
+#: private deployment the start is refused rather than risk sending the key's memories to the public API.
 CONST_HYDRADB_DEFAULT_BASE_URL = 'https://api.hydradb.com'
 
 # What the credit gate answers a binding that names no caller on a shared
@@ -1326,51 +1327,30 @@ def saas_pipeline_violation(
     return None
 
 
-def _hydradb_env_refused(
-    provider: str,
-    component: Dict[str, Any],
-    variable: str,
-    environ: Mapping[str, str],
-    resolve_node_config: Callable[[str, Dict[str, Any]], Mapping],
-) -> bool:
+def _hydradb_env_refused(variable: str, environ: Mapping[str, str]) -> bool:
     """
-    Whether HYDRA_DB_BASE_URL refuses a HydraDB component, under the condition the node itself refused it.
+    Whether HYDRA_DB_BASE_URL refuses a HydraDB component: while it names an endpoint other than the public one.
 
-    The variable is refused only when it names an endpoint other than the
-    public default while the component is left at that default: an engine
-    pointed at a private deployment, under a control that would now call the
-    public API with its key and memories (graph_hydradb ``IGlobal.beginGlobal``).
+    The variable chose a private deployment before; the connection's Custom
+    endpoint does now. Neither the server nor the node can see which endpoint
+    the connection names, so while the variable names another endpoint the
+    start is refused rather than risk the key's memories going to the public
+    API. Naming the public API, it refuses nothing.
 
     Args:
-        provider: The component's provider.
-        component: The component as the spec stores it.
         variable: The variable's name.
         environ: The engine process's environment.
-        resolve_node_config: The resolver, as ``saas_pipeline_violation`` takes it.
 
     Returns:
         True when the component must be refused.
     """
-    # Step 1: the variable, as the node read it; unset or naming the default refuses nothing
     legacy = str(environ.get(variable) or '').strip().rstrip('/')
-    if not legacy or legacy == CONST_HYDRADB_DEFAULT_BASE_URL:
-        return False
-
-    # Step 2: the component's endpoint, resolved as the node resolves it. One whose
-    # config cannot be resolved is refused (fail closed, as the MCP transport is):
-    # the variable names another endpoint, and nothing shows the component leaves
-    # the default
-    try:
-        base_url = str(resolve_node_config(provider, component.get('config') or {}).get('base_url') or '')
-    except Exception:
-        return True
-    return base_url.strip().rstrip('/') == CONST_HYDRADB_DEFAULT_BASE_URL
+    return bool(legacy) and legacy != CONST_HYDRADB_DEFAULT_BASE_URL
 
 
 def engine_env_violation(
     pipeline: Dict[str, Any],
     get_service: Callable[[str], Any],
-    resolve_node_config: Callable[[str, Dict[str, Any]], Mapping],
     environ: Mapping[str, str],
 ) -> Optional[str]:
     """
@@ -1378,12 +1358,12 @@ def engine_env_violation(
 
     Each component whose node module has a row in ``CONST_ENGINE_ENV_REFUSALS``
     is refused while the row's variable is set (non-empty after strip), the
-    HydraDB row only under its narrower condition (``_hydradb_env_refused``).
+    HydraDB row only while it names another endpoint than the public one
+    (``_hydradb_env_refused``).
 
     Args:
         pipeline: The spec, its placeholders expanded.
         get_service: ``rocketlib.getServiceDefinition`` in production.
-        resolve_node_config: The resolver on the engine-resolved schema in production.
         environ: The engine process's environment.
 
     Returns:
@@ -1398,9 +1378,7 @@ def engine_env_violation(
         for node_path, variable, sentence in CONST_ENGINE_ENV_REFUSALS:
             if path != node_path or not str(environ.get(variable) or '').strip():
                 continue
-            if node_path == CONST_HYDRADB_NODE_PATH and not _hydradb_env_refused(
-                provider, component, variable, environ, resolve_node_config
-            ):
+            if node_path == CONST_HYDRADB_NODE_PATH and not _hydradb_env_refused(variable, environ):
                 continue
             return f'Node "{label}" ({provider}): {sentence}'
     return None
@@ -1419,9 +1397,9 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     first; the server calls it on every control either way.
 
     The server asks on EVERY control before it holds an engine, warm or cold
-    (``TaskServer.start_task``): the stdio MCP transport and the HydraDB
-    endpoint are per-config questions, so an engine's own start cannot answer
-    them for the controls that attach later. A hosted engine's task always
+    (``TaskServer.start_task``): the stdio MCP transport is a per-config
+    question, and the table a per-node one, so an engine's own start cannot
+    answer them for the controls that attach later. A hosted engine's task always
     shares its host (``TaskEngine._shares_host``).
 
     Args:
@@ -1439,9 +1417,7 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
         return getServiceDefinition(provider) or node_store.served(provider)
 
     # Step 1: the engine's own environment, on every engine
-    refusal = engine_env_violation(
-        pipeline, get_service, resolve_node_config, os.environ if environ is None else environ
-    )
+    refusal = engine_env_violation(pipeline, get_service, os.environ if environ is None else environ)
     if refusal or not _is_saas_engine():
         return refusal
 
@@ -2653,6 +2629,7 @@ class TaskEngine(DAPBase):
         env: Optional[Dict[str, str]] = None,
         data_path: Optional[str] = None,
         egress: Optional[Dict[str, Any]] = None,
+        line: Optional[LaunchLine] = None,
     ) -> Dict[str, Any]:
         """
         Construct complete task configuration for subprocess: the SHAPE of the spec.
@@ -2673,19 +2650,30 @@ class TaskEngine(DAPBase):
         included (``_self_driven_configs``, which refuses an engine it
         cannot name exactly one such control for).
 
+        The task never carries the launch's secrets (R293, R294): its
+        ``config.env`` is empty and its ``egress`` section keeps the proxy's
+        addresses without the token. They go on ``line``, which the runtime
+        writes to the engine's stdin, and the engine merges them into the task
+        in memory. A task that has them says so with ``launchLine``, and the
+        engine refuses it without its line. A shared engine has no env, but
+        still a token: it gets a line too.
+
         Args:
             pipeline: The pipeline dict as the engine runs it: ``${ROCKETRIDE_*}``
                       placeholders KEPT (plan 6.2). Must not be stored.
             env: The engine's default environment, the referenced
                  ``ROCKETRIDE_*`` values of a private engine's owner (empty on
-                 a shared engine), written beside the spec; a self-driven
-                 engine's configs are filled with these values.
+                 a shared engine), put on ``line``; a self-driven engine's
+                 configs are filled with these values.
             data_path: The engine data directory as the task sees it; the
                       runtime's (``Launcher.task_data_path``), this engine's by default.
             egress: This launch's egress block (``TaskServer.egress_admit``):
-                    the proxy's addresses and the launch's token. None writes
+                    the proxy's addresses and the launch's token. The task
+                    gets the addresses, ``line`` the whole block. None writes
                     no ``egress`` key: no proxy runs, or the runtime is not
                     wired to it yet.
+            line: Receives the secrets the task does not carry. None drops
+                  them (the task is the same either way).
 
         Returns:
             Complete subprocess task configuration
@@ -2746,8 +2734,9 @@ class TaskEngine(DAPBase):
             # shared engine, whose every value rides its control's open. The
             # engine fills no placeholder from it: the server fills every
             # config it sends (an open's, a self-driven engine's here). Never
-            # part of the engine key.
-            'env': {} if self.shared else dict(env or {}),
+            # part of the engine key. Always empty in the file: the values
+            # ride the launch line, and the engine puts them here in memory
+            'env': {},
             # The engine DEFAULT level, for work outside any binding; the
             # per-binding level rides getPipe() (plan 7.4)
             'pipelineTraceLevel': self._pipelineTraceLevel or None,
@@ -2766,11 +2755,22 @@ class TaskEngine(DAPBase):
             'type': 'pipeline',
         }
 
-        # Where the engine reaches its egress proxy and the token that proves
-        # this launch to it (egress proxy plan §2, §3): here and nowhere else,
-        # never the engine's environment
+        # Where the engine reaches its egress proxy (egress proxy plan §2,
+        # §3): the addresses here, the token that proves this launch to it on
+        # the launch line alone, never the engine's environment. The members
+        # held back are the ones egress.cpp masks in a log line
         if egress is not None:
-            task['egress'] = egress
+            task['egress'] = {name: value for name, value in egress.items() if not is_secret_egress_key(name)}
+
+        # The launch's secrets (R293, R294): the whole egress block and a
+        # private engine's env values ride the line; the task only says one
+        # is due, so the engine refuses to run it without
+        env_values = {} if self.shared else dict(env or {})
+        if egress is not None or env_values:
+            task['launchLine'] = LAUNCH_LINE_VERSION
+            if line is not None:
+                line.egress = dict(egress) if egress is not None else None
+                line.env = env_values
         return task
 
     def _self_driven_configs(self, pipeline: Dict[str, Any], env: Optional[Dict[str, str]]) -> Dict[str, Any]:
@@ -2893,6 +2893,7 @@ class TaskEngine(DAPBase):
         data_path: str,
         env: Optional[Dict[str, str]] = None,
         egress: Optional[Dict[str, Any]] = None,
+        line: Optional[LaunchLine] = None,
     ) -> bytes:
         """
         Serialize the task configuration for the runtime.
@@ -2906,11 +2907,13 @@ class TaskEngine(DAPBase):
             data_path: The engine data directory as the task sees it.
             env: The engine's default environment (see ``_default_env``).
             egress: This launch's egress block, or None (see ``_build_task``).
+            line: Receives the launch's secrets, which the task file never
+                  carries (see ``_build_task``).
 
         Returns:
             The task file, UTF-8 encoded.
         """
-        pipeline_task = self._build_task(pipeline, env, data_path, egress)
+        pipeline_task = self._build_task(pipeline, env, data_path, egress, line)
         return (json.dumps(pipeline_task, indent=2) + '\n\n').encode('utf-8')
 
     def _is_debugging(self) -> bool:
@@ -3322,10 +3325,31 @@ class TaskEngine(DAPBase):
         """
         Forget a binding that closed (or never opened): its nodes reach no state or files after this.
 
+        The file handles the binding's nodes opened through ``self.files``
+        close with it (DA-6): a handle lives no longer than its binding.
+
         Args:
             correlation_id: The binding's request id.
         """
         self._bindings.pop(correlation_id, None)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # No loop (a synchronous teardown): the engine's end closes every handle (release_engine)
+            return
+        loop.create_task(self._release_binding(correlation_id))
+
+    async def _release_binding(self, correlation_id: str) -> None:
+        """
+        Close one ended binding's file handles, never raising into the loop.
+
+        Args:
+            correlation_id: The binding's request id.
+        """
+        try:
+            await node_doors.release_binding(self, correlation_id)
+        except Exception as e:
+            self.debug_message(f'Error closing the binding file handles: {e}')
 
     def bindings_of(self, control_key: str) -> int:
         """
@@ -3505,6 +3529,11 @@ class TaskEngine(DAPBase):
         """
         # Block new operations (e.g. data requests) during teardown
         self._is_terminating = True
+
+        # This run's end is on its way: a server stop that finds its writers
+        # now lets this teardown write its own outcome (end_live_runs)
+        for writer in list(self._run_logs.values()):
+            writer.mark_ending()
 
         # What the run was before it ended decides what it becomes: a crash
         # after RUNNING leaves holders dormant, an end before it is a start
@@ -4066,10 +4095,29 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Unexpected error in status update loop: {e}')
 
+    def _run_numbered(self, numbered: Optional[Callable[[Dict[str, Any]], None]], body: Any) -> None:
+        """
+        Run a ``_forward_task_event`` caller's ``numbered`` step, never at the event's cost.
+
+        The step is the caller's (the trace analytics): a failure in it is
+        reported, and the event is still recorded and delivered.
+
+        Args:
+            numbered: The caller's step, or None.
+            body: The event body with its final seq.
+        """
+        if numbered is None or not isinstance(body, dict):
+            return
+        try:
+            numbered(body)
+        except Exception as e:
+            self.debug_message(f"The step that follows an event's numbering failed; the event is delivered: {e}")
+
     async def _forward_task_event(
         self,
         type: EVENT_TYPE,
         message: Dict[str, Any] = None,
+        numbered: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         """
         Deliver one engine event to the controls it belongs to (plan 7.5), or to the ops stream.
@@ -4084,6 +4132,10 @@ class TaskEngine(DAPBase):
         Args:
             type: Event category for routing.
             message: Event payload.
+            numbered: Called with the body once its continuum seq is final
+                (it may be numbered again here, Step 4) and before anything
+                is broadcast: a caller's state that names the seq (the trace
+                analytics) is then current before any send can suspend.
         """
         # Step 1: the identity every task-scoped body carries (project_id +
         # source, the run classification) so clients filter uniformly by body
@@ -4112,6 +4164,7 @@ class TaskEngine(DAPBase):
         targets = self._route(type, event_name, body if isinstance(body, dict) else {})
         if not targets:
             self.stamp_log_event(message)
+            self._run_numbered(numbered, body)
             await self._emit_ops(event_name, body)
             return
 
@@ -4124,11 +4177,25 @@ class TaskEngine(DAPBase):
         # Step 4: the continuum stamps, numbered above everything the receiving
         # continua recorded (another engine may append to a shared one while
         # this control drains). Idempotent: events stamped at ingress or at
-        # their build site pass through unchanged
-        for writer in writers.values():
-            if writer is not None:
-                self.raise_log_seq_floor(writer.last_seq + 1)
+        # their build site pass through unchanged, with one exception. An
+        # event BUILT before its continuum was opened (build_event numbers at
+        # once, and a new engine counts from 1) carries a seq the continuum
+        # already recorded: the first status of every run of a restored
+        # stream was written as seq 1, in the middle of a stream thousands
+        # of events long, and a reader's seq-ordered search then lost it. It
+        # is numbered again here, the delivery point, before any log or any
+        # client has seen it
+        # Above everything OFFERED to the continua, not only recorded: a
+        # status a writer sampled away was still delivered under its seq
+        recorded_through = max(
+            (writer.last_offered_seq for writer in writers.values() if writer is not None), default=0
+        )
+        self.raise_log_seq_floor(recorded_through + 1)
+        if isinstance(body, dict) and isinstance(body.get('logSeq'), int) and body['logSeq'] <= recorded_through:
+            del body['logSeq']
         self.stamp_log_event(message)
+        # The caller's step that needs the FINAL seq, before anything below awaits
+        self._run_numbered(numbered, body)
 
         # Step 5: one copy per receiving control, carrying its controlId (the
         # control's key string, ALB seam 3) and ITS identity, appended to THAT
@@ -4663,6 +4730,10 @@ class TaskEngine(DAPBase):
             self.debug_message(f'Run-log setup failed for {key} (its run continues unlogged): {e}')
             return None
         self._run_logs[key] = writer
+        # Opened after this engine's teardown began (its marking pass is past):
+        # its end is still the teardown's to write (RunLogWriter.mark_ending)
+        if self._is_terminating:
+            writer.mark_ending()
         return writer
 
     def _update_status(self, message: Dict[str, Any]) -> None:
@@ -4903,12 +4974,23 @@ class TaskEngine(DAPBase):
             # Build the derived flow event; build_event assigns its continuum
             # seq. It inherits the source trace message's time.
             flow = self.build_event('apaevt_flow', body=body, event_time=(message.get('body') or {}).get('eventTime'))
-            # Accumulate run analytics from the derived flow (its body carries
-            # the stamped eventTime, and for 'begin' its logSeq is the trace's
-            # permanent identity).
-            self._accumulate_analytics(operation, pipe_id, component_name, pipes, flow['body'])
-            # Forward off the event
-            await self._forward_task_event(EVENT_TYPE.FLOW, flow)
+
+            def fold(numbered: Dict[str, Any]) -> None:
+                """
+                Accumulate run analytics from the flow as it is DELIVERED.
+
+                Called once its seq is final and before any broadcast awaits:
+                for 'begin' the logSeq recorded and sent is the trace's
+                permanent identity (slowestDocs[].beginSeq names that seq),
+                and a stalled send can no longer let a status go out without
+                this trace. The status is marked dirty after the fold.
+                """
+                self._accumulate_analytics(operation, pipe_id, component_name, pipes, numbered)
+                self._status_updated = True
+
+            # Forward off the event: its delivery may number it again
+            # (_forward_task_event, Step 4), and folds it then
+            await self._forward_task_event(EVENT_TYPE.FLOW, flow, numbered=fold)
         # Handle real-time node-to-UI SSE messages (pass-through, no status tracking)
         elif event_type == 'apaevt_sse':
             await self._forward_task_event(EVENT_TYPE.SSE, message)
@@ -5513,7 +5595,7 @@ class TaskEngine(DAPBase):
             # The engine's default environment (a private engine's owner values;
             # nothing on a shared one), loaded at this start only, and the
             # engine's VIEW of the spec for the checks below. Neither is
-            # stored on self: secrets live in the task file and nowhere else.
+            # stored on self: secrets live in the launch line and nowhere else.
             default_env = await self._default_env(self._pipeline)
             resolved = resolve_pipeline_env(self._pipeline, default_env)
 
@@ -5571,12 +5653,23 @@ class TaskEngine(DAPBase):
             # The egress proxy's addresses and this launch's token (egress proxy
             # plan §3), registered before the task file is written; from here
             # on any end of the run revokes it (_terminated). Held only in this
-            # local and the task file, never on self. None without a proxy or
-            # under a runtime not wired to it yet
+            # local and the launch line, never on self or in the task file.
+            # None without a proxy or under a runtime not wired to it yet
             egress = self._server.egress_admit(self, self._launcher.name)
 
-            # Serialize it for the runtime
-            task_file = self._task_file_bytes(spec, self._launcher.task_data_path, env=default_env, egress=egress)
+            # Serialize it for the runtime: the task file without a secret,
+            # and the launch line the runtime writes to the engine's stdin
+            # with the token and the env values (R293, R294)
+            line = LaunchLine()
+            task_file = self._task_file_bytes(
+                spec, self._launcher.task_data_path, env=default_env, egress=egress, line=line
+            )
+            launch_line = line.encode() if line.due else None
+
+            # A runtime that cannot deliver the line, or a line over its cap,
+            # refuses the start here, before anything is placed or launched:
+            # the secrets have nowhere else to go
+            check_launch_line(self._launcher, launch_line)
 
             # The nodes it names that the server does not carry go on disk first: the run's start-up scan
             # loads them. Every control that attaches later runs this engine's spec, so its nodes are these
@@ -5585,8 +5678,8 @@ class TaskEngine(DAPBase):
             except Exception as e:
                 raise RuntimeError(f"Refusing to run: could not get the pipeline's nodes ({e})") from e
             # Let the copies go out of scope (the token's only other copy is
-            # task_file, dropped once the runtime has it)
-            del resolved, spec, default_env, egress
+            # launch_line, dropped once the runtime has it)
+            del resolved, spec, default_env, egress, line
 
             # VS Code subprocess debugging goes through the python shim (subprocess runtime)
             debug_attach = self._is_debugging() and self._get_attach_subprocesses()
@@ -5700,9 +5793,10 @@ class TaskEngine(DAPBase):
                     hosted=_is_saas_engine(),
                     shared_host=self._shares_host(),
                     debug_attach=debug_attach,
+                    launch_line=launch_line,
                 )
             )
-            del task_file
+            del task_file, launch_line
 
             # A stop that arrived while the runtime started the task found
             # nothing to end: end the task here

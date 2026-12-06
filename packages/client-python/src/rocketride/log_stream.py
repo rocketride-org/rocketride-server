@@ -626,11 +626,19 @@ class LogEventStream:
                 return False
 
         # A pinned run's stream is its own: the rung's published-version run
-        # carries a version too, but never `pinned` (a server that predates
-        # the stamps sends neither, and the monitor's scope decides alone)
+        # carries a version too, but never `pinned`. A server that stamps run
+        # identity (it sends a `rung` with every task event) puts the version
+        # on every copy of a published run's event, so on the client's feed a
+        # body with a rung and NO version is another run's (a spec run on the
+        # same connection) and is refused. A server that predates the stamps
+        # sends neither, and the monitor's scope decides alone. A host's feed
+        # is the stream's own and need not name it.
         body_version = body.get('version')
         if self._version is not None:
-            if body_version is not None and (body_version != self._version or body.get('pinned') is not True):
+            if body_version is None:
+                if named and body.get('rung') is not None:
+                    return False
+            elif body_version != self._version or body.get('pinned') is not True:
                 return False
         elif body.get('pinned') is True:
             return False
@@ -786,6 +794,14 @@ class LogEventStream:
             seg = await self._ensure_segment(span['id']) if span is not None else None
             if generation != self._generation or self._closed:
                 return False
+            # "Nothing there" asked before the catalog this position was read
+            # from (another reader's fetch, joined) may predate the span's
+            # events: with it, the floor would make events at or before the
+            # position "later" ones. Asked again, once
+            if seg is None and span is not None and self._empty_at.get(span['id'], 0) < self._catalog_stored_at:
+                seg = await self._ensure_segment(span['id'])
+                if generation != self._generation or self._closed:
+                    return False
             now = self._covering_span(base)
             if (now or {}).get('id') == (span or {}).get('id'):
                 break
@@ -1595,6 +1611,10 @@ class LogEventStream:
             # gap below is judged against the one the walk actually used
             walked = self._timeline_stored
             walked_asked_at = self._catalog_asked_at
+            # When this walk began: an empty answer for the last span asked
+            # before it was not this walk's read
+            self._clock += 1
+            walk_started_at = self._clock
             spans = [span for span in (self._timeline or {}).get('segments', []) if span.get('id') is not None]
             start = 0
             for i, span in enumerate(spans):
@@ -1613,7 +1633,11 @@ class LogEventStream:
                 # predate the span's events: the walk would pass them, and
                 # they would be below the watermark for good. It is asked
                 # again, once: the new answer is later than the catalog
-                if seg is None and i < len(spans) - 1 and self._empty_at.get(seg_id, 0) < self._catalog_stored_at:
+                # The LAST span the same way, against the start of this walk:
+                # an older "nothing there" there would hand over with a
+                # recorded event still unread, until the next gap or reconnect
+                empty_before = self._catalog_stored_at if i < len(spans) - 1 else walk_started_at
+                if seg is None and self._empty_at.get(seg_id, 0) < empty_before:
                     seg = await self._ensure_segment(seg_id)
                 if seg is None:
                     # A span whose segment holds nothing (trimmed, or not
@@ -1770,8 +1794,12 @@ class LogEventStream:
         if cached is not None:
             self._touch(cached)
             return cached
+        # A fetch already DONE is not joined: its done-callback (which takes it
+        # out of _loading) may not have run yet, and awaiting a done future
+        # does not yield, so a caller that asks again would get the same old
+        # answer (as _extend_segment, which joins only a read in flight)
         fetching = self._loading.get(seg_id)
-        if fetching is None:
+        if fetching is None or fetching.done():
             fetching = asyncio.ensure_future(self._fetch_segment(seg_id))
             self._loading[seg_id] = fetching
             fetching.add_done_callback(lambda task, seg_id=seg_id: self._fetched(seg_id, task))

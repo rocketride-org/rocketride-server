@@ -52,9 +52,22 @@ export interface AppBuilderLoadPayload {
 //                                   backlog; retained replay would double-
 //                                   print every startup line
 //   preview:app:<appId>:errors   SIGNAL   AppErrorRow
-//   preview:app:<appId>:session  RETAINED {token} — one-shot credential;
-//                                   the CONSUMING page retracts after
-//                                   applying (the pipeline:doc:oauth pattern)
+// No credential rides a topic: the page asks host.preview.session at each
+// mount and on every account change, and keeps none across either.
+
+/**
+ * What `host.preview.session` answers: the preview's credentials for the
+ * identity the HOST is signed in as now. The page keeps none of them
+ * across a mount or an identity: it asks again.
+ */
+export interface PreviewSessionPayload {
+	/** The host's identity (user and organization); '' when it is signed out or not connected. */
+	identity: string;
+	/** The window's credential (the host connection's own, read at this ask); '' when there is no identity. */
+	authToken: string;
+	/** The preview's own sign-in for this app under this identity (host.preview.login); '' when none. */
+	previewToken: string;
+}
 
 /** The App Builder page's host-verb op map. */
 export interface PreviewHostOpMap extends ShellOpMap {
@@ -67,9 +80,17 @@ export interface PreviewHostOpMap extends ShellOpMap {
 	/** Reveals the app folder in the OS explorer (emitOp, hasNativeFiles). */
 	'host.preview.reveal': ShellOpSpec<{ app: string }, void>;
 	/** Runs the staged browser sign-in; resolves when the session lands (the
-	 *  token then arrives on the app's retained :session topic). LONG-LIVED —
-	 *  callers pass an explicit generous timeoutMs. */
+	 *  host keeps the token for this app and its identity; the page then asks
+	 *  host.preview.session for it). LONG-LIVED — callers pass an explicit
+	 *  generous timeoutMs. */
 	'host.preview.login': ShellOpSpec<{ app: string }, void>;
+	/** The preview's credentials for the host's identity now (see
+	 *  {@link PreviewSessionPayload}): asked at each mount, on every account
+	 *  change, and after host.preview.login resolves. */
+	'host.preview.session': ShellOpSpec<{ app: string }, PreviewSessionPayload>;
+	/** The preview signed itself out (rrdev:signedOut): the host drops the
+	 *  app's preview token (emitOp). */
+	'host.preview.signOut': ShellOpSpec<{ app: string }, void>;
 	/** DEPLOY = zip the app folder from disk and upload it as the next
 	 *  immutable registry version (the server builds the one true bundle). */
 	'host.preview.deploy': ShellOpSpec<{ app: string; message: string }, void>;

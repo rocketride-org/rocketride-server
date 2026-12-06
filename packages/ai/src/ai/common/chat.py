@@ -34,6 +34,7 @@ from typing import Dict, Any, Callable, Hashable, Iterator, Mapping, Optional, T
 from rocketlib import debug, warning
 from ai.common.schema import Answer, Question
 from ai.common.config import check_credential_resolved
+from ai.common.egress_chat import sanitize_provider_message
 from ai.common.util import EmptyResponseError, ThinkTruncatedError, parseJson
 from ai.common.validation import (
     validate_model_name,
@@ -657,9 +658,14 @@ class ChatBase:
                     # Non-retryable error or max retries reached
                     debug(f'Chat failed after {attempt + 1} attempts: {str(e)}')
 
-                    # Surface the raw provider message in the UI Errors tab
-                    # before map_exception() collapses it into a vaguer ValueError.
-                    warning(f'Chat failed for model={self.call.model} ({type(e).__name__}): {e}')
+                    # Surface the provider's message in the UI Errors tab before map_exception()
+                    # collapses it into a vaguer ValueError, sanitized as every sentence a caller sees
+                    # is: the raw text can name a host or echo the key (a 401 body masks the real one).
+                    # The raw error stays in the log through the debug line above.
+                    warning(
+                        f'Chat failed for model={self.call.model} ({type(e).__name__}): '
+                        f'{sanitize_provider_message(str(e))}'
+                    )
 
                     # Map to a friendlier exception if possible
                     raise self.map_exception(e)

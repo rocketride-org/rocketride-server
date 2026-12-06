@@ -48,7 +48,8 @@ import { appdevFrames } from '../preview/session/appdevFrames';
 import { BxExport, useSidebarCollapsed, useSidebarActiveView } from 'shell';
 import type { ProjectEntry, TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
-import { playClientOf } from 'shared/tools/pipelines/playClient';
+import { play } from 'shared/tools/pipelines/playClient';
+import { developerStateOf } from 'shared/tools/pipelines/developerRequired';
 import { getSourceComponents } from 'shared/tools/pipelines/utils/parse';
 import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
 import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
@@ -447,10 +448,18 @@ const SidebarProvider: React.FC = () => {
 					const traceLevel = rawTrace === 'none' || rawTrace === 'metadata' || rawTrace === 'summary' || rawTrace === 'full' ? rawTrace : 'full';
 					// The developer's own pipeline, run as VS Code runs it: the shared
 					// client stamps no appId, so the run carries the account's developer
-					// id. An account with none keeps the app's client, so it can still
-					// Play (playClientOf)
+					// id. An organization with none has no name to run under: Play
+					// starts nothing there and the error dialog says where the id
+					// is registered (play)
 					const shared = ConnectionManager.getInstance().getClient();
-					await playClientOf(client, shared, shared?.getAccountInfo()?.organization?.developerId).use({ pipeline: pipeline as unknown as PipelineConfig, source: sourceId, name, pipelineTraceLevel: traceLevel });
+					const account = developerStateOf((shared ?? client).getAccountInfo());
+					const runPipeline = pipeline as unknown as PipelineConfig;
+					await play({
+						appClient: client,
+						sharedClient: shared,
+						developerId: account.developerId,
+						start: (runner) => runner.use({ pipeline: runPipeline, source: sourceId, name, pipelineTraceLevel: traceLevel }),
+					});
 				} catch (err) {
 					// A Play refused because the live control runs with other
 					// environment values offers the restart that applies them

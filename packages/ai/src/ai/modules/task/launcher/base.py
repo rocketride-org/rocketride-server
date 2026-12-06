@@ -33,9 +33,11 @@ from __future__ import annotations
 
 import abc
 import asyncio
+import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from hosting import (
     HOSTED_FLAG,
     MEDIA_FFMPEG_FLAG,
@@ -61,10 +63,19 @@ CONST_DATA_PORT_FLAG = '--data_port='
 CONST_DATA_HOST_FLAG = '--data_host='
 CONST_DATA_TOKEN_FLAG = '--data_token_sha256='
 
+# The engine's option saying a launch line is due on its stdin
+# (engLib/core/init.cpp): it waits for the line, and refuses to run without it
+CONST_LAUNCH_LINE_FLAG = '--launch-line'
+
+# The launch line's format; the engine refuses any other version
+LAUNCH_LINE_VERSION = 1
+
 #: Every option ``task_argv`` sets for a task, by name (no ``=``), but ``--hosted``, ``--shared-host`` and
 #: ``--modelserver``: a pipeline's own copy of one never reaches the task (task_engine
 #: ``CONST_OPERATOR_ONLY_ARGS``). The two hosting flags only make a task stricter, and ``--modelserver`` is the
 #: pipeline's on a self-hosted engine that names none (task_engine ``CONST_SHARED_ENGINE_ONLY_ARGS``).
+#: ``--launch-line`` is the server's alone: a pipeline's own would have the engine wait for a line on stdin
+#: that no launch sends.
 CONST_ENGINE_SET_ARGS = frozenset(
     flag.rstrip('=')
     for flag in (
@@ -76,8 +87,66 @@ CONST_ENGINE_SET_ARGS = frozenset(
         OAUTH_BROKER_FLAG,
         MEDIA_FFMPEG_FLAG,
         MEDIA_FFMPEG_TIMEOUT_FLAG,
+        CONST_LAUNCH_LINE_FLAG,
     )
 )
+
+
+def is_secret_egress_key(name: str) -> bool:
+    """
+    Whether a member of the task file's ``egress`` section is a secret.
+
+    The rule ``egress.cpp``'s ``isSecretKey`` masks by: the name holds
+    token, secret or key, in any case. A secret member rides the launch line,
+    never the task file.
+
+    Args:
+        name: The member's name.
+
+    Returns:
+        True when the member is a secret.
+    """
+    lower = name.lower()
+    return 'token' in lower or 'secret' in lower or 'key' in lower
+
+
+@dataclass
+class LaunchLine:
+    """
+    What one launch's engine reads on its stdin and its task file never carries (R293, R294).
+
+    ``TaskEngine._build_task`` puts the secrets here: this launch's whole
+    ``egress`` section, its token included, and a private engine's env
+    values. The engine merges them into the task it loaded, in memory
+    (``engLib/launch``). No field shows in a repr, so a log line of the
+    object carries nothing of them.
+    """
+
+    # The task's egress section as the proxy gave it, token included; None without a proxy
+    egress: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    # The engine's default environment (config.env); empty on a shared engine
+    env: Dict[str, str] = field(default_factory=dict, repr=False)
+
+    @property
+    def due(self) -> bool:
+        """Whether this launch has a line to deliver: an egress section, or an env value."""
+        return self.egress is not None or bool(self.env)
+
+    def encode(self) -> bytes:
+        """
+        The line as it is written to the engine's stdin.
+
+        ``{"v": 1, "env": {...}, "egress": {...}}`` and one newline: compact
+        JSON, ASCII only, so no byte of a value can end the line early.
+        ``egress`` is left out when there is none.
+
+        Returns:
+            The line, its newline included.
+        """
+        line: Dict[str, Any] = {'v': LAUNCH_LINE_VERSION, 'env': dict(self.env)}
+        if self.egress is not None:
+            line['egress'] = self.egress
+        return json.dumps(line, separators=(',', ':'), ensure_ascii=True).encode('ascii') + b'\n'
 
 
 @dataclass
@@ -86,8 +155,10 @@ class LaunchSpec:
 
     # The task's id, for names and labels
     task_id: str
-    # The resolved task file; secrets are in it, so it is never logged
-    task_file: bytes
+    # The resolved task file; never logged, and not in a repr (a self-driven
+    # engine's component configs are in it, R286). The egress token and the
+    # env values are not: they ride launch_line
+    task_file: bytes = field(repr=False)
     # SHA-256 of the run's /task/data token (the token itself never leaves Task)
     token_sha256: str
     # The task's environment, already filtered by the allowlist
@@ -111,6 +182,42 @@ class LaunchSpec:
     shared_host: bool = False
     # Attach the VS Code debugger to the task (subprocess runtime only)
     debug_attach: bool = False
+    # The launch line (LaunchLine.encode), written to the task's stdin right
+    # after it starts; None when the launch has none. Never logged
+    launch_line: Optional[bytes] = field(default=None, repr=False)
+
+
+def check_launch_line(launcher: 'Launcher', line: Optional[bytes]) -> None:
+    """
+    Refuse, before anything starts, a launch line the runtime cannot deliver.
+
+    There is no fallback: a line that cannot reach the engine's stdin is
+    never written anywhere else, so the start is refused. A runtime that
+    does not say it delivers the line (``Launcher.delivers_launch_line``)
+    cannot. The messages name the runtime, or the size and the cap, never a
+    value of the line.
+
+    Args:
+        launcher: The runtime that would start the task.
+        line: The launch line, its newline included; None when the launch has none.
+
+    Raises:
+        RuntimeError: The runtime cannot deliver a line, or the line is over
+            ``CONST_LAUNCH_LINE_MAX_BYTES``.
+    """
+    if line is None:
+        return
+    if not getattr(launcher, 'delivers_launch_line', False):
+        runtime = getattr(launcher, 'name', '') or type(launcher).__name__
+        raise RuntimeError(
+            f"Refusing to run: the {runtime} runtime cannot deliver the launch line on the engine's stdin, "
+            "and the engine's secrets go nowhere else"
+        )
+    size = len(line) - 1 if line.endswith(b'\n') else len(line)
+    if size > CONST_LAUNCH_LINE_MAX_BYTES:
+        raise RuntimeError(
+            f'Refusing to run: the launch line is {size} bytes, over its cap of {CONST_LAUNCH_LINE_MAX_BYTES}'
+        )
 
 
 def task_argv(
@@ -155,6 +262,9 @@ def task_argv(
     ):
         if value:
             args.append(f'{flag}{value}')
+    # The flag only, never the line: the engine waits for it on stdin
+    if spec.launch_line is not None:
+        args.append(CONST_LAUNCH_LINE_FLAG)
     args.extend(spec.args)
     return args
 
@@ -215,6 +325,12 @@ class Launcher(abc.ABC):
 
     # The runtime's name, as given to --runtime
     name: str = ''
+
+    # Whether the runtime writes the launch line to the task's stdin. A
+    # runtime that cannot is refused every launch that has one
+    # (check_launch_line): no runtime says so by default. A docker runtime
+    # would deliver it through -i, a k8s one through an attached stdin
+    delivers_launch_line: bool = False
 
     @property
     @abc.abstractmethod

@@ -1326,8 +1326,9 @@ async def test_start_authorizes_the_resolved_pipeline(monkeypatch, components, e
 
     assert [request for _, request in calls['authorize']] == [target]
     assert calls['authorize'][0][0]['public_endpoint'] is public
-    # What RUNS keeps its placeholders (plan 6.2): the task file carries the
-    # spec as written plus the engine's default env (the referenced values)
+    # What RUNS keeps its placeholders (plan 6.2): the writer gets the spec as
+    # written plus the engine's default env (the referenced values), which it
+    # puts on the launch line, never in the task file (R293)
     written = t._task_file_bytes.call_args.args[0]
     default_env = t._task_file_bytes.call_args.kwargs['env']
     assert '${' in json.dumps(written['components'])
@@ -3611,7 +3612,13 @@ def _trace_task(level):
         }
     )
     t._accumulate_analytics = MagicMock()
-    t._forward_task_event = AsyncMock()
+
+    async def forward(event_type, message=None, numbered=None):
+        """The forwarder's contract the trace relies on: the caller's step runs on the numbered body."""
+        if numbered is not None and isinstance((message or {}).get('body'), dict):
+            numbered(message['body'])
+
+    t._forward_task_event = AsyncMock(side_effect=forward)
     return t
 
 
@@ -3826,22 +3833,8 @@ def _env_service(provider):
     return _ENV_SERVICES.get(provider.lower())
 
 
-def _hydradb_config(provider, config):
-    """Stand-in for resolve_node_config: the schema's base_url default under the component config.
-
-    Like the resolver, a key the schema does not declare is a ConfigError.
-    """
-    from rocketlib import ConfigError
-
-    defaults = {'base_url': CONST_HYDRADB_DEFAULT_BASE_URL, 'api_key': '', 'database': ''}
-    unknown = sorted(set(config) - set(defaults))
-    if unknown:
-        raise ConfigError(f'unknown config key "{unknown[0]}"')
-    return {**defaults, **{k: v for k, v in config.items() if v is not None}}
-
-
 def _env_violation(environ, *components):
-    return engine_env_violation({'components': list(components)}, _env_service, _hydradb_config, environ)
+    return engine_env_violation({'components': list(components)}, _env_service, environ)
 
 
 def _sentence(variable):
@@ -3886,24 +3879,20 @@ def test_env_refusal_reads_each_nodes_own_variable_only():
 @pytest.mark.parametrize(
     'config',
     [
-        {},  # the schema default
-        {'base_url': CONST_HYDRADB_DEFAULT_BASE_URL + '/'},
-        {'base_url': '  ' + CONST_HYDRADB_DEFAULT_BASE_URL + '  '},
-        {'base_url': None},  # unset means the default
+        {},
+        {'database': 'memories'},
+        # An old config's endpoint is no escape: the connection's Custom endpoint is the node's now
+        {'base_url': 'https://hydradb.mine.example'},
+        {'profile': 'old-shape'},
     ],
 )
-def test_env_refusal_refuses_hydradb_at_the_default_while_the_engine_names_another_endpoint(config):
+def test_env_refusal_refuses_hydradb_while_the_engine_names_another_endpoint(config):
+    """The connection's endpoint cannot be seen here, so any HydraDB component is refused, naming no value."""
     refusal = _env_violation(
         {'HYDRA_DB_BASE_URL': _HYDRADB_ELSEWHERE}, {'id': 'h', 'provider': 'graph_hydradb', 'config': config}
     )
     assert refusal == f'Node "h" (graph_hydradb): {_sentence("HYDRA_DB_BASE_URL")}'
     assert 'internal' not in refusal
-
-
-def test_env_refusal_passes_hydradb_with_its_own_endpoint():
-    """The component names its endpoint: the variable is not what it would have used."""
-    component = {'id': 'h', 'provider': 'graph_hydradb', 'config': {'base_url': 'https://hydradb.mine.example'}}
-    assert _env_violation({'HYDRA_DB_BASE_URL': _HYDRADB_ELSEWHERE}, component) is None
 
 
 @pytest.mark.parametrize(
@@ -3926,17 +3915,8 @@ def test_env_refusal_matches_the_hydradb_node_not_the_provider_name():
     assert refusal and 'HYDRA_DB_BASE_URL is set on this engine' in refusal
 
 
-def test_env_refusal_fails_closed_on_an_unresolvable_hydradb_config():
-    """A config that cannot be resolved shows nothing: refused while the variable names another endpoint."""
-    component = {'id': 'h', 'provider': 'graph_hydradb', 'config': {'profile': 'old-shape'}}
-    refusal = _env_violation({'HYDRA_DB_BASE_URL': _HYDRADB_ELSEWHERE}, component)
-    assert refusal and 'HYDRA_DB_BASE_URL is set on this engine' in refusal
-    # Not while the variable names the default
-    assert _env_violation({'HYDRA_DB_BASE_URL': CONST_HYDRADB_DEFAULT_BASE_URL}, component) is None
-
-
 def test_the_hydradb_default_is_the_nodes_own():
-    """The engine does not import the node: this pins its copy to DEFAULT_BASE_URL and the schema default."""
+    """The engine does not import the node: this pins its copy to the node's DEFAULT_BASE_URL."""
     node = _REPO_ROOT / 'nodes' / 'src' / 'nodes' / 'graph_hydradb'
     tree = ast.parse((node / 'hydradb_client.py').read_text(encoding='utf-8'))
     defaults = [
@@ -3946,10 +3926,6 @@ def test_the_hydradb_default_is_the_nodes_own():
         and any(isinstance(target, ast.Name) and target.id == 'DEFAULT_BASE_URL' for target in statement.targets)
     ]
     assert defaults == [CONST_HYDRADB_DEFAULT_BASE_URL]
-
-    services = (node / 'services.json').read_text(encoding='utf-8')
-    schema_default = re.search(r'"hydradb\.base_url":\s*\{[^}]*?"default":\s*"([^"]*)"', services)
-    assert schema_default and schema_default.group(1) == CONST_HYDRADB_DEFAULT_BASE_URL
 
 
 @pytest.mark.parametrize('saas', [False, True])
@@ -3961,7 +3937,6 @@ def test_hosted_refusal_runs_the_env_table_on_every_engine(monkeypatch, saas):
 
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', _env_service)
-    monkeypatch.setattr(engine, 'resolve_node_config', _hydradb_config)
     asked = []
     monkeypatch.setattr(engine, 'saas_pipeline_violation', lambda *a, **k: asked.append(True))
     pipeline = {'components': [{'id': 'h', 'provider': 'graph_hydradb', 'config': {}}]}

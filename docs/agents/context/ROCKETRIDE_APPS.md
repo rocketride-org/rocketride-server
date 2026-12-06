@@ -161,10 +161,16 @@ registry name is `<developerId>.<pipeId>`. Two organizations can deploy the
 same source and each gets its own rail, its own versions and its own
 publications; nothing in the file decides whose it is.
 
-Your organization claims its developer id once (self-service, on the Deploy
-tab: letters and underscores only). Until it has one, Design and Package
-work as usual and Deploy refuses with a message naming the ways to claim
-it. A manifest written under the old rule may still carry
+Your organization claims its developer id once (an org admin, self-service:
+letters and underscores only). While connected to RocketRide Cloud with no
+developer id for the organization, Rocket Builder and the VS Code
+extension's tool views (the sidebar's tools, the pipeline editor, the App
+Builder, the dev tools) show a page that asks for it in place of their
+content; a member is told an org admin must set it, with the admins' names
+when the organization's member list can be read. Settings, sign-out and
+organization switching stay available, and offline use is not gated
+(nothing runs without the server). Deploy refuses with the same message if
+it is somehow reached without one. A manifest written under the old rule may still carry
 `<prefix>.<slug>`: everything up to and including the last dot is ignored
 as if it had never been written, and it is never stored or written back.
 
@@ -1164,8 +1170,33 @@ wins.
   `use({ pipeline, useExisting: true })` again through your app's client, which
   returns the live control.
 
-The browser has no filesystem — always pass `pipeline:` (the imported
-object), never `filepath:` (Node-only). Read
+### Your app's own pipe, by reference: `app`
+
+Instead of sending the imported pipeline, your app can name one of its
+deployed `.pipe` files: `use({ app: { pipe: 'pipelines/summarize.pipe' } })`
+(also `submit` and `validate`). The server loads the pipe from a deployed
+version of your app that it serves the user, so the run uses the connections
+the user's organization chose for your app. In an app loaded from a deployed
+version, your app's client fills `appId` and the version the shell loaded.
+The full rules are in `ROCKETRIDE_typescript_API.md` ("Running an app's own
+pipe by reference").
+
+- **In a dev preview, name the version yourself.** The server serves pipes
+  by reference only from deployed versions and holds no dev state. A dev
+  preview (App Builder, an `rrdev` page) runs code from no registry version,
+  so your app's client has no version to fill and refuses `app` without one,
+  before any request. To try a by-reference run from a preview, pass a
+  deployed version the server serves you:
+  `use({ app: { pipe: 'pipelines/summarize.pipe', version: 7 } })`. The pipe
+  that runs is that version's, not your workspace's edits; to run your
+  edits, send the pipeline (`use({ pipeline })`).
+- **A `local.<slug>` preview runs by body only.** A preview by an
+  organization with no developer id has no registry name, so it has no
+  deployed app to name: run its pipes with `use({ pipeline })`.
+
+The browser has no filesystem: a run that sends its pipeline's body passes
+`pipeline:` (the imported object), never `filepath:` (Node-only). A run
+by reference passes `app:` instead, as above. Read
 `ROCKETRIDE_PIPELINES.md` and `ROCKETRIDE_COMPONENT_REFERENCE.md`
 before authoring the `.pipe` content itself, and
 `ROCKETRIDE_typescript_API.md` for the full client reference.
@@ -1922,8 +1953,13 @@ audiences at them.
 
 ### Register as a developer (once per organization)
 
-If your org has no developer id yet, the Deploy tab shows a registration
-banner. Claim a slug (letters and underscores, e.g. `acme_labs`); every app
+If your org has no developer id yet, Rocket Builder and the VS Code
+extension's tool views show the developer-id page in place of their content
+while connected to RocketRide Cloud (Settings, sign-out and organization
+switching stay available; offline use is not gated): an org admin claims a
+slug there (letters and underscores, e.g. `acme_labs`), and a member is
+told an org admin must, with the admins' names when the member list can be
+read. Every app
 you deploy is registered as `<developerId>.<slug>` — the namespace
 guarantee: the name comes from your organization at deploy time, so nobody
 outside your org can ever deploy into it, and nothing in a file can claim

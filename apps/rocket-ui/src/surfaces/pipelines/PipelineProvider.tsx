@@ -57,7 +57,8 @@ import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired
 import type { IAuthOffer } from 'shared/tools/pipelines/authRequired';
 import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
 import { openToolDocKey, openToolDocument, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
-import { playClientOf } from 'shared/tools/pipelines/playClient';
+import { play } from 'shared/tools/pipelines/playClient';
+import { developerStateOf } from 'shared/tools/pipelines/developerRequired';
 import { assertExternalUrl } from 'shared/ops/hostOps';
 import { isShortId, pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
 import type { NewPipelineIdentity } from 'shared/tools/pipelines/components/NewPipelineForm';
@@ -452,19 +453,25 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 				// the shared client, which stamps no appId, so the server names
 				// it with the account's developer id (acme.<pipe>.<source>), not
 				// the Builder's (an app's client would stamp rocketride.pipeBuilder).
-				// An account with no developer id keeps the app's client, so it
-				// can still Play (playClientOf)
+				// An organization with no developer id has no name to run under:
+				// Play starts nothing there and the error dialog says where the
+				// id is registered (play)
 				const shared = getClient();
-				return playClientOf(client, shared, shared?.getAccountInfo()?.organization?.developerId)
-					.use({
-						pipeline: target,
-						source,
-						name: pipeName,
-						pipelineTraceLevel: traceLevel,
-						...(taskArgs.length > 0 ? { args: taskArgs } : {}),
-						...(ttl !== undefined ? { ttl } : {}),
-					})
-					.then(() => true, refusedRun);
+				const account = developerStateOf((shared ?? client).getAccountInfo());
+				return play({
+					appClient: client,
+					sharedClient: shared,
+					developerId: account.developerId,
+					start: (runner) =>
+						runner.use({
+							pipeline: target,
+							source,
+							name: pipeName,
+							pipelineTraceLevel: traceLevel,
+							...(taskArgs.length > 0 ? { args: taskArgs } : {}),
+							...(ttl !== undefined ? { ttl } : {}),
+						}),
+				}).then(() => true, refusedRun);
 			} else if (action === 'stop') {
 				return client
 					.getTaskToken({ projectId: pid, source })
@@ -689,17 +696,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 		[client, isConnected]
 	);
 
-	/** Developer-id onboarding (plan §2.1): claim the org's id on this
-	 *  connection's client; the server refuses anyone but an org admin. */
-	const handleRegisterDeveloper = useCallback(
-		async (developerId: string): Promise<string> => {
-			if (!client || !isConnected) throw new Error('Not connected to server');
-			const res = await client.registerDeveloper(developerId);
-			return typeof res.developerId === 'string' ? res.developerId : developerId;
-		},
-		[client, isConnected]
-	);
-
 	// ── New Pipeline form (plan §2.1, §9) ─────────────────────────────────────
 	/** Names already taken under pipelines/: top-level folders and pipe stems. */
 	const handleNewPipelineIdentity = useCallback(async (): Promise<NewPipelineIdentity> => {
@@ -829,9 +825,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			openLink: handleOpenLink,
 			openTool: handleOpenTool,
 			createEndpointKey: handleCreateEndpointKey,
-			// The shell identity already carries the org's developer id here;
-			// only the claim needs the host (plan §2.1).
-			registerDeveloper: handleRegisterDeveloper,
 			// The New Pipeline form: an untitled document with no id yet.
 			newPipelineIdentity: handleNewPipelineIdentity,
 			createPipeline: handleCreatePipeline,
@@ -843,7 +836,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			openFile: handleOpenFile,
 			exportDocument: handleExport,
 		}),
-		[documentTitle, fileStem, isDirty, isNew, isReadonly, doc, initialViewState, onViewStateChangeProp, onContentChanged, handleSave, performSave, filename, pipeline, handlePublish, runAction, isSubscribed, promptSubscribe, handleOpenLink, handleOpenTool, handleCreateEndpointKey, handleRegisterDeveloper, handleNewPipelineIdentity, handleCreatePipeline, handleCancelNew, handleReadFile, handleReadImageDataUri, handleWriteFile, handleOpenFile, handleExport]
+		[documentTitle, fileStem, isDirty, isNew, isReadonly, doc, initialViewState, onViewStateChangeProp, onContentChanged, handleSave, performSave, filename, pipeline, handlePublish, runAction, isSubscribed, promptSubscribe, handleOpenLink, handleOpenTool, handleCreateEndpointKey, handleNewPipelineIdentity, handleCreatePipeline, handleCancelNew, handleReadFile, handleReadImageDataUri, handleWriteFile, handleOpenFile, handleExport]
 	);
 
 	// --- Render --------------------------------------------------------------

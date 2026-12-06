@@ -24,26 +24,32 @@
 Firestore save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), and the semantic check builds the Google
-credentials from the selected authentication branch so a bad key file is
-reported while the user is still editing the node. The Google auth helper is
-imported inside the check so this module stays import-light.
+resolver (``self.config``), then the checks that need no Google service and no
+Google library: the authentication branch is a known one, and a service
+account's uploaded key is present and parses as a JSON object. Nothing here imports
+google-auth or builds credentials: the key is turned into credentials, and
+Application Default Credentials are looked up, when the pipeline starts. The
+auth helper (standard library only at import) is imported inside the check so
+this module stays import-light.
 """
 
 from rocketlib import IValidatorBase, warning
 
-_FIRESTORE_SCOPES = ['https://www.googleapis.com/auth/datastore']
+#: The words for a key that is not a JSON object, which core/gcp_auth.py's parser does not refuse itself.
+_NOT_AN_OBJECT = (
+    'The Service Account JSON key is not a JSON object: upload the key file Google Cloud gave for the service account.'
+)
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the credential check."""
+    """Schema check through the resolver, then the auth configuration parse; no Google call."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, build the credentials.
+        Validate the stored config and, unless ``syntaxOnly``, the auth configuration.
 
         Args:
-            syntaxOnly (bool): True checks the shape only; no credential parsing.
+            syntaxOnly (bool): True checks the shape only; no auth parsing.
 
         Raises:
             ConfigError: The stored configuration does not fit the schema.
@@ -54,10 +60,15 @@ class IValidator(IValidatorBase):
         if syntaxOnly:
             return
 
-        from nodes.core.gcp_auth import GCPAuthError, get_gcp_credentials
+        from nodes.core.gcp_auth import GCPAuthError, _parse_auth_config
 
         try:
-            get_gcp_credentials(config, scopes=_FIRESTORE_SCOPES)
+            # The authType and the uploaded key, parsed without google-auth
+            key_info = _parse_auth_config(config)
+            # A key of JSON null, a list, a string or a number would start as ADC. Once core/gcp_auth's
+            # parser refuses a non-object key itself, in the same words, this check is redundant but harmless
+            if config.get('authType', 'adc') == 'service_account' and not isinstance(key_info, dict):
+                raise GCPAuthError(_NOT_AN_OBJECT)
             if not config.collection.strip():
                 warning('collection is recommended')
         except GCPAuthError as e:

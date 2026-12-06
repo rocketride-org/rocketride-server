@@ -68,6 +68,7 @@ from ai.constants import CONST_DEFAULT_MAX_THREADS, CONST_ENGINE_IDLE_TTL
 from ai.modules.task import deploy_events, task_control, task_engine, task_server
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_task import TaskCommands
+from ai.modules.task.launcher.base import LaunchLine
 from ai.modules.task.task_control import RESOLVE_ATTACH, DeploymentRef, TaskControl
 from ai.modules.task.engine_key import (
     engine_content,
@@ -2605,7 +2606,7 @@ async def test_only_a_self_driven_engines_task_file_carries_config(catalog, engi
 async def test_a_self_driven_engines_config_is_filled_with_the_values_its_start_loaded(
     catalog, engines, deployments, monkeypatch, tmp_path
 ):
-    """The placeholders take the values this start loaded (the file's own env), not the control's earlier snapshot."""
+    """The placeholders take the values this start loaded (the launch line's env), not the control's earlier snapshot."""
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
     monkeypatch.setattr(deployments, 'get_merged_env', AsyncMock(return_value={'ROCKETRIDE_TONE': 'dry'}))
     ts = _server()
@@ -2613,10 +2614,13 @@ async def test_a_self_driven_engines_config_is_filled_with_the_values_its_start_
     assert scan.env == {'ROCKETRIDE_TONE': 'dry'}
 
     # The owner's stored value changed between the control's resolve and the engine's start
-    task = scan.task._build_task(scan.task._pipeline, {'ROCKETRIDE_TONE': 'warm'})
+    line = LaunchLine()
+    task = scan.task._build_task(scan.task._pipeline, {'ROCKETRIDE_TONE': 'warm'}, line=line)
     written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
     assert written['prompt_1'] == {'instructions': ['warm']}
-    assert task['config']['env'] == {'ROCKETRIDE_TONE': 'warm'}
+    # The loaded values ride the launch line; the file's env is empty (R293)
+    assert line.env == {'ROCKETRIDE_TONE': 'warm'}
+    assert task['config']['env'] == {} and task['launchLine'] == 1
 
     # The spec the engine keeps, and the control's own config, still hold the placeholder
     stored = {component['id']: component['config'] for component in scan.task._pipeline['components']}
@@ -3241,6 +3245,20 @@ async def test_a_crashed_listener_restarts_with_backoff_up_to_the_hourly_cap(cat
     # An hour later the budget is back and the backoff starts over
     clock.advance(3601)
     assert ts._listener_restart_delay(listener.task.engine_key) == 5.0
+
+
+@pytest.mark.asyncio
+async def test_a_stopping_server_restarts_no_crashed_listener(catalog, engines, restarts):
+    """Once the stop begins no listener restarts behind its seal: the crash leaves the holders dormant."""
+    ts = _server()
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0)
+
+    ts.stop_listener_restarts()
+    await _crash(listener.task)
+    await _settle(ts)
+
+    assert listener.dormant and listener.engine_state == 'stopped'
+    assert restarts.slept == [] and not ts._restart_tasks
 
 
 @pytest.mark.asyncio

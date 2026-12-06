@@ -67,8 +67,6 @@ EXEMPT: Dict[Tuple[str, str], str] = {
     # The RR_TEST_MS_* stand-in for the engine-mod tests; T4 (named-pipes/298) moves the node to the
     # egress proxy and removes the seam with it
     ('msservices/src/msConnector/MsConnector.hpp', 'std::getenv(variable)'): 'the Graph stand-in seam, removed by T4',
-    # TWELVELABS_BASE_URL; the TwelveLabs assets-API change (R305, named-pipes/341) removes the read
-    ('twelvelabs/IGlobal.py', 'os.getenv(BASE_URL_ENV)'): 'TWELVELABS_BASE_URL, removed by R305',
 }
 # Outside this tree, and so outside this test: packages/ai's common/rocketride_db.py reads ROCKETRIDE_DB_DSNS
 # (a DSN the server hands the task) for rocketride_sql, rocketride_vector and rocketride_graph; the doors
@@ -232,18 +230,6 @@ _VALIDATOR_FORBIDDEN = ('ai.egress', 'ai.common.chat')
 
 #: Each validator allowed to load a vendor SDK (its path under ``NODES``), and why.
 EXEMPT_VALIDATORS: Dict[str, str] = {
-    # The R418 change (named-pipes/341) removes these validators' probes: no client, no SDK
-    'graph_arango/IValidator.py': 'probe removed by R418',
-    'llm_baidu_qianfan/IValidator.py': 'probe removed by R418',
-    'llm_bedrock/IValidator.py': 'probe removed by R418',
-    'llm_glm/IValidator.py': 'probe removed by R418',
-    'llm_gmi_cloud/IValidator.py': 'probe removed by R418',
-    'llm_kimi/IValidator.py': 'probe removed by R418',
-    'llm_minimax/IValidator.py': 'probe removed by R418',
-    'store_elasticsearch/IValidator.py': 'probe removed by R418',
-    'store_pinecone/IValidator.py': 'probe removed by R418',
-    'store_postgres/IValidator.py': 'probe removed by R418',
-    'store_weaviate/IValidator.py': 'probe removed by R418',
     # psycopg2 for the server-delivered DSN (common/rocketride_db.py); the doors replace these nodes
     'rocketride_graph/IValidator.py': 'the doors replace this node',
     'rocketride_sql/IValidator.py': 'the doors replace this node',

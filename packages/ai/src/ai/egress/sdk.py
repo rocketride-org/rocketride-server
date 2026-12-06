@@ -125,7 +125,8 @@ def sdk_http_clients(credential: Credential, *, timeout: Any = UNSET) -> Tuple[h
     request for the proxy, the request hook strips both from any request that
     leaves the proxy's origin (a redirect), ``verify`` is the hop's TLS
     setting and ``trust_env`` is off, so a request already addressed to the
-    proxy is not tunnelled through the engine's ``HTTPS_PROXY``.
+    proxy is not tunnelled through the engine's ``HTTPS_PROXY`` (whatever it
+    names: the server's own proxy today, the CONNECT listener after R77).
 
     The clients set no timeout of their own unless given one. An SDK that
     sends its timeout with each request (openai, anthropic) needs none; one

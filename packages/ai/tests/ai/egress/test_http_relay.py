@@ -791,11 +791,15 @@ def test_a_key_echoed_as_its_query_placement_wrote_it_never_reaches_the_engine(s
         ('1234567', 'api_key=1234567; Path=/', True),
         ('ab cd', 'x=ab+cd', True),
         (SHORT_KEY, f'https://cb.example/done?state=1&token={SHORT_KEY}', True),
+        # a short base64 form keeps its padding, echoed whole or assigned (CodeRabbit #3741 round 3, 4812701627)
+        ('ab', 'Basic YWI=', True),
+        ('ab', 'x-echo=YWI=; Path=/', True),
         # never inside a longer token
         (SHORT_KEY, f'req-{SHORT_KEY}', False),
         (SHORT_KEY, f'req-{SHORT_KEY}-9', False),
         (SHORT_KEY, f'{SHORT_KEY}5', False),
         ('1234567', 'api_key=12345678; Path=/', False),
+        ('ab', 'Basic YWIx', False),
         # an empty secret matches nothing
         ('', '', False),
         ('', 'a, , b', False),
@@ -1483,6 +1487,68 @@ def test_an_unreachable_upstream_is_a_502_from_the_proxy():
 
 
 @pytest.mark.parametrize(
+    'hold, status, code',
+    [(False, 502, 'upstream_broken'), (True, 504, 'upstream_slow')],
+    ids=['closed after the request', 'silent after the request'],
+)
+def test_a_provider_that_took_the_request_is_told_apart_from_one_never_reached(monkeypatch, hold, status, code):
+    """
+    Egres's parity point (db_hotdata): a node retries a POST only when nothing reached the provider.
+
+    upstream_unreachable and upstream_timeout say nothing went out (safe to send again);
+    upstream_broken and upstream_slow say the request had begun to, and may have been acted on.
+    """
+    import threading
+
+    from ai.egress import http_relay as relay_module
+
+    monkeypatch.setattr(relay_module, 'upstream_timeout', lambda ctype: httpx.Timeout(5.0, read=0.5))
+    listener = socket.create_server(('127.0.0.1', 0))
+    release = threading.Event()
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            data = b''
+            while bytes((13, 10, 13, 10)) not in data:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    return
+                data += chunk
+            if hold:
+                release.wait(10)  # the request went out; no answer comes
+
+    threading.Thread(target=serve, daemon=True).start()
+    core = ProxyCore(workers=1)
+    core.start()
+    try:
+
+        async def make_client():
+            return create_upstream_client(http2=False)
+
+        client = core.call(make_client(), 5)
+        try:
+            app = create_http_app(
+                identity=_Identity(f'http://127.0.0.1:{listener.getsockname()[1]}'), types=TYPES, client=client
+            )
+            port = core.add_http_app('http', app, '127.0.0.1').port
+            # trust_env off: a proxy in this machine's environment never takes the loopback request
+            # away from the relay (CodeRabbit #3741 round 2, 4808983868)
+            response = httpx.get(
+                f'http://127.0.0.1:{port}/h/openai/v1/models', headers=_hooks(), timeout=20, trust_env=False
+            )
+            assert (response.status_code, response.json()['error']) == (status, code)
+        finally:
+            # closed on its own loop whether the assertion passed or not, before the core stops
+            # (CodeRabbit #3741 round 2, 4808983872)
+            core.call(client.aclose(), 5)
+    finally:
+        release.set()
+        core.stop()
+        listener.close()
+
+
+@pytest.mark.parametrize(
     'scheme, reason',
     [
         ('https', 'loopback'),  # TLS, but an address the cloud's proxy must not reach
@@ -1551,6 +1617,48 @@ def test_a_public_only_connection_opens_to_the_address_it_checked():
     assert asyncio.run(backend.connect_tcp('provider.example', 443)) == 'stream'
     assert lookups == ['provider.example']
     assert connections.hosts == ['93.184.216.34']
+
+
+def test_a_names_addresses_share_one_connect_timeout_never_each_the_whole_of_it():
+    """A3: three dead addresses take the connect timeout once, each given what is left of it."""
+    # The loop's clock is the test's: each dial spends exactly 0.15 s of it, so
+    # no scheduling delay can spend the budget before the third (CodeRabbit
+    # #3741 round 3, 4812701702), and elapsed time is read from the same clock
+    clock = [1000.0]
+
+    class Dead(httpcore.AsyncNetworkBackend):
+        def __init__(self):
+            self.hosts = []
+            self.timeouts = []
+
+        async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            self.hosts.append(host)
+            self.timeouts.append(timeout)
+            # each fails well inside what it is given, so every address is dialled (CodeRabbit
+            # #3741 round 2, 4808983881: one spending its whole budget left a single dial, and
+            # the comparison below passed on nothing)
+            clock[0] += min(0.15, timeout)
+            raise httpcore.ConnectTimeout(f'{host} did not answer')
+
+    addresses = ['93.184.216.34', '93.184.216.35', '93.184.216.36']
+
+    def resolve(host, port, type=0):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port)) for address in addresses]
+
+    dead = Dead()
+    backend = _PublicBackend(resolver=resolve, inner=dead)
+
+    async def connect():
+        asyncio.get_running_loop().time = lambda: clock[0]
+        await backend.connect_tcp('provider.example', 443, timeout=0.6)
+
+    with pytest.raises(httpcore.ConnectTimeout):
+        asyncio.run(connect())
+    assert clock[0] - 1000.0 <= 0.6
+    # every address, in order, each given what was left: never the whole timeout again
+    assert dead.hosts == addresses
+    assert dead.timeouts == pytest.approx([0.6, 0.45, 0.3])
+    assert all(later <= earlier - 0.1 for earlier, later in zip(dead.timeouts, dead.timeouts[1:]))
 
 
 def test_a_public_only_connection_to_a_private_answer_is_never_opened():
@@ -1656,3 +1764,69 @@ def test_a_public_only_connect_gets_what_the_lookup_left_of_the_timeout():
     asyncio.run(backend.connect_tcp('provider.example', 443, timeout=1.0))
     assert connections.hosts == ['93.184.216.34']
     assert 0 < connections.timeouts[0] <= 0.85
+
+
+def test_a_by_name_check_that_goes_direct_connects_to_the_addresses_it_checked_within_the_same_timeout():
+    # The operator's proxy resolves by name, but this name resolves here to an address NO_PROXY
+    # names: it is connected to at the address that check passed, never resolved a second time
+    # (CodeRabbit #3741 round 3, 4812701633: a second lookup could fail, or answer otherwise),
+    # and the connect gets what the one lookup left of the timeout
+    from ai.egress.upstream_proxy import UpstreamProxy
+
+    lookups = []
+
+    def slow(host, port, type=0):
+        lookups.append(host)
+        time.sleep(0.2)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', port))]
+
+    proxy = UpstreamProxy('HTTPS_PROXY', 'http', '127.0.0.1', 1, no_proxy=('93.184.216.0/24',), by_name=True)
+    connections = _Connections()
+    backend = _PublicBackend(resolver=slow, inner=connections, proxy=proxy)
+    asyncio.run(backend.connect_tcp('provider.example', 443, timeout=1.0))
+    assert lookups == ['provider.example'] and connections.hosts == ['93.184.216.34']
+    # the lookup spent from the one timeout: the connect gets what is left after it
+    assert 0 < connections.timeouts[0] <= 0.85
+
+
+@pytest.mark.parametrize('status, ends', [(407, True), (403, True), (None, True), ('timeout', True), (502, False)])
+def test_a_proxy_refusing_a_tunnel_for_its_own_reasons_ends_the_attempt_before_the_next_address(
+    monkeypatch, status, ends
+):
+    """CodeRabbit #3741 rounds 3 and 4: a 407, a 403, a statusless failure or a timeout never lets a later address go direct.
+
+    A failure with no status is the operator's HTTPS proxy failing TLS verification; a timeout is the
+    proxy not answering (ProxyTunnelTimeout). The later address here is a private one, which goes direct.
+    """
+    from ai.egress.upstream_proxy import ProxyTunnelError, ProxyTunnelTimeout, UpstreamProxy
+
+    tunnelled = []
+
+    async def refused(proxy, inner, target, port, timeout, roots, socket_options):
+        tunnelled.append(target)
+        if status == 'timeout':
+            raise ProxyTunnelTimeout('the proxy at http://127.0.0.1:1 did not answer the tunnel')
+        if status is None:
+            raise ProxyTunnelError('the proxy at https://127.0.0.1:1 failed TLS verification')
+        raise ProxyTunnelError(f'the proxy at http://127.0.0.1:1 refused the tunnel: {status}', status)
+
+    monkeypatch.setattr(http_relay, 'tunnel_httpcore', refused)
+
+    def resolve(host, port, type=0):
+        # a public address (through the proxy) first, then a private one (direct)
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port)) for address in ('93.184.216.34', '10.0.0.5')
+        ]
+
+    connections = _Connections()
+    proxy = UpstreamProxy('HTTPS_PROXY', 'http', '127.0.0.1', 1)
+    backend = _PublicBackend(resolver=resolve, inner=connections, allow_private=True, proxy=proxy)
+    if ends:
+        expected = {None: 'TLS verification', 'timeout': 'did not answer'}.get(status, str(status))
+        with pytest.raises((ProxyTunnelError, ProxyTunnelTimeout), match=expected):
+            _connect(backend, 'provider.example')
+        assert connections.hosts == []
+    else:
+        assert _connect(backend, 'provider.example') == 'stream'
+        assert connections.hosts == ['10.0.0.5']
+    assert tunnelled == ['93.184.216.34']

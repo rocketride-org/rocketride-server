@@ -308,6 +308,77 @@ def test_s3_is_no_such_key_error_recognises_class_name():
 
 
 @pytest.mark.asyncio
+async def test_azure_write_object_uploads_the_bytes_unchanged(azure_store, azure_mocks):
+    """Bytes from 0x80 up are uploaded as they are, never re-encoded as UTF-8 text."""
+    _, mock_blob = azure_mocks
+    await azure_store.write_object('seg/0.jsonl', b'\xff\x00\x80ok')
+    mock_blob.upload_blob.assert_called_once_with(b'\xff\x00\x80ok', overwrite=True)
+
+
+@pytest.mark.asyncio
+async def test_azure_write_object_retries_the_sdks_transport_errors(azure_store, azure_mocks, monkeypatch):
+    """The SDK's ServiceRequestError derives from neither ConnectionError nor TimeoutError: it is retried all the same; another error is the store's, at once."""
+    import types
+
+    from tenacity import wait_none
+
+    class ServiceRequestError(Exception):
+        """The request never reached the service."""
+
+    class ServiceResponseError(Exception):
+        """No answer came back."""
+
+    exceptions = types.ModuleType('azure.core.exceptions')
+    exceptions.ServiceRequestError = ServiceRequestError
+    exceptions.ServiceResponseError = ServiceResponseError
+    monkeypatch.setitem(sys.modules, 'azure.core.exceptions', exceptions)
+    monkeypatch.setattr(AzureBlobStore.write_object.retry, 'wait', wait_none())
+    _, mock_blob = azure_mocks
+
+    mock_blob.upload_blob.side_effect = [ServiceRequestError('no route'), ServiceResponseError('reset'), None]
+    await azure_store.write_object('seg/0.jsonl', b'ok')
+    assert mock_blob.upload_blob.call_count == 3
+
+    mock_blob.upload_blob.reset_mock()
+    mock_blob.upload_blob.side_effect = ValueError('the blob name is not valid')
+    with pytest.raises(StorageError):
+        await azure_store.write_object('seg/0.jsonl', b'ok')
+    assert mock_blob.upload_blob.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_azure_write_object_reads_back_through_the_handle_api_byte_for_byte(azure_store, azure_mocks):
+    """Every byte value 0x00-0xFF written by write_object comes back unchanged from open_read + read_chunk (the run log's segment read)."""
+    _, mock_blob = azure_mocks
+    stored = {}
+    mock_blob.upload_blob.side_effect = lambda data, overwrite=True: stored.update(blob=bytes(data))
+    mock_blob.get_blob_properties.side_effect = lambda: Mock(size=len(stored['blob']))
+    mock_blob.download_blob.side_effect = lambda offset=0, length=None: Mock(
+        readall=Mock(return_value=stored['blob'][offset : offset + length if length is not None else None])
+    )
+    payload = bytes(range(256)) * 2
+    await azure_store.write_object('seg/0.jsonl', payload)
+    opened = await azure_store.open_read('seg/0.jsonl')
+    assert opened['size'] == len(payload)
+    read = b''
+    while len(read) < opened['size']:
+        read += await azure_store.read_chunk('seg/0.jsonl', opened['context'], len(read), 100)
+    assert read == payload
+
+
+@pytest.mark.asyncio
+async def test_azure_write_bytes_still_pairs_with_read_bytes(azure_store, azure_mocks):
+    """write_bytes is left as it was: what it stored is read back whole by read_bytes, so data already stored that way still reads."""
+    _, mock_blob = azure_mocks
+    stored = {}
+    mock_blob.upload_blob.side_effect = lambda data, overwrite=True: stored.update(blob=data)
+    mock_blob.download_blob.side_effect = lambda: Mock(readall=Mock(return_value=stored['blob']))
+    payload = bytes(range(256))
+    await azure_store.write_bytes('dist/app.bin', payload)
+    assert await azure_store.read_bytes('dist/app.bin') == payload
+
+
+@pytest.mark.asyncio
 async def test_azure_read_file_with_metadata_returns_etag(azure_store, azure_mocks):
     """download_blob().readall() gives content; get_blob_properties().etag gives the version."""
     _, mock_blob = azure_mocks

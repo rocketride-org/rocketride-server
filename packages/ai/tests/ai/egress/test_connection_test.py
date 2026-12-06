@@ -54,7 +54,7 @@ from ai.egress.http_relay import TlsLease
 from ai.egress.identity import Grant
 from ai.egress.keyring import AccountRef, set_keyring_backend
 
-from .types_fixture import kind, types_of
+from .types_fixture import fixture_types, kind, types_of
 
 #: The connection's key: it must never reach an answer or an audit line.
 KEY = 'sk-test-connection-key'
@@ -391,10 +391,10 @@ def _grpc_type():
     return types_of(milvus=schema).get('milvus')
 
 
-def _grpc_run(milvus, keyring, *, allow_private=True, lines=None):
+def _grpc_run(milvus, keyring, *, allow_private=True, lines=None, ctype=None):
     """Test the milvus connection row-1, whose url is the stand-in's, through a relay made with ``allow_private``."""
     keyring.row = AccountRef('row-1', 'user', 'milvus', 'work', '', {'url': f'http://127.0.0.1:{milvus.port}'}, ())
-    ctype = _grpc_type()
+    ctype = ctype if ctype is not None else _grpc_type()
 
     def relay_for(identity, types, meter):
         return GrpcRelay(identity=identity, types=types, meter=meter, allow_private=allow_private)
@@ -494,3 +494,64 @@ def test_a_grpc_worker_that_outlives_the_test_is_handed_over_until_it_ends(keyri
     (result,) = answer['results']
     assert (result['ok'], result['code']) == (False, 'timed_out')
     assert still_running and done_later
+
+
+# ==== The shipped types' Tests (R121: the save-time probe the converted stores lost) ==============
+
+
+def test_the_shipped_qdrant_test_asks_a_listed_collection_whether_it_exists_with_the_key(keyring):
+    """store_qdrant item 8: one allowed request per listed collection, never the cluster's listing."""
+    seen = []
+    keyring.row = AccountRef(
+        'row-1', 'user', 'qdrant', 'work', '', {'url': 'https://abc.cloud.qdrant.io:6333'}, ('docs',)
+    )
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, request.headers.get('api-key')))
+        # Streamed, as the relay reads a provider's answer
+        return httpx.Response(200, stream=httpx.ByteStream(b'{"result":{"exists":false},"status":"ok"}'))
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await _run(fixture_types().get('qdrant'), 'row-1', ['docs'], client=client)
+
+    answer = asyncio.run(run())
+
+    # 200 whether the collection exists yet or not: the URL, the key and the collection's path are proven
+    assert answer['ok'] and answer['results'] == [{'scope': 'docs', 'ok': True, 'status': 200, 'message': 'HTTP 200'}]
+    assert seen == [('GET', '/collections/docs/exists', KEY)]
+    assert KEY not in json.dumps(answer)
+
+
+def test_the_shipped_qdrant_test_of_a_url_naming_no_port_goes_to_6333(keyring):
+    """The Test goes where a run goes: a connection URL with no port reaches Qdrant's 6333 (defaultPort), not 443."""
+    seen = []
+    keyring.row = AccountRef('row-1', 'user', 'qdrant', 'work', '', {'url': 'https://abc.cloud.qdrant.io'}, ('docs',))
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.host, request.url.port, request.url.path))
+        return httpx.Response(200, stream=httpx.ByteStream(b'{"result":{"exists":true},"status":"ok"}'))
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await _run(fixture_types().get('qdrant'), 'row-1', ['docs'], client=client)
+
+    answer = asyncio.run(run())
+
+    assert answer['ok']
+    assert seen == [('abc.cloud.qdrant.io', 6333, '/collections/docs/exists')]
+
+
+def test_the_shipped_milvus_test_makes_one_connect_call_and_reads_its_status(keyring):
+    """store_milvus item 9: Connect, as pymilvus opens a client; Milvus says a wrong key in the status."""
+    passed = _grpc_run(_Milvus(answer=b''), keyring, ctype=fixture_types().get('milvus'))
+    assert passed['ok'] and passed['results'] == [{'ok': True, 'message': 'gRPC OK'}]
+    # An empty ConnectRequest, and the key in the metadata as pymilvus sends it
+    milvus = _Milvus(answer=b'\x0a\x02\x08\x05')
+    failed = _grpc_run(milvus, keyring, ctype=fixture_types().get('milvus'))
+    ((request, metadata),) = milvus.seen
+    assert request == b'' and metadata['authorization'] == base64.b64encode(KEY.encode()).decode()
+    (result,) = failed['results']
+    assert failed['ok'] is False and result['ok'] is False
+    # Failed on Milvus's own status, decoded from a gRPC OK; never a call that broke off
+    assert result['code'] == 'status_field' and 'status code 5' in result['message']
