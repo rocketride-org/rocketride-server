@@ -48,6 +48,8 @@ import type { AppDescriptor, DevToolProps, ToolChannel } from 'shell';
 import { useMessaging } from '../hooks/useMessaging';
 import type { DevToolWebviewToHost } from '../../types/devToolTypes';
 import type { DevToolViewPayload } from 'shared/ops/hostOps';
+import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
+import { devToolViewOf } from '../developerGateViews';
 
 // =============================================================================
 // STYLES
@@ -130,6 +132,10 @@ const STAMPED_DOC_KEY = document.body.dataset.rrDoc ?? '';
 
 const DevToolWebview: React.FC = () => {
 	const cm = ConnectionManager.getInstance();
+	// The developer-id gate: while the connected account loads, or a SaaS
+	// organization has no developer id, its element stands in place of the
+	// tool, whether the panel was opened by a command or restored (devToolViewOf)
+	const developerGate = useDeveloperIdGate();
 	// Boot state is PULLED from the host (host.devtools.load), which owns the
 	// catalog and the connection — a tool panel opens long after activation,
 	// so this realm must not have to re-derive it from mirror replay.
@@ -243,6 +249,8 @@ const DevToolWebview: React.FC = () => {
 	}, []);
 
 	// ── Render ───────────────────────────────────────────────────────────────
+	if (devToolViewOf(developerGate !== null) === 'gate') return developerGate;
+
 	if (!data || !data.connected || !data.app) {
 		// `undefined` = the load answer has not arrived yet; a delivered
 		// payload with no app/connection is a real disconnected state.

@@ -532,19 +532,14 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				if (!client) throw new Error('Not connected to server');
 				return mintEndpointKey(client, p.address);
 			},
-			// Developer-id onboarding (plan §2.1): the webview has no shell
-			// identity, so the extension answers the org's id and the claim.
+			// The org's developer id (plan §2.1): the webview has no shell
+			// identity, so the extension answers it (the claim itself is the
+			// developer-id gate's, on the shared client).
 			'host.pipeline.developerId': async () => {
 				const client = this.connectionManager.getClient();
 				if (!client) throw new Error('Not connected to server');
 				const status = await client.developerStatus();
 				return { developerId: status.developerId ?? '' };
-			},
-			'host.pipeline.registerDeveloper': async (p) => {
-				const client = this.connectionManager.getClient();
-				if (!client) throw new Error('Not connected to server');
-				const res = await client.registerDeveloper(p.developerId);
-				return { developerId: typeof res.developerId === 'string' ? res.developerId : p.developerId };
 			},
 			// The New Pipeline form (plan §2.1, §9): the untitled document asks
 			// the name (the pipeline's id); the extension scaffolds
