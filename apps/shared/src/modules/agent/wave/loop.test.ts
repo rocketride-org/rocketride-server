@@ -312,6 +312,29 @@ test('with appFolder, a check_app by manifest id or name holds its app folder: i
 	assert.ok(at(events, 'check Nothing start') < at(events, 'write 0'), 'an id that names no app held nothing and ran alongside');
 });
 
+test('a call that timed out keeps holding the app folder it resolved to: a next-wave call naming the app by the same id is held back while it still runs', async () => {
+	const events: string[] = [];
+	const deploy = stub('deploy_app', async ({ n }) => {
+		events.push(`deploy ${String(n)} start`);
+		await sleep(80);
+		events.push(`deploy ${String(n)} end`);
+		return 'deployed';
+	});
+	const model = scripted([plan(['deploy_app', { app: 'local.daybook', n: 1 }]), plan(['deploy_app', { app: 'local.daybook', n: 2 }]), new Error('stop'), done('stopped')], true);
+	await loop(model, [deploy], { appFolder: async (ref) => (ref === 'local.daybook' ? 'daybook-ui' : null), timeoutMs: () => 10 });
+	await sleep(100);
+	assert.deepEqual(events, ['deploy 1 start', 'deploy 1 end'], 'the second deploy did not start while the first, past its limit, still ran');
+});
+
+test('a stop ends a wave whose app-folder lookup stalls: no call starts and the run returns', { timeout: 5000 }, async () => {
+	const controller = new AbortController();
+	const check = stub('check_app');
+	const model = scripted([plan(['check_app', { app: 'local.daybook' }]), done('checked')], true);
+	setTimeout(() => controller.abort(), 20);
+	await loop(model, [check], { appFolder: () => new Promise<string | null>(() => undefined), signal: controller.signal });
+	assert.equal(check.seen.length, 0, 'the check never started');
+});
+
 test('deploy_app waits for an earlier edit of its app in the wave, and publish_app waits for the deploy before it', async () => {
 	const events: string[] = [];
 	const edit = loggedEdit(events, () => sleep(20));

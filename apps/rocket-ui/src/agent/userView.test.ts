@@ -27,9 +27,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ConnectionManager, Documents, type LayoutNode, type RocketRideClient } from 'shell';
 import type { WatchStatus } from 'shared/tools/appdev';
+import { AGENT_ORIGIN } from 'shared/modules/agent/toolkits/filesystem';
+import { createDocs, destroyDocs } from '../docs';
+import { registerUntitledSave, saveUntitledCanvas } from '../surfaces/pipelines/canvasDocument';
 import { builderDocKey, parseBuilderDocKey, pickStoredApp, type StoredApp } from '../surfaces/preview/session/appStore';
 import { appModelUri, builderSession, findAgentOpenedSession, findDevSession, HELD_MESSAGE, holdAgentOpenedBuilder, WebDevSession } from '../surfaces/preview/session/devSession';
-import { createWorkspace } from '../surfaces/workspace/vfs/workspace';
+import { createWorkspace, storePathToVirtual, toScopedStorePath } from '../surfaces/workspace/vfs/workspace';
 import { createRocketAgentHost } from './agentHost';
 import { RunRecorder } from './appPage';
 import { builderUri, showBeside } from './userView';
@@ -399,4 +402,265 @@ test("a hidden preview's runs are stopped when it goes: one the app started thro
 	await app.use('users-own', true);
 	await runs.stopAll(win, builder, 1_000);
 	assert.deepEqual(stopped.sort(), ['builder:refused', 'preview:started']);
+});
+
+/** An in-memory store behind the file calls a workspace makes; a missing file fails as the server's does. */
+function storeClient(): RocketRideClient {
+	const files = new Map<string, string>();
+	const client = {
+		getAccountInfo: () => null,
+		fsListDir: async () => ({ entries: [] }),
+		fsReadString: async (path: string) => {
+			const text = files.get(path);
+			if (text === undefined) throw new Error(`File not found: ${path}`);
+			return text;
+		},
+		fsReadMany: async (paths: string[]) => paths.map((path) => (files.has(path) ? { ok: true, data: new TextEncoder().encode(files.get(path)) } : { ok: false })),
+		fsWriteString: async (path: string, text: string) => void files.set(path, text),
+		fsStat: async (path: string) => (files.has(path) ? { type: 'file' } : null),
+		fsDelete: async (path: string) => void files.delete(path),
+	};
+	return client as unknown as RocketRideClient;
+}
+
+/** A session's private parts a change and a build reach, standing in for the notification bus, Monaco and the preview shell. */
+type ChangeInner = SessionInner & { onFsChange(uri: string, origin: string): void; readSources(): Promise<Map<string, unknown>> };
+
+/** The store path the bus announces for a file of apps/daybook-ui in the active workspace. */
+function daybookStorePath(path: string): string {
+	const uri = toScopedStorePath(`.projects/.appdev/daybook-ui/${path}`);
+	assert.equal(storePathToVirtual(uri), `apps/daybook-ui/${path}`);
+	return uri;
+}
+
+test("D8: a builder the user opened adopts the user's own change live, holds a change the agent wrote with HELD_MESSAGE over the preview (and every change after it), and the user's Reload preview lets it in", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'd8' } });
+	const NO_DESCRIPTOR = /has no src\/AppDescriptor\.ts/;
+	const session = builderSession(client, 'daybook', 'daybook-ui', 'Daybook', { byFolder: false });
+	const statuses: WatchStatus[] = [];
+	session.subscribeWatch((status) => void statuses.push(status));
+	const inner = session as unknown as ChangeInner;
+	inner.monaco = {};
+	inner.previewWindow = fakePreview().win;
+	const last = (): WatchStatus => statuses[statuses.length - 1]!;
+	/** Announces a change to the app's App.tsx by `origin`, and reports whether a build ran for it. */
+	const change = async (origin: string): Promise<boolean> => {
+		const from = statuses.length;
+		inner.onFsChange(daybookStorePath('src/App.tsx'), origin);
+		await session.settled({ limitMs: 2_000 });
+		return statuses.slice(from).some((status) => status.state === 'building');
+	};
+
+	// step: the user's own change re-renders live, as before
+	assert.equal(await change('editor'), true, "the user's change built");
+	assert.match(JSON.stringify(last()), NO_DESCRIPTOR);
+	assert.deepEqual([session.agentOpened, session.adoptsExternalChanges, session.holdsAgentChanges, session.awaitingApproval], [false, true, false, false]);
+
+	// step: the agent's change is held: nothing built, and the preview area says so with Reload preview
+	assert.equal(await change(AGENT_ORIGIN), false, "the agent's change built nothing");
+	assert.deepEqual(last(), { state: 'error', reason: HELD_MESSAGE });
+	assert.deepEqual([session.agentOpened, session.adoptsExternalChanges, session.holdsAgentChanges, session.awaitingApproval], [false, false, true, true]);
+
+	// step: held, the user's next change builds nothing either (a build would read the agent's change with it),
+	// nor does a check's approved catch-up, nor a reload of the preview that is not the user's Reload preview
+	assert.equal(await change('editor'), false);
+	await session.catchUp({ force: true, confirm: async () => undefined });
+	await session.settled({ limitMs: 2_000 });
+	await session.attachPreview(fakePreview().win);
+	assert.deepEqual(last(), { state: 'error', reason: HELD_MESSAGE });
+	assert.equal(session.holdsAgentChanges, true);
+
+	// step: the user's Reload preview lets the agent's changes in: the reloaded preview builds the files, and the
+	// builder re-renders the user's changes live again
+	session.approveByUser();
+	assert.deepEqual([session.agentOpened, session.adoptsExternalChanges, session.holdsAgentChanges, session.awaitingApproval], [false, true, false, false]);
+	const from = statuses.length;
+	await inner.queueBuild();
+	assert.ok(statuses.slice(from).some((status) => status.state === 'building'), 'the reload built');
+	assert.match(JSON.stringify(last()), NO_DESCRIPTOR);
+	assert.equal(await change('editor'), true);
+	session.dispose();
+});
+
+test("D8: a builder opened by folder that the user made theirs with Reload preview (a create_app card's .rrapp link opens one) holds the agent's later changes the same way", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'd8-link' } });
+	const session = builderSession(client, 'daybook', 'daybook-ui', 'Daybook', { byFolder: true });
+	const inner = session as unknown as ChangeInner;
+	inner.monaco = {};
+	inner.previewWindow = fakePreview().win;
+	// step: opened by folder it starts held, with nothing built until the user's Reload preview
+	await inner.queueBuild();
+	assert.equal(session.awaitingApproval, true);
+	session.approveByUser();
+	await inner.queueBuild();
+	assert.deepEqual([session.agentOpened, session.adoptsExternalChanges, session.holdsAgentChanges], [false, true, false]);
+	// step: the agent's change after that is held
+	inner.onFsChange(daybookStorePath('src/App.tsx'), AGENT_ORIGIN);
+	await session.settled({ limitMs: 2_000 });
+	assert.deepEqual([session.holdsAgentChanges, session.awaitingApproval], [true, true]);
+	session.dispose();
+});
+
+test("D8: show_view on the user's own open builder shows it without adopting the agent's held change, and a check never borrows a builder that holds one", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'd8-show' } });
+	const session = builderSession(client, 'daybook', 'daybook-ui', 'Daybook', { byFolder: false });
+	const inner = session as unknown as ChangeInner;
+	inner.monaco = {};
+	inner.previewWindow = fakePreview().win;
+	inner.onFsChange(daybookStorePath('src/App.tsx'), AGENT_ORIGIN);
+	await session.settled({ limitMs: 2_000 });
+	assert.equal(session.holdsAgentChanges, true);
+	const host = createRocketAgentHost(client, ws, () => {});
+
+	// step: show_view finds the user's builder open by id and shows it: no builder of its own, no approval asked, still held
+	const docs = createDocs(null as never);
+	try {
+		docs.openStaticDocument(CHAT, 'Chat');
+		docs.openStaticDocument('tool:apps/daybook', 'Daybook');
+		const asked: string[] = [];
+		await host.showView(DAYBOOK, { conversationId: 'c1', confirmBuild: async () => void asked.push('boot') });
+		assert.equal(docs.getState().documents[BUILDER], undefined, 'show_view opened no builder by folder');
+		assert.deepEqual(asked, []);
+		assert.deepEqual([session.holdsAgentChanges, session.awaitingApproval], [true, true]);
+	} finally {
+		destroyDocs();
+	}
+
+	// step: a check's lease does not borrow it (what it would build is the agent's held change); here the hidden
+	// preview it boots instead cannot start, since node has no DOM
+	const lease = await host.leasePreview(DAYBOOK.app);
+	if (lease.ok) lease.release();
+	assert.equal(lease.ok, false, "the user's builder was not lent");
+	assert.equal(session.holdsAgentChanges, true, 'still held');
+	session.dispose();
+});
+
+test("a hidden preview's approved catch-up asks again when a module is made and deleted again while its build reads the files, so the build never runs a file the approval did not see", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'transient' } });
+	// step: the app's src/ is there before, so the made-and-deleted module is the only trace of the change
+	await ws.view.write('apps/daybook-ui/src/App.tsx', 'export default 1;\n', 'editor');
+	const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
+	const statuses: WatchStatus[] = [];
+	hidden.subscribeWatch((status) => void statuses.push(status));
+	const inner = hidden as unknown as ChangeInner;
+	inner.monaco = {};
+	inner.previewWindow = fakePreview().win;
+	// step: the first read takes in a module the agent makes and deletes again before the read ends
+	let reads = 0;
+	inner.readSources = async () => {
+		reads += 1;
+		if (reads > 1) return new Map();
+		await ws.view.write('apps/daybook-ui/src/sneak.ts', 'export const sneak = 1;\n', AGENT_ORIGIN);
+		await ws.view.delete('apps/daybook-ui/src/sneak.ts', AGENT_ORIGIN);
+		return new Map([['src/sneak.ts', { js: 'export const sneak = 1;' }]]);
+	};
+	const asked: string[] = [];
+	await hidden.catchUp({ force: true, confirm: async () => void asked.push('check') });
+	await hidden.settled({ limitMs: 2_000 });
+	// step: the catch-up's ask, the build's ask at its first read, and the ask again once the read was not what was approved
+	assert.deepEqual([asked.length, reads], [3, 2]);
+	assert.match(JSON.stringify(statuses[statuses.length - 1]), /has no src\/AppDescriptor\.ts/);
+	hidden.dispose();
+});
+
+test("a hidden preview's FIRST build (the boot) asks the folder's boot approval before it reads the files, reads again and asks again when the folder changed during the read, and builds nothing on a no", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'first-boot' } });
+	await ws.view.write('apps/daybook-ui/src/App.tsx', 'export default 1;\n', 'editor');
+	const boot = (confirm: () => Promise<void>): { hidden: WebDevSession; inner: ChangeInner; statuses: WatchStatus[] } => {
+		const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
+		hidden.confirmNextBuild(confirm);
+		const statuses: WatchStatus[] = [];
+		hidden.subscribeWatch((status) => void statuses.push(status));
+		const inner = hidden as unknown as ChangeInner;
+		inner.monaco = {};
+		return { hidden, inner, statuses };
+	};
+
+	// step: the agent edits the app while the boot reads it: the build reads again, under a fresh ask
+	const asked: string[] = [];
+	const edited = boot(async () => void asked.push('boot'));
+	let reads = 0;
+	edited.inner.readSources = async () => {
+		reads += 1;
+		if (reads === 1) await ws.view.write('apps/daybook-ui/src/App.tsx', 'export default 2;\n', AGENT_ORIGIN);
+		return new Map();
+	};
+	await edited.hidden.attachPreview(fakePreview().win);
+	await edited.hidden.settled({ limitMs: 2_000 });
+	assert.deepEqual([asked.length, reads], [2, 2], 'asked before each read');
+	assert.match(JSON.stringify(edited.statuses[edited.statuses.length - 1]), /has no src\/AppDescriptor\.ts/);
+	edited.hidden.dispose();
+
+	// step: a no builds nothing, and the watch says why
+	const refused = boot(async () => {
+		throw new Error('The user declined');
+	});
+	let read = false;
+	refused.inner.readSources = async () => {
+		read = true;
+		return new Map();
+	};
+	await refused.hidden.attachPreview(fakePreview().win);
+	await refused.hidden.settled({ limitMs: 2_000 });
+	assert.equal(read, false, 'nothing was read');
+	assert.deepEqual(refused.statuses[refused.statuses.length - 1], { state: 'error', reason: 'The user declined' });
+	refused.hidden.dispose();
+});
+
+test("a folder's Monaco models are lent only within one workspace: another team's same-named folder waits until that team's session lets go", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const models = new Map<string, object>();
+	const monaco = {
+		Uri: { parse: (text: string) => ({ toString: () => text }) },
+		editor: {
+			getModel: (uri: { toString(): string }) => models.get(uri.toString()) ?? null,
+			createModel: (text: string, _language: string, uri: { toString(): string }) => {
+				const model = { uri, getValue: () => text, setValue: () => undefined, onDidChangeContent: () => ({ dispose: () => undefined }), dispose: () => void models.delete(uri.toString()) };
+				models.set(uri.toString(), model);
+				return model;
+			},
+		},
+	};
+	const wire = (session: WebDevSession): object => {
+		(session as unknown as { monaco: unknown }).monaco = monaco;
+		return (session as unknown as { wireModel(path: string, text: string): object }).wireModel('src/App.tsx', 'export default 1;');
+	};
+	await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'models-a' } });
+	const teamA = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
+	wire(teamA);
+	await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'models-b' } });
+	const teamB = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook');
+	assert.throws(() => wire(teamB), /still open in another team's preview/);
+	teamA.dispose();
+	assert.ok(wire(teamB), "once team A's session let go, team B wires its own model");
+	teamB.dispose();
+	assert.equal(models.size, 0);
+});
+
+test('Ctrl+S on an untitled pipeline opens the Save As of the canvas on screen, not that of a split behind another tab; with none on screen, the newest', () => {
+	const opened: string[] = [];
+	let backShown = false;
+	const front = registerUntitledSave('Untitled-9.pipe', () => void opened.push('front'));
+	const back = registerUntitledSave('Untitled-9.pipe', () => void opened.push('back'), () => backShown);
+	assert.equal(saveUntitledCanvas('Untitled-9.pipe'), true);
+	backShown = true;
+	saveUntitledCanvas('Untitled-9.pipe');
+	assert.deepEqual(opened, ['front', 'back']);
+	front();
+	backShown = false;
+	saveUntitledCanvas('Untitled-9.pipe');
+	assert.deepEqual(opened, ['front', 'back', 'back'], 'no canvas on screen: the newest');
+	back();
+	assert.equal(saveUntitledCanvas('Untitled-9.pipe'), false);
 });

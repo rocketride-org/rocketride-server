@@ -41,6 +41,7 @@
 //                         store browser with real viewers)
 // =============================================================================
 
+import { appSlugOf } from 'rocketride';
 import type { Documents } from 'shell';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import { getDocs } from '../../../docs';
@@ -96,9 +97,12 @@ export async function openWorkspaceFile(path: string, opts: { appByFolder?: bool
 				console.log('[openWorkspaceFile] package.json has no appManifest.id:', `apps/${folder}/package.json`);
 				return false;
 			}
-			// step: a '/' in the id would read as another folder in the document key (parseBuilderDocKey)
-			if (m.id.includes('/')) {
-				console.log('[openWorkspaceFile] appManifest.id contains a "/", so the builder is not opened:', `apps/${folder}/package.json`, m.id);
+			// step: a '/' in the key's id part would read as another folder in the document key (parseBuilderDocKey).
+			// An open by folder keys on the id's slug (builderDocKey), as scanApps lists the app, so the slug decides
+			// there; an open by id keys on the id as written
+			const keyId = opts.appByFolder ? appSlugOf(m.id) : m.id;
+			if (!keyId || keyId.includes('/')) {
+				console.log('[openWorkspaceFile] appManifest.id has no slug or holds a "/" where the builder key reads it, so the builder is not opened:', `apps/${folder}/package.json`, m.id);
 				return false;
 			}
 			const name = typeof m.name === 'string' && m.name ? m.name : (pkg.name ?? m.id);

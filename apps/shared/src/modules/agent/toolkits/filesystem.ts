@@ -37,7 +37,7 @@
  */
 
 import { getMediaInfo } from '../../../utils/mediaTypes';
-import { isEnvFile } from '../../vfs/envFiles';
+import { envFileKind, isEnvFile } from '../../vfs/envFiles';
 import { sha256Hex } from '../../vfs/hash';
 import { ROCKETRIDE_ROOT, isReferencePath } from '../../vfs/referenceTree';
 import { StaleVersionError, StaleWriteError } from '../../vfs/stagedFileSystem';
@@ -118,6 +118,16 @@ const TEXT_EXTENSIONS = new Set(['ts', 'tsx', 'js', 'jsx', 'json', 'pipe', 'md',
 
 /** Why every file tool refuses a `.env` file (see isEnvFile in ../../vfs/envFiles). */
 export const ENV_REFUSAL = 'Credentials live in Agent Connections; the agent does not read or write .env files.';
+
+/**
+ * Why the file tools refuse `path` (isEnvFile), after "<op> refused: ": a credentials file (`.dev.vars`,
+ * `.netrc`) is named as one; every other `.env` file gets ENV_REFUSAL.
+ *
+ * @param path - The refused path, as the call or the folder listing gave it.
+ */
+export function envRefusal(path: string): string {
+	return envFileKind(path) === 'credentials' ? `${path} is a credentials file; credentials live in Agent Connections, and the agent does not read or write it.` : ENV_REFUSAL;
+}
 
 /** Folder checks before a move or delete: the most entries (files and folders) one walk lists. */
 const FOLDER_CHECK_MAX_ENTRIES = 5_000;
@@ -543,7 +553,8 @@ export class FilesystemTools extends AgentToolkit {
 
 	/** Refuses a call that names a `.env` file. Nothing has changed yet, so it is a RefusedError. */
 	private refuseEnv(op: string, ...paths: string[]): void {
-		if (paths.some(isEnvFile)) throw new RefusedError(`${op} refused: ${ENV_REFUSAL}`);
+		const env = paths.find(isEnvFile);
+		if (env !== undefined) throw new RefusedError(`${op} refused: ${envRefusal(env)}`);
 	}
 
 	/**
@@ -606,7 +617,7 @@ export class FilesystemTools extends AgentToolkit {
 		}
 		if (files === null) throw new RefusedError(`${op} refused: ${dir} is too large to check for ${checks} (more than ${FOLDER_CHECK_MAX_ENTRIES} entries, or folders nested more than ${FOLDER_CHECK_MAX_DEPTH} deep). ${instead} its files individually instead.`);
 		const env = files.find(isEnvFile);
-		if (env !== undefined) throw new RefusedError(`${op} refused: ${dir} holds ${env}. ${ENV_REFUSAL}`);
+		if (env !== undefined) throw new RefusedError(`${op} refused: ${dir} holds ${env}. ${envRefusal(env)}`);
 		return files;
 	}
 

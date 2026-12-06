@@ -48,7 +48,7 @@ import type { ChatAskAnswer, ChatAskCard, ChatAsking } from 'shell';
 
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { grantsFrom, type ApprovalPrefs, type ApprovalSettings, type Grant } from '../host';
-import { RefusedError, type ToolAct } from '../tools';
+import { RefusedError, type ToolAct, type UserTime } from '../tools';
 import type { RunRecord } from '../turn';
 import { brief, isJsonObject, messageOf, requireClient, type ClientGetter } from './common';
 import { AGENT_ORIGIN, agentMarkedUnder, markAgentPath } from './filesystem';
@@ -76,8 +76,11 @@ type MethodAt<M extends string> = M extends `${infer S extends SubClient}.${infe
 
 /** The display names a card uses. Each falls back to the id it was given, and waits at most LOOKUP_LIMIT_MS. */
 interface Names {
-	/** `Daybook (acme.daybook)`, or the id. */
-	app(appId: unknown): Promise<string>;
+	/**
+	 * `Daybook (acme.daybook)`, or the id. With `folder` (a folder-targeted act: a boot or a deploy) the name is
+	 * that folder's app's own, and the id alone when that folder has no name; never another folder's.
+	 */
+	app(appId: unknown, folder?: unknown): Promise<string>;
 	/** `Staging`, or the id. */
 	team(teamId: unknown): Promise<string>;
 	/** The deployed pipeline's name, or the project id. */
@@ -136,6 +139,11 @@ export interface ApprovalsOptions {
 	signal: AbortSignal;
 	/** Which pipeline runs this conversation started. Absent: none, so every call on a run asks, and Auto refuses it. */
 	runs?: RunOwnership;
+	/**
+	 * The run's tool clocks: a card asked from inside a running tool (confirmBoot) holds them while it waits
+	 * for the user, as an unsaved-changes question does, so the wait is not the tool's time. Absent: they run on.
+	 */
+	userTime?: UserTime;
 }
 
 // =============================================================================
@@ -522,10 +530,10 @@ const TOOL_LIST: Readonly<Record<string, Rule>> = {
 	delete_file: ask(async ([path]) => ({ title: `Delete ${text(path)}`, detail: "The turn's Undo can put it back." }), { grant: 'fileDeletes' }),
 	delete_folder: ask(async ([path]) => ({ title: `Delete the folder ${text(path)} and everything in it`, detail: 'There is no undo.' })),
 	// params are [appId, folder] (appTools.ts): the card names the exact folder that is packed. A folder whose id another folder also claims asks even under the grant (Approvals.rated)
-	deploy_app: ask(async ([appId, folder], n) => ({ title: `Deploy ${text(folder)} as a new version of ${await n.app(appId)}`, detail: 'The server builds it.' }), { grant: 'appDeploys' }),
+	deploy_app: ask(async ([appId, folder], n) => ({ title: `Deploy ${text(folder)} as a new version of ${await n.app(appId, folder)}`, detail: 'The server builds it.' }), { grant: 'appDeploys' }),
 	// params are [appId, folder] (Approvals.bootApproved): check_app and use_app run the app's code in a preview signed in as the user; one approval per folder
 	// holds for the turn until the agent changes anything under the folder. The grant never covers an app the agent wrote or deployed (Approvals.rated)
-	[BOOT_ACT]: ask(async ([appId, folder], n) => ({ title: `Run ${await n.app(appId)}'s code in a preview signed in as you`, detail: `The code in ${text(folder)} can run your pipelines, read your files and change your data.` }), { grant: 'appUse' }),
+	[BOOT_ACT]: ask(async ([appId, folder], n) => ({ title: `Run ${await n.app(appId, folder)}'s code in a preview signed in as you`, detail: `The code in ${text(folder)} can run your pipelines, read your files and change your data.` }), { grant: 'appUse' }),
 	// params are [appId, folder] (appCheck.ts): the boot approval above is its only card
 	check_app: FREE,
 	// params are [appId, folder] (showView.ts): the user's own builder; the boot approval above asks only for code the agent wrote or made (OPENS_USER_VIEW)
@@ -533,7 +541,7 @@ const TOOL_LIST: Readonly<Record<string, Rule>> = {
 	// params are [folder path] (appTools.ts): free; letting it through marks the folder as the agent's (Approvals.approve)
 	[CREATE_APP]: FREE,
 	// params are [appId, folder, ...action kinds] (appUse.ts actOf), after the boot approval above: a read (no kinds), or only waiting for text, changes nothing on the page, so it is free; a click, type, select or press asks
-	use_app: ask(async ([appId], n) => ({ title: `Use ${await n.app(appId)}`, detail: 'Rocket will click and type in its own copy of the app. Buttons run your real pipelines and can change your data.' }), {
+	use_app: ask(async ([appId, folder], n) => ({ title: `Use ${await n.app(appId, folder)}`, detail: 'Rocket will click and type in its own copy of the app. Buttons run your real pipelines and can change your data.' }), {
 		grant: 'appUse',
 		freeWhen: ([, , ...kinds]) => kinds.every((kind) => kind === 'wait_for'),
 	}),
@@ -799,13 +807,18 @@ function cardNames(client: ClientGetter, vfs: IWorkspaceFileSystem, signal: Abor
 		return (teams = new Map((await real.account.listTeams(org)).map((team) => [team.id, team.name])));
 	};
 	return {
-		app: (appId) =>
+		app: (appId, folder) =>
 			capped(
 				async () => {
+					const apps = await readApps(vfs, () => false);
+					// a folder-targeted act names its folder's own app: another folder may share the id, and its name must not stand for this one
+					if (typeof folder === 'string') {
+						const own = apps.find((app) => normPath(app.path) === normPath(folder));
+						return own?.name ? `${own.name} (${text(appId)})` : text(appId);
+					}
 					// a rail verb names the app by its registry id (`<developerId>.<slug>`), the manifest by its slug. The
 					// exact id first: another folder may share the slug, and its name must not stand for this app's
 					const slug = typeof appId === 'string' ? appSlugOf(appId) : '';
-					const apps = await readApps(vfs, () => false);
 					const found = apps.find((app) => app.id === appId) ?? apps.find((app) => slug !== '' && appSlugOf(app.id) === slug);
 					return found?.name ? `${found.name} (${text(appId)})` : text(appId);
 				},
@@ -872,8 +885,14 @@ export class Approvals {
 	 * @throws The refusal the model reads: blocked, declined, or not answered.
 	 */
 	async approve(act: ToolAct, run: () => Promise<string>): Promise<() => Promise<string>> {
+		// step: a submit that lands on a live run it did not start is asked as that send, but the call is still the
+		// submit, which starts a run of its pipeline when the live run's configuration differs: so the code ask of
+		// the submit (an agent-written file, an app's pipe) rides on the send's card, built from the submit's params
 		const send = await this.foreignSend(act);
-		if (send) return this.approve(send, run);
+		if (send) {
+			const code = runsCode(act.name, act.params, this.o.vfs);
+			return this.decide(send, run, code ? { ...code, card: (_params, n) => code.card(act.params, n) } : undefined);
+		}
 		// step: a tool that runs an app's code in a preview signed in as the user needs that folder's boot approval first
 		await this.bootApproved(act);
 		const go = await this.decide(act, run);
@@ -906,7 +925,7 @@ export class Approvals {
 	 * @throws The refusal approve() throws for the boot: declined, not answered, or no chat to ask in.
 	 */
 	confirmBoot(tool: string, appId: string, folder: string): Promise<void> {
-		return this.bootApproved({ name: tool, params: [appId, folder] });
+		return this.bootApproved({ name: tool, params: [appId, folder] }, true);
 	}
 
 	/**
@@ -926,9 +945,15 @@ export class Approvals {
 		return true;
 	}
 
-	/** approve() past the foreign send and the boot: the card, or Auto or the grant. */
-	private async decide(act: ToolAct, run: () => Promise<string>): Promise<() => Promise<string>> {
-		const rule = await this.rated(act);
+	/**
+	 * approve() past the foreign send and the boot: the card, or Auto or the grant.
+	 *
+	 * @param code - The code ask of the submit a foreign send stands for (approve), put on top of the act's rule.
+	 * @param inTool - Asked from inside a running tool (confirmBoot): the card's wait holds the tool clocks (userTime).
+	 */
+	private async decide(act: ToolAct, run: () => Promise<string>, code?: CodeAsk, inTool = false): Promise<() => Promise<string>> {
+		const rated = await this.rated(act);
+		const rule = code ? onTopOf(rated, code) : rated;
 		if (rule === FREE) return run;
 		if (rule.tier === 'never') throw new Error(blocked(act.name, rule.why));
 		// step: Auto, or a grant, lets an ask through; on a pipeline run only when this conversation started it. Auto refuses any other run; a grant asks
@@ -966,7 +991,8 @@ export class Approvals {
 		});
 		let answer: ChatAskAnswer;
 		try {
-			answer = await untilStopped(asking.answer, this.o.signal);
+			const answered = untilStopped(asking.answer, this.o.signal);
+			answer = await (inTool && this.o.userTime ? this.o.userTime.during(answered) : answered);
 		} finally {
 			off?.();
 		}
@@ -998,12 +1024,14 @@ export class Approvals {
 	 * show_view opens the user's own builder, so it asks only for code the agent wrote or made
 	 * (OPENS_USER_VIEW, agentMade). One approval of the BOOT_ACT holds for the folder for the rest of the
 	 * turn, until the agent writes, edits, renames or deletes anything under it (agentChangedSince); then
-	 * the next call asks again. The stamp is taken before the card, so a change while it waits asks again
-	 * next time too.
+	 * the next call asks again. The stamp is taken before the card, and once the card is answered the folder
+	 * is checked against it again, so a change while it waits asks again before this call returns, for the
+	 * call that asked and every call that shared its card.
 	 *
+	 * @param inTool - Asked from inside a running tool (confirmBoot): waiting on a card holds the tool clocks.
 	 * @throws The refusal approve() throws for the boot: declined, not answered, or no chat to ask in.
 	 */
-	private async bootApproved(act: ToolAct): Promise<void> {
+	private async bootApproved(act: ToolAct, inTool = false): Promise<void> {
 		if (!BOOT_TOOLS.has(act.name)) return;
 		const [appId, folder] = act.params;
 		if (typeof folder !== 'string' || !normPath(folder)) throw new Error(`${act.name} names no app folder, so it can't ask to run the app's code.`);
@@ -1016,10 +1044,16 @@ export class Approvals {
 		const now = this.booted.get(key);
 		if (now && !agentChangedSince(this.o.vfs, key, now)) return;
 		this.booted.delete(key);
+		// step: a card already waiting for the folder is shared, but it approves the folder as it was when it
+		// was asked: once it is answered, each caller (the one that asked it too) checks the folder again, so
+		// an agent change that landed while it waited asks again before the build reads it
 		const waiting = this.booting.get(key);
-		if (waiting) return waiting;
+		if (waiting) {
+			await (inTool && this.o.userTime ? this.o.userTime.during(waiting) : waiting);
+			return this.bootApproved(act, inTool);
+		}
 		const stamp = folderStamp(this.o.vfs, key);
-		const done = this.decide({ name: BOOT_ACT, params: [appId, key] }, async () => '')
+		const done = this.decide({ name: BOOT_ACT, params: [appId, key] }, async () => '', undefined, inTool)
 			.then(() => {
 				this.booted.set(key, stamp);
 			})
@@ -1027,7 +1061,8 @@ export class Approvals {
 				if (this.booting.get(key) === done) this.booting.delete(key);
 			});
 		this.booting.set(key, done);
-		return done;
+		await done;
+		return this.bootApproved(act, inTool);
 	}
 
 	/** Marks an app the agent deployed (deploy_app's act names its manifest id), for the rest of the session. */
@@ -1061,7 +1096,8 @@ export class Approvals {
 	/**
 	 * The other app folders whose manifest id has the slug of `appId`, besides `folder` (deploy_app's act
 	 * params): each would be shipped over by a deploy of `folder`. A folder or id that is not text, or apps
-	 * that can't be listed, count as claimed (`['another folder']`), so the deploy asks.
+	 * that can't be listed, count as claimed (`['another folder']`), so the deploy asks; so does another
+	 * folder whose package.json could not be read, since it may claim the slug.
 	 */
 	private async otherClaimants(appId: unknown, folder: unknown): Promise<string[]> {
 		const slug = typeof appId === 'string' ? appSlugOf(appId) : '';
@@ -1069,7 +1105,7 @@ export class Approvals {
 		const own = normPath(folder);
 		try {
 			const apps = await readApps(this.o.vfs, () => false);
-			return apps.filter((app) => app.id !== undefined && appSlugOf(app.id) === slug && normPath(app.path) !== own).map((app) => app.path);
+			return apps.filter((app) => normPath(app.path) !== own && (app.unreadable === true || (app.id !== undefined && appSlugOf(app.id) === slug))).map((app) => app.path);
 		} catch (err) {
 			console.log(`[agent] the apps could not be listed, so another folder may claim ${text(appId)}: ${messageOf(err)}`);
 			return ['another folder'];

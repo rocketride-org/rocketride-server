@@ -73,7 +73,7 @@ const MARKERS_LOAD_LIMIT_MS = 10_000;
 const NOT_CHECKED = 'Not checked: the run stopped before a check passed after the last change.';
 
 /** Why an App Builder show_view opened builds nothing new once the turn that opened it has ended: no chat to ask its boot approval in. */
-const SHOWN_BUILDER_ENDED = "The turn that opened this App Builder has ended, so it runs no newer code of the app. Close it and open the app from the Apps list to run the app's current files.";
+const SHOWN_BUILDER_ENDED = "The turn that opened this App Builder has ended, so it runs no newer code of the app. Use Reload preview in this builder to run the current files of its folder.";
 
 /** A path inside an app: the app's folder under `apps/`, then at least one more segment. */
 const APP_PATH = /^apps\/([^/]+)\/./;
@@ -184,8 +184,8 @@ function validateSummary(v: SaveValidation): string {
  * Every check result the run saw, and the finish rule the loop asks before it
  * accepts an answer. Only tool results write to it. Per target:
  * - A changed app needs a passing check_app in a wave after its last change. A
- *   failed, errored or late check_app leaves it unchecked; a step that did not
- *   run counts as a pass.
+ *   failed, errored or late check_app leaves it unchecked, and so does one
+ *   whose types or build step did not run (see reportPassed).
  * - A changed pipeline must not have failed validate on its latest save (every
  *   save validates; a node with no usable connection fails it). Delete drops
  *   it; rename carries its result.
@@ -523,8 +523,11 @@ export async function runAgent(request: string, callback: (type: string, content
 	const ledger = new RunLedger(options.runs ?? [], { client, scopeKey, currentScope: () => currentScope() ?? '', conversationId: options.conversationId ?? '', terminate });
 	// step: the run's approvals; the toolkits and the save hook below get its checked client,
 	// and every card it shows is redacted on its way to the chat
+	// step: the run's tool clocks, which a question to the user holds: an unsaved-changes question, and a boot
+	// card a check, a use or a shown builder asks while it builds (Approvals.confirmBoot)
+	const userTime = new UserTime();
 	const { ask } = options;
-	const approvals = new Approvals({ client, vfs, ask: ask && ((card) => ask(redactCard(card, shown))), settings: host.approvals?.run, signal: options.signal, runs: ledger });
+	const approvals = new Approvals({ client, vfs, ask: ask && ((card) => ask(redactCard(card, shown))), settings: host.approvals?.run, signal: options.signal, runs: ledger, userTime });
 	const afterSave = async (path: string): Promise<string> => {
 		const appFile = APP_TYPESCRIPT_FILE.exec(path);
 		if (appFile) return typesNote(vfs, markers, appFile[1], appFile[2], hide);
@@ -537,7 +540,6 @@ export async function runAgent(request: string, callback: (type: string, content
 	// step: the toolkits in mount order; one file toolkit per run, so reads never carry over. An
 	// unsaved-changes question pauses tool time limits and closes as Keep mine when the run ends
 	const editor = host.editor?.bind(host);
-	const userTime = new UserTime();
 	const runEnded = new AbortController();
 	const endOnStop = (): void => runEnded.abort();
 	options.signal.addEventListener('abort', endOnStop, { once: true });

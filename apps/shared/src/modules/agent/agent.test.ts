@@ -43,7 +43,7 @@ import { openChatModel, providersOf, readModelOffers } from './modelEngine';
 import type { AgentSessionFile } from './sessions';
 import { FilesystemTools } from './toolkits/filesystem';
 import type { UndoRecord } from './toolkits/undo';
-import { CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, ownName, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport } from './turn';
+import { CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, ownName, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
 
 // =============================================================================
 // HELPERS
@@ -523,6 +523,22 @@ test("ask_user kind connection ends the turn on the connection card naming the n
 			[OPEN_CONNECTIONS, 'Choose connections'],
 			[CONTINUE, 'Continue'],
 		]
+	);
+});
+
+test("a saved turn whose request is of a kind no longer asked (ask_user's old variable) still shows Continue, with where credentials live now, disabled once answered", () => {
+	const saved = { kind: 'variable', id: 'v1', question: 'Set ROCKETRIDE_OPENAI_KEY in Variables, then press Continue.', variable: 'ROCKETRIDE_OPENAI_KEY' } as unknown as NonNullable<TurnResult['request']>;
+	const base = { outcome: 'needs_input', files: [], checks: [], finalText: saved.question, request: saved } as unknown as TurnResult;
+	const card = turnCard(base);
+	assert.deepEqual(card.lines, ['Credentials now live in Agent Connections: choose one there for the agent or the node that needs it, then press Continue.']);
+	assert.deepEqual(
+		card.actions?.map((action) => [action.id, action.label, action.disabled ?? false]),
+		[[CONTINUE, 'Continue', false]]
+	);
+	const answered = turnCard({ ...base, request: { ...saved, answeredBy: 'user' } } as TurnResult);
+	assert.deepEqual(
+		answered.actions?.map((action) => action.disabled ?? false),
+		[true]
 	);
 });
 

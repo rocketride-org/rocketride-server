@@ -67,12 +67,14 @@ export interface CheckReport {
 }
 
 /**
- * Whether a report counts as passing. A step that did not run is not a
- * failure; only a step that ran and failed is. The finish rule
- * (run.ts appChecked) reads this; the tool result reads reportVerdict.
+ * Whether a report counts as passing: no step failed and every required step
+ * (types and build, see REQUIRED_STEPS) ran. A required step that did not run
+ * is not a pass, so its app stays unchecked; an advisory step (runtime,
+ * console) that did not run does not block. The finish rule (run.ts
+ * appChecked) reads this; the tool result reads reportVerdict.
  */
 export function reportPassed(report: CheckReport): boolean {
-	return report.evidence.every((e) => e.status !== 'fail');
+	return reportVerdict(report) === 'passed';
 }
 
 /** What a report says as a whole. */
@@ -468,8 +470,8 @@ const TYPESCRIPT_FILE = /\.tsx?$/;
 
 /** The timings of the app checker. */
 export interface AppCheckOptions {
-	/** The build step's timings (defaults: 60 000, 300 and 1500 ms). */
-	build?: AppBuildOptions;
+	/** The build step's timings (defaults: 60 000, 300 and 1500 ms). Its approval is confirmBuild and its stop is signal, below. */
+	build?: Omit<AppBuildOptions, 'confirm' | 'signal'>;
 	/** How long Monaco's markers must be quiet, and the longest the wait runs, in milliseconds (defaults: 1500 and 10 000). */
 	types?: { quietMs?: number; maxMs?: number };
 	/** Aborted when the user stops the run: the marker settle and the build wait end at once. */
@@ -480,7 +482,7 @@ export interface AppCheckOptions {
 	 * Where a check gets its preview. A run passes use_app's leaseForCheck, which can lend the turn's page
 	 * of the app. Absent: the host's leasePreview.
 	 */
-	lease?: (app: PreviewApp, signal?: AbortSignal) => Promise<PreviewLease>;
+	lease?: (app: PreviewApp, signal?: AbortSignal, confirm?: () => Promise<void>) => Promise<PreviewLease>;
 	/**
 	 * The boot approval again (Approvals.confirmBoot), right before a preview builds the app's current files:
 	 * before a preview is leased (a hidden one builds as it boots), and inside the rebuild once the changes
@@ -514,6 +516,20 @@ async function typeScriptFiles(vfs: IWorkspaceFileSystem, dir: string, base = ''
 // =============================================================================
 // STEPS
 // =============================================================================
+
+/** Type evidence read before an app's TypeScript files changed under the check: it may not describe the code the rebuild built. */
+const CHANGED_DURING_CHECK: CheckEvidence = {
+	step: TYPES_STEP,
+	ran: TYPES_RAN,
+	output: "The app's TypeScript files changed while the check ran, after their types were read, so the types may not match the code that was built. Run check_app again.",
+	status: 'not_run',
+	summary: 'types not checked: the files changed during the check',
+};
+
+/** The app's TypeScript files and each one's version in the workspace view, as one comparable text: which code a check read. */
+async function typeScriptRevision(vfs: IWorkspaceFileSystem, appPath: string): Promise<string> {
+	return (await typeScriptFiles(vfs, appPath)).map((file) => `${file}@${vfs.version(`${appPath}/${file}`)}`).join('\n');
+}
 
 /** The app's type evidence; `not_run` when the editor is missing, did not load, or holds none of its files. */
 async function typesStep(app: AppEntry, markers: () => Promise<MarkerSource | null>, settle: { quietMs?: number; maxMs?: number; signal?: AbortSignal } | undefined, files: string[], hide: (text: string) => string): Promise<CheckEvidence> {
@@ -559,12 +575,18 @@ async function checkApp(host: AgentHost, markers: () => Promise<MarkerSource | n
 	const appId = app.id;
 	const confirm = opts.confirmBuild ? (): Promise<void> => opts.confirmBuild?.(appId, app.path) ?? Promise.resolve() : undefined;
 	await confirm?.();
-	const lease = await (opts.lease ?? ((a, s) => host.leasePreview(a, s)))({ id: app.id, folder: app.folder, name: app.name ?? app.folder }, opts.signal);
+	// step: a preview booted for the check asks the same approval at its first build's read (U17)
+	const lease = await (opts.lease ?? ((a, s, c) => host.leasePreview(a, s, c)))({ id: app.id, folder: app.folder, name: app.name ?? app.folder }, opts.signal, confirm);
 	try {
-		// step: the lease's session has loaded the app's files as models, which the types step reads
+		// step: the lease's session has loaded the app's files as models, which the types step reads. The rebuild
+		// reads the files again, later (after an approval card, maybe), so the TypeScript files' revision is taken
+		// before the types and compared once the build is in: a change between the two means the types may not
+		// describe the code that was built, and they count as not checked
+		const before = await typeScriptRevision(host.vfs, app.path);
 		const types = await typesStep(app, markers, { ...opts.types, signal: opts.signal }, files, hide);
 		const build = lease.ok ? await appBuildEvidence(lease.session, { ...opts.build, signal: opts.signal, confirm }, hide) : [notRun('build', BUILD_RAN, previewFailedOutput(hide(lease.why)), `build not checked: ${brief(hide(lease.why))}`)];
-		return [types, ...build];
+		const moved = types.status !== 'not_run' && lease.ok && (await typeScriptRevision(host.vfs, app.path)) !== before;
+		return [moved ? CHANGED_DURING_CHECK : types, ...build];
 	} finally {
 		if (lease.ok) lease.release();
 	}
@@ -581,6 +603,10 @@ async function checkApp(host: AgentHost, markers: () => Promise<MarkerSource | n
  *   `error` that no `building`/`installing` follows within `settleMs`.
  * - Every feed replays its backlog on subscribe; the replay is dropped so an earlier build is never this
  *   result. A rebuild that never starts a build times out as `not_run`.
+ * - While the boot approval is asked again (`confirm`), the requested build has not read the files yet: a
+ *   build already running that ends meanwhile is not this result, and the wait does not run. Once approved,
+ *   the wait starts over, so an approved rebuild that never starts still times out. A refusal is the
+ *   result at once (`not_run`), however the session reports it.
  * - A hot refresh reports `ok` with no `building` and can land mid-build, so it is never the result.
  * - No settle within `buildWaitMs` is `not_run`, not `fail`: the app may be fine.
  * - Runtime errors are error rows from this rebuild's first `building` until `runtimeGraceMs` after it
@@ -688,10 +714,17 @@ async function appBuildEvidence(session: AgentDevSession, opts: AppBuildOptions,
 	let building = false;
 	// step: whether any build status has come in since the replay, for naming a timeout
 	let started = false;
+	// step: false until the boot approval (when one is asked) is given, and while it is asked again: the requested
+	// build has not read the files yet, so a build already running that settles then is not this check's result
+	let approved = opts.confirm === undefined;
 
 	try {
 		const outcome = await new Promise<BuildOutcome>((resolve) => {
-			capTimer = setTimeout(() => resolve({ kind: 'timeout', started }), buildWaitMs);
+			const startWait = (): void => {
+				clearTimeout(capTimer);
+				capTimer = setTimeout(() => resolve({ kind: 'timeout', started }), buildWaitMs);
+			};
+			startWait();
 			// a run stopped during the types step asks for no rebuild
 			if (opts.signal?.aborted) return resolve({ kind: 'stopped' });
 			opts.signal?.addEventListener('abort', () => resolve({ kind: 'stopped' }), { once: true });
@@ -708,8 +741,9 @@ async function appBuildEvidence(session: AgentDevSession, opts: AppBuildOptions,
 			);
 			stops.push(
 				session.subscribeWatch((status) => {
-					// step: a hot refresh lands mid-build with no building before it; it is no build result
-					if (replaying || status.target === HOT_REFRESH_TARGET) return;
+					// step: a hot refresh lands mid-build with no building before it; it is no build result, and nor
+					// is anything while the approval is asked again, since the requested build has not read the files
+					if (replaying || !approved || status.target === HOT_REFRESH_TARGET) return;
 					// step: an ok or error stands only if no new build starts within settleMs; a queued rebuild starts right after the running one
 					if (status.state === 'ok' || status.state === 'error') {
 						started = true;
@@ -723,9 +757,27 @@ async function appBuildEvidence(session: AgentDevSession, opts: AppBuildOptions,
 				})
 			);
 			replaying = false;
+			// step: the approval wait is the user's, not the build's: the wait stops while it is asked and starts
+			// over once it is given; a build that settled meanwhile is not the requested one; a no ends the check
+			const ask = opts.confirm;
+			const confirm = ask
+				? async (): Promise<void> => {
+						approved = false;
+						clearTimeout(capTimer);
+						clearTimeout(quietTimer);
+						try {
+							await ask();
+						} catch (err) {
+							resolve({ kind: 'unstarted', message: messageOf(err) });
+							throw err;
+						}
+						approved = true;
+						startWait();
+					}
+				: undefined;
 			// step: its promise is no signal, because a rebuild that only queues resolves at once
 			Promise.resolve()
-				.then(() => session.rebuild(opts.confirm))
+				.then(() => session.rebuild(confirm))
 				.catch((err: unknown) => resolve({ kind: 'unstarted', message: messageOf(err) }));
 		});
 

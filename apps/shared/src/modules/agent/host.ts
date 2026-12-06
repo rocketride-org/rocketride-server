@@ -282,8 +282,10 @@ export interface AgentHost {
 	 *
 	 * @param app - The app to preview: its manifest id, its folder under apps/ and its display name.
 	 * @param signal - Aborted when the user stops the run; a boot still under way gives up.
+	 * @param confirm - The folder's boot approval again, which a hidden preview's first build asks right
+	 *   before it reads the files, re-reading them (and asking again) when the folder changed meanwhile.
 	 */
-	leasePreview(app: PreviewApp, signal?: AbortSignal): Promise<PreviewLease>;
+	leasePreview(app: PreviewApp, signal?: AbortSignal, confirm?: () => Promise<void>): Promise<PreviewLease>;
 	/**
 	 * Opens the agent's own copy of an app: always a new hidden preview, never the user's. use_app reads
 	 * and acts on it. It lives until `lifetime` aborts and then closes itself, which holds for a boot still
@@ -292,9 +294,12 @@ export interface AgentHost {
 	 * @param opts.lifetime - The turn's end (`runEnded` in run.ts), never the Stop-only signal: a page tied
 	 *   to Stop would outlive every turn that finishes normally.
 	 * @param opts.conversationId - The chat whose live view shows the copy.
+	 * @param opts.confirm - The folder's boot approval again, which the copy's first build asks right before
+	 *   it reads the app's files, re-reading them (and asking again) when the folder changed while it read; a
+	 *   rejection builds nothing. Every later build asks it through AppPage.use.
 	 * @throws When the preview could not start (the message says why) or the team changed.
 	 */
-	openAppPage?(app: PreviewApp, opts: { lifetime: AbortSignal; conversationId: string }): Promise<AppPage>;
+	openAppPage?(app: PreviewApp, opts: { lifetime: AbortSignal; conversationId: string; confirm?: () => Promise<void> }): Promise<AppPage>;
 	/**
 	 * The chat's view of the agent's copies of apps, for the chat's UI. A run never reads it. Hosts that
 	 * open no app pages leave it out, and the chat shows no live view.

@@ -129,15 +129,16 @@ async function firstBuild(app: PreviewApp, ws: Workspace, limitMs: number): Prom
 
 /**
  * The user's own builder document already showing the app's folder, opened by id (the Apps list, the
- * Explorer): open, with a session of that folder that re-renders on its own, which only a builder the user
- * opened has. Null when there is none, and show_view opens the folder's own (by folder).
+ * Explorer): open, with a session of that folder the agent did not open. Showing it adopts nothing: such a
+ * session holds every change the agent wrote until the user's Reload preview (holdsAgentChanges). Null
+ * when there is none, and show_view opens the folder's own (by folder).
  */
 function usersBuilder(docs: Documents, app: PreviewApp, ws: Workspace): string | null {
 	const slug = appSlugOf(app.id);
 	const uri = builderUri(slug);
 	if (docs.getState().documents[uri] === undefined) return null;
 	const session = findDevSession(slug, ws.view, app.folder);
-	return session && !session.agentOpened && session.adoptsExternalChanges && session.appId === slug ? uri : null;
+	return session && !session.agentOpened && session.appId === slug ? uri : null;
 }
 
 // =============================================================================
@@ -153,7 +154,8 @@ export function agentDevSession(session: WebDevSession): AgentDevSession {
 			return session.previewAttached;
 		},
 		// step: a hidden preview adopts no change on its own, so the check's rebuild first waits for the changes
-		// being read in, and asks the boot approval again (confirm) right before it reads them
+		// being read in, and asks the boot approval again (confirm) right before it reads them; the build then
+		// asks once more at its read and compares the folder after it, so a later edit is never built unasked
 		rebuild: (confirm) => session.catchUp({ force: true, confirm }),
 		subscribeConsole: (l) => session.subscribeConsole(l),
 		subscribeErrors: (l) => session.subscribeErrors(l),
@@ -284,14 +286,16 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 			return session ? agentDevSession(session) : null;
 		},
 		// step: the user's attached preview when there is one, else a hidden one that lives only for the check
-		leasePreview: async (app, signal) => {
+		leasePreview: async (app, signal, confirm) => {
 			if (!current()) return { ok: false, why: 'the team changed while the check was starting' };
 			// step: by folder too: two folders may share a manifest id, and the check must build the folder it names
 			const open = findDevSession(app.id, ws.view, app.folder);
-			if (open?.previewAttached) return { ok: true, session: agentDevSession(open), release: () => {} };
+			// step: not a user's builder holding the agent's changes: it builds nothing of them until the user's Reload preview
+			if (open?.previewAttached && !open.holdsAgentChanges) return { ok: true, session: agentDevSession(open), release: () => {} };
 			try {
 				const runs = new RunRecorder();
-				const hidden = await bootHiddenPreview(client, app, { signal, onDevReady: (win) => runs.watch(win) });
+				// step: its first build asks the check's boot approval at its read, as the check's rebuild does after
+				const hidden = await bootHiddenPreview(client, app, { signal, onDevReady: (win) => runs.watch(win), confirm });
 				// the runs are stopped before the frame goes, so the preview's own connection can stop what it started
 				const release = (): void => void runs.stopAll(hidden.frame.contentWindow, client, STOP_RUNS_LIMIT_MS).finally(hidden.dispose);
 				return { ok: true, session: agentDevSession(hidden.session), release };
@@ -309,7 +313,8 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		// agent's later edits and asks the folder's boot approval before any build from the files, its first
 		// included (holdAgentOpenedBuilder, keyed by folder, so a split's or a re-scan's new session is held
 		// too), and the call returns once its first build settled, so an edit planned after it in the same step
-		// is held back too. A builder the user already had open on that folder is left as it is.
+		// is held back too. A builder the user already had open on that folder is shown as it is: it holds the
+		// agent's changes until the user's Reload preview (WebDevSession.holdsAgentChanges), so showing it adopts none.
 		showView: async (view, { conversationId, confirmBuild }) => {
 			if (!current()) throw new Error('the team changed before the view opened');
 			const docs = getDocs();

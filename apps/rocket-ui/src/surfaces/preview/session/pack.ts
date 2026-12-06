@@ -38,7 +38,7 @@
 
 import { zipSync } from 'fflate';
 import type { RocketRideClient } from 'shell';
-import { isEnvFile } from 'shared/modules/vfs/envFiles';
+import { envFileKind } from 'shared/modules/vfs/envFiles';
 import { appPath } from './appStore';
 import { getWorkspace, type Workspace } from '../../workspace/vfs/workspace';
 
@@ -70,9 +70,11 @@ export async function packAppSource(client: RocketRideClient, folder: string, ws
 			if (entry.type === 'dir') {
 				if (!SKIP_DIRS.has(entry.name)) await walk(childRel);
 			} else if (entry.name !== '.dirmarker') {
-				// step: a .env file is never deployed; the pack stops rather than leave it behind silently
+				// step: a .env or credentials file is never deployed; the pack stops rather than leave it behind silently
 				const path = `apps/${folder}/${childRel}`;
-				if (isEnvFile(path)) throw new Error(`${path} is a .env file: deploys never include .env files. Credentials live in Agent Connections; remove the file from the app folder.`);
+				const kind = envFileKind(path);
+				if (kind === 'credentials') throw new Error(`${path} is a credentials file: uploads never include it. Remove it or add it to .gitignore. Credentials live in Agent Connections.`);
+				if (kind === 'env') throw new Error(`${path} is a .env file: deploys never include .env files. Credentials live in Agent Connections; remove the file from the app folder.`);
 				paths.push(childRel);
 			}
 		}

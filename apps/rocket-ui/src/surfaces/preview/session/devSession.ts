@@ -62,6 +62,7 @@ import type { editor as MonacoEditorNs } from 'monaco-editor';
 import { ConnectionManager } from 'shell';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
+import { AGENT_ORIGIN } from 'shared/modules/agent/toolkits/filesystem';
 import { getWorkspace, storePathToVirtual, type Workspace } from '../../workspace/vfs/workspace';
 import type { RocketRideClient, ShellNotification } from 'shell';
 import type { ConsoleRow, AppErrorRow, WatchStatus } from 'shared/tools/appdev';
@@ -155,6 +156,13 @@ function dropEmits(uri: string): void {
 
 /** Live claims per model URI. */
 const modelRefs = new Map<string, number>();
+
+/**
+ * The workspace view whose sessions claim each model URI. Monaco is page-wide and the URI names only the
+ * folder, so another team's workspace may have a folder of the same name; its sessions (a hidden preview
+ * still closing after a team switch) must never lend their models, which hold that team's files.
+ */
+const modelViews = new Map<string, Workspace['view']>();
 
 /** The page's one TS setup, shared by every session while any is open. */
 let sharedTsSetup: { handle: TypescriptSetupHandle; refs: number } | null = null;
@@ -305,7 +313,11 @@ export function isAgentOpenedBuilder(view: Workspace['view'], folder: string): b
 	return agentOpenedFolder(view, folder) !== undefined;
 }
 
-/** What a held builder shows when it has no approval to ask for a build from the files; the preview area offers the Reload preview action beside it. */
+/**
+ * What a held builder shows when it has no approval to ask for a build from the files, and what a builder
+ * the user opened shows once it holds a change the agent wrote (holdsAgentChanges); the preview area offers
+ * the Reload preview action beside it.
+ */
 export const HELD_MESSAGE = 'Rocket changed this app. Reload preview to run it.';
 
 // =============================================================================
@@ -455,6 +467,13 @@ export class WebDevSession {
 	private approvedBuild: ApprovedBuild | null = null;
 	/** Whether this is a session of a builder the agent opened (the constructor's `agentOpened`) not yet made the user's (approveByUser). */
 	private held: boolean;
+	/**
+	 * Set on a session that re-renders on its own (the user's) when a change the agent wrote arrives
+	 * (origin AGENT_ORIGIN): from then on it adopts no change on its own and builds nothing from the files
+	 * (HELD_MESSAGE) until the user's own Reload preview (approveByUser). The user's own changes before it
+	 * re-render live as always.
+	 */
+	private heldForUser = false;
 	/** Set when a held build from the files stopped with no approval and the preview shows no build; cleared by the next build. */
 	private awaiting = false;
 	/** The boot approval a catch-up was given, which the build it starts asks again right before it reads the files (confirmFiles). */
@@ -507,7 +526,8 @@ export class WebDevSession {
 	 *   change is always read into the models; false only holds back the hot swap and the rebuild, so the
 	 *   preview keeps running the code it was approved with until catchUp() is called, a reload of the
 	 *   preview included (attachPreview links the last approved build again). The agent's hidden preview
-	 *   passes false; the user's own preview keeps the default. `agentOpened`: a session of a builder the
+	 *   passes false; the user's own preview keeps the default, but holds a change the agent wrote until
+	 *   the user's Reload preview (holdsAgentChanges). `agentOpened`: a session of a builder the
 	 *   agent opened (a document opened by folder, builderSession). It adopts no change on its own whatever
 	 *   `adoptExternalChanges` says, links its folder's last approved build when there is one, and asks the
 	 *   folder's boot approval right before any build reads the files, the first one included.
@@ -643,8 +663,9 @@ export class WebDevSession {
 			this.pushConsole('warn', `[hmr] Fast Refresh unavailable — falling back to remounts: ${err instanceof Error ? err.message : String(err)}`);
 		}
 		// step: a reload of a session that does not re-render on its own links the last approved build again;
-		// so does a new session of an agent-opened builder whose folder has one (a split, a dragged tab, a re-scan)
-		if (this.agentOpened ? this.approved !== null : !this.adoptsOnItsOwn && this.modelBuilds > 0) this.relinkApproved = true;
+		// so does a new session of an agent-opened builder whose folder has one (a split, a dragged tab, a re-scan).
+		// A user's builder holding the agent's changes builds nothing (buildOnce) and shows HELD_MESSAGE instead
+		if (this.agentOpened ? this.approved !== null : !this.adoptsOnItsOwn && !this.heldForUser && this.modelBuilds > 0) this.relinkApproved = true;
 		await this.queueBuild();
 	}
 
@@ -701,12 +722,14 @@ export class WebDevSession {
 	/**
 	 * The user's own approval of this held builder (their Reload preview action): from now on it is the
 	 * user's, adopts every change on its own and builds from the files with nothing asked, as a builder the
-	 * user opened does. The caller reloads the preview, whose attach builds the files. Does nothing on a
-	 * session that is not held.
+	 * user opened does. On a builder the user opened that holds the agent's changes (holdsAgentChanges) it
+	 * lets them in the same way. The caller reloads the preview, whose attach builds the files. Does nothing
+	 * on a session that holds nothing.
 	 */
 	approveByUser(): void {
-		if (!this.held) return;
+		if (!this.held && !this.heldForUser) return;
 		this.held = false;
+		this.heldForUser = false;
 		this.adoptsOnItsOwn = true;
 		this.nextConfirm = null;
 		this.relinkApproved = false;
@@ -718,6 +741,28 @@ export class WebDevSession {
 	/** Whether the session adopts file changes on its own (false: held, it builds only through an approved catch-up). */
 	get adoptsExternalChanges(): boolean {
 		return this.adoptsOnItsOwn;
+	}
+
+	/** Whether a builder the user opened holds a change the agent wrote until the user's Reload preview (approveByUser). */
+	get holdsAgentChanges(): boolean {
+		return this.heldForUser;
+	}
+
+	/**
+	 * Holds the agent's change on a session that re-renders on its own (the user's): nothing more is
+	 * adopted live, and the preview area says HELD_MESSAGE with the Reload preview action.
+	 */
+	private holdForUser(): void {
+		this.heldForUser = true;
+		this.adoptsOnItsOwn = false;
+		this.showHeldForUser();
+	}
+
+	/** Says HELD_MESSAGE over the preview of a user's builder that holds the agent's changes; nothing is built. */
+	private showHeldForUser(): void {
+		this.unbuilt = true;
+		this.awaiting = true;
+		this.setWatch({ state: 'error', reason: HELD_MESSAGE });
 	}
 
 	/** Whether a preview realm is attached to a live session, so builds inject and the console and errors feeds are live. */
@@ -858,10 +903,21 @@ export class WebDevSession {
 		const monaco = this.monaco!;
 		// step: by FOLDER: a folder that claims another folder's manifest id never shares its models or emits
 		const uri = monaco.Uri.parse(appModelUri(this.folder, path));
-		const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(text, detectLanguage(path), uri);
+		const key = uri.toString();
+		const existing = monaco.editor.getModel(uri);
+		const claimed = (modelRefs.get(key) ?? 0) > 0;
+		// step: only a session of the same workspace lends its model: another team's same-named folder holds other
+		// files, and one URI can carry one model, so this session does not open until that one lets go
+		if (existing && claimed && modelViews.get(key) !== this.workspace.view) {
+			throw new Error(`apps/${this.folder} is still open in another team's preview. Reopen this builder once that preview has closed.`);
+		}
+		// step: a model nobody claims is not another session's live copy; it takes this session's own text
+		if (existing && !claimed && existing.getValue() !== text) existing.setValue(text);
+		const model = existing ?? monaco.editor.createModel(text, detectLanguage(path), uri);
+		modelViews.set(key, this.workspace.view);
 		// step: claim the model — adopted or created, every session holds one
 		// reference, and dispose() releases rather than destroys (split panels)
-		modelRefs.set(uri.toString(), (modelRefs.get(uri.toString()) ?? 0) + 1);
+		modelRefs.set(key, (modelRefs.get(key) ?? 0) + 1);
 		this.models.set(path, model);
 		const isSource = /\.(ts|tsx)$/.test(path);
 		if (isSource) this.ata?.enqueue(path, () => model.getValue());
@@ -891,6 +947,7 @@ export class WebDevSession {
 		const remaining = (modelRefs.get(key) ?? 1) - 1;
 		if (remaining <= 0) {
 			modelRefs.delete(key);
+			modelViews.delete(key);
 			dropEmits(key);
 			model.dispose();
 		} else {
@@ -930,6 +987,9 @@ export class WebDevSession {
 		const virtual = storePathToVirtual(uri);
 		const prefix = `apps/${this.folder}/`;
 		if (!virtual || !virtual.startsWith(prefix)) return;
+		// step: a builder the user opened adopts their own changes live, but holds one the agent wrote until the
+		// user's Reload preview; at once, so an adoption or build already under way sees it
+		if (this.adoptsOnItsOwn && origin === AGENT_ORIGIN) this.holdForUser();
 		const adoption = this.adoptExternalChange(virtual.slice(prefix.length)).finally(() => {
 			this.adoptions.delete(adoption);
 			this.poke();
@@ -946,8 +1006,10 @@ export class WebDevSession {
 	 * @param opts - `force`: rebuild even when nothing changed (check_app's rebuild). `confirm`: called
 	 *   once the changes being read in are in, right before the rebuild reads the models (the agent's boot
 	 *   approval again); a rejection builds nothing and rejects with it. A change read in while it waited
-	 *   (a card) is confirmed again. On an agent-opened builder the build it starts asks `confirm` once more
-	 *   right before it reads the files (confirmFiles), which an approval given here answers with no card.
+	 *   (a card) is confirmed again. The build it starts (a hidden preview's, or an agent-opened builder's)
+	 *   asks `confirm` once more right before it reads the files and compares the folder after the read
+	 *   (confirmFiles), so a change landing after this approval is never built under it; an approval given
+	 *   here answers that ask with no card while the folder is unchanged.
 	 */
 	async catchUp(opts: { force?: boolean; confirm?: () => Promise<void> } = {}): Promise<void> {
 		for (;;) {
@@ -957,10 +1019,21 @@ export class WebDevSession {
 		}
 		if (this.adoptsOnItsOwn) return opts.force ? this.rebuild() : undefined;
 		if (this.disposed || !(opts.force || this.unbuilt)) return;
-		// step: the build asks the same approval again right before it reads the files (confirmFiles)
-		if (this.agentOpened && opts.confirm) this.nextConfirm = opts.confirm;
+		// step: the build asks the same approval again right before it reads the files, and checks the folder after (confirmFiles)
+		if (opts.confirm) this.nextConfirm = opts.confirm;
 		// step: not awaited, so a long build is waited for in settled(), under its caller's limit and signal
 		void this.rebuild();
+	}
+
+	/**
+	 * Has the next build from the files (a hidden preview's first, which attachPreview starts) ask `confirm`
+	 * right before it reads them and compare the folder after the read, reading and asking again when it
+	 * changed (confirmFiles), as a catch-up's build does. A rejection builds nothing; the watch says why.
+	 *
+	 * @param confirm - The folder's boot approval again.
+	 */
+	confirmNextBuild(confirm: () => Promise<void>): void {
+		this.nextConfirm = confirm;
 	}
 
 	/** Each path the view lists under the folder, with its version in the workspace view: what a boot approval saw. */
@@ -974,19 +1047,25 @@ export class WebDevSession {
 		);
 	}
 
-	/** Whether nothing under the folder was written, deleted or moved since `seen` (folderVersions), whoever did it. */
-	private unchangedSince(seen: ReadonlyMap<string, number>): boolean {
+	/**
+	 * Whether nothing under the folder was written, deleted or moved since `seen` (folderVersions), whoever
+	 * did it. `read` names the paths (inside the folder) a build read: a file made and deleted again since
+	 * `seen` is listed at neither end, but a build that read it in between still sees its version moved.
+	 */
+	private unchangedSince(seen: ReadonlyMap<string, number>, read: Iterable<string> = []): boolean {
 		const now = this.folderVersions();
-		for (const path of new Set([...seen.keys(), ...now.keys()])) {
+		const paths = new Set([...seen.keys(), ...now.keys()]);
+		for (const path of read) paths.add(`apps/${this.folder}/${path}`);
+		for (const path of paths) {
 			if (seen.get(path) !== (now.get(path) ?? this.workspace.view.version(path))) return false;
 		}
 		return true;
 	}
 
 	/**
-	 * An agent-opened builder's gate before a build reads the files: waits for the changes being read in,
-	 * then asks the folder's boot approval again (the catch-up's, else the latest show_view's). A change that
-	 * lands while it asks asks again.
+	 * The gate before a build reads the files, on an agent-opened builder or after a catch-up with an
+	 * approval (a hidden preview's check): waits for the changes being read in, then asks the folder's boot
+	 * approval again (the catch-up's, else the latest show_view's). A change that lands while it asks asks again.
 	 *
 	 * @returns The folder's versions the approval saw, for the build to compare once it has read the files;
 	 *   null when the approval was refused or there is none to ask (the watch says why), and nothing is built.
@@ -1222,9 +1301,16 @@ export class WebDevSession {
 			this.setWatch({ state: 'error', reason: 'The preview reloaded before any approved build of the app linked, so nothing is shown until the next approved check or use builds it.' });
 			return;
 		}
-		// step: an agent-opened builder reads the files only once the folder's boot approval let them run, the first build included
-		const confirmed = !relink && this.agentOpened ? await this.confirmFiles() : null;
-		if (!relink && this.agentOpened && !confirmed) return;
+		// step: a user's builder that holds the agent's changes builds nothing from the files until their Reload preview
+		if (!relink && this.heldForUser) {
+			this.showHeldForUser();
+			return;
+		}
+		// step: an agent-opened builder reads the files only once the folder's boot approval let them run, the first
+		// build included; so does a build a catch-up with an approval started (a hidden preview's check)
+		const gated = !relink && (this.agentOpened || this.nextConfirm !== null);
+		const confirmed = gated ? await this.confirmFiles() : null;
+		if (gated && !confirmed) return;
 		if (this.disposed) return;
 		this.awaiting = false;
 		const started = performance.now();
@@ -1254,10 +1340,16 @@ export class WebDevSession {
 				}
 				deps = this.deps;
 				sources = await this.readSources();
+				// step: the agent's change reached a user's builder while it read: what was read may hold it
+				if (this.heldForUser) {
+					this.showHeldForUser();
+					return;
+				}
 				// step: a change that landed after the approval may be in what was read, so this is not the approved
 				// code: the next pass asks again and reads again (settling the dependencies above may write the lock
-				// file, which asks nothing, since the agent did not write it)
-				if (confirmed && (this.adoptions.size > 0 || !this.unchangedSince(confirmed))) {
+				// file, which asks nothing, since the agent did not write it). The paths read count too: a module made
+				// and deleted again in between is at neither end of the comparison
+				if (confirmed && (this.adoptions.size > 0 || !this.unchangedSince(confirmed, sources.keys()))) {
 					this.unbuilt = true;
 					this.buildQueued = true;
 					return;

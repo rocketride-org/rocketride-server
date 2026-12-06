@@ -141,6 +141,13 @@ test('the deploy pack stops at a .env file in the app folder, naming it, before 
 	});
 	assert.deepEqual(refused.read, [], 'nothing was read');
 
+	// step: a credentials file is named as one
+	const netrc = packWorkspace(app(['.netrc']));
+	await assert.rejects(packAppSource(netrc.client, 'x-ui', netrc.ws), {
+		message: 'apps/x-ui/config/.netrc is a credentials file: uploads never include it. Remove it or add it to .gitignore. Credentials live in Agent Connections.',
+	});
+	assert.deepEqual(netrc.read, [], 'nothing was read');
+
 	const packed = packWorkspace(app(['.env.example']));
 	assert.ok((await packAppSource(packed.client, 'x-ui', packed.ws)).byteLength > 0, 'a template with no secrets packs');
 	assert.equal(packed.read.length, 2, 'package.json and config/.env.example');

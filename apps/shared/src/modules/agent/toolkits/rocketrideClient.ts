@@ -43,7 +43,7 @@ import { DEVELOPER_REQUIRED_GUIDANCE, isDeveloperRequiredRefusal } from '../../.
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import type { RunRecord } from '../turn';
 import { clip, isJsonObject, isWalkable, messageOf, pipelineArg, redactSecrets, requireClient, textArg, toolText, type ClientGetter, type JsonObject } from './common';
-import { ENV_REFUSAL } from './filesystem';
+import { envRefusal } from './filesystem';
 
 // =============================================================================
 // CONSTANTS
@@ -64,6 +64,13 @@ export const PIPELINE_METHODS = new Set(['use', 'submit', 'restart', 'validate',
 
 /** The methods that start a run. They take a pipeline only by `filepath`, so what runs is a file the user can see and undo, validated on save. */
 const RUN_METHODS = new Set(['use', 'submit', 'restart']);
+
+/**
+ * How a status read says the control is gone: the server answers that it no longer exists
+ * (task_server.control_by_id), or that it is not found. Any other failure (a dropped connection) does
+ * not say the run stopped.
+ */
+const GONE_CONTROL = /no longer exists|not found/i;
 
 /** The methods whose top-level `token` is the run token, kept readable. */
 const RUN_TOKEN_METHODS = new Set(['use', 'submit', 'deploy.run']);
@@ -187,7 +194,7 @@ async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspa
 		// step: spelled as the read below spells it (pipelineArg trims), so the check sees the file that is read
 		const given = filepath.trim();
 		// step: a .env file is never read, whatever the method, as the file tools refuse it
-		if (isEnvFile(given)) throw new RefusedError(`${method} refused: ${ENV_REFUSAL}`);
+		if (isEnvFile(given)) throw new RefusedError(`${method} refused: ${envRefusal(given)}`);
 		const read = await pipelineArg({ path: given }, vfs);
 		options = { ...rest, pipeline: read.pipeline };
 		path = read.path;
@@ -541,8 +548,9 @@ export class RunLedger implements RunOwnership {
 
 	/**
 	 * Terminates earlier controls this conversation started, through the approvals with no card, and
-	 * drops their records. One that is already gone is dropped too; one the approvals would ask about,
-	 * or that refuses for another reason, keeps its record.
+	 * drops their records. One whose terminate fails is dropped only when its status read says it is gone
+	 * (GONE_CONTROL); one the approvals would ask about, one that still answers, and one whose status can't
+	 * be read keep their records.
 	 *
 	 * @returns The control ids that are gone now, and those left up.
 	 */
@@ -558,13 +566,14 @@ export class RunLedger implements RunOwnership {
 					continue;
 				}
 			} catch (err) {
-				// step: a control that no longer answers is gone already; anything else leaves it recorded
-				const alive = await this.status(record.token).then(
-					() => true,
-					() => false
+				// step: a control the server says no longer exists is gone already; one that still answers, or whose
+				// status could not be read for another reason (a dropped connection), leaves it recorded and up
+				const gone = await this.status(record.token).then(
+					() => false,
+					(statusErr: unknown) => GONE_CONTROL.test(messageOf(statusErr))
 				);
-				if (alive) {
-					console.log(`[agent] the superseded run ${record.token} could not be stopped: ${messageOf(err)}`);
+				if (!gone) {
+					console.log(`[agent] the superseded run ${record.token} could not be confirmed stopped: ${messageOf(err)}`);
 					kept.push(record.token);
 					continue;
 				}

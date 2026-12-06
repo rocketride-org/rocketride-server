@@ -70,16 +70,19 @@ export interface HiddenPreview {
  * @param app - The app: its manifest id, its folder under apps/ and its display name.
  * @param opts - The signal that gives up the boot,
  *   `onDevReady`, called with the preview's window each time its shell announces its dev hooks: on the
- *   first load and after every reload, before the app's code runs; and `onDialog`, which hears what each
- *   dialog said and how it was answered.
+ *   first load and after every reload, before the app's code runs; `onDialog`, which hears what each
+ *   dialog said and how it was answered; and `confirm`, the folder's boot approval again, which the first
+ *   build asks right before it reads the files (WebDevSession.confirmNextBuild).
  * @returns The attached session, its frame, and dispose(), which removes the iframe and ends the session.
  */
-export function bootHiddenPreview(client: RocketRideClient, app: PreviewApp, opts: { signal?: AbortSignal; onDevReady?: (win: Window) => void; onDialog?: (note: string) => void } = {}): Promise<HiddenPreview> {
-	const { signal, onDevReady, onDialog } = opts;
+export function bootHiddenPreview(client: RocketRideClient, app: PreviewApp, opts: { signal?: AbortSignal; onDevReady?: (win: Window) => void; onDialog?: (note: string) => void; confirm?: () => Promise<void> } = {}): Promise<HiddenPreview> {
+	const { signal, onDevReady, onDialog, confirm } = opts;
 	// step: hidden, so findDevSession never hands an agent's preview to the user's lookups or to another conversation's check
 	// step: adoptExternalChanges false, so a later agent write never runs under the user's token before the
 	// next approval; a use or a check brings it up to date (catchUp) after its approval
 	const session = new WebDevSession(client, app.id, app.folder, app.name, { hidden: true, adoptExternalChanges: false });
+	// step: the first build too reads only files the boot approval saw, and reads again (asking again) when they changed meanwhile
+	if (confirm) session.confirmNextBuild(confirm);
 	const frame = document.createElement('iframe');
 	frame.style.cssText = OFFSCREEN_STYLE;
 	frame.setAttribute('aria-hidden', 'true');

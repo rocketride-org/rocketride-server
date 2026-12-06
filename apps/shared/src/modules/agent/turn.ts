@@ -426,6 +426,9 @@ export const CONTINUE = 'continue';
 /** The text the Continue button sends. */
 export const CONTINUE_TEXT = 'Continue.';
 
+/** What a saved request of a kind no longer asked (a variable) shows above its Continue button. */
+const LEGACY_REQUEST_LINE = 'Credentials now live in Agent Connections: choose one there for the agent or the node that needs it, then press Continue.';
+
 /** The button that undoes the latest turn's file changes. */
 export const UNDO = 'undo';
 
@@ -510,5 +513,9 @@ function requestParts(request: NeedsInputRequest | undefined): Pick<ChatCard, 'l
 			return { actions: (request.choices ?? []).map((choice, i) => ({ id: choiceAction(i), label: choice, ...(disabled ? { disabled } : {}) })) };
 		case 'connection':
 			return { ...(request.node ? { lines: [`${request.node} needs a connection`] } : {}), actions: [{ id: OPEN_CONNECTIONS, label: CHOOSE_CONNECTIONS }, { id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };
+		default:
+			// step: a saved session can hold a kind no longer asked (ask_user's old `variable`, which names no
+			// Agent Connections section to open): it says where credentials live now, and Continue still answers it
+			return { lines: [LEGACY_REQUEST_LINE], actions: [{ id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };
 	}
 }

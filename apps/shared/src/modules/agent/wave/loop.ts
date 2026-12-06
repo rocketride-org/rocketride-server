@@ -238,6 +238,8 @@ interface Acted {
 /** A call that timed out: what it was, and how it ended once it did. */
 interface LateCall {
 	call: ToolCall;
+	/** The paths it holds, as resolved when it started (heldPaths): a later wave that names its app another way still meets them. */
+	paths: string[];
 	/** How it ended; unset while it runs. */
 	ended?: { result: string } | { error: string };
 }
@@ -486,7 +488,7 @@ function notStarted(ms: number): CallOutcome {
  * cuts it loose into `late`. `ms` counts prepare and run, never the approval wait or an open tool
  * question. A RefusedError from the run is `unstarted`.
  */
-async function runOne(call: ToolCall, steps: CallSteps, limitMs: number, late: Map<Promise<unknown>, LateCall>, signal: AbortSignal, userTime?: UserTime): Promise<CallOutcome> {
+async function runOne(call: ToolCall, held: string[], steps: CallSteps, limitMs: number, late: Map<Promise<unknown>, LateCall>, signal: AbortSignal, userTime?: UserTime): Promise<CallOutcome> {
 	// a call that waited on an overlapping write starts after a stop through here
 	if (signal.aborted) return notStarted(0);
 	const ready = await timed(() => steps.prepare(call), limitMs, signal, undefined, 0, userTime);
@@ -504,7 +506,7 @@ async function runOne(call: ToolCall, steps: CallSteps, limitMs: number, late: M
 		if (signal.aborted) return notStarted(ready.ms);
 	}
 
-	const done = await timed(work, limitMs, signal, (running) => trackLate(late, call, running), ready.clockMs, userTime);
+	const done = await timed(work, limitMs, signal, (running) => trackLate(late, call, held, running), ready.clockMs, userTime);
 	if (done.ok) return { ok: true, result: done.value, ms: ready.ms + done.ms };
 	return { ok: false, error: done.error, ms: ready.ms + done.ms, timedOut: done.timedOut, ...(done.refused ? { unstarted: true as const } : {}) };
 }
@@ -586,8 +588,8 @@ function timed<T>(work: () => Promise<T>, limitMs: number, signal: AbortSignal, 
  * ends before the rest of its wave is still reported. Never rejects, so a late failure is not an
  * unhandled rejection.
  */
-function trackLate(late: Map<Promise<unknown>, LateCall>, call: ToolCall, running: Promise<string>): void {
-	const lateCall: LateCall = { call };
+function trackLate(late: Map<Promise<unknown>, LateCall>, call: ToolCall, paths: string[], running: Promise<string>): void {
+	const lateCall: LateCall = { call, paths };
 	const tracked: Promise<void> = running.then(
 		(result) => {
 			lateCall.ended = { result };
@@ -603,6 +605,25 @@ function trackLate(late: Map<Promise<unknown>, LateCall>, call: ToolCall, runnin
 // WAVE — all the calls, in planned order where they touch the same files
 // =============================================================================
 
+/** Resolves with `work`'s answer, or null as soon as `signal` is aborted (at once if it already is). */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T | null> {
+	if (signal.aborted) return Promise.resolve(null);
+	return new Promise<T | null>((resolve, reject) => {
+		const stop = (): void => resolve(null);
+		signal.addEventListener('abort', stop, { once: true });
+		work.then(
+			(value) => {
+				signal.removeEventListener('abort', stop);
+				resolve(value);
+			},
+			(err: unknown) => {
+				signal.removeEventListener('abort', stop);
+				reject(err);
+			}
+		);
+	});
+}
+
 /**
  * Runs a wave's calls and returns their outcomes in call order. A call starts once every earlier
  * call that writes a path it reads or writes has settled, so reads and calls on different files
@@ -612,9 +633,11 @@ function trackLate(late: Map<Promise<unknown>, LateCall>, call: ToolCall, runnin
  * change lands. A failed prepare or refused act holds nothing back.
  */
 async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (tool: string) => number; late: Map<Promise<unknown>, LateCall>; signal: AbortSignal; userTime?: UserTime; appFolder?: LoopOptions['appFolder'] }): Promise<CallOutcome[]> {
-	// step: every key is known before any call starts, so the order is the plan's; with no resolver, at once
+	// step: every key is known before any call starts, so the order is the plan's; with no resolver, at once.
+	// The lookup reads the workspace, which can stall: a stop ends the wait, and no call starts
 	const { appFolder } = opts;
-	const held = appFolder ? await Promise.all(calls.map((call) => heldPaths(call, appFolder))) : calls.map(writePaths);
+	const held = appFolder ? await untilAborted(Promise.all(calls.map((call) => heldPaths(call, appFolder))), opts.signal) : calls.map(writePaths);
+	if (held === null) return calls.map(() => notStarted(0));
 	const touched = calls.map((call, i) => [...readPaths(call), ...held[i]]);
 	const outcomes: Promise<CallOutcome>[] = [];
 	// the timed-out call each held-back call waits for, by index; set before that call's outcome settles
@@ -627,13 +650,13 @@ async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (
 	const running = [...opts.late.values()].filter((late) => !late.ended);
 
 	calls.forEach((call, i) => {
-		const blocking = running.find((late) => overlaps(touched[i], writePaths(late.call)));
+		const blocking = running.find((late) => overlaps(touched[i], late.paths));
 		if (blocking) {
 			outcomes.push(Promise.resolve(holdBack(i, blocking.call)));
 			return;
 		}
 		const earlier = outcomes.flatMap((outcome, j) => (overlaps(touched[i], held[j]) ? [{ outcome, j }] : []));
-		const start = (): Promise<CallOutcome> => runOne(call, steps, opts.timeoutMs(call.tool), opts.late, opts.signal, opts.userTime);
+		const start = (): Promise<CallOutcome> => runOne(call, held[i], steps, opts.timeoutMs(call.tool), opts.late, opts.signal, opts.userTime);
 		// With nothing to wait for, the call starts now, in this turn, so unrelated calls overlap fully.
 		if (earlier.length === 0) {
 			outcomes.push(start());

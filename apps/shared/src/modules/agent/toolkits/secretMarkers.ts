@@ -67,11 +67,15 @@ const YAML_FIELD = /^[ \t]*(?:-[ \t]+)?(["']?)([\w.-]+)\1[ \t]*:[ \t]+(\S.*?)[ \
 /** Tags (`!!str`, `!secret`) and anchors (`&pw`) before a YAML value, each with the space after it. */
 const YAML_PROPERTIES = /^(?:[!&]\S*[ \t]+)+/;
 
-/** Files whose secret-named `NAME=value` lines are hidden. A `.env` file never gets here: the file tools refuse it. */
-const KEY_VALUE_FILE = /\.(?:env|toml|ini|properties|sh)$/i;
+/**
+ * Files whose secret-named `NAME=value` lines are hidden. A `.env` file never gets here: the file tools refuse
+ * it. The templates committed beside one (`.env.example`, `.env.sample`, `.env.template`) are read, and a real
+ * key left in one is hidden like any other.
+ */
+const KEY_VALUE_FILE = /(?:^|\/)\.env[^/]*$|\.(?:env|toml|ini|properties|sh)$/i;
 
-/** `NAME=value` files a shell reads, where `$NAME` names another variable. */
-const SHELL_FILE = /\.(?:env|sh)$/i;
+/** `NAME=value` files a shell reads, where `$NAME` names another variable: the `.env` templates too. */
+const SHELL_FILE = /(?:^|\/)\.env[^/]*$|\.(?:env|sh)$/i;
 
 /** `.properties` files, where `#` starts a comment only at the start of a line. */
 const PROPERTIES_FILE = /\.properties$/i;

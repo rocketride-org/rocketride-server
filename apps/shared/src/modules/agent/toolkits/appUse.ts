@@ -216,13 +216,14 @@ export class AppUseToolkit extends AgentToolkit {
 	 * check_app's lease (AppCheckOptions.lease), in this order: the user's attached preview; else this
 	 * turn's page of the app, once its boot and any use under way are done; else the host's own preview
 	 * for the check alone. Borrowing the page boots the app once for the turn, and checks the copy the
-	 * agent goes on using.
+	 * agent goes on using. `confirm` (the check's boot approval) reaches a preview the host boots, whose
+	 * first build asks it at its read.
 	 */
-	readonly leaseForCheck = async (app: PreviewApp, signal?: AbortSignal): Promise<PreviewLease> => {
+	readonly leaseForCheck = async (app: PreviewApp, signal?: AbortSignal, confirm?: () => Promise<void>): Promise<PreviewLease> => {
 		// step: devSession lists only the user's own previews, never an agent's page. It finds them by manifest
 		// id, which two folders may share, so only the user's preview of this very folder is lent
 		const users = this.host.devSession(app.id);
-		if (users?.previewAttached && (users.folder === undefined || users.folder === app.folder)) return this.host.leasePreview(app, signal);
+		if (users?.previewAttached && (users.folder === undefined || users.folder === app.folder)) return this.host.leasePreview(app, signal, confirm);
 		const opening = this.pages.get(app.folder);
 		const page = opening ? await opening.catch(() => null) : null;
 		if (page) {
@@ -230,7 +231,7 @@ export class AppUseToolkit extends AgentToolkit {
 			// step: a page that left the app has nothing to check, so the host boots one, unless the turn is over
 			if (lease.ok || this.opts.ended.aborted) return lease;
 		}
-		return this.host.leasePreview(app, signal);
+		return this.host.leasePreview(app, signal, confirm);
 	};
 
 	tools(): AgentTool[] {
@@ -294,14 +295,14 @@ export class AppUseToolkit extends AgentToolkit {
 		const given = this.opts.confirmBuild;
 		const confirm = given ? (): Promise<void> => given(app.id, `apps/${app.folder}`) : undefined;
 		await confirm?.();
-		const opening = this.pageOf(app, open);
+		const opening = this.pageOf(app, open, confirm);
 		try {
 			return await (await opening).use(actions, signal, confirm);
 		} catch (err) {
 			if (!(err instanceof PageGoneError)) throw err;
 			this.forget(app.folder, opening);
 			await confirm?.();
-			return (await this.pageOf(app, open)).use(actions, signal, confirm);
+			return (await this.pageOf(app, open, confirm)).use(actions, signal, confirm);
 		}
 	}
 
@@ -309,13 +310,15 @@ export class AppUseToolkit extends AgentToolkit {
 	 * The turn's page of an app: the open one, or a new one tied to `ended`. Calls racing for the first page
 	 * share one boot.
 	 *
+	 * @param confirm - The folder's boot approval again: a new page's first build asks it right before it
+	 *   reads the files, and reads again when they changed meanwhile, so it runs only the approved revision.
 	 * @throws When the turn has ended, or the host could not open the page.
 	 */
-	private pageOf(app: PreviewApp, open: NonNullable<AgentHost['openAppPage']>): Promise<AppPage> {
+	private pageOf(app: PreviewApp, open: NonNullable<AgentHost['openAppPage']>, confirm?: () => Promise<void>): Promise<AppPage> {
 		if (this.opts.ended.aborted) return Promise.reject(new Error(WORDS.turnEnded));
 		const known = this.pages.get(app.folder);
 		if (known) return known;
-		const opening = open(app, { lifetime: this.opts.ended, conversationId: this.opts.conversationId });
+		const opening = open(app, { lifetime: this.opts.ended, conversationId: this.opts.conversationId, ...(confirm ? { confirm } : {}) });
 		this.pages.set(app.folder, opening);
 		opening.catch(() => this.forget(app.folder, opening));
 		return opening;

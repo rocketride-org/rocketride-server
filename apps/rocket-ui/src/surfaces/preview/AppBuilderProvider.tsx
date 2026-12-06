@@ -131,13 +131,14 @@ const styles: Record<string, CSSProperties> = {
  * @param props.reloadSeq - Bumping remounts the iframe.
  * @param props.onIframe - Exposes the live iframe element to the provider.
  * @param props.held - The held builder's message and Reload preview action, shown over the preview while
- *   it waits for an approval with nothing built (WebDevSession.awaitingApproval); null otherwise.
+ *   it waits for an approval with nothing built (WebDevSession.awaitingApproval); null otherwise. `byChat`:
+ *   a Rocket chat's approval may let the changes in too (an agent-opened builder), not only the user's.
  */
 const PreviewSurface: React.FC<{
 	liveUrl: string;
 	reloadSeq: number;
 	onIframe: (el: HTMLIFrameElement | null) => void;
-	held: { onReload: () => void } | null;
+	held: { onReload: () => void; byChat: boolean } | null;
 }> = ({ liveUrl, reloadSeq, onIframe, held }) => {
 	const [loaded, setLoaded] = useState(false);
 	// step: a reload starts hidden again
@@ -159,7 +160,7 @@ const PreviewSurface: React.FC<{
 					<div style={styles.heldOverlay}>
 						<EmptyState
 							title={HELD_MESSAGE}
-							description="Rocket's changes run only once you or a Rocket chat approves them."
+							description={held.byChat ? "Rocket's changes run only once you or a Rocket chat approves them." : "Rocket's changes run here once you reload the preview."}
 							action={<Button variant="primary" small onClick={held.onReload}>Reload preview</Button>}
 						/>
 					</div>
@@ -235,7 +236,8 @@ const AppBuilderProvider: React.FC<{
 
 	// ── Held with nothing approved ───────────────────────────────────────
 	// A held builder (the agent's, by folder) whose build stopped for want of an approval, with no build in
-	// the preview, says so over the preview and offers the user's own Reload preview.
+	// the preview, says so over the preview and offers the user's own Reload preview. So does a builder the
+	// user opened once it holds a change the agent wrote (WebDevSession.holdsAgentChanges).
 	const [awaitingApproval, setAwaitingApproval] = useState(false);
 	useEffect(() => {
 		if (!session) {
@@ -248,12 +250,13 @@ const AppBuilderProvider: React.FC<{
 		};
 	}, [session]);
 
-	/** The user's Reload preview: on a held builder it is the user's own approval (approveByUser), then the preview reloads and builds. */
+	/**
+	 * The user's Reload preview: on a held builder, or one of the user's that holds the agent's changes, it is
+	 * the user's own approval (approveByUser), then the preview reloads and builds.
+	 */
 	const reloadPreview = useCallback((): void => {
-		if (session?.agentOpened) {
-			userApprovedRef.current = true;
-			session.approveByUser();
-		}
+		if (session?.agentOpened) userApprovedRef.current = true;
+		session?.approveByUser();
 		setReloadSeq((n) => n + 1);
 	}, [session]);
 
@@ -464,7 +467,7 @@ const AppBuilderProvider: React.FC<{
 						onIframe={(el) => {
 							iframeRef.current = el;
 						}}
-						held={awaitingApproval ? { onReload: reloadPreview } : null}
+						held={awaitingApproval ? { onReload: reloadPreview, byChat: session?.agentOpened === true } : null}
 					/>
 				}
 			/>
