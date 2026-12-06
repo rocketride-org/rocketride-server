@@ -3322,10 +3322,14 @@ def test_a_forged_manager_in_the_engine_charges_another_caller_nothing(fake_psut
     done = subprocess.run([sys.executable, str(script), '--monitor=app'], capture_output=True, timeout=180, text=True)
     frames = [json.loads(line[len('>MET*') :]) for line in done.stdout.splitlines() if line.startswith('>MET*')]
     assert len(frames) == 1
+    # The engine wrote its own snapshot: the forged tree never reaches the frame
+    assert '2' not in (frames[0].get('traces') or {})
 
     tm, posts = _priced(fake_psutil, monkeypatch, frames[0])
 
-    assert tm.control_tokens('b')['gpu_inference'] == 0.0
+    # B has nothing here (control_tokens is None for a control with nothing), or nothing GPU
+    b_tokens = tm.control_tokens('b')
+    assert b_tokens is None or b_tokens['gpu_inference'] == 0.0
     assert [post for post in posts if post[0] == 'b' and post[1].get('tokens', 0.0) >= 1.0] == []
 
 
