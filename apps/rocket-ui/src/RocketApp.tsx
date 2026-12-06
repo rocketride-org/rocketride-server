@@ -66,6 +66,7 @@ import { setAgentHost } from 'shared/modules/agent/host';
 import { SaveDroppedError } from 'shared/modules/vfs/stagedFileSystem';
 import { createRocketAgentHost, feedApprovalSettings } from './agent/agentHost';
 import { saveDocumentEditor } from './agent/editorControls';
+import { saveUntitledCanvas } from './surfaces/pipelines/canvasDocument';
 import { AGENT_ENABLED } from 'shared/tools/agent/enabled';
 import { registerRocketHostOps } from './ops/hostOps';
 import { registerRocketFsOps } from './ops/fsOps';
@@ -499,12 +500,14 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 			const editorId = group?.editorIds[group.activeEditorIndex];
 			const uri = editorId ? s.editors[editorId]?.documentUri : undefined;
 			if (!uri) return;
+			// step: an untitled pipeline has no file yet: its canvas opens Save As
+			if (saveUntitledCanvas(uri)) return;
 			// step: the active document's editor saves itself, at the version it loaded, and shows its
 			// own failure. Anything else is Documents' own save
 			const saving = saveDocumentEditor(getWorkspace().view, uri) ?? docs.saveActiveDocument();
 			// step: a save the user dropped while it waited its turn is their own doing, not a failure
 			saving.catch((err: unknown) => {
-				if (!(err instanceof SaveDroppedError)) console.warn(`[RocketApp] Saving ${uri} failed:`, err);
+				if (!(err instanceof SaveDroppedError)) console.log(`[RocketApp] Saving ${uri} failed:`, err);
 			});
 		};
 		window.addEventListener('tab:save', handler);

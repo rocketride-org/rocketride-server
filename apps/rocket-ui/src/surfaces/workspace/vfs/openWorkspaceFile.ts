@@ -41,11 +41,12 @@
 //                         store browser with real viewers)
 // =============================================================================
 
+import { appSlugOf } from 'rocketride';
 import type { Documents } from 'shell';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import { getDocs } from '../../../docs';
 import { isPipelineFile } from '../projectStore';
-import { readAppPackage } from '../../preview/session/appStore';
+import { builderDocKey, readAppPackage } from '../../preview/session/appStore';
 import { getMediaInfo } from 'shared/utils/mediaTypes';
 
 // =============================================================================
@@ -63,9 +64,12 @@ const TEXT_CATEGORIES = new Set(['text', 'code', 'json', 'markdown']);
  * Opens a workspace path in its editor. See the file header for the table.
  *
  * @param path - View-relative path (e.g. 'pipelines/a.pipe', 'apps/x/y.ts').
+ * @param opts.appByFolder - An .rrapp opens the builder of exactly its folder (builderDocKey), not the first
+ *   folder with its manifest id: a link on an agent turn's card, whose folder the agent may have given
+ *   another app's id. The Explorer and the Apps list keep the open by id.
  * @returns True when a tab was opened; false when the type has no editor.
  */
-export async function openWorkspaceFile(path: string): Promise<boolean> {
+export async function openWorkspaceFile(path: string, opts: { appByFolder?: boolean } = {}): Promise<boolean> {
 	const docs = getDocs();
 	if (!docs) return false;
 	const leaf = path.split('/').pop() ?? path;
@@ -93,8 +97,16 @@ export async function openWorkspaceFile(path: string): Promise<boolean> {
 				console.log('[openWorkspaceFile] package.json has no appManifest.id:', `apps/${folder}/package.json`);
 				return false;
 			}
+			// step: a '/' in the key's id part would read as another folder in the document key (parseBuilderDocKey).
+			// An open by folder keys on the id's slug (builderDocKey), as scanApps lists the app, so the slug decides
+			// there; an open by id keys on the id as written
+			const keyId = opts.appByFolder ? appSlugOf(m.id) : m.id;
+			if (!keyId || keyId.includes('/')) {
+				console.log('[openWorkspaceFile] appManifest.id has no slug or holds a "/" where the builder key reads it, so the builder is not opened:', `apps/${folder}/package.json`, m.id);
+				return false;
+			}
 			const name = typeof m.name === 'string' && m.name ? m.name : (pkg.name ?? m.id);
-			docs.openStaticDocument(`tool:apps/${m.id}`, name);
+			docs.openStaticDocument(`tool:apps/${opts.appByFolder ? builderDocKey(m.id, folder) : m.id}`, name);
 			return true;
 		} catch (err) {
 			console.log('[openWorkspaceFile] could not read the app package for', path, err);

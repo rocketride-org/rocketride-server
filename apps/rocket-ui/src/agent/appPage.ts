@@ -82,14 +82,15 @@ const NOT_RUN: ActionOutcome = { status: 'not_run' };
  *
  * @throws When the preview did not start, or `lifetime` aborted before it did.
  */
-export async function openAppPage(client: RocketRideClient, app: PreviewApp, opts: { lifetime: AbortSignal; conversationId: string }): Promise<AppPage> {
+export async function openAppPage(client: RocketRideClient, app: PreviewApp, opts: { lifetime: AbortSignal; conversationId: string; confirm?: () => Promise<void> }): Promise<AppPage> {
 	// step: the shell announces its dev hooks before any app code runs, on the first load and after every
 	// reload, so a pipeline the app starts as it mounts is recorded too. The preview answers the page's
 	// dialogs from then on, and the log hears what they said
 	const runs = new RunRecorder();
 	const dialogs = new DialogLog();
-	// step: an abort during the boot disposes the preview and rejects inside bootHiddenPreview
-	const hidden = await bootHiddenPreview(client, app, { signal: opts.lifetime, onDevReady: (win) => runs.watch(win), onDialog: dialogs.hear });
+	// step: an abort during the boot disposes the preview and rejects inside bootHiddenPreview. The first build
+	// asks the folder's boot approval (confirm) right before it reads the files, as every later use does
+	const hidden = await bootHiddenPreview(client, app, { signal: opts.lifetime, onDevReady: (win) => runs.watch(win), onDialog: dialogs.hear, confirm: opts.confirm });
 	const page = new HostedPage(client, hidden, runs, dialogs, publishWatch({ conversationId: opts.conversationId, appId: app.id, appName: app.name, frame: hidden.frame }));
 	// step: the turn may have ended between the boot resolving and here
 	if (opts.lifetime.aborted) {
@@ -135,7 +136,7 @@ class HostedPage implements AppPage {
 		return this.hidden.session;
 	}
 
-	async use(actions: readonly PageAction[], signal: AbortSignal): Promise<PageUse> {
+	async use(actions: readonly PageAction[], signal: AbortSignal, confirm?: () => Promise<void>): Promise<PageUse> {
 		const release = await this.lock.acquire(signal);
 		// step: a call that runs out of time waiting for the page still ends as a result
 		if (!release) return { outcomes: actions.map(() => NOT_RUN), outline: [], problems: [{ kind: 'not_ready', text: PAGE_TEXT.busy }] };
@@ -149,11 +150,14 @@ class HostedPage implements AppPage {
 			this.watch.touch();
 			const feed = ProblemFeed.start(this.session);
 			try {
+				// step: the preview adopts no edit on its own (bootHiddenPreview), so this approved use is what builds the latest
+				// one, after the boot approval again (confirm) once the changes being read in are in; a no throws, nothing built
+				await this.session.catchUp({ confirm });
 				const before = await this.ready(win, signal);
 				const problems = [...before.problems];
 				// step: a failed build leaves a stale or broken page, so nothing is acted on
 				const outcomes = before.built ? await this.steps(win, actions, signal) : actions.map(() => NOT_RUN);
-				// step: an edit planned after this call in the same wave may have rebuilt the app under the actions
+				// step: an action may have reloaded the page, which links the app again
 				if (outcomes.some((outcome) => outcome.status !== 'not_run') && !this.leftApp()) problems.push(...(await this.ready(win, signal)).problems);
 				const left = this.leftApp();
 				const outline = left ? [] : readOutline(win, this.refs);
@@ -455,8 +459,18 @@ interface Terminator {
 	terminate(token: string): Promise<void>;
 }
 
-/** A client's use() as the recorder wraps it: the server's answer carries the run's token, and `reused` when it found a run someone else started. */
-type UseCall = (...args: unknown[]) => Promise<{ token?: unknown; reused?: unknown } | undefined>;
+/**
+ * A client's use() or submit() as the recorder wraps it: the server's answer carries the control id as `token`;
+ * use's `reused` is true when it found a control someone else started, and submit's `converged` is 'started'
+ * only when the call created its control.
+ */
+type StartCall = (...args: unknown[]) => Promise<{ token?: unknown; reused?: unknown; converged?: unknown } | undefined>;
+
+/** The client methods that start a pipeline, each with whether its answer says this call created the control. */
+const STARTS: ReadonlyArray<{ method: 'use' | 'submit'; created: (out: { reused?: unknown; converged?: unknown }) => boolean }> = [
+	{ method: 'use', created: (out) => out.reused !== true },
+	{ method: 'submit', created: (out) => out.converged === 'started' },
+];
 
 /**
  * The pipelines the app started in a hidden preview (use_app's page, or check_app's), stopped before the
@@ -465,10 +479,11 @@ type UseCall = (...args: unknown[]) => Promise<{ token?: unknown; reused?: unkno
  *
  * Recording: the preview shell shares its `rocketride` SDK module with the app through
  * `__rrShellDev.getShareScope()`, and its own connection builds its client from that same module.
- * Wrapping `RocketRideClient.prototype.use` there catches every client in that realm: the shell's, one it
- * makes again on reconnect, its bus proxy (a subclass that keeps `use`), and one the app makes itself.
- * A run the server marks `reused` (useExisting found it running) is someone else's, maybe the user's own
- * preview's, so it is not recorded. An app that bundles its own SDK copy isn't seen.
+ * Wrapping `RocketRideClient.prototype.use` and `.submit` there catches every client in that realm: the
+ * shell's, one it makes again on reconnect, its bus proxy (a subclass that keeps them), and one the app makes
+ * itself. A run the server marks `reused` (useExisting found it running), or a submit that landed on a control
+ * already up (`converged: 'none'`), is someone else's, maybe the user's own preview's, so it is not recorded.
+ * An app that bundles its own SDK copy isn't seen.
  *
  * Stopping: through the preview's own client first (same connection, so the server's task.control check
  * passes), then the builder's for any it couldn't stop (a page that left the app has no client).
@@ -479,18 +494,21 @@ export class RunRecorder {
 
 	/** Records from now on in the window's current realm. Safe to call again: a realm already wrapped is skipped. */
 	watch(win: Window): void {
-		const sdk = shareScope(win)?.rocketride as { RocketRideClient?: { prototype: { use?: UseCall } } } | undefined;
+		const sdk = shareScope(win)?.rocketride as { RocketRideClient?: { prototype: Partial<Record<'use' | 'submit', StartCall>> } } | undefined;
 		const proto = sdk?.RocketRideClient?.prototype;
-		const use = proto?.use;
-		if (!proto || typeof use !== 'function' || Object.hasOwn(proto, RECORDED)) return;
+		if (!proto || typeof proto.use !== 'function' || Object.hasOwn(proto, RECORDED)) return;
 		const tokens = this.tokens;
-		// step: the realm's own promise comes back, so the app awaits what it always did
-		proto.use = function (this: unknown, ...args: unknown[]) {
-			return use.apply(this, args).then((out) => {
-				if (typeof out?.token === 'string' && out.reused !== true) tokens.add(out.token);
-				return out;
-			});
-		};
+		for (const { method, created } of STARTS) {
+			const start = proto[method];
+			if (typeof start !== 'function') continue;
+			// step: the realm's own promise comes back, so the app awaits what it always did
+			proto[method] = function (this: unknown, ...args: unknown[]) {
+				return start.apply(this, args).then((out) => {
+					if (typeof out?.token === 'string' && created(out)) tokens.add(out.token);
+					return out;
+				});
+			};
+		}
 		Object.defineProperty(proto, RECORDED, { value: true });
 	}
 

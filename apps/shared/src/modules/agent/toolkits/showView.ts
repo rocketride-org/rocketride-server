@@ -33,6 +33,10 @@
  * - the one argument, `path`, as list_workspace gives it, parsed into a UserView: an app folder through
  *   folderApp, a pipeline file through a stat. Only those two spellings pass, so the loop's same-step
  *   ordering (writePaths keys on `path` as the file tools spell it) always applies
+ * - the act an app's view names, `[appId, folder path]`: the builder's Design preview runs the app's code
+ *   signed in as the user, so the approvals ask the folder's boot approval when that code is the agent's
+ *   (one it wrote, scaffolded, deleted from or deployed; approval.ts OPENS_USER_VIEW). A pipeline's canvas
+ *   runs nothing and names none
  * - the text the model reads
  *
  * The host does the rest: placement beside the chat, the chat back in front, and the Design stage
@@ -42,7 +46,7 @@
 
 import type { UserView } from '../host';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
-import { AgentTool, AgentToolkit } from '../tools';
+import { AgentTool, AgentToolkit, type ToolStep } from '../tools';
 import { messageOf } from './common';
 import { normalizePath } from './filesystem';
 import { folderApp } from './inventory';
@@ -58,14 +62,17 @@ export const SHOW_VIEW_TOOL = 'show_view';
 const WORDS = {
 	instructions: `## Showing your work
 
-- Before you change something the user can see, an app's screens or a pipeline, call show_view with its path. Their own App Builder (on Design) or pipeline canvas opens beside this chat, and they watch each change appear as you save it.
-- Call it once for each app or pipeline you change in a turn, before its first edit. The view stays open and keeps up with your saves.
+- Before you change something the user can see, an app's screens or a pipeline, call show_view with its path. Their own App Builder (on Design) or pipeline canvas opens beside this chat. A canvas shows each change as you save it; an App Builder you opened shows your app changes once check_app rebuilds it, after the user approves running your code.
+- Call it once for each app or pipeline you change in a turn, before its first edit. The view stays open.
 - List show_view before those edits in the same step, because calls on one app or pipeline run in the order you list them.
+- Opening an app whose code you wrote, created or changed asks the user first, because its preview runs that code signed in as them. If they say no, don't retry; ask what they want instead.
 - Don't call it when there is nothing to watch (a deploy, a publish, a schedule, a README), or to try the app yourself: use_app does that, on your own copy.`,
 
-	description: `Open the user's own view of an app or a pipeline beside this chat, so they can watch your changes appear: the app's App Builder on its Design stage, or the pipeline's canvas. A view that is already open comes to the front where it is. Returns what the user now sees.
+	description: `Open the user's own view of an app or a pipeline beside this chat, so they can watch your changes: the app's App Builder on its Design stage, or the pipeline's canvas. A view that is already open comes to the front where it is. Returns what the user now sees.
 
-Use it before your first edit to an app or a pipeline in a turn, for example show_view {"path": "apps/daybook-ui"} before you change that app's heading, so the user sees the new heading appear.
+Opening an app whose code you wrote, created or changed asks the user first, because its preview runs that code signed in as them.
+
+Use it before your first edit to an app or a pipeline in a turn, for example show_view {"path": "apps/daybook-ui"} before you change that app's heading, so the user sees the new heading once check_app rebuilds the app.
 
 Don't use it when there is nothing to watch (a deploy, a publish, a schedule, a README), or to try the app yourself: use_app works on your own copy.`,
 
@@ -84,7 +91,7 @@ Don't use it when there is nothing to watch (a deploy, a publish, a schedule, a 
 	failed: (path: string, why: string): string => `Couldn't show ${path}: ${why}. Carry on, and say in your answer what you changed.`,
 
 	shown: {
-		app: (name: string, path: string): string => `The App Builder for ${name} (${path}) is open beside the chat on Design. Its preview updates as you save the app's files.`,
+		app: (name: string, path: string): string => `The App Builder for ${name} (${path}) is open beside the chat on Design. If you opened it, its preview takes in your saves to the app when check_app rebuilds it; if the user had it open already, it updates as you save.`,
 		pipeline: (path: string): string => `The canvas for ${path} is open beside the chat. It reloads as you save the file.`,
 	},
 } as const;
@@ -104,8 +111,9 @@ const PARAMETERS = {
 
 /**
  * show_view for one run. Built in run.ts only when the host has showView, with that method already bound
- * to the run's chat, so this toolkit knows nothing of conversations, groups or stages. Free: it changes
- * only what is on screen, so it has no act and never asks.
+ * to the run's chat, so this toolkit knows nothing of conversations, groups or stages. A pipeline's canvas
+ * has no act and never asks. An app's view names `show_view` on `[appId, folder path]`: free by the list,
+ * but the approvals ask the folder's boot approval first when the code is the agent's (approval.ts).
  */
 export class ShowViewToolkit extends AgentToolkit {
 	readonly name = 'view';
@@ -132,22 +140,33 @@ export class ShowViewToolkit extends AgentToolkit {
 				name: SHOW_VIEW_TOOL,
 				description: WORDS.description,
 				parameters: PARAMETERS,
-				execute: (args) => this.run(args),
+				prepare: (args) => this.prepare(args),
 			}),
 		];
 	}
 
 	/**
-	 * Shows the view a call names and says what the user now sees.
+	 * Gets one call ready: resolves the view and names the act an app's view needs. Only reads.
 	 *
-	 * @throws With the fix, for a path that names no app folder or pipeline file; with WORDS.failed when the host could not show it.
+	 * @returns The step: for an app, its act (`show_view` on `[appId, folder path]`) and its run; for a pipeline, its run.
+	 * @throws With the fix, for a path that names no app folder or pipeline file.
 	 */
-	private async run(args: Record<string, unknown>): Promise<string> {
+	private async prepare(args: Record<string, unknown>): Promise<ToolStep> {
 		const raw = typeof args.path === 'string' ? args.path : '';
 		if (!raw.trim()) throw new Error(WORDS.pathMissing);
 		// the same spelling as loop.ts cleanPath, so writePaths keys on the view's own path
 		const path = normalizePath(raw);
 		const view = await viewAt(this.vfs, path);
+		const run = (): Promise<string> => this.run(view, path);
+		return view.kind === 'app' ? { act: { name: SHOW_VIEW_TOOL, params: [view.app.id, path] }, run } : { run };
+	}
+
+	/**
+	 * Shows the view, once its act (if any) is let through, and says what the user now sees.
+	 *
+	 * @throws With WORDS.failed when the host could not show it.
+	 */
+	private async run(view: UserView, path: string): Promise<string> {
 		try {
 			await this.show(view);
 		} catch (err) {

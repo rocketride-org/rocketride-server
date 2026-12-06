@@ -68,6 +68,51 @@ export const TEMPLATE_NAMES = ['Blank', 'Dashboard'] as const;
 export type TemplateName = (typeof TEMPLATE_NAMES)[number];
 
 // =============================================================================
+// DISPLAY NAME — checked, then escaped for each place it lands
+// =============================================================================
+
+/**
+ * The display names a scaffold takes: 1 to 80 letters, digits, spaces and `- _ . ' ( ) & ,`, so no
+ * braces, angle brackets, quotes other than the apostrophe, slashes or line breaks. The name lands in
+ * generated source (a string literal, JSX text, a block comment), so it is also escaped for each.
+ */
+export const DISPLAY_NAME_RE = /^[\p{L}\p{M}\p{Nd} _.'()&,-]{1,80}$/u;
+
+/**
+ * Refuses a display name outside DISPLAY_NAME_RE, or one that is only spaces.
+ *
+ * @param name - The display name a caller passed.
+ * @throws When the name is not valid; the message says what is.
+ */
+export function checkDisplayName(name: string): void {
+	if (!DISPLAY_NAME_RE.test(name) || name.trim() === '') {
+		throw new Error(`The display name ${JSON.stringify(name)} isn't valid: use 1 to 80 letters, digits, spaces and - _ . ' ( ) & , only.`);
+	}
+}
+
+/** Text as a single-quoted JavaScript string literal: backslashes, quotes and line breaks escaped. */
+function jsString(text: string): string {
+	const body = text
+		.replace(/\\/g, '\\\\')
+		.replace(/'/g, "\\'")
+		.replace(/\r/g, '\\r')
+		.replace(/\n/g, '\\n')
+		.replace(/\u2028/g, '\\u2028')
+		.replace(/\u2029/g, '\\u2029');
+	return `'${body}'`;
+}
+
+/** Text as JSX text: `& < > { }` as entities, so it renders as written and is never markup or an expression. */
+function jsxText(text: string): string {
+	return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\{/g, '&#123;').replace(/\}/g, '&#125;');
+}
+
+/** Text inside a block comment: a `*` + `/` can't close it, and a line break can't leave its line. */
+function commentText(text: string): string {
+	return text.replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/\*\//g, '* /');
+}
+
+// =============================================================================
 // SHARED SNIPPETS
 // =============================================================================
 
@@ -333,9 +378,9 @@ import type { AppDescriptor } from 'shell';
 import App from './App';
 
 const descriptor: AppDescriptor = {
-	id: '${v.appId}', // the slug, as in package.json appManifest.id
-	name: '${v.appName}',
-	branding: { appName: '${v.appName}' },
+	id: ${jsString(v.appId)}, // the slug, as in package.json appManifest.id
+	name: ${jsString(v.appName)},
+	branding: { appName: ${jsString(v.appName)} },
 	app: App,
 };
 
@@ -431,7 +476,7 @@ function appJsx(o: FrameOptions, content: string): string {
 function blankApp(v: TemplateVars, o: FrameOptions): string {
 	return `${TS_HEADER}
 /**
- * ${v.appName} — root component rendered by the RocketRide shell.
+ * ${commentText(v.appName)} — root component rendered by the RocketRide shell.
  */
 
 import React from 'react';
@@ -455,7 +500,7 @@ ${sidebarNav(o)}
 /** Client-area content — replace with your app. */
 const Content: React.FC<ShellAppProps> = ({ isConnected, identity }) => (
 	<div style={styles.wrap}>
-		<h1 style={styles.title}>${v.appName}</h1>
+		<h1 style={styles.title}>${jsxText(v.appName)}</h1>
 		<p style={styles.sub}>Edit src/App.tsx and save — the preview reloads automatically.</p>
 		<p style={styles.sub}>Connected: {isConnected ? 'yes' : 'no'} · User: {identity?.displayName ?? 'not signed in'}</p>
 	</div>
@@ -477,7 +522,7 @@ export default App;
 function dashboardApp(v: TemplateVars, o: FrameOptions): string {
 	return `${TS_HEADER}
 /**
- * ${v.appName} — dashboard root rendered by the RocketRide shell.
+ * ${commentText(v.appName)} — dashboard root rendered by the RocketRide shell.
  */
 
 import React from 'react';
@@ -510,7 +555,7 @@ ${sidebarNav(o)}
 /** Dashboard content: three stat cards + a 12-point bar chart. */
 const Content: React.FC = () => (
 	<div style={styles.wrap}>
-		<div style={styles.title}>${v.appName}</div>
+		<div style={styles.title}>${jsxText(v.appName)}</div>
 		<div style={styles.sub}>Live overview</div>
 		<div style={styles.row}>
 			<div style={styles.card}><div style={styles.label}>Items</div><div style={styles.value}>12,408</div></div>
@@ -584,15 +629,19 @@ function readmeMd(v: TemplateVars): string {
 }
 
 /**
- * Renders a template into its file tree.
+ * Renders a template into its file tree. The display name is checked first (checkDisplayName) and then
+ * escaped wherever it lands in generated source, for every caller: the New App wizard, the agent's
+ * create_app, `deploy.createApp()` and the CLI.
  *
  * @param name - Template name from TEMPLATE_NAMES.
  * @param vars - Substitution variables.
  * @param frame - Frame options composing the generated App.tsx; defaults to
  *                the pre-options shape (status footer only).
  * @returns The files to write into the new app folder.
+ * @throws When `vars.appName` is not a valid display name.
  */
 export function renderTemplate(name: TemplateName, vars: TemplateVars, frame: FrameOptions = DEFAULT_FRAME): TemplateFile[] {
+	checkDisplayName(vars.appName);
 	const files: TemplateFile[] = [
 		{ path: 'package.json', content: packageJson(vars) },
 		// The app DOCUMENT (.pipe-style): opening this file is opening the

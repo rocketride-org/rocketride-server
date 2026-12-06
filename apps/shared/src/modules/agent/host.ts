@@ -44,13 +44,21 @@ import type { AgentReport } from './turn';
 /** A running dev session for one app: rebuilds and live console, error and build feeds. */
 export interface AgentDevSession {
 	readonly appId: string;
+	/**
+	 * The app's folder under apps/ the session builds (two folders may share a manifest id). Hosts set it;
+	 * a session without one is taken as the folder asked for.
+	 */
+	readonly folder?: string;
 	/** Whether a preview is attached, so console and errors are live. */
 	readonly previewAttached: boolean;
 	/**
 	 * Asks for a rebuild. Resolves early when a build is already running (the
 	 * rebuild only queues), so callers must watch subscribeWatch for the result.
+	 *
+	 * @param confirm - Called once the file changes being read in are in, right before the build reads
+	 *   the files; a rejection stops the rebuild and rejects with it (check_app's boot approval again).
 	 */
-	rebuild(): Promise<void>;
+	rebuild(confirm?: () => Promise<void>): Promise<void>;
 	/**
 	 * Listens to the preview's console output.
 	 *
@@ -184,9 +192,11 @@ export interface AppPage {
 	 *
 	 * @param signal - The call's own deadline. When it aborts, the action under way fails ("ran out of
 	 *   time"), the rest are not run, and the page is still read, so the call ends as a result.
+	 * @param confirm - Called right before the page builds the app's latest files, once the changes being
+	 *   read in are in (use_app's boot approval again); a rejection rejects the use, and nothing is built or run.
 	 * @throws PageGoneError once the page has closed (its turn ended) or left the app; a fresh copy needs a new openAppPage.
 	 */
-	use(actions: readonly PageAction[], signal: AbortSignal): Promise<PageUse>;
+	use(actions: readonly PageAction[], signal: AbortSignal, confirm?: () => Promise<void>): Promise<PageUse>;
 	/**
 	 * Lends the page's preview to one check (check_app), after any use under way; no use starts until
 	 * release(). The check rebuilds the app, so refs from before it may be gone.
@@ -245,6 +255,15 @@ export interface AgentHost {
 	 */
 	scaffoldApp(req: { appName: string; displayName: string; template?: 'Blank' | 'Dashboard' }): Promise<{ appId: string; folder: string }>;
 	/**
+	 * Lists one folder of the workspace as the store holds it, skipping nothing: inside node_modules, dist,
+	 * build and .git too, which `vfs` does not list. The file tools' `.env` check of a folder move or delete
+	 * uses it there. Hosts whose view lists every folder leave it out.
+	 *
+	 * @param dir - A workspace path.
+	 * @throws When the store cannot list it.
+	 */
+	listStored?(dir: string): Promise<Array<{ name: string; type: 'file' | 'dir' }>>;
+	/**
 	 * Packs an app folder into a deployable bundle.
 	 *
 	 * @param folder - The app's bare folder name under apps/ (e.g. 'daybook-ui').
@@ -263,8 +282,10 @@ export interface AgentHost {
 	 *
 	 * @param app - The app to preview: its manifest id, its folder under apps/ and its display name.
 	 * @param signal - Aborted when the user stops the run; a boot still under way gives up.
+	 * @param confirm - The folder's boot approval again, which a hidden preview's first build asks right
+	 *   before it reads the files, re-reading them (and asking again) when the folder changed meanwhile.
 	 */
-	leasePreview(app: PreviewApp, signal?: AbortSignal): Promise<PreviewLease>;
+	leasePreview(app: PreviewApp, signal?: AbortSignal, confirm?: () => Promise<void>): Promise<PreviewLease>;
 	/**
 	 * Opens the agent's own copy of an app: always a new hidden preview, never the user's. use_app reads
 	 * and acts on it. It lives until `lifetime` aborts and then closes itself, which holds for a boot still
@@ -273,9 +294,12 @@ export interface AgentHost {
 	 * @param opts.lifetime - The turn's end (`runEnded` in run.ts), never the Stop-only signal: a page tied
 	 *   to Stop would outlive every turn that finishes normally.
 	 * @param opts.conversationId - The chat whose live view shows the copy.
+	 * @param opts.confirm - The folder's boot approval again, which the copy's first build asks right before
+	 *   it reads the app's files, re-reading them (and asking again) when the folder changed while it read; a
+	 *   rejection builds nothing. Every later build asks it through AppPage.use.
 	 * @throws When the preview could not start (the message says why) or the team changed.
 	 */
-	openAppPage?(app: PreviewApp, opts: { lifetime: AbortSignal; conversationId: string }): Promise<AppPage>;
+	openAppPage?(app: PreviewApp, opts: { lifetime: AbortSignal; conversationId: string; confirm?: () => Promise<void> }): Promise<AppPage>;
 	/**
 	 * The chat's view of the agent's copies of apps, for the chat's UI. A run never reads it. Hosts that
 	 * open no app pages leave it out, and the chat shows no live view.
@@ -288,15 +312,23 @@ export interface AgentHost {
 	 *   it is the only one; a view that sits only in the chat's own group moves out to that group;
 	 * - then the chat is shown in its group and that group is the active one again.
 	 * An app's builder is switched to Design first; an open builder follows. It never closes anything.
+	 * An app's builder opens by its FOLDER (`view.app.folder`), never by manifest id, which two folders may
+	 * share. A builder this opens runs the app's code signed in as the user, so it takes in no later change
+	 * of the agent's on its own, only through an approved check (check_app's catch-up); every build of it
+	 * from the files, the first included, asks `confirmBuild` right before it reads them; and the call
+	 * resolves once its first build settled (a bounded wait), so an edit ordered after it lands after that
+	 * build. A builder the user already had open on that folder is left as it is.
 	 * A split draws the chat's group again; the turn goes on (onChatClosed tells that from a close).
 	 * Hosts without editors leave it out, and the run offers no show_view.
 	 *
 	 * @param opts.conversationId - The chat to place the view beside. When no tab shows that chat, the view
 	 *   opens where any open would (the active group).
+	 * @param opts.confirmBuild - The folder's boot approval again (Approvals.confirmBoot); a rejection builds
+	 *   nothing. A builder this opened keeps the latest call's, for builds after the call returns.
 	 * @throws When another team's workspace is current, the editor area is gone or closes during the open,
 	 *   or the view did not open.
 	 */
-	showView?(view: UserView, opts: { conversationId: string }): Promise<void>;
+	showView?(view: UserView, opts: { conversationId: string; confirmBuild: () => Promise<void> }): Promise<void>;
 	/**
 	 * Calls `closed` once, when a conversation's chat is really gone: the last tab of it closed (by the
 	 * user, or by deleting the conversation), or this team's editor area was torn down (a team switch,

@@ -3242,6 +3242,11 @@ class TaskEngine(DAPBase):
                 self._data_client = await self._dial()
                 self._data_connected.set()
             client = self._data_client
+            # The wire traceId's prefix of the launch this client belongs to,
+            # read with it: a relaunch while the request is out must not give
+            # its answer the new launch's prefix (bind_tree would then take
+            # the old launch's counter for the new one's)
+            launch_prefix = self.trace_ref(0)[:-1]
 
         # Get the arguments
         args = data.get('arguments', {})
@@ -3288,8 +3293,8 @@ class TaskEngine(DAPBase):
         # An open answers with the binding's bare trace counter; the caller
         # gets the wire traceId (plan 7.4) - the same string its events carry
         body = response.get('body')
-        if isinstance(body, dict) and isinstance(body.get('traceId'), int):
-            body['traceId'] = self.trace_ref(body['traceId'])
+        if isinstance(body, dict) and isinstance(body.get('traceId'), int) and not isinstance(body['traceId'], bool):
+            body['traceId'] = f'{launch_prefix}{body["traceId"]}'
         return response
 
     async def release_globals(self, global_key: str) -> bool:
@@ -5706,7 +5711,7 @@ class TaskEngine(DAPBase):
             'debit_remainder': not self.shared,
         }
 
-    def _runs_own_source(self) -> bool:
+    def _runs_own_source(self, pipeline: Optional[Dict[str, Any]]) -> bool:
         """
         Whether this private engine runs its own source's run: its whole run, after service-up, is busy (``TaskMetrics``).
 
@@ -5728,6 +5733,13 @@ class TaskEngine(DAPBase):
         ``add_control_usage``). Rod's option (a), a listener billed like a
         scan, is the ``!= 'listener'`` test below dropped.
 
+        Args:
+            pipeline: The pipeline as this start launches it, its ``${…}``
+                references resolved (``resolve_pipeline_env``): the stored
+                spec can name its provider through a variable
+                (``${ROCKETRIDE_SOURCE}``), which names no definition, and a
+                listener read that way would be billed its idle CPU as a scan.
+
         Returns:
             True for a private engine whose entry source is a ``scan``.
         """
@@ -5736,7 +5748,7 @@ class TaskEngine(DAPBase):
         entry = next(
             (
                 component
-                for component in (self._pipeline or {}).get('components', []) or []
+                for component in (pipeline or {}).get('components', []) or []
                 if str(component.get('id')) == str(self.source)
             ),
             None,
@@ -5904,6 +5916,10 @@ class TaskEngine(DAPBase):
                 await asyncio.to_thread(node_store.place, resolved)
             except Exception as e:
                 raise RuntimeError(f"Refusing to run: could not get the pipeline's nodes ({e})") from e
+            # Whether the run's own source is a scan, read from what is
+            # launched: a provider named through ${…} is only known resolved.
+            # The answer alone is kept, never the resolved spec
+            own_source = self._runs_own_source(resolved)
             # Let the copies go out of scope (the token's only other copy is
             # launch_line, dropped once the runtime has it)
             del resolved, spec, default_env, egress, line
@@ -6056,7 +6072,7 @@ class TaskEngine(DAPBase):
                     attribute=self._attribute_trace,
                     attribute_control=self._attribute_control,
                     own_pipes=bool(self.self_driven),
-                    own_source=self._runs_own_source(),
+                    own_source=own_source,
                     ops=self._emit_ops,
                     **self._metrics_identity(),
                 )

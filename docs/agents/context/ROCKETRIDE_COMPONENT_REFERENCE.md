@@ -435,7 +435,7 @@ Agent config is flat: `instructions` and `max_waves` go directly in `config`:
 
 ### Environment Variable Substitution
 
-Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject a non-secret value from the environment or `.env` file at runtime:
+Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject a non-secret value from the variables set server-side at runtime:
 
 ```json
 "config": {
@@ -445,18 +445,7 @@ Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject a non-secr
 
 A node that takes its credentials from a connection (its schema has no key field: the LLM, embedding and store nodes, among others) gets its API key or password from the connection chosen for it in Settings > Agent Connections, never from a variable; a field its credential scope reads (such as Qdrant's `collection`) must be written in. A node that still declares its own key field (`tool_masky`'s `apikey`, `tool_n8n`'s `apiKey`, `telegram`'s `botToken`) takes it as a `${ROCKETRIDE_*}` reference, never a literal.
 
-**When creating a pipeline with environment variables, you MUST** make sure each name has a value before the pipeline runs. For server-side variables, `account.getEnvironmentKeys()` lists the names already set; ask the user to add any that are missing. **In a local checkout that reads `.env`, also:**
-
-1. **Update `.env`** in the project with all injected variables and their values so the pipeline can run immediately:
-
-   ```env
-   ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
-   ```
-
-2. **Update `.env.example`** with the same variable names and placeholder values, so other developers know what to configure:
-   ```env
-   ROCKETRIDE_SUPPORT_PROMPT=Your system prompt here
-   ```
+**When creating a pipeline with environment variables, you MUST** make sure each name has a value before the pipeline runs: `account.getEnvironmentKeys()` lists the names already set server-side; ask the user to add any that are missing. Never put a key in `.env` or any other file: a node with a `credentials` block takes its key from the connection chosen for it in Settings > Agent Connections, and validate's `credentials[]` reports, per node, whether that connection is `bound`, `unbound` or `insufficient`.
 
 Only variables prefixed with `ROCKETRIDE_` are substituted; any other `${VAR}` reference becomes `<REDACTED>`. A `${ROCKETRIDE_*}` reference with no value stays as literal text.
 

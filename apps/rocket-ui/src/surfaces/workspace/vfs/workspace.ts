@@ -391,6 +391,22 @@ async function listPhysicalDir(client: RocketRideClient, wp: WritablePath, scope
 // =============================================================================
 
 /**
+ * Lists one workspace folder as the store holds it, skipping nothing: the
+ * workspace's CachedVfs never walks SKIP_DIRS (node_modules, dist, build,
+ * .git), so its view lists those folders as empty. The agent's file tools
+ * use this for their `.env` check of a folder move or delete there
+ * (AgentHost.listStored). Staged changes not yet committed are not in it.
+ *
+ * @param ws - The workspace whose scope the path translates into.
+ * @param dir - A virtual workspace path.
+ * @returns The folder's entries.
+ * @throws When the store cannot list it.
+ */
+export function listStoredDir(ws: Workspace, dir: string): Promise<{ name: string; type: 'file' | 'dir' }[]> {
+	return createWorkspaceBackend(ws.scope).list(dir);
+}
+
+/**
  * The CachedVfs backend: an IVirtualFileSystem keyed by VIRTUAL paths that
  * performs the root translation per call, serves the read-only reference
  * root from its tree, enforces the structural rules (protected roots, no
@@ -414,7 +430,7 @@ function createWorkspaceBackend(scope: WorkspaceScope): IVirtualFileSystem {
 				// step: an empty folder, not a throw — the tree walk lists every
 				// folder in one pass, so a throw here would empty the whole
 				// workspace. A read retries the load and shows the error.
-				console.warn(`[workspace] ${err instanceof Error ? err.message : String(err)}`);
+				console.log(`[workspace] ${err instanceof Error ? err.message : String(err)}`);
 				return [];
 			}
 			return tree.list(parsed.rest);

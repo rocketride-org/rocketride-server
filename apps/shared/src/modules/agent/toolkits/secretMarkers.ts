@@ -67,10 +67,14 @@ const YAML_FIELD = /^[ \t]*(?:-[ \t]+)?(["']?)([\w.-]+)\1[ \t]*:[ \t]+(\S.*?)[ \
 /** Tags (`!!str`, `!secret`) and anchors (`&pw`) before a YAML value, each with the space after it. */
 const YAML_PROPERTIES = /^(?:[!&]\S*[ \t]+)+/;
 
-/** Files whose secret-named `NAME=value` lines are hidden. */
+/**
+ * Files whose secret-named `NAME=value` lines are hidden. A `.env` file never gets here: the file tools refuse
+ * it. The templates committed beside one (`.env.example`, `.env.sample`, `.env.template`) are read, and a real
+ * key left in one is hidden like any other.
+ */
 const KEY_VALUE_FILE = /(?:^|\/)\.env[^/]*$|\.(?:env|toml|ini|properties|sh)$/i;
 
-/** `NAME=value` files a shell reads, where `$NAME` names another variable. */
+/** `NAME=value` files a shell reads, where `$NAME` names another variable: the `.env` templates too. */
 const SHELL_FILE = /(?:^|\/)\.env[^/]*$|\.(?:env|sh)$/i;
 
 /** `.properties` files, where `#` starts a comment only at the start of a line. */
@@ -327,7 +331,7 @@ function hiddenNote(places: string[]): string {
 	const hidden = `${places.length} secret ${one ? 'value' : 'values'} hidden (${places.slice(0, NOTE_MAX_PLACES).join(', ')}${more}).`;
 	const plain = one ? 'The file stores it in plain text; you see a marker in its place.' : 'The file stores them in plain text; you see a marker in place of each.';
 	const keep = one ? 'Keep the marker as it is when you edit this file.' : 'Keep the markers as they are when you edit this file.';
-	const move = one ? 'A key written in a file should move to Variables: tell the user to set it there and use a ${ROCKETRIDE_<NAME>} placeholder.' : 'Keys written in a file should move to Variables: tell the user to set them there and use ${ROCKETRIDE_<NAME>} placeholders.';
+	const move = one ? 'A key written in a file belongs in Agent Connections: tell the user to add it there as a connection and choose it for the node that needs it.' : 'Keys written in a file belong in Agent Connections: tell the user to add them there as connections and choose each for the node that needs it.';
 	return `${hidden} ${plain} ${keep} ${move}`;
 }
 
@@ -420,8 +424,20 @@ export class SecretMarkers {
 	}
 
 	/**
+	 * Whether a file's text holds a value a read would hide: a secret field, a key's shape, or a value this
+	 * run already hid. The rename tool asks it, since a moved file would take the key where the model chose.
+	 *
+	 * @param path - The file's path; its name decides whether fields are read as JSON, YAML or `NAME=value` lines.
+	 * @param text - The file's full text.
+	 * @returns True when the text holds at least one such value.
+	 */
+	holds(path: string, text: string): boolean {
+		return this.spans(path, text).length > 0;
+	}
+
+	/**
 	 * Puts back the value of each marker, before a write. A marker goes back only into a file whose text
-	 * now would show it, so a key read from `.env` never lands in app source.
+	 * now would show it, so a key read from one file never lands in another, such as app source.
 	 *
 	 * @param text - Content or an edit anchor from the model.
 	 * @param path - The file being written.
@@ -433,7 +449,7 @@ export class SecretMarkers {
 		return text.replace(MARKERS, (marker) => {
 			const value = this.values.get(marker);
 			if (value === undefined) throw refuse(`${marker} is not a marker from this run. Read the file again and keep its markers as they are.`);
-			if (!held.has(marker)) throw refuse(`${marker} stands for a key from another file. A marker can only go back into a file that already holds its value. Write a \${ROCKETRIDE_<NAME>} placeholder instead, and tell the user to set the key in Variables.`);
+			if (!held.has(marker)) throw refuse(`${marker} stands for a key from another file. A marker can only go back into a file that already holds its value. Write no key here: tell the user to add it as a connection in Agent Connections and choose it for the node that needs it.`);
 			return value;
 		});
 	}

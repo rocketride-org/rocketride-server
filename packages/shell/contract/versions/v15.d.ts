@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-05T23:26:59.565Z
-// Source commit: e7b536870bbb9309b10fb20d1456572367606784
+// Generated:     2026-12-06T06:36:54.188Z
+// Source commit: da92b220a3fb99ffbb1f3ce3b4e51da80a95ae1d
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -13276,6 +13276,8 @@ export declare function createPrefsHub(bus: IPrefsBus): IPrefsHub;
 export declare function usePref<M, K extends keyof M & string>(store: TypedPrefsStore<M>, key: K): M[K] | undefined;
 /** Prefs key: the one ordered toolbar list. */
 export declare const DEV_TOOL_PINS_KEY = "devToolPins";
+/** Marks an entry the host bundle carries (builtin tool or chrome container). */
+export declare const BUILTIN_PIN_PREFIX = "builtin.";
 /**
  * The chrome container id for a pin id — the inverse of {@link pinIdOf}.
  *
@@ -13290,6 +13292,18 @@ export declare function containerIdOf(pinId: string): string;
  * @returns The pins, or an empty list.
  */
 export declare function readDevToolPins(prefs: Record<string, unknown> | undefined): string[];
+/**
+ * Whether a prefs bag holds a toolbar list at all.
+ *
+ * ABSENT is not EMPTY: a stored list, even `[]`, is the person's own. A value
+ * that is not a list (which no writer produces) reads as no list, as
+ * {@link readDevToolPins} reads it as empty.
+ *
+ * @param prefs - A HYDRATED prefs snapshot: a bag whose partition has not
+ *                loaded yet holds no list whatever the file says.
+ * @returns True when the bag carries the list.
+ */
+export declare function hasDevToolPins(prefs: Record<string, unknown> | undefined): boolean;
 /**
  * Reads the list a host shows: the stored one, or, while the workspace has
  * none, today's default with the default store tools added where a first
@@ -17131,7 +17145,8 @@ export interface IGridConfigClearDetail {
  */
 export declare function createMessageGridPersistence(): IDataGridPersistence;
 type ChatRequest = (text: string, onStatus: ChatStatusSink, turn: ChatTurn) => Promise<TextResult[]>;
-interface TurnControllerOptions {
+/** Options for a TurnController. */
+export interface TurnControllerOptions {
     /** The saved conversation to start from. */
     initialMessages?: ChatMessage[];
     /** The request for a turn, read when the turn begins, so the host's latest one runs. */
@@ -17146,7 +17161,8 @@ interface ChatSnapshot {
     /** The running turn's waiting cards, oldest first; [] when none. */
     readonly asks: readonly ChatAskView[];
 }
-declare class TurnController {
+/** One chat's rows and its single turn slot. */
+export declare class TurnController {
     constructor(o: TurnControllerOptions);
     /** Adds a change listener; returns its unsubscribe. */
     readonly subscribe: (listener: () => void) => (() => void);
@@ -17215,7 +17231,8 @@ export interface ChatMessage {
      */
     body?: ChatMessageBody;
 }
-interface ChatCard {
+/** A card under a bot row: how the request that wrote it ended. The shell knows nothing of what it means. */
+export interface ChatCard {
     /** The colour of its heading. */
     tone: "success" | "danger" | "info" | "neutral";
     /** The heading ("Done", "Needs you"). */
@@ -17231,7 +17248,8 @@ interface ChatCard {
         disabled?: boolean;
     }>;
 }
-type ChatCardAction = {
+/** A press on a card: one of its file links, or one of its buttons by id. */
+export type ChatCardAction = {
     kind: "file";
     path: string;
 } | {
@@ -17297,7 +17315,8 @@ export interface UseChatMessagesOptions {
     controller?: TurnController;
 }
 type ChatStatusSink = (type: string, text: string) => void;
-interface ChatAskCard {
+/** A question for the user's OK, as an injected request asks it. The shell knows nothing of what it means. */
+export interface ChatAskCard {
     /** The action and its target, in the user's words ("Publish Daybook v3 to everyone"). The answered line repeats it. */
     readonly title: string;
     /** What happens, in a sentence or two, shown under the title while the card waits. */
@@ -17305,8 +17324,10 @@ interface ChatAskCard {
     /** The label of an "Always allow" button, when the request offers one ("Always allow schedule changes"). */
     readonly alwaysLabel?: string;
 }
-type ChatAskAnswer = "approve" | "always" | "deny" | "stopped";
-interface ChatAsking {
+/** How a card ended. 'stopped': the turn ended first (Stop, the turn settling, a clear, an unmount), so nobody answered it. */
+export type ChatAskAnswer = "approve" | "always" | "deny" | "stopped";
+/** A card the request is waiting on. */
+export interface ChatAsking {
     /** Settles once, with how the card ended. Never rejects. */
     readonly answer: Promise<ChatAskAnswer>;
     /**
@@ -17321,7 +17342,12 @@ interface ChatAskView {
     readonly id: number;
     readonly card: ChatAskCard;
 }
-interface ChatTurn {
+/**
+ * The running turn, as an injected `request` sees it. Once the turn settles
+ * (its answer or error, or Stop's grace running out) it is inert: the status
+ * sink drops rows and `takeQueued` returns [].
+ */
+export interface ChatTurn {
     /** The rows before this turn's opening user row: the conversation the turn answers in. */
     readonly history: readonly ChatMessage[];
     /** Aborted when the user stops the turn, or the chat stops it: a chat the hook made stops when its component unmounts, and a passed-in controller when its owner stops it. */
