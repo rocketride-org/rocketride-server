@@ -57,9 +57,9 @@ TOKEN = 'engine-token-r269-0123456789'
 SECRET = 'sk-REAL-r269-secret-value'
 
 #: The real types with regions and host templates, S3, and Reducto (a fixed origin a connection
-#: may replace with its own, customOrigin), as the engine resolves them; and 342's conversions:
-#: four with regions (llamaparse's and xtrace's with a customOrigin over them), and cognee, whose
-#: origin is the server its connection names.
+#: may replace with its own, customOrigin), as the engine resolves them; 342's conversions: four
+#: with regions (llamaparse's and xtrace's with a customOrigin over them), and cognee, whose
+#: origin is the server its connection names; and Elasticsearch (a connection's url its origin).
 TYPES = types_of(
     **{
         name: fixture_schemas()[name]
@@ -76,6 +76,7 @@ TYPES = types_of(
             'llamaparse',
             'xtrace',
             'cognee',
+            'elasticsearch',
         )
     }
 )
@@ -637,3 +638,43 @@ async def test_a_cognee_connection_reaches_its_server_with_its_key_and_the_statu
         str(sent.url) == 'https://cognee.example.internal/api/v1/datasets/status?dataset=d-1&pipeline=cognify_pipeline'
     )
     assert sent.headers.get_list('x-api-key') == [SECRET]
+
+
+# ==== A connection's url as its origin (elasticsearch) ===================================
+
+#: An Elastic Cloud Hosted deployment on the port pipes saved before the connection used.
+ELASTIC_HOSTED = 'https://docs-r290.es.us-east-1.aws.elastic.cloud:9243'
+
+#: The same deployment on 443, as written.
+ELASTIC_443 = 'https://docs-r290.es.us-east-1.aws.elastic.cloud:443'
+
+
+@pytest.mark.parametrize(
+    'url, origin',
+    [
+        # Hosted on 9243 or 443, Serverless on 443, each as written; a URL with no port keeps https's own
+        (ELASTIC_HOSTED, ELASTIC_HOSTED),
+        (ELASTIC_443, ELASTIC_443),
+        ('https://docs-r290.es.us-east-1.aws.elastic.cloud', 'https://docs-r290.es.us-east-1.aws.elastic.cloud'),
+    ],
+)
+async def test_an_elasticsearch_connection_is_granted_its_url_as_its_origin(keyring, url, origin):
+    assert await _origin(keyring, _row('elasticsearch', url=url)) == origin
+
+
+async def test_an_elasticsearch_call_reaches_the_connections_url_with_the_key_after_apikey(keyring):
+    row = _row('elasticsearch', url=ELASTIC_HOSTED)
+    keyring.rows[row.row_id] = row
+    response, seen = await _relay(row, '/h/elasticsearch/docs/_search?scroll=5m', 'POST', authorization='ApiKey x')
+    assert response.status_code == 200
+    (sent,) = seen
+    assert str(sent.url) == f'{ELASTIC_HOSTED}/docs/_search?scroll=5m'
+    assert sent.headers.get_list('authorization') == [f'ApiKey {SECRET}']
+
+
+async def test_an_elasticsearch_call_on_a_system_index_never_reaches_the_deployment(keyring):
+    row = _row('elasticsearch', url=ELASTIC_HOSTED)
+    keyring.rows[row.row_id] = row
+    response, seen = await _relay(row, '/h/elasticsearch/.security-7/_search', 'POST')
+    assert response.status_code == 403 and response.json()['error'] == 'request_not_allowed'
+    assert SECRET not in response.text and seen == []

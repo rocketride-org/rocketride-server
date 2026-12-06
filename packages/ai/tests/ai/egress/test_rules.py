@@ -1447,6 +1447,262 @@ def test_an_api_key_tool_types_query_rule_admits_its_nodes_parameters_only(name,
     assert _permits(API_KEY_TOOL_RULES[name], method, path, query=query) is permitted
 
 
+# ==== The third nodes delivery's types ==================================================
+
+PATCH = 'PATCH'
+
+#: Each unscoped type's node calls (method, path, query), every one allowed, and close neighbours its
+#: rules refuse (method, path, query).
+THIRD_DELIVERY = {
+    # store_elasticsearch (elasticsearch-py 8.19.3), each call on one index its path names
+    'elasticsearch': (
+        [
+            (GET, '/', ''),
+            (GET, '/_security/_authenticate', ''),
+            (HEAD, '/docs', ''),
+            (PUT, '/docs', ''),
+            (DELETE, '/docs', ''),
+            (POST, '/docs/_count', ''),
+            (POST, '/docs/_search', ''),
+            (POST, '/docs/_search', 'scroll=5m'),
+            (POST, '/docs/_doc', 'refresh=false'),
+            (POST, '/docs/_delete_by_query', 'wait_for_completion=true'),
+            (POST, '/docs/_update_by_query', 'wait_for_completion=true'),
+            (PUT, '/_bulk', ''),
+            (POST, '/_search/scroll', ''),
+            (DELETE, '/_search/scroll', ''),
+        ],
+        [
+            # a wildcard, a list, every index, or none named
+            (POST, '/logs-*/_search', ''),
+            (POST, '/docs,secrets/_search', ''),
+            (POST, '/_all/_search', ''),
+            (POST, '/_search', ''),
+            (DELETE, '/_all', ''),
+            # a hidden or system index
+            (POST, '/.security-7/_search', ''),
+            (HEAD, '/.kibana', ''),
+            # the cluster, its nodes, security and snapshots
+            (PUT, '/_cluster/settings', ''),
+            (GET, '/_cat/indices', ''),
+            (POST, '/_security/api_key', ''),
+            (PUT, '/_snapshot/repo', ''),
+            (GET, '/_nodes', ''),
+            # an index's settings, mapping or aliases, a document by id, every scroll cleared
+            (PUT, '/docs/_settings', ''),
+            (PUT, '/docs/_mapping', ''),
+            (POST, '/_aliases', ''),
+            (DELETE, '/docs/_doc/1', ''),
+            (DELETE, '/_search/scroll/_all', ''),
+            # a query name its rule does not list
+            (POST, '/docs/_search', 'q=*'),
+            (POST, '/docs/_doc', 'pipeline=x'),
+            # the right path by another method: bulk is PUT, count and search POST, an index never read
+            (POST, '/_bulk', ''),
+            (GET, '/docs/_count', ''),
+            (GET, '/docs/_search', ''),
+            (GET, '/docs', ''),
+        ],
+    ),
+    # tool_github on a personal access token: a repository by name or by id, its owner's, the token's user
+    'github': (
+        [
+            (GET, '/repos/o/r', ''),
+            (GET, '/repositories/42', ''),
+            (GET, '/repos/o/r/contents/src/a.py', 'ref=main'),
+            (PUT, '/repos/o/r/contents/a.md', ''),
+            (DELETE, '/repos/o/r/contents/a.md', ''),
+            (GET, '/repos/o/r/git/trees/abc123', 'recursive=1'),
+            (GET, '/repos/o/r/git/blobs/abc123', ''),
+            (GET, '/repos/o/r/issues', 'state=open&labels=bug&per_page=30&page=2'),
+            (POST, '/repos/o/r/issues', ''),
+            (PATCH, '/repos/o/r/issues/7', ''),
+            (POST, '/repos/o/r/issues/7/comments', ''),
+            (PUT, '/repos/o/r/issues/7/lock', ''),
+            (GET, '/repos/o/r/pulls/3', ''),
+            (POST, '/repos/o/r/pulls/3/requested_reviewers', ''),
+            (DELETE, '/repos/o/r/pulls/3/requested_reviewers', ''),
+            (POST, '/repos/o/r/pulls/3/reviews', ''),
+            (PUT, '/repos/o/r/pulls/3/reviews/9', ''),
+            (PATCH, '/repos/o/r/releases/11', ''),
+            (GET, '/repos/o/r/actions/workflows', ''),
+            (GET, '/repos/o/r/actions/workflows/ci.yml/timing', ''),
+            (POST, '/repos/o/r/actions/workflows/ci.yml/dispatches', ''),
+            (PUT, '/repos/o/r/actions/workflows/ci.yml/disable', ''),
+            # a slashed ref resolved to its commit first
+            (GET, '/repos/o/r/commits/feature/x', 'per_page=1'),
+            # a renamed repository, followed where GitHub redirects it
+            (GET, '/repositories/42/issues/7', ''),
+            (GET, '/orgs/acme/repos', ''),
+            (POST, '/orgs/acme/invitations', ''),
+            (GET, '/user', ''),
+            (GET, '/user/repos', ''),
+            (GET, '/users/octo/repos', ''),
+            (GET, '/search/code', 'q=x+repo:o/r'),
+            (POST, '/graphql', ''),
+        ],
+        [
+            # the App's calls, never on a connection
+            (GET, '/app', ''),
+            (GET, '/installation/repositories', ''),
+            (GET, '/repos/o/r/installation', ''),
+            (POST, '/app/installations/1/access_tokens', ''),
+            # a repository deleted or changed, its hooks, keys and collaborators
+            (DELETE, '/repos/o/r', ''),
+            (PATCH, '/repos/o/r', ''),
+            (POST, '/repos/o/r/hooks', ''),
+            (GET, '/repos/o/r/keys', ''),
+            (PUT, '/repos/o/r/collaborators/u', ''),
+            # a number that is none, a method its rule does not list, a query name off its list
+            (GET, '/repos/o/r/issues/abc', ''),
+            (GET, '/repositories/abc', ''),
+            (DELETE, '/repos/o/r/issues/7/lock', ''),
+            (GET, '/repos/o/r/contents/a.md', 'ref=main&x=1'),
+            # the user's keys, an org's members, another search, graphql read by GET
+            (GET, '/user/keys', ''),
+            (GET, '/orgs/acme/members', ''),
+            (GET, '/search/repositories', 'q=x'),
+            (GET, '/graphql', ''),
+        ],
+    ),
+    # tool_slack's bot mode: four Web API methods under its /api client base
+    'slack': (
+        [
+            (POST, '/api/auth.test', ''),
+            (POST, '/api/chat.postMessage', ''),
+            (GET, '/api/conversations.list', 'types=public_channel&limit=200&cursor=abc'),
+            (GET, '/api/conversations.history', 'channel=C1&limit=10&oldest=1&latest=2&cursor=x'),
+        ],
+        [
+            (GET, '/api/auth.test', ''),
+            (POST, '/api/chat.delete', ''),
+            (POST, '/api/files.upload', ''),
+            (POST, '/api/conversations.list', ''),
+            (GET, '/api/users.list', ''),
+            (POST, '/api/apps.connections.open', ''),
+            # the method's "." is a dot, never "any character"; and no method outside the client base
+            (POST, '/api/chatXpostMessage', ''),
+            (POST, '/auth.test', ''),
+            # a query name off the list: the token never rides in a query
+            (GET, '/api/conversations.list', 'token=xoxb-1'),
+        ],
+    ),
+}
+
+#: Each type's rules, read from the file the engine parses.
+THIRD_DELIVERY_RULES = {name: _shared_rules(name) for name in (*THIRD_DELIVERY, 'microsoft_users')}
+
+
+@pytest.mark.parametrize(
+    'name, method, path, query',
+    [(name, *call) for name, (allowed, _) in THIRD_DELIVERY.items() for call in allowed],
+)
+def test_a_third_delivery_type_allows_each_call_its_node_makes(name, method, path, query):
+    assert path_ambiguity(path) is None
+    assert _permits(THIRD_DELIVERY_RULES[name], method, path, query=query)
+
+
+@pytest.mark.parametrize(
+    'name, method, path, query',
+    [(name, *call) for name, (_, refused) in THIRD_DELIVERY.items() for call in refused],
+)
+def test_a_third_delivery_type_refuses_a_call_its_node_never_makes(name, method, path, query):
+    assert not _permits(THIRD_DELIVERY_RULES[name], method, path, query=query)
+
+
+@pytest.mark.parametrize(
+    'name, method, path, code',
+    [
+        # a dot segment climbing out of the index, or an escaped "/" a router would read as two segments
+        ('elasticsearch', POST, '/docs/_search/../../_cluster', 'request_not_allowed'),
+        ('elasticsearch', POST, '/docs%2f_x', 'request_not_allowed'),
+        ('github', GET, '/repos/o/r/../../user/keys', 'request_not_allowed'),
+        ('slack', POST, '/api/./chat.delete', 'request_not_allowed'),
+    ],
+)
+def test_a_third_delivery_path_a_router_reads_otherwise_is_refused(name, method, path, code):
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped(name), (), method, path, _headers())
+    assert refused.value.code == code
+
+
+#: A listed user's own paths, as tool_microsoft_365 sends them in its app mode.
+USER = '/v1.0/users/alice@contoso.com'
+
+
+@pytest.mark.parametrize(
+    'method, path, query',
+    [
+        # Outlook Mail
+        (GET, f'{USER}/mailFolders/inbox', ''),
+        (GET, f'{USER}/mailFolders/inbox/messages', '$top=25&$select=subject&$search="x"'),
+        (POST, f'{USER}/sendMail', ''),
+        (POST, f'{USER}/messages/AAMk/reply', ''),
+        (GET, f'{USER}/messages/AAMk/attachments', '$select=name'),
+        # Outlook Calendar, its paging and delta tokens mapped onto the proxy
+        (GET, f'{USER}/calendarView', 'startDateTime=2026-01-01T00:00:00&endDateTime=2026-01-02T00:00:00&$top=10'),
+        (GET, f'{USER}/calendarView/delta', '$deltatoken=abc'),
+        (POST, f'{USER}/calendar/getSchedule', ''),
+        # OneDrive, Word and Excel
+        (GET, f'{USER}/drive/root:/Docs/a.docx:/content', ''),
+        (PUT, f'{USER}/drive/items/01AB/content', ''),
+        (GET, f'{USER}/drive/items/01AB/content', 'format=pdf'),
+        (PUT, '/v1.0/users/alice@contoso.com/drives/b!x/root:/Docs/a.pdf:/content', ''),
+        (POST, f'{USER}/drive/root:/big.bin:/createUploadSession', ''),
+        (GET, f"{USER}/drive/root:/q3.xlsx:/workbook/worksheets/Sheet1/range(address='A1%3AB2')", ''),
+        (GET, f'{USER}/drive/items/01AB/workbook/tables/T1/rows', '$skiptoken=x'),
+        # the listed user escaped as the node may send it
+        (GET, '/v1.0/users/alice%40contoso.com/drive', ''),
+        # any one user's directory id (OneDrive's invite check), by name, escaped or not
+        (GET, '/v1.0/users/bob%40contoso.com', '$select=id'),
+        (GET, '/v1.0/users/bob@contoso.com', '$select=id'),
+        # pinned: $select is that rule's one query name, but its value is not held to id (a rule's
+        # query condition takes no "$" in a name), and a request with no query passes too
+        (GET, '/v1.0/users/bob@contoso.com', '$select=displayName'),
+        (GET, '/v1.0/users/bob@contoso.com', ''),
+    ],
+)
+def test_microsoft_users_reaches_the_users_listed_and_one_users_id(method, path, query):
+    assert _permits(THIRD_DELIVERY_RULES['microsoft_users'], method, path, ('alice@contoso.com',), query=query)
+
+
+@pytest.mark.parametrize(
+    'method, path, query',
+    [
+        # a user the connection does not list
+        (GET, '/v1.0/users/mallory@contoso.com/drive', ''),
+        (GET, '/v1.0/users/mallory@contoso.com/mailFolders/inbox/messages', ''),
+        # a listing of users, in any spelling
+        (GET, '/v1.0/users', ''),
+        (GET, '/v1.0/users/delta()', '$select=id'),
+        (GET, '/v1.0/users/%24count', '$select=id'),
+        (GET, '/v1.0/users/bob@contoso.com', '$select=id&$expand=manager'),
+        (GET, '/v1.0/users/bob@contoso.com', '$filter=x'),
+        # expansion, restore, versions, the signed-in user, a batch, another API version
+        (GET, f'{USER}/messages/AAMk', '$expand=attachments'),
+        (POST, f'{USER}/drive/items/01AB/restore', ''),
+        (GET, f'{USER}/drive/items/01AB/versions', ''),
+        (GET, '/v1.0/me/drive', ''),
+        (POST, '/v1.0/$batch', ''),
+        (GET, '/beta/users/alice@contoso.com/drive', ''),
+        # an escaped ":" ending an item path early, to reach an action
+        (POST, f'{USER}/drive/root:/a%3A/invite', ''),
+        # a listed user's path by a method its rule does not list
+        (DELETE, f'{USER}/mailFolders/inbox', ''),
+        (PUT, f'{USER}/sendMail', ''),
+    ],
+)
+def test_microsoft_users_refuses_other_users_listings_and_calls_its_nodes_never_make(method, path, query):
+    assert not _permits(THIRD_DELIVERY_RULES['microsoft_users'], method, path, ('alice@contoso.com',), query=query)
+
+
+def test_microsoft_users_reaches_no_listed_users_paths_with_no_user_granted():
+    rules = THIRD_DELIVERY_RULES['microsoft_users']
+    assert _permits(rules, GET, f'{USER}/drive', ('alice@contoso.com',))
+    assert not _permits(rules, GET, f'{USER}/drive', ())
+    assert not _permits(rules, GET, f'{USER}/drive', ('bob@contoso.com',))
+
+
 def test_an_alternative_outside_a_group_is_refused_as_the_engine_refuses_it():
     # the proxy took one and matched it from the path's start (R330): both parsers refuse it now
     with pytest.raises(RuleError, match='has an alternative outside a group, which is not anchored'):

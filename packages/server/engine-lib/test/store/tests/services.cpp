@@ -1455,6 +1455,187 @@ TEST_CASE("store::Services::credentialTypes") {
             CHECK_FALSE(firestore.isMember(key));
     }
 
+    SECTION(
+        "the shared file loads: the types of the third nodes delivery, each "
+        "with its origin, placement, fields, test and allow rules as authored") {
+        // One key header each and its node's calls: Elasticsearch at the
+        // connection's own URL, GitHub at its API's root, a Slack bot under
+        // its client base
+        struct Keyed {
+            const char *name;
+            const char *origin;      // "$url" for the connection's own
+            const char *value;       // its authorization header's
+            const char *clientBase;  // "" for none
+            const char *field;       // the key's field, secret and required
+            json::Value allow;       // the allow list, as authored
+            bool tested;             // whether it has a connection's Test
+            json::Value test;        // the Test, as authored
+        };
+        const Keyed keyed[] = {
+            {"elasticsearch", "$url", "ApiKey $apikey", "", "apikey",
+             R"js([{ "url": "^/$", "method": "GET" },
+                   { "url": "^/_security/_authenticate$", "method": "GET" },
+                   { "url": "^/[a-z0-9][a-z0-9._-]{0,254}$", "method": ["HEAD", "PUT", "DELETE"] },
+                   { "url": "^/[a-z0-9][a-z0-9._-]{0,254}/_count$", "method": "POST" },
+                   { "url": "^/[a-z0-9][a-z0-9._-]{0,254}/_search$", "method": "POST",
+                     "queryNames": "^scroll$" },
+                   { "url": "^/[a-z0-9][a-z0-9._-]{0,254}/_doc$", "method": "POST",
+                     "queryNames": "^refresh$" },
+                   { "url": "^/[a-z0-9][a-z0-9._-]{0,254}/_(delete|update)_by_query$",
+                     "method": "POST", "queryNames": "^wait_for_completion$" },
+                   { "url": "^/_bulk$", "method": "PUT" },
+                   { "url": "^/_search/scroll$", "method": ["POST", "DELETE"] }])js"_json,
+             true,
+             R"js({ "method": "GET", "path": "/_security/_authenticate", "expect": [200] })js"_json},
+            {"github", "https://api.github.com", "Bearer $pat", "", "pat",
+             R"js([{ "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)$", "method": "GET" },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/contents/.*$",
+                     "method": ["GET", "PUT", "DELETE"], "queryNames": "^ref$" },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/git/(blobs|trees)/[^/]+$",
+                     "method": "GET", "queryNames": "^recursive$" },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/(issues|pulls|releases|commits|contributors|languages|labels|actions/workflows)$",
+                     "method": "GET" },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/(issues|pulls|releases)$",
+                     "method": "POST" },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/(issues|pulls)/[0-9]+$",
+                     "method": ["GET", "PATCH"] },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/issues/[0-9]+/(comments|labels)$",
+                     "method": "POST" },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/issues/[0-9]+/lock$",
+                     "method": "PUT" },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/pulls/[0-9]+/requested_reviewers$",
+                     "method": ["POST", "DELETE"] },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/pulls/[0-9]+/reviews$",
+                     "method": ["GET", "POST"] },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/pulls/[0-9]+/reviews/[0-9]+$",
+                     "method": ["GET", "PUT"] },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/releases/[^/]+$",
+                     "method": ["GET", "PATCH", "DELETE"] },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/actions/workflows/[^/]+(/timing)?$",
+                     "method": "GET" },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/actions/workflows/[^/]+/dispatches$",
+                     "method": "POST" },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/actions/workflows/[^/]+/(enable|disable)$",
+                     "method": "PUT" },
+                   { "url": "^/(repos/[^/]+/[^/]+|repositories/[0-9]+)/commits/.+$", "method": "GET" },
+                   { "url": "^/orgs/[^/]+/repos$", "method": "GET" },
+                   { "url": "^/orgs/[^/]+/invitations$", "method": "POST" },
+                   { "url": "^/user(/repos)?$", "method": "GET" },
+                   { "url": "^/users/[^/]+/repos$", "method": "GET" },
+                   { "url": "^/search/(code|issues)$", "method": "GET" },
+                   { "url": "^/graphql$", "method": "POST" }])js"_json,
+             true, R"js({ "method": "GET", "path": "/user", "expect": [200] })js"_json},
+            // No Test: Slack answers a wrong token with 200 and {"ok": false}
+            {"slack", "https://slack.com", "Bearer $token", "/api", "token",
+             R"js([{ "url": "^/api/auth\\.test$", "method": "POST" },
+                   { "url": "^/api/chat\\.postMessage$", "method": "POST" },
+                   { "url": "^/api/conversations\\.list$", "method": "GET",
+                     "queryNames": "^(types|limit|cursor)$" },
+                   { "url": "^/api/conversations\\.history$", "method": "GET",
+                     "queryNames": "^(channel|limit|oldest|latest|cursor)$" }])js"_json,
+             false, R"js({})js"_json},
+        };
+        for (const auto &tool : keyed) {
+            INFO(tool.name);
+            REQUIRE(types->isMember(tool.name));
+            const auto &type = (*types)[tool.name];
+            CHECK(type["type"] == tool.name);
+            CHECK(type["label"].isString());
+            CHECK(type["description"].isString());
+            CHECK(type["origin"] == tool.origin);
+            REQUIRE(type["auth"].size() == 1u);
+            CHECK(type["auth"][0]["type"] == "header");
+            CHECK(type["auth"][0]["name"] == "authorization");
+            CHECK(type["auth"][0]["value"] == tool.value);
+            CHECK_FALSE(type["auth"][0].isMember("optional"));
+            if (*tool.clientBase)
+                CHECK(type["clientBase"] == tool.clientBase);
+            else
+                CHECK_FALSE(type.isMember("clientBase"));
+            CHECK(type["allow"] == tool.allow);
+            if (tool.tested)
+                CHECK(type["test"] == tool.test);
+            else
+                CHECK_FALSE(type.isMember("test"));
+
+            // The key, secret and required; elasticsearch's URL before it,
+            // plain and required, the origin's
+            const bool url = Text{tool.origin} == "$url";
+            const auto &properties = type["properties"];
+            REQUIRE(properties.size() == (url ? 2u : 1u));
+            if (url) {
+                CHECK(properties[0]["path"] == "url");
+                CHECK(properties[0]["required"] == true);
+                CHECK_FALSE(properties[0].isMember("secret"));
+            }
+            const auto &key = properties[url ? 1u : 0u];
+            CHECK(key["path"] == tool.field);
+            CHECK(key["secret"] == true);
+            CHECK(key["required"] == true);
+
+            // No scopes, deny list, token trade, regions, custom origin, CA
+            // or usage parser
+            for (const auto *member : {"deny", "token", "regions", "customOrigin",
+                                       "tls", "usage", "bodyTargets"})
+                CHECK_FALSE(type.isMember(member));
+        }
+        CHECK((*types)["github"]["properties"][0]["title"] ==
+              "Personal access token");
+
+        // microsoft_users: Microsoft Graph as an app, as the microsoft
+        // type's, its client secret traded at the proxy for a token, for the
+        // users a connection lists (its scopes, by UPN)
+        const auto &users = (*types)["microsoft_users"];
+        CHECK(users["label"] == "Microsoft 365 users (app)");
+        CHECK(users["origin"] == "https://graph.microsoft.com");
+        CHECK(users["clientBase"] == "/v1.0");
+        CHECK(users["token"] == "microsoft-client-credentials");
+        CHECK(users["auth"] == R"js([
+            { "type": "header", "name": "authorization", "value": "Bearer $accessToken" }
+        ])js"_json);
+        // No Test: the one call every app could answer reaches any user
+        CHECK_FALSE(users.isMember("test"));
+        REQUIRE(users["properties"].size() == 5u);
+        const char *const userFields[] = {"tenantId", "clientId", "clientSecret",
+                                          "accessToken", "scopes"};
+        for (unsigned at = 0; at < 5u; ++at)
+            CHECK(users["properties"][at]["path"] == userFields[at]);
+        CHECK(users["properties"][2]["secret"] == true);
+        CHECK(users["properties"][3]["hidden"] == true);
+        CHECK(users["properties"][4]["type"] == "array");
+        CHECK(users["properties"][4]["item"]["path"] == "scopes[].user");
+        // Every rule but the last names a listed user, its query names from
+        // one list; the last, any one user by name (OneDrive's invite
+        // check), never a listing, $select its one query name
+        const auto &userRules = users["allow"];
+        REQUIRE(userRules.size() == 32u);
+        for (unsigned at = 0; at + 1 < userRules.size(); ++at) {
+            INFO(at);
+            const std::string url = userRules[at]["url"].asString();
+            CHECK(url.rfind("^/v1\\.0/users/($scopes)/", 0) == 0);
+            CHECK(userRules[at]["queryNames"] ==
+                  "^([$](select|top|skip|filter|search|skiptoken|deltatoken)|"
+                  "startdatetime|enddatetime|format)$");
+            CHECK_FALSE(userRules[at].isMember("query"));
+        }
+        CHECK(userRules[31u] == R"js({
+            "url": "^/v1\\.0/users/(?:[^/()$%]|%[013-9A-Fa-f][0-9A-Fa-f]|%2[0-35-7A-Ea-e])+$",
+            "method": "GET",
+            "queryNames": "^[$]select$"
+        })js"_json);
+
+        // microsoft: relabelled SharePoint, and nothing else of it changed:
+        // its id, its four fields, its token trade and its six rules
+        const auto &microsoft = (*types)["microsoft"];
+        CHECK(microsoft["type"] == "microsoft");
+        CHECK(microsoft["label"] == "SharePoint (app)");
+        CHECK(microsoft["token"] == "microsoft-client-credentials");
+        REQUIRE(microsoft["properties"].size() == 4u);
+        for (unsigned at = 0; at < 4u; ++at)
+            CHECK(microsoft["properties"][at]["path"] == userFields[at]);
+        CHECK(microsoft["allow"].size() == 6u);
+    }
+
     SECTION("a node that references a shared type carries it resolved") {
         auto def = resolveDefinition(credentialNode(
             R"js({ "type": "qdrant", "scopes": [{ "field": "collection" }] })js"_json));
