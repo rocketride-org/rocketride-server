@@ -45,6 +45,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Hand, Monitor, RefreshCw, RotateCw, Settings, Smartphone, Tablet } from 'lucide-react';
 import { AnchoredPopup, ToggleGroup } from 'shell';
+import { AgentWatchSlot } from '../../../../../../components/agent-watch/AgentWatchSlot';
 import { ComponentGallery } from './panels/components';
 import { LogList, LOG_LIST_CAP } from './panels/console/LogList';
 import type { LogListRow } from './panels/console/LogList';
@@ -666,24 +667,37 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 			return next.length > LOG_LIST_CAP ? next.slice(next.length - LOG_LIST_CAP) : next;
 		});
 	}, []);
-	useEffect(() => host.subscribeConsole?.((c: ConsoleRow) => appendRow({
-		time: c.time,
-		accent: c.level,
-		accentColor: c.level === 'error' ? 'var(--rr-color-error)' : c.level === 'warn' ? 'var(--rr-color-warning)' : 'var(--rr-color-info)',
-		detail: c.text,
-	})), [host.subscribeConsole, appendRow]);
-	useEffect(() => host.subscribeErrors?.((e: AppErrorRow) => appendRow({
-		time: e.time,
-		accent: e.source ?? 'error',
-		accentColor: 'var(--rr-color-error)',
-		detail: e.message,
-	})), [host.subscribeErrors, appendRow]);
-	useEffect(() => host.subscribeEvents?.((ev: AppEventRow) => appendRow({
-		time: ev.time,
-		accent: ev.name,
-		accentColor: 'var(--rr-color-info)',
-		detail: ev.payload,
-	})), [host.subscribeEvents, appendRow]);
+	// ONE subscription pass for the three feeds: a host that hands NEW
+	// subscribe functions (its backlog was swapped: another identity, a
+	// sign-out) gets the log rebuilt from scratch, the drawn rows dropped and
+	// the new backlogs replayed; a host whose functions are stable never
+	// resubscribes, so nothing is drawn twice.
+	useEffect(() => {
+		setLogRows([]);
+		const offs = [
+			host.subscribeConsole?.((c: ConsoleRow) => appendRow({
+				time: c.time,
+				accent: c.level,
+				accentColor: c.level === 'error' ? 'var(--rr-color-error)' : c.level === 'warn' ? 'var(--rr-color-warning)' : 'var(--rr-color-info)',
+				detail: c.text,
+			})),
+			host.subscribeErrors?.((e: AppErrorRow) => appendRow({
+				time: e.time,
+				accent: e.source ?? 'error',
+				accentColor: 'var(--rr-color-error)',
+				detail: e.message,
+			})),
+			host.subscribeEvents?.((ev: AppEventRow) => appendRow({
+				time: ev.time,
+				accent: ev.name,
+				accentColor: 'var(--rr-color-info)',
+				detail: ev.payload,
+			})),
+		];
+		return () => {
+			for (const off of offs) off?.();
+		};
+	}, [host.subscribeConsole, host.subscribeErrors, host.subscribeEvents, appendRow]);
 
 	/** Copies the whole log as plain text. */
 	const copyLog = (): void => {
@@ -1135,6 +1149,12 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 									title="Hand tool: drag to pan. Double-click to recenter."
 								/>
 							)}
+							{/* The agent's copy of this app while it uses it, over the
+							    whole preview area: it is always a 1200x800 desktop.
+							    A trailing sibling for the same reason as the Hand
+							    overlay. It takes the clicks, so the user's own preview
+							    under it is never driven. */}
+							{host.agentWatch && <AgentWatchSlot place={host.agentWatch} variant="cover" />}
 						</div>
 					</div>
 					{/* The console, DOCKED under the preview (named-pipes mockup 1.1,

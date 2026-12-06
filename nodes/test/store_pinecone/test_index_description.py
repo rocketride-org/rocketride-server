@@ -22,19 +22,23 @@
 # =============================================================================
 
 """
-Reading Pinecone index descriptions in the save-time probe.
+Reading Pinecone index descriptions at the store's first call.
 
-``list_indexes()`` returns plain dicts on older clients and ``IndexModel``
+Index descriptions are plain dicts on older clients and ``IndexModel``
 objects (attributes, no ``.get()``) from v7, and a pod-based ``IndexSpec``
-still carries a ``serverless`` key set to None. The validator reads both
-shapes and the value, not the key.
+still carries a ``serverless`` key set to None. The store reads both shapes
+and the value, not the key, when it compares an existing index's type with
+the node's (the save no longer lists the indexes, R418).
 """
 
 from __future__ import annotations
 
 import pytest
 
-from nodes.store_pinecone.IValidator import _index_field, _is_serverless
+from .test_record_updates import _store_module
+
+_index_field = _store_module._index_field
+_is_serverless = _store_module._is_serverless
 
 
 class _Spec:

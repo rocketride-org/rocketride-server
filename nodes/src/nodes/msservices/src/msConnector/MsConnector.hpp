@@ -85,8 +85,8 @@ inline bool isLoopbackStandIn(TextView url) noexcept {
 ///		The Graph or sign-in endpoint the node uses: the constant, unless
 ///		the engine PROCESS's own environment names a stand-in for nodetest
 ///		(RR_TEST_MS_GRAPH_URL, RR_TEST_MS_LOGIN_URL). A test seam only, and
-///		it redirects where a client secret and a refresh token are sent, so
-///		it cannot reach production:
+///		it redirects where a client secret is sent, so it cannot reach
+///		production:
 ///		- it is read from the process environment only, never from a pipe,
 ///		  a config or a control's env (which the server writes into the task
 ///		  file, never into a process's environment);
@@ -266,22 +266,18 @@ inline static bool hasStatusCode(
 }
 
 struct MsConfig {
-    bool m_isEnterprise;
     Text m_tenantId;
     Text m_clientId;
     Text m_clientSecret;
-    Text m_refreshToken;
     time_t m_expires_at;
 
-    Text m_refreshTokenHash;
     //-------------------------------------------------------------------------
     /// @details
     ///		http client config for the connection
     //-------------------------------------------------------------------------
     http_client_config m_http_config;
 
-    MsConfig()
-        : m_isEnterprise(true), m_expires_at(std::time(0)), m_http_config() {}
+    MsConfig() : m_expires_at(std::time(0)), m_http_config() {}
 
     MsConfig(const MsConfig &) = delete;
     MsConfig(MsConfig &&) = delete;
@@ -295,14 +291,9 @@ struct MsConfig {
     ///		Boolean
     //-------------------------------------------------------------------------
     bool isValid() {
-        return
-            // client && secret should always be set
-            !m_clientId.empty() && !m_clientSecret.empty() &&
-            (
-                // for enterprise, tenant should be set
-                (m_isEnterprise && !m_tenantId.empty()) ||
-                // for personal, refresh token should be set
-                (!m_isEnterprise && !m_refreshToken.empty()));
+        // The application signs in as itself: tenant, client and secret
+        return !m_tenantId.empty() && !m_clientId.empty() &&
+               !m_clientSecret.empty();
     }
 };
 
@@ -382,9 +373,9 @@ public:
 
 class MsNode {
 public:
-    MsNode() : m_parentEndpoint{nullptr}, m_api(), m_msConfig() {}
-    MsNode(std::shared_ptr<MsConfig> msConfig, IServiceEndpoint *parentEndpoint)
-        : m_parentEndpoint(parentEndpoint), m_msConfig(msConfig), m_api() {}
+    MsNode() : m_api(), m_msConfig() {}
+    explicit MsNode(std::shared_ptr<MsConfig> msConfig)
+        : m_msConfig(msConfig), m_api() {}
 
     MsNode(const MsNode &) = delete;
     MsNode(MsNode &&) = delete;
@@ -394,10 +385,7 @@ public:
     virtual ~MsNode() {}
 
     void updateConfig(std::shared_ptr<MsConfig> msConfig) noexcept;
-    Error requestToken(bool updateTokenExpireAt = true) noexcept;
-    ErrorOr<Text> getUserId(const Text &user) noexcept;
-    ErrorOr<Text> getUserMailAddress(const Text &userId) noexcept;
-    ErrorOr<const std::list<Text>> getAllUsers() noexcept;
+    Error requestToken() noexcept;
 
     ErrorOr<const http_response> request(
         const method &, Text url,
@@ -462,12 +450,6 @@ protected:
         const http_headers &header = http_headers()) noexcept;
 
 private:
-    //-------------------------------------------------------------------------
-    /// @details
-    ///		Pointer to the parent filter (not owned by this class)
-    //-------------------------------------------------------------------------
-    IServiceEndpoint *m_parentEndpoint;
-
     //-------------------------------------------------------------------------
     /// @details
     ///		Http client to make connection

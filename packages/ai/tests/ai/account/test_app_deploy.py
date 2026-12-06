@@ -543,6 +543,28 @@ def test_pipes_of_zip_lists_every_runnable_pipe_at_its_zip_path():
     ]
 
 
+def test_pipe_record_is_the_record_pipes_of_zip_gives_each_file():
+    """ONE rule for a deploy's zip and the platform seeder's source folder (R303): the same record per file."""
+    from ai.account.app_deploy import pipe_record, pipes_of_zip
+
+    files = {
+        'app/pipelines/summarize.pipe': _SUMMARIZE_PIPE.encode(),
+        'shared/flat.pipe': _SHARED_PIPE.encode(),
+        'app/pipelines/broken.pipe': b'{not json',
+        'app/pipelines/nameless.pipe': json.dumps({'pipeline': {'components': []}}).encode(),
+        'app/pipelines/listed.pipe': json.dumps([{'project_id': 'not-an-object'}]).encode(),
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        for path, raw in files.items():
+            archive.writestr(path, raw)
+
+    records = [pipe_record(path, raw) for path, raw in files.items()]
+
+    assert records[2:] == [None, None, None]
+    assert pipes_of_zip(zipfile.ZipFile(io.BytesIO(buffer.getvalue()))) == [r for r in records if r is not None]
+
+
 @pytest.mark.asyncio
 async def test_add_records_the_versions_pipes_and_a_client_sent_list_never_stands(registry, content_store):
     """metadata.pipes is the server's, listed from the zip, written after the caller's metadata (R252)."""
@@ -733,16 +755,17 @@ async def test_publish_refuses_a_version_whose_stored_manifest_no_entry_can_carr
 async def test_add_requires_a_developer_id(registry):
     """An org with no developer id owns no namespace and cannot deploy apps.
 
-    The refusal names the ways a user can actually register (the Deploy tab,
-    the npm CLI verb and both SDK spellings), never ``rrext_app
-    developer_register``, a subcommand ``rrext_app`` rejects (#2471).
+    The refusal names the ways a user can actually register (Rocket Builder
+    or the VS Code extension, the npm CLI verb and both SDK spellings), never
+    ``rrext_app developer_register``, a subcommand ``rrext_app`` rejects
+    (#2471).
     """
     conn = _FakeConn(developer_id=None)
     result = await handle_app_add(conn, _add_request(data=_app_zip()))
     assert result['success'] is False
     message = result['message']
     assert 'developer id' in message
-    assert 'Deploy tab' in message
+    assert 'Rocket Builder or the VS Code extension' in message
     assert 'npm CLI' in message
     assert 'rocketride app developer register <id>' in message
     assert 'registerDeveloper(id)' in message
@@ -2356,7 +2379,7 @@ def test_developer_id_required_names_the_ways_in():
     """One refusal for every door that needs a developer id (#3077)."""
     message = developer_id_required('Running a deployment')
     assert message.startswith('Running a deployment requires a registered developer id')
-    assert 'Deploy tab' in message
+    assert 'Rocket Builder or the VS Code extension' in message
     assert 'npm CLI' in message
     assert 'rocketride app developer register <id>' in message
     assert 'registerDeveloper(id)' in message

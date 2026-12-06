@@ -42,6 +42,7 @@ import re2
 from ai.egress import rules as rules_module
 from ai.egress.rules import (
     ANY_MEMBER,
+    ANY_TARGETS,
     BodyShapeError,
     Repeat,
     RuleError,
@@ -1190,19 +1191,22 @@ API_KEY_TOOLS = {
     ),
     'twelvelabs': (
         [
-            (POST, '/v1.3/indexes', ''),
-            (POST, '/v1.3/tasks', ''),
+            (POST, '/v1.3/assets', ''),
             (POST, '/v1.3/analyze', ''),
-            (GET, '/v1.3/tasks/6634d4b8', ''),
-            (DELETE, '/v1.3/indexes/6634d4b8', ''),
+            (GET, '/v1.3/assets/6634d4b8', ''),
+            (DELETE, '/v1.3/assets/6634d4b8', ''),
         ],
         [
-            (GET, '/v1.3/indexes'),
-            (GET, '/v1.3/indexes/x'),
-            (DELETE, '/v1.3/tasks/x'),
+            # the index and task calls the node no longer makes (R305)
+            (POST, '/v1.3/indexes'),
+            (POST, '/v1.3/tasks'),
+            (GET, '/v1.3/tasks/6634d4b8'),
+            (DELETE, '/v1.3/indexes/6634d4b8'),
+            (GET, '/v1.3/assets'),
+            (PUT, '/v1.3/assets/x'),
             (POST, '/v1.3/search'),
-            (POST, '/v1x3/tasks'),  # the version's "." is a dot, never "any character"
-            (POST, '/v1.2/tasks'),
+            (POST, '/v1x3/assets'),  # the version's "." is a dot, never "any character"
+            (POST, '/v1.2/assets'),
         ],
     ),
     'bland': (
@@ -1248,7 +1252,7 @@ def test_an_api_key_tool_type_refuses_a_path_or_method_it_does_not_list(name, me
         ('v0', POST, '/v1/chats/../messages'),
         ('bland', GET, '/v1/calls/..'),
         ('apify', GET, '/v2/actors/%2e%2e'),
-        ('twelvelabs', GET, '/v1.3/tasks/.'),
+        ('twelvelabs', GET, '/v1.3/assets/.'),
     ],
 )
 def test_an_api_key_tool_path_with_a_dot_segment_is_refused_before_any_rule(name, method, path):
@@ -1765,6 +1769,26 @@ def test_scopes_stand_for_a_patterns_names_only_on_a_type_that_takes_patterns():
     assert re2.fullmatch(on, 'abc') and re2.fullmatch(on, 'b') and not re2.fullmatch(on, 'c')
     # a broken pattern stands for nothing; with nothing else, $scopes matches nothing
     assert scopes_alternation(['[ab'], patterns=True) is None
+
+
+# a name, its escapes as a client writes them, a pattern and the segments it names
+@pytest.mark.parametrize(
+    'targets, patterns, segments',
+    [
+        (['my docs'], False, ['my docs', 'my%20docs']),
+        (['$root'], False, ['$root', '%24root']),
+        (['logs-*', '[ab]?'], True, ['logs-2026', 'logs-%24', 'ax', 'b%24']),
+        (['*'], True, ['anything-at-all']),
+    ],
+)
+def test_any_targets_matches_every_segment_some_targets_scopes_match_and_no_slash(targets, patterns, segments):
+    # A frame type's handshake reads $scopes as ANY_TARGETS (Status's review of PR 4, R-g): sound only if
+    # it is never narrower than what a grant's targets make of it
+    alternation = scopes_alternation(targets, patterns=patterns)
+    for segment in segments:
+        assert re2.fullmatch(alternation, segment), segment
+        assert re2.fullmatch(ANY_TARGETS, segment), segment
+    assert not re2.fullmatch(ANY_TARGETS, 'a/b')
 
 
 def test_a_bucket_a_pattern_names_is_reached_and_one_it_does_not_is_named():

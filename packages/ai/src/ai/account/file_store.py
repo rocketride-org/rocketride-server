@@ -963,6 +963,43 @@ class FileStore:
             await self._force_close_handle(handle_id)
             raise
 
+    async def put_bytes(self, path: str, data: bytes) -> int:
+        """
+        Write bytes to a file in ONE operation.
+
+        The bytes twin of :meth:`put_json`, for the same reason: the handle
+        API that :meth:`write` uses leaves a committable handle while the
+        write is in flight, and a write CANCELLED there (a bounded stop) is
+        still committed later with whatever it had written. One request, one
+        backend write (``IStore.write_object``): it lands whole or not at
+        all. A cancel does not stop a request already sent: it may land after
+        the caller gave up (the filesystem store's write runs to its end in
+        a worker thread). Its callers write one path one at a time under the
+        caller's own lock (the run log's writer), so an older write landing
+        after a newer one does not arise there.
+
+        Args:
+            path: Relative path within the account store.
+            data: The file's whole content.
+
+        Returns:
+            Number of bytes written.
+
+        Raises:
+            StorageError: If the file is already open for writing, or the write fails.
+        """
+        full_path = self._full_path(path)
+        if full_path in self._write_locks:
+            raise StorageError(f'File already open for writing: {path}')
+        self._write_locks.add(full_path)
+        try:
+            # The bytes as given, so what read() returns through the handle
+            # API is exactly them, on every backend (IStore.write_object)
+            await self._store.write_object(full_path, data)
+        finally:
+            self._write_locks.discard(full_path)
+        return len(data)
+
     async def put_json(self, path: str, value: Any) -> int:
         """
         Write a JSON value to a file in ONE operation.
@@ -1223,7 +1260,9 @@ class FileStore:
         # so 'kb/' would also list 'kbx/...' and the loop below would delete it
         # (and _full_path normalizes the separator away too, so it is restored)
         directory = full_prefix.rstrip('/') + '/'
-        all_files = [f for f in await self._store.list_files(full_prefix) if f.startswith(directory)]
+        # Every stored file, the store's own temporaries included: one a crash
+        # left must go with the folder, not keep it alive
+        all_files = [f for f in await self._store.list_stored_files(full_prefix) if f.startswith(directory)]
 
         # Ignore the dirmarker sentinel when checking emptiness
         non_marker = [f for f in all_files if not f.endswith('/' + DIR_MARKER)]
@@ -1280,7 +1319,9 @@ class FileStore:
         # Listing a prefix also returns the file at that path; counting it would send every
         # plain file down the directory branch. Same test stat() uses.
         dir_prefix = old_full.rstrip('/') + '/'
-        listed = await self._store.list_files(dir_prefix)
+        # Every stored file, the store's own temporaries included: one a crash
+        # left moves with the folder instead of keeping the old one alive
+        listed = await self._store.list_stored_files(dir_prefix)
         all_files = [f for f in listed if f != old_full and f.startswith(dir_prefix)]
 
         # stat()'s 'both': neither branch covers it, and the directory one would move the

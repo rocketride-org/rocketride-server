@@ -1,0 +1,274 @@
+// MIT License
+//
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+// =============================================================================
+// AGENT HOST — what rocket-ui hands the agent at startup
+// =============================================================================
+
+/**
+ * The agent lives in shared code and cannot import rocket-ui, so rocket-ui builds its AgentHost
+ * here and installs it right after the workspace is created.
+ */
+
+import { scopedPrefs, type PrefsStore, type RocketRideClient } from 'shell';
+import { DEFAULT_MODEL, modelSetting, parseModelChoice, type ModelChoice } from 'shared/modules/agent/model';
+import { GRANTS, grantsFrom, type AgentDevSession, type AgentHost, type ApprovalControls, type ApprovalPrefs, type ApprovalSettings } from 'shared/modules/agent/host';
+import { messageOf } from 'shared/modules/agent/toolkits/common';
+import type { AgentReport } from 'shared/modules/agent/turn';
+import type { AppBuilderStage, FrameOptions } from 'shared/tools/appdev';
+import { STAGE_PREF_KEY } from 'shared/tools/appdev/views/builder/AppBuilderScreen';
+import { AGENT_MODEL_KEY, APPROVAL_SETTING_KEYS } from 'shared/tools/toolSettings';
+import { getDocs } from '../docs';
+import { appPrefsStore } from '../surfaces/devtools/devToolPins';
+import { scaffoldApp } from '../surfaces/preview/session/appStore';
+import { findDevSession, type WebDevSession } from '../surfaces/preview/session/devSession';
+import { packAppSource } from '../surfaces/preview/session/pack';
+import { openWorkspaceFile } from '../surfaces/workspace/vfs/openWorkspaceFile';
+import { getWorkspace, type Workspace } from '../surfaces/workspace/vfs/workspace';
+import { openAppPage, RunRecorder, STOP_RUNS_LIMIT_MS } from './appPage';
+import { editorControl } from './editorControls';
+import { bootHiddenPreview } from './hiddenPreview';
+import { showBeside } from './userView';
+import { watchPlace } from './watch';
+
+// =============================================================================
+// SCAFFOLD DEFAULTS
+// =============================================================================
+
+/** The frame the New App wizard starts with (NewAppForm's initial options): full screen. */
+const WIZARD_FRAME: FrameOptions = { sidebar: false, statusFooter: false, docTabs: false };
+
+/**
+ * The App Builder's UI prefs for one app, as AppBuilderProvider scopes them: the app's own partition,
+ * under `appdev`. Through the realm's hub, so the write reaches the manager, which republishes it to the
+ * builder's own mirror.
+ */
+function builderPrefs(appId: string): PrefsStore {
+	return scopedPrefs(appPrefsStore(appId), 'appdev');
+}
+
+// =============================================================================
+// DEV SESSIONS
+// =============================================================================
+
+/** Narrows a dev session to what the agent may use: the user's, a hidden one, or use_app's page lent to a check. */
+export function agentDevSession(session: WebDevSession): AgentDevSession {
+	return {
+		appId: session.appId,
+		get previewAttached() {
+			return session.previewAttached;
+		},
+		rebuild: () => session.rebuild(),
+		subscribeConsole: (l) => session.subscribeConsole(l),
+		subscribeErrors: (l) => session.subscribeErrors(l),
+		subscribeWatch: (l) => session.subscribeWatch(l),
+	};
+}
+
+// =============================================================================
+// APPROVALS — the user's settings behind the agent's approvals
+// =============================================================================
+
+/** Writes one setting: the workspace's updateSetting. */
+type SettingWriter = (key: string, value: string | boolean) => void;
+
+/** The writer RocketApp last pushed. A write comes back through RocketApp's next push, so the workspace is the one source. */
+let writeSetting: SettingWriter | null = null;
+
+/**
+ * The agent's approval settings: anything but 'auto' reads as Ask, and anything but true as no
+ * grant, so a missing or garbled value fails safe.
+ */
+function approvalPrefsOf(settings: Readonly<Record<string, unknown>>): ApprovalPrefs {
+	return {
+		mode: settings[APPROVAL_SETTING_KEYS.mode] === 'auto' ? 'auto' : 'ask',
+		grants: grantsFrom((grant) => settings[APPROVAL_SETTING_KEYS[grant]] === true),
+	};
+}
+
+/** Whether two settings agree on the mode and on every grant in GRANTS, so a new grant turned on is never missed as no change. */
+function samePrefs(a: ApprovalPrefs, b: ApprovalPrefs): boolean {
+	return a.mode === b.mode && GRANTS.every((grant) => a.grants[grant] === b.grants[grant]);
+}
+
+/** The user's approval settings for every agent chat in the page. */
+class ApprovalFeed {
+	private prefs: ApprovalPrefs = approvalPrefsOf({});
+	private readonly listeners = new Set<() => void>();
+
+	/** What a run gets: it reads, hears changes and grants, with no way to set the mode. */
+	readonly run: ApprovalSettings = {
+		read: () => this.prefs,
+		subscribe: (listener) => {
+			this.listeners.add(listener);
+			return () => {
+				this.listeners.delete(listener);
+			};
+		},
+		grant: (kind) => writeSetting?.(APPROVAL_SETTING_KEYS[kind], true),
+	};
+
+	/** What the chat's mode switch gets. */
+	readonly controls: ApprovalControls = { ...this.run, setMode: (mode) => writeSetting?.(APPROVAL_SETTING_KEYS.mode, mode) };
+
+	/** Takes the settings as they now stand; unchanged settings tell no one, so RocketApp may push on every change. */
+	push(settings: Readonly<Record<string, unknown>>): void {
+		const next = approvalPrefsOf(settings);
+		if (samePrefs(next, this.prefs)) return;
+		this.prefs = next;
+		for (const listener of [...this.listeners]) listener();
+	}
+}
+
+/** The page's one feed: every host built here hands out the same one. */
+const approvalFeed = new ApprovalFeed();
+
+// =============================================================================
+// THE LAST MODEL — what a new agent chat starts with
+// =============================================================================
+
+/** The last pick as the settings now stand; a missing or garbled value reads as the default. */
+let lastModel: ModelChoice = DEFAULT_MODEL;
+
+/**
+ * Pushes the workspace settings into the agent's approvals and last model.
+ * RocketApp calls it on every settings change.
+ */
+export function feedApprovalSettings(settings: Readonly<Record<string, unknown>>, write: SettingWriter): void {
+	writeSetting = write;
+	approvalFeed.push(settings);
+	lastModel = parseModelChoice(settings[AGENT_MODEL_KEY]) ?? DEFAULT_MODEL;
+}
+
+// =============================================================================
+// THE HOST
+// =============================================================================
+
+/**
+ * Builds the agent host over one of rocket-ui's workspaces. Call after
+ * createWorkspace() settles. A run keeps the host it started with, so after a
+ * team switch its reads, writes, scaffolds and deploys stay in its own team.
+ *
+ * @param client - The connected client; it supplies the publisher and packs deploys.
+ * @param ws - The workspace the host is bound to: its view and its scope.
+ * @param report - The reporter RocketApp got from useReport(). The agent's session reads it on each turn,
+ *   outside React, so it comes through the host. The shell keeps one reporter per app for the page's life.
+ * @returns The host to install with setAgentHost().
+ */
+export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, report: AgentReport): AgentHost {
+	// step: after a team switch, a run must not reach the new team's dev sessions, even where app ids match
+	const current = (): boolean => {
+		try {
+			return getWorkspace().view === ws.view;
+		} catch {
+			return false;
+		}
+	};
+	return {
+		vfs: ws.view,
+		scopeKey: ws.scopeKey,
+		scopeName: (scopeKey) => (scopeKey.startsWith('team-') ? client.getAccountInfo()?.organization?.teams?.find((team) => team.id === scopeKey.slice('team-'.length))?.name : undefined),
+		// step: the New App wizard's starting frame
+		scaffoldApp: ({ appName, displayName, template }) =>
+			scaffoldApp(
+				{
+					appName,
+					displayName,
+					frame: WIZARD_FRAME,
+					template,
+				},
+				ws
+			),
+		packApp: (folder) => packAppSource(client, folder, ws),
+		devSession: (appId) => {
+			if (!current()) return null;
+			const session = findDevSession(appId, ws.view);
+			return session ? agentDevSession(session) : null;
+		},
+		// step: the user's attached preview when there is one, else a hidden one that lives only for the check
+		leasePreview: async (app, signal) => {
+			if (!current()) return { ok: false, why: 'the team changed while the check was starting' };
+			const open = findDevSession(app.id, ws.view);
+			if (open?.previewAttached) return { ok: true, session: agentDevSession(open), release: () => {} };
+			try {
+				const runs = new RunRecorder();
+				const hidden = await bootHiddenPreview(client, app, { signal, onDevReady: (win) => runs.watch(win) });
+				// the runs are stopped before the frame goes, so the preview's own connection can stop what it started
+				const release = (): void => void runs.stopAll(hidden.frame.contentWindow, client, STOP_RUNS_LIMIT_MS).finally(hidden.dispose);
+				return { ok: true, session: agentDevSession(hidden.session), release };
+			} catch (err) {
+				return { ok: false, why: messageOf(err) };
+			}
+		},
+		// step: always the agent's own hidden copy, in this host's team only
+		openAppPage: (app, opts) => (current() ? openAppPage(client, app, opts) : Promise.reject(new Error('the team changed while the preview was starting'))),
+		// step: the chat's live view of those copies; UI only, a run never reads it
+		watchFor: (conversationId) => watchPlace({ kind: 'chat', conversationId }),
+		// step: the user's own builder or canvas beside this turn's chat, in this host's team only. A builder
+		// goes to Design first through its stage pref: one opening reads it, an open one follows it live
+		showView: async (view, { conversationId }) => {
+			if (!current()) throw new Error('the team changed before the view opened');
+			const docs = getDocs();
+			if (!docs) throw new Error('the editor area is not open');
+			if (view.kind === 'app') builderPrefs(view.app.id).set(STAGE_PREF_KEY, 'design' satisfies AppBuilderStage);
+			await showBeside(docs, view, conversationId);
+		},
+		// step: a conversation's chat is gone when its last tab closes or this team's editor area goes. A tab a
+		// layout change draws again keeps its document in Documents, so that is no close (the canvas tells the
+		// same apart, canvasDocument.ts). Documents notifies on destroy() before it drops its listeners
+		onChatClosed: (conversationId, closed) => {
+			const docs = getDocs();
+			if (!docs) {
+				closed();
+				return () => undefined;
+			}
+			const uri = `tool:agent/${conversationId}`;
+			let stop = (): void => undefined;
+			const check = (): void => {
+				if (docs.destroyed !== true && docs.getState().documents[uri]) return;
+				stop();
+				closed();
+			};
+			stop = docs.subscribe(check);
+			// the tab closed while the session loaded
+			check();
+			return stop;
+		},
+		approvals: { run: approvalFeed.run, controls: approvalFeed.controls },
+		lastModel: { read: () => lastModel, write: (choice) => writeSetting?.(AGENT_MODEL_KEY, modelSetting(choice)) },
+		// step: while another team's workspace is current an old run finds no editor, so it opens no
+		// dialog, and an answer given after a switch saves and discards nothing
+		editor: (path) => {
+			if (!current()) return null;
+			const control = editorControl(ws.view, path);
+			if (!control) return null;
+			const whileCurrent = async (act: () => Promise<void>): Promise<void> => {
+				if (!current()) throw new Error('the team changed while the question was open');
+				await act();
+			};
+			return { save: (stored) => whileCurrent(() => control.save(stored)), discard: () => whileCurrent(control.discard) };
+		},
+		// step: a file link on a turn's card opens the file the way the Explorer does, in this host's team only
+		openFile: async (path) => current() && openWorkspaceFile(path),
+		report,
+	};
+}

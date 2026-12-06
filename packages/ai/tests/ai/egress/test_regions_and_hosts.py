@@ -58,7 +58,9 @@ SECRET = 'sk-REAL-r269-secret-value'
 
 #: The real types with regions and host templates, S3, and Reducto (a fixed origin a connection
 #: may replace with its own, customOrigin), as the engine resolves them.
-TYPES = types_of(**{name: fixture_schemas()[name] for name in ('qianfan', 'zai', 'pipedrive', 'gmi', 's3', 'reducto')})
+TYPES = types_of(
+    **{name: fixture_schemas()[name] for name in ('qianfan', 'zai', 'moonshot', 'pipedrive', 'gmi', 's3', 'reducto')}
+)
 
 
 class _Keyring:
@@ -126,8 +128,10 @@ async def _refused(keyring: _Keyring, row: AccountRef, types: CredentialTypes = 
     [
         ('qianfan', 'china', 'https://qianfan.baidubce.com/v2'),
         ('qianfan', 'global', 'https://api.baiduqianfan.ai/v1'),
-        ('zai', 'global', 'https://api.z.ai'),
-        ('zai', 'china', 'https://open.bigmodel.cn'),
+        ('zai', 'global', 'https://api.z.ai/api/paas/v4'),
+        ('zai', 'china', 'https://open.bigmodel.cn/api/paas/v4'),
+        ('zai', 'global_coding', 'https://api.z.ai/api/coding/paas/v4'),
+        ('zai', 'china_coding', 'https://open.bigmodel.cn/api/coding/paas/v4'),
     ],
 )
 async def test_a_connection_is_granted_its_regions_origin_base_path_included(keyring, provider, region, origin):
@@ -137,7 +141,7 @@ async def test_a_connection_is_granted_its_regions_origin_base_path_included(key
 @pytest.mark.parametrize('fields', [{}, {'region': ''}, {'region': '  '}], ids=['missing', 'empty', 'blank'])
 async def test_a_connection_that_names_no_region_takes_the_first(keyring, fields):
     assert await _origin(keyring, _row('qianfan', **fields)) == 'https://qianfan.baidubce.com/v2'
-    assert await _origin(keyring, _row('zai', **fields)) == 'https://api.z.ai'
+    assert await _origin(keyring, _row('zai', **fields)) == 'https://api.z.ai/api/paas/v4'
 
 
 @pytest.mark.parametrize('region', ['mars', 'China', 'global ', 'https://evil.example.com'])
@@ -152,6 +156,30 @@ async def test_a_row_saved_before_regions_reaches_the_region_its_origin_matches(
     assert await _origin(keyring, _row('qianfan', 'https://api.baiduqianfan.ai')) == 'https://api.baiduqianfan.ai/v1'
     assert await _origin(keyring, _row('qianfan', 'https://qianfan.baidubce.com')) == 'https://qianfan.baidubce.com/v2'
     refused = await _refused(keyring, _row('qianfan', 'https://elsewhere.example.com'))
+    assert (refused.status, refused.code) == (403, 'saved_origin')
+
+
+@pytest.mark.parametrize(
+    'saved, origin',
+    [
+        # Its host's bare origin, as zai's own was before the API path moved into its regions
+        ('https://api.z.ai', 'https://api.z.ai/api/paas/v4'),
+        ('https://api.z.ai/', 'https://api.z.ai/api/paas/v4'),
+        ('HTTPS://API.Z.AI:443', 'https://api.z.ai/api/paas/v4'),
+        ('https://open.bigmodel.cn', 'https://open.bigmodel.cn/api/paas/v4'),
+        # A path of a region still takes that region
+        ('https://api.z.ai/api/coding/paas/v4', 'https://api.z.ai/api/coding/paas/v4'),
+        ('https://open.bigmodel.cn/api/coding/paas/v4/', 'https://open.bigmodel.cn/api/coding/paas/v4'),
+    ],
+)
+async def test_a_zai_row_saved_before_its_api_path_moved_into_its_regions_keeps_its_endpoint(keyring, saved, origin):
+    # L6: no region field, an origin of its own saved while zai's origin was the bare host
+    assert await _origin(keyring, _row('zai', saved)) == origin
+
+
+@pytest.mark.parametrize('saved', ['https://api.z.ai/v1', 'http://api.z.ai', 'https://api.z.ai:8443'])
+async def test_a_zai_row_saved_at_no_regions_path_or_on_another_site_is_still_refused(keyring, saved):
+    refused = await _refused(keyring, _row('zai', saved))
     assert (refused.status, refused.code) == (403, 'saved_origin')
 
 
@@ -307,11 +335,29 @@ async def test_each_region_reaches_its_origin_and_the_nodes_path(keyring, region
 
 
 async def test_a_region_shares_the_types_client_base_the_node_sends(keyring):
-    row = _row('zai', region='china')
+    # Kimi Code: another host and path of Moonshot's, the type's /v1 after it
+    row = _row('moonshot', region='kimi_code')
     keyring.rows[row.row_id] = row
-    response, seen = await _relay(row, '/h/zai/api/paas/v4/chat/completions')
+    response, seen = await _relay(row, '/h/moonshot/v1/chat/completions')
     assert response.status_code == 200
-    assert [str(sent.url) for sent in seen] == ['https://open.bigmodel.cn/api/paas/v4/chat/completions']
+    assert [str(sent.url) for sent in seen] == ['https://api.kimi.com/coding/v1/chat/completions']
+
+
+@pytest.mark.parametrize(
+    'region, url',
+    [
+        (None, 'https://api.z.ai/api/paas/v4/chat/completions'),
+        ('china', 'https://open.bigmodel.cn/api/paas/v4/chat/completions'),
+        ('global_coding', 'https://api.z.ai/api/coding/paas/v4/chat/completions'),
+        ('china_coding', 'https://open.bigmodel.cn/api/coding/paas/v4/chat/completions'),
+    ],
+)
+async def test_each_zai_region_reaches_its_own_api_path_the_coding_plans_included(keyring, region, url):
+    row = _row('zai', **({} if region is None else {'region': region}))
+    keyring.rows[row.row_id] = row
+    response, seen = await _relay(row, '/h/zai/chat/completions')
+    assert response.status_code == 200
+    assert [str(sent.url) for sent in seen] == [url]
 
 
 async def test_an_unknown_region_is_refused_at_the_relay_and_nothing_is_sent(keyring):

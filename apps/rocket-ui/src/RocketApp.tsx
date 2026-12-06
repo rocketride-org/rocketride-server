@@ -32,17 +32,16 @@
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import type { CSSProperties } from 'react';
 import type { ShellAppProps } from 'shell';
-import type { IVirtualFileSystem } from 'shell';
 import { commonStyles , parseToolDocUri } from 'shell';
-import { useShellConnection, useAuthUser, useWorkspace, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog } from 'shell';
+import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog } from 'shell';
 import { AgentIcon } from 'shared/tools/agent/AgentIcon';
 import type { SidebarViewContainer } from 'shell';
 import { CodiconFiles, CodiconSourceControl, CodiconCircuitBoard, CodiconTypeHierarchy } from 'shared/components/icons/Codicon';
 import { AppsIcon } from 'shared/components/icons/AppsIcon';
 import { createDocs, destroyDocs, getDocs } from './docs';
-import { createWorkspace, getWorkspace, resolveWorkspaceScope } from './surfaces/workspace/vfs/workspace';
+import { createWorkspace, documentsBinding, getWorkspace, resolveWorkspaceScope } from './surfaces/workspace/vfs/workspace';
 import { ModeSwitchBlockedError } from 'shared/modules/vfs/commitPolicy';
-import { createProjectVfs } from './surfaces/workspace/projectVfs';
+import { createDocumentsVfs } from './surfaces/workspace/projectVfs';
 import PipelineProvider from './surfaces/pipelines/PipelineProvider';
 import SidebarProvider from './surfaces/sidebar/SidebarProvider';
 import WorkspaceExplorerProvider from './surfaces/workspace/WorkspaceExplorerProvider';
@@ -55,12 +54,18 @@ import { appdevFrames } from './surfaces/preview/session/appdevFrames';
 import HtmlPageProvider from './surfaces/pages/HtmlPageProvider';
 import DesktopProvider from './surfaces/pages/DesktopProvider';
 import { BuilderTour } from './surfaces/tour/BuilderTour';
+import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
+import { rocketAppViewOf } from './rocketAppView';
 import DevToolReadmeProvider from './surfaces/pages/DevToolReadmeProvider';
 import DevToolMount from './surfaces/devtools/DevToolMount';
 import { ToolGlyph } from './surfaces/devtools/ToolGlyph';
 import { useDevToolPins } from './surfaces/devtools/devToolPins';
 import { CodiconExtensions } from 'shared/components/icons/Codicon';
 import { AgentSession } from 'shared/modules/agent/agent';
+import { setAgentHost } from 'shared/modules/agent/host';
+import { SaveDroppedError } from 'shared/modules/vfs/stagedFileSystem';
+import { createRocketAgentHost, feedApprovalSettings } from './agent/agentHost';
+import { saveDocumentEditor } from './agent/editorControls';
 import { AGENT_ENABLED } from 'shared/tools/agent/enabled';
 import { registerRocketHostOps } from './ops/hostOps';
 import { registerRocketFsOps } from './ops/fsOps';
@@ -132,6 +137,13 @@ const styles = {
 	} as CSSProperties,
 };
 
+/**
+ * The sidebar declaration while the developer-id gate stands: empty, and ONE
+ * element for the module's life. AppLayout publishes a sidebar by identity,
+ * so a fresh fragment each render would republish it every render.
+ */
+const GATE_SIDEBAR = <></>;
+
 // =============================================================================
 // MAIN COMPONENT
 // =============================================================================
@@ -148,7 +160,12 @@ const styles = {
 const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	const { client } = useShellConnection();
 	const authUser = useAuthUser();
-	const { loaded, appState, updateAppState, flushWorkspaceNow, activeAppId, settings } = useWorkspace();
+	const { loaded, appState, updateAppState, flushWorkspaceNow, activeAppId, settings, updateSetting } = useWorkspace();
+	// The agent's reporter: real here, inside the shell's TelemetryProvider, and stable for the page's life
+	const report = useReport();
+	// The developer-id gate (SaaS): while the organization has no developer
+	// id, its page is all this app shows (hooks before every early return)
+	const developerGate = useDeveloperIdGate();
 	const [ready, setReady] = useState(false);
 	// Bootstrap failure (createWorkspace / Documents init) — renders in place
 	// of the "Initialising..." placeholder instead of hanging it forever.
@@ -276,49 +293,15 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		try {
 		const ws = await createWorkspace({ hostAppId: activeAppId, autoCommit: autoCommitRef.current, scope: workspaceScope });
 		if (cancelled) return;
+		// step: hand the agent this workspace's view, guides, scaffold, packer and dev sessions
+		setAgentHost(createRocketAgentHost(client, ws, report));
 		// step: restored pending changes refuse auto mode — prompt the user
 		if (ws.pendingBlocksAuto) setModeSwitchBlocked(true);
 
-		/**
-		 * Content adapter for pipeline documents: the shared project VFS
-		 * (the staged workspace view's pipelines mount), with the Documents
-		 * singleton's lenient error contract preserved — listing/read
-		 * failures degrade to empty/null, save failures log and surface via
-		 * the save paths that re-save explicitly. Routing through the VIEW
-		 * is what makes staged (uncommitted) pipeline edits visible in tabs
-		 * and keeps tab saves from clobbering staged layers.
-		 */
-		const projectVfs = createProjectVfs(client);
-		const vfs: IVirtualFileSystem = {
-			list: async (dir: string) => {
-				try {
-					return await projectVfs.list(dir);
-				} catch {
-					return [];
-				}
-			},
-			read: async (uri: string) => {
-				try {
-					return await projectVfs.read(uri);
-				} catch {
-					return null;
-				}
-			},
-			write: async (uri: string, content: unknown) => {
-				if (!content) return;
-				try {
-					await projectVfs.write(uri, content);
-				} catch (err) {
-					console.error('[RocketApp] Failed to save:', err);
-				}
-			},
-			rename: (oldPath: string, newPath: string) => projectVfs.rename(oldPath, newPath),
-			delete: (path: string) => projectVfs.delete(path),
-			mkdir: (path: string) => projectVfs.mkdir(path),
-		};
+		const vfs = createDocumentsVfs(client);
 
 		// Create the instance — both App and Sidebar will use it
-		const docs = createDocs(vfs, { appState, updateAppState, flushNow: flushWorkspaceNow });
+		const docs = createDocs(vfs, documentsBinding(workspaceScope, { appState, updateAppState, flushNow: flushWorkspaceNow }));
 
 		// step: RESTORE-TIME DISCARD POLICY — a pure ALLOWLIST of this host's
 		// LIVE document vocabulary; any restored tab outside it is discarded.
@@ -368,7 +351,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		// workspaceScopeKey (not the scope object) keys the rebuild: the
 		// bootstrap must re-run only when the scope MATERIALLY changes.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [client, loaded, activeAppId, workspaceScopeKey]);
+	}, [client, loaded, activeAppId, workspaceScopeKey, report]);
 
 	// --- Setting changes flow to the policy (the single mode owner) -----------
 
@@ -383,6 +366,10 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 			else throw err;
 		}
 	}, [settingAutoCommit, ready]);
+
+	// --- Setting changes flow to the agent's approvals ------------------------
+
+	useEffect(() => feedApprovalSettings(settings, updateSetting), [settings, updateSetting]);
 
 	// --- Sign-out -------------------------------------------------------------
 	// Logout is handled entirely by the shell, in-place: handleLogout switches the
@@ -444,7 +431,14 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// SidebarProvider shares the singleton with the editor surface. Below the
 	// compact breakpoint the shell renders the classic drawer regardless of
 	// mode, where SidebarProvider falls back to its own tab strip.
-	if (!ready) {
+	// The account loading, or no developer id (SaaS): the gate's element and
+	// the status bar, nothing else (the guided tour stays closed: it lives in
+	// the workspace branch). The empty sidebar declaration keeps the shell's
+	// sidebar frame, whose footer is the account menu: a member who cannot
+	// register still signs out or switches organization from there
+	const appView = rocketAppViewOf(developerGate !== null, ready);
+	if (appView === 'gate') return <AppLayout sidebar={GATE_SIDEBAR} showStatus>{developerGate}</AppLayout>;
+	if (appView === 'initialising') {
 		return (
 			<AppLayout showStatus>
 				<div style={styles.welcome}>
@@ -496,10 +490,23 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 	useEffect(() => {
 		/**
 		 * Listens for the shell's tab:save custom event and saves the active
-		 * document. Documents resolves "active" at call time, so there is no
-		 * stale state to close over.
+		 * document. Reads state at call time, so there is no stale state to
+		 * close over.
 		 */
-		const handler = () => { void docs.saveActiveDocument(); };
+		const handler = () => {
+			const s = docs.getState();
+			const group = s.groups[s.activeGroupId];
+			const editorId = group?.editorIds[group.activeEditorIndex];
+			const uri = editorId ? s.editors[editorId]?.documentUri : undefined;
+			if (!uri) return;
+			// step: the active document's editor saves itself, at the version it loaded, and shows its
+			// own failure. Anything else is Documents' own save
+			const saving = saveDocumentEditor(getWorkspace().view, uri) ?? docs.saveActiveDocument();
+			// step: a save the user dropped while it waited its turn is their own doing, not a failure
+			saving.catch((err: unknown) => {
+				if (!(err instanceof SaveDroppedError)) console.warn(`[RocketApp] Saving ${uri} failed:`, err);
+			});
+		};
 		window.addEventListener('tab:save', handler);
 		return () => window.removeEventListener('tab:save', handler);
 	}, []);

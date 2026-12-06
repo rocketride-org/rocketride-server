@@ -53,3 +53,38 @@ export function showGate(showId: number, cb: (item: TaskShowItem) => void): (ite
 		cb(item as TaskShowItem);
 	};
 }
+
+/**
+ * The handler for a relayed play()'s channel.
+ *
+ * A play's own items carry no id. What is still in flight from the show
+ * before it depends on the play:
+ *
+ * - a positionless play is a RESUME of the delivery under way: the events
+ *   the show it resumes had already delivered on the broker's side belong
+ *   to the same fold, and the session's watermark is past them, so they
+ *   pass (dropped, they would be lost);
+ * - a play WITH a position starts a new delivery: those events are stale
+ *   and never reach its callback.
+ *
+ * A snapshot is never a play's item.
+ *
+ * KNOWN LIMIT: because a play's items carry no id, a play WITH a position
+ * cannot tell its own events from those an EARLIER PLAY still has in flight
+ * on the broker's side; they pass. No pane makes that call today (every
+ * play here is a resume, and a position is reached with show()). A caller
+ * that needs it must first give plays an id on the op, as shows have.
+ *
+ * @param resumedShowId - The id of the show a positionless play resumes; null for a play with a position.
+ * @param cb - The play callback: `{ event }` items.
+ * @returns The channel handler.
+ */
+export function playGate(resumedShowId: number | null, cb: (item: { event: NonNullable<TaskShowItem['event']> }) => void): (item: unknown) => void {
+	return (item) => {
+		if (item === null || typeof item !== 'object') return;
+		const { showId, event } = item as { showId?: unknown; event?: TaskShowItem['event'] };
+		if (showId !== undefined && showId !== resumedShowId) return;
+		if (!event) return;
+		cb({ event });
+	};
+}

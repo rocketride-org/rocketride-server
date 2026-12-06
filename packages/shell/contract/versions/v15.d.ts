@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-04T21:10:52.669Z
-// Source commit: bd7b54d7bbe4ec65f6aa092c64d7564924b49381
+// Generated:     2026-12-05T21:53:03.902Z
+// Source commit: 09914247cd71e3794a754b4f810df019fd264c21
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1802,6 +1802,10 @@ export interface CredentialTargetResult {
     refusal?: string;
     /** What it found, in words a person reads; never a body, a header's value or a secret. */
     message: string;
+    /** A database login's user: the connection's (`write`) or its read-only user (`read`). */
+    tier?: "write" | "read";
+    /** Whether pgvector is installed in the database (a Postgres connection's test). */
+    pgvector?: boolean;
 }
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
 export interface CredentialTestResult {
@@ -1856,6 +1860,8 @@ export interface CredentialTypeInfo {
     description: string;
     /** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
     fields: Record<string, unknown>[];
+    /** True on a type whose scopes may be patterns (a storage type: `*` is every bucket in the account); absent otherwise. */
+    scopePatterns?: boolean;
 }
 /** One level, addressed: a team level names its team. */
 export type ConnectionLevel = {
@@ -1894,6 +1900,8 @@ export interface AgentNode {
     scopes: string[];
     /** The choices made for it. */
     choices: NodeChoices;
+    /** The node's component (`store_postgres`), when the server records it: what a Test for the node checks it needs. */
+    provider?: string;
 }
 /** An agent (a pipeline) with the nodes that need a connection (`agents`). */
 export interface AgentConnections {
@@ -2169,16 +2177,20 @@ export type PipelineTraceLevel = "none" | "metadata" | "summary" | "full";
  * its control. A version deployed before apps recorded their pipes is
  * refused until it is redeployed.
  *
- * In an app on the shell, pass only `pipe`: the client the app gets from
- * `useShellConnection()` or `useClient()` fills `appId` and `version` (the
- * version the shell loaded). Anywhere else, pass all three.
+ * In an app on the shell loaded from a deployed version, pass only `pipe`:
+ * the client the app gets from `useShellConnection()` or `useClient()` fills
+ * `appId` and `version` (the version the shell loaded). A dev preview runs
+ * code from no deployed version, and the server serves only deployed
+ * versions and holds no dev state, so there the app passes `version` itself
+ * (a deployed one); a `local.<slug>` preview has no registry name and runs
+ * its pipes by body only. Anywhere else, pass all three.
  */
 export interface AppPipeRef {
-    /** The app's registry name, `developerId.slug` (filled by the app's client on the shell). */
+    /** The app's registry name, `developerId.slug` (filled by the app's client on the shell, except in a `local.<slug>` preview). */
     appId?: string;
     /** The pipe's path inside the app's deployed source, as the source zip holds it (`pipelines/summarize.pipe`). */
     pipe: string;
-    /** The registry version of the app the caller is served (filled by the app's client on the shell). */
+    /** The registry version of the app the caller is served (filled by the app's client on the shell for an app loaded from a deployed version; a dev preview passes it). */
     version?: number;
 }
 /**
@@ -2286,6 +2298,8 @@ export interface PipeInterfaces {
     rung: "spec" | "me" | "team" | "org" | "public";
     /** The registry version that publication points at; null when your own `spec` control answered (it has none). */
     version: number | null;
+    /** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
+    name?: string;
     /** The answering team on the `team` rung. */
     teamId?: string;
     /** The map. */
@@ -5616,9 +5630,10 @@ declare class CredentialsApi {
      *
      * @param credentialId - An active connection of one of the person's levels.
      * @param scopes - The targets to test (a node's own); omitted, the connection's own. A pattern among them runs the type's listing test.
+     * @param node - The component the Test runs for (`store_postgres`): a database lacking what it needs (`needs`, pgvector) fails.
      * @returns Whether the provider accepted it, and why not, per target; `available: false` when its type has no test.
      */
-    test(credentialId: string, scopes?: string[]): Promise<CredentialTestResult>;
+    test(credentialId: string, scopes?: string[], node?: string): Promise<CredentialTestResult>;
     /**
      * Adds a connection for the person, a team they administer or their org. A
      * team connection needs `team.admin` on that team, an org connection an org admin.
@@ -6636,18 +6651,49 @@ declare class DeployApi {
  * loop has nothing left to deliver.
  *
  * Every arrival goes into the live bucket first. The delivery loop walks
- * the recording in order (what is cached, what the disk has grown by, the
- * later segments) and reaches the bucket LAST. Only when that walk has run
- * out does the loop hand over (`direct`), and from then on an arrival goes
- * straight to the callback. Until then an arrival waits its turn in the
- * bucket, whatever the loop is doing: not started (a `play()` whose loop
- * has made no read yet), reading (a positioning read, the history walk),
- * pacing (timed playback), or waiting to make a failed read again.
- * Delivered at once it would move the watermark past events the disk
- * holds and the loop has not delivered yet, and those would never be
- * delivered. Every transport call ends the direct state together with the
- * delivery it stops (`take()`), so the next loop starts with its own walk
- * to finish.
+ * the recording in the CATALOG's order, from the segment that holds the
+ * next seq, and reaches the bucket LAST. Only when that walk has run out
+ * does the loop hand over (`direct`), and from then on an arrival that is
+ * the very next seq goes straight to the callback. Until then an arrival
+ * waits its turn in the bucket, whatever the loop is doing: not started (a
+ * `play()` whose loop has made no read yet), reading (a positioning read,
+ * the history walk), pacing (timed playback), or waiting to make a failed
+ * read again. Delivered at once it would move the watermark past events
+ * the disk holds and the loop has not delivered yet, and those would never
+ * be delivered. Every transport call ends the direct state together with
+ * the delivery it stops (`take()`), so the next loop starts with its own
+ * walk to finish.
+ *
+ * DISK FIRST: the disk is the record, the wire a faster copy of part of it.
+ *
+ * The server records every event before it sends it, and records more than
+ * it sends (the run-begin and run-end markers; whatever was sent while this
+ * connection was down). So the wire alone cannot be trusted to be complete:
+ *
+ * - in the direct state an arrival is delivered only when it is the very
+ *   next seq. A gap sends the stream back to the delivery loop, which reads
+ *   the disk up to that arrival, delivers what it finds, then the arrival;
+ * - a connection that comes back does the same without waiting for an
+ *   arrival to reveal the gap (none may come: the run may have ended);
+ * - the loop itself delivers a bucket event across a gap only when the
+ *   catalog and the last segment were read AFTER that event arrived: a
+ *   read asked later holds everything recorded before it. It judges that
+ *   on the catalog its own walk used, never on one stored meanwhile;
+ * - a run's end is followed by one more read of the disk a moment later:
+ *   the run-end marker is recorded after the last event sent, so no
+ *   arrival would ever reveal it.
+ *
+ * A gap the disk does not fill either (a seq the server gave an event it
+ * sent to no one) is then crossed. The disk reads a gap asks for are paced
+ * wherever the loop makes them (`CATCH_UP_MS`), so a wire that skips seqs
+ * constantly costs a read per interval; arrivals wait in the bucket
+ * meanwhile and nothing is lost. A stream that is live keeps its playback
+ * clock at now through a catch-up, so a paced playback (speed above 0)
+ * never holds a live event back by the time it sat idle.
+ *
+ * A CALLBACK THAT FAILS does not stop the stream: the failure is reported
+ * through the client's debug channel (`debugMessage`) and delivery goes on
+ * with the next event.
  */
 export declare class LogEventStream {
     /** @param client - Owning client. @param stream - Identity tuple. */
@@ -6767,13 +6813,19 @@ export declare class LogEventStream {
     /**
      * Feed one live event from the host's subscription. It is delivered to
      * the callback immediately only when the delivery loop has nothing left
-     * to deliver (arrival then paces live delivery); otherwise it is retained
-     * and the loop delivers it in its turn (see LIVE ARRIVALS).
+     * to deliver AND it is the very next event (arrival then paces live
+     * delivery); otherwise it is retained and the loop delivers it in its
+     * turn (see LIVE ARRIVALS and DISK FIRST).
+     *
+     * A host's feed is the stream's own, so a body need not name the stream;
+     * but a stamp it does carry must agree with it (its project, source, run
+     * kind, audience, version): an event of another continuum is refused
+     * here as it is on the client's own feed.
      *
      * @param msg - A stamped event message from the live feed.
      */
     ingestLive(msg: LogEvent): void;
-    /** Dispose the session (stops playback, clears caches). */
+    /** Dispose the session (stops playback, clears caches). A second call does nothing. */
     closeEventStream(): void;
 }
 declare class LogApi {
@@ -7310,7 +7362,7 @@ export declare class RocketRideClient extends DAPClient {
      * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
      *
      * @param options.pipeline - Pipeline configuration to validate (XOR with app)
-     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell `{ pipe }`)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @param options.source - Optional override for the source component ID
      * @returns Promise resolving to validation result with errors, warnings,
      *          and resolved component; `credentials` (when any node needs one) says, per node,
@@ -7413,8 +7465,12 @@ export declare class RocketRideClient extends DAPClient {
      * the version shipped, unchanged (see {@link AppPipeRef}). The run uses
      * the connections your organization chose for the app, and a body-sent
      * run of the same app never shares its control. In an app on the shell
-     * pass only `pipe`: the app's client fills `appId` and the version the
-     * shell loaded. No `token` or `appId` option goes with `app`.
+     * loaded from a deployed version, pass only `pipe`: the app's client fills
+     * `appId` and the version the shell loaded. A dev preview has no version
+     * (the server serves only deployed versions and holds no dev state), so
+     * there the app passes `version` itself, a deployed one; a `local.<slug>`
+     * preview has no registry name, so it runs its pipes by body only. No
+     * `token` or `appId` option goes with `app`.
      *
      * @param options - Pipeline execution options
      * @param options.token - Overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Not a credential, and NOT the value the result's `token` carries: the developer id and the owner come from the account
@@ -7427,7 +7483,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
      * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
-     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, `{ pipe }`; the app's client fills the rest)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
      *
      * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
      * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
@@ -7493,8 +7549,10 @@ export declare class RocketRideClient extends DAPClient {
      * In an app on the shell, the app's client adds the app's `appId` to a
      * spec call that sets none, as on `use()`. An `app` (an app's own pipe,
      * by reference, as on `use()`) is a spec call the server loads from the
-     * app's version: on the shell pass `{ pipe }` and the app's client fills
-     * `appId` and `version`.
+     * app's version: on the shell, in an app loaded from a deployed version,
+     * pass `{ pipe }` and the app's client fills `appId` and `version`; a dev
+     * preview has no version, so there the app passes `version` itself (as on
+     * `use()`).
      * Data up to `SUBMIT_INLINE_MAX` bytes
      * travels inline in the one request; larger data, and every call with
      * `onSSE`, streams through a pipe on the control the server answered with.
@@ -7514,7 +7572,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.env - `ROCKETRIDE_*` overrides (spec calls only)
      * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
      * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
-     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell `{ pipe }`)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
      * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the server refuses, or when the server does not support `submit`
      *
@@ -7752,6 +7810,20 @@ export declare class RocketRideClient extends DAPClient {
      * @internal
      */
     subscribeEvents(listener: (message: DAPMessage) => void): () => void;
+    /**
+     * Hear every completed login of this client (the first, and each one
+     * after a dropped connection), beside the caller's own `onConnected`.
+     * For the SDK's own sessions: a `LogEventStream` reads the disk again
+     * for whatever was recorded while the connection was down. It is on
+     * the client's public type (and so in the contract floors) only because
+     * the session is a separate class and has to call it; an application
+     * uses `onConnected`.
+     *
+     * @param listener - Called synchronously once the login is accepted and the monitors are subscribed again.
+     * @returns A function that removes the listener.
+     * @internal
+     */
+    subscribeConnected(listener: () => void): () => void;
     /**
      * Handle incoming events from the RocketRide server.
      */
@@ -13958,6 +14030,13 @@ export interface ExplorerEntry {
     /** Optional unique identifier for the document. */
     documentId?: string;
     /**
+     * The row's display name, when the document names itself (a pipeline's
+     * `name`, as an app's manifest names the app). Absent: the file name,
+     * through {@link ExplorerConfig.displayName}. The path stays in the
+     * row's tooltip.
+     */
+    label?: string;
+    /**
      * Optional child items displayed under this entry when expanded.
      * For pipeline apps: source components.  For other apps: layers, tracks, etc.
      */
@@ -14212,7 +14291,7 @@ export type LayoutNode = LayoutLeaf | LayoutSplit;
 type Public<T> = {
     [K in keyof T]: T[K];
 };
-type LateDocumentsVerbs = "requestCloseEditor" | "requestCloseGroup" | "saveActiveDocument" | "flushPersistence";
+type LateDocumentsVerbs = "requestCloseEditor" | "requestCloseGroup" | "saveActiveDocument" | "flushPersistence" | "destroyed" | "setLabel";
 type DocumentsLike = Omit<Public<Documents>, LateDocumentsVerbs> & Partial<Pick<Public<Documents>, LateDocumentsVerbs>>;
 /** Complete documents model state. */
 export interface DocumentsState {
@@ -14349,6 +14428,12 @@ export declare class Documents {
      */
     getState(): DocumentsState;
     /**
+     * True once destroy() ran: the app tore this instance down (a team
+     * switch, signing out). Its documents leave the state then, but none was
+     * closed, so an editor's save still on its way is kept.
+     */
+    get destroyed(): boolean;
+    /**
      * Returns a single document by URI, or undefined.
      *
      * @param uri - The document URI.
@@ -14439,6 +14524,16 @@ export declare class Documents {
      * @returns Resolves when the save completed (or there was nothing to do).
      */
     saveActiveDocument(): Promise<void>;
+    /**
+     * Set the tab label of every editor showing `uri`, for a document that
+     * names itself (a pipeline's `name`, as an app's manifest names the
+     * app). The URI's file name is the label until this is called; an empty
+     * label goes back to it. A URI with no open editor changes nothing.
+     *
+     * @param uri   - The document URI.
+     * @param label - The display name, or '' for the file name.
+     */
+    setLabel(uri: string, label: string): void;
     /**
      * Force-remove a document and all its editors from state, regardless of
      * dirty status. Used when the backing file has been deleted from disk —
@@ -17002,6 +17097,58 @@ export interface IGridConfigClearDetail {
  * @returns A persistence adapter for one or more DataGrids.
  */
 export declare function createMessageGridPersistence(): IDataGridPersistence;
+type ChatRequest = (text: string, onStatus: ChatStatusSink, turn: ChatTurn) => Promise<TextResult[]>;
+interface TurnControllerOptions {
+    /** The saved conversation to start from. */
+    initialMessages?: ChatMessage[];
+    /** The request for a turn, read when the turn begins, so the host's latest one runs. */
+    request: () => ChatRequest;
+    /** Overrides STOP_GRACE_MS; tests pass 0. */
+    stopGraceMs?: number;
+}
+interface ChatSnapshot {
+    readonly messages: ChatMessage[];
+    readonly phase: ChatTurnPhase;
+    readonly returned: ChatTurnView["returned"];
+    /** The running turn's waiting cards, oldest first; [] when none. */
+    readonly asks: readonly ChatAskView[];
+}
+declare class TurnController {
+    constructor(o: TurnControllerOptions);
+    /** Adds a change listener; returns its unsubscribe. */
+    readonly subscribe: (listener: () => void) => (() => void);
+    /** The current rows, phase and hand-back. */
+    readonly snapshot: () => ChatSnapshot;
+    /** The composer's unsent text (`ChatTurnView.draft`), which outlives a composer drawn again. */
+    readonly draft: {
+        get: () => string;
+        set: (text: string) => void;
+    };
+    /** Sends a user message: it opens a turn when the chat is idle, and queues otherwise. */
+    send(text: string): void;
+    /**
+     * Hands every queued message back to the composer and stops the running turn by aborting its
+     * signal. While stopping it still hands back, so teardown's stop leaves nothing to run next.
+     */
+    stop(): void;
+    /**
+     * Answers a waiting card: it leaves the bottom of the thread, its row goes
+     * into the thread (before any queued row), and the request hears the
+     * answer. An id that no longer waits does nothing.
+     *
+     * @param id - The card's id, from the snapshot.
+     * @param answer - The button the user pressed, or the request's own approve().
+     */
+    answerAsk(id: number, answer: Exclude<ChatAskAnswer, "stopped">): void;
+    /** Takes a queued message out and hands its text back to the composer. */
+    editQueued(id: number): void;
+    /** Takes a queued message out. */
+    removeQueued(id: number): void;
+    /** Adds a system row. */
+    addSystemMessage(text: string): void;
+    /** Drops any turn without a closing row and leaves only the welcome row. */
+    clear(welcome: string): void;
+}
 /** A single message in the conversation. */
 export interface ChatMessage {
     /** Unique monotonic ID — never collides even within the same millisecond. */
@@ -17021,6 +17168,13 @@ export interface ChatMessage {
     /** When true, the message renders as an in-thread error Banner instead of a bubble. */
     isError?: boolean;
     /**
+     * On a user row: sent while a turn was running, and not yet taken by it.
+     * Queued rows are always the last rows of the list. A load clears the flag.
+     */
+    queued?: true;
+    /** On a bot row: a card under the bubble, saved with the row. The view shows it; the host's onCardAction handles its links and buttons. */
+    card?: ChatCard;
+    /**
      * Host-drawn content inside the bubble (an upload list, a progress line,
      * a result layout). Plain JSON data, so a conversation saves verbatim;
      * the host draws it through `MessageList`'s `renderBody`. A message whose
@@ -17028,6 +17182,29 @@ export interface ChatMessage {
      */
     body?: ChatMessageBody;
 }
+interface ChatCard {
+    /** The colour of its heading. */
+    tone: "success" | "danger" | "info" | "neutral";
+    /** The heading ("Done", "Needs you"). */
+    title: string;
+    /** Short lines under the heading. */
+    lines?: string[];
+    /** Workspace paths, shown as links. */
+    files?: string[];
+    /** Buttons; a disabled one shows but does nothing. */
+    actions?: Array<{
+        id: string;
+        label: string;
+        disabled?: boolean;
+    }>;
+}
+type ChatCardAction = {
+    kind: "file";
+    path: string;
+} | {
+    kind: "action";
+    id: string;
+};
 /** The data behind a host-drawn bubble body (see {@link ChatMessage.body}). */
 export interface ChatMessageBody {
     /** What the body is, as the host names it (e.g. 'upload', 'answer'). */
@@ -17059,6 +17236,10 @@ export interface IChatViewProps {
     emptySlot?: React$1.ReactNode;
     /** Optional node rendered before the input field (reserved for future attachments). */
     leadingInputSlot?: React$1.ReactNode;
+    /** Turn controls from `useChatMessages().turn`: Stop (and Esc) while a turn runs, and Edit and Remove on queued messages. Without it the view is v0's. */
+    turn?: ChatTurnView;
+    /** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
+    onCardAction?: (messageId: number, action: ChatCardAction) => void;
 }
 /** Options for useChatMessages. */
 export interface UseChatMessagesOptions {
@@ -17069,9 +17250,84 @@ export interface UseChatMessagesOptions {
     /**
      * Injected transport: when provided, sendMessage awaits this instead of the
      * built-in chat API (the `client`/`authToken` arguments are then unused).
-     * Each returned TextResult renders as one bot message.
+     * Each returned TextResult renders as one bot message. The hook always passes a status sink
+     * ({@link ChatStatusSink}) and the running turn; both are typed optional only because v0 is frozen.
      */
-    request?: (text: string) => Promise<TextResult[]>;
+    request?: (text: string, onStatus?: ChatStatusSink, turn?: ChatTurn) => Promise<TextResult[]>;
+    /**
+     * A chat that outlives the component showing it: one conversation drawn again by a layout change,
+     * or shown in two tabs. The hook shows and drives it, makes no controller of its own, and never stops
+     * it; its owner does. Leave it out and the hook makes one (returned as `controller`), which it stops on
+     * unmount unless the caller has passed it back by then. When given, `initialMessages` and `request` are
+     * the controller's own business. Pass the same controller on every render.
+     */
+    controller?: TurnController;
+}
+type ChatStatusSink = (type: string, text: string) => void;
+interface ChatAskCard {
+    /** The action and its target, in the user's words ("Publish Daybook v3 to everyone"). The answered line repeats it. */
+    readonly title: string;
+    /** What happens, in a sentence or two, shown under the title while the card waits. */
+    readonly detail?: string;
+    /** The label of an "Always allow" button, when the request offers one ("Always allow schedule changes"). */
+    readonly alwaysLabel?: string;
+}
+type ChatAskAnswer = "approve" | "always" | "deny" | "stopped";
+interface ChatAsking {
+    /** Settles once, with how the card ended. Never rejects. */
+    readonly answer: Promise<ChatAskAnswer>;
+    /**
+     * Answers approve for the user, when something the request reads changed so
+     * the card no longer needs asking (the user switched the agent to Auto). The
+     * card closes as approved. Does nothing once the card has ended.
+     */
+    approve(): void;
+}
+interface ChatAskView {
+    /** The card's id, for `answerAsk`. */
+    readonly id: number;
+    readonly card: ChatAskCard;
+}
+interface ChatTurn {
+    /** The rows before this turn's opening user row: the conversation the turn answers in. */
+    readonly history: readonly ChatMessage[];
+    /** Aborted when the user stops the turn, or the chat stops it: a chat the hook made stops when its component unmounts, and a passed-in controller when its owner stops it. */
+    readonly signal: AbortSignal;
+    /**
+     * Takes the messages the user sent since the turn began (or since the last
+     * take), oldest first. They then belong to this turn and never open one of
+     * their own. Returns [] once the turn is stopping.
+     */
+    takeQueued(): string[];
+    /**
+     * Shows a "Needs your OK" card at the bottom of the thread and waits for
+     * the user. The card is not a row: it lives on the turn, is never saved,
+     * and ends with the turn. Once answered, one status row records it
+     * ("Approved: …", "Denied: …", "Not answered: …"). Asked on a turn that is
+     * stopping or settled, it shows nothing and answers 'stopped' at once.
+     */
+    ask(card: ChatAskCard): ChatAsking;
+}
+type ChatTurnPhase = "idle" | "running" | "stopping";
+interface ChatTurnView {
+    readonly phase: ChatTurnPhase;
+    /** Text handed back to the composer by Stop (every queued message) or Edit (one); a new `id` each time. */
+    readonly returned: {
+        readonly id: number;
+        readonly text: string;
+    } | null;
+    stop(): void;
+    editQueued(id: number): void;
+    removeQueued(id: number): void;
+    /** The cards waiting in the running turn, oldest first. While any waits the typing indicator reads "Waiting for your OK". */
+    readonly asks: readonly ChatAskView[];
+    /** Answers a waiting card (its buttons). An id that no longer waits does nothing, so a click after Stop is ignored. */
+    answerAsk(id: number, answer: Exclude<ChatAskAnswer, "stopped">): void;
+    /** The composer's unsent text, held by the chat, so a composer drawn again by a layout change starts from it. Without it the composer keeps its own. */
+    readonly draft?: {
+        get(): string;
+        set(text: string): void;
+    };
 }
 export interface TextResult {
     text: string;
@@ -17083,7 +17339,9 @@ export interface TextResult {
  * @param props - {@link IChatViewProps}. The composer is disabled whenever
  *   `isConnected` is false; `emptyTitle` / `emptyDescription` configure the
  *   EmptyState for new conversations; `leadingInputSlot` is rendered before the
- *   input (reserved for future attachments).
+ *   input (reserved for future attachments); `turn` adds Stop (and Esc) while
+ *   a turn runs and Edit and Remove on queued messages; `onCardAction` handles
+ *   the links and buttons of a row's card.
  * @returns The chat view element.
  */
 export declare const ChatView: React$1.FC<IChatViewProps>;
@@ -17096,6 +17354,9 @@ interface MessageListProps {
     emptyDescription?: string;
     /** Rich replacement for the stock EmptyState (e.g. example-prompt cards). */
     emptySlot?: React$1.ReactNode;
+    /** Turn controls, for the queued messages' Edit and Remove and the typing label. */
+    turn?: ChatTurnView;
+    onCardAction?: (messageId: number, action: ChatCardAction) => void;
     /** Draws a message's host `body` inside its bubble (see ChatMessage.body). */
     renderBody?: ChatMessageBodyRenderer;
 }
@@ -17112,6 +17373,8 @@ export interface ChatInputFieldProps {
     placeholder?: string;
     /** Optional node rendered before the input field (reserved for attachments). */
     leadingInputSlot?: React$1.ReactNode;
+    /** Turn controls: a Stop button and Esc while a turn runs, text handed back by Stop or Edit lands in the box, and the box keeps its text in `turn.draft` when it has one. */
+    turn?: ChatTurnView;
     /** When true, Send is enabled with no text (e.g. files are attached) and sends ''. */
     allowEmpty?: boolean;
     /** Optional one-line hint under the row (e.g. what the agent takes). */
@@ -17178,15 +17441,23 @@ interface UseChatMessagesReturn {
     sendMessage: (text: string, client: any, authToken: string) => Promise<void>;
     clearMessages: () => void;
     addSystemMessage: (text: string) => void;
+    /** Turn controls for ChatView's `turn` prop: Stop, Edit and Remove on queued messages, and the running turn's waiting cards. */
+    turn: ChatTurnView;
+    /**
+     * The chat this hook drives: the `controller` passed in, or the one the hook made. A caller that
+     * keeps it and passes it back as `controller` keeps the chat, and its running turn, past this
+     * component's unmount.
+     */
+    controller: TurnController;
 }
 /**
- * Manages chat message state and RocketRide API communication.
- *
- * IMPORTANT: always use the internal updateMessages helper — never call
- * setMessages directly. Direct setMessages calls bypass the messagesRef
- * sync and will cause sendMessage to build history from a stale snapshot.
+ * Manages one chat's transcript and its single turn, over a TurnController.
+ * One turn runs at a time: a send during a turn adds a queued message, which
+ * the running request may take and which otherwise runs next. Unmounting
+ * stops a running turn of a controller the hook made; a controller the
+ * caller passes in (`controller`) is the caller's, and only the caller stops it.
  */
-export declare function useChatMessages({ welcomeMessage, initialMessages, request }?: UseChatMessagesOptions): UseChatMessagesReturn;
+export declare function useChatMessages(options?: UseChatMessagesOptions): UseChatMessagesReturn;
 /** Props for the {@link ConnectionCard} component. */
 export interface IConnectionCardProps {
     /** Optional source icon (rendered at 30px, inherits the card's icon colour). */
@@ -18712,10 +18983,17 @@ export interface DesktopAdapter {
      * 'reload-required' when only a fresh boot can register the change.
      */
     applyVersionOverride?(appId: string, moduleId: string, override: DesktopVersionOverride | null): string | void;
-    /** Add a reachable app to the user's desktop (the first-use answer starts a desktop with this). */
-    addApp?(appId: string): void;
-    /** Remove an app from the user's desktop (keeps any subscription). */
-    removeApp?(appId: string): void;
+    /**
+     * Add a reachable app to the user's desktop (the first-use answer starts a
+     * desktop with this). A returned promise that rejects tells the desktop the
+     * add failed, and it names the app to the person.
+     */
+    addApp?(appId: string): void | Promise<void>;
+    /**
+     * Remove an app from the user's desktop (keeps any subscription). The
+     * first-use answer waits for a returned promise; the tile's Remove does not.
+     */
+    removeApp?(appId: string): void | Promise<void>;
     /** Cancel a paid app's subscription (also removes it from the desktop). */
     unsubscribeApp?(appId: string): void;
     /** Subscription status for an app ('past_due' blocks launch). */

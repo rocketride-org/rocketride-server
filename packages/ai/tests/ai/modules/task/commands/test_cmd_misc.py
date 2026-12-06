@@ -548,19 +548,23 @@ async def test_on_rrext_validate_moves_a_stored_secret_into_secure_parameters():
     branch_secret = 'kb-1'
     unselected_secret = 'ku-1'
     root_secret = 'kr-1'
-    # chroma: a store whose key is its own config, under its cloud branch (qdrant's and milvus's are their connections')
+    # memory_persistent: a node whose secret is its own config, under its redis branch (the stores' keys,
+    # chroma's included, are their connections')
     pipeline = {
         'source': 'q1',
         'components': [
             {
                 'id': 'q1',
-                'provider': 'chroma',
-                'config': {'profile': 'cloud', 'cloud': {'host': 'api.trychroma.com', 'apikey': branch_secret}},
+                'provider': 'memory_persistent',
+                'config': {
+                    'backend': 'redis',
+                    'redis': {'redis_host': 'redis.example.com', 'redis_password': branch_secret},
+                },
             },
             {
                 'id': 'q2',
-                'provider': 'chroma',
-                'config': {'profile': 'local', 'local': {'host': 'localhost'}, 'cloud': {'apikey': unselected_secret}},
+                'provider': 'memory_persistent',
+                'config': {'backend': 'memory', 'redis': {'redis_password': unselected_secret}},
             },
             {'id': 'd1', 'provider': 'tool_deepl', 'config': {'apikey': root_secret, 'targetLang': 'DE'}},
         ],
@@ -575,12 +579,14 @@ async def test_on_rrext_validate_moves_a_stored_secret_into_secure_parameters():
         assert secret not in json.dumps(body), f'{secret} is in plaintext somewhere in the response'
 
     keyed, unselected, deepl = (c['config'] for c in body['pipeline']['components'])
-    assert 'apikey' not in keyed['cloud'], 'the branch secret must leave its stored position'
-    assert keyed['secureParameters']['secure'] == ['cloud.apikey'], 'registered and reported by its stored path'
+    assert 'redis_password' not in keyed['redis'], 'the branch secret must leave its stored position'
+    assert keyed['secureParameters']['secure'] == ['redis.redis_password'], 'registered and reported by its stored path'
     assert isinstance(keyed['secureParameters']['token'], str) and keyed['secureParameters']['token']
-    assert keyed['cloud']['host'] == 'api.trychroma.com', 'plain leaves stay where they are'
-    assert 'apikey' not in unselected['cloud'], 'a secret under the unselected branch block is a stored secret too'
-    assert unselected['secureParameters']['secure'] == ['cloud.apikey']
+    assert keyed['redis']['redis_host'] == 'redis.example.com', 'plain leaves stay where they are'
+    assert 'redis_password' not in unselected['redis'], (
+        'a secret under the unselected branch block is a stored secret too'
+    )
+    assert unselected['secureParameters']['secure'] == ['redis.redis_password']
     assert 'apikey' not in deepl, 'the root secret must leave its stored position'
     assert deepl['secureParameters']['secure'] == ['apikey']
     assert deepl['targetLang'] == 'DE'
@@ -621,17 +627,27 @@ def _validate_conn(monkeypatch, env=None, schemas=False):
     return _make_conn(account_info=SimpleNamespace(userId='user-1', devTeam='', organization=None))
 
 
+#: The secret leaves of the keyed LLM's config: both AWS keys sit at the config root.
+KEYED_SECRETS = ['accessKey', 'secretKey']
+
+
 def _keyed_llm(component_id, model_ref, apikey_ref):
     """
-    An llm_gmi_cloud component in the property model: a custom model id and a key, both references.
+    An llm_bedrock component in the property model: a custom model id and its AWS keys, all references.
 
-    A node whose key is a secret leaf of its own config (llm_openai's and
-    llm_xai's are their connections', so their configs hold none).
+    A node whose keys are secret leaves of its own config (every converted
+    LLM's key is its connection's, so its config holds none; llm_bedrock is
+    the one LLM left with keys of its own and a custom-model branch).
     """
     return {
         'id': component_id,
-        'provider': 'llm_gmi_cloud',
-        'config': {'model': 'custom', 'custom': {'customModel': model_ref}, 'apikey': apikey_ref},
+        'provider': 'llm_bedrock',
+        'config': {
+            'model': 'custom',
+            'custom': {'customModel': model_ref},
+            'accessKey': apikey_ref,
+            'secretKey': apikey_ref,
+        },
     }
 
 
@@ -1122,8 +1138,8 @@ def _spy_validator(monkeypatch):
 @pytest.mark.asyncio
 async def test_on_rrext_validate_engine_returns_submitted_config(monkeypatch):
     """The engine's own validator: the reply matches validating the submitted config directly."""
-    if not cmd_misc.node_schema('llm_gmi_cloud'):
-        pytest.skip('llm_gmi_cloud service definition is not loaded')
+    if not cmd_misc.node_schema('llm_bedrock'):
+        pytest.skip('llm_bedrock service definition is not loaded')
     from rocketlib import resolveSecureParameters
 
     direct = cmd_misc.validatePipeline
@@ -1131,8 +1147,12 @@ async def test_on_rrext_validate_engine_returns_submitted_config(monkeypatch):
     conn = _validate_conn(monkeypatch, schemas=True)
     literal = {
         'id': 'llm_3',
-        'provider': 'llm_gmi_cloud',
-        'config': {'model': 'deepseek-ai/DeepSeek-V3-0324', 'apikey': 'typed-literal'},
+        'provider': 'llm_bedrock',
+        'config': {
+            'model': 'anthropic.claude-3-7-sonnet-20250219-v1:0',
+            'accessKey': 'typed-literal',
+            'secretKey': 'typed-literal',
+        },
     }
     components = [_keyed_llm('llm_1', CUSTOM_MODEL_REF, SERVICE_TOKEN_REF), _llm('llm_2', 'llm_opnai'), literal]
 
@@ -1147,27 +1167,27 @@ async def test_on_rrext_validate_engine_returns_submitted_config(monkeypatch):
     assert not _has_expanded_value(reply)
 
     llm_1, llm_2, llm_3 = reply['pipeline']['components']
-    # The key at the config root is a secret: it leaves its stored position and
-    # is registered in secureParameters by its path
-    assert 'apikey' not in llm_1['config']
-    assert llm_1['config']['secureParameters']['secure'] == ['apikey']
+    # The keys at the config root are secrets: they leave their stored position and
+    # are registered in secureParameters by their paths
+    assert not set(KEYED_SECRETS) & set(llm_1['config'])
+    assert sorted(llm_1['config']['secureParameters']['secure']) == KEYED_SECRETS
 
-    # Every reference comes back as written: the key (inside its token), the custom
+    # Every reference comes back as written: the keys (inside their token), the custom
     # model id inside its branch, the misspelled provider's fields untouched
     decoded = resolveSecureParameters(copy.deepcopy(reply['pipeline']))
-    assert decoded['components'][0]['config']['apikey'] == SERVICE_TOKEN_REF
+    assert all(decoded['components'][0]['config'][key] == SERVICE_TOKEN_REF for key in KEYED_SECRETS)
     assert not _has_expanded_value(decoded)
     assert llm_1['config']['custom']['customModel'] == CUSTOM_MODEL_REF
     assert llm_2['config']['openai-4o-mini']['apikey'] == SERVICE_TOKEN_REF
     assert llm_2['config']['note'] == f'served from {SERVICE_TOKEN_REF}'
-    assert llm_3['config']['model'] == 'deepseek-ai/DeepSeek-V3-0324'
+    assert llm_3['config']['model'] == 'anthropic.claude-3-7-sonnet-20250219-v1:0'
 
 
 @pytest.mark.asyncio
 async def test_on_rrext_validate_engine_single_component_returns_submitted_config(monkeypatch):
     """The engine's single-component validator, stopped by an unknown model id before any node code runs."""
-    if not cmd_misc.node_schema('llm_gmi_cloud'):
-        pytest.skip('llm_gmi_cloud service definition is not loaded')
+    if not cmd_misc.node_schema('llm_bedrock'):
+        pytest.skip('llm_bedrock service definition is not loaded')
     from rocketlib import resolveSecureParameters
 
     direct = cmd_misc.validatePipeline
@@ -1187,11 +1207,11 @@ async def test_on_rrext_validate_engine_single_component_returns_submitted_confi
     assert reply['errors']
     assert all(entry['message'] == _template_message(ENV, 'error') for entry in reply['errors'])
 
-    # The key moved into secureParameters, and its token holds the reference as written
-    assert 'apikey' not in reply['component']['config']
-    assert reply['component']['config']['secureParameters']['secure'] == ['apikey']
+    # The keys moved into secureParameters, and their token holds the references as written
+    assert not set(KEYED_SECRETS) & set(reply['component']['config'])
+    assert sorted(reply['component']['config']['secureParameters']['secure']) == KEYED_SECRETS
     decoded = resolveSecureParameters({'components': [copy.deepcopy(reply['component'])]})
-    assert decoded['components'][0]['config']['apikey'] == SERVICE_TOKEN_REF
+    assert all(decoded['components'][0]['config'][key] == SERVICE_TOKEN_REF for key in KEYED_SECRETS)
     assert not _has_expanded_value(decoded)
     assert not _has_expanded_value(reply)
 
