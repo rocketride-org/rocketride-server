@@ -366,6 +366,39 @@ def test_write_splits_at_the_channel_chunk(channel):
     ]
 
 
+def test_a_write_that_fails_partway_is_discarded_never_committed(channel):
+    """A chunk refused partway: write sends fs_discard for the handle, never fs_close, and raises the refusal."""
+    recorder = channel(
+        ({'handle': 'h'}, None),
+        ({'bytesWritten': 4}, None),
+        RuntimeError('fs_write: the disk is full'),
+        ({}, None),
+    )
+    with pytest.raises(DoorError, match='the disk is full'):
+        NodeFiles('cid').write('a.txt', b'abcdefghij')
+    assert [(r[0], r[2]) for r in recorder.requests] == [
+        ('fs_open', None),
+        ('fs_write', b'abcd'),
+        ('fs_write', b'efgh'),
+        ('fs_discard', None),
+    ]
+    assert recorder.requests[-1][1] == {'correlationId': 'cid', 'handle': 'h'}
+
+
+def test_a_discard_that_fails_too_leaves_the_writes_own_failure_raised(channel):
+    """The discard is best-effort (the binding's end discards as well): the node sees why its write failed."""
+    recorder = channel(({'handle': 'h'}, None), RuntimeError('fs_write: refused'), RuntimeError('channel lost'))
+    with pytest.raises(DoorError, match='fs_write: refused'):
+        NodeFiles('cid').write('a.txt', b'abcdef')
+    assert [r[0] for r in recorder.requests] == ['fs_open', 'fs_write', 'fs_discard']
+
+
+def test_discard_write_names_the_handle_and_the_doors_word(channel):
+    recorder = channel(({}, None))
+    NodeFiles('cid').at('@team').discard_write('h')
+    assert recorder.requests == [('fs_discard', {'correlationId': 'cid', 'handle': 'h', 'scope': '@team'}, None)]
+
+
 def test_create_json_is_one_request_answering_whether_it_created(channel):
     """create_json sends one fs_create_json with the binding, the path and the value, and returns the server's created."""
     # 1. The server created the document, then found one there

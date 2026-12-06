@@ -8,6 +8,7 @@ Pure logic, no server or live API needed:
 
 from __future__ import annotations
 
+import base64
 import importlib
 import importlib.util
 import sys
@@ -21,7 +22,7 @@ import pytest
 # core/ is a flat dir of engine-loaded modules (no __init__.py) and nodes/src is
 # not on pytest's pythonpath, so import the module by adding its dir to sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'core'))
-from gcp_auth import GCPAuthError, _DEFAULT_SCOPES, check_credentials_at_save_time, get_gcp_credentials  # noqa: E402
+from gcp_auth import GCPAuthError, _DEFAULT_SCOPES, get_gcp_credentials  # noqa: E402
 
 _MISSING = object()
 
@@ -212,6 +213,47 @@ def test_get_gcp_credentials_adc_failure():
             get_gcp_credentials(config)
 
 
+@pytest.mark.parametrize('flag', ['--hosted', '--shared-host'])
+def test_adc_is_refused_on_a_hosted_engine_or_the_engines_own_host(monkeypatch, flag):
+    # The host's own Google Cloud identity is the platform's there, never a pipe's: refused before
+    # google-auth is asked, by the task's flags, never an environment variable
+    monkeypatch.setattr(sys, 'argv', [*sys.argv, flag])
+    with patch('google.auth.default') as mock_default:
+        with pytest.raises(GCPAuthError, match="engine host's own Google Cloud identity"):
+            get_gcp_credentials({'authType': 'adc'})
+    mock_default.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'key',
+    [
+        'null',
+        'data:application/json;base64,' + base64.b64encode(b'null').decode(),
+        '[]',
+        '"a string"',
+        '42',
+    ],
+    ids=['null', 'null-data-url', 'array', 'string', 'number'],
+)
+def test_a_service_account_key_that_is_not_an_object_never_falls_through_to_adc(key):
+    # authType service_account with a key of JSON null used to parse to None and run on the ambient identity
+    with patch('google.auth.default') as mock_default:
+        with pytest.raises(GCPAuthError, match='not a JSON object'):
+            get_gcp_credentials({'authType': 'service_account', 'serviceAccountKey': key})
+    mock_default.assert_not_called()
+
+
+def test_adc_is_refused_in_the_hosted_engines_server_process(monkeypatch):
+    # A node's validator runs in the server, whose own arguments carry --saas, not --hosted
+    import gcp_auth
+
+    monkeypatch.setattr(gcp_auth, 'engine_args', lambda: ['--saas'])
+    with patch('google.auth.default') as mock_default:
+        with pytest.raises(GCPAuthError, match="engine host's own Google Cloud identity"):
+            get_gcp_credentials({'authType': 'adc'})
+    mock_default.assert_not_called()
+
+
 def test_get_gcp_credentials_service_account_missing_key():
     config = {'authType': 'service_account'}
     with pytest.raises(GCPAuthError, match='Service Account JSON key is required'):
@@ -306,22 +348,3 @@ def test_config_errors_do_not_require_google_auth():
             get_gcp_credentials({'authType': 'service_account'})
         with pytest.raises(GCPAuthError, match='Failed to parse Service Account JSON key'):
             get_gcp_credentials({'authType': 'service_account', 'serviceAccountKey': 'not-a-json'})
-
-
-def test_save_time_check_reports_config_errors_without_google_auth():
-    """With google-auth absent, a config error is reported, not a skipped check."""
-    reports: list[str] = []
-    with patch('gcp_auth.google_auth_available', return_value=False):
-        check_credentials_at_save_time({'authType': 'service_account'}, _DEFAULT_SCOPES, reports.append)
-    assert len(reports) == 1
-    assert reports[0].startswith('Auth configuration error: Service Account JSON key is required')
-
-
-def test_save_time_check_skips_only_the_credential_build_without_google_auth():
-    """With google-auth absent and a well-formed config, only the skip is reported."""
-    reports: list[str] = []
-    config = {'authType': 'service_account', 'serviceAccountKey': '{"project_id": "test-project"}'}
-    with patch('gcp_auth.google_auth_available', return_value=False):
-        check_credentials_at_save_time(config, _DEFAULT_SCOPES, reports.append)
-    assert len(reports) == 1
-    assert reports[0].startswith('Credential check skipped')

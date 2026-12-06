@@ -62,13 +62,24 @@ The runtime trims whitespace, strips a leading `http://` or `https://`, and
 removes trailing slashes from the entered host. Cloud mode calls the cloud
 connection with the API key. Local mode passes the configured REST and gRPC
 ports, and uses the API key only when one is supplied. Use the local profile for
-a service that exposes both local endpoints; a startup or validation failure can
-mean the selected profile does not match the service, or that the local gRPC
-port is unavailable.
+a service that exposes both local endpoints. Saving the node never contacts
+Weaviate: the client is first opened when the store is, and a failure there is
+named in one sentence: "Weaviate: could not reach Weaviate (unreachable): check
+the node's Host and Port" ("... check the node's Host" on the cloud profile,
+"... check the node's gRPC Port" when the gRPC check fails, and `timed out` or
+`TLS refused` in place of `unreachable`), or "Weaviate: Weaviate refused the
+key: check the node's API key" ("... check the node's Type of Weaviate host" on
+the local profile, which has no key field). Either can mean the selected profile
+does not match the service. A 403, which Weaviate sends for a key it knows whose
+roles do not permit the call, is not a refused key: it reads "Weaviate: Weaviate
+answered with an error (HTTP 403): " followed by Weaviate's own explanation, with
+any address or key in it removed (any other HTTP error status reads the same
+way). The client's own error is written to the engine log at debug level, its
+type and its text with any address or key removed.
 
 ### Collection
 
-The collection is the destination for stored chunks and is created with no vectorizer and an HNSW vector index when first needed. The save-time probe requires a name that begins with an uppercase letter and then contains only letters, digits, or underscores. Change it to isolate a corpus or embedding space; it directs the node to a different collection rather than creating a logical partition. A name that begins lowercase or contains punctuation stops configuration before the pipeline starts.
+The collection is the destination for stored chunks and is created with no vectorizer and an HNSW vector index when first needed. The save-time check requires a name that begins with an uppercase letter and then contains only letters, digits, or underscores; it is a local check and does not ask Weaviate whether the collection exists. Change it to isolate a corpus or embedding space; it directs the node to a different collection rather than creating a logical partition. A save warns about a name that begins lowercase or contains punctuation.
 
 ### Similarity and retrieval score
 

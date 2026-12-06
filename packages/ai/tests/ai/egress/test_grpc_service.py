@@ -42,7 +42,7 @@ from concurrent import futures
 import grpc
 import pytest
 
-from ai.egress.client import EgressConfigError, ProxyEndpoints, credential
+from ai.egress.client import EgressConfigError, ProxyEndpoints, credential, set_binding_source
 from ai.egress.grpc_sdk import (
     NO_ENV_PROXY,
     grpc_address,
@@ -131,8 +131,12 @@ def stack():
     provider = _Provider()
     held = set()
     metered = []
+    # The server's record of each engine's open bindings (R396): (engine, binding) -> control.
+    # Engine-level work ('') speaks for CONTROL, as on a private engine CONTROL alone holds
+    bindings = {}
     service = EgressService(
         holds=lambda engine, control: (engine, control) in held,
+        binding=lambda engine, binding: bindings.get((engine, binding)) if binding else CONTROL_ID,
         accounts=_Store(f'http://127.0.0.1:{provider.port}'),
         types=_types(),
         allow_private=True,
@@ -141,7 +145,7 @@ def stack():
     )
     service.start()
     try:
-        yield {'service': service, 'held': held, 'provider': provider, 'metered': metered}
+        yield {'service': service, 'held': held, 'provider': provider, 'metered': metered, 'bindings': bindings}
     finally:
         service.stop()
         provider.server.stop(0)
@@ -189,6 +193,31 @@ def test_a_channel_the_sdk_helper_builds_reaches_the_provider_with_the_key(stack
     seen = stack['provider'].seen[-1]
     assert seen['authorization'] == f'Bearer {APIKEY}'
     assert 'x-rr-credential' not in seen and 'x-rr-engine' not in seen
+
+
+def test_a_channel_names_the_binding_current_at_each_call_and_the_proxy_holds_the_label_to_it(stack):
+    # R396, through the real service: one channel built once (as in beginGlobal)
+    # serves calls of different requests; each call names its own binding
+    cred = _engine(stack, 'e-bound')
+    other = '=control/' + 'f' * 32
+    stack['bindings'][('e-bound', 'a' * 32)] = CONTROL_ID
+    stack['bindings'][('e-bound', 'b' * 32)] = other
+    current = {'binding': 'a' * 32}
+    set_binding_source(lambda: current['binding'])
+    try:
+        with grpc_channel(cred) as channel:
+            call = channel.unary_unary('/pkg.Echo/Unary')
+            assert call(b'own', timeout=10) == b'echo:own'
+            assert 'x-rr-binding' not in stack['provider'].seen[-1]
+            seen = len(stack['provider'].seen)
+            # inside another holder's request, this control's label is refused before the provider
+            current['binding'] = 'b' * 32
+            with pytest.raises(grpc.RpcError) as refused:
+                call(b'foreign', timeout=10)
+            assert refused.value.code() == grpc.StatusCode.PERMISSION_DENIED
+            assert len(stack['provider'].seen) == seen
+    finally:
+        set_binding_source(None)
 
 
 def test_an_aio_channel_the_sdk_helper_builds_reaches_the_provider(stack):
@@ -314,6 +343,27 @@ def test_the_hook_metadata_and_the_slot_value_carry_the_label_and_the_token():
     assert grpc_hook_metadata(tokenless) == (('x-rr-credential', f'{CONTROL}~store~'),)
     with pytest.raises(EgressConfigError):
         grpc_slot_value(tokenless)
+    # metadata an SDK takes once names no binding part: its calls are unhooked (R396)
+    assert 'x-rr-binding' not in dict(grpc_hook_metadata(cred))
+
+
+def test_a_hooked_call_always_names_a_binding_part_and_replaces_the_callers():
+    # R396, failing first: with no request current a hooked call used to send no binding part (read as unhooked)
+    from ai.egress.grpc_sdk import _merged
+
+    hooks = (('x-rr-credential', f'{CONTROL}~store~'),)
+    set_binding_source(None)
+    try:
+        assert _merged((('x-rr-binding', 'forged'), ('other', 'kept')), hooks) == [
+            ('other', 'kept'),
+            *hooks,
+            ('x-rr-binding', '-'),
+        ]
+        # the pair: inside a request, its binding
+        set_binding_source(lambda: 'a' * 32)
+        assert ('x-rr-binding', 'a' * 32) in _merged((), hooks)
+    finally:
+        set_binding_source(None)
 
 
 @pytest.mark.parametrize(

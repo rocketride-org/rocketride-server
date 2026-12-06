@@ -36,12 +36,34 @@ import sys
 # Every task's paths.base: <engine dir>/../data, which is /opt/data in the image.
 CONST_TASK_DATA_PATH = os.path.abspath(os.path.join(os.path.dirname(sys.executable), '..', 'data'))
 
+# The launch line (R293, R294): one JSON line the server writes to the
+# engine's stdin at spawn, carrying what the task file must not (the egress
+# token, a private engine's env values). Its JSON text, the newline not
+# counted, is at most this many bytes: a line over it refuses the start. An
+# env holds only the names the spec references (keys, prompts, PEM
+# certificates), so 1 MiB is far above a real one. The engine
+# (engLib/launch/launch.hpp) holds the same cap: a change to one is a change
+# to both.
+CONST_LAUNCH_LINE_MAX_BYTES = 1024 * 1024
+
+# How long an engine started with --launch-line waits for the line on its
+# stdin before it refuses to run. The server writes it right after spawn, so
+# only a server that never writes it is waited on this long. The engine
+# (engLib/launch/launch.hpp) holds the same value.
+CONST_LAUNCH_LINE_TIMEOUT_MS = 10_000
+
 # =============================================================================
 # Metrics Sampling and Reporting Intervals
 # =============================================================================
 CONST_METRICS_SAMPLE_INTERVAL = 0.25  # seconds between metric samples (250ms)
 CONST_BILLING_REPORT_INTERVAL = 15.0  # seconds between billing reports (15 seconds)
 CONST_METRICS_STOP_TIMEOUT = 5.0  # seconds to wait for metrics monitoring to stop gracefully
+# Usage the ledger could not write is retried with a backoff, never dropped (R308): the longest wait between two
+# retries during an outage (the waits double from one billing report interval up to this)
+CONST_USAGE_RETRY_MAX_SECONDS = 300.0
+# How long an engine's end waits for its last usage writes before it hands what is unwritten to the server
+# process's carrier, which keeps retrying it (R308)
+CONST_USAGE_FINAL_FLUSH_SECONDS = 5.0
 
 # =============================================================================
 # Billing API Configuration
@@ -115,6 +137,11 @@ CONST_LOG_HISTORY_SECONDS_DEPLOY = 30 * 24 * 60 * 60  # 30 days
 # many seconds (coarse post-hoc metrics without bloating the log).
 CONST_LOG_STATUS_SAMPLE_SECONDS = 5.0
 
+# Graceful stop: the total time the server spends completing live runs'
+# recordings (run-end, seal, upload) before it goes on stopping. A run not
+# ended in the bound is closed as interrupted by its stream's next open.
+CONST_LOG_STOP_SEAL_SECONDS = 10.0
+
 # rrext_log read paging defaults (callers may lower, never raise).
 CONST_LOG_READ_MAX_EVENTS = 2000
 CONST_LOG_READ_MAX_BYTES = 4 * 1024 * 1024  # 4 MB
@@ -183,6 +210,9 @@ CONST_CHANNEL_REQUEST_TIMEOUT = 30.0  # seconds for one exchange (a request, or 
 CONST_CHANNEL_HANDLER_TIMEOUT = 60.0  # seconds a command handler may run on the engine
 CONST_CHANNEL_STREAM_IDLE = 60.0  # seconds an unread stream lives on the engine
 CONST_CHANNEL_MAX_INFLIGHT = 8  # task requests in flight per connection
+# Handlers of a task still finishing an operation past their answered deadline (a command registered with
+# outlives_deadline): as many as may be in flight, so a task's store work stays within twice the in-flight cap
+CONST_CHANNEL_MAX_OUTLIVING = 8
 CONST_CHANNEL_DATA_WAIT = 5.0  # seconds _send_data waits for the signalled connection
 CONST_CHANNEL_DIAL_LIMIT = 10  # dials per task per CONST_CHANNEL_DIAL_WINDOW
 CONST_CHANNEL_DIAL_WINDOW = 60.0  # seconds
@@ -198,6 +228,13 @@ CONST_STATE_MAX_KEYS_PER_SCOPE = 64  # live state keys of one scope (a user, a t
 CONST_STATE_FULL_PREFIXES_NAMED = 3  # key prefixes the refusal at the limit names, the largest first
 CONST_STATE_MAX_LEASE_SECONDS = 300.0  # the longest a node may hold a state lock unreleased
 CONST_STATE_MAX_ENTRIES = 100_000  # values the in-process (OSS) state store keeps
+
+# =============================================================================
+# The server bus (R320): one server process's word to every other
+# =============================================================================
+CONST_SERVER_BUS_MAX_FIELD_LENGTH = 256  # characters of one payload field (a keyring row id) on the server bus
+CONST_SERVER_BUS_MAX_SENDER_LENGTH = 64  # characters of the sending process's id in a server bus envelope
+CONST_SERVER_BUS_MAX_MESSAGE_BYTES = 4096  # bytes of one received envelope a networked bus decodes
 
 # =============================================================================
 # Desktop (plan 9.1, Step 6b)
