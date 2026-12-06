@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-06T17:25:04.228Z
-// Source commit: 1d4c41e0567a96b9ecb807eddc0b567d05ae7bb1
+// Generated:     2026-12-06T17:29:07.305Z
+// Source commit: f4f5e709e860a76ba6ed3017789150647ee212d3
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -9129,6 +9129,9 @@ export interface IToolCallMessage {
     id: string;
     op: string;
     args?: unknown;
+    /** When the caller stops waiting (epoch ms): a controller that held the
+     *  call drops it after this instead of running it for no one. */
+    deadline?: number;
 }
 /** A correlated reply on the wire. */
 export interface IToolReplyMessage {
