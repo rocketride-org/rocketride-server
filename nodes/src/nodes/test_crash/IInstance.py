@@ -82,7 +82,10 @@ class IInstance(IInstanceBase):
         if text == 'segv':
             ctypes.c_int.from_address(0).value
         elif text == 'segv-1536m':
-            print(f'DUMPABLE {_dumpable()}', flush=True)
+            # The crash test's own stdout line, read before the segfault below ends the process
+            # (test_task_crash.py): written straight to fd 1, unbuffered, so the crash cannot lose it.
+            # Not a log line, so not rocketlib's debug / warning / error, which go to the job log
+            os.write(1, f'DUMPABLE {_dumpable()}\n'.encode())
             held = bytearray(1536 * 1024 * 1024)
             for i in range(0, len(held), 4096):
                 held[i] = 1  # every page written, so every page would be dumped
