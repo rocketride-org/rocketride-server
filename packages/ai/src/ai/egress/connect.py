@@ -83,6 +83,24 @@ from .upstream_proxy import (
 
 _log = logging.getLogger(__name__)
 
+
+def _loggable(value: object) -> str:
+    """
+    A value from the request as one operator log line can carry it: every control character escaped.
+
+    A CONNECT host is split from the request line on ``\\r\\n`` only, so a bare
+    newline (or an escape sequence) can ride in it; written as is, it would
+    start a log line the caller wrote.
+
+    Args:
+        value: The value (a host, a refusal naming one).
+
+    Returns:
+        Its text, each unprintable character written as its escape (``\\n``, ``\\x1b``).
+    """
+    return ''.join(c if c.isprintable() else c.encode('unicode_escape').decode('ascii') for c in str(value))
+
+
 #: The longest request head the listener reads before giving up, in bytes.
 MAX_HEAD = 16 * 1024
 
@@ -820,7 +838,7 @@ def connect_handler(
             except DestinationRefused as error:
                 # The class, never the address a name resolved to, to the node (R493); the whole refusal (the host
                 # and the address) to the operator's log
-                _log.warning('The egress proxy refused a CONNECT to %s:%s: %s', host, port, error)
+                _log.warning('The egress proxy refused a CONNECT to %s:%s: %s', _loggable(host), port, _loggable(error))
                 writer.write(
                     _reply(
                         403,
@@ -870,6 +888,8 @@ def connect_handler(
                 except (OSError, asyncio.TimeoutError):
                     continue
             if upstream_reader is None or upstream_writer is None:
+                # host:port to the operator's log, never to the node (R493)
+                _log.warning('The egress proxy could not reach %s:%s: %s', _loggable(host), port, _loggable(failure))
                 writer.write(_reply(502, 'Bad Gateway', 'upstream_unreachable', failure))
                 return
 
