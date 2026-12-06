@@ -162,9 +162,12 @@ chat -> agent (RocketRide Wave) -> response
 - The agent acts on your Slack workspace via the `slack.*` tools: `message_post` (channel or thread), `channels_list`, `channel_history`, and `check_connection`
 - Ask it to announce a result in a channel, or to summarize recent discussion before answering
 - The bot must be invited to any channel it should post to or read (`/invite @your-bot`); see the [tool_slack README](../nodes/src/nodes/tool_slack/README.md) for the app setup and required scopes
-- For zero-scope, post-only setups, set the node's `webhookUrl` (Slack incoming webhook) instead of `token`
+- Bot mode (the default, `webhookUrl` empty) runs on a **Slack connection**: add one in Settings > Agent Connections with the app's bot token (`xoxb-...`, scopes `chat:write`, `channels:read`, `channels:history`) and choose it for the Slack node; the pipe holds no token
+- For zero-scope, post-only setups, set the node's `webhookUrl` (Slack incoming webhook, e.g. `${ROCKETRIDE_SLACK_WEBHOOK_URL}`) instead; webhook mode needs no connection
 
-**Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY`, `ROCKETRIDE_SLACK_TOKEN` (a bot token with `chat:write`, `channels:read`, `channels:history`)
+**Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY` (plus `ROCKETRIDE_SLACK_WEBHOOK_URL` if you reference it for webhook mode)
+
+**Required connection:** a Slack connection (Settings > Agent Connections) chosen for the Slack node, in bot mode
 
 ### guild-agent.pipe
 
