@@ -1209,7 +1209,9 @@ class _Stream:
                         raise
         except DestinationRefused as refused:
             self.traffic.status = 403
-            # The class and the connection's name, never a host or an address (R493)
+            # The node is told the class and the connection's name, never a host or an address (R493); the
+            # operator's log keeps the whole refusal (the host, the address it resolved to), as the ruling says
+            _log.warning('The egress proxy refused the %s connection: %s', provider.name, refused)
             raise _Refusal(
                 PERMISSION_DENIED, f'{provider.name}: the proxy does not reach its destination: {refused.kind}'
             ) from None

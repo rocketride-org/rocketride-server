@@ -1881,7 +1881,9 @@ def create_http_app(
             response = await upstream_client.send(upstream, stream=True)
         except DestinationRefused as error:
             lease.done()
-            # The class and the connection's name, never a host or an address (R493)
+            # The class and the connection's name, never a host or an address, to the node (R493); the whole
+            # refusal (the host, the address it resolved to) to the operator's log
+            _log.warning('The egress proxy refused the %s connection: %s', provider.name, error)
             return unreached(
                 _error(
                     403,

@@ -57,6 +57,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import logging
 import re
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Iterable, List, Optional, Protocol, Tuple, Union
@@ -79,6 +80,8 @@ from .upstream_proxy import (
     tunnel_streams,
     tunnels_by_name,
 )
+
+_log = logging.getLogger(__name__)
 
 #: The longest request head the listener reads before giving up, in bytes.
 MAX_HEAD = 16 * 1024
@@ -815,7 +818,9 @@ def connect_handler(
                 if not targets:
                     targets = list(await checker(host, port))
             except DestinationRefused as error:
-                # The class, never the address a name resolved to (R493)
+                # The class, never the address a name resolved to, to the node (R493); the whole refusal (the host
+                # and the address) to the operator's log
+                _log.warning('The egress proxy refused a CONNECT to %s:%s: %s', host, port, error)
                 writer.write(
                     _reply(
                         403,
