@@ -46,6 +46,14 @@ azure-storage-blob
 # (db_postgres, db_mysql), whose own requirements install them at run time.
 psycopg2-binary==2.9.12
 pymysql>=1.2.0
+# R10's binding is checked against each client-side driver's own quoting
+# (tests/database/test_db_connection_binds.py imports all three at collection,
+# so a missing one fails the run). Pinned as db_clickhouse pins it.
+clickhouse-driver==0.2.9
+# The ClickHouse dialect db_clickhouse runs on: the same tests carry a statement
+# and its per-query settings through its native cursor to clickhouse-driver's
+# Client, with no server. Pinned as db_clickhouse pins it.
+clickhouse-sqlalchemy==0.3.2
 
 # A real gRPC client and server around the egress proxy's gRPC relay
 # (tests/ai/egress/test_grpc_relay.py): trailers, streaming, metadata and

@@ -33,7 +33,10 @@ connection's, never the request's; ``TaskEngine.binding_control`` and
 from the server's own records, and ``door_scope.resolve_door_scope`` turns
 them and the word into the scope (a user, a team or an org, always in the
 caller's own org). A node that lies about its caller can mislabel its own
-logs and nothing else.
+logs and nothing else. A request with no ``correlationId`` is engine-level
+work, served only on an engine that drives itself (a listener, a scan;
+``TaskEngine.self_driven``) and refused on every other, as the doors
+listener refuses it (R7 review A2).
 
 - ``state.get`` / ``state.put`` / ``state.delete`` / ``state.incr``: JSON values
   in the server's ``StateStore``, under ``state_key(org, scope, key)``: the
@@ -90,6 +93,14 @@ CONST_DEFAULT_LEASE_SECONDS = 30.0
 
 #: The errors a store raises that a node may read: its own path or value was refused.
 _NODE_ERRORS = (StorageError, StateError, PermissionError, FileNotFoundError, ValueError)
+
+#: The refusal of engine-level work (no ``correlationId``) on an engine that does not drive itself (R7 review A2,
+#: as the doors listener refuses it).
+NO_BINDING_REFUSAL = (
+    '{command}: this request names no binding (its correlationId is empty); only an engine that drives itself '
+    '(a listener or a scan) does engine-level work, and every other request reaches self.state and self.files '
+    'through its own binding'
+)
 
 # The handle owners (conn ids) each engine launch opened through self.files,
 # so its handles close with it (release_engine)
@@ -166,10 +177,17 @@ def _binding(
         listener, a scan), which resolves through its control's rung.
 
     Raises:
-        ChannelRefused: The binding has no owner the server can name.
+        ChannelRefused: Engine-level work (no ``correlationId``) on an engine
+            that does not drive itself, or a binding with no owner the server
+            can name.
     """
-    # Step 1: the control, from the server's record of the binding
+    # Step 1: engine-level work (no correlationId) is a self-driven engine's only (a listener, a scan): on any
+    # other engine '' would reach the engine's one holder with no caller, through its rung (R7 review A2)
     correlation_id = arguments.get('correlationId')
+    if not correlation_id and not bool(getattr(task, 'self_driven', False)):
+        raise ChannelRefused(NO_BINDING_REFUSAL.format(command=command))
+
+    # Step 2: the control, from the server's record of the binding
     control = task.binding_control(correlation_id)
     if control is None:
         raise ChannelRefused(
@@ -177,7 +195,7 @@ def _binding(
             'self.state and self.files work inside a call through a control'
         )
 
-    # Step 2: its caller, from the same record
+    # Step 3: its caller, from the same record
     return control, task.binding_caller(correlation_id)
 
 

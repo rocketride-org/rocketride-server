@@ -27,6 +27,7 @@ import rocketlib
 
 from ai.egress.keyring import AccountRef
 from ai.modules.task.task_convert import convert_pipeline
+from ai.modules.task.task_convert import state_key_rule
 from ai.modules.task.task_credentials import fill_state_key
 
 #: The two services, both on the one library.
@@ -305,7 +306,11 @@ def test_a_converted_node_keeps_the_old_key_while_its_connection_is_for_the_old_
     pin = _pin_of(case)
     connection = case['connection']
 
-    key = fill_state_key(pin, _connection('s3', connection['origin'], accessKeyId=connection['accessKeyId']))
+    key = fill_state_key(
+        pin,
+        _connection('s3', connection['origin'], accessKeyId=connection['accessKeyId']),
+        state_key_rule(case['service']),
+    )
 
     assert key == case['stateKey']
     if case['stateKey'] is not None and not case.get('oldDiffers'):
@@ -352,7 +357,9 @@ def test_a_type_that_marked_the_access_key_id_secret_gets_no_key(monkeypatch):
     case = _STATE_CASES[0]
 
     key = fill_state_key(
-        _pin_of(case), _connection('s3', case['connection']['origin'], accessKeyId='AKIAIOSFODNN7EXAMPLE')
+        _pin_of(case),
+        _connection('s3', case['connection']['origin'], accessKeyId='AKIAIOSFODNN7EXAMPLE'),
+        state_key_rule(case['service']),
     )
 
     assert key is None
@@ -361,10 +368,18 @@ def test_a_type_that_marked_the_access_key_id_secret_gets_no_key(monkeypatch):
 def test_a_pin_names_only_a_declared_plain_field():
     case = _STATE_CASES[0]
     connection = _connection('s3', case['connection']['origin'], accessKeyId='AKIAIOSFODNN7EXAMPLE')
+    rule = state_key_rule(case['service'])
 
     # A field the type does not declare, or one it declares secret, fills nothing: no key at all
-    assert fill_state_key({'key': '/{=notAField}', 'store': ['.amazonaws.com']}, connection) is None
-    assert fill_state_key({'key': '/{=secretAccessKey}', 'store': ['.amazonaws.com']}, connection) is None
+    assert fill_state_key({'key': '/{=notAField}', 'store': ['.amazonaws.com']}, connection, rule) is None
+    assert fill_state_key({'key': '/{=secretAccessKey}', 'store': ['.amazonaws.com']}, connection, rule) is None
     # And a malformed pin is no key
-    for pin in (None, 'x', {'key': '', 'store': []}, {'key': '/{=accessKeyId}'}):
-        assert fill_state_key(pin, connection) is None
+    for pin in (None, 'x', {'key': '', 'store': []}):
+        assert fill_state_key(pin, connection, rule) is None
+    # A pin with no store takes the store the rule makes (the run-start form of a url set
+    # from a variable): it gives exactly the key the conversion's own pin gives, never more
+    converted = fill_state_key(
+        {'key': '/{=accessKeyId}', 'store': ['.amazonaws.com', '.amazonaws.com.cn']}, connection, rule
+    )
+    assert converted == '/AKIAIOSFODNN7EXAMPLE'
+    assert fill_state_key({'key': '/{=accessKeyId}'}, connection, rule) == converted

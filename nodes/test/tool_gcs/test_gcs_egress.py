@@ -136,6 +136,20 @@ def test_a_pipe_that_stored_adc_is_refused_with_rods_sentence(definition):
     assert [entry['message'] for entry in result.errors] == [ADC_REFUSED]
 
 
+def test_an_old_pipe_that_relied_on_the_adc_default_is_refused_as_loudly(definition):
+    # gcp.authType defaults to adc: an old pipe (its profile marks it old) that stored no authType signed in
+    # with ADC too, and is refused ONCE in the same words (the authType rule's absent value), never converted
+    # to fail later with "no connection chosen"
+    result, _ = _convert(definition, {'profile': 'default', 'bucketName': 'docs'})
+    assert [entry['message'] for entry in result.errors] == [ADC_REFUSED]
+
+
+def test_a_current_pipe_with_no_auth_type_is_not_refused(definition):
+    # A converted pipe holds no authType either: only a pipe saved before the conversion is judged by the default
+    result, kept = _convert(definition, {'bucketName': 'docs'})
+    assert result.errors == [] and kept == {'bucketName': 'docs'}
+
+
 def test_a_pipe_saved_before_the_conversion_with_no_auth_type_ran_on_adc_and_is_refused(definition):
     """ADC was authType's default, never written: a key file stored with no authType was ignored for ADC."""
     saved = {'serviceAccountKey': '{"private_key": "k"}', 'projectId': 'acme-prod', 'bucketName': 'docs'}

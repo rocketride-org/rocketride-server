@@ -64,7 +64,7 @@ from ..task_credentials import (
     record_requirements,
 )
 from ..task_convert import convert_pipeline
-from ..types import SessionChanged, session_standing
+from ..types import SessionChanged, session_standing, standing_holds
 from ..pipeline import (
     MultipleSourcesError,
     resolve_implied_source,
@@ -463,12 +463,12 @@ class MiscCommands(DAPConn):
             # load awaits the registry and the store, and was entitled to the
             # session above: one replaced meanwhile is refused, the pipe
             # neither returned nor its requirements recorded
-            app_key = ''
+            app_key, app_org = '', ''
             if args.get(APP_ARGUMENT) is not None:
                 pipeline, ref = await resolve_app_pipe(self, args)
                 if not self._validating_still(identity, ladder_team, standing):
                     raise SessionChanged("The session changed while the app's pipe was loaded: validate it again")
-                app_key = app_key_for(ref.app_id, ref.project_id)
+                app_key, app_org = app_key_for(ref.app_id, ref.project_id), ref.org_id
             # Accept the wrapped .pipe file form too — the config is
             # whatever sits under its 'pipeline' key; everything below
             # (env resolution, source inference) walks the flat config.
@@ -668,7 +668,7 @@ class MiscCommands(DAPConn):
             # scope field set from the environment refuses the pipeline before
             # any keyring is read (rule 6): nothing is read or recorded then
             if 'components' in submitted and not credentials.from_env:
-                await self._record_validated_requirements(submitted, identity, key=app_key)
+                await self._record_validated_requirements(submitted, identity, key=app_key, served_org=app_org)
 
             # The last await is behind: the credential findings were read from
             # the validating person's keyring, under their home team, so a
@@ -742,7 +742,7 @@ class MiscCommands(DAPConn):
             True while all of them are unchanged.
         """
         info = getattr(self, '_account_info', None)
-        if standing is not None and session_standing(info) != standing:
+        if standing is not None and not standing_holds(self, standing):
             return False
         return _session_identity(info) == identity and _ladder_team(info) == team_id
 
@@ -810,7 +810,7 @@ class MiscCommands(DAPConn):
         )
 
     async def _record_validated_requirements(
-        self, pipeline: Dict[str, Any], identity: Tuple[str, str], *, key: str = ''
+        self, pipeline: Dict[str, Any], identity: Tuple[str, str], *, key: str = '', served_org: str = ''
     ) -> None:
         """
         Record a validated dev pipeline's credential requirements in the keyring.
@@ -838,6 +838,9 @@ class MiscCommands(DAPConn):
             identity: ``(user id, org id)`` of the session the validation
                 began for (:func:`_session_identity`).
             key: The app pipe's key; '' for a pipeline the call sent (its dev key).
+            served_org: The org that publishes the app pipe (``AppPipeRef.org_id``):
+                another org's public app is recomputed from what ITS publisher
+                serves, as a run of it is; '' for the caller's own.
         """
         try:
             user_id, org_id = identity
@@ -855,7 +858,11 @@ class MiscCommands(DAPConn):
                 self.debug_message('The requirements of a validated pipeline were not recorded: the session changed')
                 return
             await record_requirements(
-                org_id, key or pipeline_key_for(project_id), pipeline_requirements(pipeline), user_id
+                org_id,
+                key or pipeline_key_for(project_id),
+                pipeline_requirements(pipeline),
+                user_id,
+                served_org=served_org if key else '',
             )
         except Exception as e:
             self.debug_message(f'The requirements of a validated pipeline were not recorded: {type(e).__name__}')

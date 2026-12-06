@@ -2213,6 +2213,44 @@ class TestAnswersGoOnlyToTheSessionThatAsked:
         assert result['body']['projectId'] == 'proj-1'
 
     @pytest.mark.asyncio
+    async def test_a_deploy_spanning_a_refresh_of_the_same_persons_session_is_made_and_answered(
+        self, account_stub, monkeypatch
+    ):
+        """A refresh of the same person's token during the add is no change: the one-step deploy is made and answered."""
+        from ai.modules.task.commands import cmd_deploy
+
+        account_stub.review_ladder = False
+        conn = _make_conn(_account_info())
+        conn._session_epoch = 0
+
+        async def written_then_refreshed(org_id, user_id, entry, bundle, store_block):
+            _refresh_session(conn)
+            return []
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', written_then_refreshed)
+        await conn._deploy_add_pipe({}, {'pipeline': PIPE, 'deployTo': '=team/team-1'})
+
+        account_stub.deployments_deploy.assert_awaited_once()
+        conn.build_response.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_a_failure_spanning_a_refresh_of_the_same_persons_session_is_still_its_own_error(
+        self, account_stub, monkeypatch
+    ):
+        """The dispatcher swaps a failure for "the session changed" only when another principal holds the connection."""
+        from ai.modules.task.commands import cmd_deploy
+
+        conn = _session_conn()
+
+        async def refreshed_then_failed(*args, **kwargs):
+            _refresh_session(conn)
+            raise RuntimeError('store down')
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', refreshed_then_failed)
+        with pytest.raises(ValueError, match='store down'):
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE}})
+
+    @pytest.mark.asyncio
     async def test_a_refresh_that_takes_a_teams_permission_away_is_a_change(self, account_stub):
         from ai.modules.task.types import SessionChanged
 
