@@ -26,7 +26,8 @@
 """
 Which credential serves a tool call, and the installation tokens it mints.
 
-A call is served by the node credential (a token, or a GitHub App) or, when
+A call is served by the node credential (the node's GitHub connection at the
+egress proxy, a token, or a GitHub App) or, when
 ``credentialMap`` is set, by the entry that most specifically matches the call's
 repository: the exact ``owner/repo``, then ``owner/*``, then ``*``. A GitHub App
 without an installation ID finds the installation per repository with
@@ -197,6 +198,23 @@ class PatCredential:
 
     def secrets(self) -> tuple[str, ...]:
         return (self._token,)
+
+
+class ConnectionCredential(PatCredential):
+    """The node's GitHub connection: a token the node never holds, written into each request by the egress proxy.
+
+    Serves a PAT node with no credentialMap (the service's credentials ``when``). Its
+    "token" is the connection's route (``github_client.ConnectionRoute``), empty as
+    text, which the client sends through the proxy's session with no Authorization
+    header; there is nothing to redact and nothing the node can replace after a 401.
+    """
+
+    def __init__(self, route: github_client.ConnectionRoute) -> None:
+        super().__init__(route)
+
+    def secrets(self) -> tuple[str, ...]:
+        # The token is the connection's, at the proxy: the node holds none
+        return ()
 
 
 class AppCredential:

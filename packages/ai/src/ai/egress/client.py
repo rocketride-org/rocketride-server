@@ -1096,6 +1096,41 @@ def proxy_refusal_reason(response: Any) -> Optional[str]:
     return reason if isinstance(reason, str) and reason else None
 
 
+#: The proxy's codes for a request that had begun to go out when the provider failed it (a read
+#: or write timeout, a connection broken mid-request): the provider may have acted on it, so a
+#: write's outcome is unknown. Every other code is for a request that never left the proxy.
+SENT_ERROR_CODES = frozenset({'upstream_slow', 'upstream_broken'})
+
+
+def proxy_error_code(response: Any) -> Optional[str]:
+    """
+    The egress proxy's error code for a request it answered itself (``upstream_broken``, ``request_not_allowed``), or None.
+
+    A node that must tell a request that never left the proxy from one the
+    provider may have acted on (:data:`SENT_ERROR_CODES`) branches on this
+    code, never on the sentence :func:`proxy_refusal` returns.
+
+    Args:
+        response: An ``httpx.Response`` or ``requests.Response`` (its body read), or anything without headers (then None).
+
+    Returns:
+        The body's ``error``, else the code of the ``x-rr-proxy-error`` header (an answer with no body); None when the
+        response is not the proxy's own answer or carries no code.
+    """
+    headers = getattr(response, 'headers', None)
+    if headers is None or headers.get(REFUSED_HEADER) != 'refused':
+        return None
+    try:
+        body = response.json()
+    except Exception:  # noqa: BLE001 - no body, or one that is not JSON: the header says it
+        body = None
+    code = body.get('error') if isinstance(body, dict) else None
+    if not isinstance(code, str) or not code:
+        header = headers.get(REFUSAL_REASON_HEADER)
+        code = header.partition(': ')[0] if isinstance(header, str) else None
+    return code.strip() if isinstance(code, str) and code.strip() else None
+
+
 def http_client(credential_: Credential, **kwargs: Any) -> httpx.Client:
     """
     An httpx client aimed at the proxy for one account.

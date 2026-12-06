@@ -29,7 +29,8 @@ own ``IValidator.py``, sets ``SERVICE`` and ``SPEC_NAME``, and inherits the
 whole check. The engine imports only this module in CONFIG mode, so it stays
 import-light: the schema check is the resolver (``self.config``), the semantic
 check decodes the user token and compares its scopes with the selected access
-tier, or confirms the app registration fields are present.
+tier, or confirms the app mode names its acting user (the app registration is
+the Microsoft 365 users connection's, checked when the connection is saved).
 """
 
 from __future__ import annotations
@@ -84,14 +85,8 @@ class MicrosoftToolValidatorBase(IValidatorBase):
                         # A corrupt token must warn at config time, not surface later
                         # as a cryptic run-time failure.
                         warning(f'{product}: invalid user token data ({exc})')
-            else:
-                for key, title in (
-                    ('tenantId', 'Tenant ID'),
-                    ('clientId', 'Client ID'),
-                    ('clientSecret', 'Client Secret'),
-                    ('userPrincipalName', 'Acting User'),
-                ):
-                    if not str(cfg.get(key) or '').strip():
-                        warning(f'{product}: {title} ({key}) is required for App authentication')
+            elif not str(cfg.get('userPrincipalName') or '').strip():
+                # The app itself is the connection's (checked when it is saved and chosen)
+                warning(f'{product}: Acting User (userPrincipalName) is required for App authentication')
         except Exception as e:
             warning(str(e))
