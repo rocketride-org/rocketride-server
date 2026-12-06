@@ -242,6 +242,9 @@ def test_a_config_that_cannot_be_read_at_all_applies_so_the_connection_is_asked_
     monkeypatch.setattr(node_config, 'node_schema', lambda provider: None)
     assert applies(resolved, STORE, {}) is True
     assert applies(resolved, STORE, {'auth': 'key'}) is False
+    # An explicit null is known empty, not unknown: the connection mode is not it, a null is
+    assert applies(resolved, STORE, {'auth': None}) is False
+    assert applies(CredentialDecl('qdrant', when=(('auth', (None,)),)), STORE, {'auth': None}) is True
 
 
 def test_a_key_known_to_rule_the_node_out_wins_over_one_whose_value_is_unknown(resolved):

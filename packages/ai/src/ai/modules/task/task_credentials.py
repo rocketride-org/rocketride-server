@@ -903,9 +903,11 @@ def _stored_when_values(
     Each key ``when`` reads, for a config that does not resolve: its root value as stored, else its schema default.
 
     A key the schema declares with no default and the config does not set
-    is empty, as the resolver would read it (None). Only a key neither the
-    config nor the schema says anything of (no schema to read) is left out:
-    it cannot be determined.
+    is empty, as the resolver would read it (None). A key the config holds
+    as an explicit null is empty too, with no schema to read: the config
+    says it is empty. Only a key neither the config nor the schema says
+    anything of (absent from the config, no schema to read) is left out: it
+    cannot be determined.
 
     Args:
         when: The ``when`` pairs.
@@ -928,7 +930,8 @@ def _stored_when_values(
         leaf = index.leaves.get(key) if index is not None else None
         if value is None and leaf is not None:
             value = leaf.descriptor.get('default')
-        if value is not None or leaf is not None:
+        # An explicit null in the config is known empty even with no schema; only an absent key is unknown
+        if value is not None or leaf is not None or key in stored:
             values[key] = value
     return values
 

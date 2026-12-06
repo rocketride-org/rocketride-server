@@ -421,6 +421,16 @@ def test_an_index_it_cannot_use_keeps_no_schema(server, monkeypatch):
 
 def test_a_served_node_whose_credentials_block_breaks_a_rule_is_warned_about_once_at_start(server, monkeypatch):
     """A block the engine took (it checks the shape) but whose when names no setting of the node: said at start."""
+    from ai.modules.task import task_credentials
+
+    from ...egress.types_fixture import fixture_schemas, fixture_types
+
+    # The credential types from the fixture, not the live egress catalogue: with no catalogue the check
+    # skips the block (no warning), and one without openai would warn of the type instead of the when
+    schemas, table = fixture_schemas(), fixture_types()
+    assert 'openai' in table
+    monkeypatch.setattr(task_credentials, 'credential_types', lambda: table)
+    monkeypatch.setattr(task_credentials, 'load_credential_types', lambda: schemas)
     service = {**PACKAGED, 'credentials': {'type': 'openai', 'when': {'nope': ['x']}}}
     index = _index()
     index['nodes']['llm_x']['services'] = {'services.json': json.dumps(service)}
