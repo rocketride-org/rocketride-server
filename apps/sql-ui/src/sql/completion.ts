@@ -158,13 +158,17 @@ function pad(index: number): string {
 
 /**
  * Strip surrounding quotes from an identifier and drop any schema prefix.
+ * A backquoted ClickHouse name also has its backslash escapes undone, the
+ * reverse of {@link quoteIdent}.
  *
  * @param raw - The identifier as it appeared in the text.
+ * @param dialect - The engine dialect.
  * @returns The bare name.
  */
-function bareName(raw: string): string {
-	const last = raw.split('.').pop() ?? raw;
-	return last.trim().replace(/^["`]|["`]$/g, '');
+function bareName(raw: string, dialect: SqlDialect): string {
+	const last = (raw.split('.').pop() ?? raw).trim();
+	const bare = last.replace(/^["`]|["`]$/g, '');
+	return dialect === 'clickhouse' && last.startsWith('`') ? bare.replace(/\\(.)/g, '$1') : bare;
 }
 
 /**
@@ -194,15 +198,16 @@ function findTable(model: CompletionModel, name: string): string | undefined {
  * Every table reference in a buffer, in the order they appear.
  *
  * @param text - The SQL text to scan.
+ * @param dialect - The engine dialect (unquoting).
  * @returns The references found.
  */
-function scanSources(text: string): SourceRef[] {
+function scanSources(text: string, dialect: SqlDialect): SourceRef[] {
 	const out: SourceRef[] = [];
 	SOURCE_REF.lastIndex = 0;
 	let match = SOURCE_REF.exec(text);
 	while (match) {
-		const table = bareName(match[1]);
-		const rawAlias = match[2] ? bareName(match[2]) : undefined;
+		const table = bareName(match[1], dialect);
+		const rawAlias = match[2] ? bareName(match[2], dialect) : undefined;
 		const alias = rawAlias && !NOT_AN_ALIAS.has(rawAlias.toLowerCase()) ? rawAlias : undefined;
 		out.push(alias ? { table, alias } : { table });
 		match = SOURCE_REF.exec(text);
@@ -270,11 +275,12 @@ export function buildCompletionModel(schema: SqlSchemaResponse | null | undefine
  * `ON`, …) is never taken as an alias.
  *
  * @param text - The SQL text to scan.
+ * @param dialect - The engine dialect (unquoting).
  * @returns Alias (or table name) to table name.
  */
-export function resolveAliases(text: string): Record<string, string> {
+export function resolveAliases(text: string, dialect: SqlDialect = 'unknown'): Record<string, string> {
 	const out: Record<string, string> = {};
-	for (const source of scanSources(text)) {
+	for (const source of scanSources(text, dialect)) {
 		out[source.table.toLowerCase()] = source.table;
 		if (source.alias) out[source.alias.toLowerCase()] = source.table;
 	}
@@ -476,8 +482,8 @@ export function suggestAt(
 	textAfter: string = '',
 ): CompletionCandidate[] {
 	const whole = `${textBefore} ${textAfter}`;
-	const sources = scanSources(whole).filter((source) => findTable(model, source.table));
-	const aliases = resolveAliases(whole);
+	const sources = scanSources(whole, dialect).filter((source) => findTable(model, source.table));
+	const aliases = resolveAliases(whole, dialect);
 
 	// `alias.` / `table.` — only that table's columns, and only if it resolves.
 	const qualifier = QUALIFIER.exec(textBefore);
