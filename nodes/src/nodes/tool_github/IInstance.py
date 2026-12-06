@@ -357,7 +357,8 @@ class IInstance(IInstanceBase):
 
     def _secrets(self, used: list) -> tuple[str, ...]:
         """What the wrapper redacts: every credential the node holds, and every token this call used."""
-        return (*self.IGlobal.secrets(), *(token for _repo, _owner, token in used))
+        # The connection's route is empty text, no secret: an empty one would be "in" every error
+        return (*self.IGlobal.secrets(), *(token for _repo, _owner, token in used if token))
 
     def _safe_error(self, exc: Exception, used: list = ()) -> Exception:
         """The error to raise through the tool map: never one that carries a credential.
@@ -1366,7 +1367,12 @@ class IInstance(IInstanceBase):
         # One budget for every read of the walk, also when the tool is called outside the wrapper.
         ctx = ctx if ctx is not None else _ToolCall()
         read = functools.partial(self._get, repo=repo, ctx=ctx)
-        return repository_reads.repo_tree(read, repo, **repository_reads.tree_options(args))
+        # The egress proxy refuses an escaped "/" in a path, so on the connection a ref
+        # with a slash is resolved to its commit SHA first (repository_reads.repo_tree)
+        on_connection = getattr(self.IGlobal, 'on_connection', False) is True
+        return repository_reads.repo_tree(
+            read, repo, resolve_slashed_ref=on_connection, **repository_reads.tree_options(args)
+        )
 
     @tool_function(
         input_schema={

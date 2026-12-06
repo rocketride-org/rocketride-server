@@ -303,7 +303,7 @@ def test_a_node_with_no_connection_is_refused(monkeypatch):
     monkeypatch.setattr(minimax, 'Chat', lambda *args: pytest.fail('no chat without a connection'))
     glb = _iglobal(monkeypatch, {'model': 'MiniMax-M2'})
 
-    with pytest.raises(GatewayError, match='no credential'):
+    with pytest.raises(GatewayError, match='has no connection'):
         glb.beginGlobal()
     assert getattr(glb, '_chat', None) is None
 

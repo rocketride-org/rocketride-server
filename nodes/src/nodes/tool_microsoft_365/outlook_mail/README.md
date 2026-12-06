@@ -20,8 +20,8 @@ raw Graph JSON.
 | Field | Notes |
 |-------|-------|
 | `microsoft.authType` | `service` (Entra app, client credentials) or `user` (OAuth). |
-| `microsoft.tenantId` / `microsoft.clientId` / `microsoft.clientSecret` | Entra app credentials for `service` auth. |
-| `microsoft.userPrincipalName` | Acting user's UPN for `service` auth (app-only calls target `/users/{upn}`). |
+| Microsoft 365 users connection | For `service` auth: the Entra app's tenant, client ID and secret, and the users it may act as, held at the egress proxy (Settings > Agent Connections); the node holds none. See the parent README's Connection section. |
+| `microsoft.userPrincipalName` | Acting user's UPN for `service` auth (app-only calls target `/users/{upn}`); one of the users the connection lists, spelled as listed. |
 | `microsoft.oAuthButton` / `microsoft.userToken` | User OAuth: sign in to populate the access token. |
 | `outlook_mail.access` | `readonly`, `send`, or `modify` (default). Resolved by the shared `OUTLOOK_MAIL` spec in `core/microsoft_access.py`; scopes are never hand-entered. |
 | `outlook_mail.allowHardDelete` | Off by default. When off, delete moves messages to Deleted Items; permanent delete is refused. |
@@ -66,9 +66,9 @@ reply but cannot create drafts, move messages, or touch folders/attachments.
 
 ## Setup
 
-Authenticate with either an **Entra app** (`microsoft.tenantId` /
-`microsoft.clientId` / `microsoft.clientSecret` / `microsoft.userPrincipalName`,
-client-credentials flow) or **user OAuth** (click sign-in to populate
+Authenticate with either an **Entra app** (client-credentials flow, held by a
+Microsoft 365 users connection, acting as `microsoft.userPrincipalName`; see
+the parent README's Connection section) or **user OAuth** (click sign-in to populate
 `microsoft.userToken`). See `microsoft-oauth.md` for the Entra app / consent
 setup shared by every Microsoft 365 tool service. The app must be granted the
 Graph `Mail.Read`, `Mail.Send`, and/or `Mail.ReadWrite` permission
