@@ -208,6 +208,8 @@ def _control(
         run_ended=False,
         # Its own share of a shared engine's tokens (R107): none on these private runs
         own_tokens=lambda: None,
+        # Its own measured counts (R520): none on these runs
+        own_advisory=lambda: None,
     )
 
 
@@ -354,7 +356,7 @@ async def test_the_catch_up_leaves_out_an_org_run_its_caller_may_not_monitor():
     control.task.get_status = MagicMock(return_value=status)
     control.task.shared = False
     control.status_view = lambda: dict(status_dict)
-    control.project_status = lambda body, shared, tokens=None: body
+    control.project_status = lambda body, shared, tokens=None, advisory=None: body
     server = MagicMock()
     server._task_control = {'org.org-1.user-1.acme.proj-1.src-1': control}
 
@@ -411,7 +413,7 @@ async def test_send_updates_summary_with_running_control():
     # the projection unchanged
     control = _control()
     control.task = task
-    control.project_status = lambda body, shared, tokens=None: body
+    control.project_status = lambda body, shared, tokens=None, advisory=None: body
 
     conn = _make_conn(account_info=_account_info())
     await MonitorCommands._send_updates(conn, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
