@@ -1248,9 +1248,14 @@ CONST_ENGINE_ENV_REFUSALS = (
 #: private deployment the start is refused rather than risk sending the key's memories to the public API.
 CONST_HYDRADB_DEFAULT_BASE_URL = 'https://api.hydradb.com'
 
-# What the credit gate answers a binding that names no caller on a shared
-# engine: the engine has no owner, so nobody would pay for the work
-CONST_NO_PAYING_UNIT = 'This pipe was opened for no caller; a shared engine opens pipes for its callers only'
+# What the credit gate answers when nobody can be named to pay for a pipe
+# (R525): a binding the server holds no record of, a check naming another
+# org than the one stamped for its binding, a payer with no organization, or
+# engine-level work on a shared engine, which has no owner
+CONST_NO_PAYING_UNIT = (
+    'No paying unit can be named for this pipe: it was opened for no caller the server recorded, '
+    'or its payer has no organization'
+)
 
 # What a self-driven start answers when a component's config carries secure
 # parameters: its task file would carry their values (decrypted, with the
@@ -1498,11 +1503,19 @@ async def _check_spend(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
     """
     Answer a task's credit check: no refusal, or why the paying unit may not open a pipe.
 
-    The gate names the binding's CALLER (plan 8.3) when the data path opened
-    it: that caller's org is the paying unit, whoever started the engine. A
-    binding the engine opens itself (a scan source, a listener) names no
-    caller and is the engine owner's; a SHARED engine has no owner, so a
-    binding without a caller is refused there (nobody would pay for it).
+    The limit is checked on the unit the server's record says pays: the org
+    the binding's usage is debited to (plan 8.3). A binding EaaS sent is
+    named by its server-minted ``correlationId``; the server's record of it
+    (``_bindings``) names its control, and the control's org pays
+    (``TaskControl.billing``), whoever started the engine. A caller naming an
+    org other than the one the server stamped for that binding, or a
+    ``correlationId`` the server holds no binding for (never minted, or
+    ended), is refused: nobody can be named to pay. Work with no
+    ``correlationId`` (a scan source, a listener, a binding the engine opens
+    itself) is the engine owner's on a private engine; a SHARED engine has
+    no owner, so it is refused there. A payer with no org (a control or an
+    engine that carries none) is refused the same way: no limit is checked
+    on nothing.
 
     The same answer carries the store gate (plan 8.4): a binding whose
     control serves a subscription-priced publication is refused when the
@@ -1515,13 +1528,34 @@ async def _check_spend(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
     from . import store_gate
 
     caller = (arguments or {}).get('caller') or {}
-    if task.shared and not caller:
+    if not isinstance(caller, dict):
+        caller = {}
+    correlation_id = caller.get('correlationId')
+    if correlation_id:
+        # Step 0a: a binding EaaS sent: its control, and so its payer, from the server's record of it
+        record = task._bindings.get(correlation_id) if isinstance(correlation_id, str) else None
+        control = task.binding_control(correlation_id) if record is not None else None
+        if control is None:
+            return ChannelReply(body={'refusal': CONST_NO_PAYING_UNIT})
+        # The org the server stamped for this binding (caller_stamp: the caller's org, else the
+        # control's): a caller naming any other is not this binding's
+        organization = getattr(record.caller, 'organization', None) or {}
+        stamped = str(organization.get('id') or control.orgId or '')
+        named = str(caller.get('orgId') or '')
+        if named and named != stamped:
+            return ChannelReply(body={'refusal': CONST_NO_PAYING_UNIT})
+        org_id = str(control.orgId or '')
+    else:
+        # Step 0b: engine-level work: the owner's on a private engine, nobody's on a shared one. A
+        # binding with no caller (a scan, a listener) is the owner control's where one control holds
+        # a private engine (binding_control's fallback), so a lapsed subscription stops those too
+        if task.shared:
+            return ChannelReply(body={'refusal': CONST_NO_PAYING_UNIT})
+        org_id = task.org_id
+        control = task.binding_control(None)
+    # Step 0c: a payer with no org is nobody: no limit is checked on nothing
+    if not org_id:
         return ChannelReply(body={'refusal': CONST_NO_PAYING_UNIT})
-    org_id = str(caller.get('orgId') or '') or task.org_id
-    # A binding with no caller (a scan, a listener) is the owner control's
-    # where one control holds a private engine (binding_control's fallback),
-    # so a lapsed subscription stops those bindings too
-    control = task.binding_control(caller.get('correlationId') if caller else None)
     try:
         # Step 1: the subscription to a paid listing, from the control's own
         # cached verdict (asked once per allow window)
@@ -1529,7 +1563,7 @@ async def _check_spend(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
             unsubscribed = await store_gate.control_refusal(control)
             if unsubscribed is not None:
                 return ChannelReply(body={'refusal': str(unsubscribed), 'code': unsubscribed.code})
-        # Step 2: credit, on the caller's paying unit
+        # Step 2: credit, on the unit the binding's usage is debited to
         refusal = await account.check_spend(org_id)
     except Exception as e:
         # The ledger's error stays in the server log; the task gets a fixed one

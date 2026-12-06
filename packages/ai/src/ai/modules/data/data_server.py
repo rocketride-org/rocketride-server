@@ -294,9 +294,12 @@ class DataServer(DAPBase):
 # scan source's own getPipe), so a job asks once per window, not per object
 _allowed_until = 0.0
 
-# The same, per PAYING UNIT (orgId, address) for the bindings the data path
-# opens (plan P9): an allow for one caller never answers for another, nor for
-# a paid pipe of identical content on the same engine
+# The same, per PAYING UNIT for the bindings the data path opens (plan P9):
+# (orgId, address, controlId). EaaS checks the limit of the org the binding's
+# control pays from (R525), which the caller's orgId alone does not name, so
+# the control is part of the key; the address keeps a paid pipe of identical
+# content on the same engine apart (the subscription gate). An allow for one
+# control never answers for another
 _allowed_units: Dict[tuple, float] = {}
 
 # One question at a time: the threads that open pipes together wait for its answer
@@ -315,7 +318,11 @@ def require_credit() -> None:
     """
     global _allowed_until
     caller = pending_caller()
-    unit = (str(caller.get('orgId') or ''), str(caller.get('address') or '')) if caller else None
+    unit = (
+        (str(caller.get('orgId') or ''), str(caller.get('address') or ''), str(caller.get('controlId') or ''))
+        if caller
+        else None
+    )
     with _asking:
         # Step 1: a recent allow for the same paying unit answers without asking
         now = time.monotonic()
@@ -337,9 +344,14 @@ def require_credit() -> None:
             if reply.body.get('code') == SubscriptionRequiredError.code:
                 raise SubscriptionRequiredError(reply.body['refusal'], address=unit[1] if unit else '')
             raise OutOfCreditsError(reply.body['refusal'])
-        # Step 3: remember the allow for this unit only
+        # Step 3: remember the allow for this unit only, and forget every allow whose window has
+        # passed: the key names a control, so without this the table would keep one entry per control
+        # the engine ever served
         if unit is not None:
-            _allowed_units[unit] = time.monotonic() + CONST_SPEND_ALLOW_SECONDS
+            now = time.monotonic()
+            for expired in [key for key, until in _allowed_units.items() if until <= now]:
+                del _allowed_units[expired]
+            _allowed_units[unit] = now + CONST_SPEND_ALLOW_SECONDS
         else:
             _allowed_until = time.monotonic() + CONST_SPEND_ALLOW_SECONDS
 
