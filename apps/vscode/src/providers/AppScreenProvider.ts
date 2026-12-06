@@ -16,8 +16,10 @@
  *   preview:app:<appId>:dev      RETAINED {entry,manifest} — retracted
  *   preview:app:<appId>:console  SIGNAL   row (realm keeps its backlog)
  *   preview:app:<appId>:errors   SIGNAL   row
- *   preview:app:<appId>:session  RETAINED {token} — one-shot credential,
- *                                   the consuming page retracts after apply
+ *
+ * No credential rides a topic: the page asks `host.preview.session` for the
+ * preview's credentials (appdev/previewSessions.ts); closing the panel drops
+ * the preview token the host kept for the app.
  *
  * This provider keeps only what is genuinely PANEL work: the .rrapp custom
  * editor lifecycle (tabs, HTML, dispose), the dev-session inner loop
@@ -32,6 +34,7 @@ import { scanWorkspaceApps } from 'shared/tools/appdev';
 import { hostWorkspaceFs } from './toolhost/hostWorkspaceFs';
 import { ensureAppTrigger, ensureProjectId } from 'rocketride/app-pack';
 import { ensureDevSession, getDevSessionManager } from '../appdev/devSessionManager';
+import { PREVIEW_TOKENS } from '../appdev/previewSessions';
 import { vendorAppTypes } from '../appdev/appTypes';
 import type { BusHost } from './toolhost/busHost';
 
@@ -216,21 +219,9 @@ export class AppScreenProvider implements vscode.CustomReadonlyEditorProvider {
 		// the SDK half rides client.app.*, the feeds ride the app's topics.
 		const detachRealm = this.busHost.attachWebview(panel.webview, `page:preview/${appId}`);
 
-		// Session handoff: this window is already authenticated — give the
-		// preview shell the same credential so apps requiring auth render
-		// with a real signed-in session. A one-shot credential on the
-		// retained :session lane; the consuming page retracts after applying.
-		void this.connectionManager
-			.resolveAuthCredential()
-			.then((token) => {
-				// source 'window': the INHERITED credential — the webview keeps
-				// it in the inherit-gated slot, never the preview-session slot
-				// (host.preview.login publishes source 'preview' on this lane).
-				if (token) this.busHost.retained.publish(`preview:app:${appId}:session`, { token, source: 'window' });
-			})
-			.catch(() => {
-				/* signed out — the preview shows its sign-in prompt */
-			});
+		// Session handoff: none is pushed. The page asks host.preview.session
+		// for the window's credential and the preview's own, for the identity
+		// the host holds at that moment (appdev/previewSessions.ts).
 
 		panel.onDidDispose(() => {
 			// The realm attachment belongs to THIS panel — always detach it.
@@ -241,10 +232,11 @@ export class AppScreenProvider implements vscode.CustomReadonlyEditorProvider {
 			this.lastWatch.delete(appId);
 			// Retract the app's retained topics — retention outlives the
 			// publisher by design, and a reopened panel must not replay a
-			// closed session's state (or a stale credential).
+			// closed session's state.
 			this.busHost.retained.publish(`preview:app:${appId}:watch`, undefined);
 			this.busHost.retained.publish(`preview:app:${appId}:dev`, undefined);
-			this.busHost.retained.publish(`preview:app:${appId}:session`, undefined);
+			// The preview's own sign-in ends with its panel
+			PREVIEW_TOKENS.dropApp(appId);
 			// The App Screen owns the watch lifecycle: closing it ends the
 			// session and drops the dev overlay (shell returns to published).
 			void getDevSessionManager()?.stop(appId);

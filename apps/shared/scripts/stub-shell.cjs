@@ -290,6 +290,21 @@ const stub = {
 	}),
 };
 
+/** The shell's own source root, for the pure modules the stub serves as they are. */
+const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
+
+/**
+ * Pure shell modules the barrel re-exports, served real so a test exercises the
+ * shell's behaviour, not a stand-in: source (relative to packages/shell/src),
+ * then the members the barrel names. The Agent tab's turn controller and the
+ * workspace's cached view and dev-tool pin list are among them.
+ */
+const SHELL_PURE = {
+	'components/chat/turns/turnController.ts': ['TurnController'],
+	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
+	'workspace/devToolPins.ts': ['BUILTIN_PIN_PREFIX', 'DEV_TOOL_PINS_KEY', 'hasDevToolPins', 'readDevToolPins'],
+};
+
 /**
  * Serves one node-config member from the shell's source, read on first use.
  *
@@ -316,6 +331,16 @@ globalThis.React = React;
 for (const [member, source] of Object.entries(NODE_CONFIG_DEFAULTS)) serveNodeConfig(member, source, 'default');
 for (const [source, members] of Object.entries(NODE_CONFIG_NAMED)) {
 	for (const member of members) serveNodeConfig(member, source, member);
+}
+
+// step: the pure shell modules, member by member, loaded on first use (tsx compiles them)
+for (const [source, members] of Object.entries(SHELL_PURE)) {
+	for (const member of members) {
+		Object.defineProperty(stub, member, {
+			enumerable: true,
+			get: () => require(path.join(SHELL_SRC, source))[member],
+		});
+	}
 }
 
 // step: intercept CJS loads of the shell specifier before tsx resolves it

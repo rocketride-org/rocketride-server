@@ -173,8 +173,6 @@ missing/non-numeric version is rejected, not sent as `null`).
 | `withdraw`        | `[registryVersion]`           | cancels a pending review (`submit → private`) |
 | `unpublish`       | `[target]`                    | removes an audience binding (soft — republishing revives) |
 | `teams`           | —                             | the caller's org teams `[{ id, name }]` |
-| `developerStatus` | —                             | the org's developer-namespace registration status |
-| `registerDeveloper` | `[developerId]`             | claims the org's developer-id slug |
 | `loadListing` / `saveListing` | `[listing?]`      | read/write the app's store listing metadata |
 | `preflight`       | —                             | tiered readiness rows `{ id, state, label, note?, tier }` from the SDK's `preflightApp`: the `package` tier is the personal-publish bar, the `store` tier adds the public-submission bar |
 | `history`         | —                             | the app's full `deployment_history` stream, **oldest-first** — audit rows plus the review thread (`reply` rows); the host walks the server's 100-row pages. Rows are self-describing: audience rows carry the dereferenced `name`/`handle` (plus `previousVersion` on a repoint), deploy rows the deploy `comment`, review rows their `from`/`to` states — the view never needs a second lookup |

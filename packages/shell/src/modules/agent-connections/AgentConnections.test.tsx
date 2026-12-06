@@ -150,6 +150,7 @@ const NO_ACTIONS: INodePanelActions & IConnectionActions = {
 	},
 	remove: async () => undefined,
 	test: async () => ({ ok: true }),
+	refresh: async () => undefined,
 };
 
 /**

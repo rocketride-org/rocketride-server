@@ -127,6 +127,12 @@
 			"title": "Containers",
 			"description": "The containers this node reads. Each include path starts with one of them, and the node's Azure Blob Storage connection must allow each.",
 			"item": { "name": "container", "type": "string", "title": "Container" }
+		},
+		// The endpoint key a converted node keeps (O14/A9): written by the conversion
+		// (legacy.stateKey below), never by a person, and kept by every later save
+		"azure.stateKey": {
+			"hidden": true,
+			"type": "object"
 		}
 	},
 	//
@@ -144,6 +150,7 @@
 			]
 		},
 		"azure.containers",
+		"azure.stateKey",
 		{
 			"name": "include",
 			"type": "array",
@@ -206,6 +213,17 @@
 			"field": "containers",
 			"from": "include",
 			"message": "this pipe reads the containers {value}, the first segment of its include paths: its Azure Blob Storage connection must allow each"
+		},
+		// The old endpoint key, byte for byte (blob.cpp:102-109 @ a4a7e1e2c2: the account name, "/",
+		// the endpoint suffix, its default when unset; a target adds "/<storePath>" in the node): it
+		// named every object URL, so a converted node keeps it while its connection is for that account
+		// A value set from a ${ROCKETRIDE_*} variable stays a reference in the pin, with no store: a
+		// run fills it as it fills every node's config, and the store comes from that key (the old
+		// node keyed by the value the server filled in, so an unchanged value keeps the old key)
+		"stateKey": {
+			"requires": ["parameters.accountName"],
+			"key": "{parameters.accountName}/{parameters.endpointSuffix|blob.core.windows.net}",
+			"store": "{parameters.accountName}.{parameters.endpointSuffix|blob.core.windows.net}"
 		}
 	}
 }

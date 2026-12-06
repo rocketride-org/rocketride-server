@@ -180,14 +180,15 @@ test('a created connection keeps its secrets apart, with only their paths and a 
 	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'bad name', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY }), /letters, digits/);
 });
 
-test('a create is refused as the server refuses it: one secret field, only declared fields, every required one', async () => {
+test('a create is refused as the server refuses it: non-empty secret fields, only declared fields, every required one', async () => {
 	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
 	const create = (fields: Record<string, unknown>, secretFields: Record<string, string>, type = 'qdrant') => api.createConnection({ type, level: { kind: 'user' }, name: 'vectors', fields, secretFields });
-	// At most one secret field of non-empty text: an empty one and two are refused, and none is refused
+	// Secret fields of non-empty text (several allowed, each declared): an empty one is refused, and none is refused
 	// only for a type that requires its key
 	await assert.rejects(create(QDRANT_FIELDS, {}), /A qdrant connection needs apikey in secretFields/);
 	await assert.rejects(create(QDRANT_FIELDS, { apikey: '' }), /each non-empty text/);
-	await assert.rejects(create({ host: 'h' }, { password: 'pw-1111', token: 'tk-2222' }, 'postgres'), /secretFields has one field/);
+	// Several are one secret, but each must be one the type declares (the seed postgres declares only password)
+	await assert.rejects(create({ host: 'h' }, { password: 'pw-1111', token: 'tk-2222' }, 'postgres'), /secretFields names token: no secret field of a postgres connection/);
 	// A field is secret or not, never both
 	await assert.rejects(create({ ...QDRANT_FIELDS, apikey: 'x' }, QDRANT_KEY), /apikey cannot be both a secret field and a field/);
 	// Only what the type declares, under its paths and kind
@@ -236,15 +237,15 @@ test('a sign-in’s grant is a secret field, as the form sends it', async () => 
 	await assert.rejects(api.createConnection({ type: 'google', level: { kind: 'user' }, name: 'mine-3', fields: { authType: 'user', 'user.userAuth': 'grant-token' }, secretFields: { 'service.adminEmail': 'a@b.c' } }), /fields names user\.userAuth: no field of a google connection/);
 });
 
-test('an update replaces the one secret, and is checked as a create is', async () => {
+test('an update replaces the secret, and is checked as a create is', async () => {
 	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
 	const created = await api.createConnection({ type: 'postgres', level: { kind: 'user' }, name: 'db', fields: { host: 'h' }, secretFields: { password: 'pw-1111' } });
 	const updated = await api.updateConnection(created.id, { name: 'db-2', secretFields: { password: 'pw-3333' } });
 	assert.equal(updated.name, 'db-2');
 	assert.deepEqual(api.secretsOf(created.id), { password: 'pw-3333' });
-	// Nothing to change, a second secret, an undeclared one, a required field left out: refused, nothing changed
+	// Nothing to change, an undeclared secret beside a declared one, an undeclared one, a required field left out: refused, nothing changed
 	await assert.rejects(api.updateConnection(created.id, {}), /update changes at least one of/);
-	await assert.rejects(api.updateConnection(created.id, { secretFields: { password: 'a', token: 'b' } }), /secretFields has one field/);
+	await assert.rejects(api.updateConnection(created.id, { secretFields: { password: 'a', token: 'b' } }), /secretFields names token: no secret field of a postgres connection/);
 	await assert.rejects(api.updateConnection(created.id, { secretFields: { token: 'tk-2222' } }), /no secret field of a postgres connection/);
 	await assert.rejects(api.updateConnection('c3', { fields: {} }), /A qdrant connection needs url in fields/);
 	// A field may not become what the kept secret already is

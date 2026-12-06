@@ -45,27 +45,22 @@
 // trusts gets a handshake and never a request, where a client that skips
 // verification gets its request through.
 //
-// A stat calls an object deleted only on the store's own 404 in a bucket
-// that exists, asked after every such 404 (HeadBucket): a missing bucket,
-// a refusal, an authorization failure, a 5xx or no response is an error.
+// A stat calls an object deleted only when the store names the key missing:
+// a HeadObject's bare 404 is asked again of the same key with a GET of its
+// first byte (R335), whose NoSuchKey is a deletion; its 206 or 416 (an
+// empty object) is an object that is there; a missing bucket, a refusal,
+// an authorization failure, a 5xx or no response is an error.
 // And a refused call never leaves the pipe without a client for the next one.
 //-----------------------------------------------------------------------------
 
 #include "../test.h"
+#include "../tls_standin.hpp"
 #include "egress/standin.hpp"
 
 #include <fstream>
 
-#if !ROCKETRIDE_PLAT_WIN
-    // UntrustedTls waits on its listener with select(); the stand-in no
-    // longer brings this header in (it polls)
-    #include <sys/select.h>
-#endif
-
-#include <openssl/err.h>
-#include <openssl/evp.h>
-#include <openssl/ssl.h>
-#include <openssl/x509v3.h>
+// The control client below speaks TLS itself (the listener's header brings
+// in the OpenSSL headers it uses)
 
 namespace objstoreTest {
 
@@ -255,174 +250,10 @@ std::vector<test::StandInRequest> requestsWhere(
     return found;
 }
 
-//-------------------------------------------------------------------------
-/// @details
-///		Bounds a socket's reads and writes to five seconds, so a peer that
-///		sends nothing (no TLS bytes after connecting, no reply) fails the
-///		call that waits for it, and never hangs the worker or the test's
-///		teardown (R333)
-//-------------------------------------------------------------------------
-void boundIo(test::StandInProxy::Socket socket) noexcept {
-#if ROCKETRIDE_PLAT_WIN
-    const DWORD wait = 5000;
-    ::setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, _reCast<const char *>(&wait),
-                 sizeof(wait));
-    ::setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, _reCast<const char *>(&wait),
-                 sizeof(wait));
-#else
-    const timeval wait{5, 0};
-    ::setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
-    ::setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof(wait));
-#endif
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		A TLS listener whose certificate nobody trusts: a fresh self-signed
-///		one for 127.0.0.1. It counts the handshakes clients start and the
-///		requests that reach it after one; a client that verifies the
-///		certificate starts a handshake and never sends a request
-//-------------------------------------------------------------------------
-class UntrustedTls {
-public:
-    UntrustedTls() {
-#if ROCKETRIDE_PLAT_WIN
-        WSADATA data;
-        WSAStartup(MAKEWORD(2, 2), &data);
-#endif
-        // Step 1: a key and a self-signed certificate for 127.0.0.1
-        m_key = EVP_EC_gen("P-256");
-        m_cert = X509_new();
-        if (!m_key || !m_cert) return;
-        X509_set_version(m_cert, 2);
-        ASN1_INTEGER_set(X509_get_serialNumber(m_cert), 1);
-        X509_gmtime_adj(X509_getm_notBefore(m_cert), -3600);
-        X509_gmtime_adj(X509_getm_notAfter(m_cert), 3600);
-        X509_set_pubkey(m_cert, m_key);
-        auto name = X509_get_subject_name(m_cert);
-        X509_NAME_add_entry_by_txt(
-            name, "CN", MBSTRING_ASC,
-            _reCast<const unsigned char *>("127.0.0.1"), -1, -1, 0);
-        X509_set_issuer_name(m_cert, name);
-        X509V3_CTX ctx;
-        X509V3_set_ctx_nodb(&ctx);
-        X509V3_set_ctx(&ctx, m_cert, m_cert, nullptr, nullptr, 0);
-        if (auto ext = X509V3_EXT_conf_nid(nullptr, &ctx, NID_subject_alt_name,
-                                           "IP:127.0.0.1")) {
-            X509_add_ext(m_cert, ext, -1);
-            X509_EXTENSION_free(ext);
-        }
-        X509_sign(m_cert, m_key, EVP_sha256());
-
-        // Step 2: a server context with it
-        m_ctx = SSL_CTX_new(TLS_server_method());
-        if (!m_ctx || SSL_CTX_use_certificate(m_ctx, m_cert) != 1 ||
-            SSL_CTX_use_PrivateKey(m_ctx, m_key) != 1)
-            return;
-
-        // Step 3: a listener on a free loopback port
-        m_listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (m_listener == test::StandInProxy::NoSocket) return;
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        if (::bind(m_listener, _reCast<sockaddr *>(&address),
-                   sizeof(address)) != 0 ||
-            ::listen(m_listener, 16) != 0)
-            return;
-#if ROCKETRIDE_PLAT_WIN
-        int length = sizeof(address);
-#else
-        socklen_t length = sizeof(address);
-#endif
-        ::getsockname(m_listener, _reCast<sockaddr *>(&address), &length);
-        m_port = ntohs(address.sin_port);
-        m_acceptor = std::thread([this] { serve(); });
-    }
-
-    ~UntrustedTls() {
-        m_stop = true;
-        if (m_acceptor.joinable()) m_acceptor.join();
-        if (m_listener != test::StandInProxy::NoSocket) closeSocket(m_listener);
-        if (m_ctx) SSL_CTX_free(m_ctx);
-        if (m_cert) X509_free(m_cert);
-        if (m_key) EVP_PKEY_free(m_key);
-#if ROCKETRIDE_PLAT_WIN
-        WSACleanup();
-#endif
-    }
-
-    UntrustedTls(const UntrustedTls &) = delete;
-    UntrustedTls &operator=(const UntrustedTls &) = delete;
-
-    explicit operator bool() const noexcept { return m_port != 0; }
-
-    /// The port it listens on
-    int port() const noexcept { return m_port; }
-
-    /// https://127.0.0.1:<port><path>
-    Text url(TextView path = {}) const {
-        return _ts("https://127.0.0.1:", m_port, path);
-    }
-
-    /// Connections accepted (each a handshake a client started)
-    int handshakes() const noexcept { return m_handshakes; }
-
-    /// Requests read after a completed handshake
-    int requests() const noexcept { return m_requests; }
-
-private:
-    static void closeSocket(test::StandInProxy::Socket socket) noexcept {
-#if ROCKETRIDE_PLAT_WIN
-        ::closesocket(socket);
-#else
-        ::close(socket);
-#endif
-    }
-
-    /// One connection at a time: the handshake, then one request
-    void serve() {
-        while (!m_stop) {
-            fd_set set;
-            FD_ZERO(&set);
-            FD_SET(m_listener, &set);
-            timeval wait{0, 50 * 1000};
-            if (::select((int)m_listener + 1, &set, nullptr, nullptr, &wait) <=
-                0)
-                continue;
-            auto client = ::accept(m_listener, nullptr, nullptr);
-            if (client == test::StandInProxy::NoSocket) continue;
-            boundIo(client);
-            ++m_handshakes;
-
-            auto ssl = SSL_new(m_ctx);
-            SSL_set_fd(ssl, (int)client);
-            if (SSL_accept(ssl) == 1) {
-                char buffer[4096];
-                if (SSL_read(ssl, buffer, sizeof(buffer)) > 0) {
-                    ++m_requests;
-                    const char reply[] =
-                        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
-                    SSL_write(ssl, reply, (int)sizeof(reply) - 1);
-                }
-                SSL_shutdown(ssl);
-            }
-            SSL_free(ssl);
-            ERR_clear_error();
-            closeSocket(client);
-        }
-    }
-
-    EVP_PKEY *m_key = nullptr;
-    X509 *m_cert = nullptr;
-    SSL_CTX *m_ctx = nullptr;
-    test::StandInProxy::Socket m_listener = test::StandInProxy::NoSocket;
-    int m_port = 0;
-    std::atomic<bool> m_stop{false};
-    std::atomic<int> m_handshakes{0};
-    std::atomic<int> m_requests{0};
-    std::thread m_acceptor;
-};
+// The TLS listener and the socket bound live in ../tls_standin.hpp, shared
+// with the azure cases (R357): R333's untrusted listener is its Self form
+using engine::test::boundIo;
+using UntrustedTls = engine::test::TlsStandIn;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -569,35 +400,66 @@ bool isHeadBucket(const test::StandInRequest &request) {
 
 //-------------------------------------------------------------------------
 /// @details
-///		A store whose objects all answer a HeadObject with objectStatus
-///		(404 with no body, as S3 answers a missing object), and whose
-///		buckets answer a HeadBucket 200 when listed in existing, else 404
+///		Whether a request is a GetObject: GET on /h/s3/<bucket>/<key>,
+///		a key after the bucket
 //-------------------------------------------------------------------------
-test::StandInProxy::Handler storeReply(int objectStatus,
-                                       std::vector<Text> existing) {
-    return [objectStatus, existing](const test::StandInRequest &request) {
-        if (isHeadBucket(request)) {
-            Text bucket = request.path.substr(6);
-            if (bucket.ends_with("/")) bucket.pop_back();
-            bool found = std::find(existing.begin(), existing.end(), bucket) !=
-                         existing.end();
-            return statusReply(found ? 200 : 404);
-        }
-        return statusReply(objectStatus);
+bool isGetObject(const test::StandInRequest &request) {
+    if (request.method != "GET" || !request.path.starts_with("/h/s3/"))
+        return false;
+    const Text rest = request.path.substr(6);
+    const auto slash = rest.find('/');
+    return slash != Text::npos && slash > 0 && slash + 1 < rest.size();
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		S3's error as a GET's answer carries it: its code in the XML body's
+///		<Code>, which the SDK reads into the error's type
+//-------------------------------------------------------------------------
+test::StandInReply s3Error(int status, TextView code) {
+    return test::StandInReply{
+        status,
+        {{"Content-Type", "application/xml"}},
+        _ts(R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>)", code,
+            R"(</Code><Message>)", code, R"(</Message></Error>)")};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A store whose objects answer a HeadObject with a bare 404 (a HEAD's
+///		answer has no body, so a missing object and a missing bucket answer
+///		alike), a GetObject with getReply, and a HeadBucket 200. The
+///		HeadBucket the node asked before R335 would call every such object
+///		deleted, whatever the GET says
+//-------------------------------------------------------------------------
+test::StandInProxy::Handler storeReply(test::StandInReply getReply) {
+    return [getReply](const test::StandInRequest &request) {
+        if (isGetObject(request)) return getReply;
+        if (isHeadBucket(request)) return statusReply(200);
+        return statusReply(404);
     };
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		How many HeadBuckets the stand-in received for a bucket
+///		The GetObjects the stand-in received for an object (bucket/key)
 //-------------------------------------------------------------------------
-size_t headBuckets(const test::StandInProxy &proxy, TextView bucket) {
+std::vector<test::StandInRequest> getObjects(const test::StandInProxy &proxy,
+                                             TextView object) {
+    const Text path = _ts("/h/s3/", object);
+    return requestsWhere(proxy, [&](const test::StandInRequest &request) {
+        return isGetObject(request) && request.path == path;
+    });
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		How many HeadBuckets the stand-in received, for any bucket
+//-------------------------------------------------------------------------
+size_t headBuckets(const test::StandInProxy &proxy) {
     size_t count = 0;
     for (const auto &request : proxy.requests())
-        if (isHeadBucket(request) &&
-            (request.path == _ts("/h/s3/", bucket) ||
-             request.path == _ts("/h/s3/", bucket, "/")))
-            ++count;
+        if (isHeadBucket(request)) ++count;
     return count;
 }
 
@@ -1038,29 +900,29 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
     REQUIRE_NO_ERROR(result);
     REQUIRE(result.value() == false);
 
-    // The store's own 404 in a bucket that exists: deleted. A HeadObject's
-    // 404 has no body, so the node asks whether the bucket exists after
-    // each one, never trusting an earlier answer
-    proxy.reply(storeReply(404, {"docs"}));
+    // The store names each key missing: deleted. A HeadObject's 404 has no
+    // body, so the node asks the same key again after each one (a GET of
+    // its first byte), never trusting an earlier answer
+    proxy.reply(storeReply(s3Error(404, "NoSuchKey")));
     for (const auto &name : {"docs/a.txt", "docs/b.txt", "docs/c/d.txt"}) {
         auto gone = objectEntry(name);
         result = (*pipe)->stat(gone);
         REQUIRE_NO_ERROR(result);
         REQUIRE(result.value() == true);
+        REQUIRE(getObjects(proxy, name).size() == 1);
     }
-    REQUIRE(headBuckets(proxy, "docs") == 3);
 
     // The bucket is deleted mid-run: the next bare 404 in it is an error,
-    // although the bucket answered 200 a moment ago
-    proxy.reply(storeReply(404, {}));
+    // although the store named a key in it missing a moment ago
+    proxy.reply(storeReply(s3Error(404, "NoSuchBucket")));
     auto afterDelete = objectEntry("docs/e.txt");
     result = (*pipe)->stat(afterDelete);
     REQUIRE(result.hasCcode());
     REQUIRE(result.ccode().message().find("'docs' was not found") !=
             Text::npos);
 
-    // The same bare 404 in a bucket that is gone (HeadBucket 404): an
-    // error, never every object in it deleted, asked for each object
+    // The same bare 404 in a bucket that is gone: an error, never every
+    // object in it deleted, asked for each object
     proxy.clear();
     for (const auto &name : {"photos/a.txt", "photos/b.txt"}) {
         auto inMissing = objectEntry(name);
@@ -1068,8 +930,12 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
         REQUIRE(result.hasCcode());
         REQUIRE(result.ccode().message().find("'photos' was not found") !=
                 Text::npos);
+        REQUIRE(getObjects(proxy, name).size() == 1);
     }
-    REQUIRE(headBuckets(proxy, "photos") == 2);
+
+    // No HeadBucket is asked: a bucket that answers says nothing about the
+    // key (R335)
+    REQUIRE(headBuckets(proxy) == 0);
 
     // Anything else is an error, never a deletion: the proxy's refusals
     // (its 404 and 400 too), an authorization failure, the store's 5xx
@@ -1086,10 +952,9 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
         REQUIRE(result.hasCcode());
     }
 
-    // The bucket's own HeadBucket fails (a 5xx): an error, not a deletion
-    proxy.reply([](const test::StandInRequest &request) {
-        return statusReply(isHeadBucket(request) ? 503 : 404);
-    });
+    // The GET that follows a bare 404 fails (a 5xx): an error, not a
+    // deletion
+    proxy.reply(storeReply(s3Error(503, "ServiceUnavailable")));
     result = (*pipe)->stat(entry);
     REQUIRE(result.hasCcode());
     (*endpoint)->putPipe(*pipe);
@@ -1104,6 +969,91 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
     result = (*deadPipe)->stat(entry);
     REQUIRE(result.hasCcode());
     (*deadEndpoint)->putPipe(*deadPipe);
+}
+
+TEST_CASE(
+    "objstore: a stat's bare 404 is asked again of the same key, its first "
+    "byte only (R335)") {
+    // A HeadObject's 404 has no body, so it cannot say whether the key or
+    // its bucket is missing. The GET that follows it decides, and each of
+    // its answers is a case. Every HeadBucket here answers 200, as the
+    // bucket check asked before R335 did: on it every one of these stats
+    // was "deleted"
+    using namespace objstoreTest;
+    test::StandInProxy proxy{s3Reply};
+    REQUIRE(proxy);
+    auto installed = installProxy(proxy.port());
+
+    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
+    auto endpoint = sourceEndpoint(job);
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+    auto entry = objectEntry("docs/a.txt");
+
+    // One GET of the same key, through the proxy, asking for its first
+    // byte only, and no HeadBucket
+    auto requireOneRangedGet = [&] {
+        auto gets = getObjects(proxy, "docs/a.txt");
+        REQUIRE(gets.size() == 1);
+        requireProxied(gets[0]);
+        REQUIRE(gets[0].header("range") == "bytes=0-0");
+        REQUIRE(headBuckets(proxy) == 0);
+    };
+
+    SECTION("206, its first byte: there, not deleted") {
+        proxy.reply(storeReply(test::StandInReply{
+            206,
+            {{"Content-Type", "text/plain"},
+             {"ETag", "\"e1\""},
+             {"Content-Range", _ts("bytes 0-0/", ObjectBody.size())}},
+            ObjectBody.substr(0, 1)}));
+        auto result = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(result);
+        REQUIRE(result.value() == false);
+        requireOneRangedGet();
+    }
+
+    SECTION("416, an empty object: there, not deleted") {
+        proxy.reply(storeReply(s3Error(416, "InvalidRange")));
+        auto result = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(result);
+        REQUIRE(result.value() == false);
+        requireOneRangedGet();
+    }
+
+    SECTION("NoSuchKey: deleted") {
+        proxy.reply(storeReply(s3Error(404, "NoSuchKey")));
+        auto result = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(result);
+        REQUIRE(result.value() == true);
+        requireOneRangedGet();
+    }
+
+    SECTION("NoSuchBucket: an error, never a deletion") {
+        proxy.reply(storeReply(s3Error(404, "NoSuchBucket")));
+        auto result = (*pipe)->stat(entry);
+        REQUIRE(result.hasCcode());
+        REQUIRE(result.ccode().message().find("'docs' was not found") !=
+                Text::npos);
+        requireOneRangedGet();
+    }
+
+    SECTION("another answer: an error, never a deletion") {
+        // The store's refusal, a 404 that names nothing (no body), and the
+        // proxy's own refusal of the GET
+        for (const auto &reply : {s3Error(403, "AccessDenied"),
+                                  statusReply(404), statusReply(403, true)}) {
+            INFO(_ts("HTTP ", reply.status, " ", reply.body).c_str());
+            proxy.clear();
+            proxy.reply(storeReply(reply));
+            auto result = (*pipe)->stat(entry);
+            REQUIRE(result.hasCcode());
+            requireOneRangedGet();
+        }
+    }
+
+    (*endpoint)->putPipe(*pipe);
 }
 
 TEST_CASE("objstore: a refused call, then the next call on the same pipe") {
@@ -1394,4 +1344,101 @@ TEST_CASE(
     REQUIRE(missing.value());
 
     (*endpoint)->putPipe(*pipe);
+}
+
+namespace objstoreTest {
+//-------------------------------------------------------------------------
+// The OLD node's endpoint key, copied as written from base.cpp:173-181 @
+// ae8ec0dd78 (getConfigSubKey), over the inputs it read: its parameters
+// group's url and access key, and a target's store path
+//-------------------------------------------------------------------------
+Text oldEndpointKey(SERVICE_MODE serviceMode, TextView url,
+                    TextView accessKey, TextView storePath) {
+    Text key;
+    if (serviceMode == SERVICE_MODE::SOURCE) {
+        key = _ts(url, "/", accessKey);
+    } else {
+        key = _ts(url, "/", accessKey, "/", storePath);
+    }
+    return key;
+}
+
+//-------------------------------------------------------------------------
+// The shared O14/A9 cases (testdata/contracts/state_key_cases.json, synced
+// into the datasets folder): the Python half checks the conversion and the
+// server's fill give each case's stateKey
+//-------------------------------------------------------------------------
+json::Value stateKeyCases() {
+    auto contents = file::fetchString(application::execDir() / "datasets" /
+                                      "state_key_cases.json");
+    REQUIRE(contents);
+    auto table = json::parse(*contents);
+    REQUIRE_NO_ERROR(table);
+    return (*table)["cases"];
+}
+
+//-------------------------------------------------------------------------
+// The endpoint key a node of the service makes: a source over its buckets,
+// or a target writing to storePath
+//-------------------------------------------------------------------------
+Text endpointKeyOf(TextView service, TextView proxyUrl, bool target,
+                   const json::Value &stateKey) {
+    auto config = objstoreService(
+        target ? "target" : "source", proxyUrl,
+        target ? R"({"parameters": {"storePath": "archive/2024"},
+                    "buckets": ["archive"], "include": []})"
+               : "{}");
+    config["type"] = service;
+    if (!stateKey.isNull()) config["stateKey"] = stateKey;
+    auto job = jobFor(config);
+    auto endpoint =
+        target ? IServiceEndpoint::getTargetEndpoint(
+                     {.jobConfig = job,
+                      .taskConfig = job["config"],
+                      .serviceConfig = job["config"]["service"],
+                      .openMode = OPEN_MODE::TARGET})
+               : sourceEndpoint(job);
+    REQUIRE_NO_ERROR(endpoint);
+    Text key;
+    REQUIRE_NO_ERROR((*endpoint)->getConfigSubKey(key));
+    return key;
+}
+}  // namespace objstoreTest
+
+TEST_CASE(
+    "objstore: a converted node makes the old node's endpoint key, byte for "
+    "byte, as a source and as a target") {
+    // O14: the endpoint key names the key store the delta state lives in and
+    // the authority of every object URL, so a converted node keyed by the
+    // stateKey the server filled makes exactly the key the old node made from
+    // the same pipe; a node with none keys by its buckets, as before
+    using namespace objstoreTest;
+    test::StandInProxy proxy{s3Reply};
+    REQUIRE(proxy);
+    auto installed = installProxy(proxy.port());
+
+    size_t checked = 0;
+    for (const auto &one : stateKeyCases()) {
+        const auto service = one["service"].asString();
+        if (service != "objstore" && service != "aws") continue;
+        if (one["stateKey"].isNull() || one["oldDiffers"].asBool()) continue;
+        INFO(one["name"].asString());
+        const auto url = one["old"]["url"].asString();
+        const auto accessKey = one["old"]["accessKey"].asString();
+
+        REQUIRE(endpointKeyOf(service, proxy.url("/h/s3"), false,
+                              one["stateKey"]) ==
+                oldEndpointKey(SERVICE_MODE::SOURCE, url, accessKey, {}));
+        REQUIRE(endpointKeyOf(service, proxy.url("/h/s3"), true,
+                              one["stateKey"]) ==
+                oldEndpointKey(SERVICE_MODE::TARGET, url, accessKey,
+                               "archive/2024"));
+        ++checked;
+    }
+    REQUIRE(checked >= 6);
+
+    // A node never converted keys by its buckets, as before
+    REQUIRE(endpointKeyOf("objstore", proxy.url("/h/s3"), false, {}) ==
+            "s3/docs,photos");
+    REQUIRE(proxy.requests().empty());
 }

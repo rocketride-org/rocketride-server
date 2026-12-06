@@ -159,7 +159,7 @@ The `core` module (`nodes/src/nodes/core/`) is not a single node, it registers a
 family of built-in services through several `services.common.*.json` files:
 
 - **Sources / connectors:** local filesystem, S3, Azure Blob, Google Drive,
-  OneDrive, SharePoint, Outlook, Gmail, Confluence, Slack, SMB.
+  OneDrive, SharePoint, Gmail, Confluence, Slack, SMB.
 - **Processing:** document parsing, content hashing/fingerprinting, ZIP creation,
   word indexing, and vectorization helpers.
 
@@ -351,9 +351,31 @@ standalone catalog nodes.
    - `self.files` (IInstance; `IEndpoint.files` for a source's own scan): the
      `.node-storage` folder of the scope's file space, beside `.projects` and
      `.agents` — `read` (100 MB at most unless the node names `max_size`),
-     `write`, `open_write`/`write_chunk`/`close_write`, `list_dir`, `stat`,
-     `mkdir`, `rename`, `delete`, `put_json`/`get_json`, `create_json` (an
-     atomic create-if-absent), `get_url` (a short expiry by default). Paths are
+     `write`, `open_write`/`write_chunk`/`close_write`, `discard_write` (end
+     a streaming write uncommitted when its source fails), `list_dir`,
+     `stat`, `mkdir`, `rename`, `delete`, `put_json`/`get_json`, `create_json`
+     (an atomic create-if-absent), `get_url` (a short expiry by default). A
+     node's write that fails or is abandoned before its commit leaves the
+     file as it was: a write handle still open when its binding ends (a
+     standalone tool call or a submit when it returns, an open session when
+     it closes, not each tool call on it) or when its engine ends was
+     abandoned before its own `close_write`, so it is discarded, never
+     committed. That is a node's rule only: a client's write handle still
+     open when the client disconnects (a store `fs_open` over the client's
+     own connection) is committed. A commit can complete without its answer
+     reaching the node (the request timed out, the connection dropped):
+     `close_write` or `write` then raises although the file may already hold
+     the new content, or may get it a moment later, once a commit still
+     running at the server ends. The raise does not say which: a node that
+     must know reads the file back, and one that only needs the content
+     there writes it again (a write that comes while that commit still runs
+     is refused as the file being open for writing, so try again shortly).
+     A committed write replaces the file whole, with one exception: on
+     Windows, when
+     another open handle holds the file past the store's retry window (about
+     half a second), the bytes are written in place, as before, and a failure
+     during that copy can leave the file short (the complete new content is
+     then kept beside it, and the error names where). Paths are
      relative to the folder; a node reaches anything inside it and nothing
      outside it (`..` and every root are refused). The folder is shared by
      every node that reaches the scope, like one database shared by many

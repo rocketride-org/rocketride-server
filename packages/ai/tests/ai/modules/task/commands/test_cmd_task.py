@@ -747,6 +747,7 @@ async def test_on_rrext_get_tasks_filters_to_caller_and_running_only():
             owner_id=owner_id,
             owner=f'={owner_kind}/{owner_id}',
             pinned_version=None,
+            run_identity=lambda: {'address': token, 'rung': 'team' if run_kind == 'deploy' else 'spec'},
             audience=f'=team/{team_id}' if run_kind == 'deploy' else '',
             source='src',
             pipeline={'name': 'my-pipeline', 'description': 'desc'},
@@ -807,6 +808,7 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
         owner_id='user-1',
         owner='=user/user-1',
         pinned_version=None,
+        run_identity=lambda: {'address': 'acme.pipe.1', 'rung': 'spec'},
         audience='',
         source='my-source',
         pipeline=None,
@@ -839,7 +841,7 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
 _ORG = {'id': 'org-1', 'permissions': [], 'teams': [{'id': 'team-1', 'permissions': ['task.monitor']}]}
 
 
-def _published_control(publisher_org):
+def _published_control(publisher_org, *, version=None, pinned=False):
     """A running control of the caller's, serving through a publication of ``publisher_org`` (None: the caller's spec)."""
     from rocketride import TASK_STATE
 
@@ -849,6 +851,12 @@ def _published_control(publisher_org):
     deployment = (
         None if publisher_org is None else DeploymentRef(org_id=publisher_org, team_id='@public', project_id='docBrain')
     )
+    # Where the run lives, as TaskControl.run_identity tells it (test_run_identity.py pins the real one)
+    identity = {'address': 'acme.docBrain.webhook_1', 'rung': 'public' if deployment else 'spec'}
+    if deployment and version is not None:
+        identity['version'] = version
+        if pinned:
+            identity['pinned'] = True
     return SimpleNamespace(
         address='acme.docBrain.webhook_1',
         control_id=CONTROL_ID,
@@ -858,7 +866,8 @@ def _published_control(publisher_org):
         owner_kind='user',
         owner_id='user-1',
         owner='=user/user-1',
-        pinned_version=None,
+        pinned_version=version if pinned else None,
+        run_identity=lambda: identity,
         audience='@public' if deployment else '',
         source='webhook_1',
         pipeline={'name': 'Doc brain', 'components': [{'id': 'webhook_1', 'provider': 'webhook'}]},
@@ -901,6 +910,29 @@ async def test_the_task_list_withholds_the_source_of_another_orgs_published_pipe
     assert rows[1]['name'] == 'Doc brain' and rows[1]['address'] == 'acme.docBrain.webhook_1'
 
 
+@pytest.mark.asyncio
+async def test_the_task_list_tells_a_runs_rung_version_and_pin_as_its_events_do():
+    """One meaning in every list: ``version`` is the version SERVED, and ``pinned`` says the caller pinned it."""
+    server = MagicMock()
+    server._task_control = {
+        'spec': _published_control(None),
+        'published': _published_control('org-1', version=3),
+        'pinned': _published_control('org-1', version=3, pinned=True),
+    }
+    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=_ORG), server=server)
+
+    rows = (await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks']
+
+    # A spec run serves no version; a publication's run names the one it
+    # serves; only a `:N` run is pinned (and only its version opens a pinned
+    # run's own monitor key and log stream)
+    assert [(row['rung'], row['version'], row['pinned']) for row in rows] == [
+        ('spec', None, False),
+        ('public', 3, False),
+        ('public', 3, True),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # on_rrext_store dispatcher
 # ---------------------------------------------------------------------------
@@ -934,6 +966,87 @@ async def test_on_rrext_store_missing_subcommand_raises():
     conn = _make_conn(account_info=_account_info())
     with pytest.raises(ValueError, match='Subcommand is required'):
         await StoreCommands.on_rrext_store(conn, {'arguments': {}})
+
+
+def _then_signed_in(conn, info, answer):
+    """An awaited store call that answers ``answer`` once a second `auth` installed ``info`` on the connection."""
+
+    async def step(*args, **kwargs):
+        conn._session_epoch += 1
+        conn._account_info = info
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return step
+
+
+@pytest.mark.asyncio
+async def test_a_store_read_answers_no_one_once_another_person_holds_the_connection(monkeypatch):
+    """R324: what the store read was the asker's; the next person gets a refusal, never the bytes or the stat."""
+    from ai.modules.task.types import SessionChanged
+
+    conn = _make_conn(account_info=_account_info())
+    fs = MagicMock()
+    fs.stat = _then_signed_in(conn, _account_info(user_id='user-2'), {'exists': True, 'size': 7})
+    _patch_store_file_store(monkeypatch, fs)
+
+    with pytest.raises(SessionChanged, match='its answer was not sent: send it again'):
+        await StoreCommands.on_rrext_store(conn, {'arguments': {'subcommand': 'fs_stat', 'path': 'foo.txt'}})
+
+
+@pytest.mark.asyncio
+async def test_a_store_read_spanning_a_refresh_of_the_same_persons_session_is_answered(monkeypatch):
+    """A token refresh leaves the person and their rights: the read is answered, as it was before R324."""
+    conn = _make_conn(account_info=_account_info())
+    fs = MagicMock()
+    fs.stat = _then_signed_in(conn, _account_info(), {'exists': True, 'size': 7})
+    _patch_store_file_store(monkeypatch, fs)
+
+    response = await StoreCommands.on_rrext_store(conn, {'arguments': {'subcommand': 'fs_stat', 'path': 'foo.txt'}})
+    assert response['body'] == {'exists': True, 'size': 7}
+
+
+@pytest.mark.asyncio
+async def test_a_store_change_refused_after_a_sign_in_says_to_look_at_what_stands(monkeypatch):
+    """A delete may have been made: sending it again is not the advice, and its error (a path) is not passed on."""
+    from ai.modules.task.types import SessionChanged
+
+    conn = _make_conn(account_info=_account_info())
+    fs = MagicMock()
+    fs.delete = _then_signed_in(conn, _account_info(user_id='user-2'), FileNotFoundError('users/user-1/foo.txt'))
+    _patch_store_file_store(monkeypatch, fs)
+
+    with pytest.raises(SessionChanged) as refused:
+        await StoreCommands.on_rrext_store(conn, {'arguments': {'subcommand': 'fs_delete', 'path': 'foo.txt'}})
+    assert 'look at the file' in str(refused.value)
+    assert 'user-1' not in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_a_write_open_spanning_a_sign_in_is_refused_as_a_change_and_a_read_open_as_a_read(monkeypatch):
+    """An open spanning a session change closes its handle; a write handle's close can commit an empty file."""
+    from ai.modules.task.types import SessionChanged
+
+    conn = _make_conn(account_info=_account_info())
+    fs = MagicMock()
+    fs.open_write = _then_signed_in(conn, _account_info(user_id='user-2'), 'handle-1')
+    fs.close_write = AsyncMock()
+    _patch_store_file_store(monkeypatch, fs)
+    with pytest.raises(SessionChanged) as refused:
+        await StoreCommands.on_rrext_store(
+            conn, {'arguments': {'subcommand': 'fs_open', 'path': 'foo.txt', 'mode': 'w'}}
+        )
+    assert 'look at the file' in str(refused.value)
+    fs.close_write.assert_awaited_once_with('handle-1')
+
+    conn = _make_conn(account_info=_account_info())
+    fs = MagicMock()
+    fs.open_read = _then_signed_in(conn, _account_info(user_id='user-2'), {'handle': 'handle-2', 'size': 7})
+    fs.close_read = AsyncMock()
+    _patch_store_file_store(monkeypatch, fs)
+    with pytest.raises(SessionChanged, match='its answer was not sent: send it again'):
+        await StoreCommands.on_rrext_store(conn, {'arguments': {'subcommand': 'fs_open', 'path': 'foo.txt'}})
 
 
 # ---------------------------------------------------------------------------

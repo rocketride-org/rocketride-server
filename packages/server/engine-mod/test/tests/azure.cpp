@@ -33,6 +33,7 @@
 //-----------------------------------------------------------------------------
 
 #include "../test.h"
+#include "../tls_standin.hpp"
 #include "egress/standin.hpp"
 
 #include <filesystem>
@@ -499,6 +500,60 @@ TEST_CASE(
              "-----BEGIN CERTIFICATE-----\nBBBB\n"),
         Ec::InvalidParam, "with no END CERTIFICATE line");
     REQUIRE(rig.proxy.requests().empty());
+}
+
+TEST_CASE(
+    "azure: under k8s a TLS handshake trusts the bundle's second "
+    "certificate, through the platform's transport") {
+    // R344 A11, proved with a handshake (R357): the proxy's certificate is
+    // issued by the bundle's SECOND root. WinHTTP on Windows and curl on
+    // Linux must trust every certificate of the bundle, so the request
+    // reaches the listener; a bundle without that root never gets there
+    Rig rig;
+    test::TlsStandIn tls{test::TlsStandIn::Issuer::OwnCa};
+    REQUIRE(tls);
+
+    const auto scanWith = [&](const Text &contents) {
+        const auto bundle = std::filesystem::temp_directory_path() /
+                            _ts("azure-nodetest-ca-", ::rand(), ".pem").c_str();
+        {
+            std::ofstream file{bundle};
+            file << contents;
+        }
+
+        egress::uninstall();
+        json::Value section = json::ValueType::objectValue;
+        section["egress"]["runtime"] = "k8s";
+        section["egress"]["host"] = "127.0.0.1";
+        section["egress"]["ports"]["http"] = tls.port();
+        section["egress"]["token"] = Token;
+        section["egress"]["ca"] = Text{bundle.string()};
+        REQUIRE_NO_ERROR(egress::install(section));
+
+        auto service = rig.settings("source");
+        service["credential"]["url"] = tls.url("/h/azure_blob");
+        auto endpoint = rig.source(service);
+        REQUIRE_NO_ERROR(endpoint);
+        engine::store::Path path{_ts(Account, "/alpha/docs")};
+        auto scanned =
+            (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
+        egress::uninstall();
+        std::filesystem::remove(bundle);
+        return scanned;
+    };
+
+    // The issuer second: trusted, so the request reaches the listener (its
+    // empty 200 is no blob listing, so the scan's own result is not judged)
+    const auto issuer = tls.issuerPem();
+    REQUIRE(!issuer.empty());
+    scanWith(_ts(test::TlsStandIn::unrelatedRootPem(), issuer));
+    REQUIRE(tls.requests() >= 1);
+
+    // Only the unrelated root: the handshake fails, nothing is sent
+    const auto reached = tls.requests();
+    REQUIRE(scanWith(test::TlsStandIn::unrelatedRootPem()));
+    REQUIRE(tls.requests() == reached);
+    REQUIRE(rig.trap.requests().empty());
 }
 
 TEST_CASE(
@@ -1146,6 +1201,87 @@ TEST_CASE(
     REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
     egress::uninstall();
     REQUIRE(trap.requests().empty());
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The OLD node's endpoint key, copied as written from blob.cpp:102-109
+///		@ a4a7e1e2c2 (getConfigSubKey), over the inputs it read: the account
+///		name, the endpoint suffix (its default when unset) and a target's
+///		store path
+//-------------------------------------------------------------------------
+Text oldBlobEndpointKey(SERVICE_MODE serviceMode, TextView accountName,
+                        TextView endpointSuffix, TextView storePath) {
+    Text key;
+    if (serviceMode == SERVICE_MODE::SOURCE) {
+        key = _ts(accountName, "/", endpointSuffix);
+    } else {
+        key = _ts(accountName, "/", endpointSuffix, "/", storePath);
+    }
+    return key;
+}
+
+TEST_CASE(
+    "azure: a converted node makes the old node's endpoint key, byte for "
+    "byte, as a source and as a target") {
+    // A9: the endpoint key is the authority of every object URL, so a
+    // converted node keyed by the stateKey the server passed makes exactly the
+    // key the old node made from the same pipe (the shared cases in
+    // testdata/contracts/state_key_cases.json; the Python half checks the
+    // conversion gives each case's stateKey); a node with none keys as before
+    Rig rig;
+    auto contents = file::fetchString(application::execDir() / "datasets" /
+                                      "state_key_cases.json");
+    REQUIRE(contents);
+    auto table = json::parse(*contents);
+    REQUIRE_NO_ERROR(table);
+
+    auto keyOf = [&](bool target, const json::Value &stateKey) {
+        auto node = rig.settings(target ? "target" : "source");
+        if (!stateKey.isNull()) node["stateKey"] = stateKey;
+        if (target) node["parameters"]["storePath"] = "alpha/exports";
+        if (!target) node["include"].append("alpha/docs");
+        auto job = Rig::taskOf(node);
+        auto config = job["config"];
+        auto service = config["service"];
+        auto endpoint =
+            target ? IServiceEndpoint::getTargetEndpoint(
+                         {.jobConfig = job,
+                          .taskConfig = config,
+                          .serviceConfig = service,
+                          .openMode = OPEN_MODE::TARGET})
+                   : IServiceEndpoint::getSourceEndpoint(
+                         {.jobConfig = job,
+                          .taskConfig = config,
+                          .serviceConfig = service,
+                          .openMode = OPEN_MODE::SOURCE});
+        REQUIRE_NO_ERROR(endpoint);
+        Text key;
+        REQUIRE_NO_ERROR((*endpoint)->getConfigSubKey(key));
+        return key;
+    };
+
+    size_t checked = 0;
+    for (const auto &one : (*table)["cases"]) {
+        if (one["service"].asString() != "azure" || one["stateKey"].isNull())
+            continue;
+        INFO(one["name"].asString());
+        const auto accountName = one["old"]["accountName"].asString();
+        const auto suffix = one["old"]["endpointSuffix"].asString();
+
+        REQUIRE(keyOf(false, one["stateKey"]) ==
+                oldBlobEndpointKey(SERVICE_MODE::SOURCE, accountName, suffix,
+                                   {}));
+        REQUIRE(keyOf(true, one["stateKey"]) ==
+                oldBlobEndpointKey(SERVICE_MODE::TARGET, accountName, suffix,
+                                   "alpha/exports"));
+        ++checked;
+    }
+    REQUIRE(checked >= 2);
+
+    // A node never converted keys by its account label and node, as before
+    REQUIRE(keyOf(false, {}) == _ts(Account, "/azure_1"));
+    REQUIRE(rig.proxy.requests().empty());
 }
 
 }  // namespace azure_test

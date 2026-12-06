@@ -39,7 +39,7 @@ ops stream, never to the next holder of the reused slot.
 
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ai.constants import CONST_BINDING_GRACE_SECONDS
 
@@ -217,6 +217,20 @@ class TraceOwners:
             self._live.pop(trace_id, None)
         for trace_id in [t for t, (o, _at) in self._released.items() if o.control_key == control_key]:
             self._released.pop(trace_id, None)
+
+    def opened_by(self, conn_id: Any) -> List[Tuple[str, TraceOwner]]:
+        """
+        The live trees one connection opened, as a session's end closes them (R324).
+
+        A snapshot, so the caller may release trees while it walks it.
+
+        Args:
+            conn_id: The opening connection's id (``TraceOwner.conn_id``).
+
+        Returns:
+            ``[(trace_id, owner)]`` for each live tree whose owner is that connection.
+        """
+        return [(trace_id, owner) for trace_id, owner in list(self._live.items()) if owner.conn_id == conn_id]
 
     def __len__(self) -> int:
         """The number of live trees."""

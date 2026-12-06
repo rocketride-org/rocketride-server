@@ -37,13 +37,13 @@ Transport is line-delimited JSON-RPC over stdin/stdout of a child process.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import threading
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from ai.common.child_environment import child_environment
 from hosting import is_shared_host
 
 if TYPE_CHECKING:
@@ -113,10 +113,11 @@ class McpStdioClient:
                 'The stdio MCP transport is not available on RocketRide Cloud. Use streamable-http or sse.'
             )
 
-        env = dict(os.environ)
-        env['PYTHONUNBUFFERED'] = '1'
-        if self._env:
-            env.update({k: str(v) for k, v in self._env.items()})
+        # The server inherits nothing else from the engine: the OS basics it needs to
+        # start and the pipelines' ROCKETRIDE_* namespace (child_environment), then the
+        # node's own env setting, which wins (a variable the server needs, AWS_PROFILE
+        # say, goes in that setting)
+        env = child_environment(self._env)
 
         self._proc = self._process.popen(
             [self._command, *self._args],

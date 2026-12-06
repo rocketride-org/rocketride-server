@@ -37,13 +37,12 @@
  * states instead of dead chrome.
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, ConfirmDialog, EmptyState, InputField, Modal, StatusBadge } from 'shell';
 import { DeleteVersionMark, PublishToDialog, ServingStateWord, VersionCardActions, VersionStateBadge, newestSubmittableOf, storeTargetOf, versionCardActionsOf } from 'shared/components/deploy';
 import type { IPublishTarget } from 'shared/components/deploy';
 import type { AppSummary, AppVersionInfo, BuildStatusTick, IAppBuilderHost, RungPin } from '../../../../types';
 import { pinStatusOf, versionBadgeOf } from '../../../../servingStatus';
-import { useDeveloperRegistration, withClaimRecheck } from '../../../useDeveloperRegistration';
 
 // =============================================================================
 // TYPES
@@ -281,17 +280,6 @@ const styles: Record<string, React.CSSProperties> = {
 	emptyWrap: {
 		padding: '10px 26px 30px',
 	},
-	pickBtn: {
-		padding: '4px 10px',
-		fontSize: 11.5,
-		fontWeight: 600,
-		background: 'var(--rr-brand)',
-		color: 'var(--rr-text-on-brand, #ffffff)',
-		border: '1px solid transparent',
-		borderRadius: 4,
-		cursor: 'pointer',
-		whiteSpace: 'nowrap',
-	},
 	// Per-pin soft-remove on the where-live rows.
 	liveRemove: {
 		padding: '3px 10px',
@@ -303,35 +291,6 @@ const styles: Record<string, React.CSSProperties> = {
 		borderRadius: 4,
 		cursor: 'pointer',
 		whiteSpace: 'nowrap',
-	},
-	// "Register as a developer" banner — shown until the org holds a developerId.
-	devBanner: {
-		margin: '14px 26px 0',
-		padding: '12px 16px',
-		border: '1px solid var(--rr-color-warning)',
-		borderRadius: 8,
-		background: 'rgba(232,185,49,0.10)',
-	},
-	devBannerText: {
-		fontSize: 12.5,
-		color: 'var(--rr-text-primary)',
-		lineHeight: 1.5,
-	},
-	devBannerRow: {
-		display: 'flex',
-		gap: 8,
-		marginTop: 10,
-		alignItems: 'center',
-	},
-	devInput: {
-		flex: '0 1 260px',
-		background: 'var(--rr-bg-input)',
-		border: '1px solid var(--rr-border)',
-		borderRadius: 4,
-		padding: '5px 10px',
-		fontSize: 12.5,
-		color: 'var(--rr-text-primary)',
-		fontFamily: 'var(--rr-font-mono, Consolas, monospace)',
 	},
 	devError: {
 		marginTop: 8,
@@ -445,17 +404,6 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 	// Failures from the dialog-less actions (publish/team/submit) — surfaced
 	// as a strip above the rail; cleared by the next action or a refresh.
 	const [actionError, setActionError] = useState('');
-	// Developer registration: '' = org not a developer yet; null = unknown/loading.
-	const [developerId, setDeveloperId] = useState<string | null>(null);
-	// The register form (shared with the New App wizard): claim the org's
-	// developer id slug (org.admin, self-service).
-	// A claim that timed out may still have landed, so a rejected claim re-reads
-	// the id: when the organization holds one now, the banner goes away.
-	const claimDeveloper = useMemo(() => {
-		const register = host.registerDeveloper;
-		return register ? withClaimRecheck(register, host.getDeveloperId, setDeveloperId) : undefined;
-	}, [host]);
-	const registration = useDeveloperRegistration(claimDeveloper, undefined, setDeveloperId);
 	// The server build ticker: registryVersion -> the current display word
 	// ('uploaded' → 'preparing' → 'installing' → …); '' from the server
 	// clears the entry (success — nothing left to say).
@@ -533,18 +481,6 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 	// landed, a binding was published/disabled/removed): re-fetch so the rail
 	// and the where-live serving states never go stale (#2461).
 	useEffect(() => host.subscribeDeployChanged?.(() => void refresh()), [host, refresh]);
-
-	// Load the org's developer id (null when the host can't report it — no banner).
-	useEffect(() => {
-		if (!host.getDeveloperId) {
-			setDeveloperId(null);
-			return;
-		}
-		void host
-			.getDeveloperId()
-			.then(setDeveloperId)
-			.catch(() => setDeveloperId(null));
-	}, [host]);
 
 	/** Deploy: open the stock message dialog (window.prompt is unavailable in
 	 * the webview). The snapshot itself happens in confirmDeploy. */
@@ -761,20 +697,6 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 				</div>
 			) : (
 				<>
-					{host.registerDeveloper && !readOnly && developerId === '' && (
-						<div style={styles.devBanner}>
-							<div style={styles.devBannerText}>
-								<strong>Register as a developer to deploy apps.</strong> Every app id is <code>&lt;developerId&gt;.&lt;name&gt;</code>. Claim your organization&rsquo;s developer id (letters and underscores only) to publish under your own namespace.
-							</div>
-							<div style={styles.devBannerRow}>
-								<input style={styles.devInput} placeholder="developer id (e.g. acme_labs)" value={registration.slug} onChange={(e) => registration.setSlug(e.target.value)} />
-								<button style={styles.pickBtn} disabled={registration.busy || !registration.slug.trim()} onClick={() => void registration.submit()}>
-									{registration.busy ? 'Registering…' : 'Register'}
-								</button>
-							</div>
-							{registration.error ? <div style={styles.devError}>{registration.error}</div> : null}
-						</div>
-					)}
 					{/* Deployed versions rail */}
 					<div style={styles.sectLabel}>
 						Deployed versions

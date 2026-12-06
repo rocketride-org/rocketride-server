@@ -24,22 +24,31 @@
 """
 Pipeline billing hooks called by C++ rocketlib at well-defined lifecycle points.
 
-These four functions are invoked by the C++ engine at task/object boundaries.
-Their signatures must not change (they are part of the C++/Python contract).
+These four functions are invoked by the C++ engine at task/object boundaries,
+through the objects the package hands it once (``engLib._bindMetrics``);
+their signatures must not change without ``pipe.global.cpp`` (they are part
+of the C++/Python contract). They are private (R389): the
+first wipes every figure on the engine and the last closes every request
+tree, so node code that called them would leave the work booked after
+unpaid. Node code shares the process and can still reach a private name;
+node review is the boundary for that.
 
 Lifecycle::
 
-    taskMetricsBegin(taskId)                       # once per task
-        taskMetricsObjectBegin(taskId, pipe_id, obj)   # once per object per pipe; the first emits the starting snapshot
+    _taskMetricsBegin(taskId)                          # once per task
+        _taskMetricsObjectBegin(taskId, pipe_id, obj)  # once per object per pipe; the first emits the starting snapshot
         ... node processes the object ...
-        taskMetricsObjectEnd(taskId, pipe_id, obj)     # emits >MET* snapshot
-    taskMetricsEnd(taskId)                         # emits final >MET* snapshot
+        _taskMetricsObjectEnd(taskId, pipe_id, obj)    # emits >MET* snapshot
+    _taskMetricsEnd(taskId)                            # emits final >MET* snapshot
 
 The ``>MET*`` protocol emits cumulative metric snapshots to stdout via
-``rocketlib.monitorMetrics``.  The parent process (``TaskMetrics``) replaces
-its previous snapshot on each report — values are running totals.
+``rocketlib.monitorMetrics()``: the engine builds the snapshot itself
+(``_metrics._build_snapshot``, bound once), writes it, and only then marks it
+written (R389), so no caller hands it one and no unwritten one loses a tree.
+The parent process (``TaskMetrics``) replaces its previous snapshot on each
+report — values are running totals.
 
-Between ``taskMetricsBegin`` and ``taskMetricsEnd`` a snapshot also goes out
+Between ``_taskMetricsBegin`` and ``_taskMetricsEnd`` a snapshot also goes out
 every ``CONST_BILLING_REPORT_INTERVAL`` seconds while a request is open, so a
 long request (one object for minutes, a child process still running) reaches
 the parent's billing report without waiting for its object to end. Each
@@ -51,13 +60,17 @@ for the engine's CPU, so startup is never charged.
 import threading
 from typing import Optional
 
-from rocketlib import Entry, debug, monitorMetrics
-from rocketlib.process import CHILDREN, ENGINE_POOLS
+from rocketlib import Entry, debug
+from rocketlib import monitorMetrics as _monitor
+from rocketlib.process import _CHILDREN, _ENGINE_POOLS
 
 from ai.constants import CONST_BILLING_REPORT_INTERVAL
 
 from .cpu import EngineCpuReader
-from .metrics import metrics
+
+# The engine's own reference, taken at import: rebinding a public name
+# redirects nothing the hooks book or send (R389)
+from .metrics import metrics as _metrics
 
 
 # ============================================================================
@@ -66,7 +79,7 @@ from .metrics import metrics
 
 
 class _PeriodicReport:
-    """A snapshot every ``interval`` seconds while a request tree is open, on a thread of its own."""
+    """A snapshot every ``interval`` seconds while a request tree is not yet delivered, on a thread of its own."""
 
     def __init__(self, interval: float) -> None:
         """
@@ -99,21 +112,20 @@ class _PeriodicReport:
 
     def _run(self, stop: threading.Event) -> None:
         """
-        Send a snapshot each interval while a request tree is open, until stopped.
+        Send a snapshot each interval while a request tree is open or not yet delivered, until stopped.
 
         Args:
             stop: Set to end the loop.
         """
         while not stop.wait(self._interval):
-            # Nothing is open: the object-end snapshots already carry everything
-            if not metrics.has_open_traces():
+            # Every tree delivered: the object-end snapshots already carried
+            # everything. A closed tree whose snapshot failed is sent again here
+            if not _metrics._has_undelivered_traces():
                 continue
             try:
                 # The linked child processes' CPU so far, booked to their requests
-                CHILDREN.sample()
-                report = metrics.report()
-                if report:
-                    monitorMetrics(report)
+                _CHILDREN.sample()
+                _monitor()
             except Exception as e:
                 # A snapshot that fails is retried by the next one
                 debug(f'[metrics] Periodic snapshot failed: {e}')
@@ -126,7 +138,7 @@ _periodic = _PeriodicReport(CONST_BILLING_REPORT_INTERVAL)
 # STARTING SNAPSHOT
 # ============================================================================
 
-#: Set once the task's starting snapshot has gone out (taskMetricsBegin clears it)
+#: Set once the task's starting snapshot has gone out (_taskMetricsBegin clears it)
 _started = threading.Event()
 _start_lock = threading.Lock()
 
@@ -147,9 +159,7 @@ def _send_start_snapshot() -> None:
         if _started.is_set():
             return
         try:
-            report = metrics.report()
-            if report:
-                monitorMetrics(report)
+            _monitor()
         except Exception as e:
             # The object runs regardless; the parent then starts from the next snapshot
             debug(f'[metrics] Starting snapshot failed: {e}')
@@ -162,7 +172,7 @@ def _send_start_snapshot() -> None:
 # ============================================================================
 
 
-def taskMetricsBegin(taskId: str):
+def _taskMetricsBegin(taskId: str):
     """
     Signal beginning of a task in a pipeline.
 
@@ -174,13 +184,13 @@ def taskMetricsBegin(taskId: str):
         taskId: Unique identifier for the task.
     """
     # Clear any leftover state from a previous task
-    metrics.reset()
-    metrics.set_engine_reader(EngineCpuReader())
+    _metrics._reset()
+    _metrics._set_engine_reader(EngineCpuReader())
     _started.clear()
     _periodic.start()
 
 
-def taskMetricsObjectBegin(taskId: str, pipe_id: int, obj: Entry):
+def _taskMetricsObjectBegin(taskId: str, pipe_id: int, obj: Entry):
     """
     Signal beginning of an object in a pipeline.
 
@@ -197,10 +207,10 @@ def taskMetricsObjectBegin(taskId: str, pipe_id: int, obj: Entry):
     _send_start_snapshot()
 
     # Count each object entering the pipeline
-    metrics.counter('requests', 1)
+    _metrics._count_engine('requests', 1)
 
 
-def taskMetricsObjectEnd(taskId: str, pipe_id: int, obj: Entry):
+def _taskMetricsObjectEnd(taskId: str, pipe_id: int, obj: Entry):
     """
     Signal end of an object in a pipeline.
 
@@ -213,15 +223,12 @@ def taskMetricsObjectEnd(taskId: str, pipe_id: int, obj: Entry):
         pipe_id: Pipe instance identifier.
         obj: The rocketlib Entry that was processed.
     """
-    # Build a cumulative snapshot of all metrics collected so far
-    report = metrics.report()
-
-    # Emit to parent process via the >MET* stdout protocol
-    if report:
-        monitorMetrics(report)
+    # Emit a cumulative snapshot of all metrics collected so far to the
+    # parent process via the >MET* stdout protocol (the engine reads it)
+    _monitor()
 
 
-def taskMetricsEnd(taskId: str):
+def _taskMetricsEnd(taskId: str):
     """
     Signal end of a task in a pipeline.
 
@@ -240,13 +247,11 @@ def taskMetricsEnd(taskId: str):
     # processes' CPU so far included; every tree goes out closed, a tree
     # a still-running child holds open included
     # The engine pools end with the engine: their items close (processes end) first
-    ENGINE_POOLS.close()
-    CHILDREN.sample()
-    metrics.close_all_traces()
+    _ENGINE_POOLS.close()
+    _CHILDREN.sample()
+    _metrics._close_all_traces()
     # A new reader walks the process tree at once: the final snapshot carries
     # the children's CPU up to now, not as of the last walk (up to a second
     # earlier), which no later snapshot could bring
-    metrics.set_engine_reader(EngineCpuReader())
-    report = metrics.report()
-    if report:
-        monitorMetrics(report)
+    _metrics._set_engine_reader(EngineCpuReader())
+    _monitor()

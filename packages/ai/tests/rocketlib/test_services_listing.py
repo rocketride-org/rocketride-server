@@ -130,6 +130,7 @@ def test_a_credentials_block_that_references_a_shared_type_is_listed_with_the_ty
 
     assert block['type'] == 'qdrant' and block['scopes'] == [{'field': 'collection'}]
     assert block['label'] == 'Qdrant' and block['origin'] == '$url'
-    assert [field['path'] for field in block['properties']] == ['url', 'apikey', 'scopes']
-    assert block['auth'] == [{'type': 'header', 'name': 'api-key', 'value': '$apikey'}]
-    assert block['allow'] == [{'url': '^/collections/($scopes)(/|$)'}]
+    assert [field['path'] for field in block['properties']] == ['url', 'apikey', 'scopes', 'caCertificate']
+    assert block['auth'] == [{'type': 'header', 'name': 'api-key', 'value': '$apikey', 'optional': True}]
+    # its collections, and the root a version check reads (R121 A1)
+    assert block['allow'] == [{'url': '^/collections/($scopes)(/|$)'}, {'method': 'GET', 'url': '^/$'}]

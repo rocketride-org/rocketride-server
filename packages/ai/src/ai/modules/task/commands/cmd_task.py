@@ -840,6 +840,10 @@ class TaskCommands(DAPConn):
                 # again). A finished or stopping run is not surfaced.
                 engine_state = control.engine_state
                 if engine_state != 'stopped' or control.dormant:
+                    # Where the run lives, from the one source every list
+                    # reads (TaskControl.run_identity), so this row, a task
+                    # event and a running-snapshot row never disagree
+                    identity = control.run_identity()
                     tasks.append(
                         {
                             'name': name,
@@ -870,9 +874,18 @@ class TaskCommands(DAPConn):
                             # dev run). Clients pass them back unchanged.
                             'owner': control.owner,
                             'audience': control.audience,
-                            # The pinned version of a pinned run (C.36): its
-                            # own monitor key and log stream; None otherwise
-                            'version': control.pinned_version,
+                            # The rung that serves the run, the registry
+                            # version it SERVES (None on a spec run) and
+                            # whether the caller pinned that version (a `:N`
+                            # call), with ONE meaning here, on every task
+                            # event and on a running-snapshot row. A pinned
+                            # run's own monitor key and log stream (C.36)
+                            # take `version` only where `pinned` is true: an
+                            # unpinned run's version names no stream of its
+                            # own
+                            'rung': identity.get('rung', ''),
+                            'version': identity.get('version'),
+                            'pinned': bool(identity.get('pinned', False)),
                             # The source only where the caller may read it (R176)
                             'pipeline': control.pipeline if self._reads_source(control) else None,
                         }

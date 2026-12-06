@@ -286,6 +286,28 @@ export interface WatchStatus {
 	reason?: string;
 }
 
+/** What a place shows while the agent uses its own copy of an app. */
+export interface AgentWatching {
+	/** The app's display name. */
+	readonly appName: string;
+}
+
+/**
+ * One place in the builder that can show the agent's copy of an app while the agent uses it: the Design
+ * preview area of an app, or a chat's live view. The host decides what shows where; the place lends an
+ * element, draws its label, and takes the clicks (the copy drawn over it takes none).
+ */
+export interface AgentWatchPlace {
+	/** Hears every change to what this place shows. Returns unsubscribe. */
+	subscribe(listener: () => void): () => void;
+	/** What to show here now, or null for nothing. The same object while unchanged (useSyncExternalStore). */
+	watching(): AgentWatching | null;
+	/** Lends the element the copy is drawn over; the host follows its size and position. Returns unregister. */
+	register(el: HTMLElement): () => void;
+	/** "Back to your preview": stops showing the current copy here for the rest of the agent's turn. */
+	dismiss(): void;
+}
+
 /** One server build-status ticker word for a version ('' = clear). */
 export interface BuildStatusTick {
 	/** The registry version the word belongs to. */
@@ -349,6 +371,8 @@ export interface IAppBuilderHost {
 	subscribeDeployChanged?: (listener: () => void) => () => void;
 	/** Reload the preview surface. */
 	reloadPreview?: () => void;
+	/** The agent's copy of this app, shown over the Design preview while the agent uses it. Absent: nothing shows. */
+	agentWatch?: AgentWatchPlace;
 	/**
 	 * Toggle session inheritance for the preview (the "Inherit Auth"
 	 * checkbox). Inheriting hands the HOST's signed-in session to the
@@ -374,6 +398,14 @@ export interface IAppBuilderHost {
 	getPref?: (key: string) => unknown;
 	/** Persist an App Builder UI preference to per-workspace storage. */
 	setPref?: (key: string, value: unknown) => void;
+	/**
+	 * Hears every change to the App Builder UI prefs, from this screen or from any other writer of the
+	 * app's partition; getPref has the new values. Hosts without live prefs leave it out, and the screen
+	 * reads its prefs once.
+	 *
+	 * @returns The unsubscribe.
+	 */
+	subscribePrefs?: (listener: () => void) => () => void;
 
 	// ── Deploy ───────────────────────────────────────────────────────────
 	/** List deployed immutable versions, newest first. */
@@ -407,12 +439,6 @@ export interface IAppBuilderHost {
 	 * build worker stores beside the version's artifacts ('' = no log).
 	 * The Deploy card's "failed" badge opens it. */
 	loadBuildLog?: (version: number) => Promise<string>;
-	/** The org's registered developer id ('' = not a developer yet). Deploying
-	 * attaches it to the app's slug: the registry name is `<developerId>.<slug>`. */
-	getDeveloperId?: () => Promise<string>;
-	/** Claim the org's developer id slug (org.admin, self-service — letters and
-	 * underscore only). Returns the assigned slug. */
-	registerDeveloper?: (developerId: string) => Promise<string>;
 
 	// ── Dashboard ────────────────────────────────────────────────────────
 	/** Load the app's full deployment history, oldest first — the ONE fetch
@@ -488,9 +514,10 @@ export interface NewAppIdentity {
 	workspaceOpen: boolean;
 	/** Folder names already in the scaffold target — used for live collision validation. */
 	existingFolders: string[];
-	/** True when the org has no developer id yet and this host can claim one
-	 *  from the wizard (host.appdev.registerDeveloper). Omitted = no form. */
-	canRegisterDeveloper?: boolean;
+	/** True when the host KNOWS the org has no developer id yet (the lookup
+	 *  answered none): the wizard says an org admin registers it on the page
+	 *  RocketRide opens with. Omitted = the id is set, or not known. */
+	developerIdMissing?: boolean;
 	/** The host could not confirm the org's developer id (the lookup failed);
 	 *  the wizard says so in the Developer ID row. Creating the app does not
 	 *  wait on it: the files carry the slug. */

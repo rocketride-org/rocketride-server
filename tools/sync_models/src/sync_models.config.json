@@ -439,10 +439,9 @@
 				["MiniMax-M2.5-highspeed", "2026-10-09"],
 				["MiniMax-M2.7", "2026-10-09"],
 				["MiniMax-M2.7-highspeed", "2026-10-09"],
-				["MiniMax-M3", "2026-10-09"],
-				["MiniMaxAI/MiniMax-M2", "2026-10-09"],
-				["MiniMaxAI/MiniMax-M2.5", "2026-10-09"],
-				["MiniMaxAI/MiniMax-M2.7", "2026-10-09"]
+				["MiniMax-M3", "2026-10-09"]
+				// The MiniMaxAI/* (Hugging Face) branches are gone: the node reaches MiniMax's
+				// own API only, and a pipe saved on one is refused when it is converted (E3a)
 			],
 			"token_limit_overrides": {
 				// MiniMax's /v1/models endpoint doesn't return context_window. Lock every
@@ -473,12 +472,8 @@
 			"auth_header": "Authorization",
 			"auth_prefix": "Bearer",
 			"smoke_test": "chat",
-			// kimi.py refuses to start a profile whose serverbase is empty. In the B6 format
-			// serverbase is a leaf every branch shares (default: this URL), and a new branch
-			// is written from its token constants alone, so this never reaches the file (R271).
-			"extra_profile_fields": {
-				"serverbase": "https://api.moonshot.ai/v1"
-			},
+			// No extra profile fields: the node reaches Moonshot on a moonshot connection,
+			// which holds the key and the region, so a profile carries neither (E3a)
 			"model_filter": {
 				"include_prefixes": ["kimi-", "moonshot-"],
 				"exclude_prefixes": [],
@@ -510,11 +505,8 @@
 			// three this node serves. A keyless run could only add that foreign ID, so the
 			// provider is synced through its own API alone (see llm_gmi_cloud).
 			"require_api_key": true,
-			// Every seeded profile carried the endpoint. In the B6 format it is a leaf every
-			// branch shares (default: this URL), so this never reaches the file (R271).
-			"extra_profile_fields": {
-				"serverbase": "https://qianfan.baidubce.com/v2"
-			},
+			// No extra profile fields: the node reaches Qianfan on a qianfan connection,
+			// which holds the key and the region, so a profile carries neither (E3a)
 			"model_filter": {
 				"include_prefixes": ["ernie-"],
 				"exclude_prefixes": [],
@@ -548,11 +540,9 @@
 			"auth_header": "Authorization",
 			"auth_prefix": "Bearer",
 			"smoke_test": "chat",
-			// Every seeded profile carried the endpoint. In the B6 format it is a leaf every
-			// branch shares (default: this URL), so this never reaches the file (R271).
-			"extra_profile_fields": {
-				"serverbase": "https://api.z.ai/api/paas/v4"
-			},
+			// No extra profile fields: the node reaches Z.ai on a zai connection, which
+			// holds the key and the region (its API path included), so a profile carries
+			// neither (E3a)
 			"model_filter": {
 				"include_prefixes": ["glm-"],
 				"exclude_prefixes": [],
@@ -612,16 +602,10 @@
 			// another host serves says nothing about this one. So "openai/gpt-oss-*" — an
 			// open-weight family, not the API models — is deliberately not listed here.
 			"vendor_proxy_prefixes": ["openai/gpt-3", "openai/gpt-4", "openai/gpt-5", "openai/o1", "openai/o3", "openai/o4", "anthropic/claude-", "google/gemini-"],
-			// gmi_cloud.py refuses to start a profile whose serverbase is empty, and the
-			// field carries no default, so a new profile has to bring the endpoint itself.
-			// The shared one is the right value: discovery smoke-tests every new model
-			// against it, so a model that reaches the catalogue is one that answers there.
-			// A deploy-on-demand model still needs the console URL, entered per pipeline.
-			// In the B6 format each branch supplies its own serverbase, which the sync does
-			// not write: it holds a new GMI model for a human to add instead (R271).
-			"extra_profile_fields": {
-				"serverbase": "https://api.gmi-serving.com/v1"
-			},
+			// No extra profile fields: the node reaches GMI Cloud on a gmi connection, whose
+			// endpoint host (the serverless api or a dedicated deployment) is the
+			// connection's, so a profile carries neither the key nor an endpoint (E3a).
+			// Discovery still smoke-tests a new model against the serverless API.
 			"model_filter": {
 				"include_prefixes": ["meta-llama/", "Qwen/", "deepseek-ai/", "moonshotai/", "zai-org/", "MiniMaxAI/", "openai/", "anthropic/", "google/"],
 				"exclude_prefixes": [],
