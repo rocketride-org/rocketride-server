@@ -101,6 +101,37 @@ private:
     int m_level;
 };
 
+//-------------------------------------------------------------------------
+/// @details
+///		The innermost chain mark of the calling thread (InChain); each mark
+///		links the one it nests in. Marks live on their thread's stack, so
+///		they end in the reverse of the order they began
+//-------------------------------------------------------------------------
+static thread_local InChain *t_innermostChain = nullptr;
+
+InChain::InChain(const ServicePipe &pipe, Kind kind) noexcept
+    : m_pipe(pipe.get()), m_outer(t_innermostChain) {
+    // A driver counts the thread in on the pipe only as its outermost mark
+    // of it (R392): nested in a call through a handle, the call is counted
+    // in flight already; nested in another driver's mark, the thread is in
+    if (pipe && kind == Kind::Driver && !isInside(pipe.get())) {
+        pipe->driving.fetch_add(1);
+        m_driving = pipe;
+    }
+    t_innermostChain = this;
+}
+
+InChain::~InChain() noexcept {
+    t_innermostChain = m_outer;
+    if (m_driving) m_driving->driving.fetch_sub(1);
+}
+
+bool InChain::isInside(const IServiceFilterInstancePipe *pipe) noexcept {
+    for (auto *mark = t_innermostChain; mark; mark = mark->m_outer)
+        if (mark->m_pipe == pipe) return true;
+    return false;
+}
+
 /**
  * @brief Invokes all bound service filter instances for the given method.
  *
@@ -130,11 +161,23 @@ Error Binder::callMethods(
     // level
     auto &pipe = pThis->m_pInstance->pipe;
 
+    // The binding this call runs for is current on this thread while it
+    // runs (R396): the C++ egress clients (the S3 and Azure blob signers,
+    // the CONNECT tunnel) name it on every request the call's nodes make,
+    // so the proxy uses a label only inside its own control's request. A
+    // nested call on the same pipe makes the same binding current again
+    egress::BindingScope bindingScope{pipe->binding()};
+
     // Recursion guard: a node that re-enters its own pipe (a sub-pipeline
     // calling itself) nests here once per level. Past the limit the call
     // fails like a node error - the entry carries the code so the caller
     // sees it in the pipe result - and the callback is never invoked.
     BindDepthGuard depth{pipe->bindDepth};
+
+    // This thread is inside the pipe's chain until the lane returns: a node
+    // called from here that puts the pipe back is refused (R367)
+    InChain inChain{pipe, InChain::Kind::Driver};
+
     if (depth.exceeded()) {
         ccode = APERR(Ec::Recursion, "Pipeline binding depth exceeded",
                       filter::pipe::CONST_MAX_BIND_DEPTH, methodName);

@@ -74,8 +74,9 @@ from ai.account.pipe_deploy import listing_of
 from ai.common.dap import TransportBase
 from ai.common.list_rows import paginate_rows
 
-from .cmd_deploy import _DeployBase
+from .cmd_deploy import _DEPLOY_DONE_SESSION_CHANGED, _RUN_SESSION_CHANGED, _DeployBase
 from ..task_control import DeploymentRef, unattended_attribution
+from ..types import session_standing
 
 
 def _names_a_team(root_text: str) -> bool:
@@ -122,6 +123,24 @@ def _validate_schedule(schedule: str) -> None:
     raise ValueError(
         f'Invalid schedule {schedule!r}. Expected "manual", a cron preset (@hourly etc.), or a 5-field cron expression.'
     )
+
+
+def _pipeline_name(pipeline: Any) -> str:
+    """
+    A pipeline's display name: its own ``name``, trimmed, or '' when it has none.
+
+    The interfaces body carries it so every front end names the agent the
+    way the pipeline file does (as an app's manifest names the app), never
+    by its id.
+
+    Args:
+        pipeline: The pipeline spec (a live control's, or a pinned artifact).
+
+    Returns:
+        The name, or ''.
+    """
+    name = pipeline.get('name') if isinstance(pipeline, dict) else None
+    return name.strip() if isinstance(name, str) else ''
 
 
 # =============================================================================
@@ -292,7 +311,7 @@ class DeployPipeCommands(_DeployBase):
         # pointer must never carry this session's org beside the next
         # session's dev team or actor
         billing_team = self._billing_team_of(team_id)
-        epoch, actor = self._session_snapshot()
+        standing, actor = self._session_snapshot()
 
         # The store takes the app door's gate (plan 10.1): only an approved
         # version where the server reviews; where it has no reviewer (OSS)
@@ -300,7 +319,7 @@ class DeployPipeCommands(_DeployBase):
         if team_id == PUBLIC_AUDIENCE:
             await self._require_store_publishable(org_id, project_id, version)
 
-        self._require_same_session(epoch)
+        self._require_same_session(standing)
         dep = await account.deployments_deploy(org_id, team_id, project_id, version, actor, billing_team)
         self._scheduler.sync(org_id, dep)
         await account.audit(
@@ -311,7 +330,7 @@ class DeployPipeCommands(_DeployBase):
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'deploy')
-        self._require_same_session(epoch)
+        self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=self._describe(dep))
 
     # =========================================================================
@@ -332,7 +351,7 @@ class DeployPipeCommands(_DeployBase):
         # first await, and the rows go back only to that session (R314): a
         # second `auth` during the query never filters this org's rows by the
         # next session's teams, nor receives them
-        epoch = getattr(self, '_session_epoch', 0)
+        standing = session_standing(getattr(self, '_account_info', None))
         if args.get('teamId'):
             team_id = self._visible_team_ref(args)
             deployments = await account.deployments_list(org_id, team_id)
@@ -354,7 +373,7 @@ class DeployPipeCommands(_DeployBase):
             deployments = await account.deployments_list(org_id, None)
             if visible is not None:
                 deployments = [d for d in deployments if d.get('teamId') in visible]
-        self._require_same_session(epoch)
+        self._require_same_session(standing)
         deployments = [self._describe(d) for d in deployments]
         # Standard list-API envelope ({rows,total,page,pageSize}): rows are
         # already materialized (bounded per-org), so the shared in-Python
@@ -391,7 +410,7 @@ class DeployPipeCommands(_DeployBase):
         team_id = self._require_team(args, 'task.control')
         org_id = self._org_id()
         # One session's org and actor (R314): the audit row names who flipped it
-        epoch, actor = self._session_snapshot()
+        standing, actor = self._session_snapshot()
 
         dep = await account.deployments_set_state(org_id, team_id, project_id, state, actor)
         self._scheduler.sync(org_id, dep)
@@ -403,7 +422,7 @@ class DeployPipeCommands(_DeployBase):
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, state)
-        self._require_same_session(epoch)
+        self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=self._describe(dep))
 
     async def _deploy_disable(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -444,7 +463,7 @@ class DeployPipeCommands(_DeployBase):
         team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
         # One session's org and actor, before the artifact check awaits (R314)
-        epoch, actor = self._session_snapshot()
+        standing, actor = self._session_snapshot()
 
         # The source must exist in the deployed artifact — a schedule for a
         # phantom source would fail on every tick.
@@ -464,7 +483,7 @@ class DeployPipeCommands(_DeployBase):
 
         # The paused flag is NOT part of this call: editing cron/ttl keeps
         # it, and schedule_pause/schedule_resume own flipping it.
-        self._require_same_session(epoch)
+        self._require_same_session(standing)
         dep = await account.deployments_schedule_set(org_id, team_id, project_id, source_id, cron, actor, ttl)
         self._scheduler.sync(org_id, dep)
         await account.audit(
@@ -475,7 +494,7 @@ class DeployPipeCommands(_DeployBase):
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'schedule')
-        self._require_same_session(epoch)
+        self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=self._describe(dep))
 
     async def _set_schedule_paused(
@@ -493,13 +512,13 @@ class DeployPipeCommands(_DeployBase):
         team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
         # One session's org and actor, before the resumable check awaits (R314)
-        epoch, actor = self._session_snapshot()
+        standing, actor = self._session_snapshot()
 
         # A schedule its source no longer takes stays paused
         if not paused:
             await self._require_resumable(org_id, team_id, project_id, source_id)
 
-        self._require_same_session(epoch)
+        self._require_same_session(standing)
         dep = await account.deployments_schedule_set_paused(org_id, team_id, project_id, source_id, paused, actor)
         self._scheduler.sync(org_id, dep)
         await account.audit(
@@ -512,7 +531,7 @@ class DeployPipeCommands(_DeployBase):
         await self._notify_deploy_changed(
             org_id, team_id, project_id, 'schedule_pause' if paused else 'schedule_resume'
         )
-        self._require_same_session(epoch)
+        self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=self._describe(dep))
 
     async def _deploy_source_config(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -534,12 +553,12 @@ class DeployPipeCommands(_DeployBase):
         org_id = self._org_id()
 
         # One session's org and actor, before the artifact check awaits (R314)
-        epoch, actor = self._session_snapshot()
+        standing, actor = self._session_snapshot()
 
         # Same artifact-membership guard as schedule_set (shared argument).
         await self._require_source_in_artifact(org_id, team_id, project_id, source_id)
 
-        self._require_same_session(epoch)
+        self._require_same_session(standing)
         dep = await account.deployments_source_config_set(
             org_id, team_id, project_id, source_id, trace_level, debug_out, actor
         )
@@ -557,7 +576,7 @@ class DeployPipeCommands(_DeployBase):
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'source_config')
-        self._require_same_session(epoch)
+        self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=self._describe(dep))
 
     async def _deploy_schedule_pause(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -593,7 +612,7 @@ class DeployPipeCommands(_DeployBase):
         # One session's org and actor, before the first await (R314): the run
         # starts only while that session is the connection's, and its audit
         # row names who fired it
-        epoch, actor = self._session_snapshot()
+        standing, actor = self._session_snapshot()
 
         # The deployment must exist and be runnable — a disabled or errored
         # deployment must not run "just this once" through the back door.
@@ -647,7 +666,7 @@ class DeployPipeCommands(_DeployBase):
             # The artifact, the listing and the source check awaited: a
             # session replaced meanwhile is refused here, nothing started and
             # the reservation released below
-            self._require_same_session(epoch)
+            self._require_same_session(standing)
             key = await start_server_task_as_team(
                 self._server,
                 pipeline,
@@ -679,7 +698,7 @@ class DeployPipeCommands(_DeployBase):
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'run')
-        self._require_same_session(epoch)
+        self._require_same_session(standing, done=_RUN_SESSION_CHANGED)
         # The client gets the CONTROL ID in the token slot, the address beside
         # it, like every other starter (plan section 1): terminate, status and
         # the data verbs name the run by that id
@@ -778,7 +797,7 @@ class DeployPipeCommands(_DeployBase):
             raise PermissionError('Not authenticated')
         # The resolution is for this session: one replaced while it awaits
         # (a second `auth`) gets no permission check and no map (R314)
-        epoch = getattr(self, '_session_epoch', 0)
+        standing = session_standing(getattr(self, '_account_info', None))
         refuse_team_option(args)
 
         # Step 2: THE decision every name call makes (TaskServer.resolve_target
@@ -791,10 +810,10 @@ class DeployPipeCommands(_DeployBase):
         # Nothing has to be running on any rung; no rung answering is
         # TASK_NOT_REGISTERED.
         resolution = await self._server.resolve_target(account_info, address, 'task.data', mode=RESOLVE_READ)
-        self._require_same_session(epoch)
+        self._require_same_session(standing)
         if resolution.pin is None:
             body = await self._interfaces_of_control(resolution.control)
-            self._require_same_session(epoch)
+            self._require_same_session(standing)
             return self.build_response(request, body=body)
         parsed = resolution.target.address
         pipe_address = build_address(parsed.developer_id, parsed.pipe_id)
@@ -820,9 +839,12 @@ class DeployPipeCommands(_DeployBase):
             'sources': sources,
             'parameters': describe_parameters(resolution.artifact),
         }
+        name = _pipeline_name(resolution.artifact)
+        if name:
+            body['name'] = name
         if pin.rung == 'team':
             body['teamId'] = deployment.team
-        self._require_same_session(epoch)
+        self._require_same_session(standing)
         return self.build_response(request, body=body)
 
     async def _interfaces_of_control(self, control: Any) -> Dict[str, Any]:
@@ -833,7 +855,7 @@ class DeployPipeCommands(_DeployBase):
             control: The resolved control.
 
         Returns:
-            ``{address, rung, version: None, teamId?, interfaces, sources,
+            ``{address, rung, version: None, name?, teamId?, interfaces, sources,
             parameters}`` — a live run has no registry version to report.
         """
         from .. import services_catalog
@@ -842,21 +864,29 @@ class DeployPipeCommands(_DeployBase):
 
         from ..interfaces import pipe_interfaces, pipe_sources
 
+        # ONE reading of the control, before anything awaits: a restart may
+        # put another spec on the control while the catalog is being read
+        # below, and the answer must describe one spec throughout (its
+        # interfaces and sources from one, its name and parameters from
+        # another would be an agent that never existed)
         parsed = parse_address(control.address)
-        interfaces = await pipe_interfaces(
-            control.pipeline, parsed.developer_id, parsed.pipe_id, services_catalog.get_service
-        )
-        sources = await pipe_sources(
-            control.pipeline or {}, parsed.developer_id, parsed.pipe_id, services_catalog.get_service
-        )
+        pipeline = control.pipeline
+        rung = control.rung
+        owner_id = control.owner_id
+
+        interfaces = await pipe_interfaces(pipeline, parsed.developer_id, parsed.pipe_id, services_catalog.get_service)
+        sources = await pipe_sources(pipeline or {}, parsed.developer_id, parsed.pipe_id, services_catalog.get_service)
         body: Dict[str, Any] = {
             'address': build_address(parsed.developer_id, parsed.pipe_id),
-            'rung': control.rung,
+            'rung': rung,
             'version': None,
             'interfaces': interfaces,
             'sources': sources,
-            'parameters': describe_parameters(control.pipeline or {}),
+            'parameters': describe_parameters(pipeline or {}),
         }
-        if control.rung == 'team':
-            body['teamId'] = control.owner_id
+        name = _pipeline_name(pipeline)
+        if name:
+            body['name'] = name
+        if rung == 'team':
+            body['teamId'] = owner_id
         return body

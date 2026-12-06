@@ -287,21 +287,21 @@ def _iglobal(conn_config):
 
 def test_the_iglobal_builds_the_chat_on_the_nodes_connection(monkeypatch):
     account = {'provider': 'openai_compatible', 'node': 'llm_1'}
-    monkeypatch.setattr(gateway, '_gateway', _Gateway('http://127.0.0.1:7480/h/openai_compatible'))
+    gateway._test_gateway(_Gateway('http://127.0.0.1:7480/h/openai_compatible'))
     glb = _iglobal({'model': 'my-model', 'credential': account})
 
     glb.beginGlobal()
     chat = glb._chat
     glb.endGlobal()
 
-    assert gateway._gateway.accounts == [account]
+    assert gateway._installed().accounts == [account]
     assert chat._llm.openai_api_base == 'http://127.0.0.1:7480/h/openai_compatible'
     assert chat._http_client.is_closed and glb._chat is None
 
 
 def test_a_node_with_no_connection_is_refused(monkeypatch):
     """No connection was chosen, so the control's config carries none: no chat is built, with no key to fall back to."""
-    monkeypatch.setattr(gateway, '_gateway', _Gateway('http://127.0.0.1:7480/h/openai_compatible'))
+    gateway._test_gateway(_Gateway('http://127.0.0.1:7480/h/openai_compatible'))
     glb = _iglobal({'model': 'my-model'})
 
     with pytest.raises(GatewayError, match='no credential'):

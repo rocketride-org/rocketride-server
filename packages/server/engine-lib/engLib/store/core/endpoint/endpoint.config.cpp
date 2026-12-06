@@ -60,8 +60,12 @@ Error decryptParameters(json::Value &service) noexcept {
     auto plaintext = crypto::paramTokenDecrypt(*decoded);
     if (!plaintext) return plaintext.ccode();
 
-    // Parse the JSON
-    auto res = json::parse(plaintext->toTextView());
+    // Parse the JSON as plain DATA, never the vars subsystem: a secure value
+    // is returned exactly as stored. parse() expanded the decrypted content's
+    // %name% / $ENV[...] against this process's own environment, which
+    // parameter content must never reach. Twin of
+    // PipelineConfig::decryptSection, which parses the same way.
+    auto res = json::parseData(plaintext->toTextView());
     if (!res) return res.ccode();
     auto secureValues = *res;
 

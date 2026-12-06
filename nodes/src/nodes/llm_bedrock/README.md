@@ -19,13 +19,13 @@ characters, such as code, may count low.
 The node prepends a cross-region inference prefix to the model ID based on the
 configured AWS region: `eu.` for `eu*` regions, `apac.` for `ap*` regions, and `us.`
 otherwise (for example, `meta.llama3-3-70b-instruct-v1:0` becomes
-`us.meta.llama3-3-70b-instruct-v1:0` in `us-east-1`). The runtime client adds the
-prefix to every model ID; only the save-time probe leaves IDs that are ARNs or already
-carry a `us.` / `eu.` / `apac.` prefix untouched.
+`us.meta.llama3-3-70b-instruct-v1:0` in `us-east-1`). A model ID that is an ARN, or
+already names an inference profile (`us.`, `us-gov.`, `eu.`, `apac.`, `jp.`, `au.`,
+`ca.` or `global.`), is called as given, never prefixed a second time.
 
-When you save the node configuration, it is validated with a minimal live API call
-(`"Hi"`) against the selected model, so credential, model, and region problems surface
-immediately instead of at pipeline runtime.
+Saving the node checks only its settings (the model ID's shape and the token limits)
+and never calls AWS. Credential, model and region problems show on the pipeline's
+first call to the model.
 
 ## Lanes
 
@@ -80,8 +80,8 @@ provider-prefixed model ID (for example,
 (256,000 by default) and its output limit (4,096 when left empty; raise it for models
 that reason before answering). Bare model names without a provider prefix produce a
 save-time warning. The save-time check also accepts an ARN for a custom or provisioned
-model, but the runtime client prefixes every model ID with the region prefix, so an ARN
-does not reach Bedrock unchanged. See the
+model, which reaches Bedrock unchanged, as does an ID that already names an inference
+profile. See the
 [Bedrock model IDs reference](https://docs.aws.amazon.com/bedrock/latest/userguide/model-ids.html)
 for available identifiers.
 
@@ -112,11 +112,12 @@ Provide an AWS access key ID and secret access key with permission to invoke the
 Bedrock model in the configured region. Credentials are passed directly to the Bedrock
 client and are not persisted by the node.
 
-Save-time validation performs a minimal test invocation and reports provider errors
-verbatim. One gotcha: Bedrock returns a `ValidationException` (HTTP 400) when the
-**region** does not match your account or model availability, while incorrect keys
-surface as different error types. If you see a `ValidationException` during validation,
-verify the AWS region first.
+Saving the node does not call AWS, so the keys, the region and the model are first
+tried when the pipeline runs and calls the model; a failure is reported then. One
+gotcha: Bedrock returns a `ValidationException` (HTTP 400) when the **region** does
+not match your account or model availability, while incorrect keys surface as
+different error types. If the first run reports a `ValidationException`, verify the
+AWS region first.
 
 ---
 

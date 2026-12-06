@@ -37,9 +37,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
-
 from ai.egress import client, service
+
+from .prerequisite import missing
 
 #: The engine's egress reader, beside these tests in the repository.
 ENGINE_SOURCE = Path(__file__).resolve().parents[4] / 'server' / 'engine-lib' / 'engLib' / 'egress' / 'egress.cpp'
@@ -48,7 +48,7 @@ ENGINE_SOURCE = Path(__file__).resolve().parents[4] / 'server' / 'engine-lib' / 
 def _engine_listeners() -> list:
     """The names in the C++ ``Listeners`` array, in order."""
     if not ENGINE_SOURCE.is_file():
-        pytest.skip(f'the engine source is not beside these tests: no {ENGINE_SOURCE}')
+        missing(f'the engine source is not beside these tests: no {ENGINE_SOURCE}')
     text = ENGINE_SOURCE.read_text(encoding='utf-8')
     found = re.search(r'Listeners\s*\{([^}]*)\}', text)
     assert found, f'no Listeners array in {ENGINE_SOURCE}'

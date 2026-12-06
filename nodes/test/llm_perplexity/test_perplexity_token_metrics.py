@@ -56,7 +56,7 @@ _node = _load_node_module()
 
 
 def setup_function(_):
-    metrics.reset()
+    metrics._reset()
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +66,7 @@ def _no_backoff_sleep(monkeypatch):
 
 
 def _counters():
-    return metrics.report()['counters']
+    return metrics._take_snapshot()['counters']
 
 
 class _Result:

@@ -31,6 +31,7 @@ change would silently drop the team scope after a reconnect.
 
 import pytest
 
+from rocketride.core.dap_client import DAPClient
 from rocketride.mixins.events import EventMixin
 
 
@@ -148,3 +149,135 @@ async def test_remove_monitor_releases_the_scoped_subscription():
     assert len(shell.calls) == 2
     assert shell.calls[1]['teamId'] == 'team-1'
     assert shell.calls[1]['types'] == []
+
+
+# ---------------------------------------------------------------------------
+# A pinned run's version rides the key (a DVR session's monitor is one)
+# ---------------------------------------------------------------------------
+
+
+def test_round_trips_a_pinned_version_key():
+    key = {'project_id': 'p1', 'source': 's1', 'team_id': 't1', 'version': 3}
+    assert EventMixin._monitor_string_to_key(EventMixin._monitor_key_to_string(key)) == key
+
+
+def test_a_teams_bare_id_and_its_audience_spelling_are_one_entry():
+    """The server keeps one subscription for both spellings, so the registry does too."""
+    bare = EventMixin._monitor_key_to_string({'project_id': 'p1', 'source': 's1', 'team_id': 't1'})
+    audience = EventMixin._monitor_key_to_string({'project_id': 'p1', 'source': 's1', 'team_id': '=team/t1'})
+    assert bare == audience
+    # An org's audience has no second spelling and stays as it is
+    org = {'project_id': 'p1', 'source': 's1', 'team_id': '=org/o1'}
+    assert EventMixin._monitor_string_to_key(EventMixin._monitor_key_to_string(org)) == org
+
+
+@pytest.mark.asyncio
+async def test_the_holder_that_lets_go_first_does_not_unsubscribe_the_other_spelling():
+    shell = _ClientShell()
+    # A host's monitor names the team by its bare id; a DVR session names the same team by its audience
+    await shell.add_monitor({'project_id': 'p1', 'source': 's1', 'team_id': 't1'}, ['summary'])
+    await shell.add_monitor({'project_id': 'p1', 'source': 's1', 'team_id': '=team/t1'}, ['all'])
+    # One subscription, with both holders' types
+    assert sorted(shell.calls[1]['types']) == ['all', 'summary']
+    # The session lets go: the host's types stay subscribed, and no empty list is sent
+    await shell.remove_monitor({'project_id': 'p1', 'source': 's1', 'team_id': '=team/t1'}, ['all'])
+    assert shell.calls[2]['types'] == ['summary']
+
+
+@pytest.mark.asyncio
+async def test_a_connect_listener_that_ends_the_connection_ends_the_notification():
+    shell = _ClientShell()
+    shell._connect_subscribers = []
+    connected = [True]
+    shell.is_connected = lambda: connected[0]
+    heard = []
+
+    async def on_connected(info):
+        heard.append('caller')
+
+    shell._caller_on_connected = on_connected
+
+    def first():
+        heard.append('first')
+        # What a listener that closes the connection leaves behind
+        connected[0] = False
+
+    shell.subscribe_connected(first)
+    shell.subscribe_connected(lambda: heard.append('second'))
+    await shell.on_connected('info')
+    assert heard == ['first']
+
+
+@pytest.mark.asyncio
+async def test_the_caller_hears_a_disconnect_only_after_its_connect(monkeypatch):
+    shell = _ClientShell()
+    shell._connect_subscribers = []
+    shell._caller_connected = False
+    shell._caller_on_connected = None
+    heard = []
+
+    async def on_disconnected(reason, has_error):
+        heard.append(reason)
+
+    shell._caller_on_disconnected = on_disconnected
+
+    # The transport's own teardown, which this detached shell has nothing for
+    async def nothing(self, *args):
+        return None
+
+    monkeypatch.setattr(DAPClient, 'on_disconnected', nothing)
+
+    # A connection the caller was never told of: no disconnect either
+    await shell.on_disconnected('dropped before the connect', True)
+    assert heard == []
+    # Told of the connect, the caller hears its end, once
+    shell._caller_connected = True
+    await shell.on_disconnected('dropped', True)
+    await shell.on_disconnected('again', True)
+    assert heard == ['dropped']
+
+
+def test_a_listener_registered_twice_is_two_registrations_and_a_disposer_removes_its_own_once():
+    shell = _ClientShell()
+    shell._connect_subscribers = []
+    heard = []
+
+    def listener():
+        heard.append(1)
+
+    # Both registrations live at once: the same function is heard twice
+    first = shell.subscribe_connected(listener)
+    second = shell.subscribe_connected(listener)
+    for entry in list(shell._connect_subscribers):
+        entry()
+    assert heard == [1, 1]
+    # The first disposer, twice: it removes its own registration and never the other
+    first()
+    first()
+    heard.clear()
+    for entry in list(shell._connect_subscribers):
+        entry()
+    assert heard == [1]
+    second()
+    assert shell._connect_subscribers == []
+
+
+def test_a_pinned_key_and_the_published_versions_key_are_distinct_entries():
+    pinned = EventMixin._monitor_key_to_string({'project_id': 'p1', 'source': 's1', 'team_id': 't1', 'version': 3})
+    published = EventMixin._monitor_key_to_string({'project_id': 'p1', 'source': 's1', 'team_id': 't1'})
+    assert pinned != published
+
+
+def test_a_key_string_written_before_the_version_existed_still_parses():
+    assert EventMixin._monitor_string_to_key('p:["p1", "s1", null, "t1", ""]') == {
+        'project_id': 'p1',
+        'source': 's1',
+        'team_id': 't1',
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_keys_subscription_sends_its_version():
+    client = _ClientShell()
+    await client.add_monitor({'project_id': 'p1', 'source': 's1', 'team_id': '=team/t1', 'version': 3}, ['all'])
+    assert client.calls[-1] == {'projectId': 'p1', 'source': 's1', 'types': ['all'], 'teamId': '=team/t1', 'version': 3}

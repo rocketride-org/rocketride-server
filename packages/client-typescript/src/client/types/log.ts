@@ -261,6 +261,30 @@ export interface LogPlayItem {
 /** The `play()` callback. */
 export type LogPlayCallback = (item: LogPlayItem) => void;
 
+/**
+ * The state of a stream as of one position: what a view shows for that
+ * moment before any later event arrives.
+ */
+export interface LogSnapshot {
+	/** The position shown (epoch seconds; the wall clock for `'live'`). */
+	position: number;
+	/**
+	 * The full task-status snapshot at the position. Null when the stream
+	 * holds none there: it has never logged, or the position is before the
+	 * first status of the first run.
+	 */
+	status: Record<string, unknown> | null;
+}
+
+/**
+ * Items delivered to the `show()` callback: exactly ONE snapshot first (the
+ * state at the position shown), then every later event in order.
+ */
+export type LogShowItem = { snapshot: LogSnapshot; event?: undefined } | { event: LogEvent; snapshot?: undefined };
+
+/** The `show()` callback. */
+export type LogShowCallback = (item: LogShowItem) => void;
+
 /** Options for `client.log.segment()`. */
 export interface LogSegmentParams {
 	/** Byte offset to continue from (0 = segment start). */

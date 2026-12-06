@@ -10,6 +10,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any, Dict
 
+import httpx
+
 from rocketlib import IInstanceBase, tool_function
 
 from ai.common.utils import normalize_tool_input
@@ -44,6 +46,21 @@ class IInstance(IInstanceBase):
             top_k=settings.top_k,
             request_timeout=settings.request_timeout,
         )
+
+    def _client(self) -> httpx.Client:
+        """
+        The control's HTTP client on its Cognee connection at the egress proxy.
+
+        Returns:
+            The client ``IGlobal.beginGlobal`` built.
+
+        Raises:
+            CogneeRequestError: The control has no client (it was never started, or has ended).
+        """
+        client = self.IGlobal.client
+        if client is None:
+            raise cognee_client.CogneeRequestError('cognee: the Cognee client is not initialized')
+        return client
 
     @tool_function(
         input_schema={
@@ -83,7 +100,6 @@ class IInstance(IInstanceBase):
     def remember(self, args: Any) -> Dict[str, Any]:
         """Store plain text in the configured Cognee dataset."""
         args = normalize_tool_input(args, tool_name='remember')
-        cfg = self.IGlobal
         call = self._call_settings()
         text = _required_string(args, 'text', tool_name='remember')
         dataset = _dataset(args, call, tool_name='remember')
@@ -92,8 +108,7 @@ class IInstance(IInstanceBase):
             raise ValueError('cognee.remember: "run_in_background" must be a boolean')
 
         return cognee_client.remember(
-            cfg.base_url,
-            cfg.api_key,
+            self._client(),
             text=text,
             dataset=dataset,
             run_in_background=run_in_background,
@@ -139,7 +154,6 @@ class IInstance(IInstanceBase):
     def recall(self, args: Any) -> Dict[str, Any]:
         """Recall memory results while requesting references from Cognee."""
         args = normalize_tool_input(args, tool_name='recall')
-        cfg = self.IGlobal
         call = self._call_settings()
         query = _required_string(args, 'query', tool_name='recall')
         dataset = _dataset(args, call, tool_name='recall')
@@ -157,8 +171,7 @@ class IInstance(IInstanceBase):
         top_k = max(1, min(MAX_TOP_K, top_k))
 
         results = cognee_client.recall(
-            cfg.base_url,
-            cfg.api_key,
+            self._client(),
             query=query,
             dataset=dataset,
             search_type=search_type,
@@ -198,13 +211,11 @@ class IInstance(IInstanceBase):
     def memory_status(self, args: Any) -> Dict[str, Any]:
         """Return the normalized processing status for a Cognee dataset."""
         args = normalize_tool_input(args, tool_name='memory_status')
-        cfg = self.IGlobal
         call = self._call_settings()
         dataset = _dataset(args, call, tool_name='memory_status')
         dataset_id = self._resolve_dataset_id(dataset)
         status = cognee_client.get_dataset_status(
-            cfg.base_url,
-            cfg.api_key,
+            self._client(),
             dataset_id=dataset_id,
             timeout=call.request_timeout,
         )
@@ -212,11 +223,9 @@ class IInstance(IInstanceBase):
 
     def _resolve_dataset_id(self, dataset: str) -> str:
         """Resolve an exact dataset name to the UUID required by memory status."""
-        cfg = self.IGlobal
         call = self._call_settings()
         datasets = cognee_client.list_datasets(
-            cfg.base_url,
-            cfg.api_key,
+            self._client(),
             timeout=call.request_timeout,
         )
         for row in datasets:

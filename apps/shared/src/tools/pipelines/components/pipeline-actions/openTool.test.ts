@@ -10,7 +10,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { actionButtons, openToolDocKey, openToolLabel, openToolNotes, openToolNotesFor, openToolTitle, parseToolDocKey, sourceEndpointNote } from './openTool';
+import { actionButtons, openToolDocKey, openToolDocument, openToolLabel, openToolNotes, openToolNotesFor, openToolTitle, parseToolDocKey, pipelineNameOfText, sourceEndpointNote } from './openTool';
+import type { IToolDocuments } from './openTool';
 
 // ==== The note walk ==========================================================
 
@@ -174,4 +175,62 @@ test('a key that is not address-shaped is not a tool key: saved-connection ids, 
 test('the title is the address when the node is its source, else address and node', () => {
 	assert.equal(openToolTitle('acme.docBrain.chat_1', 'chat_1'), 'acme.docBrain.chat_1');
 	assert.equal(openToolTitle('acme.docBrain.dropper_1', 'postgres_1'), 'acme.docBrain.dropper_1 · postgres_1');
+});
+
+test("the title is the pipeline's display name when the host knows it, never the id", () => {
+	assert.equal(openToolTitle('acme.docBrain.chat_1', 'chat_1', 'Doc Brain'), 'Doc Brain');
+	assert.equal(openToolTitle('acme.docBrain.dropper_1', 'postgres_1', 'Doc Brain'), 'Doc Brain · postgres_1');
+	assert.equal(openToolTitle('acme.docBrain.chat_1', 'chat_1', '  '), 'acme.docBrain.chat_1');
+});
+
+test("a pipeline document's name is its own `name`; anything else leaves the address title", () => {
+	assert.equal(pipelineNameOfText('{"name": "My Pipe 3", "components": []}'), 'My Pipe 3');
+	assert.equal(pipelineNameOfText('{"components": []}'), undefined);
+	assert.equal(pipelineNameOfText('{"name": 7}'), undefined);
+	assert.equal(pipelineNameOfText('{"name": "  "}'), undefined);
+	assert.equal(pipelineNameOfText('null'), undefined);
+	assert.equal(pipelineNameOfText('{ not json'), undefined);
+	// The title a host builds from it
+	assert.equal(openToolTitle('acme.myPipe.chat_1', 'chat_1', pipelineNameOfText('{"name": "My Pipe 3"}')), 'My Pipe 3');
+	assert.equal(openToolTitle('acme.myPipe.chat_1', 'chat_1', pipelineNameOfText('{ not json')), 'acme.myPipe.chat_1');
+});
+
+// ==== Opening the tool document ==============================================
+
+/** A Documents stand-in that records what was asked of it. */
+function fakeDocs(openUris: string[]): IToolDocuments & { calls: string[] } {
+	const calls: string[] = [];
+	return {
+		calls,
+		getState: () => ({ editors: Object.fromEntries(openUris.map((documentUri, index) => [`e${index}`, { documentUri }])) }),
+		openStaticDocument: (uri, label, _content, groupId) => void calls.push(`open ${uri} "${label}"${groupId ? ` in ${groupId}` : ''}`),
+		setLabel: (uri, label) => void calls.push(`label ${uri} "${label}"`),
+	};
+}
+
+test('a new tool document opens beside the canvas, under its title', () => {
+	const docs = fakeDocs(['pipeline:a.pipe']);
+	openToolDocument(docs, 'tool:rocketride.playground/acme.docBrain.chat_1', 'Doc Brain', () => 'g2');
+	assert.deepEqual(docs.calls, ['open tool:rocketride.playground/acme.docBrain.chat_1 "Doc Brain" in g2']);
+});
+
+test('a tool document open already is focused where it is, and takes the current title: a renamed pipeline renames its tab', () => {
+	const uri = 'tool:rocketride.playground/acme.docBrain.chat_1';
+	const docs = fakeDocs(['pipeline:a.pipe', uri]);
+	let asked = 0;
+	openToolDocument(docs, uri, 'My Pipe 3', () => {
+		asked += 1;
+		return 'g2';
+	});
+	// Relabelled, then focused; the canvas's group is never split for it
+	assert.deepEqual(docs.calls, [`label ${uri} "My Pipe 3"`, `open ${uri} "My Pipe 3"`]);
+	assert.equal(asked, 0);
+});
+
+test('on a host whose shell cannot relabel a tab (a late verb it predates) an open tool document is still focused', () => {
+	const uri = 'tool:rocketride.playground/acme.docBrain.chat_1';
+	const docs = fakeDocs(['pipeline:a.pipe', uri]);
+	delete docs.setLabel;
+	openToolDocument(docs, uri, 'My Pipe 3', () => 'g2');
+	assert.deepEqual(docs.calls, [`open ${uri} "My Pipe 3"`]);
 });

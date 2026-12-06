@@ -137,6 +137,11 @@ public:
         const Azure::Core::Context &context) const override {
         request.SetHeader(egress::CredentialHeader, m_label);
         request.SetHeader(egress::EngineHeader, m_token);
+
+        // The binding the request is made for, read as it is sent (R396):
+        // the one current on this thread; NoBinding for engine-level work,
+        // so the request always names a binding part (it is hooked)
+        request.SetHeader(egress::BindingHeader, egress::sentBinding());
         auto response = next.Send(request, context);
 
         // A failure the SDK cannot read as a storage error must not become
@@ -223,7 +228,8 @@ static ErrorOr<PemBundle> pemCertificates(TextView path) noexcept {
 /// @details
 ///		The Blob client's options for the proxy: the egress headers on
 ///		every request, every proxy off (so libcurl ignores the engine's
-///		HTTPS_PROXY, which points at the CONNECT listener), TLS
+///		HTTPS_PROXY: the server's own proxy, inherited, until E8 (R77)
+///		points it at the CONNECT listener), TLS
 ///		verification on (the SDK's default, never turned off) with the
 ///		proxy's CA under k8s, and a retry policy that never retries the
 ///		proxy's 400 or 403 refusal
@@ -343,12 +349,23 @@ bool IFilterEndpoint::blobGone(
 ///		Make static, finalized configs
 //-----------------------------------------------------------------
 Error IFilterEndpoint::getConfigSubKey(Text &key) noexcept {
+    // A converted node keeps its old key (O14/A9), as the old node made it
+    // (blob.cpp:102-109 @ a4a7e1e2c2): the account name and endpoint suffix
+    // the server passed, and a target's store path after them. Every object
+    // URL stays what it was
+    if (m_blobConfig.stateKey) {
+        if (config.serviceMode == SERVICE_MODE::SOURCE)
+            key = m_blobConfig.stateKey;
+        else
+            key = _ts(m_blobConfig.stateKey, "/", config.storePath);
+        return {};
+    }
+
     // The account label and the node the credential names: the account
     // and its endpoint suffix are the connection's now, which the engine
     // never sees, so two nodes on one label still key two endpoints. Not
     // the whole label: its control part is a new id for every control, and
-    // would re-key the endpoint on every start. A converted pipe keys a new
-    // endpoint (it was account/suffix)
+    // would re-key the endpoint on every start
     key = m_blobConfig.account;
     if (m_blobConfig.credentialNode)
         key = _ts(key, "/", m_blobConfig.credentialNode);

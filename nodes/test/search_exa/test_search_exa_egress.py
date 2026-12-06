@@ -191,7 +191,8 @@ _ADDRESSES = {'public.example': '93.184.216.34', 'internal.example': '10.0.0.5',
 
 def _resolver(monkeypatch, answer):
     """Stand ``socket.getaddrinfo`` in for the engine's resolver; ``answer(host)`` returns an address or raises."""
-    monkeypatch.delenv('RR_MOCK', raising=False)
+    # R427: the node reads no environment variable, so the test runner's RR_MOCK no longer skips the check
+    monkeypatch.setenv('RR_MOCK', 'nodes/test/mocks')
     real = socket.getaddrinfo
 
     def getaddrinfo(host, *args, **kwargs):

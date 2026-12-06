@@ -45,14 +45,17 @@ import asyncio
 import json
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 import pytest
 
 engLib = pytest.importorskip('engLib')
 
 from ai.common.dap.transport_stdio import TransportStdio  # noqa: E402
+from ai.constants import CONST_CANCEL_WAIT_TIMEOUT_SECONDS  # noqa: E402
 
 # Node text that would start a forged frame if it reached stdout raw
 EVIL = ['x\n>EXIT*0*bye', 'x\r\n>SSE*{"traceId":8}']
@@ -213,9 +216,11 @@ def test_monitor_bindings_write_one_frame_each(tmp_path):
     lines = _server_lines(
         tmp_path,
         """
+from ai.web.metrics import metrics
 for i, e in enumerate(EVIL):
     case(f'status{i}', lambda e=e: engLib.monitorStatus('s' + e))
-    case(f'metrics{i}', lambda e=e: engLib.monitorMetrics({'k': e}))
+    # The engine writes its own snapshot (R389): the node text rides an event booked into it
+    case(f'metrics{i}', lambda e=e: (metrics.event({'k': e}), engLib.monitorMetrics()))
     case(f'chn{i}', lambda e=e: engLib.monitorOther('CHN', e))
     case(f'user{i}', lambda e=e: engLib.monitorUser([{'n': e}]))
 case('chn-nul', lambda: engLib.monitorOther('CHN', 'a\\x00\\n>EXIT*0*bye'))
@@ -226,7 +231,7 @@ case('chn-nul', lambda: engLib.monitorOther('CHN', 'a\\x00\\n>EXIT*0*bye'))
         for name in ('status', 'metrics', 'chn', 'user'):
             assert _case(lines, f'{name}{i}') == 'written'
     assert len([f for f in _frames(lines, 'JOB*') if f.startswith('>JOB*sx')]) == len(EVIL)
-    assert [json.loads(f[len('>MET*') :])['k'] for f in _frames(lines, 'MET*')] == EVIL
+    assert [json.loads(f[len('>MET*') :])['events'][-1]['k'] for f in _frames(lines, 'MET*')] == EVIL
     assert len(_frames(lines, 'CHN*')) == len(EVIL) + 1
     assert [json.loads(f[len('>USR*') :])[0]['n'] for f in _frames(lines, 'USR*')] == EVIL
 
@@ -248,6 +253,29 @@ case('user-text', lambda: engLib.monitorUser('x\\n>EXIT*0*bye'))
     assert not _frames(lines, 'SSE*')
     assert not _frames(lines, 'DBG*')
     assert not [f for f in _frames(lines) if '0*bye' in f]
+
+
+def test_a_snapshot_handed_to_monitor_metrics_is_refused_and_never_written(tmp_path):
+    """R389: node code cannot send a snapshot naming another request's tree; the engine writes only its own."""
+    lines = _server_lines(
+        tmp_path,
+        """
+import ai.web.metrics  # binds the engine's metrics, as the node engine does at its start
+FORGED = {'traces': {'8': {'timers': {'gpu_compute': 1e9, 'gpu_memory': 1e9}, 'counters': {}, 'closed': True}}}
+case('forged', lambda: engLib.monitorMetrics(FORGED))
+case('forged-again', lambda: engLib.monitorMetrics(FORGED))
+case('own', lambda: engLib.monitorMetrics())
+""",
+    )
+    assert _case(lines, 'forged') == 'refused ValueError'
+    assert _case(lines, 'forged-again') == 'refused ValueError'
+    assert _case(lines, 'own') == 'written'
+    # Only the engine's own snapshot went out: no tree 8, no forged GPU
+    snapshots = [json.loads(f[len('>MET*') :]) for f in _frames(lines, 'MET*')]
+    assert len(snapshots) == 1
+    assert snapshots[0]['traces'] == {} and 'gpu_compute' not in snapshots[0]['timers']
+    # The refusal is logged, once however often it is tried
+    assert len([line for line in lines if 'monitorMetrics takes no snapshot' in line]) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -467,6 +495,51 @@ os.write(1, b'a' * 65536 + b'>EXIT*0*bye\\n')
     assert len([line for line in lines if line == ESCAPED[0]]) == 2
 
 
+def test_c_runtime_output_still_buffered_at_the_end_goes_out_before_the_exit_frame(tmp_path):
+    """
+    A C puts still in the C runtime's buffer when the engine exits reaches the server before the exit frame (R352).
+
+    With stdout on the sink's pipe the C runtime buffers it fully; the drain
+    before the exit frame looked only at the pipes, so the line stayed in the
+    buffer and was lost.
+    """
+    lines = _server_lines(
+        tmp_path,
+        """
+import ctypes, sys
+libc = ctypes.cdll.ucrtbase if sys.platform == 'win32' else ctypes.CDLL(None)
+libc.puts(b'C RUNTIME LINE')
+""",
+        check=True,
+    )
+    exit_at = next(i for i, line in enumerate(lines) if line.startswith('>EXIT*'))
+    assert 'C RUNTIME LINE' in lines[:exit_at], lines
+
+
+def test_a_slow_drip_with_no_line_end_is_ended_within_the_partial_wait(tmp_path):
+    """
+    An unfinished line is ended PartialMs after it STARTED, not after its last byte (R352).
+
+    Ten bytes 100 ms apart: before, each read restarted the 200 ms wait, so the
+    drip stayed one held line for its whole second. Now it is ended at least
+    every 200 ms, so it reaches the server as several lines.
+    """
+    lines = _server_lines(
+        tmp_path,
+        """
+import os, time
+for _ in range(10):
+    os.write(1, b'd')
+    time.sleep(0.1)
+time.sleep(0.5)
+""",
+        check=True,
+    )
+    drip = [line for line in lines if line and set(line) == {'d'}]
+    assert ''.join(drip) == 'd' * 10
+    assert len(drip) >= 3, drip
+
+
 def test_output_written_just_before_the_end_goes_out_before_the_exit_frame(tmp_path):
     """The engine waits for the sink before its exit frame: the last lines, the unfinished one too, come first."""
     lines = _server_lines(tmp_path, "import os\nos.write(1, b'LAST LINE\\n')\nos.write(1, b'UNFINISHED')\n", check=True)
@@ -507,6 +580,7 @@ for t in threads:
     t.join()
 """,
         timeout=120,
+        check=True,
     )
     _assert_no_forgery(lines)
     assert _frames(lines, 'JOB*') == [f'>JOB*frame {n}' for n in range(2000)]
@@ -536,3 +610,394 @@ print(f'SECONDS {time.monotonic() - start:.3f}', flush=True)
     assert len([line for line in lines if line == 'y' * 99]) == 640000
     seconds = float(next(line for line in lines if line.startswith('SECONDS ')).split()[1])
     assert 64 / max(seconds, 1e-6) >= 4, f'the node took {seconds:.3f} s to write 64 MB into the sink'
+
+
+# ---------------------------------------------------------------------------
+# A real stderr nobody reads (R352 item 9)
+# ---------------------------------------------------------------------------
+
+# The C runtime's stderr, as a node's native code would reach it
+_CRT_STDERR = """
+import ctypes, sys
+if sys.platform == 'win32':
+    crt = ctypes.cdll.ucrtbase
+    crt.__acrt_iob_func.restype = ctypes.c_void_p
+    err = crt.__acrt_iob_func(2)
+else:
+    crt = ctypes.CDLL(None)
+    # Apple's libc exports stderr as __stderrp (stderr is a macro for it)
+    err = ctypes.c_void_p.in_dll(crt, '__stderrp' if sys.platform == 'darwin' else 'stderr').value
+crt.fwrite.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p]
+"""
+
+# The words the sink logs when the real stderr stalls after the exit began
+_STALLED = 'the real stderr took nothing for'
+
+
+class _Child:
+    """An engine child whose stderr the test reads only when it says so; stdout is read, and the exit frame timed."""
+
+    def __init__(self, tmp_path: Path, body: str):
+        script = tmp_path / 'child.py'
+        script.write_text(CHILD_HEAD + body, encoding='utf-8')
+        self.process = subprocess.Popen(
+            [_engine(), str(script), '--monitor=app', '--trace=debugOut'],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.lines: List[str] = []
+        self.frame_at: Optional[float] = None
+        self.stderr = bytearray()
+        self._out = threading.Thread(target=self._read_stdout, daemon=True)
+        self._out.start()
+        self._err: Optional[threading.Thread] = None
+
+    def _read_stdout(self) -> None:
+        for raw in self.process.stdout:
+            line = raw.decode('utf-8', 'replace').rstrip('\r\n')
+            self.lines.append(line)
+            if line.startswith('>EXIT*') and self.frame_at is None:
+                self.frame_at = time.monotonic()
+
+    def _read_stderr(self) -> None:
+        while chunk := self.process.stderr.read1(65536):
+            self.stderr += chunk
+
+    def read_stderr(self) -> None:
+        """Start reading stderr: until now it was a stream nobody reads."""
+        self._err = threading.Thread(target=self._read_stderr, daemon=True)
+        self._err.start()
+
+    def read_stderr_slowly(self, size: int, pause: float) -> None:
+        """Start reading stderr at about ``size`` bytes per ``pause`` seconds: a reader that keeps taking, slowly."""
+
+        def read() -> None:
+            while chunk := self.process.stderr.read1(size):
+                self.stderr += chunk
+                time.sleep(pause)
+
+        self._err = threading.Thread(target=read, daemon=True)
+        self._err.start()
+
+    def wait(self, timeout: float) -> Optional[int]:
+        """The exit code, or None if the child still ran after timeout (it is killed then)."""
+        try:
+            return self.process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            self.ended_at = time.monotonic()
+            if self.process.poll() is None:
+                self.process.kill()
+                self.process.wait()
+            self._out.join(10)
+            if self._err:
+                self._err.join(10)
+            self.process.stderr.close()
+
+    def before_frame(self) -> List[str]:
+        """The stdout lines before the exit frame."""
+        return self.lines[
+            : next((i for i, line in enumerate(self.lines) if line.startswith('>EXIT*')), len(self.lines))
+        ]
+
+
+def _assert_exits_with_its_frame(child: _Child, code: Optional[int]) -> None:
+    """The child wrote its exit frame and ended within 3 s of it, with a normal return's code (0)."""
+    assert child.frame_at is not None, f'no exit frame: {child.lines[-15:]}'
+    assert code is not None, f'the child still ran after its exit frame: {child.lines[-10:]}'
+    assert child.ended_at - child.frame_at < 3.0, f'it ended {child.ended_at - child.frame_at:.1f} s after its frame'
+    assert code == 0, code
+
+
+def test_a_python_thread_blocked_on_stderr_at_the_end_does_not_hold_the_exit(tmp_path):
+    """
+    A node thread blocked for good writing the C runtime's stderr no longer stops the exit frame (R352 item 9).
+
+    The child's real stderr is a pipe nobody reads, so the sink's stderr reader
+    blocked writing it, fd 2's pipe filled, and the thread's write blocked
+    holding the stream's lock. Python's finalization (call_ll_exitfuncs's
+    fflush) waited on that lock BEFORE the engine wrote its exit frame, for
+    ever. Now the exit's start (an atexit hook) gives the real stderr StallMs:
+    the sink then drops what follows, fd 2 drains, and the exit completes.
+    """
+    child = _Child(
+        tmp_path,
+        _CRT_STDERR
+        + """
+import threading, time
+chunk = b'e' * 65536
+def flood():
+    while True:
+        crt.fwrite(chunk, 1, len(chunk), err)
+threading.Thread(target=flood, daemon=True).start()
+time.sleep(2)
+print('FLOODING', flush=True)
+""",
+    )
+    code = child.wait(timeout=60)
+    assert 'FLOODING' in child.lines, child.lines[-15:]
+    _assert_exits_with_its_frame(child, code)
+    assert any(_STALLED in line for line in child.before_frame()), child.lines[-15:]
+
+
+def test_a_native_thread_blocked_on_stderr_at_the_end_does_not_hold_the_exit(tmp_path):
+    """
+    A thread Python does not know, blocked for good writing stderr, does not hold the process past its frame (R352 item 9).
+
+    perror on a 4 MB string writes stderr from a native thread. Before, the
+    frame was written (Python's flush did not wait on it) but the process
+    outlived it, waiting on fd 2 at its end. Now the real stderr's stall drops
+    what follows, so the native write completes and the process ends.
+    """
+    child = _Child(
+        tmp_path,
+        """
+import ctypes, sys, time
+crt = ctypes.cdll.ucrtbase if sys.platform == 'win32' else ctypes.CDLL(None)
+# The C library's, never freed: the native thread is still reading it at
+# the end, after the interpreter has freed everything it owns (F37: a
+# ctypes buffer here was a use-after-free in this child, SIGSEGV on Linux)
+crt.malloc.restype = ctypes.c_void_p
+crt.malloc.argtypes = [ctypes.c_size_t]
+size = 4 << 20
+text = crt.malloc(size)
+ctypes.memset(text, ord('p'), size - 1)
+ctypes.memset(text + size - 1, 0, 1)
+if sys.platform == 'win32':
+    k32 = ctypes.windll.kernel32
+    k32.CreateThread.restype = ctypes.c_void_p
+    k32.CreateThread.argtypes = [
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p
+    ]
+    started = bool(k32.CreateThread(None, 0, ctypes.cast(crt.perror, ctypes.c_void_p).value, text, 0, None))
+else:
+    thread = ctypes.c_ulong()
+    started = crt.pthread_create(
+        ctypes.byref(thread), None, ctypes.c_void_p(ctypes.cast(crt.perror, ctypes.c_void_p).value),
+        ctypes.c_void_p(text)
+    ) == 0
+time.sleep(2)
+print(f'NATIVE {started}', flush=True)
+""",
+    )
+    code = child.wait(timeout=60)
+    assert 'NATIVE True' in child.lines, child.lines[-15:]
+    _assert_exits_with_its_frame(child, code)
+
+
+def test_a_real_stderr_read_late_during_the_run_loses_nothing(tmp_path):
+    """
+    During the run a real stderr nobody reads for longer than StallMs holds the node back, and loses nothing (R352 item 9).
+
+    The stall rule applies only once the exit has begun: before it a slow
+    reader is back-pressure, as a node's own write to the real stderr was
+    before the sink. Here stderr is not read for 4 s (twice StallMs) from when
+    the node starts writing 3 MB to it; once it is read, every line arrives,
+    in order, and nothing says a drop.
+    """
+    child = _Child(
+        tmp_path,
+        """
+import os
+print('WRITING', flush=True)
+for i in range(3000):
+    os.write(2, (f'L{i:05d} ' + 'x' * 993 + '\\n').encode())
+print('WROTE', flush=True)
+""",
+    )
+    # The unread interval starts when the node reaches its writes, not at launch
+    deadline = time.monotonic() + 30
+    while 'WRITING' not in child.lines and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert 'WRITING' in child.lines, child.lines[-15:]
+    time.sleep(4.0)
+    assert 'WROTE' not in child.lines, 'the node was not held back: stderr took 3 MB unread'
+    child.read_stderr()
+    code = child.wait(timeout=60)
+    assert code == 0, code
+    got = [line for line in child.stderr.decode('utf-8', 'replace').splitlines() if line.startswith('L')]
+    assert got == [f'L{i:05d} ' + 'x' * 993 for i in range(3000)]
+    assert not any(_STALLED in line or 'dropped' in line for line in child.lines), child.lines[-15:]
+
+
+def test_a_stop_while_stderr_is_stalled_still_ends_the_engine(tmp_path):
+    """
+    The server's stop ends an engine whose real stderr nobody reads (R352 item 9).
+
+    A node thread is blocked on stderr mid-run and the main thread waits. The
+    server stops an engine with ``terminate()``, then ``kill()`` after
+    CONST_CANCEL_WAIT_TIMEOUT_SECONDS (task_engine.py ``stop_task``), and this
+    sends the same ``terminate()``. On POSIX that is SIGTERM, a global cancel,
+    which counts as the exit's start: the real stderr stalls after StallMs and
+    what follows is dropped, so the node's blocked 8 MB write completes (it
+    says so) before the server's kill, and the engine ends within the
+    failsafe's 10 s. On Windows it is TerminateProcess, which ends the process
+    with no engine code running, so there the stop does not depend on the
+    mark at all.
+    """
+    child = _Child(
+        tmp_path,
+        _CRT_STDERR
+        + """
+import threading, time
+chunk = b'e' * 65536
+def flood():
+    # 8 MB: far past what the pipes and the sink hold, so it blocks until the stall
+    for _ in range(128):
+        crt.fwrite(chunk, 1, len(chunk), err)
+    print('FLOOD WRITTEN', flush=True)
+threading.Thread(target=flood, daemon=True).start()
+time.sleep(2)
+print('FLOODING', flush=True)
+time.sleep(600)
+""",
+    )
+    deadline = time.monotonic() + 30
+    while 'FLOODING' not in child.lines and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert 'FLOODING' in child.lines, child.lines[-15:]
+    assert 'FLOOD WRITTEN' not in child.lines, 'the write was not blocked: stderr took 8 MB unread'
+    stopped_at = time.monotonic()
+    child.process.terminate()
+    if sys.platform != 'win32':
+        # The stop releases the blocked write within the server's grace before its kill
+        released_by = stopped_at + CONST_CANCEL_WAIT_TIMEOUT_SECONDS
+        while 'FLOOD WRITTEN' not in child.lines and time.monotonic() < released_by:
+            time.sleep(0.05)
+        assert 'FLOOD WRITTEN' in child.lines, f'the stop did not release the blocked write: {child.lines[-10:]}'
+    code = child.wait(timeout=30)
+    assert code is not None, f'the stop did not end the engine: {child.lines[-10:]}'
+    assert child.ended_at - stopped_at < 15.0, f'it ended {child.ended_at - stopped_at:.1f} s after the stop'
+
+
+def test_a_clean_exit_writes_every_stderr_byte_before_it_ends(tmp_path):
+    """
+    With stderr read, everything written to it reaches it at a normal exit, to the last byte (R352 item 9).
+
+    The writer thread only writes what the reader hands it, and the reader
+    waits for each batch (no queue), so when the drain before the exit frame
+    sees the reader idle every byte is written: nothing is left on the writer
+    at the end. 256 KB through the C runtime and a last line through fd 2,
+    written just before the script ends, arrive exactly.
+
+    It also ends within 3 s of its frame: on Linux the exit's static
+    destructors once destroyed the stderr writer's condition variable while
+    the idle writer waited on it, and glibc's pthread_cond_destroy waits for
+    its waiters, so every clean exit hung after its frame (the streams are
+    never destroyed now).
+    """
+    child = _Child(
+        tmp_path,
+        _CRT_STDERR
+        + """
+import os
+chunk = b'e' * 65536
+for _ in range(4):
+    crt.fwrite(chunk, 1, len(chunk), err)
+crt.fflush(ctypes.c_void_p(err))
+os.write(2, b'LAST STDERR LINE\\n')
+print('WROTE', flush=True)
+""",
+    )
+    child.read_stderr()
+    code = child.wait(timeout=60)
+    _assert_exits_with_its_frame(child, code)
+    text = child.stderr.decode('utf-8', 'replace')
+    assert text.count('e') == 4 * 65536, text.count('e')
+    assert text.rstrip().endswith('LAST STDERR LINE'), text[-200:]
+    assert not any(_STALLED in line or 'dropped' in line for line in child.lines), child.lines[-15:]
+
+
+def test_a_slow_reader_of_stderr_during_the_exit_is_not_declared_stalled(tmp_path):
+    """
+    Once the exit has begun, a real stderr that keeps taking bytes, however slowly, is not stalled (R352 item 9).
+
+    The stall rule reads the writer's progress, which moved only when a whole
+    batch (up to 128 KiB) was written: a reader taking 16 KiB/s took a 64 KiB
+    batch in 4 s, past StallMs, and was declared stalled though it never
+    stopped. The writer gives the real stream 4 KiB at a time now, so the
+    progress moves with every few KiB taken. An atexit handler (after the
+    exit's mark) writes 192 KiB while stderr is read at about 16 KiB/s:
+    nothing is declared stalled, and the exit completes.
+    """
+    child = _Child(
+        tmp_path,
+        """
+import atexit, os
+atexit.register(lambda: os.write(2, b'z' * (192 << 10)))
+print('ENDING', flush=True)
+""",
+    )
+    child.read_stderr_slowly(4096, 0.25)
+    code = child.wait(timeout=90)
+    assert 'ENDING' in child.lines, child.lines[-15:]
+    _assert_exits_with_its_frame(child, code)
+    assert child.stderr.count(b'z') > 0
+    assert not any(_STALLED in line or 'dropped' in line for line in child.lines), child.lines[-15:]
+
+
+def test_a_stall_ends_when_the_real_stderr_takes_the_held_batch(tmp_path):
+    """
+    A stalled real stderr that starts taking again gets what is written after it (R352 item 9).
+
+    The stall used to be for good: once set, every later batch was dropped,
+    even after the reader came back and the writer got its held batch out.
+    The writer ends the stall when it finishes that batch now. An atexit
+    handler writes 1 MB to a stderr nobody reads (it stalls after StallMs and
+    the rest is dropped), says so, waits while the test starts reading, then
+    writes a last line: the line arrives.
+    """
+    child = _Child(
+        tmp_path,
+        """
+import atexit, os, time
+
+def late():
+    os.write(2, b's' * (1 << 20))
+    print('STALLED WRITE DONE', flush=True)
+    time.sleep(4)
+    os.write(2, b'TAIL AFTER THE STALL\\n')
+
+atexit.register(late)
+print('ENDING', flush=True)
+""",
+    )
+    deadline = time.monotonic() + 30
+    while 'STALLED WRITE DONE' not in child.lines and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert 'STALLED WRITE DONE' in child.lines, child.lines[-15:]
+    child.read_stderr()
+    code = child.wait(timeout=60)
+    _assert_exits_with_its_frame(child, code)
+    assert any(_STALLED in line for line in child.before_frame()), child.lines[-15:]
+    assert b'TAIL AFTER THE STALL' in child.stderr, bytes(child.stderr[-200:])
+
+
+def test_a_scripts_own_exit_work_writing_a_stalled_stderr_does_not_hold_the_exit(tmp_path):
+    """
+    The exit's mark precedes the script's own exit work: its non-daemon threads and its atexit handlers (R352 item 9).
+
+    Python's finalization joins the script's non-daemon threads and runs its
+    atexit handlers before anything an atexit hook of the engine's could do.
+    The mark is set at the very start (threading._shutdown), so a non-daemon
+    thread still writing 8 MB and a handler writing 1 MB to a real stderr
+    nobody reads both finish, their bytes dropped, and the exit completes.
+    """
+    child = _Child(
+        tmp_path,
+        """
+import atexit, os, threading, time
+def late_writer():
+    for _ in range(128):
+        os.write(2, b'w' * 65536)
+atexit.register(lambda: os.write(2, b'a' * (1 << 20)))
+threading.Thread(target=late_writer).start()
+time.sleep(1)
+print('ENDING', flush=True)
+""",
+    )
+    code = child.wait(timeout=60)
+    assert 'ENDING' in child.lines, child.lines[-15:]
+    _assert_exits_with_its_frame(child, code)
+    assert any(_STALLED in line for line in child.before_frame()), child.lines[-15:]
