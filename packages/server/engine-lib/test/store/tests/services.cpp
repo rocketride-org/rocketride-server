@@ -5490,14 +5490,29 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
         "weaviate cloud.apikey",
     };
 
-    std::vector<Text> unlisted;
+    // The list is EXACT, not a ceiling: it fails in both directions, so it
+    // cannot drift out of step with the nodes in either
+    std::vector<Text> unlisted, stale;
     for (const auto &row : found)
         if (std::find(allowed.begin(), allowed.end(), row) == allowed.end())
             unlisted.push_back(row);
+    for (const auto &row : allowed)
+        if (std::find(found.begin(), found.end(), row) == found.end())
+            stale.push_back(row);
 
-    INFO("secret fields declared: " << found.size() << ", not on the allow list: "
-                                    << unlisted.size());
+    INFO("secret fields declared: " << found.size() << ", not on the list: "
+                                    << unlisted.size() << ", listed but gone: "
+                                    << stale.size());
+
+    // A node declares a secret field this list does not name: it was added
+    // after the conversion began, and nothing would move it out of a config
+    // once the sealing is gone
     CHECK(unlisted.empty());
+
+    // A field on the list is no longer declared: its conversion landed without
+    // shrinking the list, so the list has stopped describing the nodes. Every
+    // conversion deletes its own rows in the same change
+    CHECK(stale.empty());
 }
 
 }  // namespace
