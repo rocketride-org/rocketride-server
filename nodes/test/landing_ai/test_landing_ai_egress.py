@@ -154,12 +154,17 @@ class _LandingAIADE:
         response = self._http.post(
             f'{self._base}{path}', headers=headers, data=data, files=files, timeout=self._timeout
         )
+        # As the SDK raises them (_base_client.py:517): the answer's parsed JSON kept as the error's body
+        try:
+            body = response.json() if response.status_code >= 400 else None
+        except ValueError:
+            body = None
         if response.status_code == 401:
-            raise _AuthenticationError('Error code: 401', response=response)
+            raise _AuthenticationError('Error code: 401', response=response, body=body)
         if response.status_code == 403:
-            raise _PermissionDeniedError('Error code: 403', response=response)
+            raise _PermissionDeniedError('Error code: 403', response=response, body=body)
         if response.status_code >= 400:
-            raise _APIStatusError(f'Error code: {response.status_code}', response=response)
+            raise _APIStatusError(f'Error code: {response.status_code}', response=response, body=body)
         return _model(response.json())
 
     def parse(
@@ -506,8 +511,16 @@ def test_a_call_the_egress_proxy_refuses_fails_with_the_proxys_reason(nodes, mon
     assert '127.0.0.1' not in str(failed.value) and _BASE not in str(failed.value)
 
 
-@pytest.mark.parametrize('status', [401, 403])
-def test_a_key_landing_ai_refuses_names_the_connection(nodes, monkeypatch, status):
+@pytest.mark.parametrize(
+    ('status', 'said'),
+    [
+        # A 401's words are never shown
+        (401, ''),
+        # A 403 says why (a plan, a feature, a region), so its words are shown, sanitized
+        (403, ' (Invalid API key)'),
+    ],
+)
+def test_a_key_landing_ai_refuses_names_the_connection(nodes, monkeypatch, status, said):
     with _Upstream() as upstream:
         upstream.answers['parse'] = (status, {}, {'detail': 'Invalid API key'})
         iglobal = _parser(nodes, monkeypatch, upstream)
@@ -516,8 +529,8 @@ def test_a_key_landing_ai_refuses_names_the_connection(nodes, monkeypatch, statu
 
     assert str(failed.value) == (
         'Landing.ai Parse: Landing.ai refused the key: check the connection chosen for this node in Agent Connections'
+        + said
     )
-    assert 'Invalid API key' not in str(failed.value)
 
 
 # =============================================================================
