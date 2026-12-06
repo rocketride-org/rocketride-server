@@ -559,6 +559,14 @@ before.
   proxy points that redirect back at itself, so the followed request is judged the same
   way. App-only calls (`GET /app`, `installation_repos`) are not among them: they need a
   GitHub App.
+- **What the connection does not narrow:** no rule can read a GraphQL body, so `POST /graphql`
+  is not narrowed by the allow list: through GraphQL the connection reaches everything the
+  token can, in every repository and organization the token reaches (private repositories,
+  the owner's emails and organizations, and any mutation the token allows). The node's own
+  mutation check (`readOnly`, `graphqlAllowMutations`) runs in the node, not at the proxy.
+  The REST list has no per-repository scope either: each allowed call reaches every
+  repository the token can, not only `defaultRepo`. Give the token only the repositories
+  and permissions the node should have (a fine-grained token limited to them).
 - **A refusal by the proxy** is named in the proxy's own words (`GitHub request refused by
   the egress proxy: ...`), which name the connection's type and what was refused, never a
   value. It is read before anything else in the answer, so it is never taken for a GitHub

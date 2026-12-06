@@ -45,6 +45,7 @@ import importlib.util
 import json
 import threading
 import types
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -54,10 +55,11 @@ from unittest import mock
 import pytest
 
 from ai.egress.http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
-from nodes.core.microsoft_access import EXCEL, resolve_microsoft_access
+from nodes.core.microsoft_access import EXCEL, WORD, resolve_microsoft_access
 from nodes.tool_microsoft_365 import graph_client as gc
 from nodes.tool_microsoft_365.excel.IInstance import IInstance as ExcelInstance
 from nodes.tool_microsoft_365.onedrive import client as odc
+from nodes.tool_microsoft_365.word.IInstance import IInstance as WordInstance
 from test._egress import ENGINE_TOKEN, LABEL, egress_credential
 
 #: The repository root (this file is nodes/test/tool_microsoft_365/).
@@ -227,6 +229,70 @@ def test_excel_follows_a_next_link_through_the_proxy(proxy):
     assert all(r['headers'][CREDENTIAL_HEADER] == LABEL for r in proxy.requests)
 
 
+# ==== Word's PDF export ===============================================================
+
+
+def _word(proxy: _Proxy) -> WordInstance:
+    """A Word binding in the app mode, on the stand-in, with the write tier."""
+    inst = WordInstance()
+    inst.IGlobal = types.SimpleNamespace(auth=_auth(proxy), cfg={'authType': 'service', 'userPrincipalName': UPN})
+    inst.__dict__['_graph_access'] = resolve_microsoft_access({'access': 'write'}, WORD)
+    inst.__dict__['_graph_scopes_checked'] = True
+    return inst
+
+
+def _export_routes(proxy: _Proxy, parent: Dict[str, Any]) -> str:
+    """Route the source's PDF, its metadata (with ``parent``) and the user's own drive; return the PDF's PUT path."""
+    source = f'{BASE}/users/{UPN}/drive/root:/Docs/Q3 plan.docx:'.replace(' ', '%20')
+    proxy.routes[f'{source}/content'] = lambda: (200, {'Content-Type': 'application/pdf'}, b'%PDF-1.7')
+    proxy.routes[source] = lambda: _json(200, {'name': 'Q3 plan.docx', 'parentReference': parent})
+    proxy.routes[f'{BASE}/users/{UPN}/drive'] = lambda: _json(200, {'id': 'b!own'})
+    put = f'{BASE}/users/{UPN}/drive/items/01PARENT:/Q3%20plan.pdf:/content'
+    proxy.routes[put] = lambda: _json(201, {'id': 'pdf1', 'name': 'Q3 plan.pdf'})
+    return put
+
+
+def test_word_exports_the_pdf_by_its_folders_item_id_in_the_users_own_drive(proxy):
+    parent = {'driveId': 'b!own', 'id': '01PARENT', 'path': '/drives/b!own/root:/Docs'}
+    put = _export_routes(proxy, parent)
+
+    out = _word(proxy).word_export_pdf({'file': 'Docs/Q3 plan.docx'})
+
+    assert out == {'id': 'pdf1', 'name': 'Q3 plan.pdf'}
+    # the own drive's id is asked for, and the PDF goes by the folder's item id, never by a drive id
+    assert [(r['method'], r['path']) for r in proxy.requests][2:] == [
+        ('GET', f'{BASE}/users/{UPN}/drive?%24select=id'),
+        ('PUT', put),
+    ]
+    assert proxy.requests[-1]['body'] == b'%PDF-1.7'
+    assert not [r for r in proxy.requests if '/drives/' in r['path']]
+
+
+@pytest.mark.parametrize(
+    'parent',
+    [
+        # a folder in another drive (a shared item's, another user's or a library's)
+        {'driveId': 'b!other', 'id': '01PARENT', 'path': '/drives/b!other/root:/Finance'},
+        # Graph named no drive, or no folder id
+        {'id': '01PARENT', 'path': '/drive/root:/Docs'},
+        {'driveId': 'b!own', 'path': '/drives/b!own/root:/Docs'},
+    ],
+)
+def test_word_refuses_an_export_whose_folder_is_not_in_the_users_own_drive(proxy, parent):
+    _export_routes(proxy, parent)
+
+    with pytest.raises(ValueError) as raised:
+        _word(proxy).word_export_pdf({'file': 'Docs/Q3 plan.docx'})
+
+    assert str(raised.value) == (
+        "word_export_pdf: this document's folder is not in the acting user's own OneDrive, and with "
+        "App authentication the PDF can be saved only there. Copy the document into the acting user's "
+        'OneDrive and export the copy.'
+    )
+    # nothing was written
+    assert [r['method'] for r in proxy.requests] == ['GET', 'GET', 'GET']
+
+
 # ==== Redirects =======================================================================
 
 
@@ -315,6 +381,35 @@ def test_graphs_own_error_is_sanitized_before_it_is_quoted(proxy):
 
     assert 'contoso.sharepoint.com' not in str(raised.value)
     assert 'accessDenied' in str(raised.value)
+
+
+def test_a_network_error_never_names_the_proxys_host(proxy):
+    auth = _auth(proxy)
+    where = proxy.url(f'{BASE}/users/{UPN}/drive')
+    failure = urllib.error.URLError(f'[Errno 111] Connection refused by rr-egress-proxy:8443 for {where}')
+
+    with mock.patch.object(gc._time, 'sleep'), mock.patch.object(auth, 'open', side_effect=failure):
+        with pytest.raises(gc.GraphError, match='network error') as raised:
+            gc.request(SVC, auth, 'GET', f'/users/{UPN}/drive')
+
+    message = str(raised.value)
+    assert 'rr-egress-proxy' not in message and '127.0.0.1' not in message and '/h/microsoft_users' not in message
+    assert 'Connection refused' in message
+
+
+def test_the_user_modes_network_error_is_quoted_as_before():
+    user = mock.MagicMock()
+    user.token.return_value = 'TOK'
+    failure = urllib.error.URLError('[Errno 111] Connection refused by graph.microsoft.com')
+
+    with mock.patch.object(gc._time, 'sleep'), mock.patch.object(gc, '_urlopen', side_effect=failure):
+        with pytest.raises(gc.GraphError) as raised:
+            gc.request(SVC, user, 'GET', '/me/drive')
+
+    assert str(raised.value) == (
+        'OneDrive: Graph request failed (network error: <urlopen error [Errno 111] Connection refused by '
+        'graph.microsoft.com>). Please retry.'
+    )
 
 
 # ==== The declaration and the saved pipes (this tree's services.*.json) ==============

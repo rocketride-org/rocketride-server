@@ -1647,7 +1647,9 @@ USER = '/v1.0/users/alice@contoso.com'
         (GET, f'{USER}/drive/root:/Docs/a.docx:/content', ''),
         (PUT, f'{USER}/drive/items/01AB/content', ''),
         (GET, f'{USER}/drive/items/01AB/content', 'format=pdf'),
-        (PUT, '/v1.0/users/alice@contoso.com/drives/b!x/root:/Docs/a.pdf:/content', ''),
+        # Word's PDF export: one new file under its folder's item id, in the user's own drive
+        (PUT, f'{USER}/drive/items/01PARENT:/a.pdf:/content', ''),
+        (PUT, f'{USER}/drive/items/01PARENT:/Q3%20report%20%28final%29.pdf:/content', ''),
         (POST, f'{USER}/drive/root:/big.bin:/createUploadSession', ''),
         (GET, f"{USER}/drive/root:/q3.xlsx:/workbook/worksheets/Sheet1/range(address='A1%3AB2')", ''),
         (GET, f'{USER}/drive/items/01AB/workbook/tables/T1/rows', '$skiptoken=x'),
@@ -1660,6 +1662,10 @@ USER = '/v1.0/users/alice@contoso.com'
         # query condition takes no "$" in a name), and a request with no query passes too
         (GET, '/v1.0/users/bob@contoso.com', '$select=displayName'),
         (GET, '/v1.0/users/bob@contoso.com', ''),
+        # a principal name as the invite check escapes it, a guest's included
+        (GET, '/v1.0/users/alice@contoso.com', '$select=id'),
+        (GET, '/v1.0/users/alice%40contoso.com', '$select=id'),
+        (GET, '/v1.0/users/bob_example.com%23EXT%23%40contoso.onmicrosoft.com', '$select=id'),
     ],
 )
 def test_microsoft_users_reaches_the_users_listed_and_one_users_id(method, path, query):
@@ -1672,10 +1678,34 @@ def test_microsoft_users_reaches_the_users_listed_and_one_users_id(method, path,
         # a user the connection does not list
         (GET, '/v1.0/users/mallory@contoso.com/drive', ''),
         (GET, '/v1.0/users/mallory@contoso.com/mailFolders/inbox/messages', ''),
-        # a listing of users, in any spelling
+        # a listing of users, in any spelling: the delta function with or without its parentheses
+        # or namespace, the count, escaped or not, a function call, and a bare word (no "@": no
+        # principal name)
         (GET, '/v1.0/users', ''),
+        (GET, '/v1.0/users/delta', ''),
+        (GET, '/v1.0/users/delta', '$select=displayName,mail'),
         (GET, '/v1.0/users/delta()', '$select=id'),
+        (GET, '/v1.0/users/microsoft.graph.delta', '$select=id'),
+        (GET, '/v1.0/users/microsoft.graph.delta()', '$select=id'),
+        (GET, '/v1.0/users/%64elta', '$select=id'),
+        (GET, '/v1.0/users/$count', ''),
         (GET, '/v1.0/users/%24count', '$select=id'),
+        (GET, '/v1.0/users/a@b(c)', '$select=id'),
+        (GET, '/v1.0/users/bob(id=1)@contoso.com', '$select=id'),
+        (GET, '/v1.0/users/a@b%28c%29', '$select=id'),
+        (GET, '/v1.0/users/bob', '$select=id'),
+        (GET, '/v1.0/users/0f5a7a0e-1111-2222-3333-444455556666', '$select=id'),
+        # an "@" with nothing on one side of it
+        (GET, '/v1.0/users/@contoso.com', '$select=id'),
+        (GET, '/v1.0/users/bob@', '$select=id'),
+        (GET, '/v1.0/users/%40', '$select=id'),
+        # a drive by id under a listed user: Word's export writes by its folder's item id instead
+        (PUT, '/v1.0/users/alice@contoso.com/drives/b!x/root:/Docs/a.pdf:/content', ''),
+        # the export's form with a path below the folder, an escaped ":" or another action
+        (PUT, f'{USER}/drive/items/01PARENT:/Docs/a.pdf:/content', ''),
+        (PUT, f'{USER}/drive/items/01PARENT:/a%3A.pdf:/content', ''),
+        (POST, f'{USER}/drive/items/01PARENT:/a.pdf:/content', ''),
+        (PUT, '/v1.0/users/mallory@contoso.com/drive/items/01PARENT:/a.pdf:/content', ''),
         (GET, '/v1.0/users/bob@contoso.com', '$select=id&$expand=manager'),
         (GET, '/v1.0/users/bob@contoso.com', '$filter=x'),
         # expansion, restore, versions, the signed-in user, a batch, another API version

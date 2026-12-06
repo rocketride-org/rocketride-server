@@ -1606,20 +1606,23 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(users["properties"][4]["item"]["path"] == "scopes[].user");
         // Every rule but the last names a listed user, its query names from
         // one list; the last, any one user by name (OneDrive's invite
-        // check), never a listing, $select its one query name
+        // check, an "@" in its one segment), never a listing, $select its
+        // one query name
         const auto &userRules = users["allow"];
         REQUIRE(userRules.size() == 32u);
         for (unsigned at = 0; at + 1 < userRules.size(); ++at) {
             INFO(at);
             const std::string url = userRules[at]["url"].asString();
             CHECK(url.rfind("^/v1\\.0/users/($scopes)/", 0) == 0);
+            // Word's PDF export writes by its folder's item id: no drive by id
+            CHECK(url.find("/drives/") == std::string::npos);
             CHECK(userRules[at]["queryNames"] ==
                   "^([$](select|top|skip|filter|search|skiptoken|deltatoken)|"
                   "startdatetime|enddatetime|format)$");
             CHECK_FALSE(userRules[at].isMember("query"));
         }
         CHECK(userRules[31u] == R"js({
-            "url": "^/v1\\.0/users/(?:[^/()$%]|%[013-9A-Fa-f][0-9A-Fa-f]|%2[0-35-7A-Ea-e])+$",
+            "url": "^/v1\\.0/users/(?:[^/()$%]|%[013-9A-Fa-f][0-9A-Fa-f]|%2[0-35-7A-Ea-e])+(?:@|%40)(?:[^/()$%]|%[013-9A-Fa-f][0-9A-Fa-f]|%2[0-35-7A-Ea-e])+$",
             "method": "GET",
             "queryNames": "^[$]select$"
         })js"_json);

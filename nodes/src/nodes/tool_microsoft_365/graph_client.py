@@ -710,5 +710,11 @@ def request(
             if retry_5xx and attempt < 3:
                 _time.sleep(base_delay * (2**attempt))
                 continue
-            raise GraphError(f'{svc.product}: Graph request failed (network error: {exc}). Please retry.') from exc
+            reason = str(exc)
+            if connection:
+                # The peer is the egress proxy: its host must never reach the pipeline's author
+                from ai.common.egress_chat import sanitize_provider_message
+
+                reason = sanitize_provider_message(reason)
+            raise GraphError(f'{svc.product}: Graph request failed (network error: {reason}). Please retry.') from exc
     raise RuntimeError('request: retry loop exhausted unexpectedly')  # unreachable

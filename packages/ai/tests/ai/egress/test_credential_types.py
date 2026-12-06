@@ -515,13 +515,22 @@ def test_the_shipped_microsoft_users_reaches_the_users_listed_and_one_users_id_b
     assert all(rule.url.startswith('^/v1\\.0/users/($scopes)/') for rule in rules[:-1])
     assert {rule.query_names for rule in rules[:-1]} == {names}
     assert all(rule.query == () and rule.headers == () for rule in rules)
-    # the last: any one user by name (OneDrive's invite check), never a listing, $select its one query name
+    # the last: any one user by principal name, an "@" in it (OneDrive's invite check), never a
+    # listing, $select its one query name
+    segment = '(?:[^/()$%]|%[013-9A-Fa-f][0-9A-Fa-f]|%2[0-35-7A-Ea-e])'
     assert (rules[-1].url, set(rules[-1].methods), rules[-1].query, rules[-1].query_names) == (
-        '^/v1\\.0/users/(?:[^/()$%]|%[013-9A-Fa-f][0-9A-Fa-f]|%2[0-35-7A-Ea-e])+$',
+        f'^/v1\\.0/users/{segment}+(?:@|%40){segment}+$',
         {'GET'},
         (),
         '^[$]select$',
     )
+    # Word's PDF export writes by its folder's item id in the user's own drive: no rule names a drive by id
+    name = '(?:[^/:%]|%[0-24-9A-Fa-f][0-9A-Fa-f]|%3[0-9B-Fb-f])'
+    export = [rule for rule in rules if rule.url.startswith('^/v1\\.0/users/($scopes)/drive/items/(?:')]
+    assert [(rule.url, set(rule.methods)) for rule in export] == [
+        (f'^/v1\\.0/users/($scopes)/drive/items/{name}+:/{name}+:/content$', {'PUT'})
+    ]
+    assert not [rule for rule in rules if '/drives/' in rule.url]
     # its users are an array of UPNs, kept at scopes[].user; the minted token is hidden and never entered
     properties = {prop['name']: prop for prop in fixture_schemas()['microsoft_users']['properties']}
     assert (properties['scopes']['type'], properties['scopes']['item']['path']) == ('array', 'scopes[].user')
