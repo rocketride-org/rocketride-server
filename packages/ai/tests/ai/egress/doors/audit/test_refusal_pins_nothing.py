@@ -212,9 +212,10 @@ def test_a_database_refusal_mid_fetch_pins_nothing_after_it(case):
                 return client.ask('gw.db.read', {'correlationId': 'p0', 'handle': handle, 'sql': sql, 'timeout': 120})
 
             if case == 'pool wait timed out':
-                # The org's cap held by another of its parties, all but 40 MiB (about 20 of its 60 rows), before the baseline:
-                # the read waits for the rest, and its wait ends at the pool's bound (RR_DOORS_POOL_WAIT)
-                assert MEMORY.pool_wait <= 1.0, 'run with RR_DOORS_POOL_WAIT=0.5'
+                # The org's cap held by another of its parties, all but 40 MiB (about 20 of its 60 rows), before the
+                # baseline: the read waits for the rest, and its wait ends at the pool's bound (RR_DOORS_POOL_WAIT)
+                if MEMORY.pool_wait > 1.0:
+                    pytest.skip('run with RR_DOORS_POOL_WAIT=0.5 (read when the pool is built), in its own process')
                 hold = Holder('org-p', person='other', owner='user/other')
                 assert MEMORY.try_reserve(hold, min(MEMORY.cap, MEMORY.capacity) - 40 * _MIB)
             # One value past the party's cap cannot pass the 64 MiB result cap at the floor pool (cap 288 MiB): on
