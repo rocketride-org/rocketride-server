@@ -2762,7 +2762,7 @@ def test_a_block_that_still_holds_a_secret_the_node_has_keeps_it_and_loses_only_
         'removed apikey, which kept no longer takes; the rest of its config is kept as written',
         'kept no longer holds apikey: make a kept connection with that key and choose it for this node '
         '(Settings > Agent Connections), and rotate the key if this pipe was shared. The old value stays, '
-        'encrypted, in the stored pipe until the pipe is saved again',
+        'encrypted and unused, in the stored pipe until the pipe is saved again',
     ]
     # Only the secret the node still has is restored, and the node's resolve accepts it
     restored = _at_start('kept', config)
@@ -2794,6 +2794,45 @@ def test_a_formerly_secret_setting_the_node_still_declares_keeps_the_block_and_i
     out, stripped = task_convert._strip_secure_paths(config, ['apikey'], set(), {'region', 'host'})
     assert stripped == ['apikey']
     assert out['secureParameters'] == {'secure': ['region'], 'token': 't'}
+
+
+def test_a_formerly_encrypted_selector_keeps_its_value():
+    """
+    A selector is a setting the node declares: an encrypted stored mode (remote) stays listed, never stripped.
+
+    Stripping it would make the run use the selector's default (local) in place of the mode the pipe chose.
+    """
+    schema = {
+        'capabilities': 0,
+        'params': [],
+        'properties': [
+            {
+                'name': 'mode',
+                'path': 'mode',
+                'type': 'string',
+                'default': 'local',
+                'enum': {
+                    'local': {'properties': []},
+                    'remote': {'properties': [{'name': 'host', 'path': 'remote.host', 'type': 'string'}]},
+                },
+            }
+        ],
+    }
+    raw = {'title': 'Fixture', 'legacy': {'dropped': ['apikey']}}
+    stored = {'secureParameters': {'secure': ['mode', 'apikey'], 'token': 'dGVzdA=='}}  # gitleaks:allow
+    result = convert_pipeline(
+        pipe(stored, provider='fixture_mode'), lambda p: (schema, raw) if p == 'fixture_mode' else (None, None)
+    )
+
+    assert result.errors == []
+    assert config_of(result)['secureParameters'] == {'secure': ['mode'], 'token': 'dGVzdA=='}  # gitleaks:allow
+
+
+@pytest.mark.parametrize('entry', [{}, None, 3, ''])
+def test_a_malformed_secure_list_is_left_as_stored(entry):
+    """A list with an entry that is no path is the engine's to diagnose: the converter neither raises nor rewrites."""
+    config = {'secureParameters': {'secure': ['apikey', entry], 'token': 't'}}
+    assert task_convert._strip_secure_paths(config, ['apikey'], set(), {'host'}) == (config, [])
 
 
 def test_a_listed_path_the_node_no_longer_declares_goes_and_is_named():

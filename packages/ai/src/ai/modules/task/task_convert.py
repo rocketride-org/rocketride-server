@@ -430,6 +430,9 @@ def _strip_secure_paths(
     block = config.get('secureParameters')
     if not isinstance(block, Mapping) or not isinstance(block.get('secure'), list):
         return dict(config), []
+    # A malformed list (an entry that is no path) is left as stored: the engine's decrypt names it
+    if not all(isinstance(path, str) and path for path in block['secure']):
+        return dict(config), []
     dropped = {name for name in dropped_paths if isinstance(name, str)}
     kept = set(kept_secret_paths)
     declared = kept | (set(declared_paths) if declared_paths is not None else set())
@@ -466,7 +469,9 @@ _SECURE_REMOVED = (
 
 #: The same, when the block stays for a secret the node still has: the token cannot be
 #: rewritten here, so the old value stays in it until the engine encrypts the pipe again.
-_SECURE_KEPT = _SECURE_REMOVED + '. The old value stays, encrypted, in the stored pipe until the pipe is saved again'
+_SECURE_KEPT = (
+    _SECURE_REMOVED + '. The old value stays, encrypted and unused, in the stored pipe until the pipe is saved again'
+)
 
 
 def _secure_notices(provider: str, connection: str, config: Mapping[str, Any], stripped: List[str]) -> List[str]:
@@ -1757,10 +1762,11 @@ class _Component:
         return {leaf.path for leaf in leaves if leaf.descriptor.get('secret') is True}
 
     def declared_paths(self) -> Set[str]:
-        """The paths of every setting the node's schema declares, root and branch alike, secret or not."""
+        """The paths of every setting the node's schema declares, root and branch alike, secret or not, selectors too."""
         leaves = [*self.plan.root_leaves.values()]
         leaves.extend(leaf for s in self.plan.selectors for branch in s.branches.values() for leaf in branch.values())
-        return {leaf.path for leaf in leaves}
+        # A selector is a setting too: a formerly encrypted one (a stored mode) keeps its value
+        return {leaf.path for leaf in leaves} | {selector.path for selector in self.plan.selectors}
 
     def _is_dropped(self, key: str, profile: Optional[str]) -> bool:
         short = key.split('.')[-1]
