@@ -528,7 +528,8 @@ def developer_id_required(action: str) -> str:
     id (the address namespace), so every door that needs one says the same
     thing: what was refused, and the ways an org admin claims the id. The
     claim itself is ``rrext_deploy_app developer_register`` (SaaS only);
-    users reach it through the App Builder's Deploy tab, the npm CLI's
+    users reach it through Rocket Builder or the VS Code extension (both
+    open on the developer-id page while the org has none), the npm CLI's
     ``rocketride app developer register <id>`` or
     ``client.registerDeveloper(id)`` (Python: ``client.register_developer(id)``),
     so the message names those, never the raw verb.
@@ -542,7 +543,8 @@ def developer_id_required(action: str) -> str:
     """
     return (
         f'{action} requires a registered developer id, and your organization has none. An org admin '
-        'claims it once, permanently: on the Deploy tab in the App Builder, with the npm CLI '
+        'claims it once, permanently: in Rocket Builder or the VS Code extension (both open on that '
+        'page while the organization has none), with the npm CLI '
         '(rocketride app developer register <id>), or in code with client.registerDeveloper(id) '
         '(Python: client.register_developer(id)).'
     )
@@ -1042,19 +1044,54 @@ def _zip_guard(archive: Any) -> str:
 PIPE_SUFFIX = '.pipe'
 
 
+def pipe_record(path: str, raw: bytes) -> Optional[Dict[str, Any]]:
+    """
+    One ``.pipe`` file's ``metadata.pipes`` record, or None when it could never run as a spec (R252, R303).
+
+    The ONE rule for what a version records about a pipe, whoever lists it:
+    a deploy for each pipe of its source zip (``pipes_of_zip``) and the
+    platform seeder for each pipe of a built app's source folder
+    (``seed_apps.seed_app``). ``projectId`` is the pipe's ``project_id``
+    (inside the ``{"pipeline": {...}}`` wrapper when it has one, as clients
+    unwrap it) and ``sha256`` the hex digest of its bytes: a by-reference run
+    reads ``source/<path>`` and runs it only when the digest still matches.
+    A file that is not a JSON pipe with a ``project_id`` is left out.
+
+    Args:
+        path: The pipe's path under the version's ``source/`` tree.
+        raw: The file's bytes.
+
+    Returns:
+        ``{path, projectId, sha256}``, or None for a file that is not a runnable pipe.
+    """
+    import json as _json
+
+    # Step 1: a JSON pipe naming its project id, wrapped or flat
+    try:
+        parsed = _json.loads(raw)
+    except Exception:
+        debug(f"[app_deploy] {path!r} is not JSON: not listed as one of the version's pipes")
+        return None
+    pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+    project_id = pipeline.get('project_id') if isinstance(pipeline, dict) else None
+    if not isinstance(project_id, str) or not project_id:
+        debug(f"[app_deploy] {path!r} names no project_id: not listed as one of the version's pipes")
+        return None
+
+    # Step 2: the record a run checks the unpacked file against
+    return {'path': path, 'projectId': project_id, 'sha256': hashlib.sha256(raw).hexdigest()}
+
+
 def pipes_of_zip(archive: Any) -> List[Dict[str, Any]]:
     """
     The ``.pipe`` files an app's source zip carries, as a version's ``metadata.pipes`` records them (R252).
 
     Every ``*.pipe`` entry at its zip-relative path, the path its bytes are
     unpacked under in the version's ``source/`` tree, so ``appManifest.include``
-    extras outside ``appRoot`` are listed too. ``projectId`` is the pipe's
-    ``project_id`` (inside the ``{"pipeline": {...}}`` wrapper when it has
-    one, as clients unwrap it) and ``sha256`` the hex digest of its bytes: a
-    by-reference run reads ``source/<path>`` and runs it only when the digest
-    still matches. A file that is not a JSON pipe with a ``project_id`` could
-    never run as a spec, so it is left out. Runs after ``_zip_guard``, so
-    every entry is a safe path that decompresses within the caps.
+    extras outside ``appRoot`` are listed too. Each file's record is
+    ``pipe_record``'s, the rule the platform seeder lists its pipes by too.
+    Runs after ``_zip_guard``, so every entry is a safe path that
+    decompresses within the caps.
 
     Args:
         archive: The app's source zip (a ``zipfile.ZipFile``).
@@ -1062,29 +1099,16 @@ def pipes_of_zip(archive: Any) -> List[Dict[str, Any]]:
     Returns:
         ``[{path, projectId, sha256}]`` in zip order.
     """
-    import json as _json
-
     pipes: List[Dict[str, Any]] = []
     for item in archive.infolist():
         # Step 1: the pipeline files, by name
         if item.is_dir() or not item.filename.lower().endswith(PIPE_SUFFIX):
             continue
-        raw = archive.read(item)
 
-        # Step 2: a JSON pipe naming its project id, wrapped or flat
-        try:
-            parsed = _json.loads(raw)
-        except Exception:
-            debug(f"[app_deploy] {item.filename!r} is not JSON: not listed as one of the version's pipes")
-            continue
-        pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
-        project_id = pipeline.get('project_id') if isinstance(pipeline, dict) else None
-        if not isinstance(project_id, str) or not project_id:
-            debug(f"[app_deploy] {item.filename!r} names no project_id: not listed as one of the version's pipes")
-            continue
-
-        # Step 3: the record a run checks the unpacked file against
-        pipes.append({'path': item.filename, 'projectId': project_id, 'sha256': hashlib.sha256(raw).hexdigest()})
+        # Step 2: the record, when the file is a runnable pipe
+        record = pipe_record(item.filename, archive.read(item))
+        if record is not None:
+            pipes.append(record)
     return pipes
 
 

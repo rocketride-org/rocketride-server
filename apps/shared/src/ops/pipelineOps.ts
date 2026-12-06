@@ -111,9 +111,6 @@ export interface PipelineHostOpMap extends ShellOpMap {
 	/** The org's developer id ('' when none is claimed yet) — the address
 	 *  namespace every pipeline needs (plan §2.1). */
 	'host.pipeline.developerId': ShellOpSpec<Record<string, never>, { developerId: string }>;
-	/** Claims the org's developer id (org admins; the server refuses others);
-	 *  answers the id as registered. */
-	'host.pipeline.registerDeveloper': ShellOpSpec<{ developerId: string }, { developerId: string }>;
 	/** The New Pipeline form's identity: developer id, create target, names in use (plan §2.1, §9). */
 	'host.pipeline.newIdentity': ShellOpSpec<Record<string, never>, NewPipelineIdentity>;
 	/** Creates the bundle `pipelines/<name>/<name>.pipe` with `project_id: <name>`,

@@ -52,8 +52,8 @@ logs and nothing else.
   inside the ``.node-storage`` folder of the resolved scope's file space and
   nowhere else. A path may begin with a scope word (``@team/x``) on the
   unscoped door; every other root, ``..`` and every escape is refused here
-  and again by the file store. Handles belong to (engine, control) and close
-  with the engine.
+  and again by the file store. Handles belong to (engine, control, binding):
+  no other call can use one, and each closes when its binding ends (DA-6).
 - ``fs_create_json``: a JSON document created only when no file is at the
   path, by the backend's atomic create-if-absent (``{created}``), so racing
   first uses of one file settle on one value.
@@ -94,6 +94,54 @@ _NODE_ERRORS = (StorageError, StateError, PermissionError, FileNotFoundError, Va
 # The handle owners (conn ids) each engine launch opened through self.files,
 # so its handles close with it (release_engine)
 _engine_conns: Dict[int, Set[str]] = {}
+
+# The handle owner of each binding, by engine and correlationId: a file handle belongs to the BINDING that opened
+# it, and closes when that binding ends (release_binding, from TaskEngine.end_binding) (Doors Audit DA-6)
+_binding_conns: Dict[int, Dict[str, str]] = {}
+
+
+def _binding_conn(task: 'TaskEngine', control: 'TaskControl', correlation_id: str) -> str:
+    """
+    The FileStore connection id a binding's file handles belong to: its engine, its control AND its binding.
+
+    One control serves every caller of a public (or spec, or @me) rung on one
+    engine, of any org; a handle keyed by engine and control alone was
+    readable and writable from another caller's binding after the first one's
+    call (Doors Audit DA-6, proven). With the binding in the id, FileStore's own
+    check (a handle answers only the connection that opened it) refuses any
+    other binding's request, whatever scope that request resolves to.
+
+    Args:
+        task: The engine.
+        control: The binding's control.
+        correlation_id: The binding ('' for engine-level work, which is the control's own).
+
+    Returns:
+        The connection id.
+    """
+    conn_id = f'engine:{task.engine_id}:{control.key}:{correlation_id}'
+    _engine_conns.setdefault(task.engine_id, set()).add(conn_id)
+    _binding_conns.setdefault(task.engine_id, {})[correlation_id] = conn_id
+    return conn_id
+
+
+#: FileStore's refusal of a handle another connection opened (account/file_store.py _get_handle)
+_FOREIGN_HANDLE = 'Handle belongs to another connection'
+
+
+def _handle_refusal(error: Exception) -> str:
+    """
+    The words a handle command refuses with: another binding's handle is named as such, other errors as they are.
+
+    Args:
+        error: What the store raised.
+
+    Returns:
+        The refusal's text, without the command name.
+    """
+    if str(error) == _FOREIGN_HANDLE:
+        return 'this handle was not opened by this call; a file handle answers only the call that opened it'
+    return str(error)
 
 
 # ==== The binding and its scope ==================================================
@@ -386,7 +434,7 @@ def _files(
 
     Returns:
         ``(store, rests)``: an engine-context FileStore rooted at the scope's
-        ``.node-storage``, its handles owned by (engine, control), and each
+        ``.node-storage``, its handles owned by (engine, control, binding), and each
         path with its scope word removed, in order.
 
     Raises:
@@ -421,29 +469,40 @@ def _files(
     scope = scopes.pop()
 
     # Step 4: the store over that scope's folder. Handles belong to (engine,
-    # control): FileStore authorizes a handle by its connection id, so a
-    # handle opened under one control is never usable from another
-    conn_id = f'engine:{task.engine_id}:{control.key}'
+    # control, binding): FileStore authorizes a handle by its connection id, so
+    # a handle opened in one binding is never usable from another, of the same
+    # control or not (DA-6), and closes with its binding (release_binding)
+    conn_id = _binding_conn(task, control, str(arguments.get('correlationId') or ''))
     try:
         store = Store.node_file_store(scope.owner, conn_id)
     except ValueError as e:
         raise ChannelRefused(f'{command}: {e}') from None
-    _engine_conns.setdefault(task.engine_id, set()).add(conn_id)
     return store, rests
 
 
 async def _fs_open(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Open a file for reading (``{handle, size}``) or writing (``{handle}``)."""
-    # Step 1: the scope's store and the path inside its folder
+    # Step 1: the scope's store and the path inside its folder, and the handle owner of this binding
     store, (path,) = _files(task, arguments, 'fs_open', ('path', True))
+    binding = str(arguments.get('correlationId') or '')
+    conn_id = _binding_conns.get(task.engine_id, {}).get(binding)
 
     # Step 2: a write handle, or a read handle with the file's size
     try:
         if arguments.get('mode', 'r') == 'w':
-            return ChannelReply(body={'handle': await store.open_write(path)})
-        return ChannelReply(body=await store.open_read(path))
+            body: Dict[str, Any] = {'handle': await store.open_write(path)}
+        else:
+            body = await store.open_read(path)
     except _NODE_ERRORS as e:
         raise ChannelRefused(f'fs_open: {e}') from None
+
+    # Step 3: a binding that ended while the backend opened the file (release_binding ran before the handle
+    # existed, so it could not close it): the handle closes now, as at the binding's end, and the node is told
+    if conn_id is None or _binding_conns.get(task.engine_id, {}).get(binding) != conn_id:
+        if conn_id is not None:
+            await Store.instance().close_all_handles(conn_id)
+        raise ChannelRefused('fs_open: the call this open belongs to has ended, and its file is not kept open')
+    return ChannelReply(body=body)
 
 
 async def _fs_read(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
@@ -462,7 +521,7 @@ async def _fs_read(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional
     try:
         chunk = await store.read_chunk(str(arguments.get('handle') or ''), offset, min(length, CONST_CHANNEL_CHUNK))
     except _NODE_ERRORS as e:
-        raise ChannelRefused(f'fs_read: {e}') from None
+        raise ChannelRefused(f'fs_read: {_handle_refusal(e)}') from None
     return ChannelReply(body={'size': len(chunk)}, data=chunk)
 
 
@@ -475,7 +534,7 @@ async def _fs_write(task: 'TaskEngine', arguments: Dict[str, Any], data: Optiona
     try:
         written = await store.write_chunk(str(arguments.get('handle') or ''), bytes(data or b''))
     except _NODE_ERRORS as e:
-        raise ChannelRefused(f'fs_write: {e}') from None
+        raise ChannelRefused(f'fs_write: {_handle_refusal(e)}') from None
     return ChannelReply(body={'bytesWritten': written})
 
 
@@ -492,7 +551,7 @@ async def _fs_close(task: 'TaskEngine', arguments: Dict[str, Any], data: Optiona
         else:
             await store.close_read(handle)
     except _NODE_ERRORS as e:
-        raise ChannelRefused(f'fs_close: {e}') from None
+        raise ChannelRefused(f'fs_close: {_handle_refusal(e)}') from None
     return ChannelReply(body={})
 
 
@@ -633,8 +692,30 @@ async def release_engine(task: 'TaskEngine') -> None:
     Args:
         task: The engine that ended.
     """
+    _binding_conns.pop(task.engine_id, None)
     for conn_id in _engine_conns.pop(task.engine_id, set()):
         await Store.instance().close_all_handles(conn_id)
+
+
+async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
+    """
+    Close every file handle one binding's nodes left open through ``self.files`` (Doors Audit DA-6).
+
+    Called when the binding ends (``TaskEngine.end_binding``): a file handle
+    lives no longer than the binding that opened it, so no later caller's
+    binding on the same control can read or write through it. A write handle
+    commits what was written, as at the engine's end.
+
+    Args:
+        task: The engine the binding was on.
+        correlation_id: The binding.
+    """
+    conn_id = _binding_conns.get(task.engine_id, {}).pop(str(correlation_id or ''), None)
+    if conn_id is None:
+        return
+    # The owner stays among the engine's (release_engine is the backstop for whatever this misses); an open
+    # still waiting on the backend closes its own handle when it finds its binding gone (_fs_open, Step 3)
+    await Store.instance().close_all_handles(conn_id)
 
 
 # ==== Registration ===============================================================
