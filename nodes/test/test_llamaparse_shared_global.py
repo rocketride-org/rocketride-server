@@ -23,6 +23,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from ._egress import egress_credential
 from .framework.controls import control_config
 
 #: The component id ``control_config`` gives the node.
@@ -104,9 +105,15 @@ def shared_global(monkeypatch):
     _FakeLlamaParse.loads = []
     _FakeLlamaParse.results = []
 
-    # Step 2: the IGlobal every caller of this configuration is bound to
-    glb = importlib.import_module('nodes.llamaparse.IGlobal').IGlobal()
-    glb._config_restricted = control_config('llamaparse', {'api_key': 'shared-config-key'})
+    # Step 2: the IGlobal every caller of this configuration is bound to, on the node's connection at the proxy
+    iglobal_class = importlib.import_module('nodes.llamaparse.IGlobal').IGlobal
+    monkeypatch.setattr(
+        iglobal_class,
+        'server',
+        SimpleNamespace(credential=lambda: egress_credential('http://127.0.0.1:7480/h/llamaparse')),
+    )
+    glb = iglobal_class()
+    glb._config_restricted = control_config('llamaparse')
     glb.beginGlobal()
     yield glb
     glb.endGlobal()
@@ -161,11 +168,11 @@ def test_a_large_files_longer_timeouts_stay_with_its_request(shared_global):
     assert _parse(alice, 'big.pdf', large) == ['big.pdf parsed']
     assert _parse(bob, 'small.pdf', b'%PDF-1.7') == ['small.pdf parsed']
 
-    # Step 3: alice's load ran on a copy with timeouts of at least 600 s; bob's on the cached client as configured
+    # Step 3: alice's load ran on a copy with timeouts of at least 600 s; bob's on a copy as configured
+    # (every request's copy carries its own HTTP client on the connection)
     first, second = _FakeLlamaParse.loads
-    assert first['client'] is not cached
+    assert first['client'] is not cached and second['client'] is not cached
     assert (first['job_timeout_in_seconds'], first['max_timeout']) == (600, 600)
-    assert second['client'] is cached
     assert (second['job_timeout_in_seconds'], second['max_timeout']) == (120, 300)
 
     # Step 4: the cached client still carries the configured values
@@ -184,9 +191,9 @@ def test_an_empty_results_retry_keeps_the_page_limit_for_the_next_request(shared
     assert _parse(alice, 'scan.pdf', b'%PDF-1.7') == ['found on retry']
     assert _parse(bob, 'other.pdf', b'%PDF-1.7') == ['other.pdf parsed']
 
-    # Step 3: only alice's retry ran without the limit, and on a copy; bob's load had the limit on the cached client
+    # Step 3: only alice's retry ran without the limit; every load ran on a request's copy, bob's with the limit
     limits = [(load['client'] is cached, load['max_pages']) for load in _FakeLlamaParse.loads]
-    assert limits == [(True, 5), (False, None), (True, 5)]
+    assert limits == [(False, 5), (False, None), (False, 5)]
     assert cached.max_pages == 5
 
 
@@ -228,20 +235,20 @@ def test_two_callers_on_one_global_leave_nothing_of_theirs_on_it(shared_global):
     assert alice_client is not bob_client
     assert alice_client.kwargs['system_prompt_append'] == 'alice instructions'
     assert 'system_prompt_append' not in bob_client.kwargs
-    assert alice_client.kwargs['api_key'] == bob_client.kwargs['api_key'] == 'shared-config-key'
+    assert alice_client.kwargs['api_key'] == bob_client.kwargs['api_key'] == 'rr-egress'
 
-    # Step 4: the IGlobal holds its configuration, key, locks, client cache and process API, and no caller's
-    # identity; the cache keys leave the API key out
+    # Step 4: the IGlobal holds its configuration, connection, locks, client cache and process API, and no
+    # caller's identity
     assert set(vars(shared_global)) == {
         '_config_restricted',
-        '_api_key',
+        '_credential',
         '_parserLock',
         '_cacheLock',
         '_parsers',
         '_rr_process_api',
     }
     kept = repr(list(shared_global._parsers))
-    for private in ('user-a', 'org-a', 'user-b', 'org-b', 'shared-config-key'):
+    for private in ('user-a', 'org-a', 'user-b', 'org-b'):
         assert private not in kept
 
     # Step 5: neither cached client was changed by the requests that used it
@@ -290,3 +297,55 @@ def test_request_client_copies_a_pydantic_client_through_its_own_model_copy(shar
     assert (large.job_timeout_in_seconds, large.max_timeout, large.max_pages) == (600, 600, 5)
     assert (retry.job_timeout_in_seconds, retry.max_timeout, retry.max_pages) == (600, 600, None)
     assert (cached.job_timeout_in_seconds, cached.max_timeout, cached.max_pages) == (120, 300, 5)
+
+
+# ==== The keys an advanced block carries for LlamaParse ===========================
+
+#: An advanced block carrying a model provider's key and a proxy with a password, as a caller may send it.
+_SECRET_BLOCK = '{"vendor_multimodal_api_key": "sk-vendor-secret", "http_proxy": "http://u:proxy-secret@proxy.example"}'
+
+
+def test_a_key_in_the_advanced_block_reaches_the_client_and_never_the_cache_keys(shared_global):
+    """The key is LlamaParse's to use, so the client gets it; the IGlobal's cache keys hold only digests."""
+    # Step 1: a caller whose advanced block carries the keys LlamaParse takes for the job
+    caller = _caller(
+        shared_global, 'user-a', 'org-a', {'configMode': 'advanced', 'advanced.advanced_config': _SECRET_BLOCK}
+    )
+    client = caller._parser()._llama_parse
+
+    # Step 2: the client was built with them
+    assert client.kwargs['vendor_multimodal_api_key'] == 'sk-vendor-secret'
+    assert client.kwargs['http_proxy'] == 'http://u:proxy-secret@proxy.example'
+
+    # Step 3: what the IGlobal keeps of the configuration quotes neither
+    kept = repr(list(shared_global._parsers))
+    assert 'sk-vendor-secret' not in kept and 'proxy-secret' not in kept
+
+
+def test_a_value_the_client_refuses_fails_naming_the_option_never_the_value(shared_global, monkeypatch):
+    """The SDK's validation error quotes the value; the call's refusal names the option and chains nothing."""
+
+    # Step 1: the client refuses the block as pydantic does, quoting the value
+    class _ValidationError(ValueError):
+        def errors(self):
+            return [{'loc': ('vendor_multimodal_api_key',), 'input': 123}]
+
+        def __str__(self):
+            return 'vendor_multimodal_api_key input_value=sk-vendor-secret'
+
+    def _refuse(self, **kwargs):
+        raise _ValidationError()
+
+    monkeypatch.setattr(_FakeLlamaParse, '__init__', _refuse)
+    caller = _caller(
+        shared_global, 'user-a', 'org-a', {'configMode': 'advanced', 'advanced.advanced_config': _SECRET_BLOCK}
+    )
+
+    # Step 2: the call's configuration is refused, the option named, the SDK's text neither shown nor chained
+    with pytest.raises(RuntimeError) as refused:
+        caller._parser()
+    assert str(refused.value) == (
+        'LlamaParse: the advanced configuration gives vendor_multimodal_api_key a value LlamaParse does not take; '
+        'correct it'
+    )
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__

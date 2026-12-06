@@ -24,32 +24,29 @@
 Firestore save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), then the checks that need no Google service and no
-Google library: the authentication branch is a known one, and a service
-account's uploaded key is present and parses as a JSON object. Nothing here imports
-google-auth or builds credentials: the key is turned into credentials, and
-Application Default Credentials are looked up, when the pipeline starts. The
-auth helper (standard library only at import) is imported inside the check so
-this module stays import-light.
+resolver (``self.config``), then the checks that need no Google service: a
+collection is recommended, and the node names its project. Nothing here leaves
+the process (R418). The node holds no key: its Firestore connection's service
+account key is checked when the connection is saved (the proxy's
+``google-service-account-datastore`` flow), and a run whose node has no
+connection is refused at start, naming the node.
 """
 
 from rocketlib import IValidatorBase, warning
 
-#: The words for a key that is not a JSON object, which core/gcp_auth.py's parser does not refuse itself.
-_NOT_AN_OBJECT = (
-    'The Service Account JSON key is not a JSON object: upload the key file Google Cloud gave for the service account.'
-)
+#: The start's refusal of a node with no project (IGlobal.NO_PROJECT), warned at save.
+_NO_PROJECT = "Firestore: no Google Cloud project: set the node's Project ID"
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the auth configuration parse; no Google call."""
+    """Schema check through the resolver, then the checks that need no Google service; the key is the connection's."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, the auth configuration.
+        Validate the stored config and, unless ``syntaxOnly``, its local checks.
 
         Args:
-            syntaxOnly (bool): True checks the shape only; no auth parsing.
+            syntaxOnly (bool): True checks the shape only.
 
         Raises:
             ConfigError: The stored configuration does not fit the schema.
@@ -60,18 +57,8 @@ class IValidator(IValidatorBase):
         if syntaxOnly:
             return
 
-        from nodes.core.gcp_auth import GCPAuthError, _parse_auth_config
-
-        try:
-            # The authType and the uploaded key, parsed without google-auth
-            key_info = _parse_auth_config(config)
-            # A key of JSON null, a list, a string or a number would start as ADC. Once core/gcp_auth's
-            # parser refuses a non-object key itself, in the same words, this check is redundant but harmless
-            if config.get('authType', 'adc') == 'service_account' and not isinstance(key_info, dict):
-                raise GCPAuthError(_NOT_AN_OBJECT)
-            if not config.collection.strip():
-                warning('collection is recommended')
-        except GCPAuthError as e:
-            warning(f'Auth configuration error: {e}')
-        except Exception as e:
-            warning(str(e))
+        # The start refuses a blank project: the node holds no key file to read one from
+        if not str(config.get('projectId') or '').strip():
+            warning(_NO_PROJECT)
+        if not str(config.get('collection') or '').strip():
+            warning('collection is recommended')
