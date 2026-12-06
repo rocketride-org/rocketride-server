@@ -940,7 +940,7 @@ async def test_the_opens_node_code_runs_inside_its_binding(monkeypatch):
     target = MagicMock()
     began = []
 
-    def get_pipe(level):
+    def get_pipe(level, caller=None):
         # getPipe builds the node globals the binding reaches first: their beginGlobal runs as engine work, with
         # no request current for billing, and names the request that triggered it (R396 step 2 ii)
         from rocketlib.process import _engine_work
@@ -1040,7 +1040,7 @@ async def test_a_borrowed_tool_call_runs_inside_its_binding(monkeypatch):
     target = MagicMock()
     began = []
 
-    def get_pipe(level):
+    def get_pipe(level, caller=None):
         # a node global the borrowed pipe builds: engine work that names the call's request (R396 step 2 ii)
         from rocketlib.process import _engine_work
 
@@ -2440,7 +2440,7 @@ async def test_a_borrowed_pipe_is_held_for_its_request_from_before_get_pipe_to_i
     def invoke(param):
         param.output = 'done'
 
-    def get_pipe(level):
+    def get_pipe(level, caller=None):
         busy['ms'] += 50.0  # the engine counts the pipe out as it hands it over
         return pipe
 
