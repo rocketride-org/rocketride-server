@@ -1000,6 +1000,166 @@ TEST_CASE("PipelineConfig::secureParameters::bareNames::servedNodeNeeded") {
     REQUIRE_FALSE(config.root().stringify().contains("k-pass"));
 }
 
+namespace {
+// How many times `inner` occurs in `text`
+size_t occurrences(const Text &text, const Text &inner) {
+    size_t count = 0;
+    for (auto at = text.find(inner); at != Text::npos;
+         at = text.find(inner, at + inner.size()))
+        ++count;
+    return count;
+}
+
+// A shipped node's component as the converter's lift hands it over (D28): the
+// converted config, with the block develop's encrypt sealed in the profile
+// block (or the parameters group) moved UNCHANGED to the config root: the
+// same bare-name "secure" list, the same token. `values` are the sealed
+// values by bare name
+json::Value liftedComponent(TextView provider, json::Value config,
+                            const json::Value &values) {
+    config["secureParameters"]["token"] = sealed(values.stringify());
+    json::Value component(json::objectValue);
+    component["id"] = "c1";
+    component["provider"] = Text{provider};
+    component["config"] = _mv(config);
+    return component;
+}
+
+// Every value of a lifted component is at its declared path (bare name ->
+// path in `keys`) and nowhere else: once in the config, never at its bare
+// name
+void checkPlaced(const json::Value &config,
+                 const std::vector<std::pair<Text, Text>> &keys,
+                 const json::Value &values) {
+    Text text = config.stringify();
+    for (const auto &[bare, path] : keys) {
+        INFO(_ts(bare, " -> ", path));
+        Text marker = values[bare].asString();
+        const auto *found = engine::store::findNested(config, path);
+        CHECK((found && found->isString() && found->asString() == marker));
+        CHECK(occurrences(text, marker) == 1u);
+        CHECK_FALSE(config.isMember(bare));
+    }
+}
+
+// The lifted component through the engine's three doors: decryptComponent,
+// the launch's resolveSecureParameters and validate (decrypt -> validate ->
+// encrypt), whose reply carries no value and lists each by its declared
+// path, and whose sealed form decrypts back
+void checkLifted(const json::Value &component,
+                 const std::vector<std::pair<Text, Text>> &keys,
+                 const json::Value &values) {
+    auto decrypted = component;
+    REQUIRE_NO_ERROR(PipelineConfig::decryptComponent(decrypted));
+    checkPlaced(decrypted["config"], keys, values);
+
+    json::Value root = R"({"pipeline":{"components":[]}})"_json;
+    root["pipeline"]["version"] = IServices::VERSION;
+    root["pipeline"]["components"].append(component);
+
+    PipelineConfig resolved(root);
+    REQUIRE_NO_ERROR(resolved.resolveSecureParameters());
+    auto &resolvedConfig = resolved.components()[0]["config"];
+    checkPlaced(resolvedConfig, keys, values);
+    CHECK_FALSE(resolvedConfig.isMember("secureParameters"));
+
+    auto response = validatePipelineOrComponent(root);
+    REQUIRE_NO_ERROR(response);
+    const json::Value &answer = *response;
+    INFO(answer["errors"].stringify());
+    REQUIRE_FALSE(answer.isMember("errors"));
+    Text reply = answer.stringify();
+    std::set<Text> declared;
+    for (const auto &[bare, path] : keys) {
+        INFO(bare);
+        CHECK_FALSE(reply.contains(values[bare].asString()));
+        declared.insert(path);
+    }
+    CHECK(listedNames(answer["pipeline"]["components"][0]) == declared);
+
+    PipelineConfig again(answer);
+    REQUIRE_NO_ERROR(again.decrypt());
+    checkPlaced(again.components()[0]["config"], keys, values);
+}
+}  // namespace
+
+//-----------------------------------------------------------------------------
+// D28, end to end on three of the shipped nodes a develop-saved key reaches
+// by its bare name. Each component is a real develop-shaped pipe as the
+// converter hands it over once it lifts the sealed block (Egres builds that
+// lift): the rest of the config exactly as the converter converts it, and
+// develop's block moved unchanged to the config root. The develop shapes are
+// origin/develop's services files (69abf1c763; last changed in ca6f264ff3)
+// and develop's encryptComponent, which sealed only the profile block and the
+// parameters group, listing each secret by its short name
+//-----------------------------------------------------------------------------
+
+// discord at develop: a source whose settings sit in the "parameters" group
+// (nodes/test/discord/live/engine_min.pipe), so its encrypt sealed
+// parameters.secureParameters {secure: ["botToken"]} (a source's endpoint
+// encrypt adds "readonly": [], carried unchanged). The node declares the
+// secret at parameters.botToken now
+TEST_CASE("PipelineConfig::secureParameters::liftedDevelop::discord") {
+    const auto values =
+        R"({"botToken":"f26-lifted-discord-bot-"})"_json;  // gitleaks:allow
+    const auto lifted = R"({
+        "type": "discord",
+        "parameters": { "guildIds": ["g1"], "channelIds": ["c1"] },
+        "secureParameters": { "readonly": [], "secure": ["botToken"] }
+    })"_json;
+    auto component = liftedComponent("discord", lifted, values);
+    checkLifted(component, {{"botToken", "parameters.botToken"}}, values);
+}
+
+// weaviate at develop: its "cloud" profile object held the fields, so its
+// encrypt sealed cloud.secureParameters {secure: ["apikey"]} (vector.apikey,
+// short name apikey). The node declares the secret at cloud.apikey, under
+// its profile selector's cloud branch
+TEST_CASE("PipelineConfig::secureParameters::liftedDevelop::weaviate") {
+    const auto values =
+        R"({"apikey":"f26-lifted-weaviate-key-"})"_json;  // gitleaks:allow
+    const auto lifted = R"({
+        "profile": "cloud",
+        "cloud": { "host": "w.example.com" },
+        "local": { "port": 443 },
+        "secureParameters": { "secure": ["apikey"] }
+    })"_json;
+    auto component = liftedComponent("weaviate", lifted, values);
+    checkLifted(component, {{"apikey", "cloud.apikey"}}, values);
+}
+
+// tool_github at develop, in its profile-block form ({profile: "default",
+// default: {...}}, which develop's getNodeConfig reads): its encrypt sealed
+// default.secureParameters {secure: ["privateKey", "token"]} (its map's
+// order). The node declares pat.token and app.privateKey now, one under each
+// branch of its authType selector: each comes back at its path whether its
+// branch is the selected one or not
+TEST_CASE("PipelineConfig::secureParameters::liftedDevelop::tool_github") {
+    const auto values = R"({"privateKey":"f26-lifted-github-pem-",
+        "token":"f26-lifted-github-pat-"})"_json;  // gitleaks:allow
+    const std::vector<std::pair<Text, Text>> keys = {
+        {"token", "pat.token"}, {"privateKey", "app.privateKey"}};
+
+    SECTION("pat selected (the default): app.privateKey is unselected") {
+        const auto lifted = R"({
+            "app": { "appId": "1", "installationId": "2" },
+            "secureParameters": { "secure": ["privateKey", "token"] }
+        })"_json;
+        checkLifted(liftedComponent("tool_github", lifted, values), keys,
+                    values);
+    }
+
+    SECTION("app selected: pat.token is unselected") {
+        const auto lifted = R"({
+            "authType": "app",
+            "app": { "appId": "1", "installationId": "2" },
+            "secureParameters": { "secure": ["privateKey", "token"] }
+        })"_json;
+        checkLifted(liftedComponent("tool_github", lifted, values), keys,
+                    values);
+    }
+}
+
 //-----------------------------------------------------------------------------
 // Decrypted secure-parameter content is parsed as plain DATA (json::parseData),
 // so a stored value comes back exactly as written. Parsed with the
