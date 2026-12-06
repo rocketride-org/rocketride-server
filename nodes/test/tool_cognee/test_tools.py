@@ -38,7 +38,7 @@ import pytest
 from rocketlib import GatewayError
 from rocketlib.config import ConfigError
 
-from ai.egress.client import http_client
+from ai.egress.client import REFUSAL_REASON_CODE_HEADER, http_client
 from ai.egress.http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
 from ai.modules.task.task_convert import convert_pipeline
 
@@ -650,28 +650,41 @@ _TLS_FIX = (
 )
 
 
+def _destination_refusal(reason, sentence, body=True):
+    """The egress proxy's destination refusal (http_relay._error), its class's stable code beside its sentence."""
+    headers = {
+        'x-rr-proxy': 'refused',
+        'x-rr-proxy-error': f'destination_refused: {sentence}',
+        REFUSAL_REASON_CODE_HEADER: reason,
+    }
+    if not body:
+        return httpx.Response(403, headers=headers)
+    return httpx.Response(
+        403, headers=headers, json={'error': 'destination_refused', 'message': sentence, 'reason': reason}
+    )
+
+
 @pytest.mark.parametrize(
-    ('proxy_sentence', 'expected'),
+    ('reason', 'proxy_sentence', 'expected'),
     [
         # http_relay._PublicBackend.connect_tcp: plain http to a public address, wherever the server runs
         (
-            'The proxy sends a key to a public address over TLS only, not to http://cognee.example',
+            'plain_http_public',
+            'Cognee: the proxy does not reach its destination: '
+            'the proxy sends a key to a public address over TLS only, not over plain http',
             f'Cognee: the egress proxy will not send the Cognee key over plain http to a public address: {_TLS_FIX}',
         ),
         # http_relay._PublicTransport.handle_async_request: plain http where no private address is allowed
         (
-            'The proxy sends a key over TLS only, not to http://10.0.0.5',
+            'plain_http',
+            'Cognee: the proxy does not reach its destination: the proxy sends a key over TLS only, not over http',
             f'Cognee: the egress proxy will not send the Cognee key over plain http here: {_TLS_FIX}',
         ),
     ],
     ids=['public-address', 'private-not-allowed'],
 )
-def test_plain_http_the_proxy_refuses_says_why_and_what_to_do_and_names_no_host(proxy_sentence, expected, waits):
-    refusal = httpx.Response(
-        403,
-        headers={'x-rr-proxy': 'refused', 'x-rr-proxy-error': f'destination_refused: {proxy_sentence}'},
-        json={'error': 'destination_refused', 'message': proxy_sentence},
-    )
+def test_plain_http_the_proxy_refuses_says_why_and_what_to_do(reason, proxy_sentence, expected, waits):
+    refusal = _destination_refusal(reason, proxy_sentence)
     for call in (_remember, _recall, lambda c: client.list_datasets(c, timeout=5)):
         proxy_client, seen = _upstream_client([refusal])
         with proxy_client, pytest.raises(client.CogneeRequestError) as error:
@@ -680,27 +693,40 @@ def test_plain_http_the_proxy_refuses_says_why_and_what_to_do_and_names_no_host(
         # A 403: never retried, even on a GET
         assert len(seen) == 1
         assert str(error.value) == expected
-        assert 'cognee.example' not in str(error.value) and '10.0.0.5' not in str(error.value)
 
 
-def test_plain_http_is_read_from_the_header_when_the_refusal_has_no_body():
-    sentence = 'The proxy sends a key to a public address over TLS only, not to http://cognee.example'
-    refusal = httpx.Response(
-        403, headers={'x-rr-proxy': 'refused', 'x-rr-proxy-error': f'destination_refused: {sentence}'}
-    )
+def test_plain_http_is_told_by_the_reason_code_not_the_words():
+    # The code decides, whatever the proxy's sentence says
+    refusal = _destination_refusal('plain_http', 'Cognee: the proxy does not reach its destination: reworded')
     proxy_client, _ = _upstream_client([refusal])
     with proxy_client, pytest.raises(client.CogneeRequestError) as error:
         _recall(proxy_client)
 
-    assert str(error.value) == client.PLAIN_HTTP_PUBLIC
+    assert str(error.value) == client.PLAIN_HTTP_REFUSED
+
+
+@pytest.mark.parametrize(
+    ('reason', 'expected'),
+    [('plain_http_public', 'PLAIN_HTTP_PUBLIC'), ('plain_http', 'PLAIN_HTTP_REFUSED')],
+    ids=['public-address', 'private-not-allowed'],
+)
+def test_plain_http_is_read_from_the_header_when_the_refusal_has_no_body(reason, expected):
+    sentence = 'Cognee: the proxy does not reach its destination: the proxy sends a key over TLS only'
+    proxy_client, _ = _upstream_client([_destination_refusal(reason, sentence, body=False)])
+    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
+        _recall(proxy_client)
+
+    assert str(error.value) == getattr(client, expected)
 
 
 def test_another_destination_refusal_keeps_the_proxys_words():
-    # A loopback address on the hosted server: the proxy's own sentence names the setting
-    sentence = 'Open egress does not reach 127.0.0.1 (a loopback address)'
-    refusal = httpx.Response(
-        403, headers={'x-rr-proxy': 'refused'}, json={'error': 'destination_refused', 'message': sentence}
+    # A loopback address on the hosted server: the proxy's own sentence, which names no value
+    sentence = (
+        'Cognee: the proxy does not reach its destination: its address is a loopback address: a connection '
+        'reaches a private or loopback address only where the RocketRide server\'s "egress.allow_private" '
+        'setting allows it (on by default on a server of your own, off on the hosted one)'
     )
+    refusal = _destination_refusal('loopback_address', sentence)
     proxy_client, _ = _upstream_client([refusal])
     with proxy_client, pytest.raises(client.CogneeRequestError) as error:
         _recall(proxy_client)

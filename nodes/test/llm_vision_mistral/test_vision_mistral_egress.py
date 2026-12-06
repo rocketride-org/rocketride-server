@@ -279,7 +279,7 @@ def test_the_iglobal_builds_the_chat_on_its_connection_and_closes_it_at_the_end(
 
 def test_a_node_with_no_connection_is_refused_before_it_builds_a_client(monkeypatch):
     """The server refuses such a start (TASK_AUTH_REQUIRED); an engine reached anyway builds nothing."""
-    monkeypatch.setattr('rocketlib.gateway._gateway', SimpleNamespace())
+    rocketlib.gateway._test_gateway(SimpleNamespace())
     # A node whose config holds no connection's value gets the unbound server
     glb = _global(NodeServer())
 

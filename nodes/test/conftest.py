@@ -163,6 +163,28 @@ def test_config():
     return TEST_CONFIG
 
 
+@pytest.fixture(autouse=True)
+def _reset_egress_gateway():
+    """Start every test with no egress gateway installed (R389).
+
+    ``setNodeGateway`` is the engine's one call: the first in a process is
+    the only one. Each test is a fresh start, so its own first call is the
+    one taken; a test that stands in a gateway of its own installs it with
+    ``rocketlib.gateway._test_gateway``, the tests' way in, which the node
+    engine closes at its start.
+    """
+    try:
+        from rocketlib.gateway import _test_gateway
+    except ImportError:
+        # Outside the engine environment there is no gateway to reset
+        yield
+        return
+
+    _test_gateway(None, unset=True)
+    yield
+    _test_gateway(None, unset=True)
+
+
 # =============================================================================
 # Test Markers
 # =============================================================================

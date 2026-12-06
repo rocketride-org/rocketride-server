@@ -29,7 +29,7 @@ reaches the proxy's signing lane with the engine's token as its session
 token. botocore has no hook a client is built with that adds a header per
 request, so before this every such request named no binding part. The engine
 installs one engine-wide hook instead, with the node gateway
-(``ai.modules.data.data_server.node_gateway``), once per process:
+(``ai.modules.data.data_server._node_gateway``), once per process:
 
 - ``botocore.session.Session.__init__`` is wrapped, so every botocore session
   built from then on (``boto3.client()`` and ``boto3.Session()`` each build

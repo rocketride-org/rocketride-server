@@ -99,9 +99,9 @@ def _assert_through_the_proxy(request, path):
 @pytest.fixture(autouse=True)
 def _no_counters():
     """Each test reads only its own usage counters."""
-    metrics.reset()
+    metrics._reset()
     yield
-    metrics.reset()
+    metrics._reset()
 
 
 # =============================================================================
@@ -129,7 +129,7 @@ def test_the_config_holds_no_key():
 def test_a_node_with_no_connection_builds_no_client(monkeypatch):
     """No connection, no client: the node fails closed, with no key of its own to fall back on."""
     monkeypatch.setitem(sys.modules, 'depends', SimpleNamespace(depends=lambda _requirements: None))
-    monkeypatch.setattr(rocketlib.gateway, '_gateway', SimpleNamespace(credential=lambda account, scopes=(): None))
+    rocketlib.gateway._test_gateway(SimpleNamespace(credential=lambda account, scopes=(): None))
     glb = SimpleNamespace(IEndpoint=SimpleNamespace(endpoint=SimpleNamespace(bag={})), server=rocketlib.NodeServer())
 
     with pytest.raises(rocketlib.GatewayError, match='has no connection'):
@@ -173,7 +173,7 @@ def test_a_streamed_question_goes_through_the_proxy_and_reports_its_usage():
     assert answer.getText() == 'Four.'
     (request,) = proxy.requests
     _assert_through_the_proxy(request, _GENERATE)
-    counters = metrics.report()['counters']
+    counters = metrics._take_snapshot()['counters']
     assert counters['llm_input_tokens'] == 10 and counters['llm_output_tokens'] == 2
 
 

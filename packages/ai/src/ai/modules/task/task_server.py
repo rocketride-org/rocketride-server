@@ -81,8 +81,10 @@ import heapq
 import os
 import socket
 import sys
+import threading
 import asyncio
 import copy
+import uuid
 from collections import deque
 from collections.abc import Mapping, MutableMapping
 from contextlib import asynccontextmanager
@@ -112,6 +114,7 @@ from ai.web import WebServer
 from ai.account.app_deploy import developer_id_required
 from ai.account.audience import org_audience, team_audience, user_audience
 from ai.account.base import OutOfCreditsError
+from ai.account.server_bus import TOPIC_EGRESS_FORGET_ROW, BusMessage, server_bus
 from ai.account.models import (
     AccountInfo,
     resolve_org_permissions,
@@ -188,7 +191,7 @@ from .address import (
     validate_segment,
 )
 
-from rocketlib import debug, warning
+from rocketlib import debug, error, warning
 
 if TYPE_CHECKING:
     from ai.egress.http_relay import Traffic
@@ -786,6 +789,18 @@ class TaskServer(DAPBase):
     # The keyring this server registered (the OSS file), so its stop removes
     # that one and never an extension's; a class default for the same reason
     _default_keyring: Optional['KeyringBackend'] = None
+
+    # This process's id on the server bus, carried in each envelope it sends
+    # so it skips its own messages (R320): minted on first use, one per
+    # server process. A class default for the same reason
+    _bus_sender: Optional[str] = None
+    # Guards that first use: forgets publish from worker threads
+    # (cmd_credentials runs egress_forget_row in asyncio.to_thread)
+    _bus_sender_lock = threading.Lock()
+
+    # Ends this process's subscription to keyring row forgets, taken by
+    # subscribe_egress_bus() and called by _stop_egress(); a class default for the same reason
+    _bus_unsubscribe: Optional[Callable[[], None]] = None
 
     def __init__(self, server: WebServer, **kwargs) -> None:
         """
@@ -3775,11 +3790,135 @@ class TaskServer(DAPBase):
         self._egress = service
         debug(f'The egress proxy is listening on {service.ports}')
 
+        # Step 4: NOT the server bus here. The task module starts the proxy
+        # before account.init_account installs the deployment's bus (SaaS's
+        # Redis one), so a subscription taken now would be on the in-process
+        # bus and hear no other process; subscribe_egress_bus() takes it after
+
+    def subscribe_egress_bus(self) -> None:
+        """
+        Subscribe the running egress proxy to the keyring row forgets other server processes publish (R320).
+
+        Called once by ``eaas.run`` right after ``account.init_account``,
+        which is where a multi-process deployment installs its server bus
+        (``install_server_bus``), and before any command is served, so the
+        subscription is on the bus every process shares. On OSS the bus is
+        the in-process one, as before. With no proxy running (turned off by
+        its operator) there is nothing to subscribe, and it returns quietly.
+        A second call replaces the first subscription.
+        """
+        if self._egress is None:
+            return
+        self._subscribe_forget_row()
+
+    def _subscribe_forget_row(self) -> None:
+        """
+        Subscribe this process's egress proxy to the keyring row forgets on the server bus (R320).
+
+        Called by ``subscribe_egress_bus`` once the proxy runs and the
+        deployment's bus is installed. A bus that cannot subscribe is a loud
+        error and not a stopped boot: this proxy then hears no other
+        process's forget, and each such row's grants here still lapse within
+        the 60 s grant TTL, as before the bus existed.
+        """
+        # Step 1: one subscription per process; a second call replaces the first
+        previous = self._bus_unsubscribe
+        self._bus_unsubscribe = None
+        if previous is not None:
+            previous()
+
+        # Step 2: the subscription, with the hook a networked bus calls after a gap
+        try:
+            self._bus_unsubscribe = server_bus().subscribe(
+                TOPIC_EGRESS_FORGET_ROW, self._on_bus_forget_row, on_gap=self._on_bus_gap
+            )
+        except Exception as e:
+            # its type only: a transport's error text is not ours to log
+            error(
+                'The egress proxy is not subscribed to keyring row forgets from other server processes: '
+                f'{type(e).__name__}; a row deleted or changed there keeps its grants here for up to the 60 s grant TTL'
+            )
+
+    def _bus_sender_id(self) -> str:
+        """
+        This process's id on the server bus, minted on first use.
+
+        Minted under a lock: two threads at first use would otherwise each
+        mint one, and the message sent under the id replaced would come back
+        as another process's.
+
+        Returns:
+            A random id, the same for every message this server process sends.
+        """
+        with self._bus_sender_lock:
+            if self._bus_sender is None:
+                self._bus_sender = uuid.uuid4().hex
+            return self._bus_sender
+
+    def _on_bus_forget_row(self, message: BusMessage) -> None:
+        """
+        A keyring row was deleted or changed on some server process: this process's egress proxy drops what it kept from it.
+
+        Runs on the bus's thread, never on the server's loop, since the
+        forget waits for the proxy's own loop. The message was validated by
+        the bus (exactly ``row_id``, a bounded string). One this process sent
+        itself is skipped: ``egress_forget_row`` already forgot the row here
+        before its command answered. Never raises.
+
+        Args:
+            message: The bus's message on ``TOPIC_EGRESS_FORGET_ROW``.
+        """
+        # Step 1: our own message; the row is already gone here
+        if message.sender == self._bus_sender:
+            return
+
+        # Step 2: no proxy (stopped, or never started), nothing to drop
+        service = self._egress
+        if service is None:
+            return
+
+        # Step 3: the local forget, as for a command on this process
+        try:
+            service.forget_row(message.payload['row_id'])
+        except Exception as e:
+            # its type only, and not the row: what the bus carried is data
+            warning(
+                f'The egress proxy did not apply a keyring row forget from another server process: {type(e).__name__}'
+            )
+
+    def _on_bus_gap(self, topic: str) -> None:
+        """
+        The server bus reconnected after a gap: keyring row forgets sent meanwhile may never have arrived.
+
+        Nothing can be replayed (the bus delivers at most once). A row
+        deleted or changed during the gap keeps its cached grants in this
+        proxy for at most the 60 s grant TTL, after which its next request
+        reads the keyring again; an already open database session or stream
+        on such a row stays until it closes.
+
+        Args:
+            topic: The subscription's topic.
+        """
+        warning(
+            f'The server bus reconnected after a gap: {topic} messages sent meanwhile may be lost, so a keyring row '
+            'deleted or changed on another server process may keep its grants in this egress proxy for up to the '
+            '60 s grant TTL'
+        )
+
     async def _stop_egress(self) -> None:
         """Stop the egress proxy, if one runs; every token it knows dies with it, and the keyring this server registered."""
         # Step 1: the keyring this server registered goes with it; one an
         # extension registered stays theirs
         self._unregister_default_keyring()
+
+        # Step 1b: other processes' row forgets no longer reach a proxy that is stopping
+        unsubscribe = self._bus_unsubscribe
+        self._bus_unsubscribe = None
+        if unsubscribe is not None:
+            try:
+                unsubscribe()
+            except Exception as e:
+                warning(f'The egress proxy did not leave the server bus cleanly: {type(e).__name__}')
 
         # Step 2: nothing running
         service = self._egress
@@ -4077,20 +4216,46 @@ class TaskServer(DAPBase):
 
         Its cached grants, its token flows' tokens and loaded keys, and its
         open database sessions go; its next request reads the row as it is
-        now. Called by ``rrext_credentials`` after the keyring's write. It
-        waits for the proxy to apply it, and never raises.
+        now. Called by ``rrext_credentials`` after the keyring's write, on a
+        worker thread. It waits for this process's proxy to apply it, so the
+        row is gone here before the command answers, and never raises.
+
+        Then it publishes the row's id on the server bus (R320), so every
+        other server process's proxy drops the row too, each on its own
+        time; this call does not wait for them. The bus delivers at most
+        once: a publish that fails is logged as an error, by its type, and
+        does not fail the command, and the other processes then keep the
+        row's cached grants for at most the 60 s grant TTL, after which each
+        reads the keyring again. A database session or stream another
+        process already holds open on the row stays until it closes.
 
         Args:
-            row_id: The row's id in the keyring.
+            row_id: The row's id in the keyring; an empty one does nothing.
         """
-        service = self._egress
-        if service is None:
+        if not row_id:
             return
+
+        # Step 1: this process's proxy, before the command answers
+        service = self._egress
+        if service is not None:
+            try:
+                service.forget_row(row_id)
+            except Exception as e:
+                # its type only: a cache change's error text could quote what the row held
+                warning(f'The egress proxy did not forget keyring row {row_id}: {type(e).__name__}')
+
+        # Step 2: every other process's proxy. Published even with no proxy
+        # here, since the processes that run one still hold the row. Our own
+        # subscription skips the message by its sender
         try:
-            service.forget_row(row_id)
+            server_bus().publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': row_id}, sender=self._bus_sender_id())
         except Exception as e:
-            # its type only: a cache change's error text could quote what the row held
-            warning(f'The egress proxy did not forget keyring row {row_id}: {type(e).__name__}')
+            # by its type only, never the payload; loud, since other processes
+            # keep the row's grants until the TTL lapses
+            error(
+                'The server bus did not carry a keyring row forget to the other server processes: '
+                f'{type(e).__name__}; their egress proxies keep the row for up to the 60 s grant TTL'
+            )
 
     def _note_launch_owner(self, control: TaskControl, conn: Any) -> None:
         """Record that ``conn`` launched ``control`` (auto-terminated when it disconnects)."""

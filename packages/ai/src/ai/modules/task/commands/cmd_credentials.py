@@ -199,7 +199,7 @@ from ..task_credentials import (
     is_dev_key,
     service_credential,
 )
-from ..types import TaskError, session_standing
+from ..types import SessionChanged, TaskError, session_standing
 
 if TYPE_CHECKING:
     from ..task_server import TaskServer
@@ -1600,6 +1600,9 @@ class CredentialsCommands(DAPConn):
         away (a team or org permission, a platform permission, a narrower
         key scope: ``session_standing``) does not, so a change the role
         check passed under the old rights is not made under the new (R324).
+        A refusal made on its answer is raised as ``SessionChanged`` (a
+        ``PermissionError``), so the dispatch's own check
+        (``TaskConn._call_method``) sends it in its own words.
 
         Args:
             caller: Who the request began for.
@@ -1912,7 +1915,7 @@ class CredentialsCommands(DAPConn):
         try:
             for kind, owner, chosen in writes:
                 if not self._credentials_acts_for(caller):
-                    raise PermissionError(NOT_YOUR_LEVEL)
+                    raise SessionChanged(NOT_YOUR_LEVEL)
                 try:
                     await asyncio.to_thread(
                         backend.set_choice,
@@ -1992,7 +1995,7 @@ class CredentialsCommands(DAPConn):
         # holds then, so a scope removed meanwhile stays removed and two
         # allows at once both land. Only while the session is still the caller's
         if not self._credentials_acts_for(caller):
-            raise PermissionError(NOT_YOURS_TO_CHANGE)
+            raise SessionChanged(NOT_YOURS_TO_CHANGE)
         try:
             updated = await asyncio.to_thread(
                 backend.add_scopes, org_id=caller.org_id, row_id=row.id, scopes=scopes, max_scopes=_MAX_SCOPES
@@ -2098,7 +2101,7 @@ class CredentialsCommands(DAPConn):
 
         # The lookups awaited: the Test sends the stored key only while the session is still the caller's
         if not self._credentials_acts_for(caller):
-            raise PermissionError(TEST_SESSION_CHANGED)
+            raise SessionChanged(TEST_SESSION_CHANGED)
 
         # A Test spends a real request with the real key: one at a time per connection. One
         # already running is no verdict on the connection, so it is "not available" now
@@ -2211,7 +2214,7 @@ class CredentialsCommands(DAPConn):
             raise PermissionError(refusal)
         # The check read the session: it speaks for the caller only while that is still theirs
         if not self._credentials_acts_for(caller):
-            raise PermissionError(SESSION_CHANGED)
+            raise SessionChanged(SESSION_CHANGED)
 
         # A secret the type's token flow reads (a key file), checked once the
         # caller may add it: never parsed for a caller who may not
@@ -2221,7 +2224,7 @@ class CredentialsCommands(DAPConn):
         # The key checks awaited on a worker thread: the write goes ahead only
         # while the session is still the caller's
         if not self._credentials_acts_for(caller):
-            raise PermissionError(SESSION_CHANGED)
+            raise SessionChanged(SESSION_CHANGED)
 
         # Step 4: add it, to a keyring that can add credentials
         backend = _admin('add', 'create')
@@ -2417,7 +2420,7 @@ class CredentialsCommands(DAPConn):
         row = await self._credentials_changeable(backend, reach, row_id)
         # The row lookup awaited: no key is parsed for a session that is no longer the caller's
         if not self._credentials_acts_for(caller):
-            raise PermissionError(NOT_YOURS_TO_CHANGE)
+            raise SessionChanged(NOT_YOURS_TO_CHANGE)
 
         # Only fields its type declares, under their paths: new fields or
         # secret fields replace those held, so each holds the required ones;
@@ -2476,7 +2479,7 @@ class CredentialsCommands(DAPConn):
 
         # Step 4: the role was checked before that read: changed only while the session is still the caller's
         if not self._credentials_acts_for(caller):
-            raise PermissionError(NOT_YOURS_TO_CHANGE)
+            raise SessionChanged(NOT_YOURS_TO_CHANGE)
 
         # Step 4b: where the key goes, or how safely, changes only with the key
         # itself. A new key (secretFields holding a field) replaces the kept
@@ -2617,7 +2620,7 @@ class CredentialsCommands(DAPConn):
 
         # Step 2: only while the session is still the caller's
         if not self._credentials_acts_for(caller):
-            raise PermissionError(NOT_YOURS_TO_CHANGE)
+            raise SessionChanged(NOT_YOURS_TO_CHANGE)
 
         # Step 3: remove it from the caller's org; its choices go with it (the keyring's rule)
         try:
