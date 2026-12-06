@@ -65,7 +65,7 @@ Error decryptParameters(json::Value &service) noexcept {
     auto secureValues = *res;
 
     // The decoded content is read by member name, so it must be an object
-    if (!secureValues.isObject())
+    if (!secureValues.isNull() && !secureValues.isObject())
         return APERR(Ec::InvalidParam,
                      "'secureParameters.token' must hold an object");
 
