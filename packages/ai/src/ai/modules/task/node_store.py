@@ -88,6 +88,13 @@ def start() -> None:
     _providers.update(providers)
     _definitions.update(definitions)
     _schemas.update(schemas)
+    # A credentials block the engine took but that breaks a rule needing the node's schema (its
+    # "when" keys and values): said once, here, as the engine says a block it refuses. Imported
+    # here: the credentials module reads this store lazily
+    from .task_credentials import declaration_problems
+
+    for problem in declaration_problems(definitions, schemas.get):
+        warning(f'NODE_CREDENTIALS_INVALID: {problem}')
 
 
 def _schemas_of(listed: Any, providers: Iterable[str]) -> Dict[str, Dict[str, Any]]:

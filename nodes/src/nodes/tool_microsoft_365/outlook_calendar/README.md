@@ -21,8 +21,8 @@ cleaned shapes (`id`, `subject`, `start`, `end`, `location`, `organizer`,
 | Field | Notes |
 |-------|-------|
 | `microsoft.authType` | `service` (Entra app, client credentials) or `user` (OAuth). |
-| `microsoft.tenantId` / `microsoft.clientId` / `microsoft.clientSecret` | Entra app credentials for `service` auth. |
-| `microsoft.userPrincipalName` | Acting user's UPN for `service` auth (app-only calls target `/users/{upn}`). |
+| Microsoft 365 users connection | For `service` auth: the Entra app's tenant, client ID and secret, and the users it may act as, held at the egress proxy (Settings > Agent Connections); the node holds none. See the parent README's Connection section. |
+| `microsoft.userPrincipalName` | Acting user's UPN for `service` auth (app-only calls target `/users/{upn}`); one of the users the connection lists, spelled as listed. |
 | `microsoft.oAuthButton` / `microsoft.userToken` | User OAuth: sign in to populate the access token. |
 | `outlook_calendar.access` | `readonly` or `write` (default). Resolved by the shared `OUTLOOK_CALENDAR` spec in `core/microsoft_access.py`; scopes are never hand-entered. |
 
@@ -51,9 +51,9 @@ needs only the `write` tier.
 
 ## Setup
 
-Authenticate with either an **Entra app** (`microsoft.tenantId` /
-`microsoft.clientId` / `microsoft.clientSecret` / `microsoft.userPrincipalName`,
-client-credentials flow) or **user OAuth** (click sign-in to populate
+Authenticate with either an **Entra app** (client-credentials flow, held by a
+Microsoft 365 users connection, acting as `microsoft.userPrincipalName`; see
+the parent README's Connection section) or **user OAuth** (click sign-in to populate
 `microsoft.userToken`). See `microsoft-oauth.md` for the Entra app / consent
 setup shared by every Microsoft 365 tool service. The app must be granted the
 Graph `Calendars.Read` and/or `Calendars.ReadWrite` permission (application or
