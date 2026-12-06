@@ -154,7 +154,7 @@ def test_the_config_holds_no_key_and_no_server_url(key, value):
 
 
 def test_a_question_goes_to_the_connections_url_with_the_label_and_no_key():
-    metrics.reset()
+    metrics._reset()
     with StandInProxy(_COMPLETION) as proxy:
         chat, view = _chat(proxy.url(_BASE))
         with chat.calling(chat.resolve_call(view)):
@@ -165,7 +165,7 @@ def test_a_question_goes_to_the_connections_url_with_the_label_and_no_key():
     _assert_through_the_proxy(request, '/chat/completions')
     assert request['body']['model'] == 'glm-5.2'
     assert request['body']['temperature'] == 0
-    counters = metrics.report()['counters']
+    counters = metrics._take_snapshot()['counters']
     assert counters['llm_input_tokens'] == 5 and counters['llm_output_tokens'] == 2
 
 
@@ -183,7 +183,7 @@ def test_a_custom_model_sends_its_own_id():
 
 def test_a_reasoning_models_stream_goes_through_the_raw_client_at_the_proxy():
     """Every listed GLM model reasons: its stream goes through the chat's raw client, with the proxy's hooks."""
-    metrics.reset()
+    metrics._reset()
     chunks, reasoning = [], []
     with StandInProxy(_COMPLETION, _STREAM) as proxy:
         chat, view = _chat(proxy.url(_BASE))
@@ -196,7 +196,7 @@ def test_a_reasoning_models_stream_goes_through_the_raw_client_at_the_proxy():
     (request,) = proxy.requests
     _assert_through_the_proxy(request, '/chat/completions')
     assert request['body']['model'] == 'glm-5.2' and request['body']['stream'] is True
-    counters = metrics.report()['counters']
+    counters = metrics._take_snapshot()['counters']
     assert counters['llm_input_tokens'] == 5 and counters['llm_output_tokens'] == 2
 
 

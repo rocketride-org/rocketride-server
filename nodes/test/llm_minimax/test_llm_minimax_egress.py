@@ -190,7 +190,7 @@ def test_a_question_goes_to_the_connections_url_with_the_label_and_no_key():
 
 def test_a_think_block_is_stripped_and_the_call_metered_through_the_proxy():
     """The chat's own ``_chat`` strips the reasoning block and reports the usage it bypasses the adapter for."""
-    metrics.reset()
+    metrics._reset()
     with StandInProxy(_completion('<think>weighing it up</think>Four.')) as proxy:
         chat, view = _chat(proxy.url(_BASE))
         with chat.calling(chat.resolve_call(view)):
@@ -199,7 +199,7 @@ def test_a_think_block_is_stripped_and_the_call_metered_through_the_proxy():
     assert text == 'Four.'
     (request,) = proxy.requests
     _assert_through_the_proxy(request, '/chat/completions')
-    counters = metrics.report()['counters']
+    counters = metrics._take_snapshot()['counters']
     assert counters['llm_input_tokens'] == 5 and counters['llm_output_tokens'] == 2
 
 
