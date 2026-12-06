@@ -507,14 +507,14 @@ const CLIENT_POLICY: ClientPolicy = {
 	'deploy.preview': FREE,
 	'deploy.deploy': ask(publishVersionCard),
 	'deploy.delete': ask(async ([projectId, version], n) => ({ title: `Delete v${text(version)} of ${await n.deployment(projectId, undefined)}`, detail: 'The version is gone from the server for good.' })),
-	'deploy.remove': ask(async ([projectId, teamId], n) => ({ title: `Remove ${await n.deployment(projectId, teamId)} from team ${await n.team(teamId)}`, detail: 'Its schedules stop and it no longer runs there.' })),
-	'deploy.enable': ask(async ([projectId, teamId], n) => ({ title: `Turn on ${await n.deployment(projectId, teamId)} for team ${await n.team(teamId)}` }), { grant: 'deploymentToggles' }),
-	'deploy.disable': ask(async ([projectId, teamId], n) => ({ title: `Turn off ${await n.deployment(projectId, teamId)} for team ${await n.team(teamId)}`, detail: 'Nothing runs there until it is turned on again.' }), { grant: 'deploymentToggles' }),
+	'deploy.remove': ask(async ([projectId, teamId], n) => ({ title: `Remove ${await n.deployment(projectId, teamId)} from ${(await audience(teamId, n)).words}`, detail: 'Its schedules stop and it no longer runs there.' })),
+	'deploy.enable': ask(async ([projectId, teamId], n) => ({ title: `Turn on ${await n.deployment(projectId, teamId)} for ${(await audience(teamId, n)).words}` }), { grant: 'deploymentToggles' }),
+	'deploy.disable': ask(async ([projectId, teamId], n) => ({ title: `Turn off ${await n.deployment(projectId, teamId)} for ${(await audience(teamId, n)).words}`, detail: 'Nothing runs there until it is turned on again.' }), { grant: 'deploymentToggles' }),
 	'deploy.setSchedule': ask(scheduleCard, { grant: 'schedules' }),
-	'deploy.pauseSchedule': ask(async ([projectId, sourceId, teamId], n) => ({ title: `Pause the schedule of ${await n.deployment(projectId, teamId)} (${text(sourceId)}) on team ${await n.team(teamId)}` }), { grant: 'schedules' }),
-	'deploy.resumeSchedule': ask(async ([projectId, sourceId, teamId], n) => ({ title: `Resume the schedule of ${await n.deployment(projectId, teamId)} (${text(sourceId)}) on team ${await n.team(teamId)}` }), { grant: 'schedules' }),
-	'deploy.run': ask(async ([projectId, sourceId, teamId], n) => ({ title: `Run ${await n.deployment(projectId, teamId)} (${text(sourceId)}) on team ${await n.team(teamId)} now` })),
-	'deploy.setSourceConfig': ask(async ([projectId, sourceId, teamId], n) => ({ title: `Change tracing for ${await n.deployment(projectId, teamId)} (${text(sourceId)}) on team ${await n.team(teamId)}` })),
+	'deploy.pauseSchedule': ask(async ([projectId, sourceId, teamId], n) => ({ title: `Pause the schedule of ${await n.deployment(projectId, teamId)} (${text(sourceId)}) for ${(await audience(teamId, n)).words}` }), { grant: 'schedules' }),
+	'deploy.resumeSchedule': ask(async ([projectId, sourceId, teamId], n) => ({ title: `Resume the schedule of ${await n.deployment(projectId, teamId)} (${text(sourceId)}) for ${(await audience(teamId, n)).words}` }), { grant: 'schedules' }),
+	'deploy.run': ask(async ([projectId, sourceId, teamId], n) => ({ title: `Run ${await n.deployment(projectId, teamId)} (${text(sourceId)}) for ${(await audience(teamId, n)).words} now` })),
+	'deploy.setSourceConfig': ask(async ([projectId, sourceId, teamId], n) => ({ title: `Change tracing of ${await n.deployment(projectId, teamId)} (${text(sourceId)}) for ${(await audience(teamId, n)).words}` })),
 
 	'log.openEventStream': never(NOT_JSON),
 	'log.chapters': FREE,
@@ -721,7 +721,7 @@ async function deployAndPublish(pipeline: string, deployTo: unknown, names: Name
  * becomes, and its next runs when the server can say.
  */
 async function scheduleCard([projectId, sourceId, schedule, teamId]: readonly unknown[], names: Names): Promise<Card> {
-	const where = `${await names.deployment(projectId, teamId)} (${text(sourceId)}) on team ${await names.team(teamId)}`;
+	const where = `${await names.deployment(projectId, teamId)} (${text(sourceId)}) for ${(await audience(teamId, names)).words}`;
 	if (schedule === null) return { title: `Clear the schedule of ${where}`, detail: 'It stops running on a schedule.' };
 	const next = await names.nextRuns(text(schedule));
 	return { title: `Schedule ${where} to run ${text(schedule)}`, detail: next ? `Next runs: ${next}.` : undefined };

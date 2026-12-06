@@ -33,7 +33,7 @@ import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import type { CSSProperties } from 'react';
 import type { ShellAppProps } from 'shell';
 import { commonStyles , parseToolDocUri } from 'shell';
-import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog } from 'shell';
+import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog, Button } from 'shell';
 import { AgentIcon } from 'shared/tools/agent/AgentIcon';
 import type { SidebarViewContainer } from 'shell';
 import { CodiconFiles, CodiconSourceControl, CodiconCircuitBoard, CodiconTypeHierarchy } from 'shared/components/icons/Codicon';
@@ -112,15 +112,6 @@ const styles = {
 		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
 		fontFamily: 'var(--rr-font-family)',
-	} as CSSProperties,
-	statusAction: {
-		background: 'none',
-		border: '1px solid var(--rr-border-color)',
-		borderRadius: 4,
-		color: 'var(--rr-text-primary)',
-		cursor: 'pointer',
-		fontSize: 11.5,
-		padding: '2px 8px',
 	} as CSSProperties,
 	statusError: {
 		color: 'var(--rr-error-color, #d9534f)',
@@ -269,8 +260,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 				<span>
 					{pendingCount} uncommitted change{pendingCount === 1 ? '' : 's'} — saved to your workspace, not yet committed to the server.
 				</span>
-				<button style={styles.statusAction} onClick={() => { void commitAllPending(); }}>Commit all</button>
-				<button style={styles.statusAction} onClick={() => setDiscardConfirm(true)}>Discard all</button>
+				<Button variant="ghost" small onClick={() => { void commitAllPending(); }}>Commit all</Button>
+				<Button variant="ghost" small onClick={() => setDiscardConfirm(true)}>Discard all</Button>
 				{pendingError && <span style={styles.statusError}>{pendingError}</span>}
 			</div>
 		);
@@ -339,7 +330,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 
 		setReady(true);
 		} catch (err) {
-			console.error('[RocketApp] bootstrap failed:', err);
+			console.log('[RocketApp] bootstrap failed:', err);
 			if (!cancelled) setBootError(err instanceof Error ? err.message : String(err));
 		}
 		})();

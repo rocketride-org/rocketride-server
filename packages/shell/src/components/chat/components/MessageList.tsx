@@ -60,19 +60,6 @@ const styles = {
 		marginBottom: 8,
 	} as CSSProperties,
 
-	thinkingToggle: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: 6,
-		background: 'none',
-		border: 'none',
-		cursor: 'pointer',
-		padding: '2px 0',
-		color: 'var(--rr-text-caption)',
-		fontSize: 11,
-		fontStyle: 'italic',
-	} as CSSProperties,
-
 	thinkingChevron: (open: boolean): CSSProperties => ({
 		width: 0,
 		height: 0,
@@ -153,10 +140,10 @@ const ThinkingGroup: React.FC<{ messages: ChatMessage[] }> = ({ messages }) => {
 	const [open, setOpen] = useState(false);
 	return (
 		<div style={styles.thinkingGroup}>
-			<button type="button" style={styles.thinkingToggle} onClick={() => setOpen((o) => !o)}>
+			<Button variant="ghost" small onClick={() => setOpen((o) => !o)}>
 				<span style={styles.thinkingChevron(open)} />
 				Thinking…
-			</button>
+			</Button>
 			{open && (
 				<div style={styles.thinkingBody}>
 					{messages.map((m) => (
