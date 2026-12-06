@@ -113,7 +113,13 @@ def test_every_kind_of_request_goes_to_the_proxy_without_authorization(github, t
     assert all(call.proxied and call.bearer == '' for call in github.calls)
 
 
-def test_graphql_goes_to_the_proxy_and_the_mutation_gate_still_holds(github):
+def test_graphql_goes_to_the_proxy_and_only_the_nodes_own_gate_refuses_a_mutation(github):
+    """
+    The node's GraphQL guard refuses a mutation before anything is sent. The proxy does NOT back it.
+
+    The github type allows POST /graphql whole and reads no body (its description says so), so a mutation that
+    got past this guard would be sent with the connection's token. This pins the node's guard only.
+    """
     github.routes[('POST', '/graphql')] = response({'data': {'viewer': {'login': 'octocat'}}})
     with real_node({}) as inst:
         result = dispatch(inst, 'graphql', {'query': 'query { viewer { login } }'})
@@ -386,3 +392,28 @@ def test_the_relay_rewrites_githubs_redirect_onto_the_proxy():
     # Another origin is left as it is: the session then refuses to follow it
     other = 'https://elsewhere.example/repositories/42/labels'
     assert _rewrite_location(other, 'https://api.github.com', 'github', proxy_base) == other
+
+
+def test_a_pat_node_given_no_connection_says_its_map_was_saved_empty():
+    """
+    An older engine saved ``"credentialMap": []`` encrypted: the server read the map as set (no connection), the
+    node decrypts it empty (connection mode). The refusal says what to do, not the bare gateway words.
+    """
+    from rocketlib.gateway import NoConnectionError
+
+    def refused():
+        raise NoConnectionError('this node has no connection: its service declares none')
+
+    with scoped_stubs({'credentialMap': []}):
+        from tool_github.IGlobal import IGlobal
+
+        glb = IGlobal()
+        glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode='open'))
+        glb.glb = SimpleNamespace(logicalType='tool_github', connConfig=conn_config())
+        with patch.object(IGlobal, 'server', SimpleNamespace(credential=refused), create=True):
+            with pytest.raises(NoConnectionError) as raised:
+                glb.beginGlobal()
+    assert str(raised.value) == (
+        'tool_github: credentialMap is saved empty (or its variable is empty), so this pipe was given no connection: '
+        'choose a GitHub connection for this node (Settings > Agent Connections), or save the pipe again'
+    )

@@ -47,6 +47,15 @@ from rocketlib import IGlobalBase
 
 from . import credentials, github_client, node_config
 
+#: What a PAT node with no credential map says when it was given no connection. The server chose
+#: its connection from the stored config, where a map saved EMPTY by an older engine is encrypted
+#: and so reads as set (the server never decrypts); the node reads it empty. Saving the pipe again
+#: leaves an empty map unencrypted.
+_SAVED_EMPTY = (
+    'tool_github: credentialMap is saved empty (or its variable is empty), so this pipe was given no connection: '
+    'choose a GitHub connection for this node (Settings > Agent Connections), or save the pipe again'
+)
+
 
 class IGlobal(IGlobalBase):
     """Global state for tool_github: the credentials and their token caches."""
@@ -89,11 +98,18 @@ class IGlobal(IGlobalBase):
         if self.on_connection:
             # Imported here: the stubbed unit suite imports this module without the engine's packages
             from ai.egress.sdk import sdk_requests_session
+            from rocketlib import NoConnectionError
 
             # The connection's URL and label at the proxy; no token is in either. The session
             # sends to the proxy's origin only, adds the label and the engine's token to each
             # request, and raises the proxy's own refusal in its words
-            credential = self.server.credential()
+            try:
+                credential = self.server.credential()
+            except NoConnectionError as e:
+                # The server chose no connection: it read the map as set where the node reads it
+                # empty (a map saved empty by an older engine is encrypted, and the server never
+                # decrypts), or a variable expanded to an empty map
+                raise NoConnectionError(_SAVED_EMPTY) from e
             self._session = sdk_requests_session(credential)
             self._credential = credentials.ConnectionCredential(
                 github_client.ConnectionRoute(self._session, credential.url)

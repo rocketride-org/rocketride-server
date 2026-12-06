@@ -44,9 +44,19 @@ from typing import Optional
 
 import httpx
 
-from rocketlib import IGlobalBase
+from rocketlib import IGlobalBase, NoConnectionError
 
 from ai.egress.client import http_client
+
+
+#: What a bot-mode node with no connection says. The server chose its connection from the stored
+#: config, where a webhook URL saved EMPTY by an older engine is encrypted and so reads as set
+#: (the server never decrypts); the node reads it empty. Saving the pipe again leaves an empty
+#: value unencrypted, and a variable that expands to empty reads the same way.
+_SAVED_EMPTY = (
+    'tool_slack: webhookUrl is saved empty (or its variable is empty), so this pipe was given no connection: '
+    'choose a Slack connection for this node (Settings > Agent Connections), or save the pipe again'
+)
 
 
 def _resolve_webhook_url(cfg: Mapping) -> str:
@@ -77,7 +87,9 @@ class IGlobal(IGlobalBase):
 
         Raises:
             ValueError: The webhook URL is not valid.
-            GatewayError: Bot mode, and this engine has no egress proxy or the node has no connection.
+            GatewayError: Bot mode, and this engine has no egress proxy.
+            NoConnectionError: Bot mode, and the node has no connection: its webhook URL read as set
+                where the connection was decided (:data:`_SAVED_EMPTY` says what to do).
         """
         self._ensure_dependencies()
         from .slack_client import SlackClient
@@ -88,7 +100,11 @@ class IGlobal(IGlobalBase):
             # The connection's URL and label at the proxy; no token is in either.
             # The client's base URL is Slack's Web API (/api) at the proxy, and
             # its hook adds the label and the engine's token to each request
-            web = http_client(self.server.credential())
+            try:
+                credential = self.server.credential()
+            except NoConnectionError as e:
+                raise NoConnectionError(_SAVED_EMPTY) from e
+            web = http_client(credential)
         try:
             self._slack = SlackClient(
                 self.config.node.provider,

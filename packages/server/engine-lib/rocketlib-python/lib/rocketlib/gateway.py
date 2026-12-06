@@ -78,6 +78,16 @@ class GatewayError(RuntimeError):
     """This engine has no egress proxy, so ``self.server`` has nothing to build clients from."""
 
 
+class NoConnectionError(GatewayError):
+    """
+    The node has no connection of its own: its service declares none, or its config selects a mode that uses none.
+
+    A ``GatewayError``, so a node that catches that catches this too. A node whose mode the server
+    and the node can read apart (a setting saved empty, which the server never decrypts) catches
+    this one to say what to do instead.
+    """
+
+
 class NodeGatewayLike(Protocol):
     """What the hosting process installs: ``ai.egress.client.NodeGateway`` in the task engine."""
 
@@ -208,12 +218,12 @@ class NodeServer:
         The node's own credential's resolved value.
 
         Raises:
-            GatewayError: The node has no credential of its own: its service
+            NoConnectionError: The node has no credential of its own: its service
                 declares none, or its config selects a mode its service's
                 ``credentials.when`` leaves out.
         """
         if self._account is None:
-            raise GatewayError(
+            raise NoConnectionError(
                 'this node has no connection: its service declares none, or its configuration selects '
                 'a mode that uses none; name the one to use'
             )

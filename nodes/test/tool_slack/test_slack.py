@@ -69,6 +69,9 @@ def _build_import_stubs():
     rocketlib.IGlobalBase = IGlobalBase
     rocketlib.engine = importlib.import_module('rocketlib.engine')
     rocketlib.config = importlib.import_module('rocketlib.config')
+    # The real gateway errors: bot mode catches the no-connection refusal by its class
+    rocketlib.GatewayError = importlib.import_module('rocketlib.gateway').GatewayError
+    rocketlib.NoConnectionError = importlib.import_module('rocketlib.gateway').NoConnectionError
     rocketlib.tool_function = lambda **kwargs: lambda f: f
     rocketlib.OPEN_MODE = MagicMock()
     rocketlib.warning = lambda *a, **kw: None
@@ -950,6 +953,31 @@ class TestIGlobal:
         iglobal = self._begin({'webhookUrl': TEST_WEBHOOK})
         assert iglobal._slack is not None
         assert iglobal._slack._webhook is not None
+
+    def test_begin_global_bot_mode_given_no_connection_says_the_webhook_url_was_saved_empty(self):
+        """
+        An older engine saved ``"webhookUrl": ""`` encrypted: the server read it as set (webhook mode) and chose no
+        connection, the node decrypts it empty (bot mode). The refusal says what to do, not the bare gateway words.
+        """
+        no_connection = importlib.import_module('rocketlib.gateway').NoConnectionError
+
+        def refused():
+            raise no_connection('this node has no connection: its service declares none')
+
+        iglobal = _make_iglobal({'webhookUrl': ''})
+        server = patch.object(iglobal_mod.IGlobal, 'server', SimpleNamespace(credential=refused), create=True)
+        with (
+            patch.dict(os.environ, _MOCK_ENV, clear=False),
+            patch.dict(sys.modules, {'depends': _no_install()}),
+            server,
+            pytest.raises(no_connection) as raised,
+        ):
+            iglobal.beginGlobal()
+        assert str(raised.value) == (
+            'tool_slack: webhookUrl is saved empty (or its variable is empty), so this pipe was given no connection: '
+            'choose a Slack connection for this node (Settings > Agent Connections), or save the pipe again'
+        )
+        assert iglobal._web is None
 
     def test_begin_global_webhook_mode_never_asks_for_a_connection(self):
         """The declaration's ``when`` leaves a webhook node out: it has no connection to ask for."""
