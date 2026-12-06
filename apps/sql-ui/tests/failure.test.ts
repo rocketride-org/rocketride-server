@@ -61,6 +61,11 @@ describe('describeFailure', () => {
 
 	it('does not claim allow_execute for an ordinary failure', () => {
 		assert.equal(describeFailure('deadlock found when trying to get lock').allowExecuteOff, false);
+		assert.equal(describeFailure('SQL execution failed: column "allow_execute" does not exist').allowExecuteOff, false);
+	});
+
+	it("recognises db_hotdata's refusal", () => {
+		assert.equal(describeFailure('db_hotdata: raw SQL execution is disabled; enable allow_execute on the node').allowExecuteOff, true);
 	});
 
 	it('reads the node row cap out of an overflow', () => {
