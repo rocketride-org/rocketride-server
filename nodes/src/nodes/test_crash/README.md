@@ -13,7 +13,7 @@ ends:
 | Text | What happens |
 |---|---|
 | `segv` | The process reads address 0: a segmentation fault |
-| `segv-1536m` | The same, holding 1.5 GiB of written memory first, so a core dump of the process would take seconds |
+| `segv-1536m` | The same, holding 1.5 GiB of written memory first, so a core dump of the process would take seconds; it prints the process's dumpable flag first (`DUMPABLE <n>`, Linux) |
 | `abort` | `os.abort()` |
 | `failfast` | Windows `RaiseFailFastException`: no handler in the process runs |
 | `sigkill` | The process sends itself `SIGKILL` |

@@ -272,6 +272,12 @@ async def run(config: Dict[str, Any] = None) -> None:
 
     await account.init_account(server)
 
+    # The egress proxy hears keyring row forgets from every server process
+    # (R320) on the bus init_account just installed (SaaS's Redis one; OSS
+    # keeps the in-process one). Here and not when the proxy starts, which is
+    # before init_account, and before any command is served
+    server.app.state.task.subscribe_egress_bus()
+
     # The nodes the server does not carry: their definitions now, their code on demand
     from ai.modules.task import node_store
 

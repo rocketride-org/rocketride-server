@@ -154,7 +154,7 @@ def test_the_config_holds_no_key_and_no_server_url(key, value):
 
 
 def test_a_question_goes_to_the_connections_url_with_the_label_and_no_key():
-    metrics.reset()
+    metrics._reset()
     with StandInProxy(_COMPLETION) as proxy:
         chat, view = _chat(proxy.url(_BASE))
         with chat.calling(chat.resolve_call(view)):
@@ -165,7 +165,7 @@ def test_a_question_goes_to_the_connections_url_with_the_label_and_no_key():
     _assert_through_the_proxy(request, '/chat/completions')
     assert request['body']['model'] == 'glm-5.2'
     assert request['body']['temperature'] == 0
-    counters = metrics.report()['counters']
+    counters = metrics._take_snapshot()['counters']
     assert counters['llm_input_tokens'] == 5 and counters['llm_output_tokens'] == 2
 
 
@@ -183,7 +183,7 @@ def test_a_custom_model_sends_its_own_id():
 
 def test_a_reasoning_models_stream_goes_through_the_raw_client_at_the_proxy():
     """Every listed GLM model reasons: its stream goes through the chat's raw client, with the proxy's hooks."""
-    metrics.reset()
+    metrics._reset()
     chunks, reasoning = [], []
     with StandInProxy(_COMPLETION, _STREAM) as proxy:
         chat, view = _chat(proxy.url(_BASE))
@@ -196,7 +196,7 @@ def test_a_reasoning_models_stream_goes_through_the_raw_client_at_the_proxy():
     (request,) = proxy.requests
     _assert_through_the_proxy(request, '/chat/completions')
     assert request['body']['model'] == 'glm-5.2' and request['body']['stream'] is True
-    counters = metrics.report()['counters']
+    counters = metrics._take_snapshot()['counters']
     assert counters['llm_input_tokens'] == 5 and counters['llm_output_tokens'] == 2
 
 
@@ -266,14 +266,14 @@ def _iglobal(monkeypatch, conn_config):
 
 def test_the_iglobal_builds_the_chat_on_the_nodes_connection(monkeypatch):
     account = {'provider': 'zai', 'node': 'llm_1'}
-    monkeypatch.setattr(gateway, '_gateway', _Gateway('http://127.0.0.1:7480' + _BASE))
+    gateway._test_gateway(_Gateway('http://127.0.0.1:7480' + _BASE))
     node = _iglobal(monkeypatch, {'model': 'glm-5.2', 'credential': account})
 
     node.beginGlobal()
     chat = node._chat
     node.endGlobal()
 
-    assert gateway._gateway.accounts == [account]
+    assert gateway._installed().accounts == [account]
     assert chat._llm.openai_api_base == 'http://127.0.0.1:7480' + _BASE
     assert chat._http_client.is_closed and node._chat is None
 
@@ -285,7 +285,7 @@ def test_a_node_with_no_connection_builds_no_chat(monkeypatch):
         def credential(self, account, scopes=()):
             pytest.fail('a node with no connection never reaches the proxy')
 
-    monkeypatch.setattr(gateway, '_gateway', _NoGateway())
+    gateway._test_gateway(_NoGateway())
     monkeypatch.setattr(glm, 'Chat', lambda *args: pytest.fail('no chat without a connection'))
     node = _iglobal(monkeypatch, {'model': 'glm-5.2'})
 

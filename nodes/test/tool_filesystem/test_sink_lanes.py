@@ -168,10 +168,11 @@ def test_new_begin_discards_half_written_prior_stream():
 
     inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
     inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'partial')
-    # A fresh BEGIN before END must discard the aborted stream and its file.
+    # A fresh BEGIN before END must discard the aborted stream: its handle dropped uncommitted, nothing deleted
     inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
-    fs.close_write.assert_called()  # stale handle committed/closed
-    fs.delete.assert_called()  # partial file removed
+    fs.discard_write.assert_called_once_with('h1')
+    fs.close_write.assert_not_called()
+    fs.delete.assert_not_called()
 
 
 def test_open_discards_stream_the_previous_object_left_unfinished():
@@ -182,8 +183,9 @@ def test_open_discards_stream_the_previous_object_left_unfinished():
     inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
     inst.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'RIFF')  # aborted: no END
     inst.open(MagicMock())  # engine opens the next object
-    fs.close_write.assert_called_once()  # stale handle released
-    fs.delete.assert_called_once_with('output/track.wav')  # partial removed
+    fs.discard_write.assert_called_once_with('h1')  # stale handle dropped, never committed
+    fs.close_write.assert_not_called()
+    fs.delete.assert_not_called()  # the uncommitted write never became a file
     inst.instance.writeJson.assert_not_called()
 
 
@@ -196,12 +198,13 @@ def test_close_discards_a_stream_no_later_object_would_sweep():
     inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
     inst.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'RIFF')  # cut off: no END
     inst.close()
-    fs.close_write.assert_called_once()
-    fs.delete.assert_called_once_with('output/track.wav')
+    fs.discard_write.assert_called_once_with('h1')
+    fs.close_write.assert_not_called()
+    fs.delete.assert_not_called()
     inst.instance.writeJson.assert_not_called()  # nothing was completed, so nothing is claimed
 
 
-def test_close_removes_the_staging_file_not_the_operators_own():
+def test_close_under_overwrite_discards_the_staging_handle_and_deletes_nothing():
     """Under overwrite the destination must survive a run that ended mid-stream."""
     fs = _fs()
     inst = _sink_instance(fs, has_name=False, object_id='o9', on_conflict='overwrite')
@@ -210,16 +213,21 @@ def test_close_removes_the_staging_file_not_the_operators_own():
     inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
     inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'\x89PNG')
     inst.close()
-    # once, and with the staging path: the destination is never a delete target
-    fs.delete.assert_called_once_with('output/o9.png.part-o9')
+    # The staging handle is dropped uncommitted: neither the sibling nor the destination is a delete target
+    assert fs.streams['h1']['path'] == 'output/o9.png.part-o9'
+    fs.discard_write.assert_called_once_with('h1')
+    fs.close_write.assert_not_called()
+    fs.delete.assert_not_called()
+    fs.rename.assert_not_called()
 
 
 def test_close_without_any_stream_is_a_noop():
-    """Nothing in flight: close closes and deletes nothing."""
+    """Nothing in flight: close closes, discards and deletes nothing."""
     fs = _fs()
     inst = _sink_instance(fs, name='a.txt')
     inst.close()
     fs.close_write.assert_not_called()
+    fs.discard_write.assert_not_called()
     fs.delete.assert_not_called()
 
 
@@ -236,6 +244,7 @@ def test_flush_releases_nothing_however_often_it_runs():
         inst.flush()
         inst.flush()
     fs.close_write.assert_not_called()
+    fs.discard_write.assert_not_called()
     fs.delete.assert_not_called()
 
     # The rest of the stream lands in the same handle, which END commits once
@@ -297,12 +306,13 @@ def test_a_complete_stream_without_its_end_is_committed_at_close_not_deleted(on_
     inst.instance.currentObject.objectFailed = False
     inst.close()
     fs.close_write.assert_called_once()
+    fs.discard_write.assert_not_called()
     fs.delete.assert_not_called()
     assert [c.args[0] for c in inst.instance.writeJson.call_args_list] == [{'path': 'output/c1.png'}]
 
 
-def test_a_failed_objects_stream_is_deleted_not_committed(on_engine_base):
-    """A failed or cancelled object settles nothing: close deletes the partial file and claims nothing."""
+def test_a_failed_objects_stream_is_discarded_not_committed(on_engine_base):
+    """A failed or cancelled object settles nothing: close discards its write and claims nothing."""
     fs = _fs()
     inst = _sink_instance(fs, has_name=False, object_id='c2', instance_class=on_engine_base)
     from rocketlib import AVI_ACTION
@@ -312,12 +322,14 @@ def test_a_failed_objects_stream_is_deleted_not_committed(on_engine_base):
     inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'\x89PNG')
     inst.instance.currentObject.objectFailed = True
     inst.close()
-    fs.delete.assert_called_once_with('output/c2.png')
+    fs.discard_write.assert_called_once_with('h1')
+    fs.close_write.assert_not_called()
+    fs.delete.assert_not_called()
     inst.instance.writeJson.assert_not_called()
 
 
-def test_close_logs_a_handle_that_will_not_close_and_still_deletes(monkeypatch):
-    """A failed handle close in close is logged, and the partial file is still deleted; close does not raise."""
+def test_close_logs_a_handle_that_will_not_discard_by_type_only(monkeypatch):
+    """A failed discard in close is logged by its type, never its text, deletes nothing, and close does not raise."""
     fs = _fs()
     inst = _sink_instance(fs, name='track.wav', object_id='h1')
     from rocketlib import AVI_ACTION
@@ -326,14 +338,16 @@ def test_close_logs_a_handle_that_will_not_close_and_still_deletes(monkeypatch):
 
     warned = []
     monkeypatch.setattr(instance_module, 'warning', lambda message: warned.append(message))
-    fs.close_write.side_effect = OSError('handle stuck')
+    fs.discard_write.side_effect = OSError('handle stuck at /srv/secret')
 
-    # A stream cut off mid-way, whose handle refuses to close
+    # A stream cut off mid-way, whose handle refuses to be discarded
     inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
     inst.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'RIFF')
     inst.close()
-    assert any('handle stuck' in message for message in warned)
-    fs.delete.assert_called_once_with('output/track.wav')
+    assert any('OSError' in message for message in warned), warned
+    assert not any('handle stuck' in message or '/srv/secret' in message for message in warned), warned
+    fs.close_write.assert_not_called()
+    fs.delete.assert_not_called()
 
 
 def test_open_does_not_leak_state_between_objects():
@@ -425,17 +439,20 @@ def test_media_stream_ops_go_through_the_files_door_in_order():
     assert fs.streams['h1']['chunks'] == [b'\x89PNG', b'\xde\xad']
 
 
-def test_abort_deletes_partial_even_when_close_fails():
-    # A failed close on an aborted stream must not strand the partial file.
+def test_abort_survives_a_failed_discard_and_deletes_nothing():
+    # A failed discard on an aborted stream does not stop the next stream, and still commits nothing:
+    # the handle left open is discarded by the binding's end
     fs = _fs()
     inst = _sink_instance(fs, has_name=False, object_id='s2')
     from rocketlib import AVI_ACTION
 
     inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
     inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'partial')
-    fs.close_write.side_effect = RuntimeError('close boom')
+    fs.discard_write.side_effect = RuntimeError('discard boom')
     inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')  # abort path
-    fs.delete.assert_called_once_with('output/s2.png')
+    fs.discard_write.assert_called_once_with('h1')
+    fs.close_write.assert_not_called()
+    fs.delete.assert_not_called()
 
 
 def test_end_close_failure_deletes_partial_and_raises():
@@ -496,7 +513,7 @@ def test_overwrite_leaves_the_destination_alone_when_the_stream_fails():
     assert deleted == 'output/o2.png.part-o2', 'only the staging file may be removed'
 
 
-def test_overwrite_abort_removes_only_the_staging_file():
+def test_overwrite_abort_discards_the_staging_handle_and_deletes_nothing():
     fs = _fs()
     inst = _sink_instance(fs, has_name=False, object_id='o3', on_conflict='overwrite')
     from rocketlib import AVI_ACTION
@@ -505,8 +522,10 @@ def test_overwrite_abort_removes_only_the_staging_file():
     inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'partial')
     inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')  # abort the first stream
 
-    (deleted,), _ = fs.delete.call_args
-    assert deleted == 'output/o3.png.part-o3'
+    assert fs.streams['h1']['path'] == 'output/o3.png.part-o3'
+    fs.discard_write.assert_called_once_with('h1')
+    fs.close_write.assert_not_called()
+    fs.delete.assert_not_called()
     fs.rename.assert_not_called()
 
 
@@ -525,7 +544,7 @@ def test_unique_writes_straight_to_the_destination():
     fs.rename.assert_not_called()
 
 
-def test_unique_abort_still_deletes_its_own_partial():
+def test_unique_abort_discards_its_handle():
     fs = _fs()
     inst = _sink_instance(fs, has_name=False, object_id='o5')
     from rocketlib import AVI_ACTION
@@ -534,8 +553,11 @@ def test_unique_abort_still_deletes_its_own_partial():
     inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'partial')
     inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
 
-    (deleted,), _ = fs.delete.call_args
-    assert deleted == 'output/o5.png'
+    # The write never became the file, so there is no partial to delete
+    assert fs.streams['h1']['path'] == 'output/o5.png'
+    fs.discard_write.assert_called_once_with('h1')
+    fs.close_write.assert_not_called()
+    fs.delete.assert_not_called()
 
 
 def test_whitelist_rejecting_the_sibling_falls_back_to_writing_in_place():
@@ -561,12 +583,37 @@ def test_whitelist_rejecting_the_sibling_falls_back_to_writing_in_place():
     fs.rename.assert_not_called()
 
 
+def test_in_place_overwrite_abort_never_deletes_the_destination():
+    """Written in place (the whitelist rejects the sibling), an aborted stream leaves the existing file as it was."""
+    import re
+
+    fs = _fs()
+    inst = _sink_instance(
+        fs,
+        has_name=False,
+        object_id='o10',
+        on_conflict='overwrite',
+        path_patterns=[re.compile(r'^output/o10\.png$')],
+    )
+    from rocketlib import AVI_ACTION
+
+    inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
+    inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'partial')
+    inst.close()
+
+    # The handle was on the destination itself: discarded, so its old content stands, and never deleted
+    assert fs.streams['h1']['path'] == 'output/o10.png'
+    fs.discard_write.assert_called_once_with('h1')
+    fs.close_write.assert_not_called()
+    fs.delete.assert_not_called()
+
+
 def test_chunk_write_failure_discards_the_stream():
-    """A failed chunk must not leave the handle open and the file behind."""
+    """A failed chunk must not leave the handle open, and commits nothing."""
     fs = _fs()
     fs.write_chunk.side_effect = RuntimeError('chunk failed')
     order = []
-    for name in ('close_write', 'delete'):
+    for name in ('close_write', 'discard_write', 'delete'):
         getattr(fs, name).side_effect = (lambda n: lambda *a, **k: order.append((n, a)))(name)
     inst = _sink_instance(fs, has_name=False, object_id='o7')
     from rocketlib import AVI_ACTION
@@ -575,12 +622,8 @@ def test_chunk_write_failure_discards_the_stream():
     with pytest.raises(RuntimeError, match='chunk failed'):
         inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'bytes')
 
-    # Order matters, not just occurrence: FileStore.delete refuses a path whose write handle
-    # is still open, so a cleanup that deleted before closing would fail against a real store
-    # while passing against mocks that accept either.
-    assert [c[0] for c in order] == ['close_write', 'delete'], order
-    (deleted,), _ = fs.delete.call_args
-    assert deleted == 'output/o7.png'
+    # The handle is discarded, once and alone: never committed, and nothing to delete after it
+    assert order == [('discard_write', ('h1',))], order
     assert not inst._media_streams.get('image'), 'the stream must not stay pending'
 
 

@@ -144,7 +144,7 @@ def test_the_config_holds_no_key():
 @pytest.mark.parametrize('model, seconds', [('sonar', 60), ('sonar-reasoning-pro', 120), ('sonar-deep-research', 180)])
 def test_a_question_goes_to_the_connections_url_with_the_label_no_key_and_its_models_timeout(model, seconds):
     """The node's own per-model timeout rides each request, as before the proxy, not the client's 5 s default."""
-    metrics.reset()
+    metrics._reset()
     with StandInProxy(_COMPLETION) as proxy:
         chat, view = _chat(proxy)
         timeouts = _record_timeouts(chat)
@@ -158,7 +158,7 @@ def test_a_question_goes_to_the_connections_url_with_the_label_no_key_and_its_mo
     _assert_through_the_proxy(request, '/chat/completions')
     assert request['body']['model'] == model
     assert timeouts == [_limit(seconds)]
-    counters = metrics.report()['counters']
+    counters = metrics._take_snapshot()['counters']
     assert counters['llm_input_tokens'] == 5 and counters['llm_output_tokens'] == 2
 
 
@@ -233,7 +233,7 @@ def test_a_node_with_no_connection_builds_no_chat(monkeypatch):
         def credential(self, account, scopes=()):
             pytest.fail('a node with no connection never reaches the proxy')
 
-    monkeypatch.setattr(gateway, '_gateway', _Gateway())
+    gateway._test_gateway(_Gateway())
     monkeypatch.setattr(perplexity, 'Chat', lambda *args: pytest.fail('no chat without a connection'))
     node = perplexity_global.IGlobal()
     node.glb = types.SimpleNamespace(logicalType=_LOGICAL_TYPE, connConfig={'model': 'sonar'})

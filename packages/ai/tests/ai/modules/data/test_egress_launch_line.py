@@ -26,7 +26,8 @@
 The data server's gateway comes from the launch line's egress section, held by the engine in memory (R294).
 
 The task file of a launch with a line holds the proxy's addresses without the
-token, so ``node_gateway`` asks the engine first (``engLib.launchEgress()``)
+token, so ``_node_gateway`` (private since R389: the engine alone builds its
+one gateway, never handed to node code) asks the engine first (``engLib.launchEgress()``)
 and reads the file only for a task without a line. ``engLib`` is stubbed on
 the data server module; the real binding is driven by
 ``tests/rocketlib/test_launch_line.py``.
@@ -42,7 +43,7 @@ from rocketlib.gateway import setNodeGateway
 
 from ai.egress.client import NodeGateway
 from ai.modules.data import data_server
-from ai.modules.data.data_server import node_gateway
+from ai.modules.data.data_server import _node_gateway
 
 HEX = '0123456789abcdef0123456789abcdef'
 TOKEN = 'per-launch-token-held-in-memory'
@@ -78,11 +79,11 @@ def _engine_holding(section):
 def test_the_launch_lines_section_gives_the_gateway_and_no_file_is_needed(monkeypatch, tmp_path):
     """The engine's in-memory section is used: the task file is not even there.
 
-    Today: ``node_gateway`` reads only the file; with none it returns None.
+    Today: ``_node_gateway`` reads only the file; with none it returns None.
     """
     monkeypatch.setattr(data_server, 'engLib', _engine_holding(SECTION))
 
-    gateway = node_gateway(['node.py', str(tmp_path / 'gone.json'), '--data_port=5'])
+    gateway = _node_gateway(['node.py', str(tmp_path / 'gone.json'), '--data_port=5'])
 
     assert isinstance(gateway, NodeGateway)
     assert gateway.credential(ACCOUNT).url == 'http://127.0.0.1:7480/h/openai/v1'
@@ -98,7 +99,7 @@ def test_the_launch_lines_section_wins_over_the_files_addresses(monkeypatch, tas
     warned = []
     monkeypatch.setattr(data_server, 'warning', lambda *args: warned.append(' '.join(map(str, args))))
 
-    gateway = node_gateway(['node.py', task_file(egress=ADDRESSES, launchLine=1)])
+    gateway = _node_gateway(['node.py', task_file(egress=ADDRESSES, launchLine=1)])
 
     assert isinstance(gateway, NodeGateway) and warned == []
     assert gateway.credential(ACCOUNT).url == 'http://127.0.0.1:7480/h/openai/v1'
@@ -113,7 +114,7 @@ def test_a_file_that_expects_a_line_the_engine_does_not_hold_gives_no_gateway_qu
     warned = []
     monkeypatch.setattr(data_server, 'warning', lambda *args: warned.append(' '.join(map(str, args))))
 
-    assert node_gateway(['node.py', task_file(egress=ADDRESSES, launchLine=1)]) is None
+    assert _node_gateway(['node.py', task_file(egress=ADDRESSES, launchLine=1)]) is None
     assert warned == []
 
 
@@ -121,7 +122,7 @@ def test_a_task_without_a_line_still_reads_its_file(monkeypatch, task_file):
     """An engine started by hand with a task file of its own: the file's section, as before R294."""
     monkeypatch.setattr(data_server, 'engLib', _engine_holding(None))
 
-    gateway = node_gateway(['node.py', task_file(egress=SECTION)])
+    gateway = _node_gateway(['node.py', task_file(egress=SECTION)])
 
     assert isinstance(gateway, NodeGateway)
 
@@ -132,5 +133,5 @@ def test_a_line_section_that_cannot_be_used_is_warned_without_the_token(monkeypa
     warned = []
     monkeypatch.setattr(data_server, 'warning', lambda *args: warned.append(' '.join(map(str, args))))
 
-    assert node_gateway(['node.py']) is None
+    assert _node_gateway(['node.py']) is None
     assert len(warned) == 1 and 'egress' in warned[0] and TOKEN not in warned[0]

@@ -47,7 +47,7 @@ from ai.egress.http_relay import create_http_app
 from ai.egress.identity import IdentityError
 from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.egress.label import Label
-from ai.egress.task_identity import KeyringAccountStore, TaskIdentity
+from ai.egress.task_identity import KeyringAccountStore, TaskIdentity, routed_origin
 
 from .types_fixture import fixture_schemas, templated, types_of
 
@@ -56,10 +56,11 @@ CONTROL_ID = f'=control/{CONTROL}'
 TOKEN = 'engine-token-r269-0123456789'
 SECRET = 'sk-REAL-r269-secret-value'
 
-#: The real types with regions and host templates, S3, and Reducto (a fixed origin a connection
-#: may replace with its own, customOrigin), as the engine resolves them; and 342's conversions:
-#: four with regions (llamaparse's and xtrace's with a customOrigin over them), and cognee, whose
-#: origin is the server its connection names.
+#: The real types with regions and host templates, S3, Reducto (a fixed origin a connection
+#: may replace with its own, customOrigin), Hotdata (a plain field in a header) and an
+#: OpenAI-compatible server (its origin the connection's URL), as the engine resolves them;
+#: and 342's conversions: four with regions (llamaparse's and xtrace's with a customOrigin over
+#: them), and cognee, whose origin is the server its connection names.
 TYPES = types_of(
     **{
         name: fixture_schemas()[name]
@@ -71,6 +72,8 @@ TYPES = types_of(
             'gmi',
             's3',
             'reducto',
+            'hotdata',
+            'openai_compatible',
             'deepl',
             'landing_ai',
             'llamaparse',
@@ -524,6 +527,51 @@ async def test_a_row_saved_with_its_own_origin_and_no_custom_endpoint_is_still_r
         keyring.rows[row.row_id] = row
         response, seen = await _relay(row, '/h/reducto/parse', 'POST')
         assert response.status_code == 403 and response.json()['error'] == 'saved_origin' and seen == [], held
+
+
+# ==== A placed plain value's surrounding whitespace (R376's rule for a plain field) =========
+
+#: A CA's PEM: many lines, its trailing newline its own.
+_PEM = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n'
+
+
+async def test_a_workspace_pasted_with_whitespace_is_sent_in_its_header_without_it(keyring):
+    # The old Hotdata node stripped its workspace id (cfg.workspace_id.strip()); the row keeps it as pasted
+    row = _row('hotdata', workspace=' ws-1\r\n', caCertificate=_PEM)
+    keyring.rows[row.row_id] = row
+    grant = await _store(row).lookup(CONTROL_ID, 'n_1', 'hotdata')
+    assert grant.fields['workspace'] == 'ws-1'
+    # a field the type keeps exactly (a multi-line PEM) is left as it is, and the row is never written
+    assert grant.fields['caCertificate'] == _PEM
+    assert row.fields['workspace'] == ' ws-1\r\n'
+
+    # Through the relay (no CA of its own: the stand-in upstream is the usual roots' client)
+    row = _row('hotdata', workspace=' ws-1\r\n')
+    keyring.rows[row.row_id] = row
+    response, seen = await _relay(row, '/h/hotdata/v1/query', 'POST')
+    assert response.status_code == 200
+    (sent,) = seen
+    assert sent.headers['x-workspace-id'] == 'ws-1'
+    assert sent.headers['authorization'] == f'Bearer {SECRET}'
+
+
+async def test_a_url_or_host_label_pasted_with_whitespace_is_where_the_requests_go_without_it(keyring):
+    # The connection's URL (its origin) and a host template's labels, each once refused as bad_origin
+    row = _row('openai_compatible', url=' https://llm.example.com/v1 \n')
+    assert await _origin(keyring, row) == 'https://llm.example.com/v1'
+    assert routed_origin(row, TYPES.get('openai_compatible')) == 'https://llm.example.com/v1'
+    row = _row('pipedrive', company='\tacme\n')
+    assert await _origin(keyring, row) == 'https://acme.pipedrive.com'
+    assert routed_origin(row, TYPES.get('pipedrive')) == 'https://acme.pipedrive.com'
+
+
+async def test_a_signers_plain_values_are_signed_without_the_whitespace_around_them(keyring):
+    # S3's key id and region are written into the Authorization header it signs
+    row = _row('s3', endpoint='https://s3.eu-west-1.amazonaws.com\n', region=' eu-west-1 ', accessKeyId='AKIA0\n')
+    keyring.rows[row.row_id] = row
+    grant = await _store(row).lookup(CONTROL_ID, 'n_1', 's3')
+    assert grant.origin == 'https://s3.eu-west-1.amazonaws.com'
+    assert (grant.fields['region'], grant.fields['accessKeyId']) == ('eu-west-1', 'AKIA0')
 
 
 @pytest.mark.parametrize(

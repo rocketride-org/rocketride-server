@@ -23,6 +23,11 @@
 
 #include <engLib/eng.h>
 
+// The layout stamp node modules are checked against at load (R394); only here
+// and in each module's node_abi.cpp, so a change of the headers' content hash
+// rebuilds those alone
+#include <engLib/store/headers/abi.hpp>
+
 namespace engine::store {
 //-------------------------------------------------------------------------
 /// @details
@@ -1551,6 +1556,7 @@ static Text checkRules(const json::Value &rules, bool allow,
 static constexpr size_t MaxBodyTargets = 32;
 static constexpr size_t MaxBodyPaths = 16;
 static constexpr size_t MaxBodyPath = 256;
+static constexpr size_t MaxBodyMembers = 32;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1616,15 +1622,70 @@ static Text checkBodyPath(const json::Value &value) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Reads a "bodyTargets" entry's "members": the only top-level
+///		members its body may hold, 1 to MaxBodyMembers names, each a JSON
+///		member name exactly as written (never a pattern: a "*" is
+///		refused), named once. The entry must be for a JSON body: it names
+///		its methods, none of GET, HEAD, DELETE or OPTIONS, for which the
+///		proxy reads no body unless the request says it has one. The same
+///		refusals as the proxy's rules._body_members (packages/ai/src/ai/
+///		egress/rules.py); a change to one is a change to both
+///	@param[in] members
+///		The list as authored
+///	@param[in] target
+///		The entry, for its methods
+//-------------------------------------------------------------------------
+static Text checkBodyMembers(const json::Value &members,
+                             const json::Value &target) {
+    if (!members.isArray() || members.empty() ||
+        members.size() > MaxBodyMembers)
+        return _ts("are a list of 1 to ", MaxBodyMembers,
+                   " top-level member names");
+    std::vector<std::string> seen;
+    for (const auto &member : members) {
+        if (!member.isString() || member.asString().empty())
+            return "hold a name that is not text, or an empty one";
+        const std::string name = member.asString();
+        if (name.find('*') != std::string::npos)
+            return _ts("name \"", name,
+                       "\", which holds *: a member is named as written, "
+                       "never a pattern");
+        if (std::find(seen.begin(), seen.end(), name) != seen.end())
+            return _ts("name \"", name, "\" twice");
+        seen.push_back(name);
+    }
+
+    // For a JSON body only: its methods named, none that may carry no body
+    static const char *bodyOnly =
+        "apply to a JSON body only: the entry names its methods, none of "
+        "GET, HEAD, DELETE or OPTIONS";
+    if (!target.isMember("method")) return bodyOnly;
+    const auto &method = target["method"];
+    std::vector<std::string> methods;
+    if (method.isString())
+        methods.push_back(method.asString());
+    else if (method.isArray())
+        for (const auto &one : method)
+            if (one.isString()) methods.push_back(one.asString());
+    for (const auto &one : methods)
+        if (one == "GET" || one == "HEAD" || one == "DELETE" ||
+            one == "OPTIONS")
+            return bodyOnly;
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a type's "bodyTargets": the requests whose body names a
 ///		target, and where.
 ///			[{"url": <path regex>, "method": <METHOD> | [<METHOD>, ...],
-///			  "paths": [<JSON pointer>, ...]}]
+///			  "paths": [<JSON pointer>, ...], "members": [<name>, ...]}]
 ///		At most MaxBodyTargets entries, each with a url (an allow rule's
 ///		regex, checked by checkPattern, but never naming $scopes), an
 ///		optional method (checkMethod), and 1 to MaxBodyPaths paths
-///		(checkBodyPath). The values at those paths must be targets the
-///		connection grants, so the type needs a "scopes" field
+///		(checkBodyPath), and optionally the only top-level members its body
+///		may hold (checkBodyMembers). The values at those paths must be
+///		targets the connection grants, so the type needs a "scopes" field
 ///		(resolveCredentialType)
 ///	@param[in] targets
 ///		The list as authored
@@ -1639,9 +1700,10 @@ static Text checkBodyTargets(const json::Value &targets) {
                    MaxBodyTargets);
     for (const auto &target : targets) {
         if (!target.isObject())
-            return "has an entry that is not {url, method, paths}";
+            return "has an entry that is not {url, method, paths, members}";
         for (const auto &member : target.getMemberNames())
-            if (member != "url" && member != "method" && member != "paths")
+            if (member != "url" && member != "method" && member != "paths" &&
+                member != "members")
                 return _ts("has an entry with the unknown member \"", member,
                            "\"");
 
@@ -1668,6 +1730,11 @@ static Text checkBodyTargets(const json::Value &targets) {
         for (const auto &path : paths)
             if (auto wrong = checkBodyPath(path))
                 return _ts("has an entry that ", wrong);
+
+        // The only top-level members its body may hold, when it lists them
+        if (target.isMember("members"))
+            if (auto wrong = checkBodyMembers(target["members"], target))
+                return _ts("has an entry whose members ", wrong);
     }
     return {};
 }
@@ -3748,7 +3815,8 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			scope with "..".
 //		"bodyTargets" (optional):
 //			[{"url": <path regex>, "method": <METHOD> | [...],
-//			  "paths": [<JSON pointer>, ...]}]: the requests whose JSON
+//			  "paths": [<JSON pointer>, ...], "members": [...]}]: the
+//			requests whose JSON
 //			body names a target, and where. The proxy refuses such a
 //			request when a value at one of its paths is not a target the
 //			connection grants, so a type with them has the "scopes" field.
@@ -3757,7 +3825,11 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			uses "*" only as a whole segment (every member or element) or
 //			after a member's name ("name*": one or more levels of it,
 //			never last); "**" is refused. At most 32 entries, 16 paths an
-//			entry, 256 characters a path.
+//			entry, 256 characters a path. "members" (optional) lists the
+//			only top-level members such a body may hold (1 to 32 names as
+//			written, no "*", once each), on an entry that names its methods,
+//			none of GET, HEAD, DELETE or OPTIONS: the proxy refuses a body
+//			that is not an object or holds another member.
 //		"usage", "includeUsage", "clientBase" (optional):
 //			The parser the proxy reads token usage with (one of
 //			UsageKinds), whether it may ask a stream for its usage (the
@@ -5165,6 +5237,10 @@ Error IServices::declareNode(const ServiceDefinition &def) noexcept {
     const auto libPath = application::execDir() / "nodes" / nodeDir / libName;
 
     LOG(Services, "    Node library  :", libPath);
+
+    // The layout the module must have been built against: this engine's,
+    // checked when it is loaded (R394)
+    Factory::nodeAbi() = abiStamp();
 
     // Declared under the logical type its factories register with
     return Factory::registerNode(def.logicalType, libPath);

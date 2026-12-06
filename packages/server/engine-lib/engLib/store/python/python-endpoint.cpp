@@ -170,7 +170,28 @@ Error IPythonEndpointBase::signal(const Text &signal,
 //		Receives the url encoded path
 //-------------------------------------------------------------------------
 Error IPythonEndpointBase::endEndpoint() noexcept {
-    if (m_boundError) return m_boundError;
+    // The first error is the one returned, but neither a node that never
+    // bound nor a node whose endEndpoint() failed skips the parent's end
+    // (third round, item 4): every stack and global is still ended, each
+    // endInstance and endGlobal runs, and the pipes still out are given back
+    // (the busy-CPU window closes). Before, either returned at once and the
+    // whole teardown was skipped for the life of the process
+    Error first = m_boundError;
+
+    // The calls into the pipes from other threads, and the getPipe() and
+    // putPipe() calls in progress, end first (R351 item 6): a call still in
+    // flight runs the node's code, which reaches the node's IEndpoint, so it
+    // ran against an ended one when the node's endEndpoint() came first. One
+    // that does not end in time leaves the endpoint whole, the node's
+    // endEndpoint() not run and its module kept, as the parent's end leaves
+    // the stacks (see IServiceEndpoint::endEndpoint); the parent's end runs
+    // this again, at once, before its teardown
+    if (!endPipeCalls())
+        return APERR(Ec::Timeout,
+                     "The endpoint was not ended: a call into its pipes from "
+                     "another thread did not finish in 5 seconds; it is left "
+                     "whole for it",
+                     config.logicalType);
 
     // End the python endpoint
     const auto python = localfcn()->Error {
@@ -203,11 +224,13 @@ Error IPythonEndpointBase::endEndpoint() noexcept {
         return ccode;
     };
 
-    // Call it
-    if (auto ccode = callPython(python)) return ccode;
+    // Call it, unless the node never bound (there is no Python endpoint)
+    if (!m_boundError)
+        if (auto ccode = callPython(python)) first = ccode;
 
-    // And call the parent
-    return Parent::endEndpoint();
+    // And call the parent, whatever came before
+    auto parent = Parent::endEndpoint();
+    return first ? first : parent;
 };
 
 }  // namespace engine::store::pythonBase
