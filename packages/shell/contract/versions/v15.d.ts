@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-06T21:10:04.566Z
-// Source commit: 4bd86e86c845e9851fa5095d28e773622cb2da0e
+// Generated:     2026-12-06T22:36:17.933Z
+// Source commit: 797d4ca128df8beaccc468ba59ef8f1f92fc29f0
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -12198,13 +12198,15 @@ export declare class ConnectionManager implements IConnectionManager {
     /**
      * Whether this realm knows the connection's state yet. Always true in a
      * realm that owns its socket. A realm bridged to the root (a VS Code
-     * webview, setRetainedPort) knows it only once the first `shell:status`
-     * delivery has arrived: until then isConnected() answers false for a root
-     * that may well be connected, and "not heard yet" must not read as
-     * offline (R486). A `shell:statusChange` follows the delivery that makes
+     * webview, setRetainedPort) knows it only once a `shell:status` delivery
+     * has carried a settled root state: not before the first delivery, and
+     * not while the root is still starting its engine or connecting, when
+     * isConnected() answers false for a root that is about to be connected
+     * (R486). Once known it stays known: a later reconnect does not hide the
+     * product again. A `shell:statusChange` follows the delivery that makes
      * this true.
      *
-     * @returns False only in a bridged realm before its first status delivery.
+     * @returns False only in a bridged realm before its first settled status delivery.
      */
     isStatusKnown(): boolean;
     /** Returns true if a connection attempt is in progress. */

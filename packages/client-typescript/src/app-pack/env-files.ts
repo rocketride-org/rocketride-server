@@ -32,17 +32,27 @@
  * deploy door (`ai.account.file_store.is_env_file`).
  */
 
-/** Trailing dots and spaces, which a Windows store drops when it opens a name (`.env ` and `.env.` open `.env`). */
-const WINDOWS_TRAILING = /[. ]+$/;
+/**
+ * The whitespace a segment is read without, at either end: JavaScript's `\s` and Python's `str.isspace()`
+ * together, spelled out so every copy of this test reads the same characters.
+ */
+const SPACE = ' \\t\\n\\v\\f\\r\\u001c-\\u001f\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff';
 
-/** An NTFS stream suffix, from the first colon on: `.env::$DATA` and `.env:x` open (a stream of) `.env` (R464). */
-const NTFS_STREAM = /:.*$/;
+/** Leading whitespace. */
+const LEADING = new RegExp(`^[${SPACE}]+`);
+
+/** Trailing dots and whitespace, which a Windows store drops when it opens a name (`.env ` and `.env.` open `.env`). */
+const TRAILING = new RegExp(`[.${SPACE}]+$`);
+
+/** An NTFS stream suffix, from the first colon on, line breaks included: `.env::$DATA` and `.env:x` open (a stream of) `.env` (R464). */
+const NTFS_STREAM = /:[\s\S]*$/;
 
 /**
- * An 8.3 short name, by which a Windows store also opens a long name: a stem, `~` and a number, and an
- * extension of at most three characters (`ENV~1` for `.env`, `ENV~1.LOC` for `.env.local`) (R464).
+ * An 8.3 short name, by which a Windows store also opens a long name: a stem (which may hold a `~`), `~` and
+ * a number, and an extension of at most three characters (`ENV~1` for `.env`, `ENV~1.LOC` for `.env.local`,
+ * `ENV~~1` for `.env~`) (R464).
  */
-const SHORT_NAME = /^([^.~]{1,7})~\d+(?:\.([^.]{1,3}))?$/;
+const SHORT_NAME = /^([^.]{1,7})~\d+(?:\.([^.]{1,3}))?$/;
 
 /**
  * Short-name stems only an env file's long name gives: `ENV…` (`.env`, `.env.local`, `.env-prod`,
@@ -70,9 +80,11 @@ const ENV_FILE_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.templat
 /**
  * Whether a path is a `.env` file, or lies inside a folder named `.env`.
  *
- * The path is split on `/` or `\`; each segment is read as a Windows store
- * opens it: without an NTFS stream suffix (`.env::$DATA`, `.env:x`), without
- * its trailing dots and spaces, in any case. The name matches when it is
+ * The path is split on `/` or `\`; each segment is read twice, in any case
+ * and without leading whitespace or trailing dots and whitespace: as written
+ * (a POSIX store, where a colon is an ordinary character) and without an NTFS
+ * stream suffix (`.env::$DATA`, `.env:x`); it matches when either reading
+ * does. The name matches when it is
  * `.env`, `.envrc` or `.flaskenv`, starts with `.env.`, `.env-`, `.env_` or
  * `.env~`, ends with `.env` (`prod.env`), or is an 8.3 short name whose stem
  * only such a name gives (`ENV~1`, `ENV~1.LOC`, `FLASKE~1`); any folder
@@ -98,7 +110,17 @@ export function isEnvFile(path: string): boolean {
 	const segments = pathSegments(path);
 	const name = segments.pop();
 	if (name === undefined) return false;
-	if (segments.some((folder) => folder === '.env' || isEnvShortName(folder)) || isCredentialsName(name)) return true;
+	if (segments.some((folder) => folder.some((read) => read === '.env' || isEnvShortName(read))) || name.some(isCredentialsName)) return true;
+	return name.some(isEnvName);
+}
+
+/**
+ * Whether one reading of a name (see pathSegments) is an env file's name.
+ *
+ * @param name - The reading.
+ * @returns True for `.env`, `.env.local`, `prod.env`, `env~1.loc` and the like; false for the templates.
+ */
+function isEnvName(name: string): boolean {
 	if (ENV_FILE_TEMPLATES.has(name)) return false;
 	return ENV_FILE_NAMES.has(name) || ENV_FILE_PREFIXES.some((prefix) => name.startsWith(prefix)) || name.endsWith('.env') || isEnvShortName(name);
 }
@@ -108,7 +130,7 @@ export function isEnvFile(path: string): boolean {
  * upload carries (R469).
  *
  * Exact names or their 8.3 short names, read as `isEnvFile` reads them (any
- * case, NTFS stream suffix and trailing dots and spaces dropped). `isEnvFile`
+ * case, either reading of the name, without leading whitespace or trailing dots and whitespace). `isEnvFile`
  * refuses these too; this test only picks the wording, since neither is a
  * `.env` file. A token-free `.npmrc` is legitimate registry config and is not
  * refused by name.
@@ -118,15 +140,25 @@ export function isEnvFile(path: string): boolean {
  */
 export function isCredentialsFile(path: string): boolean {
 	const name = pathSegments(path).pop();
-	return name !== undefined && isCredentialsName(name);
+	return name !== undefined && name.some(isCredentialsName);
 }
 
-/** A path's segments, split on `/` or `\`, each without an NTFS stream suffix and trailing dots and spaces, lowercased, empties dropped. */
-function pathSegments(path: string): string[] {
+/**
+ * A path's segments, split on `/` or `\`, each as the readings a store may make of it, empties dropped.
+ * Each reading is lowercased and without leading whitespace or trailing dots and whitespace: the segment as
+ * written (a POSIX store, where a colon is an ordinary character: `db:prod.env` is a file named so), and the
+ * segment without an NTFS stream suffix (a Windows store: `.env::$DATA` opens `.env`). A segment is the file
+ * the test looks for when either reading is.
+ */
+function pathSegments(path: string): string[][] {
+	const clean = (s: string): string => s.replace(LEADING, '').replace(TRAILING, '').toLowerCase();
 	return path
 		.split(/[\\/]/)
-		.map((segment) => segment.replace(NTFS_STREAM, '').replace(WINDOWS_TRAILING, '').toLowerCase())
-		.filter((segment) => segment.length > 0);
+		.map((segment) => {
+			const read = [clean(segment), clean(segment.replace(NTFS_STREAM, ''))].filter((s) => s.length > 0);
+			return read.length === 2 && read[0] === read[1] ? [read[0]] : read;
+		})
+		.filter((read) => read.length > 0);
 }
 
 /**

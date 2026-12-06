@@ -66,6 +66,7 @@ function realm(start: { connected: boolean; clientAccount?: IPlayAccount; snapsh
 	};
 	const cm: IDeveloperGateManager = {
 		isConnected: () => connected,
+		isStatusKnown: () => true,
 		getClient: () => client,
 		getAccountInfo: () => snapshot,
 		on: (event, listener) => {

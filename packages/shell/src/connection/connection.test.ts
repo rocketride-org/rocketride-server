@@ -1809,12 +1809,13 @@ function createMirroredManager(): ConnectionManager {
 	return manager;
 }
 
-test('isStatusKnown: a bridged realm does not know the connection until the first shell:status delivery, and a realm that owns its socket always does (R486)', async () => {
+test('isStatusKnown: a bridged realm does not know the connection until a delivery carries a settled root state (not while the root starts its engine or connects), stays known after, and a realm that owns its socket always knows (R486)', async () => {
 	const cm = createMirroredManager();
-	const fields = cm as unknown as { bridgedRealm: boolean; mirrorConnected: boolean | null; connectionStatus: { state: string; hasCredentials: boolean } };
+	const fields = cm as unknown as { bridgedRealm: boolean; mirrorConnected: boolean | null; mirrorSettled: boolean; connectionStatus: { state: string; hasCredentials: boolean } };
 	// The instance skips the constructor's field initializers: set them as a fresh manager has them
 	fields.bridgedRealm = false;
 	fields.mirrorConnected = null;
+	fields.mirrorSettled = false;
 	fields.connectionStatus = { state: 'disconnected', hasCredentials: false };
 	assert.equal(cm.isStatusKnown(), true, 'a realm that owns its socket knows its own state');
 
@@ -1824,14 +1825,27 @@ test('isStatusKnown: a bridged realm does not know the connection until the firs
 	assert.equal(cm.isStatusKnown(), false, 'not heard yet');
 	assert.equal(cm.isConnected(), false, 'isConnected alone cannot tell this from offline');
 
-	// step: the first delivery, offline: known now, and a statusChange tells the gate to decide again
+	// step: deliveries while the root starts its engine or connects: heard, but not settled, so still not known
 	const changes: unknown[] = [];
 	cm.on('shell:statusChange', (status) => changes.push(status));
-	registry.publish('shell:status', { connected: false, status: { state: 'disconnected', hasCredentials: false } });
+	registry.publish('shell:status', { connected: false, status: { state: 'starting-engine', hasCredentials: true } });
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(cm.isStatusKnown(), false, 'a root starting its engine has not settled');
+	registry.publish('shell:status', { connected: false, status: { state: 'connecting', hasCredentials: true } });
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(cm.isStatusKnown(), false, 'a connecting root has not settled');
+	assert.equal(changes.length, 2, 'each delivery still tells the gate to decide again');
+
+	// step: the root settles (here: offline): known now
+	registry.publish('shell:status', { connected: false, status: { state: 'disconnected', hasCredentials: true } });
 	await new Promise((r) => setTimeout(r, 0));
 	assert.equal(cm.isStatusKnown(), true);
 	assert.equal(cm.isConnected(), false);
-	assert.equal(changes.length, 1);
+
+	// step: a later reconnect does not make it unknown again (the product is not hidden on every retry)
+	registry.publish('shell:status', { connected: false, status: { state: 'connecting', hasCredentials: true } });
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(cm.isStatusKnown(), true);
 });
 
 test('a mirrored realm has NO client until the root tells it something', async () => {
