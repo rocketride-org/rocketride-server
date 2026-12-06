@@ -46,7 +46,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import threading
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor  # noqa: TID251 - set_default_executor takes only a ThreadPoolExecutor; _KickoffExecutor starts no thread, its work goes to self.process.new_executor pools
 from typing import TYPE_CHECKING, Any, Coroutine, Optional
 
 if TYPE_CHECKING:
@@ -62,6 +62,44 @@ if TYPE_CHECKING:
 # its `_sync_executor`, which means our value automatically propagates to
 # handler worker threads without any extra plumbing.
 crewContext: contextvars.ContextVar[Optional['AgentContext']] = contextvars.ContextVar('crewContext', default=None)
+
+# The current kickoff's own metered pool (R113), set beside `crewContext`: the
+# runner loop's default executor sends each `to_thread` / `run_in_executor(None, ...)`
+# of a kickoff to it. One pool per kickoff, so a crew called as another crew's
+# tool (its worker blocked on the nested kickoff) never waits on a worker of a
+# pool its own caller holds: nesting at any depth cannot run the workers dry.
+_kickoffPool: contextvars.ContextVar[Optional[ThreadPoolExecutor]] = contextvars.ContextVar(
+    'crewKickoffPool', default=None
+)
+
+
+class _KickoffExecutor(ThreadPoolExecutor):
+    """
+    The runner loop's default executor: each submit goes to the submitting kickoff's own pool (R113).
+
+    A ``ThreadPoolExecutor`` because ``set_default_executor`` takes nothing
+    else; it starts no thread of its own. ``loop.run_in_executor`` calls
+    ``submit`` on the loop thread inside the submitting task, so the task's
+    ``_kickoffPool`` is the one read. Work with no kickoff (none today), or
+    left by a kickoff that has ended, goes to the runner's own pool.
+    """
+
+    def __init__(self, fallback: ThreadPoolExecutor) -> None:
+        super().__init__(max_workers=1)
+        self._fallback = fallback
+
+    def submit(self, fn: Any, /, *args: Any, **kwargs: Any) -> Future:
+        pool = _kickoffPool.get()
+        if pool is not None:
+            try:
+                return pool.submit(fn, *args, **kwargs)
+            except RuntimeError:
+                pass  # Its kickoff ended and shut it: the work goes to the runner's pool
+        return self._fallback.submit(fn, *args, **kwargs)
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        self._fallback.shutdown(wait=wait, cancel_futures=cancel_futures)
+        super().shutdown(wait=wait, cancel_futures=cancel_futures)
 
 
 # ── CrewRunner ────────────────────────────────────────────────────────────────
@@ -85,11 +123,14 @@ class CrewRunner:
         Args:
             process: The node global's ``self.process``, which makes the loop and starts its thread.
         """
+        self._process = process
         self._loop: asyncio.AbstractEventLoop = process.new_event_loop()
-        # A metered pool of the runner's own for to_thread / run_in_executor:
-        # a crew called as another crew's tool holds a worker while its own
-        # kickoff needs one, so the shared pool could run dry under nesting
-        self._loop.set_default_executor(process.new_executor(thread_name_prefix='crew-kickoff'))
+        # Each kickoff's to_thread / run_in_executor goes to a metered pool of
+        # that kickoff's own (_KickoffExecutor, R113): a crew called as another
+        # crew's tool holds a worker of its caller's pool while its own kickoff
+        # needs one, so one pool for every kickoff deadlocked once nested
+        # kickoffs held all of its workers
+        self._loop.set_default_executor(_KickoffExecutor(process.new_executor(thread_name_prefix='crew-kickoff')))
         self._thread = process.thread(
             self._run_loop,
             name='CrewKickoffLoop',
@@ -123,7 +164,14 @@ class CrewRunner:
 
         async def _wrapper() -> Any:
             crewContext.set(context)
-            return await coro
+            # This kickoff's own metered pool (R113), shut when it ends; work it
+            # leaves running finishes, and later work goes to the runner's pool
+            pool = self._process.new_executor(thread_name_prefix='crew-kickoff')
+            _kickoffPool.set(pool)
+            try:
+                return await coro
+            finally:
+                pool.shutdown(wait=False)
 
         future: Future[Any] = asyncio.run_coroutine_threadsafe(_wrapper(), self._loop)
         return future.result()

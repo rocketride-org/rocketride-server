@@ -37,13 +37,21 @@ from ai.egress.http_relay import Refused, check_request
 
 from .types_fixture import bearer
 
+import re2
+
+from ai.egress import rules as rules_module
 from ai.egress.rules import (
     ANY_MEMBER,
+    ANY_TARGETS,
     BodyShapeError,
     Repeat,
     RuleError,
     RuleSet,
     compile_pattern,
+    pattern_matches,
+    scope_pattern_problem,
+    scope_pattern_regex,
+    scopes_admit,
     parse_body_path,
     parse_body_target,
     parse_body_targets,
@@ -62,7 +70,7 @@ from ai.egress.rules import (
     usable_target,
 )
 
-GET, POST, PUT, DELETE, HEAD = 'GET', 'POST', 'PUT', 'DELETE', 'HEAD'
+GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS = 'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'
 
 #: The shared credential types, the file the engine parses: the qdrant rules tested here are its own.
 SHARED_TYPES = Path(__file__).resolve().parents[5] / 'nodes' / 'src' / 'nodes' / 'core' / 'services.credentials.json'
@@ -1017,14 +1025,24 @@ def test_a_key_that_starts_with_a_slash_or_a_dot_now_passes_allow_0(name, path):
 
 
 def test_a_bucket_the_grant_does_not_hold_is_named_never_the_list():
-    # a tool's caller (often a model) chose the bucket: the refusal says which, so it can choose another
+    # a tool's caller (often a model) chose the bucket: the refusal says which, so it can choose another; a
+    # per-call node's grant is the connection's whole list, so the connection does not list it
     with pytest.raises(Refused) as refused:
-        check_request(_shipped('s3'), ('photos', 'secret-list'), GET, '/other/k', _headers())
+        check_request(_shipped('s3'), ('photos', 'secret-list'), GET, '/other/k', _headers(), whole_list=True)
     message = str(refused.value)
-    assert 'does not list "other"' in message and 'photos' not in message and 'secret-list' not in message
+    assert 'connection does not list "other"' in message and 'photos' not in message and 'secret-list' not in message
     with pytest.raises(Refused) as refused:
-        check_request(_shipped('azure_blob'), ('photos',), GET, '/%24web/index.html', _headers())
+        check_request(_shipped('azure_blob'), ('photos',), GET, '/%24web/index.html', _headers(), whole_list=True)
     assert 'does not list "$web"' in str(refused.value)
+
+
+def test_a_bucket_outside_a_configured_nodes_own_targets_is_named_as_the_nodes():
+    # a node whose configuration names its buckets: its connection may well list "other", so the refusal
+    # says the node is not set to reach it, never that the connection does not list it
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped('s3'), ('photos',), GET, '/other/k', _headers())
+    message = str(refused.value)
+    assert 'This node is not set to reach "other"' in message and 'does not list' not in message
 
 
 @pytest.mark.parametrize(
@@ -1173,19 +1191,22 @@ API_KEY_TOOLS = {
     ),
     'twelvelabs': (
         [
-            (POST, '/v1.3/indexes', ''),
-            (POST, '/v1.3/tasks', ''),
+            (POST, '/v1.3/assets', ''),
             (POST, '/v1.3/analyze', ''),
-            (GET, '/v1.3/tasks/6634d4b8', ''),
-            (DELETE, '/v1.3/indexes/6634d4b8', ''),
+            (GET, '/v1.3/assets/6634d4b8', ''),
+            (DELETE, '/v1.3/assets/6634d4b8', ''),
         ],
         [
-            (GET, '/v1.3/indexes'),
-            (GET, '/v1.3/indexes/x'),
-            (DELETE, '/v1.3/tasks/x'),
+            # the index and task calls the node no longer makes (R305)
+            (POST, '/v1.3/indexes'),
+            (POST, '/v1.3/tasks'),
+            (GET, '/v1.3/tasks/6634d4b8'),
+            (DELETE, '/v1.3/indexes/6634d4b8'),
+            (GET, '/v1.3/assets'),
+            (PUT, '/v1.3/assets/x'),
             (POST, '/v1.3/search'),
-            (POST, '/v1x3/tasks'),  # the version's "." is a dot, never "any character"
-            (POST, '/v1.2/tasks'),
+            (POST, '/v1x3/assets'),  # the version's "." is a dot, never "any character"
+            (POST, '/v1.2/assets'),
         ],
     ),
     'bland': (
@@ -1199,6 +1220,136 @@ API_KEY_TOOLS = {
     'v0': (
         [(POST, '/v1/chats', ''), (POST, '/v1/chats/abc/messages', '')],
         [(GET, '/v1/chats'), (GET, '/v1/chats/abc'), (DELETE, '/v1/chats/abc'), (POST, '/v1/projects')],
+    ),
+    # 342's conversions: each node's calls, and the neighbours its rules refuse
+    'deepl': (
+        [(POST, '/v2/translate', ''), (POST, '/v2/write/rephrase', '')],
+        [
+            (GET, '/v2/translate'),
+            (POST, '/v2/translate/'),
+            (POST, '/v2/document'),
+            (POST, '/v2/glossaries'),
+            (GET, '/v2/usage'),
+            (POST, '/v2/write'),
+            (POST, '/v2/write/rephrase/x'),
+            (POST, '/v1/translate'),
+        ],
+    ),
+    'landing_ai': (
+        [(POST, '/v1/ade/parse', ''), (POST, '/v1/ade/extract', '')],
+        [
+            (GET, '/v1/ade/parse'),
+            (POST, '/v1/ade/parse/jobs'),
+            (GET, '/v1/ade/parse/jobs/j-1'),
+            (POST, '/v1/ade/split'),
+            (POST, '/v1/tools/agentic-document-analysis'),
+            (POST, '/v2/ade/parse'),
+        ],
+    ),
+    'llamaparse': (
+        [
+            (POST, '/api/parsing/upload', ''),
+            (GET, '/api/parsing/job/j-1', ''),
+            (GET, '/api/parsing/job/j-1/result/text', ''),
+            (GET, '/api/parsing/job/j-1/result/markdown', ''),
+            (GET, '/api/parsing/job/j-1/result/json', ''),
+            (GET, '/api/parsing/job/j-1/result/structured', ''),
+        ],
+        [
+            (GET, '/api/parsing/upload'),
+            (POST, '/api/parsing/job/j-1'),
+            (DELETE, '/api/parsing/job/j-1'),
+            (GET, '/api/parsing/job/j-1/details'),
+            (GET, '/api/parsing/job/j-1/result/raw'),
+            (GET, '/api/parsing/job/j-1/result/image/page-1.png'),
+            (GET, '/api/parsing/job'),
+            (GET, '/api/v1/projects'),
+            (POST, '/api/v1/files'),
+        ],
+    ),
+    'notion': (
+        [
+            (POST, '/v1/search', ''),
+            (GET, '/v1/databases/d-1', ''),
+            (GET, '/v1/data_sources/ds-1', ''),
+            (POST, '/v1/data_sources/ds-1/query', ''),
+            (GET, '/v1/pages/p-1', ''),
+            (POST, '/v1/pages', ''),
+            (PATCH, '/v1/pages/p-1', ''),
+            (GET, '/v1/blocks/b-1/children', 'page_size=100&start_cursor=c-1'),
+            (PATCH, '/v1/blocks/b-1/children', ''),
+        ],
+        [
+            (GET, '/v1/search'),
+            # the query endpoint the data sources replaced
+            (POST, '/v1/databases/d-1/query'),
+            (PATCH, '/v1/databases/d-1'),
+            (DELETE, '/v1/pages/p-1'),
+            (GET, '/v1/pages'),
+            (GET, '/v1/pages/p-1/properties/title'),
+            (GET, '/v1/blocks/b-1'),
+            (DELETE, '/v1/blocks/b-1'),
+            (POST, '/v1/blocks/b-1/children'),
+            (GET, '/v1/users'),
+            (POST, '/v1/comments'),
+            (GET, '/v2/pages/p-1'),
+        ],
+    ),
+    # the raw request tool: every path on the API, by every method the API takes and no other
+    'gohighlevel': (
+        [
+            (GET, '/contacts/c-1', ''),
+            (GET, '/contacts/', 'locationId=l-1&limit=20'),
+            (HEAD, '/contacts/c-1', ''),
+            (POST, '/contacts/', ''),
+            (PUT, '/contacts/c-1', ''),
+            (PATCH, '/opportunities/o-1', ''),
+            (DELETE, '/contacts/c-1/tags', ''),
+            (GET, '/', ''),
+        ],
+        [(OPTIONS, '/contacts/c-1'), ('TRACE', '/contacts/c-1'), (GET, 'contacts/c-1')],
+    ),
+    'cognee': (
+        [
+            (POST, '/api/v1/remember', ''),
+            (POST, '/api/v1/recall', ''),
+            (GET, '/api/v1/datasets', ''),
+            (GET, '/api/v1/datasets/status', 'dataset=d-1&pipeline=cognify_pipeline'),
+        ],
+        [
+            (GET, '/api/v1/remember'),
+            (GET, '/api/v1/recall'),
+            (POST, '/api/v1/add'),
+            (POST, '/api/v1/cognify'),
+            (POST, '/api/v1/search'),
+            (POST, '/api/v1/datasets'),
+            (DELETE, '/api/v1/datasets'),
+            (DELETE, '/api/v1/datasets/d-1'),
+            (GET, '/api/v1/datasets/d-1/data'),
+            # its status with no pipeline named: the rule's query names the cognify pipeline
+            (GET, '/api/v1/datasets/status'),
+            (GET, '/api/v1/users/me'),
+            (POST, '/api/v2/recall'),
+        ],
+    ),
+    'xtrace': (
+        [
+            (POST, '/v1/memories', ''),
+            (POST, '/v1/memories', 'wait=true'),
+            (POST, '/v1/memories/search', ''),
+            (GET, '/v1/memories/jobs/j-1', ''),
+        ],
+        [
+            (GET, '/v1/memories'),
+            (GET, '/v1/memories/m-1'),
+            (DELETE, '/v1/memories/m-1'),
+            (GET, '/v1/memories/search'),
+            (GET, '/v1/memories/jobs'),
+            (POST, '/v1/memories/jobs/j-1'),
+            (DELETE, '/v1/memories/jobs/j-1'),
+            (GET, '/v1/orgs'),
+            (POST, '/v2/memories'),
+        ],
     ),
 }
 
@@ -1231,7 +1382,12 @@ def test_an_api_key_tool_type_refuses_a_path_or_method_it_does_not_list(name, me
         ('v0', POST, '/v1/chats/../messages'),
         ('bland', GET, '/v1/calls/..'),
         ('apify', GET, '/v2/actors/%2e%2e'),
-        ('twelvelabs', GET, '/v1.3/tasks/.'),
+        ('twelvelabs', GET, '/v1.3/assets/.'),
+        ('llamaparse', GET, '/api/parsing/job/..'),
+        ('notion', GET, '/v1/pages/%2E%2E'),
+        ('notion', PATCH, '/v1/blocks/../children'),
+        ('xtrace', GET, '/v1/memories/jobs/.'),
+        ('gohighlevel', GET, '/contacts/../oauth/token'),
     ],
 )
 def test_an_api_key_tool_path_with_a_dot_segment_is_refused_before_any_rule(name, method, path):
@@ -1244,6 +1400,51 @@ def test_a_dot_segment_the_tool_rules_alone_would_take_is_why_the_ambiguity_chec
     assert _permits(API_KEY_TOOL_RULES['bland'], GET, '/v1/calls/..')
     # and the brief's own example matches no rule either way
     assert not _permits(API_KEY_TOOL_RULES['v0'], POST, '/v1/chats/abc/../x')
+
+
+@pytest.mark.parametrize(
+    'path, reason',
+    [
+        ('/contacts/../oauth/token', 'dot segment'),
+        ('/contacts/%2e%2e/oauth/token', 'dot segment'),
+        ('/contacts/c-1%2F..%2Foauth', 'escaped'),
+        ('/contacts\\..\\oauth', 'backslash'),
+        ('//evil.example.com/x', 'empty segment'),
+        ('/contacts/c-1%zz', 'starts no escape'),
+    ],
+)
+def test_gohighlevel_takes_every_path_so_only_the_ambiguity_check_stands_before_a_traversal(path, reason):
+    # Pinned: "^/" admits whatever the raw request tool sends, these among them
+    assert _permits(API_KEY_TOOL_RULES['gohighlevel'], GET, path)
+    found = path_ambiguity(path)
+    assert found is not None and reason in found
+
+
+@pytest.mark.parametrize(
+    'name, method, path, query, permitted',
+    [
+        # cognee's status poll: its datasets and the cognify pipeline, nothing else
+        ('cognee', GET, '/api/v1/datasets/status', 'dataset=d-1&pipeline=cognify_pipeline', True),
+        ('cognee', GET, '/api/v1/datasets/status', 'pipeline=cognify_pipeline&dataset=d-1&dataset=d-2', True),
+        ('cognee', GET, '/api/v1/datasets/status', 'pipeline=cognify_pipeline', True),
+        ('cognee', GET, '/api/v1/datasets/status', 'dataset=d-1', False),
+        ('cognee', GET, '/api/v1/datasets/status', 'dataset=d-1&pipeline=memify_pipeline', False),
+        ('cognee', GET, '/api/v1/datasets/status', 'dataset=d-1&pipeline=Cognify_pipeline', False),
+        ('cognee', GET, '/api/v1/datasets/status', 'dataset=d-1&pipeline=cognify_pipeline_x', False),
+        ('cognee', GET, '/api/v1/datasets/status', 'pipeline=cognify_pipeline&pipeline=memify_pipeline', False),
+        ('cognee', GET, '/api/v1/datasets/status', 'dataset=d-1&pipeline=cognify_pipeline&user=u-1', False),
+        ('cognee', GET, '/api/v1/datasets/status', 'dataset=d-1&pipeline=cognify_pipeline&datasets', False),
+        # xtrace's memory written: ?wait, in any case, or no query at all; never another parameter
+        ('xtrace', POST, '/v1/memories', '', True),
+        ('xtrace', POST, '/v1/memories', 'wait=true', True),
+        ('xtrace', POST, '/v1/memories', 'WAIT=true', True),
+        ('xtrace', POST, '/v1/memories', 'wait=true&org_id=org_other', False),
+        ('xtrace', POST, '/v1/memories', 'async', False),
+        ('xtrace', POST, '/v1/memories', 'waits=true', False),
+    ],
+)
+def test_an_api_key_tool_types_query_rule_admits_its_nodes_parameters_only(name, method, path, query, permitted):
+    assert _permits(API_KEY_TOOL_RULES[name], method, path, query=query) is permitted
 
 
 def test_an_alternative_outside_a_group_is_refused_as_the_engine_refuses_it():
@@ -1271,6 +1472,54 @@ def test_a_pathological_expression_on_a_long_path_stays_fast():
         assert not _permits(rules, GET, path)
     assert _permits(rules, GET, '/' + 'x' * 100_000 + 'y')
     assert time.perf_counter() - started < 2.0
+
+
+# ==== The shared firestore type: gRPC method paths ======================================
+
+FIRESTORE = _shared_rules('firestore')
+
+#: The method path of each call db_firestore makes, as the gRPC relay judges a stream's (POST, its path).
+FIRESTORE_CALLS = [
+    '/google.firestore.v1.Firestore/ListCollectionIds',  # collections listed
+    '/google.firestore.v1.Firestore/Commit',  # documents written
+    '/google.firestore.v1.Firestore/BatchGetDocuments',  # documents read by name
+]
+
+
+@pytest.mark.parametrize('path', FIRESTORE_CALLS)
+def test_firestore_allows_each_call_db_firestore_makes(path):
+    assert path_ambiguity(path) is None
+    assert _permits(FIRESTORE, POST, path)
+
+
+@pytest.mark.parametrize(
+    'path',
+    [
+        # the service's other methods: queries, listeners, writes outside a commit, transactions
+        '/google.firestore.v1.Firestore/RunQuery',
+        '/google.firestore.v1.Firestore/RunAggregationQuery',
+        '/google.firestore.v1.Firestore/PartitionQuery',
+        '/google.firestore.v1.Firestore/Listen',
+        '/google.firestore.v1.Firestore/Write',
+        '/google.firestore.v1.Firestore/BatchWrite',
+        '/google.firestore.v1.Firestore/GetDocument',
+        '/google.firestore.v1.Firestore/ListDocuments',
+        '/google.firestore.v1.Firestore/DeleteDocument',
+        '/google.firestore.v1.Firestore/BeginTransaction',
+        # a method's name whole and as written
+        '/google.firestore.v1.Firestore/CommitX',
+        '/google.firestore.v1.Firestore/commit',
+        '/google.firestore.v1.Firestore/Commit/x',
+        # another service or version; the name's "." is a dot, never "any character"
+        '/google.firestore.admin.v1.FirestoreAdmin/ListDatabases',
+        '/google.firestore.v1beta1.Firestore/Commit',
+        '/google.datastore.v1.Datastore/Commit',
+        '/googleXfirestore.v1.Firestore/Commit',
+        '/x/google.firestore.v1.Firestore/Commit',
+    ],
+)
+def test_firestore_refuses_every_other_method_path(path):
+    assert not _permits(FIRESTORE, POST, path)
 
 
 # ==== The shared qdrant type ============================================================
@@ -1310,6 +1559,23 @@ def test_qdrant_allows_every_request_store_qdrant_makes_on_a_granted_collection(
 @pytest.mark.parametrize('path', ['/collections', '/collections/'])
 def test_qdrant_refuses_the_clusters_listing_which_names_every_collection_on_it(method, path):
     assert not _permits(QDRANT, method, path, targets=('docs',))
+
+
+def test_qdrant_allows_exactly_get_slash_for_the_version_check():
+    # The server's name and version: no collection, and nothing else at the root
+    assert _permits(QDRANT, GET, '/', targets=('docs',))
+    for method in (POST, PUT, DELETE, HEAD):
+        assert not _permits(QDRANT, method, '/', targets=('docs',))
+    for path in ('/cluster', '/telemetry', '/metrics', '/healthz', '/aliases', '//', '/%2F'):
+        assert not _permits(QDRANT, GET, path, targets=('docs',))
+
+
+def test_a_per_call_grant_allows_each_collection_its_connection_lists_and_no_other():
+    # perCall: the grant is the connection's whole list, and each request's collection is judged against it
+    listed = ('ROCKETRIDE', 'invoices')
+    for collection in listed:
+        assert _permits(QDRANT, POST, f'/collections/{collection}/points/query', targets=listed)
+    assert not _permits(QDRANT, POST, '/collections/payroll/points/query', targets=listed)
 
 
 @pytest.mark.parametrize('method, path', NODE_CALLS)
@@ -1596,6 +1862,14 @@ def test_an_entry_matches_its_method_and_its_url_from_the_paths_start():
     assert listed.matches('PATCH', '/c') and not listed.matches('POST', '/c')
 
 
+def test_an_entry_lists_its_members_as_written_and_one_without_limits_none():
+    entry = parse_body_target(
+        {'url': '^/k$', 'method': ['POST', 'PUT'], 'paths': ['/c/name'], 'members': ['c', 'f', 'x.y', '~0']}, 'entry'
+    )
+    assert entry.members == frozenset({'c', 'f', 'x.y', '~0'})
+    assert parse_body_target({'url': '^/k$', 'paths': ['/c/name']}, 'entry').members is None
+
+
 def test_an_entry_finds_values_at_every_one_of_its_paths():
     entry = parse_body_target({'url': '^/q', 'paths': ['/a', '/b/*']}, 'entry')
     assert sorted(entry.values({'a': 1, 'b': [2, 3], 'c': 4})) == [1, 2, 3]
@@ -1619,6 +1893,20 @@ def test_an_entry_finds_values_at_every_one_of_its_paths():
         ({'url': '^/q', 'paths': ['a']}, 'JSON pointer'),
         ({'url': '^/q', 'paths': ['/a/**']}, 'uses "\\*\\*"'),
         ({'url': '^/q', 'paths': [f'/p{index}' for index in range(17)]}, 'more than 16'),
+        # members: 1 to 32 names as written, once each, on an entry for a JSON body
+        ({'url': '^/q', 'method': 'POST', 'paths': ['/a'], 'members': []}, '1 to 32 top-level member names'),
+        ({'url': '^/q', 'method': 'POST', 'paths': ['/a'], 'members': 'a'}, '1 to 32 top-level member names'),
+        (
+            {'url': '^/q', 'method': 'POST', 'paths': ['/a'], 'members': [f'm{i}' for i in range(33)]},
+            '1 to 32 top-level member names',
+        ),
+        ({'url': '^/q', 'method': 'POST', 'paths': ['/a'], 'members': ['a', '']}, 'not text, or an empty one'),
+        ({'url': '^/q', 'method': 'POST', 'paths': ['/a'], 'members': ['a', 1]}, 'not text, or an empty one'),
+        ({'url': '^/q', 'method': 'POST', 'paths': ['/a'], 'members': ['find*']}, 'never a pattern'),
+        ({'url': '^/q', 'method': 'POST', 'paths': ['/a'], 'members': ['a', 'b', 'a']}, 'name "a" twice'),
+        ({'url': '^/q', 'paths': ['/a'], 'members': ['a']}, 'JSON body only'),
+        ({'url': '^/q', 'method': 'GET', 'paths': ['/a'], 'members': ['a']}, 'JSON body only'),
+        ({'url': '^/q', 'method': ['POST', 'DELETE'], 'paths': ['/a'], 'members': ['a']}, 'JSON body only'),
     ],
 )
 def test_an_entry_the_proxy_cannot_apply_is_refused(raw, match):
@@ -1637,3 +1925,143 @@ def test_body_targets_hold_32_entries_at_most_and_an_entry_16_paths():
     assert len(parse_body_targets([entry] * 32, 'bodyTargets')) == 32
     with pytest.raises(RuleError, match='more than 32'):
         parse_body_targets([entry] * 33, 'bodyTargets')
+
+
+# ==== Scope patterns (O8, O10): a connection's bucket as a pattern ====================
+
+#: Patterns, the names each names and those it does not (decoded, as the object path reads a bucket).
+SCOPE_PATTERNS = [
+    ('logs-*', ['logs-a', 'logs-', 'logs-2026.01'], ['log', 'xlogs-a', 'logsa']),
+    ('*', ['a', '$web', 'my-bucket'], []),
+    ('[ab]*', ['a', 'bx'], ['c', 'xa']),
+    ('[!x]?', ['ab', '$w'], ['xb', 'a', 'abc']),
+    ('a[0-9]b', ['a5b'], ['aab', 'a55b']),
+    ('[a-c-]x', ['bx', '-x'], ['dx']),
+    ('$web', ['$web'], ['web', 'xweb']),
+    ('logs-??', ['logs-ab'], ['logs-a', 'logs-abc']),
+]
+
+#: Targets written as patterns that are not, and why (the save refuses each with it).
+BROKEN_PATTERNS = [
+    ('[ab', 'a "[" opens a class it never closes'),
+    ('a]', 'a "]" closes no class'),
+    ('[]', 'a class lists nothing'),
+    ('[!]', 'a class lists nothing'),
+    ('[z-a]', 'a range runs backwards'),
+    ('[a-9]', 'a range runs between two letters of one case or two digits only'),
+    ('[a b]', 'a class lists a character no name holds (letters, digits, "-", ".", "_" or "$")'),
+    ('a[[b]', 'a class holds a "["'),
+]
+
+
+@pytest.mark.parametrize('pattern, names, others', SCOPE_PATTERNS)
+def test_a_pattern_names_the_buckets_it_matches_and_no_other(pattern, names, others):
+    assert scope_pattern_problem(pattern) is None
+    for name in names:
+        assert pattern_matches(pattern, name), name
+    for name in others:
+        assert not pattern_matches(pattern, name), name
+
+
+@pytest.mark.parametrize('pattern, names, others', SCOPE_PATTERNS)
+def test_a_patterns_path_form_matches_the_same_names_as_a_client_sends_them(pattern, names, others):
+    # In $scopes: a name as it is and as a client escapes it ($web as %24web), never another
+    expression = scope_pattern_regex(pattern)
+    for name in names:
+        for form in {name, name.replace('$', '%24')}:
+            assert re2.fullmatch(expression, form), form
+    for name in others:
+        assert not re2.fullmatch(expression, name), name
+
+
+def test_a_patterns_path_form_never_reaches_past_its_segment_or_an_empty_one():
+    # "*" is one or more of a name's characters: never "", "/", or an escape other than %24
+    for pattern in ('*', 'a*', '?', '[!x]'):
+        expression = scope_pattern_regex(pattern)
+        for segment in ('', 'a/b', 'a%2Fb', 'a%2fb', 'a%25', 'a%5Cb', '%00', '%78'):
+            assert not re2.fullmatch(expression, segment), (pattern, segment)
+    assert re2.fullmatch(scope_pattern_regex('*'), '%24web')
+
+
+def test_a_pattern_of_many_stars_is_matched_in_re2_and_names_nothing_it_does_not_spell():
+    # A backtracking engine tries each way to divide the name among the stars before it says no,
+    # holding the proxy's loop; RE2's time is linear in the name's length
+    pattern = '*a*a*a*a*a*a*a*a*a*a*b'
+    assert scope_pattern_problem(pattern) is None
+    assert not isinstance(rules_module._name_regex(pattern), re.Pattern)
+    assert not pattern_matches(pattern, 'a' * 40)
+    assert pattern_matches(pattern, 'a' * 40 + 'b')
+
+
+@pytest.mark.parametrize('pattern, reason', BROKEN_PATTERNS)
+def test_a_target_written_as_a_pattern_that_is_not_one_is_named_and_matches_nothing(pattern, reason):
+    assert scope_pattern_problem(pattern) == reason
+    assert scope_pattern_regex(pattern) is None and not pattern_matches(pattern, 'a')
+
+
+def test_a_list_admits_a_name_by_itself_or_by_a_pattern_and_a_nodes_pattern_by_itself_or_star():
+    assert scopes_admit(['logs-*'], 'logs-a', patterns=True)
+    assert not scopes_admit(['logs-*'], 'log', patterns=True)
+    # a node's own pattern (a converted pipe's path): the same pattern, or "*", never one judged to lie within
+    assert scopes_admit(['logs-*'], 'logs-*', patterns=True)
+    assert scopes_admit(['*'], 'logs-*', patterns=True)
+    assert not scopes_admit(['logs-*'], 'logs-b*', patterns=True)
+    # a type that takes no patterns: every target a name, "logs-*" only itself
+    assert not scopes_admit(['logs-*'], 'logs-a', patterns=False)
+    assert scopes_admit(['logs-*'], 'logs-*', patterns=False)
+    # a pattern stored broken admits nothing but itself
+    assert not scopes_admit(['[ab'], 'a', patterns=True)
+
+
+def test_scopes_stand_for_a_patterns_names_only_on_a_type_that_takes_patterns():
+    assert scopes_alternation(['a*'], patterns=False) == '(?:a\\*|a\\%2A)'
+    on = scopes_alternation(['a*', 'b'], patterns=True)
+    assert re2.fullmatch(on, 'abc') and re2.fullmatch(on, 'b') and not re2.fullmatch(on, 'c')
+    # a broken pattern stands for nothing; with nothing else, $scopes matches nothing
+    assert scopes_alternation(['[ab'], patterns=True) is None
+
+
+# a name, its escapes as a client writes them, a pattern and the segments it names
+@pytest.mark.parametrize(
+    'targets, patterns, segments',
+    [
+        (['my docs'], False, ['my docs', 'my%20docs']),
+        (['$root'], False, ['$root', '%24root']),
+        (['logs-*', '[ab]?'], True, ['logs-2026', 'logs-%24', 'ax', 'b%24']),
+        (['*'], True, ['anything-at-all']),
+    ],
+)
+def test_any_targets_matches_every_segment_some_targets_scopes_match_and_no_slash(targets, patterns, segments):
+    # A frame type's handshake reads $scopes as ANY_TARGETS (Status's review of PR 4, R-g): sound only if
+    # it is never narrower than what a grant's targets make of it
+    alternation = scopes_alternation(targets, patterns=patterns)
+    for segment in segments:
+        assert re2.fullmatch(alternation, segment), segment
+        assert re2.fullmatch(ANY_TARGETS, segment), segment
+    assert not re2.fullmatch(ANY_TARGETS, 'a/b')
+
+
+def test_a_bucket_a_pattern_names_is_reached_and_one_it_does_not_is_named():
+    s3 = _shipped('s3')
+    assert s3.scope_patterns
+    check_request(s3, ('logs-*',), GET, '/logs-2026/k', _headers())
+    with pytest.raises(Refused) as refused:
+        check_request(s3, ('logs-*',), GET, '/log/k', _headers(), whole_list=True)
+    assert 'connection does not list "log"' in str(refused.value)
+    # an escaped "/" in the bucket's segment is refused before any pattern is read
+    with pytest.raises(Refused):
+        check_request(s3, ('*',), GET, '/a%2Fb/k', _headers())
+
+
+def test_azure_containers_by_pattern_include_the_ones_sent_escaped():
+    azure = _shipped('azure_blob')
+    check_request(azure, ('*',), GET, '/%24web/index.html', _headers())
+    check_request(azure, ('$*',), GET, '/$logs/a', _headers())
+
+
+def test_a_pattern_on_a_type_that_takes_none_is_the_name_it_spells():
+    # qdrant takes no patterns: a collection "logs-*" grants that name, never "logs-a"
+    qdrant = _shipped('qdrant')
+    assert not qdrant.scope_patterns
+    with pytest.raises(Refused):
+        check_request(qdrant, ('logs-*',), GET, '/collections/logs-a', _headers())

@@ -23,20 +23,20 @@
 
 """The Chroma store pins its metric: new collections use the cosine space, and scores follow the space of the open collection."""
 
-from unittest.mock import patch
+from unittest.mock import MagicMock
 
 import rocketlib
 from rocketlib.config import resolveConfig
 
 
 def _store():
-    """A Store on the resolved local config with the Chroma client stood in."""
-    with patch('chromadb.HttpClient') as client:
-        from nodes.store_chroma.chroma import Store
+    """A Store on the resolved default config, on a stand-in for the control's Chroma client."""
+    from nodes.store_chroma.chroma import Store
 
-        config = resolveConfig(rocketlib.getServiceSchema('chroma'), {})
-        store = Store('chroma', config, {})
-    return store, client.return_value
+    client = MagicMock(name='client')
+    config = resolveConfig(rocketlib.getServiceSchema('chroma'), {})
+    store = Store('chroma', config, {}, client)
+    return store, client
 
 
 def test_the_metric_is_cosine():

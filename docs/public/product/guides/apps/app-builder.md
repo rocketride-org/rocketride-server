@@ -27,8 +27,10 @@ the same loop runs from a terminal or CI.
   workspace root.
 - A developer id for your organization, on RocketRide Cloud. Every app id
   is `<developerId>.<name>`. Your organization claims its developer id
-  once, in the New App wizard in VS Code, on the Deploy tab, or with the
-  npm CLI's
+  once: an org admin registers it on the page RocketRide shows while the
+  organization has none (connected, Rocket Builder and the extension's
+  tool views show only that page until it is set; Settings, sign-out and
+  organization switching stay available), or with the npm CLI's
   `rocketride app developer register <id>`, which talks to the deployment
   target named by `ROCKETRIDE_DEPLOY_URI` and `ROCKETRIDE_DEPLOY_APIKEY`
   (the pip CLI has no `app developer` verbs). The id is lowercase letters
@@ -56,10 +58,10 @@ Start from the Dashboard tab, or run **RocketRide: New App** from the
 command palette. The wizard asks for a name and a template (Blank or
 Dashboard) and scaffolds the app under `apps/<slug>-ui`. Always create apps
 this way; a hand-made folder fails later with symptoms far from the cause.
-If your organization has no developer id yet, the wizard's Developer ID
-field lets you claim one while you create the app. You can skip it: the
-app's files carry only its slug, and the developer id is attached when you
-deploy, so claim it on the Deploy tab before your first deploy.
+On RocketRide Cloud your organization has its developer id before you get
+here: while connected, the App Builder shows the page that registers it in
+place of the wizard until an org admin has. The app's files carry only its
+slug, and the developer id is attached when you deploy.
 
 The `<name>.rrapp` file it creates holds only the app id. Opening it opens
 the App Builder; the app's identity lives in `package.json`.
@@ -166,6 +168,16 @@ organization publishes or disables a version.
 
 A deploy packs the app folder plus any folders listed under
 `appManifest.include`, and nothing else. Every `include` entry must exist.
+
+A deploy never carries a `.env` file or a credentials file. If the app or an
+`include` folder holds one (`.env`, `.env.local`, `prod.env`, `.envrc`, or the
+credentials files `.dev.vars` and `.netrc`), the deploy is refused and names
+the file: remove it or add it to `.gitignore`. The templates `.env.example`,
+`.env.sample` and `.env.template` are fine, and so is an `.npmrc` that holds
+registry settings and no token. The server build does not read
+`.env` files either, so `PUBLIC_*` values in one never reach the bundle.
+Credentials live in Agent Connections; public build-time settings go in the
+app's own source, such as a config module.
 
 ```bash
 rocketride app deploy ./apps/reports-ui --comment "first version"

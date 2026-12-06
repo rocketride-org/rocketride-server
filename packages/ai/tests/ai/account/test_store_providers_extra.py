@@ -19,13 +19,16 @@ grouped by provider.
 
 from __future__ import annotations
 
+import asyncio
 import sys
+import threading
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from ai.account.store import StorageError, StorageNotFoundError
+from ai.account.models import RequestContext
+from ai.account.store import Store, StorageError, StorageNotFoundError
 from ai.account.store_providers.s3 import S3Store
 from ai.account.store_providers.azure import AzureBlobStore
 
@@ -258,6 +261,144 @@ async def test_s3_close_write_small_buffer_uses_put_object(s3_store, s3_mock):
 
 
 # ---------------------------------------------------------------------------
+# S3 / Azure — discard_write: an abandoned write commits nothing
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_s3_discard_before_a_multipart_started_calls_nothing(s3_store, s3_mock):
+    """Below 5 MB the bytes are only in the buffer: dropping it is all, and nothing reaches S3."""
+    context = (await s3_store.open_write('small.txt'))['context']
+    await s3_store.write_chunk('small.txt', context, b'half')
+    await s3_store.discard_write('small.txt', context)
+    assert context['buffer'] == bytearray()
+    for call in ('abort_multipart_upload', 'put_object', 'create_multipart_upload', 'complete_multipart_upload'):
+        getattr(s3_mock, call).assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_s3_discard_after_a_multipart_started_aborts_it(s3_store, s3_mock):
+    """Past 5 MB a multipart upload holds parts: the discard aborts it, and nothing completes or puts the object."""
+    s3_mock.create_multipart_upload.return_value = {'UploadId': 'upload-1'}
+    s3_mock.upload_part.return_value = {'ETag': '"part-1"'}
+    context = (await s3_store.open_write('big.bin'))['context']
+    await s3_store.write_chunk('big.bin', context, b'x' * (S3Store._S3_MIN_PART_SIZE + 10))
+    assert context['upload_id'] == 'upload-1'
+
+    await s3_store.discard_write('big.bin', context)
+    s3_mock.abort_multipart_upload.assert_called_once_with(Bucket='b', Key=context['key'], UploadId='upload-1')
+    s3_mock.complete_multipart_upload.assert_not_called()
+    s3_mock.put_object.assert_not_called()
+    assert context['buffer'] == bytearray() and context['upload_id'] is None
+
+
+@pytest.mark.asyncio
+async def test_azure_discard_commits_nothing(azure_store, azure_mocks):
+    """Staged blocks are never committed (they expire on their own) and a small write is never uploaded."""
+    _, mock_blob = azure_mocks
+    context = (await azure_store.open_write('big.bin'))['context']
+    await azure_store.write_chunk('big.bin', context, b'x' * (AzureBlobStore._AZURE_BLOCK_SIZE + 10))
+    assert mock_blob.stage_block.call_count == 1
+
+    await azure_store.discard_write('big.bin', context)
+    mock_blob.commit_block_list.assert_not_called()
+    mock_blob.upload_blob.assert_not_called()
+    assert context['buffer'] == bytearray() and context['block_ids'] == []
+
+
+# ---------------------------------------------------------------------------
+# S3 / Azure — a teardown's discard and the node's own close never overlap
+# ---------------------------------------------------------------------------
+
+
+def _file_store_over(backend):
+    """A Store over the faked backend, and an internal FileStore view of it."""
+    store = Store(backend)
+    return store, store._file_store(RequestContext.internal('test'), client_id='u')
+
+
+def _park(mock_method):
+    """Make a faked SDK call (run on a worker thread) wait for a release: returns (entered, release) thread events."""
+    entered, release = threading.Event(), threading.Event()
+    answer = mock_method.return_value
+
+    def parked(*args, **kwargs):
+        entered.set()
+        release.wait(10)
+        return answer
+
+    mock_method.side_effect = parked
+    return entered, release
+
+
+async def _discard_during_close(store, fs, handle_id, entered, release):
+    """The node's close parks in the SDK; the binding ends (a discarding teardown) meanwhile; then the SDK answers."""
+    closing = asyncio.ensure_future(fs.close_write(handle_id))
+    await asyncio.to_thread(entered.wait, 10)
+    tearing = asyncio.ensure_future(store.close_all_handles(fs._ctx.conn_id, discard=True))
+    await asyncio.sleep(0.05)
+    assert not tearing.done()
+    release.set()
+    await closing
+    await tearing
+
+
+@pytest.mark.asyncio
+async def test_azure_a_discard_during_a_commit_never_strips_its_blocks(azure_store, azure_mocks):
+    """The commit began first: the discard waits, and the block list committed names every block, never the last alone."""
+    _, mock_blob = azure_mocks
+    store, fs = _file_store_over(azure_store)
+    handle_id = await fs.open_write('big.bin')
+    await fs.write_chunk(handle_id, b'x' * (AzureBlobStore._AZURE_BLOCK_SIZE + 10))
+    entered, release = _park(mock_blob.commit_block_list)
+
+    await _discard_during_close(store, fs, handle_id, entered, release)
+    (committed,), _ = mock_blob.commit_block_list.call_args
+    assert len(committed) == 2 and mock_blob.stage_block.call_count == 2
+    assert not store._shared_handles and not store._shared_write_locks
+
+
+@pytest.mark.asyncio
+async def test_s3_a_discard_during_a_commit_never_aborts_it(s3_store, s3_mock):
+    """The multipart's completion began first: the discard waits, and no abort races the completion."""
+    s3_mock.create_multipart_upload.return_value = {'UploadId': 'upload-1'}
+    s3_mock.upload_part.return_value = {'ETag': '"part"'}
+    store, fs = _file_store_over(s3_store)
+    handle_id = await fs.open_write('big.bin')
+    await fs.write_chunk(handle_id, b'x' * (S3Store._S3_MIN_PART_SIZE + 10))
+    entered, release = _park(s3_mock.complete_multipart_upload)
+
+    await _discard_during_close(store, fs, handle_id, entered, release)
+    s3_mock.complete_multipart_upload.assert_called_once()
+    assert len(s3_mock.complete_multipart_upload.call_args.kwargs['MultipartUpload']['Parts']) == 2
+    s3_mock.abort_multipart_upload.assert_not_called()
+    assert not store._shared_handles and not store._shared_write_locks
+
+
+@pytest.mark.asyncio
+async def test_s3_a_close_during_a_discard_is_refused_and_completes_nothing(s3_store, s3_mock):
+    """The abort began first: the node's close waits, then is refused, and the upload is never completed."""
+    s3_mock.create_multipart_upload.return_value = {'UploadId': 'upload-1'}
+    s3_mock.upload_part.return_value = {'ETag': '"part"'}
+    store, fs = _file_store_over(s3_store)
+    handle_id = await fs.open_write('big.bin')
+    await fs.write_chunk(handle_id, b'x' * (S3Store._S3_MIN_PART_SIZE + 10))
+    entered, release = _park(s3_mock.abort_multipart_upload)
+
+    tearing = asyncio.ensure_future(store.close_all_handles(fs._ctx.conn_id, discard=True))
+    await asyncio.to_thread(entered.wait, 10)
+    closing = asyncio.ensure_future(fs.close_write(handle_id))
+    await asyncio.sleep(0.05)
+    assert not closing.done()
+    release.set()
+    await tearing
+    with pytest.raises(StorageError, match='Handle already closed'):
+        await closing
+    s3_mock.complete_multipart_upload.assert_not_called()
+    s3_mock.put_object.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
 # S3 — get_file_info
 # ---------------------------------------------------------------------------
 
@@ -305,6 +446,77 @@ def test_s3_is_no_such_key_error_recognises_class_name():
 # ---------------------------------------------------------------------------
 # Azure — read_file_with_metadata
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_azure_write_object_uploads_the_bytes_unchanged(azure_store, azure_mocks):
+    """Bytes from 0x80 up are uploaded as they are, never re-encoded as UTF-8 text."""
+    _, mock_blob = azure_mocks
+    await azure_store.write_object('seg/0.jsonl', b'\xff\x00\x80ok')
+    mock_blob.upload_blob.assert_called_once_with(b'\xff\x00\x80ok', overwrite=True)
+
+
+@pytest.mark.asyncio
+async def test_azure_write_object_retries_the_sdks_transport_errors(azure_store, azure_mocks, monkeypatch):
+    """The SDK's ServiceRequestError derives from neither ConnectionError nor TimeoutError: it is retried all the same; another error is the store's, at once."""
+    import types
+
+    from tenacity import wait_none
+
+    class ServiceRequestError(Exception):
+        """The request never reached the service."""
+
+    class ServiceResponseError(Exception):
+        """No answer came back."""
+
+    exceptions = types.ModuleType('azure.core.exceptions')
+    exceptions.ServiceRequestError = ServiceRequestError
+    exceptions.ServiceResponseError = ServiceResponseError
+    monkeypatch.setitem(sys.modules, 'azure.core.exceptions', exceptions)
+    monkeypatch.setattr(AzureBlobStore.write_object.retry, 'wait', wait_none())
+    _, mock_blob = azure_mocks
+
+    mock_blob.upload_blob.side_effect = [ServiceRequestError('no route'), ServiceResponseError('reset'), None]
+    await azure_store.write_object('seg/0.jsonl', b'ok')
+    assert mock_blob.upload_blob.call_count == 3
+
+    mock_blob.upload_blob.reset_mock()
+    mock_blob.upload_blob.side_effect = ValueError('the blob name is not valid')
+    with pytest.raises(StorageError):
+        await azure_store.write_object('seg/0.jsonl', b'ok')
+    assert mock_blob.upload_blob.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_azure_write_object_reads_back_through_the_handle_api_byte_for_byte(azure_store, azure_mocks):
+    """Every byte value 0x00-0xFF written by write_object comes back unchanged from open_read + read_chunk (the run log's segment read)."""
+    _, mock_blob = azure_mocks
+    stored = {}
+    mock_blob.upload_blob.side_effect = lambda data, overwrite=True: stored.update(blob=bytes(data))
+    mock_blob.get_blob_properties.side_effect = lambda: Mock(size=len(stored['blob']))
+    mock_blob.download_blob.side_effect = lambda offset=0, length=None: Mock(
+        readall=Mock(return_value=stored['blob'][offset : offset + length if length is not None else None])
+    )
+    payload = bytes(range(256)) * 2
+    await azure_store.write_object('seg/0.jsonl', payload)
+    opened = await azure_store.open_read('seg/0.jsonl')
+    assert opened['size'] == len(payload)
+    read = b''
+    while len(read) < opened['size']:
+        read += await azure_store.read_chunk('seg/0.jsonl', opened['context'], len(read), 100)
+    assert read == payload
+
+
+@pytest.mark.asyncio
+async def test_azure_write_bytes_still_pairs_with_read_bytes(azure_store, azure_mocks):
+    """write_bytes is left as it was: what it stored is read back whole by read_bytes, so data already stored that way still reads."""
+    _, mock_blob = azure_mocks
+    stored = {}
+    mock_blob.upload_blob.side_effect = lambda data, overwrite=True: stored.update(blob=data)
+    mock_blob.download_blob.side_effect = lambda: Mock(readall=Mock(return_value=stored['blob']))
+    payload = bytes(range(256))
+    await azure_store.write_bytes('dist/app.bin', payload)
+    assert await azure_store.read_bytes('dist/app.bin') == payload
 
 
 @pytest.mark.asyncio

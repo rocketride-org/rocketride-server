@@ -119,7 +119,7 @@ def _leaf(entry: jsonc.Node) -> Optional[str]:
     """
     Name the leaf a branch entry supplies, or None for a model constant the sync writes.
 
-    A string entry references a property (``llm_gmi_cloud.serverbase``); an
+    A string entry references a property (``llm_example.serverbase``); an
     object is a constant or an inline property (``{"base": "llm.local.serverbase"}``).
 
     Args:

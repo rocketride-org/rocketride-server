@@ -26,9 +26,10 @@ import base64
 import json
 import os
 import re
+import sys
 from concurrent import futures
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -43,7 +44,8 @@ from rocketlib.config import ConfigError, resolveConfig  # noqa: E402
 
 from pymilvus import settings as milvus_settings  # noqa: E402
 from pymilvus.client.connection_manager import ConnectionManager  # noqa: E402
-from pymilvus.grpc_gen import common_pb2, milvus_pb2  # noqa: E402
+from pymilvus.client.grpc_handler import GrpcHandler as _RealGrpcHandler  # noqa: E402
+from pymilvus.grpc_gen import common_pb2, milvus_pb2, milvus_pb2_grpc  # noqa: E402
 
 from ai.egress.core import ProxyCore  # noqa: E402
 from ai.egress.credential_types import CredentialTypes  # noqa: E402
@@ -155,12 +157,22 @@ class _Identity:
         return EngineRef('e1')
 
     async def grant(self, engine, label, provider):
+        # The binding each call named (R396), in order, and whether it named a binding part at all
+        BINDINGS.append(engine.binding)
+        HOOKED.append(engine.hooked)
         if label.control != CONTROL:
             raise IdentityError(403, 'not_held', 'no')
         return Grant(label.control_id, label.account, provider, self.origin, dict(self.fields), targets=())
 
     async def admits(self, engine, label):
         return None
+
+
+#: The binding every call through the relay named, as the stand-in identity was asked (R396)
+BINDINGS = []
+
+#: Whether each call through the relay named a binding part at all (False: unhooked)
+HOOKED = []
 
 
 def _milvus_type() -> CredentialTypes:
@@ -227,6 +239,71 @@ def through_relay(milvus):
         ConnectionManager._reset_instance()
         for core in cores:
             core.stop()
+
+
+class _Refusing(_Identity):
+    """The engine is held, and the label's grant refused with the proxy's own words."""
+
+    async def grant(self, engine, label, provider):
+        raise IdentityError(403, 'not_held', 'The milvus connection is not held by this run')
+
+
+def test_a_refused_connect_names_its_status_and_the_proxys_words_and_never_the_slot(milvus):
+    """R121 A2 item 12: the connect error says why again, with the label and the engine's token scrubbed."""
+    core = ProxyCore(workers=2, name='egress-milvus-refused')
+    core.start()
+    try:
+        relay = GrpcRelay(
+            identity=_Refusing(f'http://127.0.0.1:{milvus.port}', {}), types=_milvus_type(), allow_private=True
+        )
+        listener = core.add_tcp_listener('grpc', relay.handle, '127.0.0.1')
+        with pytest.raises(Exception) as failed:
+            Store(
+                _LOGICAL_TYPE,
+                {'collection': 'docs', 'score': 0.5},
+                {},
+                egress_credential(f'http://127.0.0.1:{listener.port}'),
+            )
+    finally:
+        ConnectionManager._reset_instance()
+        core.stop()
+
+    message = str(failed.value)
+    assert message.startswith('Failed to connect to Milvus through the egress proxy (')
+    # The cause is back: the proxy's own words, which name the type and never a value
+    assert 'The milvus connection is not held by this run' in message
+    # Never chained, and nothing of the slot in the text
+    assert failed.value.__cause__ is None and failed.value.__suppress_context__
+    for secret in _slot_parts():
+        assert secret not in message
+    assert milvus.calls == []
+
+
+def test_a_connect_error_that_quotes_the_slot_is_scrubbed_of_every_form_of_it():
+    from nodes.store_milvus.milvus import SCRUBBED, connect_failure
+
+    credential = egress_credential('http://127.0.0.1:1')
+    slot = grpc_slot_value(credential)
+    quoted = f'bad token {slot} / {base64.b64encode(slot.encode()).decode()} / {LABEL} / {ENGINE_TOKEN}'
+
+    class _Status:
+        name = 'UNAUTHENTICATED'
+
+    class _RpcError(Exception):
+        def code(self):
+            return _Status()
+
+        def details(self):
+            return quoted
+
+    message = connect_failure(_RpcError(), credential)
+
+    assert message.startswith(
+        'Failed to connect to Milvus through the egress proxy (_RpcError UNAUTHENTICATED): bad token '
+    )
+    for secret in _slot_parts():
+        assert secret not in message
+    assert message.count(SCRUBBED) == 4
 
 
 def _slot_parts():
@@ -304,14 +381,29 @@ def test_the_engines_milvus_type_is_a_grpc_type_with_an_optional_base64_key():
         {'type': 'header', 'name': 'authorization', 'value': '$apikey', 'encoding': 'base64', 'optional': True}
     ]
     fields = {field['name']: field for field in kind['properties']}
-    assert set(fields) == {'url', 'apikey'}
+    assert set(fields) == {'url', 'apikey', 'caCertificate'}
     assert fields['url'].get('required') is True
     # A keyless local Milvus is a connection too
     assert fields['apikey'].get('required') is not True and fields['apikey']['secret'] is True
+    # A private CA, trusted beside the usual roots (R121): plain and optional
+    ca = fields['caCertificate']
+    assert ca.get('secret') is not True and ca.get('required') is not True
+    assert kind['tls'] == {'ca': '$caCertificate'}
     (rule,) = kind['allow']
     allowed = re.fullmatch(r'\^/milvus\\\.proto\\\.milvus\\\.MilvusService/\((.*)\)\$', rule['url'])
     assert allowed and set(allowed.group(1).split('|')) == ALLOWED
     assert set(rule) == {'url'}
+    # Its Test (R121 item 9): Connect, its answer's common.Status read for a refused key
+    assert kind['test'] == {'grpc': f'/{_SERVICE}/Connect', 'statusField': True}
+
+
+def test_pymilvus_is_pinned_to_the_version_the_allow_list_names_the_calls_of():
+    """R121 item 10: a pymilvus that sends another method would be refused, so the pin moves with the list."""
+    from importlib.metadata import version
+
+    lines = (Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'store_milvus' / 'requirements.txt').read_text()
+    (pin,) = [line for line in lines.splitlines() if line.startswith('pymilvus')]
+    assert pin == f'pymilvus=={version("pymilvus")}'
 
 
 # =============================================================================
@@ -335,6 +427,248 @@ def test_the_store_reaches_milvus_through_the_relay_with_the_key_in_its_metadata
     assert store.client is not None
     for secret in _slot_parts():
         assert secret not in kept
+
+
+def test_every_call_names_the_binding_current_as_it_is_made_and_the_provider_never_sees_it(milvus, through_relay):
+    """
+    R396 step 2 (i): pymilvus's token slot is fixed when its client is built, so the binding rides beside it per call.
+
+    The client is built inside one request (its Connect names that one), and
+    a later call made inside another request names that other one; a call
+    made with no request current names none. The stand-in Milvus never sees
+    any x-rr- metadata.
+    """
+    from ai.egress.client import set_binding_source
+
+    current = {'binding': 'a' * 32}
+    set_binding_source(lambda: current['binding'])
+    try:
+        BINDINGS.clear()
+        HOOKED.clear()
+        store = through_relay({'url': 'http://unused', 'apikey': APIKEY})
+        current['binding'] = 'b' * 32
+        assert store._doesCollectionExist() is False
+        current['binding'] = ''
+        assert store._doesCollectionExist() is False
+    finally:
+        set_binding_source(None)
+
+    assert milvus.methods() == ['Connect', 'DescribeCollection', 'DescribeCollection']
+    assert BINDINGS == ['a' * 32, 'b' * 32, '']
+    # the last one the explicit none: hooked, no request current
+    assert HOOKED == [True, True, True]
+    for call in milvus.calls:
+        _assert_only_the_key(call, APIKEY)
+
+
+def test_only_a_channel_aimed_at_the_proxy_gets_the_binding_interceptor(monkeypatch):
+    """A Milvus the node would dial directly never receives a correlationId."""
+    from pymilvus.client.grpc_handler import GrpcHandler
+
+    import nodes.store_milvus.milvus as milvus_module
+
+    made = []
+    real = milvus_module.binding_interceptor
+    monkeypatch.setattr(milvus_module, 'binding_interceptor', lambda: made.append(1) or real())
+    milvus_module.bind_pymilvus_calls('127.0.0.1:65001')
+
+    elsewhere = GrpcHandler(uri='http://127.0.0.1:65002')
+    assert made == []
+    proxied = GrpcHandler(uri='http://127.0.0.1:65001')
+    assert made == [1]
+    for handler in (elsewhere, proxied):
+        handler.close()
+
+
+class _Pymilvus2Handler:
+    """GrpcHandler's channel setup in the older shape (pymilvus 2): no argument, the channel stored on the handler."""
+
+    def __init__(self, address):
+        self._address = address
+        self._channel = None
+        self._setup_grpc_channel()
+
+    def _setup_grpc_channel(self):
+        if self._channel is None:
+            self._channel = grpc.insecure_channel(self._address)
+        self._final_channel = self._channel
+        self._stub = milvus_pb2_grpc.MilvusServiceStub(self._final_channel)
+
+    def close(self):
+        self._channel.close()
+
+
+class _Pymilvus3Handler:
+    """
+    GrpcHandler's channel setup as pymilvus 3.0.4 has it.
+
+    ``_setup_grpc_channel(channel=None)`` returns ``(final_channel, stub)`` and
+    stores them only for the handler's own channel; ``reconnect`` builds its
+    channel apart, for the same address or a new one, and stores what it is
+    handed back.
+    """
+
+    def __init__(self, address):
+        self._address = address
+        self._channel = None
+        self._setup_grpc_channel()
+
+    def _create_grpc_channel(self, address=None):
+        return grpc.insecure_channel(address or self._address)
+
+    def _setup_grpc_channel(self, channel=None):
+        update_self = channel is None
+        if update_self and self._channel is None:
+            self._channel = self._create_grpc_channel()
+        final_channel = channel if channel is not None else self._channel
+        stub = milvus_pb2_grpc.MilvusServiceStub(final_channel)
+        if update_self:
+            self._final_channel, self._stub = final_channel, stub
+        return final_channel, stub
+
+    def reconnect(self, address=None):
+        target = address or self._address
+        new_channel = self._create_grpc_channel(target)
+        final_channel, stub = self._setup_grpc_channel(channel=new_channel)
+        self._channel.close()
+        self._channel, self._final_channel, self._stub, self._address = new_channel, final_channel, stub, target
+        return new_channel
+
+    def close(self):
+        self._channel.close()
+
+
+class _UnknownHandler(_RealGrpcHandler):
+    """
+    A pymilvus whose GrpcHandler builds its channel some other way: the hook finds no ``_setup_grpc_channel`` to wrap.
+
+    The hook reads the method from the CLASS and finds a property, not a
+    callable, so it logs and installs nothing; pymilvus itself, which builds
+    this class with its own arguments when the stand-in module stands in for
+    the real one, still sets up its channel as the real handler does (the
+    property hands an instance the real method), so the node starts and its
+    calls go out unhooked.
+    """
+
+    # Never the real class's mark, should an earlier test have hooked it: this one is not hooked
+    _rr_binding_hook = False
+
+    @property
+    def _setup_grpc_channel(self):
+        """The real handler's channel setup, as an instance reaches it; on the class a property, never callable."""
+        return super()._setup_grpc_channel
+
+
+@pytest.fixture
+def hook(monkeypatch):
+    """
+    Install the node's hook on a stand-in ``pymilvus.client.grpc_handler``, counting interceptors and warnings.
+
+    Yields:
+        ``install(cls, target)`` (the stand-in's ``GrpcHandler`` is ``cls``, or
+        None for a pymilvus with no such module), ``made`` (one entry per
+        binding interceptor built) and ``logged`` (each warning's text).
+    """
+    import nodes.store_milvus.milvus as milvus_module
+
+    made, logged = [], []
+    real = milvus_module.binding_interceptor
+    monkeypatch.setattr(milvus_module, 'binding_interceptor', lambda: made.append(1) or real())
+    monkeypatch.setattr(milvus_module, 'warning', logged.append)
+    monkeypatch.setattr(milvus_module, '_unhookable_logged', False)
+
+    def install(cls, target):
+        if cls is None:
+            monkeypatch.setitem(sys.modules, 'pymilvus.client.grpc_handler', None)
+        else:
+            module = ModuleType('pymilvus.client.grpc_handler')
+            module.GrpcHandler = cls
+            monkeypatch.setitem(sys.modules, 'pymilvus.client.grpc_handler', module)
+        milvus_module.bind_pymilvus_calls(target)
+
+    yield SimpleNamespace(install=install, made=made, logged=logged)
+
+
+def test_the_pymilvus_3_channel_setup_is_hooked_at_connect_and_at_a_reconnect(hook):
+    hook.install(_Pymilvus3Handler, '127.0.0.1:65011')
+
+    handler = _Pymilvus3Handler('127.0.0.1:65011')
+    assert hook.made == [1]
+    assert handler._final_channel is not handler._channel
+
+    # A reconnect to the proxy: the channel it hands in is wrapped, and what it stores is the wrapped one
+    raw = handler.reconnect()
+    assert hook.made == [1, 1]
+    assert handler._final_channel is not raw
+
+    # A reconnect to another address gets no binding interceptor
+    raw = handler.reconnect('127.0.0.1:65012')
+    assert hook.made == [1, 1]
+    assert handler._final_channel is raw
+    handler.close()
+    assert hook.logged == []
+
+
+def test_the_older_channel_setup_is_hooked(hook):
+    hook.install(_Pymilvus2Handler, '127.0.0.1:65013')
+
+    proxied = _Pymilvus2Handler('127.0.0.1:65013')
+    assert hook.made == [1]
+    assert proxied._final_channel is not proxied._channel
+    elsewhere = _Pymilvus2Handler('127.0.0.1:65014')
+    assert hook.made == [1]
+    assert elsewhere._final_channel is elsewhere._channel
+    for handler in (proxied, elsewhere):
+        handler.close()
+    assert hook.logged == []
+
+
+@pytest.mark.parametrize('cls', [_UnknownHandler, None], ids=['no channel setup', 'no grpc_handler module'])
+def test_a_pymilvus_the_hook_does_not_know_is_logged_once_and_never_raises(hook, cls):
+    from nodes.store_milvus.milvus import UNHOOKABLE
+
+    hook.install(cls, '127.0.0.1:65015')
+    hook.install(cls, '127.0.0.1:65015')
+
+    assert len(hook.logged) == 1 and UNHOOKABLE in hook.logged[0]
+    assert hook.made == []
+
+
+def test_with_a_pymilvus_the_hook_does_not_know_the_node_starts_and_its_calls_go_out_unhooked(
+    milvus, through_relay, hook, monkeypatch
+):
+    """Never fail closed on a shipped node: the calls name no binding part, which the proxy serves by default."""
+    from pymilvus.client.grpc_handler import GrpcHandler
+
+    from ai.egress.client import set_binding_source
+
+    # The real handler as pymilvus ships it, whatever an earlier test hooked; the node sees one it does not know
+    setup = GrpcHandler.__dict__['_setup_grpc_channel']
+    monkeypatch.setattr(GrpcHandler, '_setup_grpc_channel', getattr(setup, '__wrapped__', setup))
+
+    set_binding_source(lambda: 'a' * 32)
+    try:
+        BINDINGS.clear()
+        HOOKED.clear()
+        with monkeypatch.context() as patched:
+            unknown = ModuleType('pymilvus.client.grpc_handler')
+            unknown.GrpcHandler = _UnknownHandler
+            patched.setitem(sys.modules, 'pymilvus.client.grpc_handler', unknown)
+            store = through_relay({'url': 'http://unused', 'apikey': APIKEY})
+        assert store.client is not None
+        assert store._doesCollectionExist() is False
+    finally:
+        set_binding_source(None)
+
+    assert milvus.methods() == ['Connect', 'DescribeCollection']
+    # Even inside a request, no call names a binding part: unhooked
+    assert HOOKED == [False, False] and BINDINGS == ['', '']
+    for call in milvus.calls:
+        _assert_only_the_key(call, APIKEY)
+    # One warning, with nothing of the connection in it
+    assert len(hook.logged) == 1
+    for secret in (APIKEY, ENGINE_TOKEN, LABEL):
+        assert secret not in hook.logged[0]
 
 
 def test_a_keyless_connection_sends_no_authorization(milvus, through_relay):

@@ -212,8 +212,11 @@ class AppPipeRef(TypedDict):
     (agent key ``app:<appId>/<project_id>``), and a body-sent run never shares
     its control. A version deployed before apps recorded their pipes is
     refused until it is redeployed. All three members are required (a
-    TypeScript app on the shell has its client fill ``appId`` and
-    ``version``; a Python client has no app to take them from).
+    TypeScript app on the shell loaded from a deployed version has its
+    client fill ``appId`` and ``version``, and a dev preview, which has no
+    version, passes it; a Python client has no app to take them from).
+    ``version`` is a deployed version: the server serves only those and
+    holds no dev state.
     """
 
     appId: str  # The app's registry name, developerId.slug

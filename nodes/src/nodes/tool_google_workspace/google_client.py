@@ -32,7 +32,8 @@ This file owns everything that guards credentials and requests:
 
 - credential construction (service-account and user OAuth) with a validated
   ``token_uri`` (Google hosts only) and a validated broker refresh URL
-  (https + trusted broker hosts, ``RR_OAUTH_BROKER_URL`` for self-hosted);
+  (https + trusted broker hosts, plus the server's ``RR_OAUTH_BROKER_URL``
+  host for self-hosted, handed to the task as ``--oauth-broker``);
 - the broker-backed ``refresh()`` that fails loud on HTTP rejection,
   connection errors, malformed bodies, and 200s without an access token,
   and clears a stale expiry so a fresh token is never re-refreshed per call;
@@ -54,7 +55,6 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-import os
 import threading
 import time as _time
 from collections import OrderedDict
@@ -63,6 +63,8 @@ from functools import lru_cache
 from http.client import HTTPException as _HTTPException
 from typing import Any
 from urllib.parse import urlparse
+
+from hosting import oauth_broker_url
 
 _G = 'https://www.googleapis.com/auth'
 
@@ -85,8 +87,9 @@ class GoogleService:
 # Hosts the token-refresh POST may target. The token payload is untrusted (it
 # rides in saved pipes and broker responses); a token-supplied refresh URL is
 # honored only if it is https and its host is one of these, so a tampered token
-# can never redirect the refresh_token to an attacker host. RR_OAUTH_BROKER_URL
-# lets self-hosted deployments add their own broker host.
+# can never redirect the refresh_token to an attacker host. A self-hosted
+# deployment adds its own broker host with the server's RR_OAUTH_BROKER_URL,
+# which the task receives on its command line (hosting.oauth_broker_url).
 _BROKER_HOSTS = frozenset({'oauth2.rocketride.ai', 'oauth.rocketride.ai'})
 
 # Google's OAuth2 token endpoints. token_uri rides in the saved token (untrusted);
@@ -102,7 +105,7 @@ def resolve_refresh_url(svc: GoogleService, token_url: object) -> str | None:
     """Validate a token-supplied refresh URL against the trusted broker hosts.
 
     Returns the URL when it is https and its host is a known broker host
-    (built-in or the RR_OAUTH_BROKER_URL host). Returns None when the token
+    (built-in or the server's RR_OAUTH_BROKER_URL host). Returns None when the token
     carries no URL. Raises ValueError for any other value so a tampered token
     fails loud instead of silently posting credentials elsewhere.
     """
@@ -112,22 +115,23 @@ def resolve_refresh_url(svc: GoogleService, token_url: object) -> str | None:
         raise ValueError(f'{svc.product} token oauth_server_url must be a string')
 
     allowed = set(_BROKER_HOSTS)
-    env_broker = os.environ.get('RR_OAUTH_BROKER_URL', '')
-    if env_broker:
-        env_host = urlparse(env_broker).hostname
-        if not env_host:
+    broker = oauth_broker_url()
+    if broker:
+        broker_host = urlparse(broker).hostname
+        if not broker_host:
             # A schemeless value ("broker.example.com") parses with no hostname;
             # treat it as a bare host instead of silently dropping the allowlist entry.
-            env_host = urlparse('//' + env_broker).hostname
-        if env_host:
-            allowed.add(env_host.lower())
+            broker_host = urlparse('//' + broker).hostname
+        if broker_host:
+            allowed.add(broker_host.lower())
 
     parsed = urlparse(token_url)
     if parsed.scheme != 'https' or not parsed.hostname or parsed.hostname.lower() not in allowed:
         raise ValueError(
             f'{svc.product} token refresh URL {token_url!r} is not a trusted OAuth broker '
             '(expected https and one of: ' + ', '.join(sorted(allowed)) + '). '
-            'Reconnect your Google account, or set RR_OAUTH_BROKER_URL for a self-hosted broker.'
+            'Reconnect your Google account; for a self-hosted broker, the operator sets RR_OAUTH_BROKER_URL '
+            'on the RocketRide server.'
         )
     return token_url
 

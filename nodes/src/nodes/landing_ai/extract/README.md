@@ -5,7 +5,7 @@ Extracts structured fields from parsed Markdown with Landing.ai ADE
 
 - **Protocol:** `landing_ai_extract://`
 - **Lanes:** `text` (parsed Markdown) → `answers`, `documents`
-- **Config:** API Key, Extraction Schema (`.json` upload), Strict, Region
+- **Config:** Extraction Schema (`.json` upload), Strict; the key and the region are the node's Landing.ai connection's (Settings > Agent Connections)
 
 ADE Extract consumes the **Markdown produced by Parse**, not the raw document,
 so this node runs **downstream of Landing.ai Parse**:

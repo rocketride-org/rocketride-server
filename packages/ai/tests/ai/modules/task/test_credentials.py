@@ -57,6 +57,7 @@ from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.egress.label import Label
 from ai.egress.rules import target_refusal
 from ai.modules.task import task_engine
+from ai.modules.task.launcher.base import LaunchLine
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
@@ -82,6 +83,7 @@ from ai.modules.task.task_credentials import (
     env_scope_refusals,
     is_dev_key,
     ladder_account,
+    needs_beyond,
     node_scopes,
     requirement,
     pipeline_key,
@@ -289,9 +291,25 @@ def stores(catalog, monkeypatch):
 
 
 @pytest.fixture
-def keyring():
-    """The registered keyring, holding ROW, which every person chose for every node; removed after."""
+def keyring(monkeypatch):
+    """
+    The registered keyring, holding ROW, which every person chose for every node; removed after.
+
+    A published or app key's rows are the served-versions recompute's
+    (``served_requirements``), which a run only asks for: each ask is
+    recorded in ``ring.recomputes`` as ``(org, key)``.
+    """
+    from ai.modules.task import served_requirements
+
     ring = _Keyring(ROW, everyone=ROW.row_id)
+    ring.recomputes = []
+    ring.publishers = []
+
+    async def on_run(org_id, key, served_org=''):
+        ring.recomputes.append((org_id, key))
+        ring.publishers.append(served_org)
+
+    monkeypatch.setattr(served_requirements, 'on_run', on_run)
     set_keyring_backend(ring)
     yield ring
     set_keyring_backend(None)
@@ -788,7 +806,7 @@ async def test_a_run_with_a_token_override_reads_its_choices_under_dev_and_the_t
         set_keyring_backend(None)
 
 
-async def _start_by_reference(ts, app_id: str) -> Dict[str, Any]:
+async def _start_by_reference(ts, app_id: str, publisher: str = '') -> Dict[str, Any]:
     """Start the store pipeline as ``app_id``'s own pipe, marked by-reference as the resolver marks it (R252)."""
     from ai.modules.task.task_control import AppPipeRef
 
@@ -801,7 +819,9 @@ async def _start_by_reference(ts, app_id: str) -> Dict[str, Any]:
         org_id='org-1',
         developer_id=app_id.split('.')[0],
         app_id=app_id,
-        by_reference=AppPipeRef(app_id=app_id, version=3, path='pipelines/doc.pipe', project_id='docBrain'),
+        by_reference=AppPipeRef(
+            app_id=app_id, version=3, path='pipelines/doc.pipe', project_id='docBrain', org_id=publisher
+        ),
     )
 
 
@@ -809,15 +829,28 @@ async def _start_by_reference(ts, app_id: str) -> Dict[str, Any]:
 async def test_a_by_reference_run_reads_the_apps_choices_and_records_its_requirements_for_the_org(
     catalog, engines, stores, keyring
 ):
-    """R252: the server's own load of an app's pipe keys as app:<appId>/<project_id>, recorded for nobody."""
+    """R252: the server's own load of an app's pipe keys as app:<appId>/<project_id>; its rows are the org's recompute."""
     ts = _proxied()
     result = await _start_by_reference(ts, 'store.viewer')
 
     control = ts._task_control[result['token']]
     assert control.credentials['store_1'].account == ROW
     assert {call['pipeline_key'] for call in keyring.named('choice')} == {'app:store.viewer/docBrain'}
-    # (org, key) with no person: recorded for nobody, the org's
-    assert set(keyring.needs) == {('org-1', 'app:store.viewer/docBrain')}
+    # The run writes no rows of its own (R301): it asks for the served versions' recompute
+    assert keyring.recomputes == [('org-1', 'app:store.viewer/docBrain')] and keyring.needs == {}
+
+
+@pytest.mark.asyncio
+async def test_a_by_reference_run_of_another_orgs_app_recomputes_from_the_apps_publisher(
+    catalog, engines, stores, keyring
+):
+    """Review of 299, item 3: a by-reference run is a spec run (no deployment); its publisher is the ref's org."""
+    ts = _proxied()
+    result = await _start_by_reference(ts, 'store.viewer', publisher='org-pub')
+
+    assert ts._task_control[result['token']].deployment is None
+    assert keyring.recomputes == [('org-1', 'app:store.viewer/docBrain')]
+    assert keyring.publishers == ['org-pub']
 
 
 @pytest.mark.asyncio
@@ -1181,13 +1214,13 @@ async def test_a_run_whose_requirements_did_not_change_writes_nothing(catalog, e
     await _start(ts, _stored(_node(collection='other')))
     await _start(ts, _stored(_node(collection='other')))
 
-    # The first dev run (the person's), the publication's key (nobody's: the
-    # org's), and the dev pipeline again once its collection changed
+    # The first dev run (the person's) and the dev pipeline again once its
+    # collection changed; the publication's run writes none (its rows are the recompute's)
     assert [(call['pipeline_key'], call['recorded_by']) for call in keyring.named('put_requirements')] == [
         (DEV_KEY, 'user-a'),
-        ('acme.docBrain', None),
         (DEV_KEY, 'user-a'),
     ]
+    assert keyring.recomputes == [('org-1', 'acme.docBrain')]
 
 
 @pytest.mark.asyncio
@@ -1241,11 +1274,12 @@ async def test_recording_requirements_never_fails_a_run_and_needs_a_keyring_and_
 
 
 @pytest.mark.asyncio
-async def test_a_published_pipelines_requirements_are_recorded_for_nobody(stores, keyring):
+async def test_a_published_pipelines_run_writes_no_rows_and_asks_for_the_served_recompute(stores, keyring):
+    # R76 gap 1, R301: a published key's rows are a function of its served versions alone
     await record_requirements('org-1', 'acme.docBrain', [_need()], 'user-a')
 
-    assert keyring.named('put_requirements')[0]['recorded_by'] is None
-    assert keyring.needs == {('org-1', 'acme.docBrain'): [_need()]}
+    assert keyring.named('put_requirements') == []
+    assert keyring.recomputes == [('org-1', 'acme.docBrain')]
 
 
 @pytest.mark.asyncio
@@ -1332,6 +1366,365 @@ async def test_the_node_carries_its_resolved_value_and_the_stored_config_never_d
     assert all('credential' not in (component.get('config') or {}) for component in control.pipeline['components'])
 
 
+def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_it(monkeypatch):
+    """O14/A9: the stored pin never goes to the engine as stored; the key goes while the connection is the old store."""
+    from types import SimpleNamespace
+
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_convert, task_credentials
+    from ai.modules.task.task_control import TaskControl
+
+    monkeypatch.setattr(
+        task_credentials,
+        'load_credential_types',
+        lambda: {
+            's3': {
+                'properties': [
+                    {'name': 'accessKeyId', 'path': 'accessKeyId'},
+                    {'name': 'secretAccessKey', 'path': 'secretAccessKey', 'secret': True},
+                ]
+            }
+        },
+    )
+    # The pin is checked against the node's own rule, looked up by its provider
+    monkeypatch.setattr(
+        task_convert, 'state_key_rule', lambda provider: S3_STATE_RULE if provider == 'objstore' else None
+    )
+    pin = {'key': 'http://127.0.0.1:9000/{=accessKeyId}', 'store': ['127.0.0.1:9000']}
+
+    def connection(origin):
+        return AccountRef(
+            row_id='r',
+            scope='user',
+            provider='s3',
+            name='Store',
+            origin=origin,
+            fields={'accessKeyId': 'minio-id'},
+            scopes=(),
+        )
+
+    control = SimpleNamespace(
+        credentials={
+            'same_1': NodeCredential(connection('http://127.0.0.1:9000'), NodeScopes((), ('photos',)), {'url': 'x'}),
+            'moved_1': NodeCredential(connection('http://127.0.0.1:9001'), NodeScopes((), ('photos',)), {'url': 'x'}),
+        }
+    )
+    components = [{'id': i, 'provider': 'objstore'} for i in ('same_1', 'moved_1', 'plain_1')]
+    entries = [{'buckets': ['photos'], 'stateKey': dict(pin)} for _ in components]
+
+    TaskControl._with_credentials(control, entries, components)
+
+    # The old store: the key the old node made; another store: no key, so the node keys by its buckets
+    assert entries[0]['stateKey'] == 'http://127.0.0.1:9000/minio-id'
+    assert 'stateKey' not in entries[1]
+    # A node with no credential carries neither the pin nor a key
+    assert entries[2] == {'buckets': ['photos']}
+
+
+def test_a_pin_follows_the_endpoint_the_proxy_routes_to_and_fills_the_access_key_id_only(monkeypatch):
+    """The store a pin holds for is judged where the proxy sends the connection; a pin naming another field gives no key."""
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_credentials import fill_state_key
+
+    monkeypatch.setattr(
+        task_credentials,
+        'load_credential_types',
+        lambda: {
+            's3': {
+                'properties': [
+                    {'name': 'endpoint', 'path': 'endpoint'},
+                    {'name': 'region', 'path': 'region'},
+                    {'name': 'accessKeyId', 'path': 'accessKeyId'},
+                    {'name': 'secretAccessKey', 'path': 'secretAccessKey', 'secret': True},
+                ]
+            }
+        },
+    )
+    pin = {'key': 'http://127.0.0.1:9000/{=accessKeyId}', 'store': ['127.0.0.1:9000']}
+
+    def connection(origin, **fields):
+        return AccountRef(
+            row_id='r', scope='user', provider='s3', name='Store', origin=origin, fields=fields, scopes=()
+        )
+
+    # Saved with its endpoint in a field and no origin of its own: the proxy sends it there, so the pin holds
+    fresh = connection('', endpoint='http://127.0.0.1:9000', accessKeyId='minio-id')
+    assert fill_state_key(pin, fresh, S3_STATE_RULE) == 'http://127.0.0.1:9000/minio-id'
+    # The endpoint field wins over a saved origin, as at the proxy: another store, no key
+    moved = connection('http://127.0.0.1:9000', endpoint='http://127.0.0.1:9001', accessKeyId='minio-id')
+    assert fill_state_key(pin, moved, S3_STATE_RULE) is None
+    # A pin naming any field but the access key ID gives no key, even a plain one the connection holds
+    other = {'key': 'http://127.0.0.1:9000/{=region}', 'store': ['127.0.0.1:9000']}
+    assert (
+        fill_state_key(other, connection('', endpoint='http://127.0.0.1:9000', region='us-east-1'), S3_STATE_RULE)
+        is None
+    )
+    # The same pin under a rule that names {=region} itself: the rule makes it, so only the access-key-only
+    # allowlist stands between a plain region and the key (CodeRabbit #3745, T25)
+    region_rule = {**S3_STATE_RULE, 'key': '{parameters.url}/{=region}'}
+    from ai.modules.task.task_convert import pin_store
+
+    assert pin_store(region_rule, other) == ['127.0.0.1:9000']
+    assert (
+        fill_state_key(other, connection('', endpoint='http://127.0.0.1:9000', region='us-east-1'), region_rule) is None
+    )
+
+
+def test_a_pin_holds_only_for_the_base_path_its_old_url_named(monkeypatch):
+    """
+    CodeRabbit T24 on #3745: an S3 store off AWS may sit at a path (MinIO behind a proxy at /live), and the relay
+    sends every request under it. A pin made for /archive on the same host and port never keys a connection at
+    /live; one at /archive keeps it; an AWS endpoint, which has no path, keeps its pin as before.
+    """
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_convert import _Component
+    from ai.modules.task.task_credentials import fill_state_key
+
+    monkeypatch.setattr(
+        task_credentials,
+        'load_credential_types',
+        lambda: {
+            's3': {
+                'properties': [
+                    {'name': 'endpoint', 'path': 'endpoint'},
+                    {'name': 'region', 'path': 'region'},
+                    {'name': 'accessKeyId', 'path': 'accessKeyId'},
+                    {'name': 'secretAccessKey', 'path': 'secretAccessKey', 'secret': True},
+                ]
+            }
+        },
+    )
+
+    def connection(endpoint):
+        fields = {'endpoint': endpoint, 'accessKeyId': 'minio-id'}
+        return AccountRef(row_id='r', scope='user', provider='s3', name='Store', origin='', fields=fields, scopes=())
+
+    def pin_of(url):
+        return _Component('n', 'objstore', {}, {'stateKey': S3_STATE_RULE}).state_key({'parameters': {'url': url}})
+
+    archive = pin_of('https://minio.example:9000/archive')
+    assert fill_state_key(archive, connection('https://minio.example:9000/live'), S3_STATE_RULE) is None
+    assert fill_state_key(archive, connection('https://minio.example:9000/archive/'), S3_STATE_RULE) == (
+        'https://minio.example:9000/archive/minio-id'
+    )
+    aws = pin_of('https://s3.us-east-1.amazonaws.com')
+    assert fill_state_key(aws, connection('https://s3.us-east-1.amazonaws.com'), S3_STATE_RULE) == (
+        'https://s3.us-east-1.amazonaws.com/minio-id'
+    )
+
+
+S3_STATE_RULE = {
+    'key': '{parameters.url}/{=accessKeyId}',
+    'store': '{parameters.url}',
+    'storeWhenEmpty': ['.amazonaws.com', '.amazonaws.com.cn'],
+}
+
+
+@pytest.mark.parametrize(
+    'endpoint, holds',
+    [
+        # The S3 service endpoints the old node's default reached: regional, legacy dashed, dualstack, FIPS,
+        # us-east-1's global and external names, GovCloud, China, and an S3 interface endpoint (PrivateLink)
+        ('https://s3.amazonaws.com', True),
+        ('https://s3.us-east-1.amazonaws.com', True),
+        ('https://s3-us-west-2.amazonaws.com', True),
+        ('https://s3.dualstack.eu-west-1.amazonaws.com', True),
+        ('https://s3-fips.us-east-2.amazonaws.com', True),
+        ('https://s3-fips.dualstack.us-east-2.amazonaws.com', True),
+        ('https://s3-external-1.amazonaws.com', True),
+        ('https://s3.us-gov-west-1.amazonaws.com', True),
+        ('https://s3.cn-north-1.amazonaws.com.cn', True),
+        ('https://bucket.vpce-0a1b2c3d4e5f.s3.us-east-1.vpce.amazonaws.com', True),
+        # Any other host under amazonaws.com is not S3's service: a load balancer named s3-something in front of
+        # someone's own store, an EC2 name, an access point, a bucket's own virtual host, or S3 on another port
+        ('https://s3-x-123.us-east-1.elb.amazonaws.com', False),
+        ('https://s3.us-east-1.elb.amazonaws.com', False),
+        ('https://ec2-1-2-3-4.compute-1.amazonaws.com', False),
+        ('https://ap-123456789012.s3-accesspoint.us-east-1.amazonaws.com', False),
+        ('https://victim-bucket.s3.us-east-1.amazonaws.com', False),
+        ('https://s3.us-east-1.amazonaws.com:8443', False),
+    ],
+)
+def test_an_empty_url_pin_holds_only_for_an_s3_service_endpoint(monkeypatch, endpoint, holds):
+    """
+    The old node with no url reached S3's own service endpoint, so only one of those keeps its key (Status's review of 299).
+
+    The fallback's patterns are domain suffixes in the pin (so every pin already written still matches its rule),
+    but a suffix alone would take any host AWS serves: a load balancer named ``s3-x`` in front of the
+    caller's own store passes the signer's endpoint check and ``.amazonaws.com`` alike.
+    """
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_credentials import fill_state_key
+
+    monkeypatch.setattr(
+        task_credentials,
+        'load_credential_types',
+        lambda: {
+            's3': {
+                'properties': [
+                    {'name': 'endpoint', 'path': 'endpoint'},
+                    {'name': 'accessKeyId', 'path': 'accessKeyId'},
+                    {'name': 'secretAccessKey', 'path': 'secretAccessKey', 'secret': True},
+                ]
+            }
+        },
+    )
+    pin = {'key': '/{=accessKeyId}', 'store': ['.amazonaws.com', '.amazonaws.com.cn']}
+    row = AccountRef(
+        row_id='r',
+        scope='user',
+        provider='s3',
+        name='Store',
+        origin='',
+        fields={'endpoint': endpoint, 'accessKeyId': 'AKIAOLDKEY'},
+        scopes=(),
+    )
+    assert fill_state_key(pin, row, S3_STATE_RULE) == ('/AKIAOLDKEY' if holds else None)
+
+
+def test_a_pin_is_filled_only_when_it_is_one_the_conversion_makes(monkeypatch):
+    """
+    A hand-written pin cannot pick another store's key while reading its own.
+
+    The key names the node's object URLs and its service key, so the pin must be exactly what the node's own rule
+    makes from some old url, its store derived from that url.
+    """
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_credentials import fill_state_key
+
+    monkeypatch.setattr(
+        task_credentials,
+        'load_credential_types',
+        lambda: {
+            's3': {
+                'properties': [
+                    {'name': 'endpoint', 'path': 'endpoint'},
+                    {'name': 'accessKeyId', 'path': 'accessKeyId'},
+                    {'name': 'secretAccessKey', 'path': 'secretAccessKey', 'secret': True},
+                ]
+            }
+        },
+    )
+    aws = AccountRef(
+        row_id='r',
+        scope='user',
+        provider='s3',
+        name='Store',
+        origin='',
+        fields={'endpoint': 'https://s3.us-east-1.amazonaws.com', 'accessKeyId': 'AKIAMINE'},
+        scopes=(),
+    )
+    # The conversion's own pins hold: no url (AWS), and a url
+    assert (
+        fill_state_key({'key': '/{=accessKeyId}', 'store': ['.amazonaws.com', '.amazonaws.com.cn']}, aws, S3_STATE_RULE)
+        == '/AKIAMINE'
+    )
+    minio = AccountRef(
+        row_id='r',
+        scope='user',
+        provider='s3',
+        name='Store',
+        origin='',
+        fields={'endpoint': 'https://minio.lan', 'accessKeyId': 'AKIAMINE'},
+        scopes=(),
+    )
+    pin = {'key': 'https://minio.lan//{=accessKeyId}', 'store': ['minio.lan']}
+    assert fill_state_key(pin, minio, S3_STATE_RULE) == 'https://minio.lan//AKIAMINE'
+
+    # Forged: another store's key, or a fixed access key, with patterns that match this connection
+    for forged in (
+        {'key': 'https://other-store//AKIAOTHER', 'store': ['.com']},
+        {'key': 'https://other-store//{=accessKeyId}', 'store': ['.amazonaws.com']},
+        {'key': 'https://other-store//{=accessKeyId}', 'store': ['other-store', '.amazonaws.com']},
+        {'key': '/AKIAOTHER', 'store': ['.amazonaws.com', '.amazonaws.com.cn']},
+        {'key': '/{=accessKeyId}', 'store': ['.com']},
+    ):
+        assert fill_state_key(forged, aws, S3_STATE_RULE) is None, forged
+    # A node with no rule (an unknown provider, or one that never pinned) fills nothing
+    assert (
+        fill_state_key({'key': '/{=accessKeyId}', 'store': ['.amazonaws.com', '.amazonaws.com.cn']}, aws, None) is None
+    )
+
+
+def test_a_pin_kept_from_a_variable_is_derived_from_the_value_the_run_resolves(monkeypatch):
+    """
+    A pin whose url was a ${ROCKETRIDE_*} variable is derived at the run, never given up (the parity ruling).
+
+    The run resolves the variable with the very substitution every node's config gets (resolve_pipeline_env, as
+    TaskControl.caller_config fills the stored config), and the key and store come from the node's own rule over that
+    value. The same value gives the key a written url pinned, byte for byte; a changed one gives a new key, held only
+    while the run's connection is for the new store; an unset one gives none.
+    """
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_credentials
+    from ai.modules.task.pipeline import resolve_pipeline_env
+    from ai.modules.task.task_credentials import fill_state_key
+
+    monkeypatch.setattr(
+        task_credentials,
+        'load_credential_types',
+        lambda: {
+            's3': {
+                'properties': [
+                    {'name': 'endpoint', 'path': 'endpoint'},
+                    {'name': 'region', 'path': 'region'},
+                    {'name': 'accessKeyId', 'path': 'accessKeyId'},
+                    {'name': 'secretAccessKey', 'path': 'secretAccessKey', 'secret': True},
+                ]
+            }
+        },
+    )
+
+    def connection(endpoint):
+        return AccountRef(
+            row_id='r',
+            scope='user',
+            provider='s3',
+            name='Store',
+            origin='',
+            fields={'endpoint': endpoint, 'accessKeyId': 'AKIAMINE'},
+            scopes=(),
+        )
+
+    def run(pin, env):
+        # What a run's config holds: the stored config through the run's own substitution
+        return resolve_pipeline_env({'config': {'stateKey': pin}}, env)['config']['stateKey']
+
+    minio = connection('https://minio.lan')
+    other = connection('https://other.lan')
+    aws = connection('https://s3.us-east-1.amazonaws.com')
+    kept = {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}'}
+    written = {'key': 'https://minio.lan//{=accessKeyId}', 'store': ['minio.lan']}
+
+    # The same value: the key a written url pinned
+    same = fill_state_key(run(kept, {'ROCKETRIDE_S3_URL': 'https://minio.lan/'}), minio, S3_STATE_RULE)
+    assert same == fill_state_key(written, minio, S3_STATE_RULE) == 'https://minio.lan//AKIAMINE'
+    # A changed value: a new key, and only for a connection to that store
+    changed = run(kept, {'ROCKETRIDE_S3_URL': 'https://other.lan/'})
+    assert fill_state_key(changed, minio, S3_STATE_RULE) is None
+    assert fill_state_key(changed, other, S3_STATE_RULE) == 'https://other.lan//AKIAMINE'
+    # An empty value: the old node's default store, AWS
+    assert fill_state_key(run(kept, {'ROCKETRIDE_S3_URL': ''}), aws, S3_STATE_RULE) == '/AKIAMINE'
+    # Unset: no key
+    assert fill_state_key(run(kept, {}), minio, S3_STATE_RULE) is None
+
+    # Forged: the variable form gives nothing the rule would not make for the resolved value
+    env = {'ROCKETRIDE_S3_URL': 'https://minio.lan/'}
+    for forged in (
+        {'key': 'https://minio.lan//AKIAOTHER'},
+        {'key': '${ROCKETRIDE_S3_URL}/AKIAOTHER'},
+        {'key': '${ROCKETRIDE_S3_URL}/{=region}'},
+        {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}', 'store': ['.lan']},
+        {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}', 'store': 'minio.lan'},
+        {'key': '${OTHER_SECRET}/{=accessKeyId}'},
+    ):
+        assert fill_state_key(run(forged, env), minio, S3_STATE_RULE) is None, forged
+
+
 #: A secure parameter's value once the deployment secret decrypts it: what no task file may ever hold.
 PLAIN_SECRET = 'decrypted-api-key-5ec7e7-never-in-a-task-file'
 
@@ -1345,7 +1738,8 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
     The value is what the proxy URL and label are built from (node, control,
     url, host, port, user, verify, scope names); the keyring row it runs on
     (its id, name and fields) and the targets kept for the proxy's rules stay
-    on the control. The launch's own token rides the ``egress`` block only.
+    on the control. The launch's own token rides the launch line only, never
+    the file's ``egress`` block (R294).
     """
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
     ts = _proxied()
@@ -1356,7 +1750,8 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
 
     # The bytes the subprocess runtime writes to its 0600 task file
     egress = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7481}, 'token': 'launch-tok'}
-    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), env={}, egress=egress)
+    line = LaunchLine()
+    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), env={}, egress=egress, line=line)
     task = json.loads(data)
     written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
 
@@ -1374,7 +1769,9 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
         'verify',
     ]
     assert all('credential' not in config for node, config in written.items() if node != 'store_1')
-    assert task['egress'] == egress and data.count(b'launch-tok') == 1
+    assert task['egress'] == {key: value for key, value in egress.items() if key != 'token'}
+    assert b'launch-tok' not in data and task['launchLine'] == 1
+    assert line.egress == egress and line.encode().count(b'launch-tok') == 1
 
     # Nothing of the keyring row: not its id, its name nor any of its fields
     for kept in (ROW.row_id, ROW.name, *ROW.fields.values()):
@@ -1505,7 +1902,8 @@ async def test_two_callers_with_a_credential_share_the_engine_and_never_the_key(
     # Each caller's own choice is read under the publication's registry name, the key its requirements are under
     asked = [(call['owner_id'], call['pipeline_key']) for call in keyring.named('choice')]
     assert asked == [('user-a', 'acme.docBrain'), ('user-b', 'acme.docBrain')]
-    assert ('org-1', 'acme.docBrain') in keyring.needs
+    # Its rows are the served versions' recompute, which each run asks for (once per process, there)
+    assert keyring.recomputes == [('org-1', 'acme.docBrain')] * 2 and keyring.needs == {}
 
 
 @pytest.mark.asyncio
@@ -2220,6 +2618,26 @@ async def test_a_keyring_that_stops_answering_leaves_the_rest_unchecked_and_a_ch
 
 
 @pytest.mark.asyncio
+async def test_a_second_component_of_the_same_id_keeps_its_own_errors_and_adds_no_entry(stores, keyring):
+    # R357: the errors are what they were before the bindings; the answer keeps one entry per id, the first's
+    alone = await _bindings([_node('store_1', collection='a/b')])
+    twice = await _bindings([_node('store_1'), _node('store_1', collection='a/b')])
+
+    assert [entry['id'] for entry in twice.bindings] == ['store_1']
+    assert alone.errors and all(error in twice.errors for error in alone.errors)
+
+
+@pytest.mark.asyncio
+async def test_a_second_component_of_the_same_id_never_writes_its_lookup_into_the_firsts_entry(stores, keyring):
+    # The first is bound; the second, under the same id, asks for a collection the connection
+    # does not list. Its error stands, but the one entry the answer keeps is the first's own
+    check = await _bindings([_node('store_1'), _node('store_1', collection='elsewhere')])
+
+    assert check.bindings == [_entry(status='bound', level='user', connection={'id': 'row-1', 'name': 'work'})]
+    assert any('needs additional access' in error['message'] for error in check.errors)
+
+
+@pytest.mark.asyncio
 async def test_a_node_refused_for_its_own_settings_or_rule_6_is_not_looked_up(stores, keyring, monkeypatch):
     check = await _bindings([_node('store_1', collection='a/b'), _node('store_2')])
     assert [(entry['id'], entry['status'], entry.get('reason')) for entry in check.bindings] == [
@@ -2324,3 +2742,95 @@ async def test_a_connection_whose_value_agrees_is_bound(matched, keyring):
 
     assert check.errors == []
     assert [entry['status'] for entry in check.bindings] == ['bound']
+
+
+# ==== Scope patterns: a node's buckets, and its connection's ===========================
+
+
+def _buckets_type():
+    from ai.egress.credential_types import parse_type
+
+    from ...egress.types_fixture import bearer
+
+    return parse_type(
+        'buckets',
+        bearer(
+            scoped=True, allow=[{'url': '^/c/($scopes)/.'}], objectPaths=['/c/{scope}/{object*}'], scopePatterns=True
+        ),
+    )
+
+
+def test_a_run_starts_with_a_bucket_its_connections_pattern_names_and_names_one_it_does_not():
+    ctype = _buckets_type()
+    scopes = NodeScopes((), ('logs-a', 'logs-*', 'other'))
+    assert needs_beyond(ctype, ['logs-*'], scopes) == ['other']
+    assert needs_beyond(ctype, ['*'], scopes) == []
+    # a node's pattern within another is not judged: only the same one or "*" covers it
+    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-b*',))) == ['logs-b*']
+
+
+def test_a_nodes_pattern_is_checked_where_its_type_takes_them_and_is_a_name_elsewhere():
+    taking = CredentialDecl('buckets', (ScopeField('bucket'),), None, False, (), True)
+    assert node_scopes(taking, {'bucket': ['logs-*', 'plain']}, 'store_1').targets == ('logs-*', 'plain')
+    with pytest.raises(TaskError) as refused:
+        node_scopes(taking, {'bucket': 'logs-[a'}, 'store_1')
+    assert 'bucket holds a pattern where a "[" opens a class it never closes' in str(refused.value)
+    # a type that takes none: "logs-[a" is the name it spells
+    plain = CredentialDecl('qdrant', (ScopeField('collection'),), None, False)
+    assert node_scopes(plain, {'collection': 'logs-[a'}, 'store_1').targets == ('logs-[a',)
+
+
+def test_a_declaration_carries_whether_its_type_takes_patterns():
+    from ai.egress.credential_types import CredentialTypes
+
+    service = {'credentials': {'type': 'buckets', 'scopes': [{'field': 'bucket'}]}, 'properties': []}
+    schema = {'properties': [{'name': 'bucket', 'path': 'bucket', 'type': 'string'}]}
+    # the type as the engine resolves it: a scopes field, so the node's bucket field may name one
+    scopes = {'name': 'scopes', 'path': 'scopes', 'type': 'array', 'item': {'name': 'bucket', 'type': 'string'}}
+    schemas = {'buckets': {'properties': [scopes]}}
+    decl = credential_decl(service, schema, CredentialTypes([_buckets_type()]), schemas=schemas)
+    assert decl.patterns is True
+
+
+# ==== What a node needs of its database ("needs", postgres item 14) ==================
+
+
+def test_a_nodes_declared_need_of_its_database_is_read_and_one_its_type_cannot_meet_refused():
+    from ai.egress.credential_types import CredentialTypes, parse_type
+
+    from ...egress.types_fixture import login
+
+    postgres = parse_type('postgres', login())
+    service = {'credentials': {'type': 'postgres', 'scopes': ['write', {'field': 'database'}], 'needs': ['pgvector']}}
+    schema = {'properties': [{'name': 'database', 'path': 'database', 'type': 'string'}]}
+    decl = credential_decl(service, schema, CredentialTypes([postgres]), schemas={'postgres': login()})
+    assert decl.needs == ('pgvector',)
+    # none declared: none needed
+    assert credential_decl(SERVICE, SCHEMA).needs == ()
+
+    # pgvector is a postgres connection's: a qdrant node cannot need it
+    with pytest.raises(ValueError, match='names pgvector, which only a postgres connection has, not a qdrant one'):
+        credential_decl(_breaking(needs=['pgvector']), SCHEMA)
+    for needs in ('pgvector', ['pgvector', 'pgvector'], ['postgis'], [7]):
+        with pytest.raises(ValueError, match='is a list of what the node needs of its database, each once: pgvector'):
+            credential_decl(_breaking(needs=needs), SCHEMA)
+
+
+# ==== The connection a node runs on (R377) ===========================================
+
+
+@pytest.mark.asyncio
+async def test_the_connection_id_comes_from_the_keyring_and_none_without_one(monkeypatch):
+    """A keyring that offers ids gives the row's; one that does not (or none at all) gives none, so none is sent."""
+    from ai.modules.task import task_credentials
+
+    class Offers:
+        def connection_id(self, row_id):
+            return 'c' * 32 if row_id == 'row-1' else 'd' * 32
+
+    monkeypatch.setattr(task_credentials, 'keyring_backend', lambda: Offers())
+    assert await task_credentials.connection_id_of('row-1') == 'c' * 32
+    monkeypatch.setattr(task_credentials, 'keyring_backend', lambda: object())
+    assert await task_credentials.connection_id_of('row-1') is None
+    monkeypatch.setattr(task_credentials, 'keyring_backend', lambda: None)
+    assert await task_credentials.connection_id_of('row-1') is None

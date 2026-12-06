@@ -38,8 +38,18 @@ namespace engine::store::filter::baseObjectStore {
 ///		ErrorOr<bool>
 ///         - where
 ///             Error if there are some errors
-///             true  if file was deleted
+///             true  if file was deleted: the store named the key
+///                   missing (NoSuchKey), and nothing else
 ///             false if entry exists is a file
+///	@notes
+///		The node is S3 only: its two services (aws:// and objstore://)
+///		reach the store through the s3 connection type, Amazon S3 or an
+///		S3-compatible store (MinIO, a GCS bucket through its
+///		S3-interoperable XML API ...), each of which names a missing key
+///		NoSuchKey and a missing bucket NoSuchBucket in its XML error's
+///		<Code>. Azure Blob is the azure node's own stat (its blobGone
+///		reads x-ms-error-code); GCS through its JSON API is the gcs
+///		connection's, which this node never takes
 //---------------------------------------------------------------------
 
 ErrorOr<bool> IBaseInstance::stat(Entry &entry) noexcept {
@@ -87,24 +97,60 @@ ErrorOr<bool> IBaseInstance::stat(Entry &entry) noexcept {
     // Step 3: the store named the key itself (NoSuchKey, from a body)
     if (type == Aws::S3::S3Errors::NO_SUCH_KEY) return true;
 
-    // Step 4: a HeadObject's 404 has no body, so a missing object and a
-    // missing bucket answer alike: deleted only in a bucket that exists
-    // now. Asked after every such 404 (HeadBucket, which the s3 type's
-    // rules allow on a listed bucket), never taken from earlier in the
-    // run: a bucket deleted since would mark every object in it deleted.
-    // Asked after the HeadObject, so a bucket gone between the two is an
-    // error too
-    auto bucketResp = m_streamClient->HeadBucket(
-        Aws::S3::Model::HeadBucketRequest().WithBucket(bucket));
-    if (bucketResp.IsSuccess()) return true;
+    // Step 4: a HeadObject's 404 has no body (a HEAD's answer never has
+    // one), so on Amazon S3 a missing object and a missing bucket answer
+    // alike. The same key is asked again with a GET, whose error has a
+    // body that says which is missing, read by the SDK into the error's
+    // type. A bucket's HeadBucket would say nothing about the key: a
+    // bucket gone at the HeadObject and made again before it answers 200
+    // for an object that was never checked (R335). Only the first byte
+    // is asked for, so an object that is there is not downloaded. The s3
+    // type's rules allow any method on an object of a listed bucket
+    // (^/($scopes)/.), and the proxy relays Range as sent. Asked after
+    // every such 404, never taken from earlier in the run
+    auto getResp = m_streamClient->GetObject(Aws::S3::Model::GetObjectRequest()
+                                                 .WithBucket(bucket)
+                                                 .WithKey(key)
+                                                 .WithRange("bytes=0-0"));
 
-    const auto &bucketError = bucketResp.GetError();
-    if (!refusedByProxy(bucketError) &&
-        bucketError.GetResponseCode() == Aws::Http::HttpResponseCode::NOT_FOUND)
+    // There (200, or the 206 of its first byte): not deleted. It answered
+    // the HeadObject 404 a moment ago, so it was written between the two
+    // calls (or the store's listing and reads disagreed for a moment):
+    // the GET is the later answer, and the object is there now
+    if (getResp.IsSuccess()) return false;
+
+    const auto &getError = getResp.GetError();
+    const auto getStatus = getError.GetResponseCode();
+    const auto getType = getError.GetErrorType();
+
+    // The proxy's refusal is never the store's answer: an error
+    if (refusedByProxy(getError))
+        return errorFromS3Error(m_streamClient, _location, getError, bucket);
+
+    // 416 (InvalidRange): an empty object, which has no first byte, so it
+    // is there. bytes=0-0 is satisfiable for any object of a byte or more
+    if (getStatus ==
+        Aws::Http::HttpResponseCode::REQUESTED_RANGE_NOT_SATISFIABLE)
+        return false;
+
+    // The store named the key missing, in a bucket it found: deleted
+    if (getType == Aws::S3::S3Errors::NO_SUCH_KEY) return true;
+
+    // The bucket is gone: an error, never every object in it deleted
+    if (getType == Aws::S3::S3Errors::NO_SUCH_BUCKET)
         return APERR(Ec::NotFound,
                      _ts("The bucket '", bucket,
                          "' was not found: its objects are not marked "
                          "deleted"));
-    return errorFromS3Error(m_streamClient, _location, bucketError, bucket);
+
+    // Anything else (a 404 with no code, 401, 403, a 5xx, no response):
+    // the key is not known to be missing, so an error. A GET's 404 with no
+    // <Code> is not the store's answer: Amazon S3, MinIO, Ceph RGW,
+    // Cloudflare R2 and GCS's XML API each name a missing key NoSuchKey in
+    // the body of a GET's 404. One without it comes from something in front
+    // of the store (a CDN's error page, a reverse proxy's), which may 404
+    // for reasons of its own, so a HeadBucket that finds the bucket would
+    // not make it a deletion (and a deletion drops the object downstream)
+    return errorFromS3Error(m_streamClient, _location, getError, bucket);
 }
 }  // namespace engine::store::filter::baseObjectStore

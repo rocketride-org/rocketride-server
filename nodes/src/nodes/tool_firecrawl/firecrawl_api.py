@@ -216,6 +216,8 @@ def _post(client: httpx.Client, path: str, body: Dict[str, Any]) -> httpx.Respon
     """
     POST a body with firecrawl-py's transport retry: up to three attempts on a 502 or a transport error.
 
+    This is the only retry a 502 gets: ``utils.firecrawl_wrapper`` raises a 502 at once (R331).
+
     Args:
         client: The control's httpx client on the connection.
         path: The v2 path under the connection's URL.
