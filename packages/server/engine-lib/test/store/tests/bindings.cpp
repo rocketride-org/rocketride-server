@@ -1109,6 +1109,7 @@ state = {
     'begin_sleep': 0.0, 'write_sleep': 0.0, 'end_sleep': 0.0, 'put_in_open': None, 'touch_in_end': None,
     'endpoint': None, 'first_raw': None, 'last_raw': None, 'touch_target': None, 'cycle': False,
     'touch_last_in_begin': None, 'last_global_sleep': 0.0, 'end_hold': False, 'controls_stop': False,
+    'binding_probe': None,
 }
 writing = threading.Event()  # cc_last's writeText has begun
 ending = threading.Event()   # cc_last's endInstance has begun
@@ -1273,6 +1274,10 @@ class Last(IInstanceBase):
 
     def endInstance(self):
         log.append('end:cc_last:begin')
+        if state['binding_probe']:
+            # The binding current on the thread ending it, as the C++ egress
+            # clients would name it (R396)
+            log.append('binding:' + state['binding_probe']())
         ending.set()
         if state['touch_in_end']:
             # A worker the node waits for touches the node while its binding
@@ -2291,12 +2296,33 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE(count("endGlobal") >= 1);
     }
 
-    SECTION("a binding still being built when the pass reaches it is ended by the pipe's last call, never left for the next request (third round, item 2)") {
+    // A binding still being built when putPipe's pass reaches it, ended by
+    // the pipe's last call on a thread working for another request: the end
+    // runs in the binding the pass recorded with it (R396), the request's
+    // when the pipe had a caller, the explicit none when it had none, never
+    // the binding of the thread that counts out. bindingId empty: no caller
+    const auto deferredEnd = [&](const std::string &bindingId) {
+        const std::string otherId = "fedcba9876543210fedcba9876543210";
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);
         ServicePipe held = *pipe;
+        if (!bindingId.empty()) {
+            engine::python::LockPython lock;
+            pybind11::dict caller;
+            caller["correlationId"] = bindingId;
+            caller["controlId"] = "control-a";
+            held->setCaller(caller);
+        }
         auto lastNode = nodeOf(endpoint, held, "cc_last");
         REQUIRE(lastNode);
+
+        // cc_last's endInstance logs the binding current as it runs
+        {
+            engine::python::LockPython lock;
+            records().attr("state")["binding_probe"] = py::cpp_function(
+                [] { return std::string(egress::currentBinding()); });
+        }
+        util::Guard noProbe{[] {}, [] { setNone("binding_probe"); }};
 
         // A call counted in on the pipe (as a worker's BoundCall is) builds
         // cc_last, its global cold for 8 s: past the put's waits for it
@@ -2321,17 +2347,33 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE(count("end:cc_last:begin") == 0);
 
         // The build ends, the call counts out as BoundCall does: the record
-        // is ended, then the pipe goes back
+        // is ended, then the pipe goes back. The counting-out thread works
+        // for another request, whose binding is current on it meanwhile
         builder.join();
         REQUIRE(lastNode->isBound());
-        if (held->inflight.fetch_sub(1) == 1 && held->takeQuarantine()) {
-            REQUIRE_NO_ERROR(held->endUnended());
-            endpoint->releasePipe(held);
+        {
+            egress::BindingScope other{Text{otherId}};
+            if (held->inflight.fetch_sub(1) == 1 && held->takeQuarantine()) {
+                REQUIRE_NO_ERROR(held->endUnended());
+                endpoint->releasePipe(held);
+            }
+            // Its own binding is current again once the end is done
+            REQUIRE(egress::currentBinding() == Text{otherId});
         }
         REQUIRE(count("end:cc_last:begin") == 1);
+        REQUIRE(count("binding:" + bindingId) == 1);
+        REQUIRE(count("binding:" + otherId) == 0);
         REQUIRE_FALSE(lastNode->isBound());
         REQUIRE_FALSE(held->hasUnended());
         REQUIRE_FALSE(held->busy.load());
+    };
+
+    SECTION("a binding still being built when the pass reaches it is ended by the pipe's last call, never left for the next request (third round, item 2), in the request's binding (R396)") {
+        deferredEnd("0123456789abcdef0123456789abcdef");
+    }
+
+    SECTION("a deferred end of a pipe with no caller runs as engine-level work, never in the binding of the thread that counts out (R396)") {
+        deferredEnd("");
     }
 
     SECTION("a second end of a binding waits for the first one's endInstance (third round, item 6)") {

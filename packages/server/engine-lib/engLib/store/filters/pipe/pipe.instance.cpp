@@ -212,7 +212,10 @@ bool IFilterInstance::hasUnended() noexcept {
 ///		record. Taken out under the lock, ended outside it, each inside the
 ///		request's binding it was recorded with (R396): on the count-out's
 ///		thread or after the pipe's binding is cleared, its endInstance's
-///		egress is still that request's, never engine-level work
+///		egress is still that request's, never engine-level work. A record
+///		with no binding (a pipe no caller bound) ends as engine-level work:
+///		the scope makes none current, explicitly, never whatever binding
+///		the counting-out thread holds
 ///	@returns
 ///		The first error
 //-------------------------------------------------------------------------
