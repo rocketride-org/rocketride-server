@@ -592,6 +592,9 @@ Error PipelineConfig::encryptSection(IServices::ServiceDefinitionPtr def,
         if (type != PARAM_TYPE::SECURE) continue;
         const auto *value = findNested(section, name);
         if (!value) continue;
+        // An empty secret stays in the tree as stored: listed, the server
+        // (which never decrypts) would read the setting as holding a value
+        if (isEmptyValue(*value)) continue;
 
         // Store the secure parameter name and value (flat, by path)
         secureNames.append(name);
@@ -601,7 +604,7 @@ Error PipelineConfig::encryptSection(IServices::ServiceDefinitionPtr def,
     }
 
     // If we have secure parameters, encrypt them and add to the config
-    if (secureNames) {
+    if (!secureNames.empty()) {
         // Encrypt the secure values
         auto encryptedValues =
             crypto::paramTokenEncrypt(secureValues.stringify());
@@ -617,6 +620,23 @@ Error PipelineConfig::encryptSection(IServices::ServiceDefinitionPtr def,
 
         // Add the secure section at the root of the config tree
         section["secureParameters"] = secureSection;
+    } else if (section.isMember("secureParameters")) {
+        // Nothing to protect. A block from an earlier save goes once every
+        // path it lists is back in the tree, which the decrypt that runs
+        // first does: so a pipe saved with an empty secret listed is
+        // unlisted by a save. A block the decrypt could not open (its paths
+        // absent) is kept as it is, never dropped with the secrets in it
+        const auto *listed = findNested(section, "secureParameters.secure");
+        bool restored = listed && listed->isArray();
+        if (restored) {
+            for (const auto &name : *listed) {
+                if (!name.isString() || !findNested(section, name.asString())) {
+                    restored = false;
+                    break;
+                }
+            }
+        }
+        if (restored) section.removeMember("secureParameters");
     }
 
     return {};
