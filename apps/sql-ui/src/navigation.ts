@@ -29,59 +29,27 @@
 // =============================================================================
 
 import { useSyncExternalStore } from 'react';
+import { createActiveKeyStore } from 'shared/explorer';
 
 // =============================================================================
 // ACTIVE CONNECTION (which workbench document currently has focus)
 // =============================================================================
 
-let activeConnectionKey: string | null = null;
-const activeListeners = new Set<() => void>();
-
 /**
- * Record which connection document is active (null = none). Called by SqlApp
- * whenever the active editor changes; read by the sidebar to decide whose
- * schema tree to show.
- *
- * @param key - The active connection's endpoint key, or null.
+ * The app's active-key store. SqlApp sets it whenever the active editor
+ * changes; the sidebar reads it to decide whose schema tree to show, and the
+ * bridge pushes it to the sidebar mount.
  */
-export function setActiveConnection(key: string | null): void {
-	if (activeConnectionKey !== key) {
-		activeConnectionKey = key;
-		activeListeners.forEach((fn) => fn());
-	}
-}
+export const activeConnection = createActiveKeyStore();
 
-/**
- * Plain subscription to the active connection key (for non-React consumers —
- * the peer host pushes it to the sidebar mount). Returns unsubscribe.
- *
- * @param cb - Called on every change (not with the current value).
- */
-export function subscribeActiveConnection(cb: () => void): () => void {
-	activeListeners.add(cb);
-	return () => { activeListeners.delete(cb); };
-}
-
-/**
- * The current active connection key (pairs with subscribeActiveConnection).
- *
- * @returns The active connection's endpoint key, or null.
- */
-export function getActiveConnection(): string | null {
-	return activeConnectionKey;
-}
-
-/**
- * React hook that subscribes to the active connection key.
- *
- * @returns The active connection's endpoint key, or null.
- */
-export function useActiveConnection(): string | null {
-	return useSyncExternalStore(
-		(cb) => { activeListeners.add(cb); return () => activeListeners.delete(cb); },
-		() => activeConnectionKey,
-	);
-}
+/** Record which connection document is active (null = none). */
+export const setActiveConnection = activeConnection.set;
+/** Plain subscription to the active connection key; returns unsubscribe. */
+export const subscribeActiveConnection = activeConnection.subscribe;
+/** The current active connection key. */
+export const getActiveConnection = activeConnection.get;
+/** React hook that subscribes to the active connection key. */
+export const useActiveConnection = activeConnection.useActiveKey;
 
 // =============================================================================
 // TABLE RECORD REQUESTS (sidebar tree click -> overview record drawer)

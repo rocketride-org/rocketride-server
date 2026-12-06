@@ -27,6 +27,10 @@
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
  * serves and no copy can drift) and its README image rule the same way,
+ * serves the tool-channel plumbing the explorer bridge drives
+ * (`typedToolChannel` as the shell's identity cast, the op client and server
+ * from the shell's pure toolOps source, and `ConnectionManager` as a realm
+ * with no connected client),
  * stands in getShellApi as a connection that is never up, serves the shell's REAL node-config form
  * the same way (the form, its OAuth environment, the model, the validator
  * and the rest of its barrel members this package imports,
@@ -54,6 +58,9 @@ const FORMAT_CATEGORY_SOURCE = path.join(
 	__dirname,
 	'../../../packages/shell/src/modules/desktop/formatCategory.ts',
 );
+
+/** The shell's op client and server source: pure, so the stub serves the real one. */
+const TOOL_OPS_SOURCE = path.join(__dirname, '../../../packages/shell/src/components/workspace/toolOps.ts');
 
 /** The shell's artifact-URL rules (the README image rule): pure, so the stub serves the real one. */
 const ARTIFACT_URL_SOURCE = path.join(__dirname, '../../../packages/shell/src/util/artifactUrl.ts');
@@ -132,8 +139,16 @@ const stub = {
 		),
 	// The connected client: the one a test installs on globalThis.__shellTestClient, none by default.
 	getClient: () => globalThis.__shellTestClient,
-	// The bus: a test's emits (file-change notices and the like) go nowhere.
-	ConnectionManager: { getInstance: () => ({ emit: () => {}, on: () => () => {} }) },
+	// The bus: a test's emits (file-change notices and the like) go nowhere, and
+	// the realm has no connected client (the explorer bridge reads that).
+	ConnectionManager: {
+		getInstance: () => ({
+			emit: () => {},
+			on: () => () => {},
+			getClient: () => null,
+			isConnected: () => false,
+		}),
+	},
 	// registerBuiltinTool contributes settings for builtins that declare a
 	// configuration; the test runner has no settings registry to receive them.
 	registerSettings: () => () => {},
@@ -188,6 +203,24 @@ const stub = {
 	get formatCategory() {
 		// Loaded lazily: this preload runs before tsx registers, and tsx is what compiles the .ts source
 		return require(FORMAT_CATEGORY_SOURCE).formatCategory;
+	},
+	// The shell's typed channel view is a cast: the same channel object.
+	typedToolChannel: (channel) => channel,
+	/**
+	 * The shell's op server, read from its source on first use.
+	 *
+	 * @returns The real createToolOpServer.
+	 */
+	get createToolOpServer() {
+		return require(TOOL_OPS_SOURCE).createToolOpServer;
+	},
+	/**
+	 * The shell's op client, read from its source on first use.
+	 *
+	 * @returns The real createToolOpClient.
+	 */
+	get createToolOpClient() {
+		return require(TOOL_OPS_SOURCE).createToolOpClient;
 	},
 	/**
 	 * The shell's README image rule, read from its source on first use (pure),

@@ -23,16 +23,15 @@
 // DISCOVERY — database nodes by pipe address and node id (plan 3.6)
 //
 // A connection needs two facts: the ADDRESS to call and the NODE to call on
-// it. Both come from the shared pipe picker (`shared/components/pipe-picker`):
-// the caller's own-org publications or a store search, then the picked
-// pipe's `interfaces(address)` filtered to the `database` classType. Nothing
-// is read from running tasks, no provider list lives here, and a pipe nobody
-// has used recently is found exactly like a busy one: the first statement
-// starts its engine. This module holds the catalog word and turns a choice
-// into the endpoint a saved connection binds to.
+// it. Both come from the shared pipe picker (`shared/components/pipe-picker`),
+// filtered to the `database` classType, and the shared explorer library turns
+// the choice into the endpoint a saved connection binds to. This module holds
+// the catalog word.
 // =============================================================================
 
-import type { SqlEndpoint } from './types';
+import type { IPipeChoice } from 'shared/components/pipe-picker';
+
+export { endpointFromChoice } from 'shared/explorer';
 
 // =============================================================================
 // CONSTANTS
@@ -49,35 +48,5 @@ export const DATABASE_CLASS_TYPE = 'database';
 // TYPES
 // =============================================================================
 
-/** A database node the picker chose (the picker's choice, structurally). */
-export interface SqlNodeChoice {
-	/** The address the node answered under. */
-	address: string;
-	/** The node's component id. */
-	nodeId: string;
-	/** The node's display name. */
-	nodeName: string;
-	/** The pipe's display name. */
-	pipeName: string;
-}
-
-// =============================================================================
-// THE ENDPOINT
-// =============================================================================
-
-/**
- * The endpoint of a chosen database node. Its `address` is the key the node
- * answered under, so a tool call lands on the right control.
- *
- * @param choice - The chosen node.
- * @returns The endpoint, keyed `${address}:${nodeId}`.
- */
-export function endpointFromChoice(choice: SqlNodeChoice): SqlEndpoint {
-	return {
-		key: `${choice.address}:${choice.nodeId}`,
-		address: choice.address,
-		pipelineName: choice.pipeName || choice.address,
-		nodeId: choice.nodeId,
-		nodeName: choice.nodeName || choice.nodeId,
-	};
-}
+/** A database node the picker chose. */
+export type SqlNodeChoice = IPipeChoice;

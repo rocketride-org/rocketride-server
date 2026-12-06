@@ -30,13 +30,17 @@
 // here is COORDINATION of shared state, never transport: statement traffic
 // runs on each frame's own realm client (sqlEnv.ts), while ENDPOINT LIFECYCLE
 // stays controller-owned — direct-mode temp pipelines are refcounted, and two
-// realms refcounting independently would tear down each other's endpoints.
+// realms refcounting independently would tear down each other's endpoints —
+// and SAVES commit in the controller realm, which owns the saved-connection
+// list.
 //
-// Own module (types only) so sqlEnv and sqlBridge can both import the
-// vocabulary without a cycle.
+// Own module (the vocabulary only) so sqlEnv and sqlBridge can both import
+// it without a cycle. The state topics and events are the shared explorer
+// bridge's.
 // =============================================================================
 
-import type { ToolOpMap, ToolOpSpec, ToolStateMap, ToolEventMap } from 'shell';
+import type { ToolOpMap, ToolOpSpec } from 'shell';
+import type { EndpointOpNames, EndpointResolveReply, ExplorerEventMap, ExplorerStateMap } from 'shared/explorer';
 import type { SqlEndpoint, SavedSqlConnection } from '../connect';
 
 /**
@@ -45,7 +49,7 @@ import type { SqlEndpoint, SavedSqlConnection } from '../connect';
  * refusal comes back as a value carrying the server's code too (a run
  * refused with `TASK_AUTH_REQUIRED` is offered as "Choose connections").
  */
-export type SqlResolveReply = { endpoint: SqlEndpoint } | { refused: { message: string; code?: string } };
+export type SqlResolveReply = EndpointResolveReply<SqlEndpoint>;
 
 /** The sql tool's op map — private to this tool. */
 export interface SqlOps extends ToolOpMap {
@@ -65,19 +69,18 @@ export interface SqlOps extends ToolOpMap {
 	'sql.saveConnection': ToolOpSpec<{ conn: SavedSqlConnection }, void>;
 }
 
+/** The wire names of the controller ops, for the shared endpoint ops. */
+export const SQL_ENDPOINT_OPS = {
+	resolve: 'sql.resolveEndpoint',
+	release: 'sql.releaseEndpoint',
+	save: 'sql.saveConnection',
+} as const satisfies EndpointOpNames & Record<keyof EndpointOpNames, keyof SqlOps>;
+
 /** The sql tool's state topics (controller → documents). */
-export interface SqlStateMap extends ToolStateMap {
-	/** The saved-connection list, replicated to every document realm. */
-	connections: SavedSqlConnection[];
-}
+export type SqlStateMap = ExplorerStateMap<SavedSqlConnection>;
 
 /** The sql tool's events. */
-export interface SqlEventMap extends ToolEventMap {
-	/** Open/resolve failure message, surfaced to the sidebar. */
-	openError: string;
-	/** The frame realm's active endpoint key (activeDocKey fallback). */
-	active: string | null;
-}
+export type SqlEventMap = ExplorerEventMap<SavedSqlConnection>;
 
 // Re-exported so op consumers get arg types without reaching into connect/.
 export type { SavedSqlConnection };
