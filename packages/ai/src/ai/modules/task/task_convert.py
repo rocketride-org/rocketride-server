@@ -84,6 +84,13 @@ provider's own API refuses, with its own fixed message, a stored config saved
 against another endpoint (a self-hosted profile, a custom server URL), current
 or old, rather than dropping the endpoint and running on the provider.
 
+In every shape, a key ``legacy.dropped`` drops that the pipe holds encrypted
+(a path its ``secureParameters.secure`` lists, which the engine restores
+into the node's config at a run) leaves that list, named in the same
+``removed`` warning, with one notice to make a connection with the key and
+rotate it. The whole block goes unless a secret the node still declares is
+left in it (``_strip_secure_paths``).
+
 After it, ``legacy.scopeFromPaths`` (E5 D2): a store node whose credential
 scope is a field of its own (``containers``, ``buckets``) has that field
 filled from the first segment of each of its paths when the pipe sets none,
@@ -369,6 +376,122 @@ def _get_path(tree: Mapping[str, Any], path: str) -> Any:
             return None
         node = node[part]
     return node
+
+
+def _strip_secure_paths(
+    config: Mapping[str, Any],
+    dropped_paths: Iterable[str],
+    kept_secret_paths: Iterable[str],
+    declared_paths: Optional[Iterable[str]] = None,
+) -> Tuple[Dict[str, Any], List[str]]:
+    """
+    A config less the dropped keys its ``secureParameters`` block holds encrypted, and their paths.
+
+    The engine's encrypt moves each ``"secret": true`` value out of the stored
+    config into ``secureParameters`` (``{"secure": [<paths>], "token": ...}``),
+    and its decrypt restores EVERY listed path into the node's config before
+    the node starts. The resolver skips the block, so a key the node dropped
+    while the pipe held it encrypted would come back at the run: an unknown
+    config key to a node that reads its config, a stale secret in the raw
+    config of one that does not. A listed path is dropped as a plaintext key
+    is (``_Component._is_dropped``): when ``dropped_paths`` names it whole
+    (bare or profile-qualified) or by its last segment. A path the schema
+    still declares secret is never dropped, whatever its name.
+
+    A listed path the schema no longer declares at all, and that
+    ``legacy.dropped`` does not name, goes too and is returned with the
+    dropped ones, so the warning names it: restored at a run it would be an
+    unknown config key.
+
+    When no path the schema still declares (a secret, or a setting it no
+    longer marks secret) is left in the list, the whole block goes, token
+    and list: nothing in it is the node's any more. Otherwise the block stays
+    with only the removed paths taken out of its list, so a still-declared
+    setting keeps its value; the token is ciphertext and cannot be rewritten
+    here, and the decrypt restores only what the list names.
+
+    Args:
+        config: A component's config, as it will be written.
+        dropped_paths: The keys the node dropped, as ``legacy.dropped`` lists
+            them (bare, or ``<profile>.<key>``).
+        kept_secret_paths: The paths of every ``"secret": true`` setting the
+            node's schema still declares (``_Component.secret_paths``).
+        declared_paths: The paths of every setting the node's schema still
+            declares, secret or not (``_Component.declared_paths``); None
+            treats only the secret ones as declared.
+
+    Returns:
+        ``(the config, a new dict when anything was removed; the removed
+        paths, in the list's order)``. A config with no well-formed block, or
+        none of whose listed paths is removed, comes back as given with no
+        paths.
+    """
+    # Step 1: a block the engine would read: an object with a list of paths
+    block = config.get('secureParameters')
+    if not isinstance(block, Mapping) or not isinstance(block.get('secure'), list):
+        return dict(config), []
+    # A malformed list (an entry that is no path) is left as stored: the engine's decrypt names it
+    if not all(isinstance(path, str) and path for path in block['secure']):
+        return dict(config), []
+    dropped = {name for name in dropped_paths if isinstance(name, str)}
+    kept = set(kept_secret_paths)
+    declared = kept | (set(declared_paths) if declared_paths is not None else set())
+
+    # Step 2: the listed paths the node dropped, matched as a plaintext key is, and
+    # those the node no longer declares at all (an unknown key at a run)
+    listed = block['secure']
+    stripped = [
+        path
+        for path in listed
+        if isinstance(path, str)
+        and path not in declared
+        and (path in dropped or path.split('.')[-1] in dropped or declared_paths is not None)
+    ]
+    if not stripped:
+        return dict(config), []
+
+    # Step 3: the block goes whole unless a setting the node still declares is left in it
+    out = copy.deepcopy(dict(config))
+    remaining = [path for path in listed if path not in stripped]
+    if any(path in declared for path in remaining):
+        out['secureParameters'] = {**copy.deepcopy(dict(block)), 'secure': remaining}
+    else:
+        del out['secureParameters']
+    return out, stripped
+
+
+#: What a conversion says of the encrypted secrets it removed (``_strip_secure_paths``),
+#: naming the settings, never a value. The block went whole: nothing of it is stored.
+_SECURE_REMOVED = (
+    '{provider} no longer holds {keys}: make a {connection} connection with that key and choose it for this '
+    'node (Settings > Agent Connections), and rotate the key if this pipe was shared'
+)
+
+#: The same, when the block stays for a secret the node still has: the token cannot be
+#: rewritten here, so the old value stays in it until the engine encrypts the pipe again.
+_SECURE_KEPT = (
+    _SECURE_REMOVED + '. The old value stays, encrypted and unused, in the stored pipe until the pipe is saved again'
+)
+
+
+def _secure_notices(provider: str, connection: str, config: Mapping[str, Any], stripped: List[str]) -> List[str]:
+    """
+    The one notice for the encrypted secrets a component's conversion removed, or none.
+
+    Args:
+        provider: The component's provider.
+        connection: The connection type the node takes now (its service's
+            ``credentials.type``), else its provider.
+        config: The component's config after ``_strip_secure_paths``.
+        stripped: The paths it removed.
+
+    Returns:
+        ``[the notice]``, or ``[]`` when nothing was removed.
+    """
+    if not stripped:
+        return []
+    message = _SECURE_KEPT if 'secureParameters' in config else _SECURE_REMOVED
+    return [message.format(provider=provider, keys=', '.join(stripped), connection=connection)]
 
 
 #: What a path's first segment cannot hold to be derived as a scope name: a
@@ -1508,8 +1631,10 @@ class _Component:
             value = user[key]
             if not isinstance(value, dict) or not value:
                 continue
-            if key in COMBO_BLOCKS or key.split('.')[-1] in leaves or key in self.profiles:
-                continue  # a block with its own meaning: a deleted combo, an object/open-group leaf, a profile
+            if key in COMBO_BLOCKS or key.split('.')[-1] in leaves or key in self.profiles or key in OWNED_KEYS:
+                # A block with its own meaning: a deleted combo, an object/open-group leaf, a
+                # profile, or the engine's secureParameters, which is copied as stored
+                continue
             del user[key]
             for inner, inner_value in value.items():
                 dotted = f'{key}.{inner}'
@@ -1629,6 +1754,19 @@ class _Component:
         return choices
 
     # ---- place --------------------------------------------------------------
+
+    def secret_paths(self) -> Set[str]:
+        """The paths of every ``"secret": true`` setting the node's schema declares, root and branch alike."""
+        leaves = [*self.plan.root_leaves.values()]
+        leaves.extend(leaf for s in self.plan.selectors for branch in s.branches.values() for leaf in branch.values())
+        return {leaf.path for leaf in leaves if leaf.descriptor.get('secret') is True}
+
+    def declared_paths(self) -> Set[str]:
+        """The paths of every setting the node's schema declares, root and branch alike, secret or not, selectors too."""
+        leaves = [*self.plan.root_leaves.values()]
+        leaves.extend(leaf for s in self.plan.selectors for branch in s.branches.values() for leaf in branch.values())
+        # A selector is a setting too: a formerly encrypted one (a stored mode) keeps its value
+        return {leaf.path for leaf in leaves} | {selector.path for selector in self.plan.selectors}
 
     def _is_dropped(self, key: str, profile: Optional[str]) -> bool:
         short = key.split('.')[-1]
@@ -2257,21 +2395,41 @@ def convert_pipeline(
             continue
         # A dropped key that said where requests went is named, in either shape, never dropped silently
         notices = worker.notices(config)
+        # A dropped key the pipe holds encrypted goes from its secureParameters too, in every
+        # shape: the engine restores each listed path into the node's config at a run
+        secrets, declared = worker.secret_paths(), worker.declared_paths()
+        credentials = (raw or {}).get('credentials') if isinstance(raw, dict) else None
+        connection = credentials.get('type') if isinstance(credentials, dict) else None
+        connection = connection if isinstance(connection, str) and connection else provider
         less = worker.current_less_dropped(config)
         if less is not None:
             # Current but for keys the node dropped: they go, and nothing else changes
             kept, gone = less
+            kept, secured = _strip_secure_paths(kept, worker.dropped, secrets, declared)
             messages = [
-                f'removed {", ".join(gone)}, which {provider} no longer takes; the rest of its config is kept as written',
+                f'removed {", ".join([*gone, *secured])}, which {provider} no longer takes; '
+                'the rest of its config is kept as written',
                 *notices,
+                *_secure_notices(provider, connection, kept, secured),
             ]
             kept, pin_notes = _pinned(kept, worker, config)
             _settle(result, component, component_id, worker, kept, [*messages, *pin_notes])
             continue
         if not worker.is_old_shape(config):
-            # Current: only a scope read from its paths can change it. Its warn notices are
-            # noted as for any other config: legacy.warn reads current and old alike (R322)
-            _settle(result, component, component_id, worker, config, notices)
+            # Current: only a scope read from its paths, or a dropped key it holds encrypted,
+            # can change it. Its warn notices are noted as for any other config: legacy.warn
+            # reads current and old alike (R322)
+            current, secured = _strip_secure_paths(config, worker.dropped, secrets, declared)
+            messages = (
+                [
+                    f'removed {", ".join(secured)}, which {provider} no longer takes; '
+                    'the rest of its config is kept as written'
+                ]
+                if secured
+                else []
+            )
+            messages.extend([*notices, *_secure_notices(provider, connection, current, secured)])
+            _settle(result, component, component_id, worker, current, messages)
             continue
         converted = worker.convert(config)
         if worker.errors:
@@ -2280,8 +2438,15 @@ def convert_pipeline(
             for message in worker.errors:
                 _note(result.errors, component_id, message)
             continue
+        # The old block was copied as stored (OWNED_KEYS); its dropped keys go as the plaintext ones did,
+        # then the pin is read: the messages in one order, the pin's last as on every other path
+        converted, secured = _strip_secure_paths(converted, worker.dropped, secrets, declared)
+        messages = [*worker.warnings]
+        if secured:
+            messages.append(f'removed {", ".join(secured)}, which {provider} no longer takes')
+        messages.extend([*notices, *_secure_notices(provider, connection, converted, secured)])
         converted, pin_notes = _pinned(converted, worker, config)
-        _settle(result, component, component_id, worker, converted, [*worker.warnings, *notices, *pin_notes])
+        _settle(result, component, component_id, worker, converted, [*messages, *pin_notes])
 
     # The names: filled in a converted pipeline, reported otherwise
     if pipeline_nameless:

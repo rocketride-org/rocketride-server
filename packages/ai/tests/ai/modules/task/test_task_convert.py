@@ -36,11 +36,13 @@ import importlib.util
 import json
 import subprocess
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 import rocketlib
 from rocketlib import resolveConfig
 
+from ai.common import node_config
 from ai.modules.task import task_convert
 from ai.modules.task.task_convert import PROFILE_METADATA, convert_pipeline
 
@@ -2447,6 +2449,34 @@ def test_a_converted_pipeline_says_which_node_lost_its_endpoint_key():
     assert noted and noted[0]['id'] == 'chunker_1'
 
 
+def test_a_pin_note_and_a_secure_notice_both_come_through_the_pin_note_last():
+    """
+    A conversion that strips an encrypted secret and keeps no endpoint key says both, in one order.
+
+    The secure block's dropped key goes with its "removed" line and notice (#3761), and the pin's note follows them
+    (#3745), as on every conversion path: the pin is read from the config once its secrets are settled.
+    """
+    raw = {**RAW, 'legacy': {**LEGACY, 'dropped': [*LEGACY['dropped'], 'apikey'], 'stateKey': S3_RULE}}
+
+    def with_rule(provider):
+        return (SCHEMA, raw) if provider == 'chunker' else lookup(provider)
+
+    stored = {
+        'parameters': {'url': 'https://{=secretAccessKey}'},
+        'secureParameters': {'secure': ['apikey'], 'token': 'dGVzdA=='},  # gitleaks:allow
+    }
+    result = convert_pipeline(pipe(stored), with_rule)
+
+    converted = config_of(result)
+    assert 'secureParameters' not in converted and 'stateKey' not in converted
+    messages = [w['message'] for w in result.warnings if w['id'] == 'chunker_1']
+    removed = next(i for i, m in enumerate(messages) if m.startswith('removed') and 'apikey' in m)
+    secure = next(i for i, m in enumerate(messages) if 'no longer holds apikey' in m)
+    pin = next(i for i, m in enumerate(messages) if 'parameters.url' in m and 'scans its store in full once' in m)
+    assert removed < secure < pin
+    assert pin == len(messages) - 1
+
+
 def test_an_old_url_set_from_a_variable_keeps_its_key_for_a_run_to_derive():
     """
     A url set from a ${ROCKETRIDE_*} variable keeps its pin, the variable kept for a run to fill (the parity ruling).
@@ -2522,3 +2552,453 @@ def test_the_well_formed_check_names_a_bad_state_key_rule():
     assert any('requires is not a list' in problem for problem in problems)
     assert any('{=secretAccessKey} is no plain field' in problem for problem in problems)
     assert _state_key_rule_problems('x.json', {'stateKey': S3_RULE}, service) == []
+
+
+# =============================================================================
+# A dropped key the pipe holds encrypted (secureParameters, D20/D22)
+#
+# The engine's encrypt moves every "secret": true value into the config's
+# secureParameters block and its decrypt restores every path the block lists
+# before the node starts, so a key dropped while a pipe held it encrypted came
+# back at the run. These run the real engine round trip: the block is written
+# by validatePipeline (the encrypt) and read back by resolveSecureParameters
+# (the decrypt a start runs), over node schemas compiled from this tree's own
+# services files, so they hold whatever catalog the engine was started with.
+# =============================================================================
+
+#: What the shipped definitions are compiled under: a name of their own, so a catalog that
+#: serves another tree's definition of the same node is never asked.
+_MIRROR = '_convert_mirror'
+
+
+def _service_files() -> dict:
+    """Every shipped services file, by the provider its ``protocol`` names."""
+    strip_jsonc = _strip_jsonc()
+    found = {}
+    for path in sorted((REPO / 'nodes' / 'src' / 'nodes').glob('*/services*.json')):
+        service = json.loads(strip_jsonc(path.read_text(encoding='utf-8')))
+        protocol = service.get('protocol') if isinstance(service, dict) else None
+        if isinstance(protocol, str) and protocol.endswith('://'):
+            found[protocol[: -len('://')]] = service
+    return found
+
+
+def _renamed_back(props, mirror: str, name: str) -> None:
+    """Give a compiled constant the node's own name back where the mirror's name was stamped (``type``)."""
+    for prop in props if isinstance(props, list) else []:
+        if not isinstance(prop, dict):
+            continue
+        if prop.get('type') == 'constant' and prop.get('default') == mirror:
+            prop['default'] = name
+        _renamed_back(prop.get('properties'), mirror, name)
+        for body in (prop.get('enum') or {}).values() if isinstance(prop.get('enum'), dict) else []:
+            _renamed_back(body.get('properties') if isinstance(body, dict) else None, mirror, name)
+
+
+def _compiled(services: dict) -> dict:
+    """
+    The resolved schema of each shipped services file, as the engine compiles it.
+
+    Args:
+        services: ``provider -> services file`` (``_service_files``).
+
+    Returns:
+        ``provider -> (resolved schema, the services file)``, the pair the converter's lookup gives.
+    """
+    mirrors = []
+    for name, service in services.items():
+        mirror = {key: value for key, value in service.items() if key not in ('icon', 'credentials')}
+        mirror['protocol'] = f'{name}{_MIRROR}://'
+        mirrors.append(mirror)
+    listed = rocketlib.IJson.toDict(rocketlib.getServiceDefinitions(mirrors, True))['services']
+    compiled = {}
+    for name, service in services.items():
+        entry = listed[f'{name}{_MIRROR}']
+        schema = {key: entry[key] for key in ('properties', 'params', 'capabilities') if key in entry}
+        _renamed_back(schema.get('properties'), f'{name}{_MIRROR}', name)
+        compiled[name] = (schema, service)
+    return compiled
+
+
+def _shipped(provider: str):
+    """``(resolved schema, services file)`` of one shipped node, compiled from this tree's file."""
+    return _compiled({provider: _service_files()[provider]})[provider]
+
+
+def _sealed(values: dict) -> dict:
+    """
+    The ``secureParameters`` block the engine's encrypt writes for ``values``, each a ``"secret": true`` setting.
+
+    The node before its conversion, as far as the encrypt reads it: every key
+    a secret at its own path, the path it is registered and listed by.
+    """
+    service = {
+        'title': 'Sealed',
+        'protocol': 'convert_sealed://',
+        'classType': ['data'],
+        'capabilities': [],
+        'register': 'filter',
+        'node': 'python',
+        'path': 'nodes.tool_notion',
+        'prefix': 'convert_sealed',
+        'lanes': {},
+        'propertyDefinitions': {
+            f'convert_sealed.{key}': {'type': 'string', 'title': key, 'secret': True} for key in values
+        },
+        'properties': [f'convert_sealed.{key}' for key in values],
+    }
+    component = {'id': 'c1', 'provider': 'convert_sealed', 'config': dict(values)}
+    validated = rocketlib.IJson.toDict(rocketlib.validatePipeline({'component': component}, [service]))
+    block = validated['component']['config']['secureParameters']
+    assert sorted(block['secure']) == sorted(values) and block['token'], 'the engine encrypted every key'
+    return block
+
+
+def _at_start(provider: str, config: dict) -> dict:
+    """The node's raw config at a run: the engine's decrypt, which restores every path the block lists."""
+    pipeline = {'components': [{'id': 'c1', 'provider': provider, 'config': copy.deepcopy(config)}]}
+    return rocketlib.IJson.toDict(rocketlib.resolveSecureParameters(pipeline))['components'][0]['config']
+
+
+def _converted(provider: str, config: dict):
+    """The conversion of a one-component pipe of ``provider`` storing ``config``, by its shipped definition."""
+    schema, service = _shipped(provider)
+    result = convert_pipeline(pipe(config, provider=provider), lambda name: (schema, service))
+    return result, config_of(result)
+
+
+#: What landing_ai_extract requires beside its key.
+SCHEMA_FILE = '{"type":"object","properties":{"total":{"type":"number"}}}'
+
+#: The notice a component gets when the whole block went.
+LANDING_NOTICE = (
+    'landing_ai_extract no longer holds api_key: make a landing_ai connection with that key and choose it for '
+    'this node (Settings > Agent Connections), and rotate the key if this pipe was shared'
+)
+
+
+def test_a_landing_ai_pipe_saved_with_its_key_encrypted_breaks_at_start_until_converted():
+    """landing_ai reads self.config: the restored key was an unknown config key, and the pipe failed to start."""
+    schema, _ = _shipped('landing_ai_extract')
+    stored = {'schema_file': SCHEMA_FILE, 'secureParameters': _sealed({'api_key': 'sk-landing-OLD'})}
+    # Before: the block resolves as written, so nothing dropped the key; the decrypt restores it
+    assert _resolves_as_written(schema, stored)
+    with pytest.raises(rocketlib.ConfigError, match='unknown config key "api_key"'):
+        resolveConfig(schema, _at_start('landing_ai_extract', stored))
+
+    result, config = _converted('landing_ai_extract', stored)
+
+    assert not result.errors and result.touched
+    assert config == {'schema_file': SCHEMA_FILE}, 'the whole block went: no other secret is left in it'
+    assert [w['message'] for w in result.warnings] == [
+        'removed api_key, which landing_ai_extract no longer takes; the rest of its config is kept as written',
+        LANDING_NOTICE,
+    ]
+    # After: nothing to restore, and the node's own resolve accepts it
+    assert _at_start('landing_ai_extract', config) == config
+    assert dict(resolveConfig(schema, _at_start('landing_ai_extract', config)))['schema_file'] == SCHEMA_FILE
+    assert 'sk-landing-OLD' not in json.dumps(result.as_body())
+
+
+def _resolves_as_written(schema, config) -> bool:
+    """Whether the resolver accepts ``config`` as stored (it skips the secureParameters block)."""
+    return task_convert._resolves(schema, config) is None
+
+
+def test_an_old_shape_landing_ai_pipe_loses_its_encrypted_key_too():
+    """The old profile shape converts the old way, and the block it carried is stripped as the current one is."""
+    stored = {'profile': 'default', 'secureParameters': _sealed({'api_key': 'sk-landing-OLD'})}
+    result, config = _converted('landing_ai_extract', stored)
+
+    assert not result.errors and result.touched
+    assert 'secureParameters' not in config and config['schema_file'].startswith('{"type":"object"')
+    messages = [w['message'] for w in result.warnings]
+    assert 'removed api_key, which landing_ai_extract no longer takes' in messages
+    assert messages[-1] == LANDING_NOTICE
+    assert _at_start('landing_ai_extract', config) == config
+
+
+def test_a_notion_pipe_saved_with_its_key_encrypted_no_longer_hands_it_to_the_node():
+    """tool_notion never reads self.config: the restored key sat in its raw config, unchecked, at every run."""
+    stored = {'secureParameters': _sealed({'apikey': 'secret_notion-OLD'})}
+    # Before: the decrypt puts the old secret into the config the node is handed
+    assert _at_start('tool_notion', stored) == {'apikey': 'secret_notion-OLD'}
+
+    result, config = _converted('tool_notion', stored)
+
+    assert not result.errors and result.touched
+    assert config == {}
+    assert [w['message'] for w in result.warnings] == [
+        'removed apikey, which tool_notion no longer takes; the rest of its config is kept as written',
+        'tool_notion no longer holds apikey: make a notion connection with that key and choose it for this node '
+        '(Settings > Agent Connections), and rotate the key if this pipe was shared',
+    ]
+    assert _at_start('tool_notion', config) == {}, 'nothing is decrypted into the node'
+    assert 'secret_notion-OLD' not in json.dumps(result.as_body())
+
+
+#: A node with two secrets, one of them dropped: its block must stay for the other.
+KEPT_SCHEMA = {
+    'capabilities': 0,
+    'params': [],
+    'properties': [
+        {'name': 'host', 'path': 'host', 'type': 'string'},
+        {'name': 'password', 'path': 'password', 'type': 'string', 'secret': True},
+    ],
+}
+KEPT_RAW = {'title': 'Kept', 'credentials': {'type': 'kept'}, 'legacy': {'dropped': ['apikey']}}
+
+
+def test_a_block_that_still_holds_a_secret_the_node_has_keeps_it_and_loses_only_the_dropped_path():
+    stored = {'host': 'h', 'secureParameters': _sealed({'apikey': 'sk-kept-OLD', 'password': 'pw-current'})}
+
+    result = convert_pipeline(pipe(stored, provider='kept'), lambda name: (KEPT_SCHEMA, KEPT_RAW))
+    config = config_of(result)
+
+    assert not result.errors and result.touched
+    assert config['secureParameters']['secure'] == ['password']
+    assert config['secureParameters']['token'] == stored['secureParameters']['token'], 'ciphertext is never rewritten'
+    assert [w['message'] for w in result.warnings] == [
+        'removed apikey, which kept no longer takes; the rest of its config is kept as written',
+        'kept no longer holds apikey: make a kept connection with that key and choose it for this node '
+        '(Settings > Agent Connections), and rotate the key if this pipe was shared. The old value stays, '
+        'encrypted and unused, in the stored pipe until the pipe is saved again',
+    ]
+    # Only the secret the node still has is restored, and the node's resolve accepts it
+    restored = _at_start('kept', config)
+    assert restored == {'host': 'h', 'password': 'pw-current'}
+    assert dict(resolveConfig(KEPT_SCHEMA, restored))['password'] == 'pw-current'
+    # Converting again changes nothing
+    again = convert_pipeline(result.pipeline, lambda name: (KEPT_SCHEMA, KEPT_RAW))
+    assert not again.touched and not again.warnings
+
+
+def test_a_listed_path_the_node_still_declares_secret_is_never_stripped():
+    # "password" is dropped by its short name elsewhere, yet the schema still declares it secret here
+    config = {'secureParameters': {'secure': ['password', 'old.apikey'], 'token': 't'}}
+    out, stripped = task_convert._strip_secure_paths(config, ['password', 'apikey'], {'password'})
+    assert stripped == ['old.apikey'] and out['secureParameters'] == {'secure': ['password'], 'token': 't'}
+    # A malformed block, or none, is left alone
+    for config in ({}, {'secureParameters': 'x'}, {'secureParameters': {'secure': 'apikey', 'token': 't'}}):
+        assert task_convert._strip_secure_paths(config, ['apikey'], set()) == (config, [])
+
+
+def test_a_formerly_secret_setting_the_node_still_declares_keeps_the_block_and_its_value():
+    """
+    A setting the node still declares but no longer marks secret keeps its encrypted value: the block stays.
+
+    Only the dropped key leaves the list; with no secret left, the block must still stay, or the
+    still-declared setting would lose its value silently.
+    """
+    config = {'secureParameters': {'secure': ['apikey', 'region'], 'token': 't'}}
+    out, stripped = task_convert._strip_secure_paths(config, ['apikey'], set(), {'region', 'host'})
+    assert stripped == ['apikey']
+    assert out['secureParameters'] == {'secure': ['region'], 'token': 't'}
+
+
+def test_a_formerly_encrypted_selector_keeps_its_value():
+    """
+    A selector is a setting the node declares: an encrypted stored mode (remote) stays listed, never stripped.
+
+    Stripping it would make the run use the selector's default (local) in place of the mode the pipe chose.
+    """
+    schema = {
+        'capabilities': 0,
+        'params': [],
+        'properties': [
+            {
+                'name': 'mode',
+                'path': 'mode',
+                'type': 'string',
+                'default': 'local',
+                'enum': {
+                    'local': {'properties': []},
+                    'remote': {'properties': [{'name': 'host', 'path': 'remote.host', 'type': 'string'}]},
+                },
+            }
+        ],
+    }
+    raw = {'title': 'Fixture', 'legacy': {'dropped': ['apikey']}}
+    stored = {'secureParameters': {'secure': ['mode', 'apikey'], 'token': 'dGVzdA=='}}  # gitleaks:allow
+    result = convert_pipeline(
+        pipe(stored, provider='fixture_mode'), lambda p: (schema, raw) if p == 'fixture_mode' else (None, None)
+    )
+
+    assert result.errors == []
+    assert config_of(result)['secureParameters'] == {'secure': ['mode'], 'token': 'dGVzdA=='}  # gitleaks:allow
+
+
+@pytest.mark.parametrize('entry', [{}, None, 3, ''])
+def test_a_malformed_secure_list_is_left_as_stored(entry):
+    """A list with an entry that is no path is the engine's to diagnose: the converter neither raises nor rewrites."""
+    config = {'secureParameters': {'secure': ['apikey', entry], 'token': 't'}}
+    assert task_convert._strip_secure_paths(config, ['apikey'], set(), {'host'}) == (config, [])
+
+
+def test_a_listed_path_the_node_no_longer_declares_goes_and_is_named():
+    """A listed path neither declared nor dropped would be an unknown key at a run: it goes, named with the dropped."""
+    config = {'secureParameters': {'secure': ['apikey', 'ghost.key'], 'token': 't'}}
+    out, stripped = task_convert._strip_secure_paths(config, ['apikey'], set(), {'host'})
+    assert stripped == ['apikey', 'ghost.key']
+    assert 'secureParameters' not in out
+    # With a still-declared setting listed beside it, the block stays without the unknown path
+    config = {'secureParameters': {'secure': ['ghost.key', 'region'], 'token': 't'}}
+    out, stripped = task_convert._strip_secure_paths(config, [], set(), {'region'})
+    assert stripped == ['ghost.key'] and out['secureParameters'] == {'secure': ['region'], 'token': 't'}
+
+
+def test_every_shipped_dropped_key_held_encrypted_is_stripped():
+    """
+    Every key a shipped node drops may have been a secret before its conversion: none may stay listed.
+
+    For each services file with ``legacy.dropped``, each dropped key (bare, and
+    in the old default profile's block) is listed in a stored block the engine
+    sealed; the converted config lists none of them, unless the node still
+    declares that path secret.
+    """
+    services = {
+        name: service
+        for name, service in _service_files().items()
+        if isinstance(service.get('legacy'), dict) and service['legacy'].get('dropped')
+    }
+    compiled = _compiled(services)
+    problems = []
+    for name, (schema, service) in sorted(compiled.items()):
+        legacy = service['legacy']
+        kept = task_convert._Component(name, name, schema, legacy).secret_paths()
+        paths = set()
+        for key in legacy['dropped']:
+            if not isinstance(key, str):
+                continue
+            paths.add(key)
+            if '.' not in key and isinstance(legacy.get('default'), str):
+                paths.add(f'{legacy["default"]}.{key}')
+        paths -= kept
+        if not paths:
+            continue
+        stored = {'secureParameters': {'secure': sorted(paths), 'token': 'sealed'}}
+        result = convert_pipeline(pipe(stored, provider=name), lambda provider: (schema, service))
+        left = (config_of(result).get('secureParameters') or {}).get('secure') or []
+        if result.errors or set(left) & paths:
+            problems.append(f'{name}: errors {result.errors}, still listed {sorted(set(left) & paths)}')
+    assert len(compiled) > 50, 'the shipped nodes with dropped keys were read'
+    assert problems == []
+
+
+#: The key a landing_ai pipe stored before the node's conversion, which no reply may ever hold.
+LANDING_KEY = 'sk-landing-PLAINTEXT-7f3a'
+
+
+def _landing_doors(monkeypatch):
+    """
+    The server's doors reading landing_ai_extract by this tree's definition: converter, resolver, credentials, engine.
+
+    The engine is handed the definition as a custom service only when its own
+    catalog does not carry the node (a custom service may not repeat one).
+    """
+    from ai.modules.task import node_store
+    from ai.modules.task.commands import cmd_misc
+
+    schema, service = _shipped('landing_ai_extract')
+    carried = rocketlib.getServiceSchema('landing_ai_extract') is not None
+
+    def lookup(provider):
+        return (schema, service) if provider == 'landing_ai_extract' else (None, None)
+
+    base = rocketlib.getServiceDefinition
+    monkeypatch.setattr(task_convert, 'default_schema_lookup', lookup)
+    monkeypatch.setattr(cmd_misc, 'node_schema', lambda provider: lookup(provider)[0])
+    monkeypatch.setattr(node_config, 'node_schema', lambda provider: lookup(provider)[0])
+    monkeypatch.setattr(
+        rocketlib,
+        'getServiceDefinition',
+        lambda provider: copy.deepcopy(service) if provider == 'landing_ai_extract' else base(provider),
+    )
+    mirror = {key: value for key, value in service.items() if key not in ('icon', 'credentials')}
+    monkeypatch.setattr(node_store, 'custom', lambda: [] if carried else [copy.deepcopy(mirror)])
+
+
+def _landing_stored() -> dict:
+    """A landing_ai pipe as it was saved before the conversion: its key in the engine's sealed block."""
+    config = {'schema_file': SCHEMA_FILE, 'secureParameters': _sealed({'api_key': LANDING_KEY})}
+    return {
+        'name': 'Extract',
+        'project_id': 'extract',
+        'components': [{'id': 'extract_1', 'provider': 'landing_ai_extract', 'name': 'Extract', 'config': config}],
+    }
+
+
+async def _validated(pipeline: dict) -> dict:
+    """The body rrext_validate answers for ``pipeline``, through the handler itself (no session: no keyring)."""
+    from ai.modules.task.commands.cmd_misc import MiscCommands
+
+    conn = MiscCommands.__new__(MiscCommands)
+    conn._account_info = None
+    conn._server = MagicMock()
+    conn._connection_id = 1
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: {'type': 'response', 'body': body})
+    conn.debug_message = MagicMock()
+    conn.verify_permission = MagicMock()
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': copy.deepcopy(pipeline)}})
+    return reply['body']
+
+
+@pytest.mark.asyncio
+async def test_validate_never_answers_a_stored_pipes_dropped_key_in_plaintext(monkeypatch):
+    """
+    The validate door converts before the engine's round trip (decrypt, validate, encrypt).
+
+    The decrypt restores every listed path and the encrypt seals only what the
+    node still marks secret, so a dropped key left in the block came back in
+    plain text in the reply; converted first, nothing of it is there.
+    """
+    _landing_doors(monkeypatch)
+    stored = _landing_stored()
+
+    body = await _validated(stored)
+
+    assert LANDING_KEY not in json.dumps(body), 'the stored key is nowhere in the reply'
+    # The engine's echo of what it validated: its encrypt may write a block of its own, never listing the key
+    converted = body['converted']['components'][0]['config']
+    assert 'api_key' not in converted and 'api_key' not in (converted.get('secureParameters') or {}).get('secure', [])
+    assert LANDING_NOTICE in [entry['message'] for entry in body['conversion']]
+    # Answered as a pipe saved after the conversion is: the same errors, none of them the key's
+    fresh = copy.deepcopy(stored)
+    fresh['components'][0]['config'] = {'schema_file': SCHEMA_FILE}
+    assert body.get('errors') == (await _validated(fresh)).get('errors')
+
+    # The same reply with the block carried as stored (the converter before this fix): the key in plain text
+    monkeypatch.setattr(task_convert, '_strip_secure_paths', lambda config, *rules: (dict(config), []))
+    assert LANDING_KEY in json.dumps(await _validated(stored)), 'the round trip this guards against'
+
+
+@pytest.mark.asyncio
+async def test_a_stored_pipe_with_its_dropped_key_encrypted_validates_and_starts(monkeypatch):
+    """The doors in a start's order: conversion, the config and credential checks, the decrypt, the node's resolve."""
+    from ai.modules.task.task_credentials import check_credentials
+    from ai.modules.task.task_server import _require_converted
+
+    from ai.modules.task.commands import cmd_misc
+
+    _landing_doors(monkeypatch)
+    stored = _landing_stored()
+    # As stored, the decrypt restores the key and the node's resolve refuses it: the start failed
+    raw = rocketlib.IJson.toDict(rocketlib.resolveSecureParameters(copy.deepcopy(stored)))
+    with pytest.raises(rocketlib.ConfigError, match='unknown config key "api_key"'):
+        node_config.resolve_node_config('landing_ai_extract', raw['components'][0]['config'])
+
+    # The start door's conversion; the validate door's config and credential checks on what it gives
+    started = _require_converted(copy.deepcopy(stored))
+    components = started.pipeline['components']
+    assert started.touched and components[0]['config'] == {'schema_file': SCHEMA_FILE}
+    assert cmd_misc._config_errors(components) == []
+    # The credential checks read the node's credentials block, never the config's: the converted
+    # pipe is checked exactly as one saved after the conversion (with no block) is
+    fresh = [{**components[0], 'config': {'schema_file': SCHEMA_FILE}}]
+    assert (await check_credentials(components)).errors == (await check_credentials(fresh)).errors
+
+    # What the engine runs: nothing to restore, and the node's own resolve accepts it
+    run = rocketlib.IJson.toDict(rocketlib.resolveSecureParameters(copy.deepcopy(started.pipeline)))
+    config = run['components'][0]['config']
+    assert config == {'schema_file': SCHEMA_FILE}
+    assert node_config.resolve_node_config('landing_ai_extract', config)['schema_file'] == SCHEMA_FILE
