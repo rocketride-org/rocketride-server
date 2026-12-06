@@ -24,59 +24,73 @@
 """
 GoHighLevel tool node - global (shared) state.
 
-Reads the sub-account Private Integration Token and the location id it is scoped to
-from the resolved node config. The read-only flag, the published tool groups and the
-raw-request switch are each call's settings (``GoHighLevelToolsBase._options``).
+Holds the control's session on the node's GoHighLevel connection and the location id
+the connection's token is scoped to (a field of the node's). The read-only flag, the
+published tool groups and the raw-request switch are each call's settings
+(``GoHighLevelToolsBase._options``).
 """
 
 from __future__ import annotations
 
-from rocketlib import IGlobalBase, warning
+from typing import Any
 
-
-#: Every Private Integration Token observed so far carries this prefix. It is not a
-#: documented guarantee, so a token without it is warned about and still used.
-TOKEN_PREFIX = 'pit-'
+from rocketlib import IGlobalBase
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_gohighlevel."""
+    """
+    Global state for tool_gohighlevel.
 
-    token: str = ''
+    The node holds no token: its service declares a ``gohighlevel`` credential, so the
+    server resolves the connection its caller's levels chose, and the session reaches
+    GoHighLevel through the egress proxy, which writes the connection's Private
+    Integration Token into each request.
+    """
+
+    #: The control's ``requests`` session at the egress proxy (it sends nowhere else).
+    session: Any = None
+
+    #: GoHighLevel's API at the proxy: the connection's URL, under which every path is addressed.
+    base_url: str = ''
+
     location_id: str = ''
 
     def beginGlobal(self) -> None:
-        """Read the resolved node config and fail early when the node cannot reach an account.
+        """Read the location id, then build the control's session on the node's connection.
 
-        The schema requires the token and the location id (the token is opaque, so the
-        location cannot be derived from it, and without a location id GoHighLevel
-        answers 403 with a message that blames the token). The tool surface and the
-        write gate are each call's settings, read by the instance.
+        The schema requires the location id (the token is opaque, so the location cannot
+        be derived from it, and without a location id GoHighLevel answers 403 with a
+        message that blames the token). The tool surface and the write gate are each
+        call's settings, read by the instance.
 
         Raises:
-            Exception: If the token or the location id is blank after stripping.
+            Exception: If the location id is blank after stripping.
+            GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         from depends import load_depends
 
         load_depends(__file__)
 
-        cfg = self.config
-        # The token reaches the node through its config (a ${ROCKETRIDE_GOHIGHLEVEL_TOKEN}
-        # reference resolved per call)
-        self.token = str(cfg.privateIntegrationToken or '').strip()
-        self.location_id = str(cfg.locationId or '').strip()
+        # Imported here: the stubbed unit suite imports this module without the engine's packages
+        from ai.egress.sdk import sdk_requests_session
 
-        if not self.token:
-            raise Exception('tool_gohighlevel: privateIntegrationToken is required')
-        if not self.token.startswith(TOKEN_PREFIX):
-            warning(
-                'tool_gohighlevel: privateIntegrationToken does not start with "pit-": agency tokens, OAuth access '
-                'tokens and v1 API keys are not accepted by this node'
-            )
+        self.location_id = str(self.config.locationId or '').strip()
         if not self.location_id:
-            raise Exception('tool_gohighlevel: locationId is required (the sub-account this token is scoped to)')
+            raise Exception(
+                "tool_gohighlevel: locationId is required (the sub-account the connection's token is scoped to)"
+            )
+
+        # The connection's URL and label at the proxy; no token is in either
+        credential = self.server.credential()
+        self.base_url = credential.url
+        # The session sends to the proxy's origin only, adds the label and the engine's
+        # token to each request, and raises the proxy's own refusal in its words
+        self.session = sdk_requests_session(credential)
 
     def endGlobal(self) -> None:
-        """Release shared state, wiping the credential."""
-        self.token = ''
+        """Close the control's session and let it go."""
+        session, self.session = self.session, None
+        self.base_url = ''
         self.location_id = ''
+        if session is not None:
+            session.close()

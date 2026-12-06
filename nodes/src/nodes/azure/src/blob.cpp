@@ -137,6 +137,11 @@ public:
         const Azure::Core::Context &context) const override {
         request.SetHeader(egress::CredentialHeader, m_label);
         request.SetHeader(egress::EngineHeader, m_token);
+
+        // The binding the request is made for, read as it is sent (R396):
+        // the one current on this thread; NoBinding for engine-level work,
+        // so the request always names a binding part (it is hooked)
+        request.SetHeader(egress::BindingHeader, egress::sentBinding());
         auto response = next.Send(request, context);
 
         // A failure the SDK cannot read as a storage error must not become

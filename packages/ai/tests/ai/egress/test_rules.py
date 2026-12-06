@@ -70,7 +70,7 @@ from ai.egress.rules import (
     usable_target,
 )
 
-GET, POST, PUT, DELETE, HEAD = 'GET', 'POST', 'PUT', 'DELETE', 'HEAD'
+GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS = 'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'
 
 #: The shared credential types, the file the engine parses: the qdrant rules tested here are its own.
 SHARED_TYPES = Path(__file__).resolve().parents[5] / 'nodes' / 'src' / 'nodes' / 'core' / 'services.credentials.json'
@@ -1191,19 +1191,22 @@ API_KEY_TOOLS = {
     ),
     'twelvelabs': (
         [
-            (POST, '/v1.3/indexes', ''),
-            (POST, '/v1.3/tasks', ''),
+            (POST, '/v1.3/assets', ''),
             (POST, '/v1.3/analyze', ''),
-            (GET, '/v1.3/tasks/6634d4b8', ''),
-            (DELETE, '/v1.3/indexes/6634d4b8', ''),
+            (GET, '/v1.3/assets/6634d4b8', ''),
+            (DELETE, '/v1.3/assets/6634d4b8', ''),
         ],
         [
-            (GET, '/v1.3/indexes'),
-            (GET, '/v1.3/indexes/x'),
-            (DELETE, '/v1.3/tasks/x'),
+            # the index and task calls the node no longer makes (R305)
+            (POST, '/v1.3/indexes'),
+            (POST, '/v1.3/tasks'),
+            (GET, '/v1.3/tasks/6634d4b8'),
+            (DELETE, '/v1.3/indexes/6634d4b8'),
+            (GET, '/v1.3/assets'),
+            (PUT, '/v1.3/assets/x'),
             (POST, '/v1.3/search'),
-            (POST, '/v1x3/tasks'),  # the version's "." is a dot, never "any character"
-            (POST, '/v1.2/tasks'),
+            (POST, '/v1x3/assets'),  # the version's "." is a dot, never "any character"
+            (POST, '/v1.2/assets'),
         ],
     ),
     'bland': (
@@ -1217,6 +1220,136 @@ API_KEY_TOOLS = {
     'v0': (
         [(POST, '/v1/chats', ''), (POST, '/v1/chats/abc/messages', '')],
         [(GET, '/v1/chats'), (GET, '/v1/chats/abc'), (DELETE, '/v1/chats/abc'), (POST, '/v1/projects')],
+    ),
+    # 342's conversions: each node's calls, and the neighbours its rules refuse
+    'deepl': (
+        [(POST, '/v2/translate', ''), (POST, '/v2/write/rephrase', '')],
+        [
+            (GET, '/v2/translate'),
+            (POST, '/v2/translate/'),
+            (POST, '/v2/document'),
+            (POST, '/v2/glossaries'),
+            (GET, '/v2/usage'),
+            (POST, '/v2/write'),
+            (POST, '/v2/write/rephrase/x'),
+            (POST, '/v1/translate'),
+        ],
+    ),
+    'landing_ai': (
+        [(POST, '/v1/ade/parse', ''), (POST, '/v1/ade/extract', '')],
+        [
+            (GET, '/v1/ade/parse'),
+            (POST, '/v1/ade/parse/jobs'),
+            (GET, '/v1/ade/parse/jobs/j-1'),
+            (POST, '/v1/ade/split'),
+            (POST, '/v1/tools/agentic-document-analysis'),
+            (POST, '/v2/ade/parse'),
+        ],
+    ),
+    'llamaparse': (
+        [
+            (POST, '/api/parsing/upload', ''),
+            (GET, '/api/parsing/job/j-1', ''),
+            (GET, '/api/parsing/job/j-1/result/text', ''),
+            (GET, '/api/parsing/job/j-1/result/markdown', ''),
+            (GET, '/api/parsing/job/j-1/result/json', ''),
+            (GET, '/api/parsing/job/j-1/result/structured', ''),
+        ],
+        [
+            (GET, '/api/parsing/upload'),
+            (POST, '/api/parsing/job/j-1'),
+            (DELETE, '/api/parsing/job/j-1'),
+            (GET, '/api/parsing/job/j-1/details'),
+            (GET, '/api/parsing/job/j-1/result/raw'),
+            (GET, '/api/parsing/job/j-1/result/image/page-1.png'),
+            (GET, '/api/parsing/job'),
+            (GET, '/api/v1/projects'),
+            (POST, '/api/v1/files'),
+        ],
+    ),
+    'notion': (
+        [
+            (POST, '/v1/search', ''),
+            (GET, '/v1/databases/d-1', ''),
+            (GET, '/v1/data_sources/ds-1', ''),
+            (POST, '/v1/data_sources/ds-1/query', ''),
+            (GET, '/v1/pages/p-1', ''),
+            (POST, '/v1/pages', ''),
+            (PATCH, '/v1/pages/p-1', ''),
+            (GET, '/v1/blocks/b-1/children', 'page_size=100&start_cursor=c-1'),
+            (PATCH, '/v1/blocks/b-1/children', ''),
+        ],
+        [
+            (GET, '/v1/search'),
+            # the query endpoint the data sources replaced
+            (POST, '/v1/databases/d-1/query'),
+            (PATCH, '/v1/databases/d-1'),
+            (DELETE, '/v1/pages/p-1'),
+            (GET, '/v1/pages'),
+            (GET, '/v1/pages/p-1/properties/title'),
+            (GET, '/v1/blocks/b-1'),
+            (DELETE, '/v1/blocks/b-1'),
+            (POST, '/v1/blocks/b-1/children'),
+            (GET, '/v1/users'),
+            (POST, '/v1/comments'),
+            (GET, '/v2/pages/p-1'),
+        ],
+    ),
+    # the raw request tool: every path on the API, by every method the API takes and no other
+    'gohighlevel': (
+        [
+            (GET, '/contacts/c-1', ''),
+            (GET, '/contacts/', 'locationId=l-1&limit=20'),
+            (HEAD, '/contacts/c-1', ''),
+            (POST, '/contacts/', ''),
+            (PUT, '/contacts/c-1', ''),
+            (PATCH, '/opportunities/o-1', ''),
+            (DELETE, '/contacts/c-1/tags', ''),
+            (GET, '/', ''),
+        ],
+        [(OPTIONS, '/contacts/c-1'), ('TRACE', '/contacts/c-1'), (GET, 'contacts/c-1')],
+    ),
+    'cognee': (
+        [
+            (POST, '/api/v1/remember', ''),
+            (POST, '/api/v1/recall', ''),
+            (GET, '/api/v1/datasets', ''),
+            (GET, '/api/v1/datasets/status', 'dataset=d-1&pipeline=cognify_pipeline'),
+        ],
+        [
+            (GET, '/api/v1/remember'),
+            (GET, '/api/v1/recall'),
+            (POST, '/api/v1/add'),
+            (POST, '/api/v1/cognify'),
+            (POST, '/api/v1/search'),
+            (POST, '/api/v1/datasets'),
+            (DELETE, '/api/v1/datasets'),
+            (DELETE, '/api/v1/datasets/d-1'),
+            (GET, '/api/v1/datasets/d-1/data'),
+            # its status with no pipeline named: the rule's query names the cognify pipeline
+            (GET, '/api/v1/datasets/status'),
+            (GET, '/api/v1/users/me'),
+            (POST, '/api/v2/recall'),
+        ],
+    ),
+    'xtrace': (
+        [
+            (POST, '/v1/memories', ''),
+            (POST, '/v1/memories', 'wait=true'),
+            (POST, '/v1/memories/search', ''),
+            (GET, '/v1/memories/jobs/j-1', ''),
+        ],
+        [
+            (GET, '/v1/memories'),
+            (GET, '/v1/memories/m-1'),
+            (DELETE, '/v1/memories/m-1'),
+            (GET, '/v1/memories/search'),
+            (GET, '/v1/memories/jobs'),
+            (POST, '/v1/memories/jobs/j-1'),
+            (DELETE, '/v1/memories/jobs/j-1'),
+            (GET, '/v1/orgs'),
+            (POST, '/v2/memories'),
+        ],
     ),
 }
 
@@ -1249,7 +1382,12 @@ def test_an_api_key_tool_type_refuses_a_path_or_method_it_does_not_list(name, me
         ('v0', POST, '/v1/chats/../messages'),
         ('bland', GET, '/v1/calls/..'),
         ('apify', GET, '/v2/actors/%2e%2e'),
-        ('twelvelabs', GET, '/v1.3/tasks/.'),
+        ('twelvelabs', GET, '/v1.3/assets/.'),
+        ('llamaparse', GET, '/api/parsing/job/..'),
+        ('notion', GET, '/v1/pages/%2E%2E'),
+        ('notion', PATCH, '/v1/blocks/../children'),
+        ('xtrace', GET, '/v1/memories/jobs/.'),
+        ('gohighlevel', GET, '/contacts/../oauth/token'),
     ],
 )
 def test_an_api_key_tool_path_with_a_dot_segment_is_refused_before_any_rule(name, method, path):
@@ -1262,6 +1400,51 @@ def test_a_dot_segment_the_tool_rules_alone_would_take_is_why_the_ambiguity_chec
     assert _permits(API_KEY_TOOL_RULES['bland'], GET, '/v1/calls/..')
     # and the brief's own example matches no rule either way
     assert not _permits(API_KEY_TOOL_RULES['v0'], POST, '/v1/chats/abc/../x')
+
+
+@pytest.mark.parametrize(
+    'path, reason',
+    [
+        ('/contacts/../oauth/token', 'dot segment'),
+        ('/contacts/%2e%2e/oauth/token', 'dot segment'),
+        ('/contacts/c-1%2F..%2Foauth', 'escaped'),
+        ('/contacts\\..\\oauth', 'backslash'),
+        ('//evil.example.com/x', 'empty segment'),
+        ('/contacts/c-1%zz', 'starts no escape'),
+    ],
+)
+def test_gohighlevel_takes_every_path_so_only_the_ambiguity_check_stands_before_a_traversal(path, reason):
+    # Pinned: "^/" admits whatever the raw request tool sends, these among them
+    assert _permits(API_KEY_TOOL_RULES['gohighlevel'], GET, path)
+    found = path_ambiguity(path)
+    assert found is not None and reason in found
+
+
+@pytest.mark.parametrize(
+    'name, method, path, query, permitted',
+    [
+        # cognee's status poll: its datasets and the cognify pipeline, nothing else
+        ('cognee', GET, '/api/v1/datasets/status', 'dataset=d-1&pipeline=cognify_pipeline', True),
+        ('cognee', GET, '/api/v1/datasets/status', 'pipeline=cognify_pipeline&dataset=d-1&dataset=d-2', True),
+        ('cognee', GET, '/api/v1/datasets/status', 'pipeline=cognify_pipeline', True),
+        ('cognee', GET, '/api/v1/datasets/status', 'dataset=d-1', False),
+        ('cognee', GET, '/api/v1/datasets/status', 'dataset=d-1&pipeline=memify_pipeline', False),
+        ('cognee', GET, '/api/v1/datasets/status', 'dataset=d-1&pipeline=Cognify_pipeline', False),
+        ('cognee', GET, '/api/v1/datasets/status', 'dataset=d-1&pipeline=cognify_pipeline_x', False),
+        ('cognee', GET, '/api/v1/datasets/status', 'pipeline=cognify_pipeline&pipeline=memify_pipeline', False),
+        ('cognee', GET, '/api/v1/datasets/status', 'dataset=d-1&pipeline=cognify_pipeline&user=u-1', False),
+        ('cognee', GET, '/api/v1/datasets/status', 'dataset=d-1&pipeline=cognify_pipeline&datasets', False),
+        # xtrace's memory written: ?wait, in any case, or no query at all; never another parameter
+        ('xtrace', POST, '/v1/memories', '', True),
+        ('xtrace', POST, '/v1/memories', 'wait=true', True),
+        ('xtrace', POST, '/v1/memories', 'WAIT=true', True),
+        ('xtrace', POST, '/v1/memories', 'wait=true&org_id=org_other', False),
+        ('xtrace', POST, '/v1/memories', 'async', False),
+        ('xtrace', POST, '/v1/memories', 'waits=true', False),
+    ],
+)
+def test_an_api_key_tool_types_query_rule_admits_its_nodes_parameters_only(name, method, path, query, permitted):
+    assert _permits(API_KEY_TOOL_RULES[name], method, path, query=query) is permitted
 
 
 def test_an_alternative_outside_a_group_is_refused_as_the_engine_refuses_it():
@@ -1289,6 +1472,54 @@ def test_a_pathological_expression_on_a_long_path_stays_fast():
         assert not _permits(rules, GET, path)
     assert _permits(rules, GET, '/' + 'x' * 100_000 + 'y')
     assert time.perf_counter() - started < 2.0
+
+
+# ==== The shared firestore type: gRPC method paths ======================================
+
+FIRESTORE = _shared_rules('firestore')
+
+#: The method path of each call db_firestore makes, as the gRPC relay judges a stream's (POST, its path).
+FIRESTORE_CALLS = [
+    '/google.firestore.v1.Firestore/ListCollectionIds',  # collections listed
+    '/google.firestore.v1.Firestore/Commit',  # documents written
+    '/google.firestore.v1.Firestore/BatchGetDocuments',  # documents read by name
+]
+
+
+@pytest.mark.parametrize('path', FIRESTORE_CALLS)
+def test_firestore_allows_each_call_db_firestore_makes(path):
+    assert path_ambiguity(path) is None
+    assert _permits(FIRESTORE, POST, path)
+
+
+@pytest.mark.parametrize(
+    'path',
+    [
+        # the service's other methods: queries, listeners, writes outside a commit, transactions
+        '/google.firestore.v1.Firestore/RunQuery',
+        '/google.firestore.v1.Firestore/RunAggregationQuery',
+        '/google.firestore.v1.Firestore/PartitionQuery',
+        '/google.firestore.v1.Firestore/Listen',
+        '/google.firestore.v1.Firestore/Write',
+        '/google.firestore.v1.Firestore/BatchWrite',
+        '/google.firestore.v1.Firestore/GetDocument',
+        '/google.firestore.v1.Firestore/ListDocuments',
+        '/google.firestore.v1.Firestore/DeleteDocument',
+        '/google.firestore.v1.Firestore/BeginTransaction',
+        # a method's name whole and as written
+        '/google.firestore.v1.Firestore/CommitX',
+        '/google.firestore.v1.Firestore/commit',
+        '/google.firestore.v1.Firestore/Commit/x',
+        # another service or version; the name's "." is a dot, never "any character"
+        '/google.firestore.admin.v1.FirestoreAdmin/ListDatabases',
+        '/google.firestore.v1beta1.Firestore/Commit',
+        '/google.datastore.v1.Datastore/Commit',
+        '/googleXfirestore.v1.Firestore/Commit',
+        '/x/google.firestore.v1.Firestore/Commit',
+    ],
+)
+def test_firestore_refuses_every_other_method_path(path):
+    assert not _permits(FIRESTORE, POST, path)
 
 
 # ==== The shared qdrant type ============================================================

@@ -1107,7 +1107,7 @@ static Text checkPattern(const json::Value &value, std::vector<Text> &refs) {
 ///		proxy's _RESERVED_HEADERS (packages/ai/src/ai/egress/
 ///		credential_types.py); a change to one is a change to both
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 12> ProxyHeaders{
+static constexpr std::array<const char *, 13> ProxyHeaders{
     "host",
     "connection",
     "content-length",
@@ -1119,7 +1119,8 @@ static constexpr std::array<const char *, 12> ProxyHeaders{
     "proxy-authorization",
     "proxy-connection",
     egress::CredentialHeader,
-    egress::EngineHeader};
+    egress::EngineHeader,
+    egress::BindingHeader};
 
 //-------------------------------------------------------------------------
 /// @details

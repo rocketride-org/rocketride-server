@@ -312,7 +312,62 @@ TEST_CASE("egress: the proxy's header names") {
     // The same as ai.egress.http_relay's, and lower case, as the proxy reads them
     REQUIRE(TextView{egress::CredentialHeader} == "x-rr-credential");
     REQUIRE(TextView{egress::EngineHeader} == "x-rr-engine");
+    REQUIRE(TextView{egress::BindingHeader} == "x-rr-binding");
     REQUIRE(TextView{egress::CredentialKey} == "credential");
+    // The explicit none, as ai.egress.label.NO_BINDING spells it (R396)
+    REQUIRE(TextView{egress::NoBinding} == "-");
+}
+
+TEST_CASE("egress: the binding a hooked request sends (R396)") {
+    // Engine-level work sends the explicit none, never nothing: no binding
+    // part at all is an unhooked request's, which the proxy tells apart
+    REQUIRE(egress::currentBinding().empty());
+    REQUIRE(egress::sentBinding() == egress::NoBinding);
+
+    // The pair: inside a binding's scope, the binding itself
+    {
+        egress::BindingScope scope{"eeee"};
+        REQUIRE(egress::sentBinding() == "eeee");
+    }
+    REQUIRE(egress::sentBinding() == egress::NoBinding);
+}
+
+TEST_CASE("egress: the binding current on a thread (R396)") {
+    // None by default: engine-level work names no binding
+    REQUIRE(egress::currentBinding().empty());
+
+    SECTION("a scope makes it current, and puts the one before back") {
+        {
+            egress::BindingScope outer{"aaaa"};
+            REQUIRE(egress::currentBinding() == "aaaa");
+            {
+                egress::BindingScope inner{"bbbb"};
+                REQUIRE(egress::currentBinding() == "bbbb");
+            }
+            REQUIRE(egress::currentBinding() == "aaaa");
+        }
+        REQUIRE(egress::currentBinding().empty());
+    }
+
+    SECTION("it is the thread's own: another thread sees none") {
+        egress::BindingScope scope{"cccc"};
+        Text seen = "unset";
+        std::thread other{[&] { seen = egress::currentBinding(); }};
+        other.join();
+        REQUIRE(seen.empty());
+        REQUIRE(egress::currentBinding() == "cccc");
+    }
+
+    SECTION("a task carries it only when captured where it was submitted") {
+        egress::BindingScope scope{"dddd"};
+        Text seen;
+        std::thread worker{[&, binding = egress::currentBinding()] {
+            egress::BindingScope carried{binding};
+            seen = egress::currentBinding();
+        }};
+        worker.join();
+        REQUIRE(seen == "dddd");
+    }
 }
 
 TEST_CASE("egress::nodeCredential") {

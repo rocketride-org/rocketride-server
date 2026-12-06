@@ -40,6 +40,7 @@ from ai.egress.credential_types import Template, TypeTimeouts
 from ai.egress.identity import EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 from ai.egress.login.lane import LoginLane, LoginRefused, TlsPolicy, Upstream, host_order
+from ai.egress.task_identity import TaskIdentity
 
 CONTROL = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{CONTROL}'
@@ -164,7 +165,10 @@ async def test_a_write_login_logs_in_as_the_connections_user_at_its_checked_addr
     identity = _Identity(targets=('sales',))
     grant, upstream = await _lane(identity).authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
 
-    assert identity.asked == [(ENGINE, Label.for_control(CONTROL_ID, 'db_node', ('write',)), 'postgres')]
+    # the engine as proven, naming no binding part (an unhooked login) and carried by its login type (R396)
+    assert identity.asked == [
+        (EngineRef('e1', '', 'postgres', False), Label.for_control(CONTROL_ID, 'db_node', ('write',)), 'postgres')
+    ]
     assert (upstream.user, upstream.password, upstream.database) == ('app', WRITE_PASSWORD, 'sales')
     assert (upstream.host, upstream.port, upstream.addresses) == (
         '127.0.0.1',
@@ -175,6 +179,75 @@ async def test_a_write_login_logs_in_as_the_connections_user_at_its_checked_addr
     assert upstream.tls.mode == 'prefer'
     # The password never prints
     assert WRITE_PASSWORD not in repr(upstream)
+
+
+async def test_a_login_user_carries_its_binding_as_its_last_part():
+    # R396: a driver's login carries only its user and password, so the
+    # binding rides in the user, and the grant is asked inside it
+    identity = _Identity(targets=('sales',))
+    binding = 'a' * 32
+    await _lane(identity).authorize('postgres', f'postgres/{_label("write")}/{binding}', 'sales', ENGINE)
+    await _lane(identity).authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
+    assert [engine.binding for engine, _, _ in identity.asked] == [binding, '']
+    assert {engine.carrier for engine, _, _ in identity.asked} == {'postgres'}
+    assert {engine.engine_id for engine, _, _ in identity.asked} == {'e1'}
+
+
+@pytest.mark.parametrize(
+    ('tail', 'binding', 'hooked'),
+    [
+        pytest.param('/' + 'a' * 32, 'a' * 32, True, id='bound'),
+        pytest.param('/-', '', True, id='explicit-none'),
+        pytest.param('', '', False, id='no-part'),
+    ],
+)
+async def test_a_login_users_binding_part_maps_to_its_state(tail, binding, hooked):
+    # R396: <type>/<label>/<binding> hooked inside a request, <type>/<label>/- hooked outside one,
+    # <type>/<label> unhooked (an engine built from db_url())
+    identity = _Identity(targets=('sales',))
+    await _lane(identity).authorize('postgres', f'postgres/{_label("write")}{tail}', 'sales', ENGINE)
+    ((engine, _, _),) = identity.asked
+    assert (engine.binding, engine.hooked) == (binding, hooked)
+
+
+class _Bound(_Identity):
+    """The stand-in's grants behind the real binding check: e1 holds CONTROL and OTHER, each with one open binding."""
+
+    OTHER_ID = '=control/' + 'f' * 32
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        bindings = {'a' * 32: CONTROL_ID, 'b' * 32: self.OTHER_ID}
+        self.real = TaskIdentity(holds=lambda engine, control: True, binding=lambda engine, b: bindings.get(b))
+
+    async def grant(self, engine, label, provider):
+        await self.real.admits(engine, label)
+        return await super().grant(engine, label, provider)
+
+
+async def test_a_login_inside_another_holders_binding_is_refused_and_its_own_is_served():
+    # R396 through the login lane: the binding in the user is checked as any lane's is
+    lane = _lane(_Bound(targets=('sales',)))
+    with pytest.raises(LoginRefused) as info:
+        await lane.authorize('postgres', f'postgres/{_label("write")}/' + 'b' * 32, 'sales', ENGINE)
+    assert info.value.code == 'not_bound'
+    _, upstream = await lane.authorize('postgres', f'postgres/{_label("write")}/' + 'a' * 32, 'sales', ENGINE)
+    assert upstream.user == 'app'
+    # with the switches off, the explicit none and no part are served on the hold, on this shared engine too
+    for tail in ('/-', ''):
+        await lane.authorize('postgres', f'postgres/{_label("write")}{tail}', 'sales', ENGINE)
+
+
+@pytest.mark.parametrize(
+    'tail, code',
+    [('/', 'bad_user'), ('/not~a~binding', 'bad_label'), ('/x/y', 'bad_label'), ('/' + 'x' * 65, 'bad_label')],
+)
+async def test_a_login_user_whose_binding_is_not_well_formed_is_refused(tail, code):
+    identity = _Identity(targets=('sales',))
+    with pytest.raises(LoginRefused) as info:
+        await _lane(identity).authorize('postgres', f'postgres/{_label("write")}{tail}', 'sales', ENGINE)
+    assert info.value.code == code
+    assert identity.asked == []
 
 
 async def test_a_read_login_logs_in_as_the_read_only_user_never_the_write_user():

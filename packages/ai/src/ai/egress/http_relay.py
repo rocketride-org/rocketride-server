@@ -104,12 +104,12 @@ from starlette.types import Receive, Scope, Send
 from .credential_types import ConnectionFieldError, CredentialType, CredentialTypes, FieldMissing, pem_problem
 from .destination import DestinationRefused, IPAddress, Resolver, check_proxy_name, is_private, resolve_destination
 from .flows import FlowError
-from .identity import EngineRef, Grant, Identity, IdentityError
+from .identity import SIGNING_CARRIER, EngineRef, Grant, Identity, IdentityError
 
 # CREDENTIAL_HEADER and ENGINE_HEADER live beside the label (so the engine's
 # client names them without importing this module); this module still offers
 # them under its own name, as its readers import them from here
-from .label import CREDENTIAL_HEADER, ENGINE_HEADER, LabelError, parse_label
+from .label import BINDING_HEADER, CREDENTIAL_HEADER, ENGINE_HEADER, LabelError, parse_binding, parse_label
 from .listing import LISTINGS, MAX_LISTING, Listing, ListingError, filter_listing
 from .rules import (
     PATH_SAFE,
@@ -161,8 +161,10 @@ HOP_BY_HOP = frozenset(
     }
 )
 
-#: Request headers that carry a credential or the proxy's own proof; never sent upstream.
-CREDENTIAL_SHAPED = frozenset({'authorization', 'x-api-key', 'api-key', CREDENTIAL_HEADER, ENGINE_HEADER})
+#: Request headers that carry a credential or the proxy's own proof (the binding, R396, among them); never sent upstream.
+CREDENTIAL_SHAPED = frozenset(
+    {'authorization', 'x-api-key', 'api-key', CREDENTIAL_HEADER, ENGINE_HEADER, BINDING_HEADER}
+)
 
 #: Methods that carry no body unless the engine said it sends one.
 _BODYLESS = frozenset({'GET', 'HEAD', 'DELETE', 'OPTIONS'})
@@ -1591,17 +1593,24 @@ def create_http_app(
             return _error(401, 'no_credential', 'The request carries no credential label')
         try:
             label = parse_label(text)
+            binding = parse_binding(request.headers.get(BINDING_HEADER))
         except LabelError:
-            return _error(401, 'bad_credential', 'The request carries a malformed credential label')
+            return _error(401, 'bad_credential', 'The request carries a malformed credential label or binding')
 
-        # Step 3: the calling engine, then what its label may reach. An SDK
-        # that signs carries the engine's token where it puts a session token
+        # Step 3: the calling engine, then what its label may reach inside the
+        # request's binding (R396): its x-rr-binding is a binding, the explicit
+        # none ("-", a hook doing engine-level work) or absent (unhooked), and
+        # with_binding carries the three states to the identity. An SDK that
+        # signs carries the engine's token where it puts a session token; that
+        # lane is its own carrier (SIGNING_CARRIER), never the type's
         signing = provider.signing
         token = request.headers.get(ENGINE_HEADER)
+        carrier = provider.name
         if not token and signing is not None and signing.signer is not None:
             token = signing.signer.engine_token_in(request.headers.get)
+            carrier = SIGNING_CARRIER
         try:
-            engine = await identity.engine_for(token, peer_of(request))
+            engine = (await identity.engine_for(token, peer_of(request))).with_binding(binding, carrier)
             grant = await identity.grant(engine, label, provider.name)
         except IdentityError as error:
             return _error(error.status, error.code, str(error))
@@ -2097,23 +2106,48 @@ def create_http_app(
             return _error(401, 'unknown_engine', 'The request carries no engine token')
         try:
             label = parse_label(text)
+            binding = parse_binding(request.headers.get(BINDING_HEADER))
         except LabelError:
-            return _error(401, 'bad_credential', 'The request carries a malformed credential label')
+            return _error(401, 'bad_credential', 'The request carries a malformed credential label or binding')
 
-        # Step 4: the engine, then the one opted-in type the label's connection is of
+        # Step 4: the engine with the request's binding part (R396: a binding,
+        # the explicit none, or absent for an unhooked request), then the one
+        # opted-in type the label's connection is of
         try:
-            engine = await identity.engine_for(token, peer_of(request))
+            engine = (await identity.engine_for(token, peer_of(request))).with_binding(binding)
         except IdentityError as error:
             return _error(error.status, error.code, str(error))
+        # Each candidate type is the request's carrier while it is asked, and
+        # is asked uncounted: counting there would count the request once per
+        # type tried, under types that do not serve it (R396)
+        carrier: CredentialType = candidates[0]
+        served: Optional[Grant] = None
+        refused: Optional[IdentityError] = None
         for provider in candidates:
             try:
-                grant = await identity.grant(engine, label, provider.name)
+                grant = await identity.grant(
+                    engine.with_binding(binding, provider.name).uncounted(), label, provider.name
+                )
             except IdentityError as error:
                 if error.code in ('no_account', 'wrong_provider'):
                     continue
-                return _error(error.status, error.code, str(error))
+                carrier, refused = provider, error
+                break
             if grant.provider == provider.name:
-                return await send(provider, request, raw_path, engine, grant, started, clock, route_prefix='')
+                carrier, served = provider, grant
+                break
+
+        # Step 5: the request counted once, as the prefixed route counts it:
+        # one more admission check, counted, under the type that serves it,
+        # the one whose ask refused it, or the first when none serves it
+        try:
+            await identity.admits(engine.with_binding(binding, carrier.name), label)
+        except IdentityError as error:
+            return _error(error.status, error.code, str(error))
+        if refused is not None:
+            return _error(refused.status, refused.code, str(refused))
+        if served is not None:
+            return await send(carrier, request, raw_path, engine, served, started, clock, route_prefix='')
         return _error(403, 'no_account', f'Node {label.account!r} has no credential served without a type prefix')
 
     return app
