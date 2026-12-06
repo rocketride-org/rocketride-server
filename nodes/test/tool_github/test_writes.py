@@ -59,7 +59,13 @@ def test_request_reviewers_posts_the_logins_and_teams(github):
         'next_page': None,
     }
     [call] = github.calls
-    assert (call.method, call.path, call.bearer) == ('POST', '/repos/acme/api/pulls/7/requested_reviewers', TOKEN)
+    # A PAT node with no map writes through its connection: the proxy, not the node, sends the token
+    assert (call.method, call.path, call.bearer, call.proxied) == (
+        'POST',
+        '/repos/acme/api/pulls/7/requested_reviewers',
+        '',
+        True,
+    )
     assert call.body == {'reviewers': ['octocat', 'hubot'], 'team_reviewers': ['core']}
 
 

@@ -341,28 +341,30 @@ def _shipped_tool_github_spec():
     return credentials_mod.catalog_from_definitions(definitions)['tool_github']
 
 
-def test_shipped_tool_github_wires_only_the_token_when_the_map_variables_exist():
-    # The credential map's rows are set inside credentialMap, not catalogued as top-level
-    # credentials, so variables named after them must not become bindings the node would ignore.
+def test_shipped_tool_github_runs_on_a_github_connection_and_wires_no_variable():
+    # tool_github's PAT mode (no credential map) runs on a GitHub connection, so it is judged
+    # by connections alone: no variable becomes a binding, the token's included (the node
+    # reads its token only beside a credential map), nor those named after the map's rows.
     spec = _shipped_tool_github_spec()
 
+    assert spec.connection == 'github'
     result = credentials_mod.evaluate(
         spec, ['ROCKETRIDE_GITHUB_TOKEN', 'ROCKETRIDE_GITHUB_CREDENTIAL_REPOSITORY', 'ROCKETRIDE_GITHUB_CREDENTIAL']
     )
 
-    assert result['status'] == 'configured'
-    assert result['wiring'] == {'pat': {'token': '${ROCKETRIDE_GITHUB_TOKEN}'}}
+    assert result['status'] == 'unconfirmed'
+    assert 'wiring' not in result
+    assert result['missing'] == []
 
 
-def test_shipped_tool_github_still_asks_for_a_token_without_env():
-    # tool_github has two auth methods, but the PAT stays the wired default: with every
-    # credential optional the surface would report 'configured' with an empty wiring.
+def test_shipped_tool_github_asks_for_no_token_variable_without_env():
+    # The token is the connection's: nothing is missing from the caller's variables
     spec = _shipped_tool_github_spec()
 
     result = credentials_mod.evaluate(spec, [])
 
     assert result['status'] != 'configured'
-    assert result['missing'] == ['ROCKETRIDE_GITHUB_TOKEN']
+    assert result['missing'] == []
 
 
 # --- nodes that run on a keyring connection (R276) ----------------------------
