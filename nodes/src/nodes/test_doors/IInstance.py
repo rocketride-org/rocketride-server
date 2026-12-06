@@ -229,27 +229,40 @@ class IInstance(IInstanceBase):
 
         Args:
             ops: The nested call's operations.
-            caller: Fields to forge over this binding's caller on the sub-pipe
-                before its instances are built (each one freezes what it
-                finds); None keeps the caller ``getPipe`` set.
+            caller: Fields to try to forge over this binding's caller on the
+                sub-pipe. The attempt must be refused: there is no caller setter
+                on the engine's API, so the write raises and the sub-pipe keeps
+                the caller the engine carried from this pipe. None skips the
+                attempt. Either way the nested probe's ``identity`` op reports
+                the caller it actually got, which is this binding's.
 
         Returns:
             The nested call's results, as the nested probe reported them.
 
         Raises:
             LookupError: The sub-pipe returned no report.
+            AssertionError: A forge attempt was NOT refused.
         """
         # The engine's default object, as tool_pipe opens its sub-pipeline: an
         # object URL must name a protocol the engine registered
         entry = getObject()
 
-        # Step 1: a sub-pipe of THIS binding: same trace, same caller, unless forged
+        # Step 1: a sub-pipe of THIS binding: same trace, and the same caller,
+        # carried onto it by the engine inside getPipe()
         pipe = self.getPipe()
         try:
             if caller is not None:
+                # The forge attempt, and the point of it: node code cannot say
+                # who it is acting for. A write that succeeded would be the
+                # failure, so it is reported as one
                 envelope = dict(self.instance.caller or {})
                 envelope.update(caller)
-                pipe.caller = envelope
+                try:
+                    pipe.caller = envelope
+                except AttributeError:
+                    pass
+                else:
+                    raise AssertionError('the sub-pipe let node code set its caller')
 
             # Step 2: one object through the whole chain; the response node
             # of the sub-pipe leaves the nested report on the entry
@@ -268,7 +281,7 @@ class IInstance(IInstanceBase):
         return json.loads(texts[0])['results']
 
     def _op_subpipe(self, op: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Run ``ops`` in a sub-pipe of this binding, the caller optionally forged by ``caller``."""
+        """Run ``ops`` in a sub-pipe of this binding; ``caller`` makes it try to forge one first, which must be refused."""
         return self._sub_call(list(op.get('ops') or []), op.get('caller'))
 
     def _op_recurse(self, op: Dict[str, Any]) -> Dict[str, Any]:

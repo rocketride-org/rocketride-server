@@ -1695,10 +1695,11 @@ class IInstanceBase:
 
         The sub-pipe joins this binding's tree: it reports the same ``traceId``
         and inherits its trace level, so its trace and SSE reach the same control as
-        the request that caused them. The binding's caller context, as the server
-        set it on this pipe, is set on the sub-pipe, and the engine binds it into
-        each of its instances as it constructs them, so its nodes read this
-        call's ``settings``.
+        the request that caused them. The binding's caller context comes with it:
+        the engine carries this pipe's caller onto the sub-pipe as it hands it
+        out, and binds it into each of its instances as it constructs them, so
+        its nodes read this call's ``settings``. Nothing here sets it, and the
+        caller cannot be set from Python at all.
 
         Args:
             traceLevel: Ignored when inside a binding (the joined pipe inherits);
@@ -1707,9 +1708,7 @@ class IInstanceBase:
         Returns:
             IServiceFilterPipe: The bound pipe; return it with ``putPipe``.
         """
-        pipe = self.IEndpoint.endpoint.getPipe(traceLevel, parent=self.instance)
-        pipe.caller = self.instance.caller
-        return pipe
+        return self.IEndpoint.endpoint.getPipe(traceLevel, parent=self.instance)
 
     def putPipe(self, pipe: IServiceFilterPipe) -> None:
         """Return a sub-pipe taken with ``getPipe``; the engine ends its instances and clears the caller."""
